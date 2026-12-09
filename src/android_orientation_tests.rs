@@ -15,7 +15,7 @@ fn android_square_panels_follow_the_system_turn_through_one_rule() {
     assert!(rule.contains("if (square) return UNSPECIFIED;"), "a square panel asks for nothing of its own");
     assert!(rule.contains("hi * 100L <= lo * 105L"), "square = within 5 %");
     assert!(rule.contains("getRealSize"), "square is the panel's own size, not the window's");
-    for name in ["PocketActivity.java", "PlayerActivity.java"] {
+    for name in ["PocketBase.java", "PlayerActivity.java"] {
         let text = java(name);
         assert!(text.contains("Orientation.wanted(") && text.contains("Orientation.squareDisplay(this)"), "{name} asks Orientation");
         // Nobody picks landscape by itself any more: the only SCREEN_ORIENTATION left is the starting value.

@@ -287,7 +287,7 @@ impl ServerSave {
 /// the upload's, which comes long after the play for a Pocket that was offline.
 pub const PLAYED: &str = "pocket-ui played ";
 
-fn iso_utc(t: u64) -> String {
+pub(crate) fn iso_utc(t: u64) -> String {
     let (y, m, d) = crate::civil_date::civil((t / 86_400) as i64);
     let s = t % 86_400;
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", s / 3600, s / 60 % 60, s % 60)
@@ -544,6 +544,12 @@ impl Gate {
     }
 }
 
+/// `f` runs only while no game started since `ticket` was taken ([`Gate::ticket`]), with the gate held: a start waits
+/// for it. None when a game started meanwhile. For the Continue sync (`romm_states`), which writes only renames here.
+pub(crate) fn gate_write<T>(gate: &Gate, ticket: u64, f: impl FnOnce() -> T) -> Option<T> {
+    gate.write(ticket, f)
+}
+
 /// What one game's sync did, for the shelf.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -592,7 +598,7 @@ const CHANGED: &str = "the save changed meanwhile";
 const NOT_ON_TOP: &str = "RomM keeps another version of this save on top";
 
 /// No save yet: an empty file, or one all of one byte (a cartridge's blank memory a core wrote at a first start).
-fn is_blank(b: &[u8]) -> bool {
+pub(crate) fn is_blank(b: &[u8]) -> bool {
     b.is_empty() || (b.iter().all(|x| *x == b[0]) && (b[0] == 0 || b[0] == 0xff))
 }
 

@@ -71,8 +71,11 @@ exec "$@"
 import os,pathlib,time,sys
 root=pathlib.Path(os.environ['FIXTURE_EVENTS']);kind=sys.argv[1]
 if os.environ.get('GATE_EXCLUSIVE')=='1' and not(root/'build').exists():sys.exit('lane started before compilation')
-(root/(kind+'.start')).write_text(os.environ.get('FIXTURE_CPUS','all'))
-(root/(kind+'.pid')).write_text(str(os.getpid()))
+# Whole files only (a temporary file, then a rename): the test polls them while this writes.
+def put(name,text):
+ tmp=root/(name+'.tmp');tmp.write_text(text);os.replace(tmp,root/name)
+put(kind+'.start',os.environ.get('FIXTURE_CPUS','all'))
+put(kind+'.pid',str(os.getpid()))
 if os.environ.get('FIXTURE_BLOCK')=='1':time.sleep(120)
 if os.environ.get('FIXTURE_OVERLAP')=='1':
  until=time.monotonic()+5
@@ -126,8 +129,8 @@ echo 'test result: ok. 1 passed'
     (tree/"src").mkdir(); (tree/"tests").mkdir()
     (tree/"src/input_corpus_tests.rs").touch()
     (tree/"Cargo.toml").write_text("[features]\nbrick = []\n")
-    (tree/"android").mkdir()
-    (tree/"android/Cargo.toml").touch()
+    (tree/"android/player").mkdir(parents=True)
+    (tree/"android/player/Cargo.toml").touch()
     for suite in ["brick_settings_walk","text_size","long_titles","search_titles","nav_explorer"]:(tree/f"tests/{suite}.rs").touch()
     (tree/".gate-changed").write_text("src/player.rs\n")
     env={k:v for k,v in os.environ.items() if not k.startswith(('GATE_','POCKETUI_SNAPSHOT_CACHE'))}
@@ -179,10 +182,15 @@ echo 'test result: ok. 1 passed'
         try:
             import time
             until=time.monotonic()+5
-            while not all((events/f'{lane}.pid').exists() for lane in ('rust','launcher','small')):
+            # Each lane's number, not only its file: a reader can see the file before its digits.
+            def pid_of(lane):
+                try: text=(events/f'{lane}.pid').read_text().strip()
+                except FileNotFoundError: return None
+                return int(text) if text.isdigit() else None
+            while not all(pid_of(lane) for lane in ('rust','launcher','small')):
                 if time.monotonic()>until:raise AssertionError('abort fixture never started every lane')
                 time.sleep(.005)
-            pids=[int((events/f'{lane}.pid').read_text()) for lane in ('rust','launcher','small')]
+            pids=[pid_of(lane) for lane in ('rust','launcher','small')]
             os.killpg(process.pid,signal.SIGTERM)
             check(process.wait(timeout=5)!=0,'group abort cannot pass')
             def active():

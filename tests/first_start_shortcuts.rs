@@ -174,15 +174,16 @@ fn the_starter_page_in_kids_mode_says_where_b_goes() {
     }
 }
 
-/// The first start's last page names HOME in a plain line (a first game in RetroArch or another emulator
-/// has no line over it), fits 640x480 in all three languages, and stays away in Kids Mode and in Settings' Add games.
+/// The first start's last page names the pause key in a plain line (a first game in RetroArch or another emulator
+/// has no line over it), by the name printed on the handheld (MENU on the RG28XX, `device::pause_key`), fits 640x480 in
+/// all three languages, and stays away in Kids Mode and in Settings' Add games.
 #[test]
 fn the_last_page_of_the_first_start_says_what_home_does() {
     let card = Card::new();
     for (lang, line) in [
-        ("en", "In a game, HOME opens the menu: save, load, quit."),
-        ("de", "Im Spiel öffnet HOME das Menü: Speichern, Laden, Beenden."),
-        ("es", "En un juego, HOME abre el menú: guardar, cargar, salir."),
+        ("en", "In a game, MENU opens the menu: save, load, quit."),
+        ("de", "Im Spiel öffnet MENU das Menü: Speichern, Laden, Beenden."),
+        ("es", "En un juego, MENU abre el menú: guardar, cargar, salir."),
     ] {
         // Said once, on "You're all set" (26.11.: the look step said it too).
         let done = card.screen("setup:first-done:device=rg28xx", lang, "640x480");
@@ -202,7 +203,7 @@ fn the_last_page_of_the_first_start_says_what_home_does() {
     std::fs::create_dir_all(kids.dir.path().join("data")).unwrap();
     std::fs::write(kids.dir.path().join("data/kids.json"), br#"{"on":true}"#).unwrap();
     let page = kids.screen("setup:first-done:device=rg28xx", "en", "640x480");
-    assert!(!sees(&page, "HOME"), "Kids Mode: {page}");
+    assert!(!sees(&page, "HOME") && !sees(&page, "MENU"), "Kids Mode: {page}");
 }
 
 /// One render of a state with the frame's records: the words, the text painter's faults (`POCKETUI_TEXT_BOXES`), the
@@ -439,4 +440,50 @@ fn first_start_language_preview_and_your_4_buttons_fit_640x480() {
             assert!(!sees(&shown, "A takes it") && !sees(&shown, "A übernimmt"), "no hardcoded A/B in PlayStation mode: {shown}");
         }
     }
+}
+
+/// Help & tools › Shortcuts keeps one rhythm: every row's first line sits on its key the same way, whether the
+/// description takes one line or more (a longer one used to begin half a line higher, so the rows after a one-line row
+/// sat closer than the rest). Measured on the painted strings in paint order (each key, then its lines): the distance
+/// from each row's first line to its key is the same for every row, on six screens in Normal and Large text.
+#[test]
+fn the_shortcuts_rows_keep_one_rhythm() {
+    let card = Card::new();
+    let mut wrong = Vec::new();
+    for size in [(1024, 768), (640, 480), (1280, 720), (1240, 1080), (720, 720), (1920, 1080)] {
+        for text in ["normal", "large"] {
+            let shot = card.shot("settings:shortcuts", "en", size, text);
+            let page: Vec<(i32, i32, i32, i32)> = shot.strings.iter().filter(|(_, _, after_bar)| !after_bar).map(|(r, _, _)| *r).collect();
+            // The descriptions' column: the left edge most strings share (glyph ink may start a pixel or two inside it).
+            let xs: Vec<i32> = page.iter().map(|r| r.0).collect();
+            let desc_x = xs.iter().copied().max_by_key(|x| xs.iter().filter(|y| (*y - x).abs() <= 3).count()).unwrap_or(0);
+            let in_column = |r: &(i32, i32, i32, i32)| (r.0 - desc_x).abs() <= 6;
+            let Some(top) = page.iter().filter(|r| in_column(r)).map(|r| r.1).min() else {
+                wrong.push(format!("{size:?} {text}: no descriptions painted"));
+                continue;
+            };
+            // Paint order: a key (in its pill, left of the column, below the title), then its description's lines.
+            let mut rows: Vec<((i32, i32, i32, i32), Vec<(i32, i32, i32, i32)>)> = Vec::new();
+            for r in &page {
+                if r.2 <= desc_x - 6 && r.3 > top - 30 {
+                    rows.push((*r, Vec::new()));
+                } else if in_column(r) {
+                    if let Some(row) = rows.last_mut() {
+                        row.1.push(*r);
+                    }
+                }
+            }
+            if rows.len() < 4 || rows.iter().any(|(_, lines)| lines.is_empty()) {
+                wrong.push(format!("{size:?} {text}: rows not found: {rows:?}"));
+                continue;
+            }
+            let mid = |r: &(i32, i32, i32, i32)| (r.1 + r.3) as f32 / 2.0;
+            let offsets: Vec<f32> = rows.iter().map(|(key, lines)| mid(&lines[0]) - mid(key)).collect();
+            let (lo, hi) = offsets.iter().fold((f32::MAX, f32::MIN), |(lo, hi), o| (lo.min(*o), hi.max(*o)));
+            if hi - lo > 3.0 {
+                wrong.push(format!("{size:?} {text}: the rows' first lines stand {offsets:?} from their keys"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

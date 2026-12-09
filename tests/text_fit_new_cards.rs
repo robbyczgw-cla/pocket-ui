@@ -107,26 +107,30 @@ fn the_0_8_cards_keep_title_line_place_and_note_whole_in_every_language() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// 0.9: the update tour's "Also new" line for the old computers' floppy disks and tapes keeps its title and its sentence
-/// whole in every language and both type styles at Large, on a 640x480 screen, the Smart Pro's 1280x720 and 1920x1080: a
-/// line that doesn't fit is left out of the page, so a missing one is a line the player never sees.
+/// 0.9: the update tour's "Also new" lines (the old computers' floppy disks and tapes; 0.9.1: where the 80s, 90s and
+/// 2000s rooms are, and that SELECT now opens Search) keep their title and their sentence whole in every language and
+/// both type styles at Large, on a 640x480 screen, the Smart Pro's 1280x720 and 1920x1080: a line that doesn't fit is
+/// left out of the page, so a missing one is a line the player never sees.
 #[test]
 fn the_0_9_floppy_line_stays_whole_on_also_new_in_every_language() {
     let scene = Scene::new();
-    let f = pocket_ui::features::FEATURES.iter().find(|f| f.id == "computer_media").unwrap();
     let mut bad = Vec::new();
-    for lang in ["en", "de", "es", "pt", "fr", "it", "ko", "zh", "ja", "vi"] {
-        let l = Lang::from_locale(lang);
-        for resolution in ["640x480", "1280x720", "1920x1080"] {
-            for font in ["barlow", "retro"] {
-                let (shown, boxes) = scene.shot("tour-new:computer_media", resolution, lang, font, "large");
-                let at = format!("{lang}/{resolution}/{font}/large");
-                bad.extend(boxes.lines().filter(|s| s.starts_with(['O', 'E', 'T', 'V'])).map(|s| format!("{at}: {s}")));
-                let all = squeezed(&shown);
-                for source in [f.title, f.line] {
-                    let expected = i18n::tr_in(l, source);
-                    if !all.contains(&squeezed(&expected)) {
-                        bad.push(format!("{at}: missing whole {expected:?}"));
+    for id in ["computer_media", "era_rooms", "select_search"] {
+        let f = pocket_ui::features::FEATURES.iter().find(|f| f.id == id).unwrap();
+        let state = format!("tour-new:{id}");
+        for lang in ["en", "de", "es", "pt", "fr", "it", "ko", "zh", "ja", "vi"] {
+            let l = Lang::from_locale(lang);
+            for resolution in ["640x480", "1280x720", "1920x1080"] {
+                for font in ["barlow", "retro"] {
+                    let (shown, boxes) = scene.shot(&state, resolution, lang, font, "large");
+                    let at = format!("{id} {lang}/{resolution}/{font}/large");
+                    bad.extend(boxes.lines().filter(|s| s.starts_with(['O', 'E', 'T', 'V'])).map(|s| format!("{at}: {s}")));
+                    let all = squeezed(&shown);
+                    for source in [f.title, f.line] {
+                        let expected = i18n::tr_in(l, source);
+                        if !all.contains(&squeezed(&expected)) {
+                            bad.push(format!("{at}: missing whole {expected:?}"));
+                        }
                     }
                 }
             }

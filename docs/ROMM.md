@@ -11,10 +11,14 @@ each system's games folder is read only (start.sh's view), so a download has now
 | `src/romm.rs` | The account and token, pairing, the list (`fetch_catalog`, `catalog.json`), the shelf (`shelf_games`, `names_in`), the download (`download`), covers (`fetch_cover`), the player's words for each failure (`Failure::words`) |
 | `src/romm_net.rs` | The requests: `Net::call` (one question, one answer) and `Net::fetch` (one file appended to its part, from its length on). `Curl` on Linux, `AndroidNet` on Android (`RommHttp.java` for `https://`, `Plain` for `http://`) |
 | `src/romm_page.rs` | Settings → Games → RomM's state: rows, keyboard, the pairing view, what a press asks for; the save sync's lines (`saves_line`, `saves_lines`) |
+| `src/romm_shelf.rs` | Show games and Box art for (`shelf.json`), the shelf's not-downloaded games, the art files Delete art may remove and the proof each is ours |
+| `src/romm_installs.rs` | Install from RomM's web page: the device record's flag (`advertise`), `claim`, `report`, one `pass`, and `Asker` (when to ask, a game's start stopping a download, tries) |
+| `src/app_romm_installs.rs` | The App's side of installs: the quiet tick, the pass's thread, the shelf's line and read |
 | `src/romm_saves.rs` | Save sync: the book (`save-sync.json`), RomM's newest save, `decide`, `sync_game`, where a save goes (`HistoryPlace`, `BackupPlace`) |
-| `src/md5.rs` | MD5, only to compare a save with RomM's copy (RomM names saves by it) |
+| `src/romm_bios.rs` | BIOS files (RomM's firmware): the list (`list`, `platforms`), where a file goes (`place`), the download (`fetch_one`, `fetch_missing`), the first download's run (`after_first_download`), what the page says (`words`), `bios.json` |
+| `src/md5.rs` | MD5, to compare a save with RomM's copy (RomM names saves by it) and to check a BIOS file |
 | `src/app_romm.rs` | The App's side: threads, painting, snapshots, the list's refresh, the start's download (`RommFetch`), the save sync around a game (`SaveSync`) |
-| `src/romm_tests.rs`, `src/romm_saves_tests.rs` | Every path against a made-up server |
+| `src/romm_tests.rs`, `src/romm_saves_tests.rs`, `src/romm_bios_tests.rs` | Every path against a made-up server (the BIOS tests through real HTTP on a local port) |
 | `tests/romm_server.rs` | The same flows against a real RomM (by hand, see Tests) |
 
 ## Pairing
@@ -29,8 +33,8 @@ once, `<data>/romm/device-id`; name `pocket-ui (<model>)`).
 RomM 4.8 and 4.9: the 8-digit code of a Client API Token's *Pair* (`POST /api/client-tokens/exchange`). A server without
 the device flow answers its start with 404/405; when `/api/heartbeat` answers, the page says to pair with a code.
 
-Asked for: `me.read roms.read platforms.read assets.read`, and for save sync `assets.write devices.read devices.write`
-(`romm::SCOPES`): the Pocket writes nothing but its saves. What RomM approved (`scopes` of the token's answer) decides
+Asked for: `me.read roms.read platforms.read assets.read`, for save sync `assets.write devices.read devices.write`, and
+for BIOS files `firmware.read` (`romm::SCOPES`): the Pocket writes nothing but its saves. What RomM approved (`scopes` of the token's answer) decides
 `Account::saves`: a pairing without `romm::SAVE_SCOPES`, a pairing by code, and every pairing made before 0.9 only read,
 and the page offers to pair again (by QR code) for saves. The token goes in
 `<data>/romm/token` (0600, `secret::write_private`), the server and user in `account.json`. The token is never logged,
@@ -69,6 +73,116 @@ scene. Unless the file is there, `romm::download`:
 
 The bar ("Getting the game from RomM, once", "3 MB / 8 MB") is `app_loading`'s, as for Java's first load; B stops it
 (`romm_press`). A failure ends the start with its words as the note (`Outcome::Empty`).
+
+## Show games, Box art for, Delete art
+
+`romm_shelf` keeps two choices in `<data>/romm/shelf.json` (no file: All and All, so pairings from before change
+nothing). **Show games: Downloaded** makes `romm::shelf_games` add nothing; the list is still read (names, descriptions,
+saves). **Box art for: Downloaded games** leaves the not-downloaded RomM games out of the background art runs
+(`App::art_games` for `auto_covers` and `auto_screenscraper`) and out of RomM's cover loop after a list read; opening
+such a game's card fetches its RomM cover, box art and pictures for that game only (`App::romm_card_art`, once per
+session, under `covers::claim`; a card that found another art download running may ask again). The shelf's
+not-downloaded games are the ones `shelf_games` placed; `library::load_with` publishes their paths at the end of each
+read (`romm_shelf::publish_remote`; by path, as a merged Mega Drive shelf shows a Genesis folder's game), so no file is
+looked at for it. Until the first read of a start has published
+them (a cached shelf), the background art runs wait (`App::art_games`).
+
+With Show games Downloaded, `library::load_with` keeps those games aside instead (`romm::not_on_card`, the same
+selection without the setting), one `System` per es_systems.cfg entry with its emulators, and publishes them with the
+paths (`romm_shelf::publish_off_shelf`, the same `Arc` while nothing changed). Search indexes them after the shelf's
+systems (`App::find_build_index`, made again when a read publishes another list: `find_off_shelf_check` on
+`RommNews::ScanDone`) and searches them only on SELECT (`SearchPage::with_off_shelf`, `all_romm`). A result opens its
+card as `Item::OffShelf`, and a start goes by that system when the shelf has none (`App::off_shelf_system` in
+`queue_launch`); after such a game, the shelf is read again so the downloaded game stands on it. Quick settings' RomM
+games row (`quick::Row::RommGames`, `App::romm_quick_sync`) changes Show games through the same path as the page
+(`App::romm_set_shelf`); it is there only while paired, on the shelf, outside Kids Mode.
+
+A first pairing (no account before, no `shelf.json`) writes Box art for as undecided (`finish_pairing`); the first list
+read decides it (`Prefs::decide`): Downloaded games above 2,000 games (`romm_shelf::BIG`), else All, and the page says
+why (`RommPage::shelf_lines`). Unpair writes the choices to `shelf.json`, so pairing again keeps them.
+
+**Delete art of other games** (only while Box art is for downloaded games and there is some) counts on a thread
+(`App::romm_count`, `romm_split`): the list's games not on the card, and the files at the paths our downloaders write for
+them (`romm_shelf::art_paths`: `covers::cover_path`, `game_pictures::path`, `screenscraper::path`). A file is deleted
+only when it is a plain file at `<data>/<art folder>/<system>/<name>.png` with no link on the way, the folder one of the
+art caches, the system folder not hidden (the player's covers in `covers/.custom` never qualify), and no file on the card
+would use the same picture: every file in the systems' folders, shown or hidden, a few folders deep
+(`romm_shelf::files_on_card`), plus the library's games elsewhere, compared in small letters (`owned_art`, `art_files`).
+Right before each file goes it is checked again, and so is its game: one that landed on the card since keeps its
+pictures (`delete_art`). Only the pictures the question's count found are deleted (`RommUi::counted`, the newest count;
+an older one that ends later is dropped). The first A asks with the size, in the footer and above the status
+(`RommPage::footer`, `free_question`); B keeps them, the second A deletes; a new count asks again. All writes of
+`shelf.json` go through `Prefs::update`, one at a time. A Show games change while a read of the library runs reads it
+again when that read ends (`RommNews::ScanDone`), which also starts the art for downloaded games after a start's first
+read, changed or not.
+
+## Install from RomM
+
+RomM 5.4 and newer can send one of its games to a device from the game's page (*Install on device*). Only devices whose
+record has `capabilities.remote_install: true` are offered, and the device fetches the game itself.
+
+- **The record.** Once per start and pairing, `GET /api/devices/{device_id}`; when the flag is missing,
+  `PUT /api/devices/{device_id}` with `{"capabilities": {…, "remote_install": true}}`, keeping the record's other flags
+  (`romm_installs::advertise`). The device flow's `init` takes no capabilities, so a fresh pairing is written the same
+  way a few seconds after it. A pairing from before needs nothing new: `devices.read` and `devices.write` are among
+  `romm::SCOPES` already.
+- **Asking.** `POST /api/devices/{device_id}/installs/claim` (scopes `devices.write`, `roms.read`) takes every pending
+  request and answers all the device holds taken, oldest first (`InstallRequestSchema`: `id`, `rom_id`, `file_ids`,
+  `status`, …). Only a token bound to the device may claim; the device flow's token is. A claim also shows the device as
+  online on RomM's page for 90 s, so the App asks 30 s after its first frame and then every 50 s
+  (`app_romm_installs`), only while `Asker::may_ask`: paired with a device id, online, no game running or starting (nor
+  a start's download), no update, not in Kids Mode, not the dArkOS port (its games folders are read only).
+- **Installing.** One request per pass, the oldest. Its game comes from `catalog.json`, or from
+  `GET /api/roms/{rom_id}` when the list doesn't have it yet (its platform through `romm::system_for`, its files through
+  the list's own `entry_from_json`). The download is `romm::download_installed`, as at a game's start: free space,
+  parts in `<system folder>/.pocket-ui-romm/<id>/`, one rename into place that never replaces a file. A process-wide
+  lock keeps a start's download and an install from writing the same part; a start sets the install's `stop` first
+  (`App::romm_installs_pause`, from `romm_fetch_for` and the game's launch).
+- **Reporting.** `PUT /api/devices/{device_id}/installs/{request_id}` with `status` `done`, `already_installed` (a file
+  or folder of that name in any case of letters is on the card) or `failed` with a `reason` (≤ 500 characters; RomM's
+  notification shows it). A 404 or 409 there means the request is gone (cancelled on RomM's page, run out): nothing more
+  to say. An outcome without an answer is said again with the next pass (`Asker::unreported`).
+- **Breaking off.** A game's start (`Failure::Stopped`) leaves the request taken and the part where it is; the next
+  claim gives the request again and the download goes on from the part, and it doesn't count as a try. No answer, a
+  broken connection or a server error counts; after `MAX_TRIES` (3) the request ends as failed and its part is removed,
+  as for a failure that won't go away by trying again (no room, the wrong size, RomM lost the file, no system here).
+- **Older servers.** RomM before 5.4 answers the claim with 404 or 405, a server with installs turned off
+  (`DEVICE_INSTALL_ENABLED=false`) with 404, a token not bound to the device with 403, a revoked one with 401:
+  `Step::Off`, and nothing is asked again until the next pairing or start. No line on the shelf.
+- **On the shelf.** A game that landed: the shelf is read again (`RommNews::Rescan`), and the list too when it didn't
+  have the game, so it gets RomM's name and its save syncs. Its files are noted as RomM's (`romm_saves::note_romms_file`),
+  as after a start's download. The line "Installed from RomM · <game>" (or "Couldn't install from RomM · <game>") goes
+  through `App::romm_notice`, or waits for the end of a game (`romm_line_later`).
+
+## BIOS files
+
+`romm_bios`: RomM keeps firmware per platform (`GET /api/firmware`, `GET /api/firmware/{id}/content/{file_name}`, scope
+`firmware.read`; RomM 5.4.1's answer has `file_name`, `file_size_bytes`, `md5_hash`, `missing_from_fs`). Two triggers,
+neither ever stops a start:
+
+- **A game's first download** (`RommFetch::run`, when `download_installed` put the game in place): `after_first_download`
+  for the game's system, once per system (`bios.json` `checked`; a run that ended early asks again). The start waits for it
+  at most `BIOS_BEFORE_START` (15 s); a slower one goes on beside the game. A game sent from RomM's page that landed
+  (`romm_installs`) does the same on a thread (`App::romm_bios_after_install`).
+- **Download BIOS files** on the page (paired only): `fetch_missing` for every system of this Pocket, with its progress
+  (`Event::BiosWorking`, the row's "2 / 5") and its result in the status (`words`).
+
+`fetch_missing` reads `/api/firmware` (403: `bios.json` `refused`, the row says **Pair again** and pairs again by QR code;
+any answer clears it) and `/api/platforms` (mapped as the list maps them, `romm::system_for`). Files of platforms this
+Pocket has no system for are left out, and each place is taken once.
+
+- **Where.** The BIOS folders the checks read, looked at now (`hostsys::games_bios_dirs_now`, else `hostsys::bios_dir`):
+  a new file goes into the first, and one in any of them counts as there. `place`: a name the systems' table knows
+  (`hostsys::SYSTEMS`) goes where and as it lists it (in the root when it lists it there, else in its folder: NAOMI's
+  `dc/naomi.zip`), then the players' list (`document_library::bios_file`: Dreamcast's in `dc/`), else RomM's name in the
+  root.
+- **Safe.** `safe_name` takes only a plain file name: no `/` or `\`, not hidden, `.` or `..`, nothing a FAT card refuses,
+  no spaces at its ends; any other is counted (`Report::unsafe_names`) and never written. A file at the place in any case
+  of letters (`DC/DC_BOOT.BIN`) is never replaced. The file grows as `<bios>/.pocket-ui-romm/<id>.part` (a fresh part each
+  time), its size and RomM's MD5 are checked, and it is renamed into place only when nothing is there; the part goes on
+  every failure, and so does the empty parts folder.
+- **Pairing.** `romm::save_account` and `romm::forget` remove `bios.json`: a new pairing is asked anew, and its first
+  downloads look for BIOS files again.
 
 ## Saves
 
@@ -122,12 +236,64 @@ and RomM's own player in the browser all use the slot `autosave` and MD5.
   for it by name; shown or hidden while its file is there) has the same name in any case of letters
   (`App::romm_save_ambiguous`). One rule for twins, translations beside the original, case collisions and several
   "Disc 1.cue"; its card says "Not synced: the name isn't unique" (`romm_card_line`), and Pocket Sync keeps it. A file
-  at RomM's place that isn't RomM's (size and MD5, `romm_saves::is_romms_file`) doesn't sync either. A DS game with a
+  at RomM's place that isn't RomM's (size and MD5, `romm_saves::is_romms_file`) doesn't sync either; a game the start
+  has just downloaded from RomM is RomM's for that start's sync (`SaveSync::just_downloaded`), so the save another Pocket
+  left comes before the very first start too, also where RomM's checksum is of the ROM inside a zip. A DS game with a
   DraStic `.dsv` beside it doesn't sync. Memory cards and save folders
-  (PS2, GameCube/Wii, 3DS, PSP), save states (not safe across cores, core versions and processors).
+  (PS2, GameCube/Wii, 3DS, PSP), save slots. The Continue state syncs on its own terms (below).
 - **One owner.** While save sync is on, Pocket Sync leaves every RomM game out (`Store::set_owned_elsewhere`): not in its
   index, no place to write a peer's save. Syncthing shares folders and gets no new features; a save it carries is the
   same bytes RomM has, so nothing goes twice.
+
+## Continue
+
+The Continue state (the moment Quit keeps, `<base>.pstate.auto.z`) of a RomM game goes to RomM after the game, beside its
+in-game save, and comes down before a start on a Pocket that plays the game with the same core (`romm_states`, wired in
+`app_romm::SaveSync`). The same switch as saves (**Sync saves**); nothing to choose.
+
+- **RomM's side.** `POST /api/states?rom_id&emulator=<core>` (multipart `stateFile`, scope `assets.write`, which pairing
+  already asks for), then `PUT /api/states/{id}/labels`; `GET /api/states?rom_id` and `GET /api/states/{id}/content`
+  (`assets.read`). RomM 5.4 keeps one state per file name and game and updates it in place, so the file name carries the
+  core too (`pocket-ui-continue-<core>.pstate.auto.z`): one Continue per game and core on RomM, another core's never
+  replaced. RomM's `core` field is set only by its streaming player and is left alone. Its state rows have no MD5, so the
+  labels carry what a download is checked against: `pocket-ui played <time>`, `pocket-ui state <md5>`,
+  `pocket-ui save <md5|none>` (the player's own labels stay). A row without all three (RomM's player in the browser,
+  another app) is never taken; a row whose bytes went up but whose labels didn't fails the MD5 check and isn't taken
+  either until the next upload puts them on.
+- **The core.** A start takes only the row of the core it resolved (`frozen::Game::core`, the runner `app_launch`
+  starts), and only for pocket-core (Android's player writes the same files). The Continue here must be that core's
+  too, by its marks: the one beside it (`frozen_phone::read_mark`: Android, DS, Game Boy Advance) and the recent games'
+  (`frozen::Game::mark`); a Continue with no mark at all is left alone. A downloaded Continue gets the mark of this
+  Pocket's file beside it where marks live there, so `frozen::at_launch` sees it as this core's. Matching is by core
+  name, as pocket-ui's own Continue is after a core update; a core that refuses a moment starts from the in-game save
+  and keeps the moment under Load (`libretro::Core::resume`).
+- **With its save.** pocket-core resumes a moment only when the in-game save on the card is the one inside it (a
+  different one counts as newer play, `Resume::SaveIsNewer`). So a Continue comes down only when the save here has the
+  MD5 of its `pocket-ui save` label, right after the save sync brought RomM's save; and it goes up only once its save is
+  RomM's (the save book agrees on it, or the game has no save). Otherwise it waits (`romm_states::Game::pending`).
+- **Newer.** RomM's comes when it is not this Pocket's own (`Game::agreed`, per core: what this Pocket sent or took
+  last) and the one here isn't newer play (`romm_saves::ours_newer` on the file time against the `played` label). A
+  Continue in use is never replaced: taken by a start that didn't end, a crash's retry, an older player's raw one, or a
+  moment whose save didn't reach the card (`.battery-unsaved`).
+- **Writing.** The download goes into `<data>/romm/state-work/down-<id>-<md5>.part` (a cut one goes on from there at
+  the next start), is checked (RomM's size, the MD5 label, `state_file`'s own checksums), written beside the Continue
+  under a hidden name, synced and read back, with the played time as its file time. Then, under `romm_saves::Gate`
+  (no game started since the sync began, still wanted, the Continue still the one decided on): the Continue here and
+  its picture become Previous quit (`slots::prev_path`, as a Quit does), the mark is written, one rename puts RomM's in
+  place. Only renames under the gate, so a start never waits for a card write.
+- **When.** Before a start, after the save's sync (`SAVES_BEFORE_START`), at most `CONTINUE_BEFORE_START` (8 s) more;
+  then the download stops and the start goes on with the Continue here. After a game (`main.rs` passes the session's
+  core and start time): a Continue the session wrote (`note_session`: the file's time after the start) waits in
+  `<data>/romm/state-sync.json` and goes up after the save's sync; offline it goes with the next sync of that game
+  (the retry after each read of the list).
+- **Size.** Up to `romm_states::MAX_STATE` (48 MB, the compressed file). Measured raw sizes (docs/HOST.md): 2D consoles
+  well under 1 MB (gpSP 416 KB, armGBA 788 KB, PC Engine 78 to 167 KB), PS1 about 4.5 MB, Saturn 8.8 MB, N64 16 MB,
+  PSP up to 40 MB; the `.z` file is smaller. A bigger one stays on the Pocket. RomM's own limit is 512 MB.
+- **Older RomM.** A server that answers 404 or 405 to `POST /api/states` or to the labels has no states (or no labels
+  on them): the Continue that waited is dropped, and no new one goes up for a week (`Book::no_states_at`), then the
+  server is asked once more. The save sync goes on as before.
+- **Hardcore** (RetroAchievements) starts from the in-game save: no Continue comes for it. Standalone emulators keep
+  their states their own way: not synced.
 
 ## Android
 
@@ -150,10 +316,26 @@ certificate store). Binary answers (covers) go through `fetch` into a file, neve
   two Pockets (curl and `Plain`) and a save going round, two played apart (the newer wins, every version stays on RomM,
   the other on the Pocket), RomM gone and back (the save waits, then goes), a read-only pairing refused; it removes
   its saves and devices again.
+- `cargo test --lib romm_installs`: a made-up RomM that keeps requests as RomM does (pending, taken, ended): the
+  record's flag (written once, other flags kept), a game sent and landed in its folder and on the shelf, a game already
+  on the card, an older server (405) and a refusing one (404, 403, 401) asked once, failed downloads (wrong size, file
+  gone, no system) leaving nothing, Wi-Fi gone part way (resumed, then failed after three tries), nothing asked while a
+  game plays, a game's start stopping a download, an outcome reported again.
+- `cargo test --lib romm_bios` (through `romm_net::Plain` against a local HTTP server): the button's run, a file there
+  in other letters or another BIOS folder, names that would leave the folder, where known files go, 403 and pairing again,
+  a first download's system once, offline, a wrong checksum. `cargo test --bin pocket-ui bios_start`: a first download's
+  start brings the BIOS, and a refused or broken answer still starts the game. `tests/romm_server.rs`
+  `bios_files_come_from_a_real_romm`: a made-up firmware file put on the real RomM, downloaded both ways, a file on the
+  card kept, a pairing approved without `firmware.read` refused; it removes the file, tokens and devices again.
 - `cargo test --lib romm_saves`: every case of `decide`, a cut or wrong download, 409, a clock never set, offline, the
   gate, a broken book, the save history's way; `pocket_sync::net` tests that a RomM game is left out both ways.
+- `cargo test --lib romm_states`: a Continue going round two Pockets byte for byte (marks beside and in the recent
+  games), another core's left alone on both sides, a Continue another core made here never replaced, Previous quit
+  with its picture, newer play here kept, the save that goes with it, a cut, wrong or offline download changing nothing
+  and going on later, a game starting meanwhile, a Continue in use, another app's states, labels that didn't go on,
+  waiting offline, the size guard, a sync no longer wanted.
 
 ## Not yet
 
-- Save states to and from RomM (only with the same core, version and processor), memory cards and save folders.
+- Save slots to and from RomM, memory cards and save folders.
 - A game whose folder has folders in it, and games that are archives RomM unpacks.

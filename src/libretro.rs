@@ -3657,6 +3657,33 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         assert_eq!(crate::frozen_phone::set_aside_refused(&base, core.resumed_from()), None);
     }
 
+    /// A DS game switching between its two cores (Runs on, or the 0.9.1 default: DSperate on the Snapdragon handhelds for a game
+    /// without melonDS moments) keeps its in-game save: the battery save is `<game>.sav` beside the game for every core of the
+    /// system (`hostsys::find("nds").save_ext`, not per core), and both cores keep the DS's raw save memory in it. Only moments
+    /// are per core (`ds::state_base`).
+    #[test]
+    fn a_ds_game_s_in_game_save_is_one_file_for_either_core() {
+        let _l = globals();
+        let g = Game::new("ds-core-switch", "sav");
+        let ext = crate::hostsys::find("nds").unwrap().save_ext;
+        assert_eq!(ext, "sav");
+        let (mut core, _) = g.start();
+        set_sram(&mut core, b"SAVE-M");
+        core.write_sram().unwrap();
+        drop(core);
+        assert_eq!(g.saved(), "SAVE-M");
+        // Another core library (a copy of the stub under its own name, as DSperate's beside melonDS DS) starts the same game.
+        let other = g.dir.join("other_libretro.so");
+        std::fs::copy(&g.core, &other).unwrap();
+        let mut core = Core::load(&other, &g.rom, &g.dir, &g.dir, &[]).unwrap();
+        core.use_save_extension(ext);
+        assert_eq!(sram(&mut core), "SAVE-M", "the other core reads the same in-game save");
+        set_sram(&mut core, b"SAVE-D");
+        core.write_sram().unwrap();
+        drop(core);
+        assert_eq!(g.saved(), "SAVE-D", "and writes it back to the same file");
+    }
+
     #[test]
     fn full_card_regression_a_set_aside_moment_survives_the_next_successful_quit() {
         let _l = globals();

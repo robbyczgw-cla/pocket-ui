@@ -46,6 +46,9 @@ pub(crate) struct Big {
     moments_read: u64,
     /// The list on Home is this look's.
     built: bool,
+    /// The launcher was told of the first frame (`big_first_frame_noted`): until then the moment list waits (`moments_due`).
+    ready: bool,
+    moments_due: bool,
     /// A game didn't start: what to say and its file, until it is read (`big_paint_failure`).
     failure: Option<(big_shelf::Failure, String)>,
     /// A game with no saved moment: Quit has asked once.
@@ -334,6 +337,14 @@ impl App {
         if !self.big_on() || !pocket_ui::frozen::available() {
             return;
         }
+        // Not before the launcher knows of the first frame: the list routes every game on the UI thread, and with a big
+        // card (1432 games on an H700) that kept the screen black past the launcher's 45-second guard. Every way here
+        // (the start's rebuild, a game ended before the first frame, the first frame's own refresh) waits for
+        // `big_first_frame_noted`; a snapshot has no first frame and reads it at once.
+        if !self.big.ready && !super::snapshot_requested() {
+            self.big.moments_due = true;
+            return;
+        }
         let games = self.big_game_list();
         self.big.moments_read += 1;
         self.moment_reads.big_started();
@@ -343,20 +354,41 @@ impl App {
         });
     }
 
+    /// The launcher has been told of the first frame (`rescue::note_first_frame`): Easy's moment list may be made now, once
+    /// if a refresh waited for it.
+    pub(crate) fn big_first_frame_noted(&mut self) {
+        if self.big.ready {
+            return;
+        }
+        self.big.ready = true;
+        if std::mem::take(&mut self.big.moments_due) {
+            self.big_moments_refresh();
+        }
+    }
+
     fn big_game_list(&self) -> Vec<pocket_ui::frozen::Game> {
+        let (started, reads) = (Instant::now(), pocket_ui::library::source_reads());
         let host = Path::new(super::host_bin()).exists();
+        let (states_ci, sources) = (std::cell::OnceCell::new(), std::cell::OnceCell::new());
         let mut games = Vec::new();
         for sys in self.systems.iter().filter(|s| !self.hidden.contains(&s.name)) {
             for g in &sys.games {
                 let (emulator, core) = self.route(sys, Some(&g.path), host);
                 // The moment of another game of this file name: a start won't continue it (`frozen_at_launch`), so no Resume.
-                if self.shared_moment_not_own(&sys.name, &g.path, &emulator) {
+                if self.shared_moment_not_own_with(&sys.name, &g.path, &emulator, &states_ci, &sources) {
                     continue;
                 }
                 let mark = self.recents.list.iter().find(|r| r.path == g.path).and_then(|r| r.frozen.clone());
                 games.push(pocket_ui::frozen::Game { system: sys.name.clone(), path: g.path.clone(), emulator, core, mark });
             }
         }
+        // On the start's way to its first frame: tests/big_shelf.rs holds it to a bound for a big card.
+        println!(
+            "easy: moment list of {} games made in {:.1} ms, {} source reads",
+            games.len(),
+            started.elapsed().as_secs_f64() * 1000.0,
+            pocket_ui::library::source_reads() - reads
+        );
         games
     }
 
@@ -406,6 +438,8 @@ impl App {
             // The normal game card, as in the other looks (`show_card`); B comes back here.
             Button::North => self.open_details(),
             Button::West => self.toggle_favorite(),
+            // SELECT: the search, on its release or after a hold (`select_key`; Easy has no game switcher).
+            Button::Select => self.select_key.pressed(Button::Select, self.select_alone_now(), Instant::now()),
             // B does nothing here, as B on any other Home: Quick settings are HOME's (`quick::Sys`).
             _ => {}
         }
@@ -665,13 +699,19 @@ impl App {
             self.text.draw(c, Face::Body, px, (c.w - w) / 2, line + step(56.0, px), pal().chalk, &said);
         }
         let word = if moment { "Continue" } else { "Play" };
-        // Easy shows three hints: what plays, the quick settings, Settings. Details, Favourite and the jump between
-        // systems are in the tour and the manual (`kit::at_most`); a TV remote's sheet still offers them all.
-        let mut hints = vec![("A", word), ("HOME", "Quick settings"), ("X", "Details"), ("Y", "Favourite"), ("START", "Settings")];
+        // Easy shows four hints: what plays, SELECT Search, the quick settings and Settings, its way out (`kit::EASY_LEAD`).
+        // Details, Favourite and the jump between systems are in the tour and the manual (`kit::at_most`); a TV remote's
+        // sheet still offers them all.
+        let mut hints = vec![("A", word), ("HOME", "Quick settings"), ("X", "Details"), ("Y", "Favourite")];
+        if self.search_works() {
+            hints.push(("SELECT", "Search"));
+        }
+        hints.push(("START", "Settings"));
         if self.big_jumps() {
             hints.push(("Up/Down", "Systems"));
         }
         let _three = pocket_ui::kit::at_most(pocket_ui::kit::EASY_HINTS);
+        let _lead = pocket_ui::kit::lead_ranks(pocket_ui::kit::EASY_LEAD);
         self.paint_hint_row(c, &hints);
     }
 

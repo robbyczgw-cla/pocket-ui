@@ -265,7 +265,8 @@ impl App {
         if self.covers_wait_for_gamelists() {
             return;
         }
-        let mut games = self.all_games();
+        // Not the RomM games that aren't on the card while their box art waits for their card (`App::art_games`).
+        let mut games = self.art_games();
         if games.is_empty() {
             return;
         }

@@ -1,12 +1,12 @@
 //! Android core pictures through the production GLES compositor.
 #[path = "platform/android_hw_render.rs"]
 mod android_hw_render;
-#[path = "../android/src/player_graphics.rs"]
+#[path = "../android/player/src/player_graphics.rs"]
 mod graphics;
-#[path = "../android/src/player_video.rs"]
+#[path = "../android/player/src/player_video.rs"]
 mod video;
 #[allow(dead_code)]
-#[path = "../android/src/picture.rs"]
+#[path = "../android/player/src/picture.rs"]
 mod picture;
 use glow::HasContext;
 use crate::{image::Image, touch::Area};
@@ -411,7 +411,7 @@ fn every_android_look_draws_linux_s_pixels() {
 /// The player has no picture shader of its own any more: the picture pass is `video_program`'s.
 #[test]
 fn the_player_has_no_picture_shader_of_its_own() {
-    let src = include_str!("../android/src/player_graphics.rs");
+    let src = include_str!("../android/player/src/player_graphics.rs");
     assert!(src.contains("video_program::Programs") && src.contains("video_program::prepare_texture"));
     for own in ["sourceHeight", "effect==", "uniform int effect", "sin(uv.y"] {
         assert!(!src.contains(own), "player_graphics.rs draws an effect of its own ({own})");
@@ -510,7 +510,7 @@ fn the_pause_menu_shows_the_paused_game_full_size_behind_its_rows_on_a_square_72
         }
     }
     // The player paints that area behind the menu, not the window's rectangle.
-    let player = include_str!("../android/src/player.rs");
+    let player = include_str!("../android/player/src/player.rs");
     let menu = player.find("(`paint_game_behind`, 225)").expect("the list menu's game behind its rows");
     let block = &player[menu..menu + 900];
     assert!(block.contains("zip(game_area)") && !block.contains("zip(game_rect)"), "the list menu must paint the game in its own pixels (`game_area`)");

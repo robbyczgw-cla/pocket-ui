@@ -28,12 +28,12 @@ ROM_SUFFIXES = {".gb", ".gbc", ".gba", ".nes", ".sfc", ".smc", ".md", ".gen", ".
                 ".v64", ".nds", ".sms", ".gg", ".pce", ".ws", ".wsc", ".ngp", ".ngc", ".lnx", ".a26", ".pbp", ".cso", ".rom",
                 ".cdi", ".gdi", ".m3u"}
 REQUIRED = ["classes.dex", "AndroidManifest.xml", "assets/cores.json", "assets/licences/LICENSE", "assets/licences/NOTICE.md",
-            "assets/licences/ANDROID-CORES.md", "assets/licences/RUST-LICENSES.txt", "assets/licences/PLAYER-RUST-LICENSES.txt",
+            "assets/licences/ANDROID-CORES.md", "assets/licences/HANDHELD-RUST-LICENSES.txt", "assets/licences/PLAYER-RUST-LICENSES.txt",
             "assets/licences/SOURCE-OFFER.txt", "assets/licences/CORES.tsv", "assets/core-channel.url",
             "assets/fonts/FusionPixel12-zh_hans-CJK.otf", "assets/fonts/NotoSansSC-Regular-CJK.otf",
             "assets/fonts/FusionPixel12-ja-CJK.otf", "assets/fonts/NotoSansJP-Regular-CJK.otf",
             "assets/fonts/Galmuri11-KSX1001.ttf", "assets/fonts/NotoSansKR-Regular-KSX1001.otf",
-            "lib/arm64-v8a/libpocket_android.so", "lib/arm64-v8a/libpocket_core_android.so"]
+            "lib/arm64-v8a/libpocket_handheld.so", "lib/arm64-v8a/libpocket_core_android.so"]
 PSP_REQUIRED = {"compat.ini", "font_atlas.zim", "ppge_atlas.zim", "flash0/font/ltn0.pgf", "vfpu/vfpu_sin_lut8192.dat"}
 # Pinned source assets whose suffix also names a ROM format: an RGBA texture and translator notes.
 # Modified files or another path remain forbidden.
@@ -183,7 +183,6 @@ def main(argv):
         stray = sorted(n for n in libs if n.endswith("_libretro.so") and n not in allowed_cores)
         (ok if not stray else fail)("no core library outside cores.json" if not stray else "libraries cores.json does not list: %s" % stray)
         app_libs = {
-            "lib/arm64-v8a/libpocket_android.so",
             "lib/arm64-v8a/libpocket_core_android.so",
             "lib/arm64-v8a/libpocket_handheld.so",
         }

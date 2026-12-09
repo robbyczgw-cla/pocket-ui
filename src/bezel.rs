@@ -9,8 +9,9 @@
 //!   Original designs, no logos or lettering. They never run off the screen: each side is as wide as
 //!   the space beside the picture allows, keeping a strip of true black at the panel edge.
 //! - **Frame packs** in `<data>/frames/<pack>/` (`pack.json` plus PNGs, see docs/FRAMES.md), for the
-//!   store. Auto uses the first installed pack (by folder name) that has a frame for the console,
-//!   otherwise the built-in one.
+//!   store, or a Batocera-style bezel set a player copies there (`<system>.png` beside a `<system>.info` that names
+//!   the screen's place, in the folder or its `systems/`, [`info_frame`]). Auto uses the first installed pack (by
+//!   folder name) that has a frame for the console, otherwise the built-in one.
 
 use std::path::{Path, PathBuf};
 
@@ -56,6 +57,68 @@ impl Bezel {
     }
 }
 
+/// An installed pack's frame as the picture's place sees it: the size of its picture and the hole in it, in its own
+/// pixels. A set made for a screen of the same shape fills that screen when the picture lies exactly on the hole.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PackWindow {
+    pub w: u32,
+    pub h: u32,
+    pub hole: Rect,
+}
+
+/// The pack frame `Layer::draw` uses for `system` on a `screen` (`find_pack_frame_in`), with the size of its picture
+/// from the PNG's header. None without one, or when the header can't be read.
+pub fn pack_window(dirs: &[PathBuf], system: &str, screen: (u32, u32)) -> Option<PackWindow> {
+    pack_window_at(dirs, system, screen).map(|(_, w)| w)
+}
+
+/// `pack_window` with the path of the frame's picture.
+fn pack_window_at(dirs: &[PathBuf], system: &str, screen: (u32, u32)) -> Option<(PathBuf, PackWindow)> {
+    let (path, hole) = find_pack_frame_in(dirs, system, screen)?;
+    let (w, h) = crate::image::png_size(&path)?;
+    (hole.x + hole.w <= w && hole.y + hole.h <= h).then_some((path, PackWindow { w, h, hole }))
+}
+
+/// Where the picture goes in a pack frame whose hole lies off the screen's centre, such as a set with the console's
+/// name in a band below the screen (`gba-640x480`: the hole is the top 427 rows of 640x480). The frame is stretched to
+/// the screen, and the hole with it; the picture goes into that window rather than the middle of the screen, so all of
+/// the band stays on the screen. Aspect fills the window in the game's shape, Integer and Integer, smaller take the
+/// largest whole step that fits it; the frame then stands centred on the screen. None when the hole is centred to within
+/// a pixel of the set's picture: the picture stays where Screen scaling puts it and never shrinks for the frame.
+pub fn pack_rect(pack: PackWindow, scaling: crate::video::Scaling, view_w: u32, view_h: u32, src_w: u32, src_h: u32, aspect: f32) -> Option<Rect> {
+    use crate::video::Scaling;
+    if !matches!(scaling, Scaling::Native | Scaling::IntegerSmaller | Scaling::Aspect) {
+        return None;
+    }
+    let (vw, vh) = (view_w.max(1) as f32, view_h.max(1) as f32);
+    let (sx, sy) = (vw / pack.w.max(1) as f32, vh / pack.h.max(1) as f32);
+    let (x0, x1) = ((pack.hole.x as f32 * sx).round(), ((pack.hole.x + pack.hole.w) as f32 * sx).round().min(vw));
+    let (y0, y1) = ((pack.hole.y as f32 * sy).round(), ((pack.hole.y + pack.hole.h) as f32 * sy).round().min(vh));
+    let (ww, wh) = (x1 - x0, y1 - y0);
+    // In the set's own pixels, so a set whose sides differ by a pixel counts as centred on every screen.
+    let centre_off = |at: u32, len: u32, total: u32| (at as f32 + len as f32 / 2.0 - total as f32 / 2.0).abs();
+    let off_centre = centre_off(pack.hole.x, pack.hole.w, pack.w).max(centre_off(pack.hole.y, pack.hole.h, pack.h));
+    if ww < 1.0 || wh < 1.0 || off_centre <= 1.0 {
+        return None;
+    }
+    let r = crate::video::dest_rect(scaling, ww as u32, wh as u32, src_w, src_h, aspect);
+    let (mut pw, mut ph) = (r.w as f32, r.h as f32);
+    // Aspect: a picture within a pixel of the window fills it, so the frame meets the screen's edges exactly.
+    if scaling == Scaling::Aspect {
+        if (ww - pw).abs() <= 1.0 {
+            pw = ww;
+        }
+        if (wh - ph).abs() <= 1.0 {
+            ph = wh;
+        }
+    }
+    // The frame grows with the picture, its hole on it: stand it centred on the screen.
+    let (fx, fy) = (pw / ww, ph / wh);
+    let x = ((vw - vw * fx) / 2.0 + x0 * fx).round().clamp(0.0, vw - pw);
+    let y = ((vh - vh * fy) / 2.0 + y0 * fy).round().clamp(0.0, vh - ph);
+    Some(Rect { x: x as u32, y: y as u32, w: pw as u32, h: ph as u32 })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Style {
     /// A dark screen lens with the LCD set into it, and a small power light.
@@ -95,6 +158,8 @@ pub enum Style {
     PortableTv,
     /// A faux-wood panel with a ribbed black band on top.
     Woodgrain,
+    /// Console and Picture first (`frames_v2.rs`): a look-alike of the console with its name, filling the screen.
+    V2(crate::frames_v2::Design),
 }
 
 /// A finish of one of the frames: parsed from its setting's value, unknown values are the first.
@@ -243,6 +308,8 @@ fn reach(style: Style) -> f32 {
         Style::Studio => 0.16,
         Style::PortableTv => 0.24,
         Style::Woodgrain => 0.2,
+        // Fills the screen; its own window decides where the picture goes (`frames_v2::console_rect`).
+        Style::V2(_) => 1.0,
     }
 }
 
@@ -303,6 +370,9 @@ pub(crate) fn noise(x: u32, y: u32) -> f32 {
 /// Draws a built-in frame at the viewport's size around `game`. `px` is output pixels per game
 /// pixel (the integer scale at Native). None when there is no room for a frame.
 pub fn generate(style: Style, view_w: u32, view_h: u32, game: Rect, px: f32) -> Option<Bezel> {
+    if let Style::V2(d) = style {
+        return crate::frames_v2::generate(d, view_w, view_h, game, px);
+    }
     let b = bands(style, view_w, view_h, game);
     if b.iter().cloned().fold(0.0, f32::max) < 6.0 {
         return None;
@@ -325,6 +395,7 @@ pub fn generate(style: Style, view_w: u32, view_h: u32, game: Rect, px: f32) -> 
         Style::Studio => Some(crate::frames_tv::studio(view_w, view_h, game, px, b)),
         Style::PortableTv => Some(crate::frames_tv::portable(view_w, view_h, game, px, b)),
         Style::Woodgrain => Some(crate::frames_tv::woodgrain(view_w, view_h, game, px, b)),
+        Style::V2(_) => None,
     }
 }
 
@@ -447,18 +518,131 @@ pub struct Pack {
     pub frames: Vec<PackFrame>,
 }
 
-/// The pack frame for `system` from the first pack (by folder name) in `frames_dir` that has one:
-/// (image path, hole).
-pub fn find_pack_frame(frames_dir: &Path, system: &str) -> Option<(PathBuf, Rect)> {
+/// The folders frame packs and bezel sets are read from, in this order: `frames` in pocket-ui's data folder (the store
+/// installs there, and pocket-ui makes it on start, `make_frames_dir`), then `frames` in the games folder beside `bios`,
+/// which a computer shows without hidden folders. A frame in the first folder wins over one in the second.
+pub fn frame_dirs(data_dir: &Path, bios_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![data_dir.join("frames")];
+    if let Some(games) = bios_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let beside_bios = games.join("frames");
+        if !dirs.contains(&beside_bios) {
+            dirs.push(beside_bios);
+        }
+    }
+    dirs
+}
+
+/// Makes `<data>/frames`, so a player who opens the card on a computer sees where bezel sets go. A card that can't be
+/// written (read only, full) just has no folder: nothing else depends on it.
+pub fn make_frames_dir(data_dir: &Path) {
+    let _ = std::fs::create_dir_all(data_dir.join("frames"));
+}
+
+/// The pack frame for `system` on a `screen` from the first of `dirs` (`frame_dirs`) that has one.
+pub fn find_pack_frame_in(dirs: &[PathBuf], system: &str, screen: (u32, u32)) -> Option<(PathBuf, Rect)> {
+    dirs.iter().find_map(|d| find_pack_frame(d, system, screen))
+}
+
+/// The pack frame for `system` on a `screen` (width, height) from the first pack (by folder name) in `frames_dir` that
+/// has one: (image path, hole). A folder with a `pack.json` is one of ours; any other is read as a Batocera-style set.
+pub fn find_pack_frame(frames_dir: &Path, system: &str, screen: (u32, u32)) -> Option<(PathBuf, Rect)> {
     let mut packs: Vec<PathBuf> = std::fs::read_dir(frames_dir).ok()?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
     packs.sort();
-    packs.into_iter().find_map(|dir| {
-        let pack: Pack = serde_json::from_slice(&std::fs::read(dir.join("pack.json")).ok()?).ok()?;
-        let f = pack.frames.into_iter().find(|f| f.systems.iter().any(|s| s == system))?;
-        let [x, y, w, h] = f.hole;
-        // Only plain file names: a pack can't point outside its own folder.
-        (w > 0 && h > 0 && !f.image.contains('/') && !f.image.contains("..")).then(|| (dir.join(&f.image), Rect { x, y, w, h }))
+    packs.into_iter().find_map(|dir| match std::fs::read(dir.join("pack.json")) {
+        Ok(bytes) => {
+            let pack: Pack = serde_json::from_slice(&bytes).ok()?;
+            let f = pack.frames.into_iter().find(|f| f.systems.iter().any(|s| s == system))?;
+            let [x, y, w, h] = f.hole;
+            // Only plain file names: a pack can't point outside its own folder.
+            (w > 0 && h > 0 && !f.image.contains('/') && !f.image.contains("..")).then(|| (dir.join(&f.image), Rect { x, y, w, h }))
+        }
+        Err(_) => info_frame(&dir, system, screen),
     })
+}
+
+/// The screen shapes a Batocera-style set may have a frame for, by the suffix of its file names (`gba-4_3.png`).
+const INFO_SHAPES: [(&str, f32); 4] = [("4_3", 4.0 / 3.0), ("3_2", 1.5), ("1_1", 1.0), ("16_9", 16.0 / 9.0)];
+
+/// The names such a set may give our console: ours first, then the one Batocera uses where it differs.
+fn info_names(system: &str) -> Vec<&str> {
+    let other = match system {
+        "gbh" => "gb",
+        "gbch" => "gbc",
+        "gbah" | "gbav" => "gba",
+        "ggh" => "gamegear",
+        "famicom" | "nesh" => "nes",
+        "sfc" | "snesh" => "snes",
+        "genesis" | "genh" | "megadriveh" | "megadrive-japan" => "megadrive",
+        "tg16" => "pcengine",
+        "tg16cd" => "pcenginecd",
+        "megacd" => "segacd",
+        "atarilynx" => "lynx",
+        "wonderswan" => "wswan",
+        "wonderswancolor" => "wswanc",
+        "sg-1000" => "sg1000",
+        "pico-8" => "pico8",
+        "tic-80" => "tic80",
+        _ => system,
+    };
+    if other == system { vec![system] } else { vec![system, other] }
+}
+
+/// A Batocera-style bezel for `system` in `dir` or its `systems/` folder: `<name>-<w>x<h>.png` made for exactly this
+/// screen (`gba-640x480.png`), else `<name>-<shape>.png` for the shape nearest the screen's, else `<name>.png`, each with
+/// its `.info` beside it. The `.info` is JSON: the size it was made for (`width`, `height`) and how far the screen lies
+/// from each edge (`top`, `left`, `bottom`, `right`); the hole is that, in the PNG's own pixels. Names are made here from
+/// our console ids, never taken from the folder, so nothing outside it is read.
+pub fn info_frame(dir: &Path, system: &str, screen: (u32, u32)) -> Option<(PathBuf, Rect)> {
+    let nearest = info_shape(screen);
+    let (w, h) = screen;
+    let names = info_names(system);
+    let dirs = [dir.join("systems"), dir.to_path_buf()];
+    // The screen's exact size in either folder first, then its shape, then the plain one.
+    let exact = names.iter().map(|n| format!("{n}-{w}x{h}"));
+    let shaped = names.iter().map(|n| format!("{n}-{nearest}"));
+    let plain = names.iter().map(|n| n.to_string());
+    exact.chain(shaped).chain(plain).find_map(|stem| dirs.iter().find_map(|d| info_hole(&d.join(format!("{stem}.png")), &d.join(format!("{stem}.info")))))
+}
+
+/// The shape suffix nearest a screen's (`4_3` for 640x480 and 1024x768, `1_1` for 720x720, `16_9` for a TV).
+pub fn info_shape((w, h): (u32, u32)) -> &'static str {
+    let shape = w.max(1) as f32 / h.max(1) as f32;
+    INFO_SHAPES.iter().min_by(|a, b| (a.1 - shape).abs().total_cmp(&(b.1 - shape).abs())).map_or("4_3", |s| s.0)
+}
+
+/// An `.info` is a few lines of JSON: anything larger is not one, and isn't read.
+const INFO_MAX: u64 = 16 << 10;
+
+fn info_hole(png: &Path, info: &Path) -> Option<(PathBuf, Rect)> {
+    #[derive(serde::Deserialize)]
+    struct Info {
+        width: f64,
+        height: f64,
+        #[serde(default)]
+        top: f64,
+        #[serde(default)]
+        left: f64,
+        #[serde(default)]
+        bottom: f64,
+        #[serde(default)]
+        right: f64,
+    }
+    // Plain files only (a pipe would wait for a writer forever), and an .info of a sensible size.
+    let plain = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file());
+    if !plain(png) || !std::fs::metadata(info).is_ok_and(|m| m.is_file() && m.len() <= INFO_MAX) {
+        return None;
+    }
+    let i: Info = serde_json::from_slice(&std::fs::read(info).ok()?).ok()?;
+    let (w, h) = crate::image::png_size(png)?;
+    let ok = |v: f64| v.is_finite() && v >= 0.0;
+    if !(i.width > 0.0 && i.height > 0.0 && [i.width, i.height, i.top, i.left, i.bottom, i.right].into_iter().all(ok)) {
+        return None;
+    }
+    // Both edges rounded, the size their difference: a scaled edge never pushes the hole past the picture.
+    let (sx, sy) = (w as f64 / i.width, h as f64 / i.height);
+    let (x0, x1) = ((i.left * sx).round(), (w as f64 - i.right * sx).round());
+    let (y0, y1) = ((i.top * sy).round(), (h as f64 - i.bottom * sy).round());
+    (x1 - x0 >= 1.0 && y1 - y0 >= 1.0 && x1 <= w as f64 && y1 <= h as f64).then(|| (png.to_path_buf(), Rect { x: x0 as u32, y: y0 as u32, w: (x1 - x0) as u32, h: (y1 - y0) as u32 }))
 }
 
 /// A PNG as premultiplied RGBA (grey, RGB, palette and 16-bit are converted).
@@ -651,14 +835,17 @@ type Job = (Source, std::sync::mpsc::Receiver<Option<std::sync::Arc<Bezel>>>, st
 /// drawn before, else drawn and kept there.
 pub struct Layer {
     system: String,
-    frames_dir: PathBuf,
+    /// Where frame packs and bezel sets are read from, in order (`frame_dirs`).
+    frames_dirs: Vec<PathBuf>,
     program: Option<(glow::Program, Option<glow::UniformLocation>, Option<glow::UniformLocation>)>,
     texture: Option<glow::Texture>,
     loaded: Option<Source>,
     /// Size and hole of what is in the texture; None when the source has nothing to draw.
     bezel: Option<(u32, u32, Rect)>,
-    /// The pack frame for this console, looked up once.
-    pack: Option<Option<(PathBuf, Rect)>>,
+    /// The pack frame for this console, looked up once per screen size (a set may have a frame for the exact size, so a
+    /// TV switched on, or another size of the same shape, asks again); None inside when there is none or its picture
+    /// couldn't be read.
+    pack: Option<((u32, u32), Option<(PathBuf, Rect)>)>,
     /// The frame's power light, what it shows now, and the clock that decides (made on first use).
     led: Option<(crate::frame_led::Led, Option<crate::frame_led::Look>)>,
     clock: Option<crate::frame_led::Clock>,
@@ -673,13 +860,18 @@ pub struct Layer {
     origin: (i32, i32),
     /// Why the frame shader did not compile (the GL log), for a caller that has no stderr (Android's player logs it).
     pub shader_error: Option<String>,
+    /// The pack frames the picture's place was asked about (`pack_window`), by screen size, with their pictures.
+    windows: std::cell::RefCell<Vec<((u32, u32), Option<(PathBuf, PackWindow)>)>>,
+    /// A pack picture that turned out unreadable when it was loaded: the built-in frame is drawn instead, and the
+    /// picture stays where Screen scaling puts it.
+    unreadable: Option<PathBuf>,
 }
 
 impl Layer {
     pub fn new() -> Self {
         Layer {
             system: String::new(),
-            frames_dir: PathBuf::new(),
+            frames_dirs: Vec::new(),
             program: None,
             texture: None,
             loaded: None,
@@ -693,6 +885,8 @@ impl Layer {
             cache: None,
             origin: (0, 0),
             shader_error: None,
+            windows: std::cell::RefCell::new(Vec::new()),
+            unreadable: None,
         }
     }
 
@@ -712,12 +906,34 @@ impl Layer {
         std::mem::replace(&mut self.asynchronous, on)
     }
 
-    /// The console being played and where frame packs are installed.
-    pub fn set_source(&mut self, system: &str, frames_dir: &Path) {
+    /// The console being played and the folders frame packs are read from, in order (`frame_dirs`).
+    pub fn set_source(&mut self, system: &str, frames_dirs: &[PathBuf]) {
         self.system = system.to_string();
-        self.frames_dir = frames_dir.to_path_buf();
+        self.frames_dirs = frames_dirs.to_vec();
         self.pack = None;
         self.loaded = None;
+        self.windows.borrow_mut().clear();
+        self.unreadable = None;
+    }
+
+    /// The pack frame Auto draws for this console on a `screen` (`bezel::pack_window`), so the picture can be placed in
+    /// its hole (`pack_rect`). Looked up once per screen size. None when there is none, or when its picture couldn't be
+    /// read: the built-in frame is drawn then, around a picture placed as without a pack.
+    pub fn pack_window(&self, screen: (u32, u32)) -> Option<PackWindow> {
+        let mut seen = self.windows.borrow_mut();
+        let found = match seen.iter().find(|(s, _)| *s == screen) {
+            Some((_, found)) => found.clone(),
+            None => {
+                let found = pack_window_at(&self.frames_dirs, &self.system, screen);
+                // The screen and a preview or two: a handful of sizes at most.
+                if seen.len() >= 4 {
+                    seen.remove(0);
+                }
+                seen.push((screen, found.clone()));
+                found
+            }
+        };
+        found.filter(|(path, _)| self.unreadable.as_ref() != Some(path)).map(|(_, w)| w)
     }
 
     /// The console being played.
@@ -743,11 +959,14 @@ impl Layer {
                 }
             }
         }
-        if self.pack.is_none() {
-            self.pack = Some(find_pack_frame(&self.frames_dir, &self.system));
+        // Packs only for Auto.
+        let screen = (view_w, view_h);
+        if fixed.is_none() {
+            self.pack_frame(screen);
         }
         let builtin = |style| Source::Builtin { style, view: (view_w, view_h), game, px_milli: (px * 1000.0) as u32 };
-        let source = match (fixed, self.pack.as_ref().and_then(|p| p.as_ref())) {
+        let found = self.pack.as_ref().and_then(|(_, p)| p.as_ref());
+        let source = match (fixed, found) {
             (Some(style), _) => builtin(style),
             (None, Some((path, _))) => Source::Pack(path.clone()),
             (None, None) => builtin(style_for(&self.system)),
@@ -755,12 +974,19 @@ impl Layer {
         if self.loaded.as_ref() != Some(&source) {
             let recipe = match &source {
                 Source::Pack(path) => {
-                    let hole = self.pack.as_ref().and_then(|p| p.as_ref()).map(|(_, h)| *h).unwrap();
+                    let hole = self.pack.as_ref().and_then(|(_, p)| p.as_ref()).map(|(_, h)| *h).unwrap();
                     crate::frame_cache::Recipe::Pack { path: path.clone(), hole }
                 }
                 Source::Builtin { style, .. } => crate::frame_cache::Recipe::Builtin { style: *style, view: (view_w, view_h), game, px },
             };
             let Some(image) = self.prepare(&source, recipe) else { return false };
+            // A pack picture that couldn't be read (a damaged PNG): the console's built-in frame instead, not black bands.
+            if image.is_none() && matches!(source, Source::Pack(_)) {
+                self.unreadable = if let Source::Pack(path) = &source { Some(path.clone()) } else { None };
+                eprintln!("bezel: the pack's picture can't be read, the built-in frame instead");
+                self.pack = Some((screen, None));
+                return self.draw(gl, view_w, view_h, game, px, fixed);
+            }
             let t0 = std::time::Instant::now();
             self.upload(gl, image.as_deref(), matches!(source, Source::Pack(_)));
             self.led = image.as_ref().and_then(|b| b.led.clone()).map(|l| (l, None));
@@ -775,6 +1001,15 @@ impl Layer {
             draw_around_at(gl, view_w, view_h, game, self.origin);
         }
         true
+    }
+
+    /// The installed pack's frame for this console on a `screen` of that many pixels, looked up again only when the
+    /// size changes.
+    fn pack_frame(&mut self, screen: (u32, u32)) -> Option<&(PathBuf, Rect)> {
+        if self.pack.as_ref().is_none_or(|(s, _)| *s != screen) {
+            self.pack = Some((screen, find_pack_frame_in(&self.frames_dirs, &self.system, screen)));
+        }
+        self.pack.as_ref().and_then(|(_, p)| p.as_ref())
     }
 
     /// The frame for `source`: from the cache or drawn, here or on a thread (`set_async`). None while a thread is
@@ -936,6 +1171,34 @@ impl Default for Layer {
 mod tests {
     use super::*;
     use crate::testutil::TestDir;
+
+    /// A Console frame takes tens of milliseconds to draw (more on a handheld's slower cores). At a game's start the layer
+    /// draws on a thread (`set_async`, which pocket-core turns on before the first frame): asking for the frame returns at
+    /// once without one, so the game's first frame never waits for it; the frame arrives from the thread a moment later.
+    #[test]
+    fn a_console_frame_never_holds_up_the_first_frame() {
+        use std::time::{Duration, Instant};
+        let mut layer = Layer::new();
+        layer.cache = Some(None); // no cache: the frame is drawn, the slow case
+        layer.set_async(true);
+        let d = crate::frames_v2::design(crate::frames_v2::Variant::Console, "gba", Default::default());
+        let game = crate::frames_v2::console_rect(d, crate::video::Scaling::Native, 1920, 1080, 240, 160, 1.5);
+        let (style, px) = (Style::V2(d), game.h as f32 / 160.0);
+        let source = Source::Builtin { style, view: (1920, 1080), game, px_milli: (px * 1000.0) as u32 };
+        let recipe = || crate::frame_cache::Recipe::Builtin { style, view: (1920, 1080), game, px };
+        let asked = Instant::now();
+        assert!(layer.prepare(&source, recipe()).is_none(), "the first ask hands the drawing to a thread");
+        assert!(asked.elapsed() < Duration::from_millis(50), "asking took {:?}", asked.elapsed());
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let frame = loop {
+            if let Some(got) = layer.prepare(&source, recipe()) {
+                break got;
+            }
+            assert!(Instant::now() < deadline, "the frame never came from the thread");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(frame.is_some_and(|b| b.hole == game), "the thread's frame is the one asked for");
+    }
 
     const GBA_5X: Rect = Rect { x: 20, y: 140, w: 1200, h: 800 };
     const GB_7X: Rect = Rect { x: 60, y: 36, w: 1120, h: 1008 };
@@ -1376,6 +1639,152 @@ mod tests {
         assert_eq!((BrickColour::parse(""), SlimFinish::parse("x"), ClamFinish::parse("flame"), SwanFinish::parse("skeleton"), WatchFinish::parse("silver")), (BrickColour::Grey, SlimFinish::Silver, ClamFinish::FlameRed, SwanFinish::Skeleton, WatchFinish::Silver));
     }
 
+    /// A blank RGBA PNG of `w` x `h` at `path`.
+    fn blank_png(path: &Path, w: u32, h: u32) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path).unwrap()), w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&vec![0u8; (w * h * 4) as usize]).unwrap();
+    }
+
+    /// A Batocera-style set copied into the frames folder: Auto finds the frame for the console and the screen's shape
+    /// (`gba-4_3` on a 640x480 screen, `-1_1` on 720x720), else the plain one, under our name or Batocera's (`lynx`), and
+    /// its hole comes from the `.info` in the PNG's own pixels. A broken or impossible `.info` gives no frame.
+    #[test]
+    fn batocera_style_sets_are_found_by_console_and_screen_shape() {
+        let dir = TestDir::new("frames-info");
+        let set = dir.join("knulli/systems");
+        blank_png(&set.join("gba-4_3.png"), 1024, 768);
+        std::fs::write(set.join("gba-4_3.info"), r#"{"width":1024,"height":768,"top":0,"left":0,"bottom":84,"right":0,"opacity":1,"messagex":0.22,"messagey":0.12}"#).unwrap();
+        blank_png(&set.join("gba-1_1.png"), 720, 720);
+        std::fs::write(set.join("gba-1_1.info"), r#"{"width":1440,"height":1440,"top":240,"left":0,"bottom":240,"right":0}"#).unwrap();
+        blank_png(&set.join("lynx.png"), 640, 480);
+        std::fs::write(set.join("lynx.info"), r#"{"width":640,"height":480,"top":36,"left":0,"bottom":36,"right":0}"#).unwrap();
+        let found = |sys: &str, screen| find_pack_frame(&dir, sys, screen);
+        assert_eq!(found("gba", (640, 480)), Some((set.join("gba-4_3.png"), Rect { x: 0, y: 0, w: 1024, h: 684 })));
+        assert_eq!(found("gbah", (1024, 768)).map(|f| f.0), Some(set.join("gba-4_3.png")), "our variant ids read Batocera's");
+        // Made for 1440x1440, saved at 720x720: the hole in the PNG's pixels.
+        assert_eq!(found("gba", (720, 720)), Some((set.join("gba-1_1.png"), Rect { x: 0, y: 120, w: 720, h: 480 })));
+        assert_eq!(found("gba", (1920, 1080)), None, "no 16:9 frame and no plain one");
+        assert_eq!(found("atarilynx", (1240, 1080)), Some((set.join("lynx.png"), Rect { x: 0, y: 36, w: 640, h: 408 })));
+        assert_eq!(found("snes", (640, 480)), None);
+        // Broken: not JSON, an edge larger than the picture, a missing PNG.
+        std::fs::write(set.join("lynx.info"), "width=640").unwrap();
+        assert_eq!(found("atarilynx", (640, 480)), None);
+        std::fs::write(set.join("lynx.info"), r#"{"width":640,"height":480,"top":300,"bottom":300}"#).unwrap();
+        assert_eq!(found("atarilynx", (640, 480)), None);
+        std::fs::remove_file(set.join("gba-4_3.png")).unwrap();
+        assert_eq!(found("gba", (640, 480)), None);
+        // The shape's own file in the folder itself beats a plain one in systems/.
+        blank_png(&set.join("snes.png"), 640, 480);
+        std::fs::write(set.join("snes.info"), r#"{"width":640,"height":480}"#).unwrap();
+        blank_png(&dir.join("knulli/snes-4_3.png"), 640, 480);
+        std::fs::write(dir.join("knulli/snes-4_3.info"), r#"{"width":640,"height":480,"left":32,"right":32}"#).unwrap();
+        assert_eq!(found("snes", (640, 480)).map(|f| f.0), Some(dir.join("knulli/snes-4_3.png")));
+        assert_eq!(found("snes", (720, 720)), Some((set.join("snes.png"), Rect { x: 0, y: 0, w: 640, h: 480 })), "no 1:1 file: the plain one");
+        // Edges scaled to a smaller PNG: rounded each, the hole never past the picture (1280 wide made, 640 saved).
+        blank_png(&set.join("gb.png"), 640, 480);
+        std::fs::write(set.join("gb.info"), r#"{"width":1280,"height":960,"left":1,"right":0,"top":3,"bottom":0}"#).unwrap();
+        assert_eq!(found("gb", (640, 480)), Some((set.join("gb.png"), Rect { x: 1, y: 2, w: 639, h: 478 })));
+        // A file far too big to be an .info is not read.
+        std::fs::write(set.join("gb.info"), vec![b' '; 20 << 10]).unwrap();
+        assert_eq!(found("gb", (640, 480)), None);
+        // A folder where the .info should be is no .info.
+        std::fs::remove_file(set.join("gb.info")).unwrap();
+        std::fs::create_dir(set.join("gb.info")).unwrap();
+        assert_eq!(found("gb", (640, 480)), None);
+        assert_eq!((info_shape((640, 480)), info_shape((1024, 768)), info_shape((720, 480)), info_shape((720, 720)), info_shape((1920, 1080)), info_shape((1240, 1080))), ("4_3", "4_3", "3_2", "1_1", "16_9", "1_1"));
+        // A pack of ours (pack.json) earlier by name still comes first.
+        std::fs::create_dir_all(dir.join("a-ours")).unwrap();
+        std::fs::write(dir.join("a-ours/pack.json"), r#"{"name":"Ours","frames":[{"systems":["gba"],"image":"gba.png","hole":[1,2,3,4]}]}"#).unwrap();
+        assert_eq!(found("gba", (720, 720)).map(|f| f.1), Some(Rect { x: 1, y: 2, w: 3, h: 4 }));
+    }
+
+    /// A bezel set copied on a computer into `roms/frames/`, right beside `roms/bios/` (the data folder is hidden there),
+    /// gives the console its bezel; a set in the data folder's `frames` for the same console wins, and one there for
+    /// another console doesn't hide the games folder's. The data folder's `frames` is made on start, and a card that
+    /// can't take it is no error.
+    #[test]
+    fn bezel_sets_beside_bios_are_found_and_the_data_folder_wins() {
+        let root = TestDir::new("frames-dirs");
+        let (data, bios) = (root.join("config/pocket-ui"), root.join("roms/bios"));
+        std::fs::create_dir_all(&bios).unwrap();
+        make_frames_dir(&data);
+        assert!(data.join("frames").is_dir(), "the data folder's frames folder is made");
+        let dirs = frame_dirs(&data, &bios);
+        let found = |sys: &str| find_pack_frame_in(&dirs, sys, (640, 480)).map(|f| f.0);
+        assert_eq!(found("gba"), None, "nothing copied yet: the built-in frame");
+        let card = root.join("roms/frames/my-bezels/systems");
+        blank_png(&card.join("gba-4_3.png"), 640, 480);
+        std::fs::write(card.join("gba-4_3.info"), r#"{"width":640,"height":480,"top":40,"bottom":40}"#).unwrap();
+        blank_png(&card.join("snes.png"), 640, 480);
+        std::fs::write(card.join("snes.info"), r#"{"width":640,"height":480,"left":64,"right":64}"#).unwrap();
+        assert_eq!(found("gba"), Some(card.join("gba-4_3.png")), "a set beside bios is read");
+        let ours = data.join("frames/night/systems");
+        blank_png(&ours.join("gba.png"), 640, 480);
+        std::fs::write(ours.join("gba.info"), r#"{"width":640,"height":480,"top":10,"bottom":10}"#).unwrap();
+        assert_eq!(found("gba"), Some(ours.join("gba.png")), "the data folder's set wins for its console");
+        assert_eq!(found("snes"), Some(card.join("snes.png")), "and doesn't hide the games folder's other consoles");
+        // A file where the folder would go (a card that can't take it): no folder, no panic, the games folder still read.
+        let blocked = root.join("blocked");
+        std::fs::write(&blocked, b"").unwrap();
+        make_frames_dir(&blocked);
+        assert_eq!(find_pack_frame_in(&frame_dirs(&blocked, &bios), "snes", (640, 480)).map(|f| f.0), Some(card.join("snes.png")));
+    }
+
+    /// Sets made for one handheld name their files by its exact screen size (`gba-640x480`, `gba-720x720`): that file
+    /// beats the shape's and the plain one on that screen, and a screen of another size falls back to the shape's.
+    /// The `.info` such sets ship carries extra fields (`opacity`, `messagex`) and zero edges.
+    #[test]
+    fn bezel_sets_with_exact_screen_sizes_in_the_name_are_found() {
+        let dir = TestDir::new("frames-res");
+        let set = dir.join("noninteger-grids/systems");
+        blank_png(&set.join("gba-640x480.png"), 640, 480);
+        std::fs::write(set.join("gba-640x480.info"), r#"{"width":640,"height":480,"top":0,"left":0,"bottom":53,"right":0,"opacity":1,"messagex":0.220000,"messagey":0.120000}"#).unwrap();
+        blank_png(&set.join("gba-720x720.png"), 720, 720);
+        std::fs::write(set.join("gba-720x720.info"), r#"{"width":720,"height":720,"top":120,"left":0,"bottom":120,"right":0,"opacity":1,"messagex":0.22,"messagey":0.12}"#).unwrap();
+        blank_png(&set.join("gba-4_3.png"), 1024, 768);
+        std::fs::write(set.join("gba-4_3.info"), r#"{"width":1024,"height":768,"top":0,"left":0,"bottom":0,"right":0}"#).unwrap();
+        blank_png(&set.join("gba.png"), 640, 480);
+        std::fs::write(set.join("gba.info"), r#"{"width":640,"height":480}"#).unwrap();
+        blank_png(&set.join("gbc-640x480.png"), 640, 480);
+        std::fs::write(set.join("gbc-640x480.info"), r#"{"width":640,"height":480,"top":0,"left":53,"bottom":0,"right":54,"opacity":1,"messagex":0.22,"messagey":0.12}"#).unwrap();
+        let found = |sys: &str, screen| find_pack_frame(&dir, sys, screen);
+        assert_eq!(found("gba", (640, 480)), Some((set.join("gba-640x480.png"), Rect { x: 0, y: 0, w: 640, h: 427 })), "the exact size beats gba-4_3 and gba");
+        assert_eq!(found("gbah", (640, 480)).map(|f| f.0), Some(set.join("gba-640x480.png")), "our variant ids read the set's name");
+        assert_eq!(found("gba", (720, 720)), Some((set.join("gba-720x720.png"), Rect { x: 0, y: 120, w: 720, h: 480 })));
+        assert_eq!(found("gba", (1024, 768)).map(|f| f.0), Some(set.join("gba-4_3.png")), "another 4:3 size: the shape's file");
+        assert_eq!(found("gbc", (640, 480)), Some((set.join("gbc-640x480.png"), Rect { x: 53, y: 0, w: 533, h: 480 })));
+        assert_eq!(found("gbc", (720, 720)), None, "only a 640x480 file: nothing for another screen");
+        std::fs::remove_file(set.join("gba-4_3.png")).unwrap();
+        assert_eq!(found("gba", (1024, 768)).map(|f| f.0), Some(set.join("gba.png")), "no shape file: the plain one");
+        // The exact size in the folder itself still beats the shape's in systems/.
+        blank_png(&set.join("snes-4_3.png"), 640, 480);
+        std::fs::write(set.join("snes-4_3.info"), r#"{"width":640,"height":480}"#).unwrap();
+        blank_png(&dir.join("noninteger-grids/snes-640x480.png"), 640, 480);
+        std::fs::write(dir.join("noninteger-grids/snes-640x480.info"), r#"{"width":640,"height":480,"left":32,"right":32}"#).unwrap();
+        assert_eq!(found("snes", (640, 480)).map(|f| f.0), Some(dir.join("noninteger-grids/snes-640x480.png")));
+    }
+
+    /// A game on a 640x480 screen, then on 1024x768 (the same 4:3 shape, another size: an external screen): the frame
+    /// made for the new size is used, not the one kept from the first.
+    #[test]
+    fn a_new_screen_size_of_the_same_shape_looks_for_its_own_frame() {
+        let dir = TestDir::new("frames-layer");
+        let set = dir.join("grids/systems");
+        for (w, h) in [(640, 480), (1024, 768)] {
+            blank_png(&set.join(format!("gba-{w}x{h}.png")), w, h);
+            std::fs::write(set.join(format!("gba-{w}x{h}.info")), format!(r#"{{"width":{w},"height":{h},"bottom":53}}"#)).unwrap();
+        }
+        let mut layer = Layer::new();
+        layer.set_source("gba", &[dir.to_path_buf()]);
+        let mut frame = |screen| layer.pack_frame(screen).map(|f| f.0.clone());
+        assert_eq!(frame((640, 480)), Some(set.join("gba-640x480.png")));
+        assert_eq!(frame((1024, 768)), Some(set.join("gba-1024x768.png")));
+        assert_eq!(frame((640, 480)), Some(set.join("gba-640x480.png")));
+    }
+
     #[test]
     fn packs_round_trip_and_are_found_by_console() {
         let dir = TestDir::new("frames");
@@ -1384,10 +1793,10 @@ mod tests {
         // An earlier pack (by name) without a gbc frame does not hide it.
         std::fs::create_dir_all(dir.join("a-other")).unwrap();
         std::fs::write(dir.join("a-other/pack.json"), r#"{"name":"Other","frames":[{"systems":["nes"],"image":"nes.png","hole":[1,2,3,4]}]}"#).unwrap();
-        let (path, hole) = find_pack_frame(&dir, "gbc").expect("found");
+        let (path, hole) = find_pack_frame(&dir, "gbc", (1240, 1080)).expect("found");
         assert_eq!((path, hole), (dir.join("b-test/gbc.png"), GB_7X));
-        assert_eq!(find_pack_frame(&dir, "nes").map(|f| f.1), Some(Rect { x: 1, y: 2, w: 3, h: 4 }));
-        assert!(find_pack_frame(&dir, "snes").is_none());
+        assert_eq!(find_pack_frame(&dir, "nes", (1240, 1080)).map(|f| f.1), Some(Rect { x: 1, y: 2, w: 3, h: 4 }));
+        assert!(find_pack_frame(&dir, "snes", (1240, 1080)).is_none());
         // Premultiplied → straight → premultiplied comes back within rounding.
         let (w, h, rgba) = load_png_rgba(&dir.join("b-test/gbc.png")).unwrap();
         assert_eq!((w, h), (1240, 1080));
@@ -1395,6 +1804,100 @@ mod tests {
         assert!(max_err <= 1, "{max_err}");
         // Image names can't leave the pack's folder.
         std::fs::write(dir.join("a-other/pack.json"), r#"{"name":"Bad","frames":[{"systems":["snes"],"image":"../x.png","hole":[0,0,1,1]}]}"#).unwrap();
-        assert!(find_pack_frame(&dir, "snes").is_none());
+        assert!(find_pack_frame(&dir, "snes", (1240, 1080)).is_none());
+    }
+
+    /// A bezel set with `<system>.png` (`w`x`h`, the frame red and opaque, the hole clear) and its `.info`, in the set's
+    /// `systems/` folder.
+    fn info_set(dir: &Path, system: &str, (w, h): (u32, u32), info: &str) {
+        blank_png(&dir.join(format!("grids/systems/{system}.png")), w, h);
+        std::fs::write(dir.join(format!("grids/systems/{system}.info")), info).unwrap();
+    }
+
+    const SCREENS: [(u32, u32); 6] = [(640, 480), (1280, 960), (1024, 768), (720, 720), (1240, 1080), (1920, 1080)];
+
+    /// Where Auto puts a GBA picture with these Picture settings (`scaling`, Screen frame) on a `screen`, and where the
+    /// frame goes around it (`Bezel::placement` of the set's 640x480 picture with `hole`).
+    fn gba_on(dirs: &[PathBuf], pairs: &[(&str, &str)], screen: (u32, u32), hole: Rect) -> (Rect, (f32, f32, f32, f32)) {
+        let mut v = crate::video::VideoSettings::default();
+        for (k, val) in pairs {
+            assert!(v.set(k, val));
+        }
+        let r = v.placing_on("gba", dirs, screen).rect(screen.0, screen.1, 240, 160, 1.5);
+        (r, Bezel::new(640, 480, Vec::new(), hole).placement(r))
+    }
+
+    /// A set whose screen sits off the middle (made for 640x480 handhelds: the name "GAME BOY ADVANCE" in a 53-row band
+    /// below the game, `"bottom":53`): Auto puts the picture in the frame's window instead of the middle of the screen,
+    /// so the whole band stays on the screen and no black strip opens above the game. On every screen and with every
+    /// Screen scaling that shows a frame; the picture keeps its shape, and Integer its whole step.
+    #[test]
+    fn a_frame_with_its_screen_off_the_middle_stays_whole_on_the_screen() {
+        let dir = TestDir::new("frames-offcentre");
+        info_set(&dir, "gba", (640, 480), r#"{"width":640,"height":480,"top":0,"left":0,"bottom":53,"right":0}"#);
+        let dirs = [dir.to_path_buf()];
+        let hole = Rect { x: 0, y: 0, w: 640, h: 427 };
+        let aspect = [("frame", "auto"), ("scaling", "aspect")];
+        assert_eq!(gba_on(&dirs, &aspect, (640, 480), hole), (hole, (0.0, 0.0, 640.0, 480.0)), "the game on top, the band below it, all on the screen");
+        assert_eq!(gba_on(&dirs, &aspect, (1280, 960), hole), (Rect { x: 0, y: 0, w: 1280, h: 854 }, (0.0, 0.0, 1280.0, 960.0)));
+        // Integer: GBA 2x, as without the set, and the frame (picture and band) centred on the screen.
+        let (r, (_, fy, _, fh)) = gba_on(&dirs, &[("frame", "auto"), ("scaling", "native")], (640, 480), hole);
+        assert_eq!(r, Rect { x: 80, y: 60, w: 480, h: 320 });
+        assert!((fy - (480.0 - (fy + fh))).abs() <= 1.0, "as much black above the frame as below: {fy} {fh}");
+        for screen in SCREENS {
+            let (vw, vh) = (screen.0 as f32, screen.1 as f32);
+            for scaling in ["native", "integer-smaller", "aspect"] {
+                let (r, (fx, fy, fw, fh)) = gba_on(&dirs, &[("frame", "auto"), ("scaling", scaling)], screen, hole);
+                let at = format!("{scaling} on {}x{}: picture {r:?}, frame {fx},{fy} {fw}x{fh}", screen.0, screen.1);
+                assert!(fx >= -0.5 && fy >= -0.5 && fx + fw <= vw + 0.5 && fy + fh <= vh + 0.5, "the whole frame on the screen, {at}");
+                assert!(r.x + r.w <= screen.0 && r.y + r.h <= screen.1, "{at}");
+                assert!((r.w as f32 / r.h as f32 - 1.5).abs() < 0.01, "the game's shape, {at}");
+                if scaling != "aspect" {
+                    assert_eq!(r.h % 160, 0, "a whole step, {at}");
+                }
+            }
+        }
+    }
+
+    /// The picture stays exactly where Screen scaling puts it, never smaller: with a set whose screen is centred (within
+    /// a pixel, as the Game Boy Color's 53 and 54 columns at the sides; or a frame round all four sides), with no set,
+    /// with Screen frame off or a built-in frame, with Fullscreen, and when the set's picture can't be read.
+    #[test]
+    fn a_centred_frame_or_none_leaves_the_picture_where_screen_scaling_puts_it() {
+        let dir = TestDir::new("frames-centred");
+        info_set(&dir, "gbc", (640, 480), r#"{"width":640,"height":480,"top":0,"left":53,"bottom":0,"right":54}"#);
+        info_set(&dir, "snes", (640, 480), r#"{"width":640,"height":480,"top":40,"left":40,"bottom":40,"right":40}"#);
+        info_set(&dir, "gba", (640, 480), r#"{"width":640,"height":480,"bottom":53}"#);
+        // Not a PNG at all, beside a good .info: no frame from it.
+        info_set(&dir, "nes", (640, 480), r#"{"width":640,"height":480,"bottom":53}"#);
+        std::fs::write(dir.join("grids/systems/nes.png"), b"not a picture").unwrap();
+        let dirs = [dir.to_path_buf()];
+        let empty = TestDir::new("frames-none");
+        let games = [("gbc", 160, 144, 160.0 / 144.0), ("snes", 256, 224, 4.0 / 3.0), ("nes", 256, 240, 4.0 / 3.0), ("gb", 160, 144, 160.0 / 144.0), ("gba", 240, 160, 1.5)];
+        for screen in SCREENS {
+            for scaling in ["native", "integer-smaller", "aspect", "fullscreen"] {
+                for frame in ["auto", "none", "shell", "console"] {
+                    for (system, w, h, aspect) in games {
+                        let mut v = crate::video::VideoSettings::default();
+                        assert!(v.set("scaling", scaling) && v.set("frame", frame));
+                        let plain = v.picture_rect(system, screen.0, screen.1, w, h, aspect);
+                        let at = format!("{system} {scaling} frame {frame} on {}x{}", screen.0, screen.1);
+                        assert_eq!(v.placing_on(system, &[empty.to_path_buf()], screen).rect(screen.0, screen.1, w, h, aspect), plain, "no set: {at}");
+                        // Only an Auto frame off the middle moves the picture (the test above).
+                        if system == "gba" && frame == "auto" && scaling != "fullscreen" {
+                            continue;
+                        }
+                        assert_eq!(v.placing_on(system, &dirs, screen).rect(screen.0, screen.1, w, h, aspect), plain, "{at}");
+                    }
+                }
+            }
+        }
+        // The Game Boy Color's set on its own screen: the frame fills it, nothing cut off.
+        let mut v = crate::video::VideoSettings::default();
+        assert!(v.set("scaling", "aspect") && v.set("frame", "auto"));
+        let r = v.placing_on("gbc", &dirs, (640, 480)).rect(640, 480, 160, 144, 160.0 / 144.0);
+        assert_eq!(r, Rect { x: 53, y: 0, w: 533, h: 480 });
+        let (fx, fy, fw, fh) = Bezel::new(640, 480, Vec::new(), Rect { x: 53, y: 0, w: 533, h: 480 }).placement(r);
+        assert!(fx.abs() <= 0.5 && fy == 0.0 && (fx + fw - 640.0).abs() <= 1.5 && fh == 480.0, "{fx},{fy} {fw}x{fh}");
     }
 }

@@ -131,10 +131,10 @@ public class ContinueWidget extends AppWidgetProvider {
         return PendingIntent.getActivity(context, 100, startIntent(context, game), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
-    /** pocket-ui as its icon opens it (the chosen view; the handheld view's task comes to the front as it is). */
+    /** pocket-ui as its icon opens it (the view's task comes to the front as it is). */
     static Intent openIntent(Context context) {
         Intent open = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
-        if (open == null) open = new Intent(context, PocketActivity.class);
+        if (open == null) open = new Intent(context, HandheldActivity.class);
         return open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     }
 

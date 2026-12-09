@@ -1,6 +1,6 @@
 #[test]
 fn before_load_is_offered_with_picture_and_removed_on_exit() {
-    let p = include_str!("../android/src/player.rs");
+    let p = include_str!("../android/player/src/player.rs");
     assert!(p.contains("undo.clear()"), "a new session discards a crashed session's undo");
     assert!(p.contains("self.undo.clear()"), "Quit must remove Before load");
     assert!(p.contains("\"Before load\""), "slot picker must name Before load");

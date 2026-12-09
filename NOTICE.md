@@ -494,7 +494,9 @@ It retains its **zlib licence**, Copyright (C) 1997-2025 Sam Lantinga; the uncha
 
 DSperate by beebono and contributors, with the dsperate-lr libretro wrapper by thwonp,
 uses GPL-3.0-or-later. Wrapper revision: 27b9d76fb4c900d29f9629806f316527b5da90c2;
-engine revision: 99618eb956c66083618395dbae9bb5cbf0241d16.
+engine revision: 286f72107917b5842ee2e8d4da7ed80c0a4fec2b (v4.4.1), with pocket-ui's patches in scripts/dsperate/.
+Its build uses the Khronos Vulkan headers (Vulkan-Headers 6802bb4, Apache-2.0 or MIT), which its source archive includes with
+their licence; nothing links against libvulkan.
 Sources: https://github.com/beebono/DSperate and https://github.com/thwonp/dsperate-lr.
 The libretro API header retains its MIT notice; the FreeBIOS replacement by Gilead
 Kutnick uses BSD-2-Clause. The embedded Noto Sans font data retains OFL-1.1, and

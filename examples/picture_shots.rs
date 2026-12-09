@@ -366,7 +366,7 @@ fn scenes() -> Vec<Scene> {
 
 /// Hands the scene to the renderer: uploaded like a 2D core's frame, or as a 3D core's GL texture (n64).
 fn give(r: &mut Renderer, scene: &Scene) {
-    r.set_frame_source(scene.system, Path::new("/nonexistent"));
+    r.set_frame_source(scene.system, &[]);
     if scene.name != "n64" {
         r.upload(&scene.frame());
         return;

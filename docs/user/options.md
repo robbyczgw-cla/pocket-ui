@@ -60,6 +60,10 @@ Pick the vibe of your screen in one row. Handhelds include **LCD grid**; TV cons
 | **Scanlines** | TV consoles, arcade and computers: subtle CRT scanlines that brighten naturally on light areas. |
 | **Old TV** | Scanlines plus a fine phosphor colour mask and soft glow (image only; pair with a [Screen frame](options-screen.md#screen-frame) for the TV cabinet). |
 
+On Anbernic H700 handhelds and the RK3326 ones (R36S and others), **Smooth**, **Scanlines** and **Old TV** are left out,
+also under Custom. Their graphics chip can't draw them at full speed, and games would run at about half speed. **Bloom**
+uses Sharp there for the same reason. One of the three that you picked before keeps working and shows under **Custom**.
+
 Picking a Look sets Sharpness and Effect together without touching scaling or frames. Any custom combo (like Soft +
 Scanlines, or LCD grid on PlayStation) displays under **Custom** automatically.
 
@@ -73,7 +77,7 @@ on automatically with LCD grid; hidden if the core's own colour correction is en
 
 Picking **Custom** reveals two sub-rows: **Sharpness** (**Sharp** hard pixels, **Crisp** balanced sub-pixels at any
 scale, **Soft** gentle blur) and **Effect** (**None**, **LCD grid**, **Scanlines**, **Old TV**, **Bloom**, **Smooth**; all
-available on any console).
+available on any console, except the three above on H700 and RK3326 handhelds).
 
 ### Screen frame and Screen orientation
 
@@ -83,18 +87,18 @@ For console shells, CRT bezels, Ambient glow and vertical TATE rotation, see
 ### Resolution
 
 Available for Nintendo 64, PSP, Dreamcast and PlayStation on Snapdragon 865 and Snapdragon 8 Gen 2 handhelds (both
-pocket-ui OS and pocket-ui for Android). Sets internal 3D rendering sharpness: **Original** (N64 320×240, PSP 480×272,
-Dreamcast 640×480, PS1 ~320×240) up to **2x**, **3x** or **4x**, offering only multipliers verified to run full speed on
-your hardware.
+pocket-ui OS and pocket-ui for Android), and for the Nintendo DS on the same handhelds with pocket-ui OS. Sets internal 3D
+rendering sharpness: **Original** (N64 320×240, PSP 480×272, Dreamcast 640×480, PS1 ~320×240, DS 256×192 per screen) up to
+**2x**, **3x** or **4x**, offering only multipliers verified to run full speed on your hardware.
 
 - **Takes effect on next launch** (just like PS2/GameCube/Wii/Xbox; see [their Options](options-big.md)), saved per
   console or per game via [Keep for](#keep-for) → This game.
 - Defaults to the sharpest full-speed tier per console:
 
-| Handheld | Nintendo 64 | PSP | Dreamcast | PlayStation |
-|---|---|---|---|---|
-| Retroid Pocket Mini V2, Mini, Pocket 5, Flip 2 (Snapdragon 865) | 2x (3x offered) | 2x (3x offered) | 2x | Original (2x offered) |
-| Retroid Pocket 6, Nova, AYN Odin 2 family (Snapdragon 8 Gen 2) | 2x (3x offered) | 2x (3x offered) | 2x | Original (2x offered) |
+| Handheld | Nintendo 64 | PSP | Dreamcast | PlayStation | Nintendo DS |
+|---|---|---|---|---|---|
+| Retroid Pocket Mini V2, Mini, Pocket 5, Flip 2 (Snapdragon 865) | 2x (3x offered) | 2x (3x offered) | 2x | Original (2x offered) | 2x (3x offered) |
+| Retroid Pocket 6, Nova, AYN Odin 2 family (Snapdragon 8 Gen 2) | 2x (3x offered) | 2x (3x offered) | 2x | Original (2x offered) | 2x (3x offered) |
 
   *(Other Android chips, H700, RK3566 and RK3326 omit this row: H700/Rockchip use ROCKNIX's emulators for N64/Dreamcast,
   PSP plays at its own 480×272 there, and PS1 Enhanced Resolution stays under [Emulator](#emulator).)*
@@ -103,6 +107,9 @@ your hardware.
 - PS1 defaults to Original because 2x (Enhanced Resolution) can black out pause menus in a few titles (like Crash
   Bandicoot 2).
 - When this row is present, the duplicate resolution switch under Emulator is hidden to keep one clear place.
+- Nintendo DS: the row applies to DSperate, the default there. Its GPU draws the 3D larger, and the 2D parts (menus, text,
+  sprites) keep their own pixels. melonDS (picked under Runs on) has no Resolution and plays at the DS's own size. On pocket-ui for Android
+  the DS plays at its own size.
 
 ### Mode 7
 
@@ -145,7 +152,14 @@ Shows more of the game at the sides, in 16:9:
 | Disc and 3D consoles: PlayStation, Mega-CD, PC Engine CD, Saturn, Nintendo 64, PSP, Dreamcast | **Aspect**, **Crisp**, None, frame None |
 | Nintendo DS (stacked dual screens) | **Aspect**, **Crisp**, None, frame None |
 | ScummVM (320×200 adventures) | **Aspect**, **Crisp**, None, frame None |
-| All other handhelds and 2D home consoles | Integer, Sharp, None, frame None |
+| All other handhelds and 2D home consoles | Integer, Sharp, None, frame None (on pocket-ui OS, Aspect and Crisp where Integer leaves much of the screen black, see below) |
+
+On pocket-ui OS, handhelds and 2D home consoles start at **Integer** when whole-number steps give a big picture on your
+screen. When Integer would be less than 85 % as tall as the biggest picture that fits, they start at **Aspect** with
+**Crisp** instead, so nothing shimmers. On a 640×480 screen that is the Game Boy Advance (640×427 instead of 480×320),
+WonderSwan, Master System, Virtual Boy, PICO-8 and TIC-80. On a 720×720 screen it is the NES, SNES, Mega Drive, Master
+System and Virtual Boy, and on the Retroid Pocket Mini V2 the Master System. A choice you saved for a console or a game always stays, and
+with a Screen frame on they keep Integer, which leaves the frame room. pocket-ui for Android keeps Integer.
 
 Every console starts clean with no effect or frame. Turn on [Settings → Playing → Screen frames](settings-playing.md#screen-frames)
 (**Handhelds** or **Every console**) to default to **Auto** frames without overriding per-game or per-console choices.
@@ -155,6 +169,10 @@ Every console starts clean with no effect or frame. Turn on [Settings → Playin
 Pause menu → Options → **Emulator** exposes the active core's own tweaks (palettes, colour correction, accuracy hacks)
 while hiding desktop clutter. Open groups with A/Right, adjust with Left/Right, skip 5 values on long lists with L1/R1.
 Settings needing a restart note it right below; others apply when you resume.
+For the Nintendo DS with melonDS, the renderer isn't listed: melonDS plays with its software renderer at its own size,
+because its OpenGL renderer draws some 3D textures wrong (an OpenGL renderer you picked there before stays). For sharper DS
+3D, use DSperate and
+[Resolution](#resolution).
 
 ## Controls
 
@@ -165,11 +183,13 @@ Pause menu → Options → **Controls** customises in-game controls per game or 
   Brick, RG35XX Plus/SP, RG28XX, RG34XX) walk smoothly in 3D games (On by default for N64/PSP/Dreamcast on stickless
   units; moving a real stick always wins).
 - **Button rows** (A, B, X, Y, L1, R1, L2, R2, L3, R3, Select, Start, D-pad): map each physical button to any console
-  input or **None**.
+  input or **None**. Stepping through a row changes only that button; the input it ends on swaps with the button that
+  had it.
 - **Nintendo DS actions:** bind **Stylus mode** or **Screen layout** to any button (saved per game or console on Linux
   and Android). On stickless handhelds, **L2** toggles Stylus mode (D-pad moves pointer, DS A touches/drags; release held
   directions when toggling) and **R2** taps to swap screens (top/bottom or top-only/bottom-only) or holds to cycle
-  layouts. Handhelds with sticks keep their defaults.
+  layouts. Handhelds with sticks (like the TrimUI Brick Pro) keep L2 and R2 as they are and steer the stylus with the
+  right stick; give Stylus mode or Screen layout a button yourself there.
 - **Hold to toggle** ([details](big-text.md#hold-to-toggle)), **Reset controls** and **Controller setup**
   ([per-controller mapping](controls-settings.md#controller-setup)).
 
@@ -226,7 +246,7 @@ key, or SELECT if it has none). In pocket-ui for Android and pocket-ui beta for 
 ## Speed, rumble, fan
 
 Pause menu → Options → **Speed, rumble, fan** (**Speed & rumble** on handhelds without a fan of ours: H700, Rockchip,
-RG Rotate (pre-alpha, at your own risk), TrimUI Brick and Android's Handheld view; bold values are defaults):
+RG Rotate (pre-alpha, at your own risk), TrimUI Brick and pocket-ui for Android; bold values are defaults):
 
 | Setting | Choices | What it does |
 |---|---|---|
@@ -280,7 +300,7 @@ You can choose a different emulator here.
 
 Choose which emulator runs a game or console. The ways to this page:
 
-- **Every platform (pocket-ui OS, TrimUI Brick, pocket-ui for Android's handheld view):** Settings › Games ›
+- **Every platform (pocket-ui OS, TrimUI Brick, pocket-ui for Android):** Settings › Games ›
   [Emulators](settings-playing.md#emulators), every console in one list; A on a console opens its Runs on. This is the
   main way.
 - **A whole console, from the shelf:** X on the console opens its console page, then **START** (its hint bar says
@@ -290,7 +310,7 @@ Choose which emulator runs a game or console. The ways to this page:
   standalone emulator, Pause → **Options** opens this page straight away. PS2, GameCube, Wii and 3DS games: use the card's
   START instead.
 - **pocket-ui for Android:** the pause menu has no Runs on; the emulator is chosen before the game starts, in one of the
-  ways above. **Plays with** in the Mobile view's Settings holds the same choices.
+  ways above.
 
 The top row shows the active emulator (e.g. `pocket-core · mGBA` or `RetroArch · gpSP`), starting with **Default (…)**
 followed by pocket-core and every working ROCKNIX emulator for that console:
@@ -332,12 +352,12 @@ special characters (`[`, `*`, `$`) save at the console level.
 ## This game
 
 Press **START** on any game card or box to configure it right from the shelf before launching. Settings are grouped the
-same way as Pause → Options (on Android's Handheld view the page shows **Picture**, **Controls** and **Runs on**, the
+same way as Pause → Options (on pocket-ui for Android the page shows **Picture**, **Controls** and **Runs on**, the
 settings Android's player uses):
 
 | Row | What it holds |
 |---|---|
-| **Picture** | Opens [Picture](#picture) settings for this game: Screen scaling, Look (Sharpness & Effect under Custom), Screen frame (+ colour/finish), Screen orientation, Resolution (N64/PSP/Dreamcast/PS1), Mode 7 (SNES) and Widescreen (Dreamcast), previewed once in-game. |
+| **Picture** | Opens [Picture](#picture) settings for this game: Screen scaling, Look (Sharpness & Effect under Custom), Screen frame (+ colour/finish), Screen orientation, Resolution (N64/PSP/Dreamcast/PS1/DS), Mode 7 (SNES) and Widescreen (Dreamcast), previewed once in-game. |
 | **Controls** | Button remapping and stick/D-pad options ([Controls](#controls)). |
 | **Speed & shortcuts** | Opens [Speed, rumble, fan](#speed-rumble-fan) (Fast-forward speed, Rewind, Earlier states, Over the game, Rumble, Performance, Fan, Run-ahead) and all [Shortcuts](#shortcuts) (Save state, Load state, Change slot, Fast-forward, Rewind, Screenshot, Over the game, Zoom). |
 | **Runs on** | Emulator selection ([Runs on](#runs-on); B returns here). |

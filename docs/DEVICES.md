@@ -6,7 +6,7 @@ pocket-ui runs on ROCKNIX, on the three ROCKNIX images it ships for: **SM8250**,
 below has a ROCKNIX device tree on that image (its path is given under the table) and a pocket-ui profile that knows its
 screen, sticks, fan, Wi-Fi and lid. The installers accept exactly these devices. 🎮 means the project has played on it;
 ✅ means the same chip, the same ROCKNIX image and a pocket-ui profile. ⏸ means parked: a profile from a
-prototype, not offered and not supported (the RG DS Plus on the RK3566 image); "beta" means a profile and a card offered for testing (the R36S on the RK3326 image, and the BatleXP G350, EE clones, Powkiddy RGB20S and RGB10X on its image b, untested; the RK3566 one-screen handhelds share one generic card, the Powkiddy X55 has its own, offered as experimental). 🧪 means experimental on the same card as a played-on
+prototype, not offered and not supported (the RG DS Plus on the RK3566 image); "beta" means a profile and a card offered for testing (the R36S on the RK3326 image, and the BatleXP G350, EE clones, Powkiddy RGB20S and RGB10X on its image b, untested; the RK3566 one-screen handhelds share one generic card, the Powkiddy X55 has its own, offered as experimental). The Anbernic RG Vita Pro on the RK3576 image has a pre-alpha test build, not tried on real hardware yet, not offered yet. 🧪 means experimental on the same card as a played-on
 sibling: a profile from public sources on a chip the project plays on, the device itself never held (the TrimUI Smart Pro). Reports are welcome (Settings › Help & tools ›
 Report a problem). How far each feature is proven: [STATUS.md](STATUS.md).
 
@@ -15,7 +15,7 @@ runs in [STATUS.md](STATUS.md) and [BIG-EMULATORS.md](BIG-EMULATORS.md), in orde
 
 Add games shows one sentence under a system's Files and BIOS lines where the chip runs it, but not every game smoothly
 (`src/system_notes.rs`, the sources are named there): Snapdragon 865: PS2, GameCube, Wii, 3DS, Xbox. Snapdragon 8 Gen 2:
-PS2, GameCube, Xbox, PS3, Wii U, PS Vita. H700 and RK3326 (R36S): Nintendo 64, PSP, Dreamcast, Nintendo DS, Saturn. RK3568 (RG DS Plus) and RK3566: Nintendo 64, PSP, Dreamcast, Saturn. Unisoc T618 (RG Rotate, from public lists until measured): Saturn, PS2, GameCube, Wii. Unknown handhelds
+PS2, GameCube, Xbox, PS3, Wii U, PS Vita. H700 and RK3326 (R36S): Nintendo 64, PSP, Dreamcast, Nintendo DS, Saturn. RK3568 (RG DS Plus) and RK3566: Nintendo 64, PSP, Dreamcast, Saturn. Unisoc T618 (RG Rotate, from public lists until measured): Saturn, PS2, GameCube, Wii. RK3576 (RG Vita Pro, until measured): PS2, GameCube, Wii, 3DS. Unknown handhelds
 show none. It changes nothing about which emulator plays a system.
 
 ### Snapdragon 865: ROCKNIX SM8250 image
@@ -213,6 +213,35 @@ file from the stock card's tree at the first start (with the pad and sound set-u
 headphone paths on this board), speed; on the image b handhelds anything at all, also whether their clock keeps time
 (counted as not, like the R36S's: the same RK817 PMIC, `clock_check::persistent_clock`).
 
+### Rockchip RK3576: ROCKNIX RK3576 image, the RG Vita Pro (pre-alpha test build, at your own risk)
+
+Profile `Model::RgVitaPro` (`POCKETUI_DEVICE=rg-vita-pro`). ROCKNIX's RK3576 image has one handheld, and the card is that image
+with pocket-ui added, its U-Boot and `extlinux/extlinux.conf` unchanged (docs/SD-IMAGE-RK3576.md). Android stays on the eMMC.
+The pre-alpha test build hasn't been tried on real hardware yet: its first start says pocket-ui hasn't been tested there. Use it at
+your own risk; it comes with no warranty.
+
+| | Device | Screen | Sticks | Wi-Fi | HOME |
+|---|---|---|---|---|---|
+| pre-alpha test build | Anbernic RG Vita Pro (ROCKNIX tree `rk3576-anbernic-rg-vita-pro.dtb`, model "Anbernic RG Vita Pro") | 1920 × 1080 on 5.46" (1080 × 1920 portrait panel, turned by sway) | 2, with lights | yes (PCIe) | HOME key |
+
+**Plays:** four Cortex-A72 and four Cortex-A53, Mali-G52 MC3 on Panfrost (ROCKNIX's RK3576 options are the RK3566's GPU stack:
+libmali and Panfrost, GLES first, sway), 4 GB. Not a small chip: N64 and Dreamcast stay with pocket-core's cores. Not measured,
+so no Resolution rows (`render_scale`), and "not every game runs smoothly" on PS2, GameCube, Wii and 3DS (`system_notes`).
+No fan node in the tree: no fan page, and the warm notice at the RK3566's 78 °C (`warm_notice`). Touch, two card slots (`sdmmc`
+and `sdio`, both TF with card detect), Nintendo button labels.
+
+**Buttons** (ROCKNIX's InputPlumber map `rg_vita_pro_map`): the face buttons and D-pad are `gpio-keys`, the sticks an SPI
+microcontroller (`anbernic,spi-mcu-joypad`). HOME is `adc-keys-home` (BTN_Z, InputPlumber's F1), made HOME as on the RK3566
+F key (`pad::linux::home_for`); the tree's BTN_MODE key is HOME too. Its PLAY key (`adc-keys-play`) does nothing in pocket-ui.
+
+**Stick lights:** two RGB rings driven by the same microcontroller (`/sys/class/leds/*::joystick-left`, `-right`). ROCKNIX's
+`ledcontrol` and `analog_sticks_ledcontrol` for this board take the same arguments as on the Retroid Pocket Mini V2, so
+Settings › LEDs works through them (`leds`). Its `ledcontrol` has no battery colours (the status LED shows charging by itself),
+so the page offers Off and a colour there.
+
+**Not checked on a device:** everything above (read from ROCKNIX's files), the boot order next to Android, sleep, sound, Wi-Fi,
+the lights, speed, whether the clock keeps time.
+
 ### Unisoc T820: pocket-ui OS for RG556 (pre-alpha, at your own risk)
 
 Profile since 2026-11-26 (`Model::Rg556`, `POCKETUI_DEVICE=rg556`). Not a ROCKNIX image: Anbernic's stock bootloader starts
@@ -351,7 +380,7 @@ the hints, text cut by an edge, strings cut short), and every page was looked at
   middle** (`src/app_column.rs`: the page paints into a buffer of the column's size, which is copied into the frame;
   touch areas and the text records move with it; one copy per frame, only on such a screen). Android's handheld view
   keeps the column for those pages but gives the Shelf look the whole width (the Odin 2 Mini, 20:9 phones turned), as does the Anbernic RG556
-  on pocket-ui OS for RG556 (`app_column::shelf_fills_width`, 27.11.2026).
+  on pocket-ui OS for RG556, and any handheld while its picture is on a TV (`app_column::shelf_fills_width`).
   Since 15.11.2026 Settings, the manual and the first start take a wider column (`app_column::page_column_width`: 1800
   of 1920, 2160 of a 20:9 2400) and are painted larger with the rows and lines (`type_scale::wide_page`, 1.3 at 1080
   lines; quick settings and the pause menu's pages too, across the whole width): on the Odin a category's rows filled a

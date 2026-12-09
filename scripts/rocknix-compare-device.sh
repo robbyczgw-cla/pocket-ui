@@ -16,6 +16,8 @@
 #   - the speaker's mute and volume, the backlight's brightness, no RTC alarm left
 #   - pocket-ui as the UI again: the ES-only mark removed, essway restarted
 # The copies stay in /storage/.cmpbak/<time> (the newest three are kept). Exit code in $COMPARE_WORK/rc.
+# They are byte for byte (system.cfg and retroarch.cfg may hold the RetroAchievements sign-in pocket-ui hands to ROCKNIX)
+# and never leave the device; what rocknix-compare.sh fetches (out/) goes through scripts/ra-redact.py.
 # Never touches the boot path, the bootloader, the partitions; system.cfg only as EmulationStation itself writes it.
 set -u
 W=${COMPARE_WORK:-$(cd "$(dirname "$0")/.." && pwd)}

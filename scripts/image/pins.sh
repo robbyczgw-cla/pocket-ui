@@ -331,6 +331,11 @@ for pu_rk in "${ROOT:-/nonexistent}/scripts/image/pins-rk3326.sh" /repo/scripts/
   if [ -f "$pu_rk" ]; then . "$pu_rk"; break; fi
 done
 unset pu_rk
+# The RK3576 family (Anbernic RG Vita Pro, a beta card) likewise in scripts/image/pins-rk3576.sh.
+for pu_rk in "${ROOT:-/nonexistent}/scripts/image/pins-rk3576.sh" /repo/scripts/image/pins-rk3576.sh scripts/image/pins-rk3576.sh; do
+  if [ -f "$pu_rk" ]; then . "$pu_rk"; break; fi
+done
+unset pu_rk
 
 # The firmware licence texts a family shares with deploy/image/firmware-licences/.
 H700_FW_SHARED="LICENCE.rtlwifi_firmware.txt wireless-regdb-LICENSE"
@@ -366,7 +371,7 @@ is_devtest() {
   echo "$pu_models" | awk -v m="$2" '$1 == m && $5 == "devtest" { f = 1 } END { exit !f }'
 }
 # is_default_fdt FAMILY MODEL: the model's tree (second field of <FAMILY>_MODELS) is the one ROCKNIX's own extlinux.conf already
-# names (<FAMILY>_DEFAULT_FDT; RK3566 only: the Powkiddy X55): its card keeps extlinux.conf unchanged.
+# names (<FAMILY>_DEFAULT_FDT; the Powkiddy X55 on the RK3566, the RG Vita Pro on the RK3576): its card keeps extlinux.conf unchanged.
 is_default_fdt() {
   eval "pu_models=\${${1}_MODELS:-}; pu_fdt=\${${1}_DEFAULT_FDT:-}"
   [ -n "$pu_fdt" ] || return 1

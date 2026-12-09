@@ -1,5 +1,5 @@
 //! The game picture's shader, shared by both players: pocket-core's renderer on Linux (`video::Renderer`) and Android's
-//! player (`android/src/player_graphics.rs`). One quad, one fragment pass (`shaders/video.frag`), a compile-time variant per
+//! player (`android/player/src/player_graphics.rs`). One quad, one fragment pass (`shaders/video.frag`), a compile-time variant per
 //! sharpness, effect and the GBA screen's colours, the effects' constants from `picture_fx`; the texture filters and
 //! mipmaps a variant needs; the uniforms set the same way. A Look draws the same on a ROCKNIX card and in the APK.
 //!

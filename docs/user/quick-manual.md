@@ -24,7 +24,7 @@ Your last game sits first on Home, followed by Favourites and your consoles. The
 | **X** | **Details**: open a game's card or console page (on a game's box, **X** opens **More**). |
 | **Y** | Star or unstar a game for **Favourites**. |
 | **START** | Open **Settings** on the shelf, or **Quick settings** in the pause menu (not in Android's player). |
-| **SELECT** | Open **Recent games** to hop between games. |
+| **SELECT** | **Search** your games by name. Hold it for **Recent games** to hop between games. |
 | **HOME** | **Quick settings** on the shelf (brightness and volume, plus Wi-Fi, Bluetooth and power on pocket-ui OS) and the **pause menu** in a game. |
 | **L1 / R1** | Jump 5 entries (by letter in Cabinet), or change Settings categories. |
 | **L2 / R2** | Jump by starting letter. |

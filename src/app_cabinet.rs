@@ -1129,6 +1129,11 @@ impl App {
                     rom: game.path.clone(),
                 }
             }
+            // A RomM game Search found off the shelf: its card only.
+            Item::OffShelf(s, g) => match self.off_shelf_game(s, g) {
+                Some((sys, game)) => Info { title: game.name.clone(), system: sys.name.clone(), rom: game.path.clone() },
+                None => Info { title: String::new(), system: String::new(), rom: PathBuf::new() },
+            },
             Item::Streaming => Info {
                 title: "PC streaming".into(),
                 system: "streaming".into(),
@@ -1187,6 +1192,7 @@ impl App {
         match item {
             Item::Recent(i) => &self.recents.list[i].system,
             Item::Game(s, _) | Item::System(s) => &self.systems[s].name,
+            Item::OffShelf(s, _) => self.find.off_shelf.get(s).map_or("", |sys| sys.name.as_str()),
             Item::Streaming => "streaming",
             Item::Favorites => "favorites",
             Item::Sticker(_) => "sticker",
@@ -1203,6 +1209,7 @@ impl App {
         match item {
             Item::Recent(i) => self.recents.list.get(i).map(|r| r.path.as_path()),
             Item::Game(s, g) => self.systems.get(s).and_then(|s| s.games.get(g)).map(|g| g.path.as_path()),
+            Item::OffShelf(s, g) => self.off_shelf_game(s, g).map(|(_, g)| g.path.as_path()),
             _ => None,
         }
     }
@@ -1347,7 +1354,7 @@ impl App {
                 (_, Item::Curator | Item::History | Item::Review(_) | Item::Rediscover) => ShelfKey::Curator,
                 (_, Item::SmartShelf(i)) => ShelfKey::SmartShelf(i),
                 (_, Item::Sticker(id)) => ShelfKey::Sticker(id),
-                (_, Item::Recent(_) | Item::Streaming | Item::Search | Item::JustPlay | Item::Lens | Item::Crate) => ShelfKey::Continue,
+                (_, Item::Recent(_) | Item::Streaming | Item::Search | Item::JustPlay | Item::Lens | Item::Crate | Item::OffShelf(..)) => ShelfKey::Continue,
                 (Screen::Favorites, _) | (_, Item::Favorites) => ShelfKey::Favorites,
                 (Screen::Trophies, _) => ShelfKey::Trophies,
                 (Screen::Series(i), _) | (_, Item::Series(i)) => ShelfKey::Series(i),
@@ -2348,6 +2355,12 @@ impl App {
         (right > margin).then(|| (margin, top, right - margin, board_top - top))
     }
 
+    /// `--snapshot seasons-walk` (tests/seasons_calm.rs): the selected case's front as this frame painted it, and where a
+    /// case out of any shelf can stand with the top board's top at `board_top` (`case_out_reach`).
+    pub(crate) fn case_out_rects(&self, w: i32, board_top: i32) -> (Option<(i32, i32, i32, i32)>, Option<(i32, i32, i32, i32)>) {
+        (self.cabinet.last_out.map(|(_, r)| r), self.case_out_reach(w, board_top + TOP_H))
+    }
+
     /// What of the era spot the wall's picture depends on: the lamp's x and the TV's place.
     fn era_spot_key(spot: &(Option<(Rc<Pic>, i32, i32)>, Option<(i32, i32, i32, i32)>)) -> u64 {
         let lamp = spot.0.as_ref().map_or(0, |l| (l.1 as u64 + 1) << 48 ^ (l.2 as u64) << 32);
@@ -2398,7 +2411,7 @@ impl App {
         let room = (tallest.min(TALLEST) * lay.f).round() as i32 + if self.frozen.is_empty() { 0 } else { ajar_peek(lay.f) };
         let resting_top = lay.floor - room;
         let desc = (pocket_ui::type_scale::px(28) as i32 + 3) / 4;
-        let rail = pocket_ui::era_room::shelf_rail(spec, show_bottom, resting_top, 2, desc);
+        let rail = pocket_ui::era_room::shelf_rail(spec, show_bottom, resting_top, desc);
         self.paint_backdrop_at(c, lay.floor, Some(rail), Some(rail))
     }
 
@@ -2410,7 +2423,8 @@ impl App {
         let Some(era) = pocket_ui::palette::era_now() else { return false };
         let light_page = pal().t > 127;
         let Some(spec) = pocket_ui::era_room::spec(era, light_page) else { return false };
-        let k = 2;
+        // Retro paints the wall in its own coarser pixels (`retro::wall_block`).
+        let k = pocket_ui::retro::wall_block();
         let spot = if uniform_from.is_none() { Self::era_spot_key(&self.cabinet.era_spot) } else { 0 };
         let key = (era, light_page, c.w, c.h, board, rail, uniform_from, k, self.cabinet.room.lit.key(), spot);
         let slot = (uniform_from.is_some() as usize) * 2 + light_page as usize;
@@ -3240,9 +3254,9 @@ impl App {
         let meta_y = 192 - lift_t + clear;
         let total = self.cabinet.cab.shelves.len();
         let mut right = c.w - MARGIN;
-        // The Cabinet has no Search row: Up on the top shelf opens the search (`search_hint`). The hint bar names it only
-        // where a fifth hint fits, so the counter's own "▲" says it there: "▲ Search  1 / 7".
-        let search = s == 0 && self.search_hint().is_some();
+        // The Cabinet has no Search row: Up on the top shelf opens the search (`cabinet_top_search`), and the counter's own
+        // "▲" says it there: "▲ Search  1 / 7". The hint bar names SELECT Search on every shelf.
+        let search = s == 0 && self.cabinet_top_search();
         let search_w = if search { self.text.width(Face::Body, 24, "Search") } else { 0 };
         if total > 1 || search {
             let position = if total > 1 { format!("{} / {}", s + 1, total) } else { String::new() };
@@ -4696,7 +4710,7 @@ fn emblem(item: Item) -> Option<&'static pocket_ui::system_art::Sprite> {
         Item::SmartShelf(_) => Art::Sticker(Sticker::TenGames),
         Item::History | Item::Review(_) | Item::Rediscover => Art::History,
         Item::Crate => return Some(super::app_crate::crate_art()),
-        Item::Recent(_) | Item::Game(..) | Item::System(_) | Item::Series(_) => return None,
+        Item::Recent(_) | Item::Game(..) | Item::OffShelf(..) | Item::System(_) | Item::Series(_) => return None,
     })
 }
 

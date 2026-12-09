@@ -15,7 +15,7 @@ include!("common/root.rs");
 /// Power-user rows live under System › Advanced (`ADVANCED`).
 const TREE: [(&str, &[&str]); 8] = [
     ("Connections", &["Wi-Fi", "Bluetooth", "Pocket Sync"]),
-    ("Look", &["Layout", "Appearance", "Colours", "Style", "Text size", "Motion", "Game start animation", "Cozy extras", "Seasons"]),
+    ("Look", &["Layout", "Appearance", "Theme", "Style", "Text size", "Motion", "Game start animation", "Cozy extras", "Seasons"]),
     ("Screen & sound", &["Brightness", "Volume", "Night light", "Menu sounds", "Case sounds", "Mono audio"]),
     ("Controls", &["Buttons", "Haptics", "Game rumble", "LEDs"]),
     ("Playing", &["On start", "Continue where I quit", "Remind me where I was", "Screen frames", "RetroAchievements"]),

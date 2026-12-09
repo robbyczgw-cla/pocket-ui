@@ -60,14 +60,16 @@ device, Pixel Path, Screen frames and "Continue your last game" start Off.
 | **Real box pictures** | As it is | As it is | Settings → Games → Box art & downloads → [ScreenScraper](extras.md#screenscraper) (Off until you switch it on). After updating to 0.8.0 this card lists the four kinds of picture with a real example each: A ticks one, START turns ScreenScraper on with the ones ticked, B (Not now) leaves it off |
 | **Shelves by series** | As it is | As it is | Settings → Look → Layout → Order ([Shelves by series](playing.md#shelves-by-series)): On sets By series, Off By console. After updating to 0.8.0 the card starts on Off: A keeps the order, On then A turns it on |
 
-Info-only cards that follow: **Search and the letter jump**, **Console credits**, **Players**, **Run-ahead**, **Runs on**,
+Info-only cards that follow: **80s, 90s and 2000s rooms**, **Search and the letter jump**, **Console credits**, **Players**, **Run-ahead**, **Runs on**,
 **RetroAchievements**, **Sync**, **Tailscale**, **Tools**, **Cozy extras** (real cases, memory cards, stickers and other
 cozy touches, each toggled individually in Settings → Look → [Cozy extras](settings.md#cozy-extras)), **Performance & fan**,
 **Settings at once** (START jumps straight into settings rows with L1/R1 switching categories; see
 [Open Settings](settings.md#open-settings)), **Your year on pocket-ui** ([Curator](curator.md#your-year-on-pocket-ui)), **The TV fits
 your console**, **Search from the top shelf**, **Game Boy Advance runs lighter** (where Game Boy Advance starts on
-[armGBA](systems.md#armgba): the TrimUI Brick and Smart Pro, Android) and **Old computer games start on disk**
-([Playing](playing.md#cozy-launch-animations)).
+[armGBA](systems.md#armgba): the TrimUI Brick and Smart Pro, Android), **Old computer games start on disk**
+([Playing](playing.md#cozy-launch-animations)), **Frames that look like your console**
+([Screen frame](options-screen.md#screen-frame)) and **SELECT now opens Search** (hold SELECT for Recent games; see
+[Finding a game](playing.md#finding-a-game)).
 
 **Real box pictures** and **Shelves by series** are not among first start's "Choose for yourself" cards: first start
 already asks for them on its own steps (ScreenScraper under Box art, Order on the look step).
@@ -91,8 +93,9 @@ It has at most three pages, and leaves out a page with nothing on it:
    layouts the tour leaves it out (you find it in Settings → Look → Seasons), and Text size comes first.
 2. **More choices**: up to two more as rows, each with a small picture (Up/Down picks the row), for example **Text size**
    (Normal or Large), with the two sizes side by side.
-3. **Also new**: up to five lines, each the new thing's name and what it does, for what has nothing to switch (in 0.9.0
-   for example **The TV fits your console**, **Search from the top shelf** and **A softer lamp light**).
+3. **Also new**: up to six entries for what has nothing to switch, each the new thing's name with one short line on what
+   it does (in 0.9.0 for example **The TV fits your console**, **Search from the top shelf** and **A softer lamp light**).
+   Where Large text leaves too little room, it shows the names alone.
 
 **Real box pictures** (ScreenScraper) is never switched on from the tour: it is a line there, and you switch it on under
 Settings → Games → Box art & downloads → [ScreenScraper](extras.md#screenscraper), where it says what it sends.

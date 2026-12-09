@@ -329,6 +329,8 @@ Your library by feel	Deine Spiele nach Gefühl
 Today: {s}	Heute: {s}
 {n} to rediscover	{n} zum Wiederentdecken
 {n} never played	{n} nie gespielt
+Today · 1 never played	Heute · 1 nie gespielt
+Today · 1 to rediscover	Heute · 1 zum Wiederentdecken
 Press Y on a game to star it, and it shows here	Gib einem Spiel mit Y einen Stern, dann steht es hier
 Put it on a game from its card: X, then Stickers & labels	Vergib es auf der Karte eines Spiels: X, dann Sticker & Etiketten
 
@@ -465,6 +467,11 @@ Choose	Wählen
 # --- Safe mode
 Safe mode	Abgesicherter Modus
 Safe mode: only recovery tools are loaded. Your games and saves are safe.	pocket-ui läuft nur mit dem Nötigsten. Spiele und Speicherdaten sind unberührt.
+This ROCKNIX version isn't supported yet.	Diese ROCKNIX-Version wird noch nicht unterstützt.
+Your games and saves are safe.	Deine Spiele und Speicherdaten sind sicher.
+Open ROCKNIX's menu	ROCKNIX-Menü öffnen
+Open ROCKNIX's menu below to keep playing. pocket-ui runs on ROCKNIX 20261202 and on the pocket-ui OS SD card.	Öffne unten das ROCKNIX-Menü, um weiterzuspielen. pocket-ui läuft mit ROCKNIX 20261202 und auf der SD-Karte von pocket-ui OS.
+Switch to ROCKNIX's menu. Your games are there too.	Das eigene Menü von ROCKNIX. Deine Spiele sind auch dort.
 Last crash: {s}	Letzter Absturz: {s}
 What happened	Was passiert ist
 Switching off…	Schaltet aus …
@@ -1108,6 +1115,8 @@ Saved. This takes effect the next time the game starts.	Gespeichert. Gilt, wenn 
 Original (480p)	Original (480p)
 2x (960p)	2× (960p)
 The resolution the Xbox's picture is drawn at. Original is the Xbox's own 480p; 2x (960p) is sharper and costs the GPU more. Takes effect the next time the game starts.	Die Auflösung, in der das Bild der Xbox gezeichnet wird. Original ist die 480p der Xbox; 2× (960p) ist schärfer und kostet die GPU mehr. Gilt, wenn das Spiel das nächste Mal startet.
+On (experimental)	An (experimentell)
+Experimental. Save, Load and Continue where you quit, through the Xbox emulator's new save states. A save can take up to a minute. Keep saving in the game too. Takes effect the next time the game starts.	Experimentell. Speichern, Laden und Weiterspielen, wo du beendet hast, mit den neuen Spielständen des Xbox-Emulators. Ein Speichern kann bis zu einer Minute dauern. Speichere trotzdem weiter im Spiel. Gilt ab dem nächsten Spielstart.
 Internal 3D resolution. Original matches the real console; 2x and up look sharper but work the GPU harder. Applies on next launch.	Die Auflösung, in der das 3D-Bild gezeichnet wird. Original ist die Auflösung der Konsole; ab 2x ist es schärfer und kostet die GPU mehr. Gilt, wenn das Spiel das nächste Mal startet.
 Aspect is as large as fits, in the picture's own shape (4:3), with black bars.	Seitenverhältnis ist so groß wie möglich in der eigenen Form des Bildes (4:3), mit schwarzen Balken.
 Fullscreen fills the screen and stretches the picture.	Vollbild füllt den Bildschirm und dehnt das Bild.
@@ -1316,8 +1325,8 @@ A light tactile tick as you move through menus.	Ein sehr kurzes Tippen in deinen
 Stick lights	Stick-Lichter
 Stick rings glow in a soft colour. Tune colour and brightness in Settings.	Die Lichter um die Sticks leuchten in einer ruhigen Farbe. Farbe und Helligkeit in den Einstellungen.
 Search and the letter jump	Suche und Buchstabensprung
-Search sits above Continue. Tap L2 or R2 to jump through any list by letter.	Die Suche ist die Zeile über Fortsetzen. L2 und R2 springen in jeder Liste nach Anfangsbuchstaben.
-Home: one press up. L2 / R2 in any list	Home: einmal nach oben. L2 / R2 in jeder Liste
+Press SELECT on any shelf to search. Tap L2 or R2 to jump through any list by letter.	Drück SELECT auf jedem Regal, um zu suchen. L2 und R2 springen in jeder Liste nach Anfangsbuchstaben.
+SELECT on the shelf. L2 / R2 in any list	SELECT im Regal. L2 / R2 in jeder Liste
 Console credits	Konsolen-Credits
 Console history, hardware specs and family tree, linked straight to your games.	Wer eine Konsole gebaut hat, ihre Chips und ihre Familie, und die Wege weiter zu deinen eigenen Spielen.
 X on a console page (X on a system on Home)	X auf einer Konsolenseite (X auf einem System auf Home)
@@ -1878,6 +1887,7 @@ Turned right	Nach rechts gedreht
 the launcher can't run	der Starter kann nicht laufen
 ROCKNIX's scripts can't run	die Skripte von ROCKNIX können nicht laufen
 nothing could draw on the screen	nichts könnte auf den Bildschirm zeichnen
+this ROCKNIX uses a new display system (KWin) that pocket-ui doesn't support yet; pocket-ui runs on ROCKNIX 20261202	dieses ROCKNIX nutzt ein neues Anzeigesystem (KWin), das pocket-ui noch nicht unterstützt; pocket-ui läuft mit ROCKNIX 20261202
 the launcher and pocket-ui can't talk to sway	Starter und pocket-ui können nicht mit sway sprechen
 the launcher can't stop games or hand over to EmulationStation	der Starter kann keine Spiele stoppen und nicht an EmulationStation übergeben
 games pocket-core doesn't play wouldn't start	kein Spiel außerhalb von pocket-core würde starten
@@ -2305,6 +2315,8 @@ Looking up {n} of {m} pictures{s}	Suche {n} von {m} Bildern{s}
 Looking up {n} of 1 cover{s}	Suche {n} von 1 Cover{s}
 Looking up {n} of 1 cover	Suche {n} von 1 Cover
 Looking up {n} of {m} covers{s}	Suche {n} von {m} Covern{s}
+Looking up pictures{s}	Suche Bilder{s}
+Looking up covers{s}	Suche Cover{s}
 Looking up {n} of {m} pictures	Suche {n} von {m} Bildern
 Looking up {n} of {m} covers	Suche {n} von {m} Covern
 Looking up {n} of {m}	Suche {n} von {m}
@@ -3719,6 +3731,7 @@ The version in use is not there any more. Nothing was moved.	Die Version in Gebr
 # A genre of the offline game list (Advance Wars)
 Turn-based tactics	Rundenbasierte Taktik
 Showing on the TV	Bild auf dem Fernseher
+Showing on the TV. Sound stays on this handheld.	Bild auf dem Fernseher. Der Ton bleibt auf diesem Handheld.
 Back on the built-in screen	Wieder auf dem eingebauten Bildschirm
 
 # --- Storage, hide and delete (Settings > System > Storage, the game card's Hide or delete, app_storage.rs)
@@ -4215,7 +4228,7 @@ A wreath, candles and warm lights in winter. Lights only: just the string of lig
 Lights only	Nur Lichter
 Soft lamp light	Weiches Lampenlicht
 A softer lamp light	Ein weicheres Lampenlicht
-For the Cabinet look: Settings › Look › Cozy extras › Soft lamp light.	Für den Schrank-Look: Einstellungen › Aussehen › Gemütliche Extras › Weiches Lampenlicht.
+For the Cabinet look: turn it on in Cozy extras.	Für den Schrank-Look: unter Gemütliche Extras einschalten.
 The cabinet's lamp lights its wall softly, in fine steps instead of rings.	Die Lampe im Schrank beleuchtet die Rückwand weich, in feinen Stufen statt in Ringen.
 Case sounds	Hüllen-Geräusche
 Old-TV switch-on	Alter-Fernseher-Effekt
@@ -4266,6 +4279,10 @@ The hints show A, B, X and Y as plain letters.	Die Hinweise zeigen A, B, X und Y
 The hints show A, B, X and Y on green, red, blue and yellow.	Die Hinweise zeigen A, B, X und Y auf Grün, Rot, Blau und Gelb.
 The hints show cross, circle, square and triangle.	Die Hinweise zeigen Kreuz, Kreis, Quadrat und Dreieck.
 Colours	Farben
+Theme	Design
+80s, 90s and 2000s rooms	Räume der 80er, 90er und 2000er
+Put a full room behind your shelf in Settings › Look › Theme.	Gib deinem Regal einen ganzen Raum: Einstellungen › Aussehen › Design.
+Settings › Look › Theme	Einstellungen › Aussehen › Design
 Paper and walnut, the shelf's own colours.	Papier und Nussbaum, die eigenen Farben des Regals.
 Deep indigo with lilac, like a little cube of a console.	Tiefes Indigo mit Flieder, wie eine kleine Würfel-Konsole.
 Grey handheld plastic with its dark green.	Graues Handheld-Plastik mit dunklem Grün.
@@ -4279,8 +4296,7 @@ Look​	Aussehen
 Help & tools	Hilfe & Werkzeuge
 Shelf, Cabinet, Minimal, Cards or Split, with a live preview.	Regal, Schrank, Minimal, Karten oder Geteilt, mit Live-Vorschau.
 Dark, Light, or Automatic by the time of day.	Dunkel, Hell oder automatisch nach Tageszeit.
-The colours of every page. Left/right: the next set.	Die Farben jeder Seite. Links/rechts: die nächsten.
-Retro's own colours: Cocoa and Pea. The 80s, 90s and 2000s rooms come with the Barlow style.	Retros eigene Farben: Kakao und Erbse. Die Räume der 80er, 90er und 2000er gibt es mit dem Stil Barlow.
+Pick a colour set or a full 80s, 90s or 2000s room. Left/right changes it.	Wähle Farben oder einen ganzen Raum der 80er, 90er oder 2000er. Links/rechts wechselt.
 Which systems are on Home. Their games stay either way.	Welche Systeme auf Home stehen. Ihre Spiele bleiben so oder so.
 Full: selections glide. Reduced: only fades. Off: nothing moves.	Voll: Auswahl gleitet. Reduziert: nur Überblenden. Aus: nichts bewegt sich.
 Which button confirms, and how the buttons look in the hints.	Welche Taste bestätigt und wie die Tasten in den Hinweisen aussehen.
@@ -5298,13 +5314,10 @@ This app can't be started. It may have been removed.	Diese App lässt sich nicht
 Help	Hilfe
 Short answers to the usual questions. Choose a topic.	Kurze Antworten auf die üblichen Fragen. Wähle ein Thema.
 Choose your games folder	Spieleordner wählen
-Settings › Choose your ROM folder: pick the folder with one folder per system (gba, snes, psx). Games stay where they are; nothing is copied.	Einstellungen → ROM-Ordner auswählen: Wähle den Ordner mit je einem Ordner pro System (gba, snes, psx). Spiele bleiben, wo sie sind; nichts wird kopiert.
 In a game press Back or your handheld's Menu button. Continue, Save, Load, Options, Controls and Save & quit are in it. With a controller, A chooses and B continues.	Drück im Spiel Zurück oder die Menütaste deines Handhelds. Darin: Fortsetzen, Speichern, Laden, Optionen, Steuerung und Sichern & Ende. Mit Controller wählt A, B setzt fort.
 Save and keep playing	Speichern und weiterspielen
 Save & quit keeps your place and the game's own saves. Next time the game is under Continue and starts where you stopped. Save and Load have eight slots.	Sichern & Ende behält deine Stelle und die Spielspeicher des Spiels. Beim nächsten Mal liegt es unter „Fortsetzen“ und startet, wo du aufgehört hast. Speichern und Laden haben acht Plätze.
 Copy of your saves	Kopie deiner Speicherdaten
-When a game ends, pocket-ui copies its saves into the folder pocket-ui saves in your games folder. It stays if the app is removed. Check: Settings › Save backup.	Endet ein Spiel, kopiert pocket-ui seine Speicherdaten in den Ordner „pocket-ui saves“ im Spieleordner. Er bleibt, wenn die App entfernt wird. Prüfen: Einstellungen → Speicherdaten sichern.
-Settings › Plays with: for each system, A switches between pocket-ui's own player and an emulator app you installed (RetroArch, PPSSPP, DuckStation). Only installed apps appear.	Einstellungen → Spielt mit: Für jedes System wechselt A zwischen dem eigenen Player von pocket-ui und einer installierten Emulator-App (RetroArch, PPSSPP, DuckStation). Nur installierte Apps erscheinen.
 Leave another emulator app	Andere Emulator-App verlassen
 PS2, GameCube, Wii, 3DS and Xbox games open in their own app. Leave through its menu: ARMSX2 Close, Dolphin Exit Emulation, Azahar Close Game and OK, hakuX Exit.	PS2-, GameCube-, Wii-, 3DS- und Xbox-Spiele öffnen sich in ihrer eigenen App. Verlass sie über ihr Menü: ARMSX2 Close, Dolphin Exit Emulation, Azahar Close Game und OK, hakuX Exit.
 Removes the sign-in key from this device.	Entfernt den Anmeldeschlüssel von diesem Gerät.
@@ -5316,7 +5329,6 @@ Couldn't reach RetroAchievements. Is this device online?	RetroAchievements ist n
 A CHD disc can't be identified. A CUE/BIN, ISO or M3U copy of it can	Eine CHD-Disc lässt sich nicht erkennen. Eine CUE/BIN-, ISO- oder M3U-Kopie schon
 Earn achievements in the games pocket-ui plays itself.	Erfolge in den Spielen, die pocket-ui selbst spielt.
 Your password is sent once and never kept.	Dein Passwort wird einmal gesendet und nie gespeichert.
-Settings › Report a problem: Share sends one text with your device and logs to a chat or mail, Copy puts it on the clipboard for a GitHub issue or a mail to robby@robbyczesany.com. Nothing goes out by itself.	Einstellungen → Problem melden: „Bericht teilen“ schickt einen Text mit Gerätedaten und Logs an Chat oder Mail, „Bericht kopieren“ legt ihn für ein GitHub-Issue oder eine Mail an robby@robbyczesany.com in die Zwischenablage. Von selbst geht nichts raus.
 The extra systems can't be downloaded yet. Try again later; every system already in the app works as it is.	Die zusätzlichen Systeme können noch nicht geladen werden. Versuch es später noch einmal; alle Systeme, die schon in der App sind, laufen wie bisher.
 The download server isn't answering right now. Try again later.	Der Download-Server antwortet gerade nicht. Versuch es später noch einmal.
 {s} can't start yet: {s2} needs a BIOS file ({s3} or {s4}). Drop one into roms/bios and try again.	{s} kann noch nicht starten. {s2} braucht eine Datei von deiner eigenen Konsole, die nicht auf der Karte ist: {s3} oder {s4}. Kopiere eine davon nach roms/bios und versuch es dann noch einmal.
@@ -5344,7 +5356,6 @@ Jet Black	Tiefschwarz
 View	Oberfläche
 Mobile	Mobil
 Handheld	Handheld
-Handheld: these pages, for the built-in pad. Mobile: touch pages and a folder you pick.	Handheld: diese Seiten, für das eingebaute Pad. Mobil: Seiten für Touch und ein Ordner, den du wählst.
 Home app	Start-App
 On: your handheld starts on the shelf, and Home in a game brings its pause menu. Android asks once.	An: dein Handheld startet im Regal, und Home im Spiel bringt sein Pausenmenü. Android fragt einmal.
 Drop your games in this device's ROMs folder, one per system: ROMs/gba, ROMs/snes, ROMs/psx, etc.	Leg deine Spiele in den Ordner ROMs auf diesem Gerät, einen Ordner pro System: ROMs/gba, ROMs/snes, ROMs/psx und so weiter.
@@ -5598,6 +5609,29 @@ In RomM: your profile › Client API Tokens › Pair. The code works once, for 5
 The address you open RomM at in a browser, e.g. 192.0.2.10:8080 or romm.example.com.	Die Adresse, unter der du RomM im Browser öffnest, z. B. 192.0.2.10:8080 oder romm.example.com.
 Read the list of games on the server again.	Die Spieleliste vom Server neu lesen.
 Unlinks this server. Games already downloaded stay on your SD card.	Dieser Pocket vergisst den Server. Geladene Spiele bleiben auf der Karte.
+Box art for	Cover für
+Press A again to delete	Noch einmal A zum Löschen
+Delete art of other games	Bilder anderer Spiele löschen
+All ({n})	Alle ({n})
+Downloaded ({n})	Geladene ({n})
+Downloaded	Geladene
+Downloaded games	Geladene Spiele
+Only games on this Pocket are on the shelf. All shows every RomM game.	Nur Spiele auf diesem Pocket stehen im Regal. Alle zeigt jedes RomM-Spiel.
+Every RomM game is on the shelf and downloads when you start it.	Jedes RomM-Spiel steht im Regal und wird beim Start geladen.
+RomM games	RomM-Spiele
+All RomM	Alle aus RomM
+Search all RomM games	Alle RomM-Spiele durchsuchen
+Every game here and on RomM is searched, {n} in all. Small typos are fine.	Alle {n} Spiele hier und auf RomM werden durchsucht. Kleine Tippfehler gehen.
+Box art comes only for games on this Pocket.	Cover kommen nur für Spiele auf diesem Pocket.
+Box art for every RomM game. Takes SD card space.	Cover für jedes RomM-Spiel. Braucht Platz auf der SD-Karte.
+Deletes pictures of RomM games not on this Pocket.	Löscht Bilder von RomM-Spielen, die hier fehlen.
+Delete {s} of pictures?	{s} Bilder löschen?
+Delete {s} of pictures? Press A again; B keeps them.	{s} Bilder löschen? Drück noch einmal A; B behält sie.
+Box art and pictures of 1 RomM game that isn't on this Pocket. They come back when you open its card. Your own covers stay.	Cover und Bilder von 1 RomM-Spiel, das nicht auf diesem Pocket ist. Sie kommen wieder, wenn du seine Karte öffnest. Deine eigenen Cover bleiben.
+Box art and pictures of {n} RomM games that aren't on this Pocket. They come back when you open a card. Your own covers stay.	Cover und Bilder von {n} RomM-Spielen, die nicht auf diesem Pocket sind. Sie kommen wieder, wenn du eine Karte öffnest. Deine eigenen Cover bleiben.
+Your RomM list has {n} games, so box art comes only for the ones on this Pocket. Change it under Box art for.	Deine RomM-Liste hat {n} Spiele, darum kommen Cover nur für die auf diesem Pocket. Ändern kannst du das unter Cover für.
+Deleted {s} of pictures.	{s} Bilder gelöscht.
+Deleting pictures	Bilder werden gelöscht
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	Die Spiele deines eigenen RomM-Servers im Regal. Jedes wird beim ersten Start geladen.
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	Dein RomM-Server ist nicht erreichbar. Prüf das WLAN und ob der Server läuft.
 That address answers, but not as a RomM server. Check the address.	Diese Adresse antwortet, aber nicht als RomM-Server. Prüf die Adresse.
@@ -6095,10 +6129,9 @@ Battery empty. Saving…	Akku leer. Wird gespeichert…
 Battery empty. Connect the charger.	Akku leer. Schließ das Ladegerät an.
 Battery empty ({n}%). Connect the charger.	Akku leer ({n} %). Schließ das Ladegerät an.
 Read your games	Deine Spiele lesen
-The Handheld view reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	Die Handheld-Oberfläche liest deine Spiele direkt aus dem Ordner ROMs (zum Beispiel ROMs/gba, ROMs/snes). Dafür braucht sie unter Android den Zugriff auf alle Dateien. pocket-ui liest dort nur Spiele und Bilder.
-Without this access, use the Mobile view: there you pick a folder.	Ohne diesen Zugriff nimm die Mobil-Oberfläche: Dort wählst du einen Ordner aus.
+pocket-ui reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	pocket-ui liest deine Spiele direkt aus dem Ordner ROMs (zum Beispiel ROMs/gba, ROMs/snes). Dafür braucht es unter Android den Zugriff auf alle Dateien. pocket-ui liest dort nur Spiele und Bilder.
+Prefer not to allow all files? Press X to pick just your games folder.	Lieber keinen Zugriff auf alle Dateien? Drück X und wähl nur deinen Spieleordner.
 Allow access	Zugriff erlauben
-Mobile view	Mobil-Oberfläche
 # Settings › System › Android extras (src/android_extras.rs) and the pause menu over other emulator apps (PadWatch.java)
 Android extras	Android-Extras
 Optional: more of Android with Shizuku, a one-time ADB grant or root. Nothing changes until you set it up.	Optional: mehr von Android mit Shizuku, einer einmaligen ADB-Freigabe oder Root. Nichts ändert sich, bis du es einrichtest.
@@ -6288,6 +6321,7 @@ Couldn't reach ScreenScraper. Try again later.	ScreenScraper ist nicht erreichba
 
 # ScreenScraper's row (src/setup.rs, src/app_screenscraper.rs)
 No account needed. Signing in (X) raises the daily limit.	Kein Konto nötig. Mit Anmelden (X) steigt das Tageslimit.
+Paused while Pictures is Off.	Pausiert, solange Spielbilder auf Aus steht.
 A free account from screenscraper.fr. Your password stays on this handheld.	Ein kostenloses Konto von screenscraper.fr. Dein Passwort bleibt auf diesem Handheld.
 Signed in as {s}.	Angemeldet als {s}.
 Today: {n} of {m} lookups.	Heute: {n} von {m} Abfragen.
@@ -6487,11 +6521,28 @@ Your saves now sync with RomM · {s}	Deine Spielspeicher werden jetzt mit RomM a
 Save from RomM · {s} ({s2})	Spielspeicher von RomM · {s} ({s2})
 Save from RomM · {s}	Spielspeicher von RomM · {s}
 Save sent to RomM · {s}	Spielspeicher an RomM gesendet · {s}
+Continue from RomM · {s}	Fortsetzen von RomM · {s}
+Save and Continue sent to RomM · {s}	Spielspeicher und Fortsetzen an RomM gesendet · {s}
+Continue sent to RomM · {s}	Fortsetzen an RomM gesendet · {s}
 Saves synced just now	Spielspeicher gerade abgeglichen
 Saves synced {n} min ago	Spielspeicher vor {n} Min. abgeglichen
 Saves synced {n} h ago	Spielspeicher vor {n} Std. abgeglichen
 Saves synced {n} days ago	Spielspeicher vor {n} Tagen abgeglichen
 Pair again by QR code to sync saves (RomM 5.0 and newer).	Kopple neu per QR-Code, um Spielspeicher abzugleichen (RomM 5.0 und neuer).
+Download BIOS files	BIOS-Dateien laden
+Gets missing BIOS files from RomM. Files already here are never replaced.	Lädt fehlende BIOS-Dateien von RomM. Vorhandene Dateien werden nie ersetzt.
+Pair again by QR code to download BIOS files (RomM 5.0 and newer).	Kopple neu per QR-Code, um BIOS-Dateien zu laden (RomM 5.0 und neuer).
+Downloading BIOS files	BIOS-Dateien werden geladen
+Downloading BIOS files{s}	BIOS-Dateien werden geladen{s}
+1 BIOS file downloaded.	1 BIOS-Datei geladen.
+{n} BIOS files downloaded.	{n} BIOS-Dateien geladen.
+All BIOS files are already on this Pocket.	Alle BIOS-Dateien sind schon auf diesem Pocket.
+RomM has no BIOS files for the systems this Pocket plays.	RomM hat keine BIOS-Dateien für die Systeme dieses Pockets.
+1 BIOS file couldn't be downloaded. Try again later.	1 BIOS-Datei konnte nicht geladen werden. Versuch es später noch einmal.
+{n} BIOS files couldn't be downloaded. Try again later.	{n} BIOS-Dateien konnten nicht geladen werden. Versuch es später noch einmal.
+A BIOS file didn't download. Try again later.	Eine BIOS-Datei wurde nicht geladen. Versuch es später noch einmal.
+This pairing can't download BIOS files. Pair again by QR code to allow it.	Diese Kopplung darf keine BIOS-Dateien laden. Kopple neu per QR-Code, um es zu erlauben.
+Not enough free space for the BIOS files: {s} more needed.	Nicht genug Platz frei für die BIOS-Dateien: Es fehlen noch {s}.
 Saves of RomM games sync with every Pocket paired with it.	Spielspeicher von RomM-Spielen gleichen sich mit jedem damit gekoppelten Pocket ab.
 Off: your saves stay on this Pocket.	Aus: Deine Spielspeicher bleiben auf diesem Pocket.
 Saves sync with RomM after you play. Switch it off above anytime.	Spielspeicher gehen nach dem Spielen an RomM. Oben jederzeit abschaltbar.
@@ -6643,9 +6694,9 @@ How the buttons look in the hints, and where A sits in games.	Wie die Tasten in 
 Back from the emulator app after a few seconds. If the game didn't start there, open that app once and finish its setup (BIOS, games folder), or choose another emulator on the game's Runs on page.	Nach wenigen Sekunden zurück aus der Emulator-App. Falls das Spiel dort nicht gestartet ist: Öffne die App einmal und schließ ihre Einrichtung ab (BIOS, Spieleordner), oder wähle auf der Seite „Läuft mit“ des Spiels einen anderen Emulator.
 {s} didn't start: another game is still on its way to its emulator app. Try again in a moment.	{s} wurde nicht gestartet: Ein anderes Spiel ist noch auf dem Weg zu seiner Emulator-App. Versuch es gleich noch einmal.
 The TV fits your console	Der Fernseher passt zur Konsole
-In the Cabinet look, 80s, 90s and 2000s games each get a TV of their time.	Im Schrank-Look bekommen 80er-, 90er- und 2000er-Spiele einen Fernseher ihrer Zeit.
+In the Cabinet look, the TV matches your console's era.	Im Schrank-Look passt der Fernseher zur Zeit deiner Konsole.
 Search from the top shelf	Suche vom obersten Regal
-In the Cabinet look, press Up on the top shelf to search.	Im Schrank-Look auf dem obersten Regal Hoch drücken, schon suchst du.
+In the Cabinet look, press Up on the top shelf to search.	Im Schrank-Look öffnet Hoch auf dem obersten Regal die Suche.
 Home: Up on the top shelf	Home: Hoch auf dem obersten Regal
 Aa  Large	Aa  Groß
 Bigger menus and game info, on every page.	Größere Menüs und Spielinfos, auf jeder Seite.
@@ -6662,14 +6713,14 @@ Lights, a wreath and candles for the season.	Lichter, ein Kranz und Kerzen zur J
 The size the menus were made for.	Die Größe, für die die Menüs gemacht sind.
 Bigger menus and game info, easier to read.	Größere Menüs und Spielinfos, leichter lesbar.
 Game Boy Advance runs lighter	Game Boy Advance läuft sparsamer
-A lighter emulator with the same picture and saves. Switch back in Settings › Games › Emulators.	Ein sparsamerer Emulator mit gleichem Bild und gleichen Spielständen. Zurück unter Einstellungen › Spiele › Emulatoren.
+Lighter than mGBA, with the same picture and in-game saves.	Sparsamer als mGBA, gleiches Bild, gleicher Spielspeicher.
 Settings › Look › Text size	Einstellungen › Aussehen › Schriftgröße
 Settings › Look › Layout › Cabinet	Einstellungen › Aussehen › Anordnung › Schrank
 Settings › Games › Emulators › Game Boy Advance	Einstellungen › Spiele › Emulatoren › Game Boy Advance
 Old computer games start on disk	Alte Computer starten von Diskette
-DOS, Amiga and C64 floppies go into the drive, ZX Spectrum tapes into the deck.	Diskette ins Laufwerk bei DOS, Amiga und C64, Kassette ins Deck beim ZX Spectrum.
+Disks slide into the drive, ZX Spectrum tapes into the deck.	Disketten gleiten ins Laufwerk, ZX-Spectrum-Kassetten ins Deck.
 Settings › Look › Game start animation	Einstellungen › Aussehen › Spielstart-Animation
-Text now reads the same size on every handheld. Pick the size you like.	Text ist jetzt auf jedem Handheld gleich groß. Wähl die Größe, die dir gefällt.
+Text is now the same size on every handheld. Want it bigger? Choose Large.	Text ist jetzt auf jedem Handheld gleich groß. Lieber größer? Wähl Groß.
 Your saves live in the app's own folder. Settings › System › Save backup puts them into one file you can keep.	Deine Spielstände liegen im eigenen Ordner der App. Einstellungen › System › Speicherdaten sichern packt sie in eine Datei, die du aufheben kannst.
 Back to pocket-ui's default emulator and settings for this console and this game.	Zurück zum Standard-Emulator und den Einstellungen von pocket-ui für diese Konsole und dieses Spiel.
 Copy them into the bios folder in your ROMs folder (ROMs/bios).	Kopiere sie in den Ordner bios in deinem ROMs-Ordner (ROMs/bios).
@@ -6689,7 +6740,7 @@ Boot screens, shelf space, RomM and Android extras.	Startbildschirme, Regalplatz
 Screen colour, controllers, boot screens, shelf space and RomM.	Bildschirmfarbe, Controller, Startbildschirme, Regalplatz und RomM.
 Sleep is off for testing.	Ruhezustand zum Testen aus.
 Your year on pocket-ui	Dein Jahr mit pocket-ui
-Your year in review as cards on your own shelf, with posters to share. In Curator.	Dein Jahresrückblick als Karten in deinem eigenen Regal, mit Postern zum Teilen. Im Curator.
+Your year in review, card by card, in Curator.	Dein Jahresrückblick, Karte für Karte, im Curator.
 80s	80er
 An 80s den: teak panels, a warm lamp, records.	Ein 80er-Hobbyraum: Teakpaneele, eine warme Lampe, Schallplatten.
 90s	90er
@@ -6722,7 +6773,7 @@ Pause a game, or open quick settings on the shelf.	Ein Spiel pausieren oder im R
 Pause a game, or open quick settings on the shelf. Back pauses too.	Ein Spiel pausieren oder im Regal das Schnellmenü öffnen. Zurück pausiert auch.
 Quick-save (R1) and quick-load (L1) in a game.	Schnellspeichern (R1) und Schnellladen (L1) im Spiel.
 Change brightness on the shelf and in a game.	Helligkeit im Regal und im Spiel ändern.
-Recent games: hop straight between games.	Zuletzt: direkt zwischen Spielen wechseln.
+Search your games. Hold it for Recent games.	Spiele suchen. Gedrückt halten für Zuletzt.
 Star or unstar a game for Favourites.	Ein Spiel für die Favoriten mit Stern markieren oder entfernen.
 Game card and details, or a console's page on Home.	Spielkarte und Details, oder auf der Startseite die Konsolenseite.
 Jump by starting letter.	Nach Anfangsbuchstaben springen.
@@ -6768,3 +6819,34 @@ Couldn't load where you quit, and the card is too full to keep that moment and s
 Settings › Look › Seasons	Einstellungen › Aussehen › Jahreszeiten
 Settings › Look › Cozy extras › Soft lamp light	Einstellungen › Aussehen › Gemütliche Extras › Weiches Lampenlicht
 Settings › Look › Cozy extras	Einstellungen › Aussehen › Gemütliche Extras
+Pick a folder	Ordner wählen
+Pick a folder…	Ordner wählen …
+Your games are somewhere else? Pick their folder with Android's picker. Your files stay put.	Deine Spiele liegen woanders? Wähle ihren Ordner mit Androids Auswahl. Die Dateien bleiben, wo sie sind.
+Choose any folder on this device	Beliebigen Ordner auf diesem Gerät wählen
+All apps	Alle Apps
+Put on shelf	Ins Regal
+Take off shelf	Aus dem Regal
+No other apps found on this device.	Keine anderen Apps auf diesem Gerät gefunden.
+No app has that name. B clears what you typed.	Keine App heißt so. B löscht, was du getippt hast.
+Every app on this device, to open with the pad. Y puts one on the Ports & apps shelf.	Jede App auf diesem Gerät, zum Öffnen mit dem Pad. Y stellt eine ins Regal „Ports & apps“.
+Clear search	Suche leeren
+This change couldn't be saved. Try again in a moment.	Diese Änderung ließ sich nicht speichern. Versuch es gleich noch einmal.
+Picture first	Bild zuerst
+Game Boy model	Game-Boy-Modell
+Which Game Boy the Console frame draws.	Welchen Game Boy der Konsolen-Rahmen zeigt.
+The console the game ran on, all around the game, with its name.	Die Konsole, auf der das Spiel lief, rund um das Spiel, mit ihrem Namen.
+The game as big as it gets; the console's colours and name fill the edges.	Das Spiel so groß wie möglich; Farben und Name der Konsole füllen die Ränder.
+Frames that look like your console	Rahmen, die wie deine Konsole aussehen
+Options › Picture › Screen frame	Optionen › Bild › Bildschirmrahmen
+Pick Console or Picture first under Screen frame.	Wähle Konsole oder Bild zuerst unter Bildschirmrahmen.
+Start with the standard look	Mit dem Standard-Aussehen starten
+Switch from Easy to the Shelf look and start. Everything else stays as it is.	Von Einfach zum Aussehen Regal wechseln und starten. Alles andere bleibt, wie es ist.
+Couldn't change the look: {s}	Das Aussehen ließ sich nicht ändern: {s}
+Open ROCKNIX's menu…	ROCKNIX-Menü öffnen …
+Installed from RomM · {s}	Von RomM installiert · {s}
+Couldn't install from RomM · {s}	Installation von RomM fehlgeschlagen · {s}
+Couldn't install a game from RomM	Ein Spiel von RomM ließ sich nicht installieren
+SELECT now opens Search	SELECT öffnet jetzt die Suche
+Press SELECT on any shelf to find a game by name. Hold it for Recent games.	Drück SELECT auf jedem Regal, um ein Spiel nach Namen zu finden. Halte es gedrückt für Zuletzt.
+SELECT on any shelf	SELECT auf jedem Regal
+Search your games, with a press or a hold.	Spiele suchen, kurz gedrückt oder gehalten.

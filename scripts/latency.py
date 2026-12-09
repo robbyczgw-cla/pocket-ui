@@ -38,6 +38,8 @@ import time
 SCHEMA = 1
 FIFO = "/tmp/pocket-ui.in"
 SHELF = ("shelf", "games", "favorites")
+# SELECT held this long on the shelf opens the switcher (src/select_key.rs HOLD).
+SELECT_HOLD_MS = 500
 # Lower is better for all of them. Unit and a short description for the table and docs/LATENCY.md.
 METRICS = {
     "start.cold": ("ms", "pocket-ui started -> first shelf frame"),
@@ -55,7 +57,7 @@ METRICS = {
     "page.p99": ("ms", "shelf page change (R1/L1): input -> frame (99th pct)"),
     "page.max": ("ms", "shelf page change (R1/L1): input -> frame (slowest)"),
     "open.settings": ("ms", "START on the shelf -> Settings frame"),
-    "open.switcher": ("ms", "SELECT on the shelf -> switcher frame"),
+    "open.switcher": ("ms", "SELECT held on the shelf (from when it counts as held) -> switcher frame"),
     "open.quick": ("ms", "HOME on the shelf -> quick settings frame (FIFO down/up, no physical hold)"),
     "close.quick": ("ms", "B in quick settings -> shelf frame"),
     "open.card": ("ms", "X on the first --systems game -> card/box frame"),
@@ -577,8 +579,12 @@ class Run:
             self.until_screen("b", SHELF)
             self.settle(0.4)
         for _ in range(self.a.opens):
-            ms, _ = self.until_screen("select", ("switcher",))
-            self.add("open.switcher", ms)
+            # SELECT held: the switcher opens once the press counts as a hold (`select_key::HOLD`, 500 ms after the
+            # press); a SELECT tap opens the search. The number is from the moment it counts (the trace's step).
+            ms, fr = self.until_screen("selecthold", ("switcher",))
+            held = [e for e in self.trace.events if e["event"] == "step" and e.get("detail") == "shelf: select held"
+                    and e["pid"] == self.ui.pid and e["t"] <= fr["t"]]
+            self.add("open.switcher", (fr["t"] - held[-1]["t"]) / 1000.0 if held else ms - SELECT_HOLD_MS)
             self.settle(0.4)
             self.until_screen("b", SHELF)
             self.settle(0.4)
@@ -1085,7 +1091,8 @@ class Preserve:
     game; the path is the const `SYSTEM_CFG`, src/emu_settings.rs) and pocket-core writes its auto state into
     `/storage/roms/savestates/<system>/<game>.pstate.*` (src/bin/pocket_core.rs, `states`). Both paths are fixed in the
     binaries: POCKETUI_DATA and POCKETUI_ES_SYSTEMS do not move them, so the harness saves and restores:
-    - system.cfg byte for byte (and its time stamps); a system.cfg that did not exist is removed again;
+    - system.cfg byte for byte (and its time stamps); a system.cfg that did not exist is removed again. The copy lives
+      in memory on the device only (it can hold the RetroAchievements sign-in) and is never written to the report;
     - for each measured system, `savestates/<system>/` as listed before: what is new is deleted, what changed or went
       is restored from a copy made first, a folder that did not exist is removed when it is empty again."""
 
@@ -1378,8 +1385,8 @@ MOMENTS = [
     ("quit.to_shelf", lambda e: e["event"] == "step" and e["detail"] == "pause menu: quit", _frame_on(*SHELF), "game-exited"),
     # HOME (its press) in a game to the first pause menu frame.
     ("open.pause_menu", _is_input("Mode"), _frame_on("menu"), None),
-    # SELECT (its press) to the first switcher frame, on the shelf or in the pause menu.
-    ("open.switcher", _is_input("Select"), _frame_on("switcher"), None),
+    # SELECT to the first switcher frame: its press in the pause menu, the moment it counts as held on the shelf.
+    ("open.switcher", lambda e: _is_input("Select")(e) or (e["event"] == "step" and e.get("detail") == "shelf: select held"), _frame_on("switcher"), None),
 ]
 # Steps after a moment's end still shown (the pause menu's picture comes after its first frame), in ms.
 AFTER_MS = 300

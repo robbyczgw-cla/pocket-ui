@@ -59,6 +59,42 @@ is saved and the next start tries again.
 Limits: waking from sleep restores ROCKNIX's stored colour (the menu colour), not the game's; the battery colours
 are always at brightness 255 (ROCKNIX's script); a later change made in EmulationStation is not read back into the page.
 
+## H700 (RG40XX H, RG40XX V, RG CubeXX)
+
+ROCKNIX's H700 image works differently (`quirks/platforms/H700`, unchanged from 20261001 to 20261202):
+
+| what | where |
+|---|---|
+| `ledcontrol green\|red\|off\|default\|poweroff` | the GPIO **power and status** lights only (`green:power`, `red:status`), stores `led.color`. Any other word (`rgb`, `battery`) falls through to "apply the stored `led.color` again" |
+| `analog_sticks_ledcontrol B R G B R G B` | the stick rings, through a small controller on `/dev/ttyS2` (115200 baud, mode 1, brightness, 8+8 colours, checksum). The RG40XX V has one ring and its own copy that sends the left colour to all 16 |
+| `030-analog_leds` (boot) | `analog_sticks_ledcontrol $analogsticks.led` when `DEVICE_ANALOG_STICKS_LED_CONTROL` is true |
+| `010-analog_sticks_led_control` (device quirk of the three models) | writes `DEVICE_ANALOG_STICKS_LED_CONTROL="true"` to `/storage/.config/profile.d/010-analog_sticks_led_control` |
+| `sleep.d/pre,post/004-led` | the power light off before sleep, `ledcontrol default` after it when no `led.color` is stored. The rings are not touched |
+
+So pocket-ui (`leds::Kind::H700`, from `HW_DEVICE="H700"` in `/etc/os-release` and that flag file) never calls
+`ledcontrol` there:
+
+| choice | calls |
+|---|---|
+| Off | `analogsticks.led=0 0 0 0 0 0 0`, `analog_sticks_ledcontrol 0 0 0 0 0 0 0` |
+| Colour | `analogsticks.led=B R G B R G B`, `analog_sticks_ledcontrol B R G B R G B` |
+| Battery | not offered (no battery colours for the rings); a Battery saved by 0.8 shows and acts as Off |
+| a model without rings (RG35XX Plus, SP, 28XX and others) | nothing; the first start only saves Off |
+
+Until 0.9.1 pocket-ui used the SM8250 plan on the H700 too: `ledcontrol rgb` changed nothing on the rings (they kept
+whatever the boot or the last game colour had written, a tester's report 07.12.2026), and `ledcontrol off` (the first
+start, every Off) put out the power light and stored `led.color=off`, so it stayed dark on every boot. The first start
+of 0.9.1 repairs that once (`restore_power_light_once`): only on pocket-ui's own SD card (`/flash/pocket-ui-info/
+pocket-ui-os.txt`; on a ROCKNIX install EmulationStation may have turned the light off on purpose), when `leds.json`
+exists (pocket-ui ran that call) and `led.color` is still `off`, it runs ROCKNIX's `ledcontrol default` (power light on,
+`led.color` removed, as ROCKNIX ships it). It counts as done only when `led.color` is really gone afterwards, then writes
+`leds-power-light.done` and never looks again; an unreadable system.cfg or a failed script means another try next start.
+
+Every start on an H700 with rings also sends the saved choice to them (`Job::Saved`, `saved_plan`): a card an older
+pocket-ui set up may hold a stale `analogsticks.led` that the boot applies, while the page shows Off. The job reads
+`leds.json` when it runs, in the same worker as the page's changes, so a change made meanwhile is never undone. ROCKNIX's sleep hooks leave
+the rings alone (they only switch the power light); whether the rings stay lit during sleep is not checked on an RG40XX yet.
+
 ## Checks on the device
 
 Read-only, before and after each step. Over SSH (or the on-device shell), as root:
@@ -83,7 +119,9 @@ cat /storage/.config/pocket-ui/leds.json 2>/dev/null
 | sleep, then wake (Colour) | dark while asleep (the LEDs keep the device awake otherwise), the colour is back after wake |
 | pressing left/right ten times quickly | no stuck state: the last choice is what the sysfs lines show a second later |
 
-Switch the lights off right now, from a shell on the device (stores `led.color=off`, so a restart stays dark):
+SM8250 (Retroid Pocket Mini V2) only: switch the lights off right now, from a shell on the device (stores
+`led.color=off`, so a restart stays dark). Not on an H700: there it puts out the power light and leaves the rings as they
+are; use `analog_sticks_ledcontrol 0 0 0 0 0 0 0` instead.
 
 ```sh
 systemctl stop batteryledstatus.service; /usr/bin/ledcontrol off

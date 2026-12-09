@@ -119,6 +119,7 @@ pub(crate) fn settings_page_holds_games(page: &SettingsPage) -> bool {
         | SettingsPage::Gamelist
         | SettingsPage::Screenshots
         | SettingsPage::AndroidGames
+        | SettingsPage::AndroidApps
         | SettingsPage::Emulators
         | SettingsPage::AndroidExtras
         | SettingsPage::SaveBackup
@@ -324,6 +325,8 @@ impl App {
                 Rescan::KeyChanged(key) => { let _ = proxy.send_event(UserEvent::LibraryCacheStored(key)); }
                 _ => {}
             }
+            // RomM's shelf choices wait for a read's end (`app_romm`: a Show games change during it, art for downloaded games).
+            let _ = proxy.send_event(UserEvent::Romm(super::app_romm::RommNews::ScanDone));
             // The day each game first appeared (`first_seen`): written only when one is new; with a game running, after
             // it (`library_apply_pending`).
             pocket_ui::first_seen::write_waiting(&data_dir);
@@ -338,6 +341,7 @@ impl App {
     /// arrived is told once, where the check is.
     pub(crate) fn library_unread(&mut self, count: usize, rose: bool) {
         self.library_ui.unread = Some(count);
+        println!("library: {count} unread, rose {rose}");
         if rose && self.settings_page.is_none() && self.onboarded {
             let line = if count == 1 { "1 game file can't be read. Settings › Games › Game check says why." } else { "Some game files can't be read. Settings › Games › Game check says why." };
             self.warn(line);

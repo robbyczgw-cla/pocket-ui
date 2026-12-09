@@ -1408,7 +1408,7 @@ const WALL_FACE: u32 = 0x4f3a2b;
 
 /// A wood colour in the appearance in use: the dark walnut above, or a light oak on the light page (the same
 /// grain and shading, so it reads as the same cabinet in a lighter wood). Stained towards the colours in use
-/// (Settings → Look → Theme → Colours, `palette::Scheme::wood`), each part as much lighter or darker than the board's
+/// (Settings → Look → Theme, `palette::Scheme::wood`), each part as much lighter or darker than the board's
 /// top as it was, so the shading stays.
 fn wood(walnut: u32) -> u32 {
     // The 2000s room's cabinet is brushed aluminium with dark titanium compartments (`era_room::metal`).

@@ -166,11 +166,21 @@ option; it changes no key in an app or production verifier.
 The Android worker opens every connection through a Wi-Fi `Network`; it never falls back to
 mobile data. Each source has bounded redirects, connect/read/deadline limits and a fresh partial file.
 It checks exact size and SHA-256 before opening the APK, then package name, versionName, increasing
-versionCode and the exact current signing certificate set. Only then does it create a
+versionCode and the signing certificates, compared by SHA-256 (a newer key whose rotation proof names the
+installed key counts as the same key). If Android can't read the APK or show its certificates, the app leaves
+that part to Android's installer, which refuses another key, another package and an older version by itself.
+Only a certificate that really differs is refused here.
+Only then does it create a
 `PackageInstaller` session. The user grants unknown-app permission once per installed app and confirms
 Android's installation dialog for each update. B cancels before the session is committed; Android's
-confirmation has its own Cancel button afterwards. Failure deletes only update cache files and
-abandons the session. Successful replacement closes the app without clearing app data. The
+confirmation has its own Cancel button afterwards. A cancel while the download is checked ends the
+update before Android's permission page opens, and a step of a cancelled update never acts on the next
+one. Failure deletes only update cache files and abandons the session; a download left behind by an app
+that was closed mid-update is deleted the next time the app starts. Each view (its own process) downloads under a name
+with its process id, and only downloads of processes that have ended count as leftovers, so no view deletes a
+download the other is still installing. Android's final word on an install acts only on the update that committed
+that session. Android reports an install's end to the app's main process; the handheld view sees a cancelled
+confirmation by its session being gone and ends the update, so Cancel and a new try work again. Successful replacement closes the app without clearing app data. The
 confirmation explains that the user opens it again. A cache marker containing the offered version
 is consumed only when the running package has that version; the first opening says “Updated to …”.
 No background activity launch, overlay or alarm permission is used.

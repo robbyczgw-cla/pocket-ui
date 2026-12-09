@@ -219,6 +219,10 @@ relies on it first, then the row.
 | ledcontrol stores led.color | leds.rs | `/usr/lib/autostart/quirks/platforms/SM8250/bin/ledcontrol` has a line matching `set_setting led\.color` | `grep` |
 | analog_sticks_ledcontrol | leds.rs | `/usr/bin/analog_sticks_ledcontrol` is an executable file | `exec` |
 | the SM8250 analog_sticks_ledcontrol | leds.rs | `/usr/lib/autostart/quirks/platforms/SM8250/bin/analog_sticks_ledcontrol` is an executable file | `exec` |
+| the H700 analog_sticks_ledcontrol | leds.rs | `/usr/lib/autostart/quirks/platforms/H700/bin/analog_sticks_ledcontrol` is an executable file | `exec` |
+| the H700 ledcontrol has default | leds.rs | `/usr/lib/autostart/quirks/platforms/H700/bin/ledcontrol` has a line matching `^[[:space:]]*default\)` | `grep` |
+| the H700 boot applies analogsticks.led | leds.rs | `/usr/lib/autostart/quirks/platforms/H700/030-analog_leds` has a line matching `analog_sticks_ledcontrol \$LEDS_CONFIG` | `grep` |
+| the RG40XX V says it has stick lights | leds.rs | `/usr/lib/autostart/quirks/devices/Anbernic RG40XX V/010-analog_sticks_led_control` has a line matching `DEVICE_ANALOG_STICKS_LED_CONTROL="true"` | `grep` |
 | batteryledstatus.service | leds.rs | `/usr/lib/systemd/system/batteryledstatus.service` is there | `file` |
 
 ### Wi-Fi, Bluetooth, time, services (src/wifi.rs, bluetooth.rs, system_ctl.rs, remote.rs, sync.rs, tailscale.rs)

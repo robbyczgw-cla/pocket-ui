@@ -11,8 +11,9 @@
 //! from the selection, the row or the scroll), so the pieces stay where they are when the selection moves, a case comes
 //! out, the shelf scrolls or another shelf comes up (06.12.2026: "the decorations jump around way too much" on the Mini
 //! V2, when the pieces still made room for the case out of the current shelf). Where a case taken out of its shelf can
-//! stand (`Room::soft`) is kept clear only where the wall has room for it; else the piece stays put and the case passes
-//! in front of it. The order: things standing on the board first, then the wall, then the garland along the board's front face
+//! stand (`Room::soft`) the wall stays clear: a wreath there would hang half behind the case out at rest, so where the
+//! wall has no other room (the era rooms' rail and the console take what is left) it hangs one step smaller, else not at
+//! all. The board's pieces have no other place: they stand there all the same and the case passes in front. The order: things standing on the board first, then the wall, then the garland along the board's front face
 //! (it hangs only as deep as the space under it is free, else the plain string goes there instead). A piece without room
 //! moves to the next free spot, then a smaller version, then it is left out; the string on the board's face always fits.
 //!
@@ -237,8 +238,12 @@ pub struct Room {
     /// lamp, plant, bookend, earned props, the text blocks, the hint bar.
     pub taken: Vec<Rect>,
     /// Where a case taken out of its shelf may stand, for any case of any shelf (the Cabinet's showcase left of the TV):
-    /// a piece keeps clear of it where it fits elsewhere at all, else it stays in its place and the case passes in front.
+    /// the wall's pieces always keep clear of it (left out where the wall has no room); a board piece keeps clear where the
+    /// board has room, else it stays in its place and the case passes in front.
     pub soft: Vec<Rect>,
+    /// The Shelf on a screen whose plank's face is only a few screen pixels tall: the string hangs from the plank's lower
+    /// edge instead ([`Placed::Hang`]), down to `.0` at most (the hint bar's top), in screen pixels of `.1` canvas pixels.
+    pub hang: Option<(i32, i32)>,
 }
 
 impl Room {
@@ -265,6 +270,10 @@ pub enum Placed {
     Ribbon { nx: i32, ny: i32, x: i32, w: i32, y: i32, k: i32 },
     /// A string of small warm bulbs pinned at `x0..x1` (spans of `span`), sagging `sag` between pins, its pins at `y`.
     String { x0: i32, x1: i32, y: i32, span: i32, sag: i32, k: i32 },
+    /// The same string hanging from a thin plank's lower edge (`Room::hang`): pinned at `y` every `span`, sagging `sag`,
+    /// a bulb at a quarter and three quarters of each span, `k` canvas pixels a bulb pixel; painted as a patch under the
+    /// plank, not on its face.
+    Hang { x0: i32, x1: i32, y: i32, span: i32, sag: i32, k: i32 },
 }
 
 /// A light source (for the static glow): where, how strong (1.0 = a bulb), warm white.
@@ -377,18 +386,23 @@ fn stand_left_of(room: &Room, w: i32, h: i32, right_edge: i32, soft: bool) -> Op
 }
 
 /// The wreath (else the small one, else nothing) on the free wall nearest `target_x`, on a nail with its ribbon, with
-/// its own small lamps: clear of where a case out may stand where the wall has room for it (over the console), else
-/// where the case may pass in front of it.
+/// its own small lamps, always clear of where a case out may stand (`Room::soft`): a case out at rest would hide half
+/// of it. Where the wall keeps room only over the console (between the era rooms' rail and the console), it may hang
+/// closer to what is around it ([`TIGHT`]); with no room even then the wall stays bare.
 fn place_wreath(room: &mut Room, out: &mut Layout, size: &dyn Fn(Piece) -> (i32, i32), target_x: i32) {
-    for soft in [true, false] {
-        if wreath_at(room, out, size, target_x, soft) {
+    for margin in [10.0, TIGHT] {
+        if wreath_at(room, out, size, target_x, margin) {
             return;
         }
     }
 }
 
-/// [`place_wreath`] once, keeping clear of `room.soft` too when `soft`: whether it hung it.
-fn wreath_at(room: &mut Room, out: &mut Layout, size: &dyn Fn(Piece) -> (i32, i32), target_x: i32, soft: bool) -> bool {
+/// The wreath's gap to what is around it, in 768-line pixels, where the usual 10 leaves no room: the rail's, the
+/// console's and the case out's places already keep their own gaps, so it never touches them.
+const TIGHT: f32 = 3.0;
+
+/// [`place_wreath`] once, `margin` (768-line pixels) clear of everything taken and of `room.soft`: whether it hung it.
+fn wreath_at(room: &mut Room, out: &mut Layout, size: &dyn Fn(Piece) -> (i32, i32), target_x: i32, margin: f32) -> bool {
     let gap = room.board_top - room.wall_top;
     // each at the largest scale up to the room's that leaves a fifth of the wall free, then one step smaller
     let k_fit = |h0: i32| {
@@ -403,7 +417,7 @@ fn wreath_at(room: &mut Room, out: &mut Layout, size: &dyn Fn(Piece) -> (i32, i3
         let (w0, h0) = size(piece);
         let (w, h) = (w0 * k, h0 * k);
         let hang = room.m(16.0);
-        let margin = room.m(10.0);
+        let margin = room.m(margin);
         let mut best: Option<(i32, Rect)> = None;
         let mid = room.wall_top + (gap as f32 * 0.45) as i32;
         let step = room.m(3.0).max(2);
@@ -412,7 +426,7 @@ fn wreath_at(room: &mut Room, out: &mut Layout, size: &dyn Fn(Piece) -> (i32, i3
             let mut x = room.x0;
             while x + w < room.x1 {
                 let r = Rect::new(x, y, w, h + hang);
-                if room.free(&r, margin, soft) {
+                if room.free(&r, margin, true) {
                     let score = (y + hang + h / 2 - mid).abs() + (x + w / 2 - target_x).abs() / 2;
                     if best.map_or(true, |b| score < b.0) {
                         best = Some((score, r));
@@ -495,7 +509,23 @@ fn garland(room: &Room, out: &mut Layout, (_gw, gh0): (i32, i32), (bw, bh): (i32
 /// The plain string of warm bulbs pinned along the board's front face; on the Shelf's thin plank just under its top
 /// edge (under the white selection bar). The face is free in every state, so it always fits.
 fn string_on_face(room: &Room, out: &mut Layout, face: i32) {
-    let k = room.k.max(1);
+    if let Some((limit, px)) = room.hang {
+        // seven spans, fourteen bulbs across the plank; each bulb 4 screen pixels tall with a 1-pixel halo, the wire on the
+        // plank's lower edge (or higher where the hint bar leaves less room), sagging up to 3 screen pixels
+        let px = px.max(1);
+        let (x0, x1) = (room.x0 + room.m(8.0), room.x1 - room.m(8.0));
+        let span = (x1 - x0) / 7;
+        if span < 4 * px {
+            return;
+        }
+        let need = 4 * px + px;
+        let y = (room.face_bottom - px).min(limit - need - px);
+        let sag = (limit - need - y).clamp(0, 3 * px);
+        out.items.push(Placed::Hang { x0, x1, y, span, sag, k: px });
+        return;
+    }
+    // bulbs (4 art pixels long) that fit the face: one step smaller on a face too thin for them at the room's scale
+    let k = room.k.max(1).min(((face - 1) / 4).max(1));
     let thin = face < room.m(24.0);
     let spans = if room.cabinet { 6 } else { 8 };
     let (x0, x1) = (room.x0 + room.m(8.0), room.x1 - room.m(8.0));
@@ -506,7 +536,8 @@ fn string_on_face(room: &Room, out: &mut Layout, face: i32) {
     // On the thin plank the bulbs (4 art pixels long) must stay on it: pinned just under its top (the selection's bar),
     // sagging only as far as that leaves room.
     let y = room.board_top + if thin { 1 } else { face / 4 };
-    let sag = if thin { (face - 2 - 4 * k).max(0) } else { (face as f32 * 0.55) as i32 };
+    // the lowest bulb (its foot 4 art pixels under the wire) ends on the face, never under it
+    let sag = if thin { (face - 2 - 4 * k).max(0) } else { ((face as f32 * 0.55) as i32).min(face - face / 4 - 4 * k - 1).max(0) };
     out.items.push(Placed::String { x0, x1, y, span, sag, k });
     let step = (12.0 * room.s.max(0.75)) as i32;
     let mut x = x0 + step / 2;
@@ -543,7 +574,7 @@ mod tests {
             Rect::new(90, 690, 900, 70),  // hint bar
         ];
         taken.extend_from_slice(cases);
-        Room { cabinet: true, x0: 16, x1: 1007, board_top: 424, face_bottom: 464, stand: 0, wall_top: 180, k: 2, s: 1.0, taken, soft: Vec::new() }
+        Room { cabinet: true, x0: 16, x1: 1007, board_top: 424, face_bottom: 464, stand: 0, wall_top: 180, k: 2, s: 1.0, taken, soft: Vec::new(), hang: None }
     }
 
     fn rect_of(p: &Placed, size: &dyn Fn(Piece) -> (i32, i32)) -> Rect {
@@ -554,7 +585,7 @@ mod tests {
             }
             Placed::Swag { x0, x1, y, sag, k } => Rect::new(x0, y, x1 - x0, 18 * k + sag),
             Placed::Ribbon { nx, ny, y, .. } => Rect::new(nx - 1, ny, 2, y - ny),
-            Placed::String { x0, x1, y, sag, k, .. } => Rect::new(x0, y, x1 - x0, sag + 4 * k),
+            Placed::String { x0, x1, y, sag, k, .. } | Placed::Hang { x0, x1, y, sag, k, .. } => Rect::new(x0, y, x1 - x0, sag + 4 * k),
         }
     }
 
@@ -721,6 +752,32 @@ mod tests {
         assert_clear(&room, &l);
     }
 
+    /// A thin plank on a short screen: the string hangs under its lower edge, fourteen bulbs across, every bulb and its
+    /// halo above the hint bar, a soft sag; the face keeps nothing.
+    #[test]
+    fn a_thin_plank_on_a_short_screen_hangs_the_string_under_it() {
+        for room_below in [6, 10, 30] {
+            let room = Room {
+                cabinet: false, x0: 30, x1: 1250, board_top: 870, face_bottom: 882, stand: 0, wall_top: 380, k: 3, s: 1.25,
+                taken: vec![Rect::new(30, 400, 1220, 466), Rect::new(0, 882 + room_below, 1280, 70)],
+                soft: Vec::new(),
+                hang: Some((882 + room_below, 2)),
+            };
+            let l = layout(&room, Season::Winter, Mode::Lights, &sizes);
+            let Some(&Placed::Hang { x0, x1, y, span, sag, k }) = l.items.iter().find(|p| matches!(p, Placed::Hang { .. })) else {
+                panic!("{room_below}: no hanging string: {:?}", l.items)
+            };
+            assert!(!l.items.iter().any(|p| matches!(p, Placed::String { .. })), "{:?}", l.items);
+            assert_eq!(k, 2);
+            assert!(y < 882 && y >= 870, "{room_below}: the wire {y} on the plank's lower part");
+            assert!(y + sag + 5 * k <= 882 + room_below, "{room_below}: a bulb and its halo reach {} under the hint bar's top", y + sag + 5 * k);
+            assert!((12..=16).contains(&(2 * (x1 - x0) / span)), "{room_below}: {} bulbs", 2 * (x1 - x0) / span);
+            if room_below >= 10 {
+                assert!(sag > 0, "{room_below}: a soft sag where there is room");
+            }
+        }
+    }
+
     #[test]
     fn full_shelf_keeps_only_the_plank_string() {
         // Shelf: spines over the whole plank (any scroll position), header text down to the spines' top
@@ -728,6 +785,7 @@ mod tests {
             cabinet: false, x0: 30, x1: 1000, board_top: 686, face_bottom: 702, stand: 0, wall_top: 380, k: 2, s: 1.0,
             taken: vec![Rect::new(30, 400, 970, 286), Rect::new(40, 20, 940, 360)],
             soft: Vec::new(),
+            hang: None,
         };
         let l = layout(&room, Season::Christmas, Mode::On, &sizes);
         assert_eq!(l.items.len(), 1, "{:?}", l.items);
@@ -749,12 +807,42 @@ mod tests {
         let wreath = wreath.unwrap_or_else(|| panic!("no wreath: {:?}", l.items));
         assert!(!room.soft.iter().any(|s| s.intersects(&wreath)), "the wreath {wreath:?} hangs where the case out stands");
         assert!(l.items.iter().any(|p| matches!(p, Placed::Sprite { piece: Piece::Advent, .. })), "the advent wreath stays: {:?}", l.items);
-        // no wall left outside it: the wreath hangs in it all the same, at the same place every time
+        // no wall left outside it: no wreath (a case out at rest would hide half of it), the board's pieces stay, the
+        // same every time
         room.soft = vec![Rect::new(16, 180, 991, 244)];
         let a = layout(&room, Season::Christmas, Mode::On, &sizes);
-        assert!(a.items.iter().any(|p| matches!(p, Placed::Sprite { piece: Piece::Wreath | Piece::WreathSmall, .. })), "{:?}", a.items);
+        assert!(!a.items.iter().any(|p| matches!(p, Placed::Sprite { piece: Piece::Wreath | Piece::WreathSmall, .. } | Placed::Ribbon { .. })), "{:?}", a.items);
+        assert!(a.items.iter().any(|p| matches!(p, Placed::Sprite { piece: Piece::Advent, .. })), "the advent wreath stays: {:?}", a.items);
         assert_eq!(a, layout(&room, Season::Christmas, Mode::On, &sizes));
         assert_clear(&room, &a);
+    }
+
+    /// The era rooms: the case out may stand anywhere left of the console, the rail runs across the wall, and the wall
+    /// left free is the strip between the rail and the console. The wreath never hangs where the case out stands (it hung
+    /// half behind the case out at rest in all three era rooms): it hangs in the strip, closer to what is around it,
+    /// or the wall stays bare; never across the rail.
+    #[test]
+    fn the_wreath_never_hangs_where_a_case_out_stands() {
+        for k in [1, 2, 3] {
+            for strip in [40, 70, 100, 140] {
+                let mut room = cabinet(&[]);
+                room.k = k;
+                let rail = Rect::new(16, 290 - 10, 991, 26);
+                room.taken.push(rail);
+                // the console's place (with its gap above it) reaches up to `strip` under the rail's band
+                room.taken[1] = Rect::new(566 - 12, rail.bottom() + strip, 745 - 566, 424 - rail.bottom() - strip);
+                room.soft.push(Rect::new(16, 180, 566 - 16 - 16, 244));
+                let l = layout(&room, Season::Christmas, Mode::On, &sizes);
+                assert_clear(&room, &l);
+                for p in l.items.iter().filter(|p| matches!(p, Placed::Sprite { piece: Piece::Wreath | Piece::WreathSmall, .. } | Placed::Ribbon { .. })) {
+                    let r = rect_of(p, &sizes);
+                    assert!(!room.soft.iter().any(|s| s.intersects(&r)), "k {k}, strip {strip}: {p:?} hangs where the case out stands");
+                }
+                if strip >= 100 {
+                    assert!(l.items.iter().any(|p| matches!(p, Placed::Sprite { piece: Piece::Wreath | Piece::WreathSmall, .. })), "k {k}, strip {strip}: room for the small wreath over the console, none hung: {:?}", l.items);
+                }
+            }
+        }
     }
 
     #[test]

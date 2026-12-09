@@ -4,13 +4,15 @@
 //!
 //! - The games are in a `ROMs` folder (any case: Android's shared storage ignores it) on internal storage and on each card
 //!   (`/storage/XXXX-XXXX/ROMs`), one folder per system, as ROCKNIX names them.
-//! - A game's key is the Mobile view's (`android/src/ui.rs`, `game_key`): the storage provider's document id, `authority:id`,
+//! - A game's key is the one the Mobile view gave it before 0.9.1 (`game_key`): the storage provider's document id, `authority:id`,
 //!   with the folders' real names, hashed; Gambatte folded in for Game Boy when it plays them. The same key is the same
 //!   saves and moments in the player, whichever view started it.
 use std::path::{Path, PathBuf};
 
 pub mod continue_feed;
 pub mod files;
+pub mod mobile;
+pub mod picked;
 
 /// Android's external storage provider: the authority of every document id of shared storage and cards.
 pub const STORAGE_AUTHORITY: &str = "com.android.externalstorage.documents";
@@ -298,6 +300,10 @@ pub fn roms_roots(storage: &Path) -> Vec<PathBuf> {
 /// The storage provider's document id of a file on shared storage or a card ("primary:ROMs/gba/x.gba",
 /// "1234-ABCD:ROMs/gba/x.gba"); None elsewhere.
 pub fn document_id(path: &Path) -> Option<String> {
+    // A game of a folder read through Android: its placeholder names its document (`picked`).
+    if let Some(id) = picked::placeholder_id(path) {
+        return Some(id);
+    }
     let path = path.to_str()?;
     if let Some(rest) = path.strip_prefix("/storage/emulated/0/") {
         return Some(format!("primary:{rest}"));
@@ -309,12 +315,17 @@ pub fn document_id(path: &Path) -> Option<String> {
 /// The Mobile view's key of the game at `path` (`ui::game_key`): FNV-1a of `authority:document id`, and Gambatte folded in
 /// for a Game Boy or Game Boy Color game when Gambatte plays them (`gambatte`).
 pub fn game_key(path: &Path, system: &str, gambatte: bool) -> Option<String> {
-    let key = format!("{STORAGE_AUTHORITY}:{}", document_id(path)?);
+    Some(document_key(&document_id(path)?, system, gambatte))
+}
+
+/// [`game_key`] of a document id (a picked folder's game, its id read with its URI: `picked::document`).
+pub fn document_key(id: &str, system: &str, gambatte: bool) -> String {
+    let key = format!("{STORAGE_AUTHORITY}:{id}");
     let mut hash = fnv(0xcbf29ce484222325, &key);
     if gambatte && matches!(system, "gb" | "gbc") {
         hash = fnv(hash, "gambatte");
     }
-    Some(format!("{hash:016x}"))
+    format!("{hash:016x}")
 }
 
 /// Whether a game started with `core` gets Gambatte's key ([`game_key`]): Gambatte's, and armGBA's while Settings → Game
@@ -488,11 +499,34 @@ pub fn share_account(view_data: &Path, player_data: &Path) -> std::io::Result<()
 /// time played on both sides adds up, and the newer last start wins. A missing or broken file, another app's folder or a
 /// game that isn't here takes nothing. Returns how many games got something; the caller saves the list.
 pub fn take_mobile_history(recents: &mut crate::recents::Recents, view_data: &Path, launcher: &str, es_systems: &str) -> usize {
-    let Ok(prefs) = serde_json::from_str::<serde_json::Value>(launcher) else { return 0 };
-    let Some(played) = prefs["played"].as_object() else { return 0 };
+    let (changed, note) = stage_mobile_history(recents, view_data, launcher, es_systems);
+    note.keep();
+    changed
+}
+
+/// What [`take_mobile_history`] took, to be noted in `mobile-history.json` once the recent games holding it are saved
+/// (`keep`): a start that ends before that takes it again, never loses it.
+#[must_use]
+pub struct MobileNote(Option<(PathBuf, std::collections::BTreeMap<String, (u64, u64)>)>);
+
+impl MobileNote {
+    pub fn keep(self) {
+        if let Some((path, taken)) = self.0 {
+            let _ = crate::fsutil::write_json(&path, &taken);
+        }
+    }
+}
+
+/// [`take_mobile_history`] without noting it yet: the caller keeps the note after saving the list.
+pub fn stage_mobile_history(recents: &mut crate::recents::Recents, view_data: &Path, launcher: &str, es_systems: &str) -> (usize, MobileNote) {
+    let Ok(prefs) = serde_json::from_str::<serde_json::Value>(launcher) else { return (0, MobileNote(None)) };
+    let Some(played) = prefs["played"].as_object() else { return (0, MobileNote(None)) };
     let note = view_data.join("mobile-history.json");
     let mut taken: std::collections::BTreeMap<String, (u64, u64)> = crate::fsutil::read_json_or_backup(&note).unwrap_or_default();
     let systems = system_dirs(es_systems);
+    // A game of a folder read through Android is its placeholder (`picked`), any other the file itself.
+    let picked = picked::Index::load(view_data);
+    let document_path = |id: &str| picked::path_of_document(view_data, &picked, id);
     let mut changed = 0;
     for (key, at) in played {
         let Some(at) = at.as_u64() else { continue };
@@ -510,10 +544,7 @@ pub fn take_mobile_history(recents: &mut crate::recents::Recents, view_data: &Pa
         taken.insert(key.clone(), (at.max(was_at), secs.max(was_secs)));
         changed += 1;
     }
-    if changed > 0 {
-        let _ = crate::fsutil::write_json(&note, &taken);
-    }
-    changed
+    (changed, MobileNote((changed > 0).then_some((note, taken))))
 }
 
 /// Every game the Mobile view has played, as files: the keys of `mobile-history.json` that [`take_mobile_history`] keeps
@@ -521,21 +552,13 @@ pub fn take_mobile_history(recents: &mut crate::recents::Recents, view_data: &Pa
 /// never in its film on this view's shelf. Missing or broken note: none.
 pub fn mobile_played(view_data: &Path) -> std::collections::HashSet<PathBuf> {
     let taken: std::collections::BTreeMap<String, (u64, u64)> = crate::fsutil::read_json_or_backup(&view_data.join("mobile-history.json")).unwrap_or_default();
-    taken.keys().filter_map(|key| key.strip_prefix(STORAGE_AUTHORITY).and_then(|k| k.strip_prefix(':')).and_then(document_path)).collect()
-}
-
-/// The file of a document id of shared storage or a card ([`document_id`] the other way round).
-fn document_path(id: &str) -> Option<PathBuf> {
-    let (volume, inner) = id.split_once(':')?;
-    if inner.is_empty() || volume.is_empty() || volume.contains('/') {
-        return None;
-    }
-    Some(if volume == "primary" { Path::new("/storage/emulated/0").join(inner) } else { Path::new("/storage").join(volume).join(inner) })
+    let picked = picked::Index::load(view_data);
+    taken.keys().filter_map(|key| key.strip_prefix(STORAGE_AUTHORITY).and_then(|k| k.strip_prefix(':')).and_then(|id| picked::path_of_document(view_data, &picked, id))).collect()
 }
 
 /// The systems' names and folders in an es_systems.cfg.
 fn system_dirs(es_systems: &str) -> Vec<(String, PathBuf)> {
-    let tag = |s: &str, t: &str| s.split(&format!("<{t}>")).nth(1).and_then(|r| r.split(&format!("</{t}>")).next()).map(str::to_string);
+    let tag = |s: &str, t: &str| s.split(&format!("<{t}>")).nth(1).and_then(|r| r.split(&format!("</{t}>")).next()).map(|v| v.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"));
     es_systems.split("<system>").skip(1).filter_map(|s| Some((tag(s, "name")?, PathBuf::from(tag(s, "path")?)))).collect()
 }
 
@@ -577,7 +600,7 @@ mod tests {
     }
 
     const MANIFEST: &str = include_str!("../android/AndroidManifest.xml");
-    const POCKET: &str = include_str!("../android/java/xyz/pocketui/app/PocketActivity.java");
+    const POCKET: &str = include_str!("../android/java/xyz/pocketui/app/PocketBase.java");
     const HANDHELD: &str = include_str!("../android/java/xyz/pocketui/app/HandheldActivity.java");
 
     fn activity_tag(name: &str) -> &'static str {
@@ -627,7 +650,7 @@ mod tests {
     /// language or keyboard is followed by the view itself (an ANR when a pad was paired).
     #[test]
     fn both_views_follow_a_paired_pad_and_a_new_language_themselves() {
-        for name in ["PocketActivity", "HandheldActivity"] {
+        for name in ["HandheldActivity"] {
             let tag = activity_tag(name);
             for change in ["keyboard|", "navigation", "locale", "layoutDirection", "orientation", "screenSize"] {
                 assert!(tag.contains(change), "{name} configChanges lacks {change}: {tag}");
@@ -664,7 +687,6 @@ mod tests {
             let at = java.find("protected int cutoutMode()").expect("cutoutMode");
             java[at..at + java[at..].find('}').unwrap()].to_string()
         };
-        assert!(mode(base).contains("LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES"), "the Mobile view: {}", mode(base));
         assert!(mode(HANDHELD).contains("LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER"), "the Handheld view: {}", mode(HANDHELD));
         assert!(HANDHELD.contains("extends PocketBase"));
     }
@@ -673,7 +695,7 @@ mod tests {
     /// Mobile view after a switch, the handheld view taken down by Android).
     #[test]
     fn both_views_end_their_process_before_native_activity_s_on_destroy() {
-        for (name, java) in [("PocketActivity", POCKET), ("HandheldActivity", HANDHELD)] {
+        for (name, java) in [("HandheldActivity", HANDHELD)] {
             let start = java.find("protected void onDestroy()").unwrap_or_else(|| panic!("{name} has an onDestroy"));
             let body = &java[start..];
             let body = &body[..body.find("super.onDestroy()").unwrap_or_else(|| panic!("{name} calls super.onDestroy"))];
@@ -684,14 +706,26 @@ mod tests {
     }
 
     /// The launcher's icon or Home while a game of the handheld view is paused brings that task back as it was (before,
-    /// starting the singleTask view cleared the player away).
+    /// starting the singleTask view cleared the player away): the launcher entry is an alias of the singleTask view itself.
     #[test]
     fn the_launcher_entry_brings_the_handheld_view_s_task_back_instead_of_starting_it() {
-        let create = &POCKET[POCKET.find("protected void onCreate(Bundle saved)").unwrap()..];
-        let create = &create[..create.find("super.onCreate").unwrap()];
-        assert!(create.contains("Views.show(this, Views.HANDHELD)") && !create.contains("startActivity("), "{create}");
-        let again = &POCKET[POCKET.find("protected void onNewIntent").unwrap()..];
-        assert!(again[..again.find('}').unwrap()].contains("Views.show"), "onNewIntent too");
+        let at = MANIFEST.find("<activity-alias android:name=\".PocketActivity\"").expect("the launcher entry");
+        assert!(MANIFEST[at..].starts_with("<activity-alias android:name=\".PocketActivity\" android:targetActivity=\".HandheldActivity\""));
+        assert!(activity_tag("HandheldActivity").contains("android:launchMode=\"singleTask\""));
+    }
+
+    /// NativeActivity reads `android.app.lib_name` from the component that started it. Started by the launcher's
+    /// alias, an alias without it looked for libmain.so and the app closed at once: the alias and the Activity name one library.
+    #[test]
+    fn the_launcher_alias_names_the_handheld_library_as_the_activity_does() {
+        let at = MANIFEST.find("<activity-alias android:name=\".PocketActivity\"").expect("the launcher entry");
+        let alias = &MANIFEST[at..at + MANIFEST[at..].find("</activity-alias>").expect("closed")];
+        let lib = "<meta-data android:name=\"android.app.lib_name\" android:value=\"pocket_handheld\" />";
+        assert!(alias.contains(lib), "{alias}");
+        assert!(MANIFEST.matches(lib).count() >= 2, "the Activity names it too");
+        for filter in ["category.LAUNCHER", "category.LEANBACK_LAUNCHER", "category.HOME"] {
+            assert!(alias.contains(filter), "the alias keeps {filter}");
+        }
     }
 
     #[test]

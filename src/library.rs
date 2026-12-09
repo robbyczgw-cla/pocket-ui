@@ -160,6 +160,12 @@ pub fn load_with(es_systems: &Path, gamelists: Option<&Gamelists>) -> Result<Vec
 
     // Folders of another card ("Game Boy Advance (GBA)", "Sega Genesis") that are a system's, read in place (`foreign_folders`).
     let foreign = foreign_by_system(es_systems);
+    // The RomM games each system's shelf has that are not on the card, published when the whole read is through
+    // (`romm_shelf`: the art downloads leave them out while Box art is for downloaded games).
+    let remote_seen: std::cell::RefCell<std::collections::HashMap<String, Vec<PathBuf>>> = Default::default();
+    // Show games: Downloaded (`romm_shelf`) keeps them off the shelf, aside for Search; read once per read of the library.
+    let downloaded_only = std::cell::OnceCell::new();
+    let off_shelf: std::cell::RefCell<Vec<System>> = Default::default();
     let systems: Vec<(System, Vec<PathBuf>)> = doc
         .descendants()
         .filter(|n| n.has_tag_name("system"))
@@ -225,6 +231,7 @@ pub fn load_with(es_systems: &Path, gamelists: Option<&Gamelists>) -> Result<Vec
             }
             // The paired RomM server's games (`romm`): one that came from there keeps RomM's name, and the ones not on the card
             // yet stand at the path their download will have (Settings → Games → RomM).
+            let mut off = Vec::new();
             if let Some(g) = gamelists {
                 let names = crate::romm::names_in(g.data_dir, &name);
                 if !names.is_empty() {
@@ -237,9 +244,14 @@ pub fn load_with(es_systems: &Path, gamelists: Option<&Gamelists>) -> Result<Vec
                             from_list.insert(game.path.clone());
                         }
                     }
-                    let remote = crate::romm::shelf_games(g.data_dir, &name, &path, &games);
-                    from_list.extend(remote.iter().map(|g| g.path.clone()));
-                    games.extend(remote);
+                    let remote = crate::romm::not_on_card(g.data_dir, &name, &path, &games);
+                    remote_seen.borrow_mut().entry(name.clone()).or_default().extend(remote.iter().map(|g| g.path.clone()));
+                    if *downloaded_only.get_or_init(|| crate::romm_shelf::Prefs::load(g.data_dir).games_downloaded_only()) {
+                        off = remote;
+                    } else {
+                        from_list.extend(remote.iter().map(|g| g.path.clone()));
+                        games.extend(remote);
+                    }
                 }
             }
             // A game the checksum (cartridges, `rom_id`) or the serial (PlayStation discs, `disc_serial`) named shows that
@@ -270,7 +282,7 @@ pub fn load_with(es_systems: &Path, gamelists: Option<&Gamelists>) -> Result<Vec
             }
             let mut folders = vec![path.clone()];
             folders.extend(foreign.get(&name).into_iter().flatten().cloned());
-            (!games.is_empty()).then(|| (System {
+            let system = System {
                 // A few systems get pocket-ui's own name instead of ES's (`system_names::own_long`), in the player's language.
                 fullname: crate::system_names::own_long(&name).map(crate::i18n::tr)
                     .or_else(|| child_text(sys, "fullname")).unwrap_or_else(|| crate::document_library::system_name(&name)),
@@ -278,9 +290,14 @@ pub fn load_with(es_systems: &Path, gamelists: Option<&Gamelists>) -> Result<Vec
                 emulator,
                 core,
                 emulators: crate::emu_choice::parse_emulators(sys),
-                games,
+                games: Vec::new(),
                 parts: Vec::new(),
-            }, folders))
+            };
+            if !off.is_empty() {
+                off.sort_by_key(|g| g.name.to_lowercase());
+                off_shelf.borrow_mut().push(System { games: off, ..system.clone() });
+            }
+            (!games.is_empty()).then(|| (System { games, ..system }, folders))
         })
         .collect();
     let mut systems = join_same_systems(join_region_pairs(systems));
@@ -288,6 +305,10 @@ pub fn load_with(es_systems: &Path, gamelists: Option<&Gamelists>) -> Result<Vec
     systems.sort_by_key(|s| s.fullname.to_lowercase());
     fs::check().map_err(|e| e.to_string())?;
     learn_names(&systems);
+    if gamelists.is_some() {
+        crate::romm_shelf::publish_remote(remote_seen.into_inner());
+        crate::romm_shelf::publish_off_shelf(off_shelf.into_inner());
+    }
     Ok(systems)
 }
 
@@ -377,9 +398,18 @@ fn join_same_systems(systems: Vec<System>) -> Vec<System> {
     out
 }
 
+/// How often `read_sources` ran in this process: it parses es_systems.cfg and lists the card's ROM folders, so a caller
+/// that asks per game (Easy's moment list at the start) shows up in its log line (`App::big_game_list`).
+static SOURCE_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn source_reads() -> usize {
+    SOURCE_READS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Every ROM folder of the card `es_systems` describes as (system id, folder): the systems' own and the folders of another
 /// card that are a system's (`foreign_folders`). What the gamelists and picture folders are read from.
 pub fn read_sources(es_systems: &Path) -> Vec<(String, PathBuf)> {
+    SOURCE_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let catalog = all_systems(es_systems).unwrap_or_default();
     let mut sources: Vec<(String, PathBuf)> = catalog.iter().map(|s| (s.id.clone(), s.path.clone())).collect();
     sources.extend(other_folders(roms_root(&catalog).as_deref(), &catalog));
@@ -627,6 +657,8 @@ const NOT_STRAYS: &[&str] = &[
     "bios", "savestates", "screenshots", "videos", "music", "tools", "themes", "splash", "backups", "backup", "logs",
     "lost+found", "system volume information", "$recycle.bin", "moonlight", "ports_scripts", "bgm", "mplayer", "manuals",
     "downloads", "media", "images", "covers",
+    // Bezel sets a player copied beside `bios` (`bezel::frame_dirs`).
+    "frames",
     // Settings → System → About → Report a problem (`report`).
     "reports",
     // Up to 0.1.8 a port's game files waited here; what a player left behind is no games.
@@ -2098,6 +2130,24 @@ mod tests {
         let catalog = vec![SysInfo { id: "gba".into(), name: "Game Boy Advance".into(), folder: "roms/gba".into(), path: dir.join("gba"), extensions: exts }];
         let strays: Vec<String> = super::stray_folders(&dir, &catalog).into_iter().map(|s| s.name).collect();
         assert_eq!(strays, Vec::<String>::new());
+    }
+
+    /// Bezel sets copied into `roms/frames/` beside `bios` (`bezel::frame_dirs`) are PNGs, which PICO-8 takes too: the
+    /// folder is never offered as a folder of games nothing reads.
+    #[test]
+    fn a_bezel_set_beside_bios_is_no_stray_folder() {
+        let t = TestDir::new("frames-stray");
+        let dir = t.join("roms");
+        std::fs::create_dir_all(dir.join("pico-8")).unwrap();
+        // A set's own folder holds its PNGs too, not only its systems/ folder.
+        std::fs::create_dir_all(dir.join("frames/my-bezels")).unwrap();
+        std::fs::write(dir.join("frames/my-bezels/gba-4_3.png"), "png").unwrap();
+        std::fs::create_dir_all(dir.join("Downloads 2")).unwrap();
+        std::fs::write(dir.join("Downloads 2/Celeste.png"), "cart").unwrap();
+        let exts = vec!["p8".to_string(), "png".to_string()];
+        let catalog = vec![SysInfo { id: "pico-8".into(), name: "PICO-8".into(), folder: "roms/pico-8".into(), path: dir.join("pico-8"), extensions: exts }];
+        let strays: Vec<String> = super::stray_folders(&dir, &catalog).into_iter().map(|s| s.name).collect();
+        assert_eq!(strays, ["Downloads 2"], "a folder of carts is still offered, the bezels are not");
     }
 
     /// ROCKNIX writes an empty Splore.png into pico-8 at every boot (its autostart `010-pico8`); start_pico8.sh turns

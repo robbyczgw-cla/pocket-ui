@@ -111,6 +111,118 @@ pub fn lay(groups: &[usize], cases: &[Case], f: f32, room: i32) -> Laid {
     Laid { crates, x, in_crate, len: (at - gap(f)).max(0) }
 }
 
+/// The free space a box has beside its cases at scale `f` (`lay`'s `room`).
+pub fn room(f: f32) -> i32 {
+    (28.0 * f) as i32
+}
+
+/// How far in from the shelf's left end the row of boxes starts, and how far its end stays from the right one.
+pub const INSET: i32 = 8;
+
+/// The least the crate's cases are made, in 24ths of the shelf's scale (five sixths), so that every box of the row
+/// fits the screen at once. Their spines' labels get shorter with them, so a long title may be cut sooner
+/// (`media::spine_fit`); the selected game's name and front stand whole beside the row.
+pub const LEAST_24THS: i32 = 20;
+
+/// The least they are made so that a single box fits the screen (two thirds), on a screen too narrow for a full box at
+/// [`LEAST_24THS`]; a box wider than the view even then scrolls case by case at this scale.
+pub const BOX_LEAST_24THS: i32 = 16;
+
+/// The scale of the crate's cases (screen pixels a template pixel) on a row `view` wide, in steps of a 24th of the
+/// shelf's `f`: `f` when every box fits; else the largest step down to [`LEAST_24THS`] at which they all fit; else (too
+/// many boxes for one screen, `page_to` turns the row box by box) `f` when each box fits alone, or the largest step down
+/// to [`BOX_LEAST_24THS`] at which the widest one does; else that least (`boxes_fit`: the row scrolls case by case).
+/// `sizes(g)`: the cases at `g` as they are painted.
+pub fn row_scale(groups: &[usize], sizes: &dyn Fn(f32) -> Vec<Case>, f: f32, view: i32) -> f32 {
+    let at = |g: f32| lay(groups, &sizes(g), g, room(g));
+    let all_fit = |l: &Laid| l.len + 2 * INSET <= view;
+    let steps = |least: i32| (0..=24 - least).map(move |j| f * (24 - j) as f32 / 24.0);
+    let whole = at(f);
+    if all_fit(&whole) {
+        return f;
+    }
+    let least = f * LEAST_24THS as f32 / 24.0;
+    if all_fit(&at(least)) {
+        return steps(LEAST_24THS).find(|&g| all_fit(&at(g))).unwrap_or(least);
+    }
+    if boxes_fit(&whole, view) {
+        return f;
+    }
+    let smallest = f * BOX_LEAST_24THS as f32 / 24.0;
+    steps(BOX_LEAST_24THS).find(|&g| boxes_fit(&at(g), view)).unwrap_or(smallest)
+}
+
+/// Every box of the row can stand whole in a view `view` wide (`page_to`); else the row scrolls case by case, as the
+/// Shelf look's does (`rest_scroll`).
+pub fn boxes_fit(laid: &Laid, view: i32) -> bool {
+    laid.crates.iter().all(|c| c.w + 2 * INSET <= view)
+}
+
+/// The scroll at rest with case `i` (`w` wide) selected, from `now`: by whole boxes (`page_to`) when they fit the view,
+/// else case by case with `ctx` beside it (`scroll_to`).
+pub fn rest_scroll(laid: &Laid, i: usize, w: i32, now: f32, view: i32, ctx: i32) -> f32 {
+    if boxes_fit(laid, view) {
+        page_to(laid, laid.in_crate[i], now, view)
+    } else {
+        scroll_to(now, laid.x[i], laid.x[i] + w, laid.len + 2 * INSET, view, ctx)
+    }
+}
+
+/// The scroll (row pixels at the view's left edge, the row starting `INSET` in) that shows box `b` whole on a view
+/// `view` wide, from `now`: unchanged while it is (the first box whole in view moved to the row's start, where a
+/// scroll from another layout left room before it); a box left of the view becomes the first one; a box right of it
+/// the last whole one, the row starting at the box from which it still fits. The row moves by whole boxes, so the
+/// boxes in view stand whole from the view's left end on (`shown`), unless it ends there.
+pub fn page_to(laid: &Laid, b: usize, now: f32, view: i32) -> f32 {
+    let most = (laid.len + 2 * INSET - view).max(0) as f32;
+    let now = now.clamp(0.0, most).round();
+    let Some(c) = laid.crates.get(b) else { return now };
+    let want = if (c.x + c.w + INSET - view) as f32 <= now && now <= (c.x + INSET) as f32 {
+        let first = laid.crates.iter().find(|p| (p.x + INSET) as f32 >= now).map_or(now, |p| p.x as f32);
+        now.max(first)
+    } else if now > (c.x + INSET) as f32 {
+        c.x as f32
+    } else {
+        let first = (0..=b).find(|&p| c.x + c.w - laid.crates[p].x + 2 * INSET <= view).unwrap_or(b);
+        laid.crates[first].x as f32
+    };
+    want.clamp(0.0, most)
+}
+
+/// Which boxes of a row whose start is at `ox` are painted between `left` and `right`. `whole` (the row at rest, its
+/// boxes fitting the view): the ones whole between them, and the box that peeks in from the right end (`peeking`); a
+/// box the edge would cut on the left is left out with its cases, as a box half out of the picture reads as a broken
+/// one. Else (the row moving, or a box wider than the view) every box with a part between them, cut at the edge.
+pub fn shown(laid: &Laid, ox: i32, left: i32, right: i32, whole: bool) -> Vec<bool> {
+    let peek = if whole { peeking(laid, ox, left, right) } else { None };
+    laid.crates
+        .iter()
+        .enumerate()
+        .map(|(k, c)| {
+            let x = ox + c.x;
+            if whole {
+                (x >= left && x + c.w <= right) || peek == Some(k)
+            } else {
+                x < right && x + c.w > left
+            }
+        })
+        .collect()
+}
+
+/// How much of the view's floor at rest the whole boxes must cover, in fifths, before the next box stops peeking in.
+pub const COVER_FIFTHS: i32 = 3;
+
+/// At rest, the box that peeks in from the view's right end, cut by it: the first one after the last box whole in
+/// view, where the whole ones cover less than [`COVER_FIFTHS`] of the view, so the floor reads as going on that way
+/// rather than ending in a bare stretch. None where they cover enough, or no box follows inside the view.
+pub fn peeking(laid: &Laid, ox: i32, left: i32, right: i32) -> Option<usize> {
+    let whole = |c: &Crate| ox + c.x >= left && ox + c.x + c.w <= right;
+    let last = laid.crates.iter().rposition(whole)?;
+    let covered: i32 = laid.crates.iter().filter(|&c| whole(c)).map(|c| c.w).sum();
+    let next = laid.crates.get(last + 1)?;
+    (covered * 5 < (right - left) * COVER_FIFTHS && ox + next.x < right).then_some(last + 1)
+}
+
 /// The scroll of a row `len` long in a view `view` wide that keeps `x0..x1` in view with `ctx` beside it, starting from
 /// `now`: as the Shelf look's row glides.
 pub fn scroll_to(now: f32, x0: i32, x1: i32, len: i32, view: i32, ctx: i32) -> f32 {
@@ -243,6 +355,80 @@ mod tests {
         }
         for i in 1..cs.len() {
             assert!(l.x[i - 1] + cs[i - 1].w <= l.x[i], "cases {} and {i} side by side, not in each other", i - 1);
+        }
+    }
+
+    #[test]
+    fn a_row_too_long_for_the_view_turns_box_by_box_and_cuts_only_the_one_peeking_in() {
+        let cs = cases(60);
+        let groups = [9, 12, 7, 14, 6, 12];
+        let l = lay(&groups, &cs, 1.0, room(1.0));
+        let (left, view) = (100, 700);
+        assert!(l.len + 2 * INSET > view, "the row is longer than the view");
+        let (mut scroll, mut left_out) = (0.0, false);
+        for sel in (0..cs.len()).chain((0..cs.len()).rev()) {
+            let b = l.in_crate[sel];
+            scroll = page_to(&l, b, scroll, view);
+            let ox = left + INSET - scroll as i32;
+            let on = shown(&l, ox, left, left + view, true);
+            assert!(on[b], "game {sel} selected: its box is not in the picture");
+            let last = on.iter().rposition(|s| *s);
+            for (k, c) in l.crates.iter().enumerate() {
+                let x = ox + c.x;
+                let whole = x >= left && x + c.w <= left + view;
+                let peek = Some(k) == last && k != b && x >= left && x < left + view;
+                assert!(!on[k] || whole || peek, "game {sel} selected: box {k} at {x}..{} is cut", x + c.w);
+            }
+            left_out |= on.iter().any(|s| !s);
+        }
+        assert!(left_out, "some boxes wait off the screen");
+    }
+
+    #[test]
+    fn a_small_box_alone_in_view_has_the_next_one_peeking_in_from_the_right() {
+        let cs: Vec<Case> = (0..15).map(|_| Case { w: 24, h: 116 }).collect();
+        let l = lay(&[1, 14], &cs, 1.0, room(1.0));
+        let (left, view) = (0, 300);
+        assert!(l.crates[0].w + 2 * INSET <= view && l.crates[1].w + 2 * INSET > view - l.crates[0].w);
+        let ox = left + INSET - page_to(&l, 0, 0.0, view) as i32;
+        assert_eq!(peeking(&l, ox, left, left + view), Some(1));
+        let on = shown(&l, ox, left, left + view, true);
+        assert_eq!(on, vec![true, true], "the first box whole, the second peeking in");
+        let next = ox + l.crates[1].x;
+        assert!(next > ox + l.crates[0].x + l.crates[0].w && next < left + view, "the second box starts after the first, inside the view");
+        // A view the whole boxes fill: nothing peeks in.
+        assert_eq!(peeking(&l, ox, left, left + l.crates[0].w + INSET + 20), None);
+    }
+
+    #[test]
+    fn the_cases_get_smaller_only_as_far_as_the_boxes_need_five_sixths_for_a_row_two_thirds_for_a_box() {
+        let sized = |n: usize| move |g: f32| (0..n).map(|_| Case { w: (24.0 * g).round() as i32, h: (116.0 * g).round() as i32 }).collect::<Vec<_>>();
+        // One box of four fits at the shelf's own size.
+        assert_eq!(row_scale(&[4], &sized(4), 2.0, 1000), 2.0);
+        // Four boxes of six don't at 1.5 on 1136 pixels: smaller, every box in view.
+        let g = row_scale(&[6; 4], &sized(24), 1.5, 1136);
+        assert!(g < 1.5 && g >= 1.25, "{g}");
+        let l = lay(&[6; 4], &sized(24)(g), g, room(g));
+        assert!(l.len + 2 * INSET <= 1136, "{} long", l.len);
+        // Far too many for one view: the largest scale at which every box fits alone.
+        let g = row_scale(&[12; 20], &sized(240), 4.0, 1296);
+        assert!(g < 4.0 && g >= 4.0 * 5.0 / 6.0 - 0.001, "{g}");
+        assert!(boxes_fit(&lay(&[12; 20], &sized(240)(g), g, room(g)), 1296));
+        // A full box too wide for the view at five sixths, whole at a smaller scale down to two thirds.
+        let g = row_scale(&[14], &sized(14), 4.0, 1296);
+        assert!(g < 4.0 * 5.0 / 6.0 && g >= 4.0 * 2.0 / 3.0 - 0.001, "{g}");
+        assert!(boxes_fit(&lay(&[14], &sized(14)(g), g, room(g)), 1296));
+        // A box wider than the view even at two thirds: that scale, and the row scrolls case by case.
+        let g = row_scale(&[14], &sized(14), 4.0, 576);
+        assert_eq!(g, 4.0 * 16.0 / 24.0);
+        let l = lay(&[14], &sized(14)(g), g, room(g));
+        assert!(!boxes_fit(&l, 576));
+        let w = (24.0 * g).round() as i32;
+        let mut scroll = 0.0;
+        for i in 0..14 {
+            scroll = rest_scroll(&l, i, w, scroll, 576, 576 / 5);
+            let x = INSET - scroll as i32 + l.x[i];
+            assert!(x >= 0 && x + w <= 576, "case {i} at {x}..{} out of the view", x + w);
         }
     }
 

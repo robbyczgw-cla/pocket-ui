@@ -183,6 +183,8 @@ impl App {
         self.card = Some(open);
         // What ScreenScraper says of the game, for what the card lacks: read on a thread (`app_screenscraper`).
         self.screenscraper_card_facts(&facts_of.0, &facts_of.1);
+        // A RomM game not on the card while Box art is for downloaded games: its pictures now (`App::romm_card_art`).
+        self.romm_card_art(&facts_of.0, &facts_of.1);
     }
 
     /// Back to the box from the card's page, when the player turned to the page from the box (`Card::from_box`): the

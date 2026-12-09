@@ -1,4 +1,4 @@
-# Sources: the era rooms (Settings › Look › Colours › 80s, 90s, 2000s; `src/era_room.rs`)
+# Sources: the era rooms (Settings › Look › Theme › 80s, 90s, 2000s; `src/era_room.rs`)
 
 All pictures here were made with PixelLab v2 (https://www.pixellab.ai), `create-image-pixflux`, from a text prompt only (no
 input photo: generic decor, no real product, no brand or lettering), ours under PixelLab's terms. Requests ended with

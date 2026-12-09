@@ -277,7 +277,7 @@ impl Extra {
     }
 }
 
-/// Android's handheld view (`device::android_profile`); the Mobile view's build (android/Cargo.toml), which has no device
+/// Android's handheld view (`device::android_profile`); the player's build (android/player, no `handheld` feature), which has no device
 /// profile of its own, is Android too.
 fn android_here() -> bool {
     #[cfg(all(target_os = "android", not(feature = "handheld")))]

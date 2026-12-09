@@ -89,18 +89,21 @@ pub fn row() -> i32 {
 /// order of need while they fit beside these at the same type (`pill_layout`): before 0.9, the RG Rotate showed four hints
 /// on a 1440-px-wide bar and hid the one key that led back from the Details page.
 pub const MAX_HINTS: usize = 4;
-pub const EASY_HINTS: usize = 3;
+pub const EASY_HINTS: usize = 4;
 
 /// The priority of each hint (0 is dropped last): A, B, HOME and START first, which every page needs, then the rest in
 /// the order the page lists them.
 fn hint_ranks(hints: &[(&str, &str)]) -> Vec<usize> {
-    let fixed: &[&str] = if START_YIELDS.with(|y| y.get()) { &["A", "B", "HOME"] } else { &["A", "B", "HOME", "START"] };
+    let yields = START_YIELDS.with(|y| y.get());
+    let lead: &[&str] = LEAD.with(|l| l.get()).unwrap_or(&["A", "B", "HOME", "START"]);
+    let fixed: Vec<&str> = lead.iter().copied().filter(|k| !(yields && *k == "START")).collect();
     // A TV remote's "Hold OK More" (`tv_mode::bar_for_remote`) stands where HOME stands: what the bar leaves out is in its sheet.
-    hints.iter().enumerate().map(|(i, (k, _))| fixed.iter().position(|f| f == k || *k == crate::tv_mode::HOLD_HINT.0 && *f == "HOME").unwrap_or(4 + i)).collect()
+    hints.iter().enumerate().map(|(i, (k, _))| fixed.iter().position(|f| f == k || *k == crate::tv_mode::HOLD_HINT.0 && *f == "HOME").unwrap_or(lead.len() + i)).collect()
 }
 
 thread_local! {
     static START_YIELDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LEAD: std::cell::Cell<Option<&'static [&'static str]>> = const { std::cell::Cell::new(None) };
     static AT_MOST: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
 }
 
@@ -134,7 +137,27 @@ impl Drop for StartYields {
     }
 }
 
-/// `hints` cut to at most `max`: whole hints, the lowest priority first, the rest in their order (Easy has three).
+/// The shelf's bars: SELECT opens the search there, and it ranks right after X Details (a game's box and its back are
+/// what the shelf is about) and before HOME and START. Where only four fit, HOME or START gives way, never Details.
+pub const SHELF_LEAD: &[&str] = &["A", "B", "X", "SELECT", "HOME", "START"];
+/// Easy's four hints (`EASY_HINTS`): what A plays, SELECT Search, HOME Quick settings, START Settings (the way out of Easy).
+pub const EASY_LEAD: &[&str] = &["A", "SELECT", "HOME", "START"];
+
+/// Until the guard is dropped, the keys of `lead` stay longest, in that order (START still gives way under `start_yields`);
+/// the rest follow in the order the page lists them. Without it: A, B, HOME, START.
+pub fn lead_ranks(lead: &'static [&'static str]) -> LeadRanks {
+    LeadRanks(LEAD.with(|l| l.replace(Some(lead))))
+}
+
+pub struct LeadRanks(Option<&'static [&'static str]>);
+
+impl Drop for LeadRanks {
+    fn drop(&mut self) {
+        LEAD.with(|l| l.set(self.0));
+    }
+}
+
+/// `hints` cut to at most `max`: whole hints, the lowest priority first, the rest in their order (Easy has four).
 pub fn top_hints<'a>(hints: &[(&'a str, &'a str)], max: usize) -> Vec<(&'a str, &'a str)> {
     let keep = type_scale::hints_that_fit(&vec![0; hints.len()], &hint_ranks(hints), 0, max);
     hints.iter().zip(keep).filter(|(_, k)| *k).map(|(h, _)| *h).collect()
@@ -1032,8 +1055,10 @@ mod tests {
         let shelf = [("A", "Play"), ("HOME", "Quick settings"), ("X", "Details"), ("Y", "Star"), ("SELECT", "Recent games"), ("START", "Settings")];
         let four = top_hints(&shelf, MAX_HINTS);
         assert_eq!(four, [("A", "Play"), ("HOME", "Quick settings"), ("X", "Details"), ("START", "Settings")], "Star and Recent games go, whole");
-        let easy = top_hints(&shelf, EASY_HINTS);
-        assert_eq!(easy, [("A", "Play"), ("HOME", "Quick settings"), ("START", "Settings")], "Easy has three");
+        let easy = [("A", "Play"), ("HOME", "Quick settings"), ("X", "Details"), ("Y", "Favourite"), ("SELECT", "Search"), ("START", "Settings")];
+        let _lead = lead_ranks(EASY_LEAD);
+        assert_eq!(top_hints(&easy, EASY_HINTS), [("A", "Play"), ("HOME", "Quick settings"), ("SELECT", "Search"), ("START", "Settings")], "Easy has four");
+        drop(_lead);
         // The pause menu: START (the way to the quick settings) outlasts SELECT.
         let pause = [("START", "Quick settings"), ("SELECT", "Recent games"), ("B", "Back"), ("A", "OK")];
         assert_eq!(top_hints(&pause, 3), [("START", "Quick settings"), ("B", "Back"), ("A", "OK")]);

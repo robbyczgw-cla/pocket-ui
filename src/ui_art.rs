@@ -283,7 +283,7 @@ fn row_scale(art: Art) -> i32 {
 /// The handheld to draw (About, the first start's welcome): this one's own picture. On Android, where the device tree names no
 /// handheld, the one Android's model name (`ro.product.model`) names; none for an Android device we have no picture of (0.8.3:
 /// every Android phone and handheld showed a Retroid Pocket Mini V2). A Linux handheld not known keeps the Mini V2. Not in the
-/// Mobile view's build (android/Cargo.toml), which draws no handheld.
+/// player's build (android/player, no `handheld` feature), which draws no handheld.
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 pub fn this_device() -> Option<Art> {
     #[cfg(target_os = "android")]

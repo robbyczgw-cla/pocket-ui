@@ -630,15 +630,42 @@ pub fn paint_facts(c: &mut Canvas, text: &mut Text, rows: &[Row], x: i32, first:
         let y = first + i as i32 * step;
         let (label_px, label_text) = text.fit_sizes(Face::Body, &[font, 24, 21], r.label, key - 16);
         text.draw(c, Face::Body, label_px, x, y, label, &label_text);
-        let (v, px) = consoles::pick_value(&r.values, w - key, font, 24, |s, px| text.width(Face::Body, px, s));
-        text.draw(c, Face::Body, px, x + key, y, value, &v);
+        let (v, px) = fact_value(text, &r.values, w - key, font);
+        text.draw_name(c, Face::Body, px, x + key, y, value, &v);
     }
     shown.len()
+}
+
+/// A fact's value as `paint_facts` paints it in `room` pixels (`consoles::pick_value`), in the interface's language before it
+/// is measured and cut: cut first, "PCSX ReARMed on pocket-c…" matched no line of the table and stood in English on a German
+/// page (Android's Mini V2 at the Brick's millimetres). Painted as it is (`Text::draw_name`).
+fn fact_value(text: &mut Text, values: &[String], room: i32, font: u32) -> (String, u32) {
+    let values: Vec<String> = values.iter().map(|v| text.translated(v).to_string()).collect();
+    text.literal(|t| consoles::pick_value(&values, room, font, 24, |s, px| t.width(Face::Body, px, s)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fact too long for its room is cut in the interface's language, never in English (every language with a line for
+    /// "{s} on pocket-core").
+    #[test]
+    fn a_cut_fact_stays_in_the_page_s_language() {
+        let mut text = Text::new();
+        let values = vec!["PCSX ReARMed on pocket-core".to_string()];
+        let whole = fact_value(&mut text, &values, 2000, 28).0;
+        assert_eq!(whole, "PCSX ReARMed on pocket-core");
+        {
+            let _l = crate::i18n::for_this_thread(crate::i18n::Lang::De);
+            let mut text = Text::new();
+            let (whole, _) = fact_value(&mut text, &values, 2000, 28);
+            assert_eq!(whole, "PCSX ReARMed auf pocket-core");
+            let room = text.width(Face::Body, 24, "PCSX ReARMed auf pock");
+            let (cut, _) = fact_value(&mut text, &values, room, 28);
+            assert!(cut.starts_with("PCSX ReARMed auf") && cut.ends_with('…'), "{cut}");
+        }
+    }
 
     fn data(id: &str) -> PageData {
         PageData {

@@ -1,1 +1,1 @@
-package android.content.pm;public final class Signature{}
+package android.content.pm;public final class Signature{private final byte[] bytes;public Signature(){this(new byte[0]);}public Signature(byte[] b){bytes=b.clone();}public byte[] toByteArray(){return bytes.clone();}}

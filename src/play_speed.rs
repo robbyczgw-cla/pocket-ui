@@ -1,5 +1,5 @@
 //! Fast-forward and rewind, as both players run them: pocket-core on Linux (`extras`, its frame loop) and Android's player
-//! (`android/src/player.rs`). The same choices (Speed, rumble, fan › Fast-forward speed, Rewind), the same shortcuts
+//! (`android/player/src/player.rs`). The same choices (Speed, rumble, fan › Fast-forward speed, Rewind), the same shortcuts
 //! (HOME + R2 turns fast-forward on and off, HOME + L2 held plays backwards, `hotkeys`), the same history (`rewind`: one
 //! state back per screen refresh, a minute at most) and the same lines when rewind can't run.
 //!

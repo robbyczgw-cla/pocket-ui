@@ -3,7 +3,7 @@
 //! Speed, rumble, fan, …: a heading, rows with their values, the explanation at the bottom left, the hints).
 //!
 //! One painter for both menus: Linux's (`main.rs` `paint_menu_page`, `paint_options`) and the one in Android's player
-//! (`android/src/player.rs`, a game from the Handheld view). Each side gathers what a page shows from its own state
+//! (`android/player/src/player.rs`, a game from the Handheld view). Each side gathers what a page shows from its own state
 //! (Linux's from pocket-core over its FIFO, the player's from the core it runs itself) into the views here; every pixel
 //! of the page comes from this file. Until 17.11.2026 Android painted a copy of its own (`pause_list`), and it drifted
 //! in every part a player sees (the Retroid Pocket Mini V2 hand test: "the menus are still a bit different from Linux,
@@ -1163,7 +1163,7 @@ mod tests {
     /// 17.11.2026 Android painted its own copy and differed in the preview, sizes, headings, hints and rows.
     #[test]
     fn both_menus_paint_their_pages_with_this_painter() {
-        let player = include_str!("../android/src/player.rs");
+        let player = include_str!("../android/player/src/player.rs");
         let start = player.find("if let Some(list) = list {").expect("the player's list menu paint");
         let end = start + player[start..].find("} else if self.paused {").expect("its end");
         let block = &player[start..end];

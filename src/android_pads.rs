@@ -740,13 +740,13 @@ mod tests {
         assert_eq!(tap(&mut cancelled, 100, 500.0, 500.0, false), HiddenTouch::Nothing);
     }
 
-    /// The player (`android/src/player.rs`) holds to it: with the touch controls hidden a press asks `TouchReveal`, and only
+    /// The player (`android/player/src/player.rs`) holds to it: with the touch controls hidden a press asks `TouchReveal`, and only
     /// its Reveal changes the input mode; the DS's stylus is reached without the controls coming up; bringing the touch
     /// controls back (or Android cancelling the touches) never lets go of the gamepad's held buttons. On 0.8.2 any touch
     /// called `input_mode(true)`, which cleared `buttons`, `held` and the sticks and swallowed the DS stylus's first tap.
     #[test]
     fn a_touch_never_lets_go_of_the_gamepads_held_buttons() {
-        let player = include_str!("../android/src/player.rs");
+        let player = include_str!("../android/player/src/player.rs");
         let body = |start: &str| {
             let at = player.find(start).unwrap_or_else(|| panic!("{start}"));
             let rest = &player[at..];
@@ -802,7 +802,7 @@ mod tests {
     /// players' targets), and the Activity has a vibrator to send it to.
     #[test]
     fn the_player_rumbles_through_linux_s_rumble() {
-        let player = include_str!("../android/src/player.rs");
+        let player = include_str!("../android/player/src/player.rs");
         for wired in ["pocket_ui::rumble::set_strength(", "pocket_ui::rumble::set_targets(p.pads.rumble_targets())", "pocket_ui::rumble::stop()"] {
             assert!(player.contains(wired), "player.rs lacks {wired}");
         }

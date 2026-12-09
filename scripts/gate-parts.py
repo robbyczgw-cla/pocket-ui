@@ -12,7 +12,7 @@ translation lines the change touched (optional; without it a translation change 
   brick_full=0|1           Brick corpus/UI walk, the Brick text-fit cases and the Brick navigation; otherwise only `cargo check --features brick`
   brick_text=0|1           at least the Brick text-fit cases (the same as brick_full since 14.11.: both follow Brick paths only)
   i18n_matrix=0|1          German/Spanish snapshot matrix
-  android=0|1              the Android page tests of the library (android_02_tests, android_eject_tests); android_skip='a b' names
+  android=0|1              the Android player tests of the library (android_player_tests); android_skip='a b' names
                            the ones this gate leaves to the nightly run
   nav_android=0|1 why_nav=<path> nav_test=<name>   the navigation explorer's case for Android's handheld view (#[ignore], a
                            release check): the hint bar, the game card and the notices over it changed (NAV_ANDROID)
@@ -30,8 +30,8 @@ import shlex
 import sys
 
 # The slow layout/matrix suites (about 70 % of the test seconds in a full run, 2026-11-09 junit).
-HEAVY = ["connections", "home_panel_labels", "info_page", "list_space", "long_titles", "meta_line", "names_never_translated",
-         "nav_explorer", "small_screen", "spine_names", "spine_titles", "stickers_tv", "text_size"]
+HEAVY = ["connections", "first_start_cozy", "home_panel_labels", "info_page", "list_space", "long_titles", "meta_line",
+         "names_never_translated", "nav_explorer", "small_screen", "spine_names", "spine_titles", "stickers_tv", "text_size"]
 # Each slow suite's own layout inputs: the painters of the pages it renders (18.11.: 21b457727 grew the Shelf look's box in
 # app_cabinet.rs, left the words beside it less width, and only the nightly run's connections saw "gespielt" alone on a line).
 # A change to one of these runs the suite in the merge gate (as its sample). text_size and small_screen sweep every page: their
@@ -69,6 +69,9 @@ LAYOUT_INPUTS = {
     "names_never_translated": _src(_NAMES),
     "nav_explorer": _src(_NAV),
     "list_space": _src(_LISTS),
+    # The first start's "How cozy" and "How do you like to play?" pages (540 renders in the full run): their painters and the
+    # row the first start paints under the levels.
+    "first_start_cozy": _src("cozy_level|setup|features|update_tour|nav_probe|app_nav_probe"),
 }
 # Absolute CPU/frame-time budgets: each runs alone (threads-required) and goes red on an overloaded host (4 red trains in 3 days,
 # 12.-14.11., none a real slowdown). They are measurements like the timing tier: never in the merge gate, not even when their
@@ -80,9 +83,7 @@ BUDGET = ["launch_frames", "shelf_moves"]
 # Also the library's pure time budgets (5,000 games indexed and searched within a time): they run alone (nextest.toml), so in
 # the merge gate they also held up every other test while they measured.
 # Settings keeps its timing case here, while the deterministic glyph/pattern check runs in every merge gate.
-NIGHTLY_TESTS = ["android_eject_tests::the_way_back_hands_over_to_the_still_shelf_without_a_jump",
-                 "settings_first_frame_is_not_much_slower_than_the_next",
-                 "android_eject_tests::the_case_s_place_stays_an_empty_gap_until_the_case_comes_home",
+NIGHTLY_TESTS = ["settings_first_frame_is_not_much_slower_than_the_next",
                  "connections::tests::speed_of_the_index_for_5000_games",
                  "curator::tests::speed_index_build_lens_keypress_and_echoes_for_5000_games",
                  "curator::tests::speed_catalog_from_gamedb_for_a_real_library",
@@ -104,10 +105,12 @@ NOT_SHELL = {"scripts/reader-inventory.py", "scripts/check-changelog.py", "scrip
 READER_FIXTURES = re.compile(r"^tests/fixtures/reader-(inventory|coverage|audit)\.tsv$")
 # The Brick's own code: its corpus/UI walk, F keys, text-fit and navigation cases run in the merge gate only for these.
 BRICK = re.compile(r"brick|^src/(input_corpus|fn_keys)")
-TEXT = ["text_size", "long_titles", "meta_line", "spine_titles", "spine_names", "small_screen", "home_panel_labels", "info_page"]
-# Library tests that draw the Android pages (src/android_*_tests.rs include android/src/*.rs). 240 s for one of them on a busy host.
-ANDROID_TESTS = ["android_02_tests", "android_eject_tests"]
-ANDROID_SOURCES = ["src/android_02_tests.rs", "src/android_phones_tests.rs", "src/android_drawer_tests.rs", "src/android_eject_tests.rs"]
+TEXT = ["text_size", "long_titles", "meta_line", "spine_titles", "spine_names", "small_screen", "home_panel_labels", "info_page",
+        "first_start_cozy"]
+# Library tests that paint the Android player's pieces at phone and handheld formats (src/android_player_tests.rs includes
+# android/player/src/*.rs).
+ANDROID_TESTS = ["android_player_tests"]
+ANDROID_SOURCES = ["src/android_player_tests.rs"]
 # Text and layout sources: what the text-fit suites and the Android pages both read.
 TEXT_SOURCE = re.compile(r"^(assets/fonts/|assets/i18n/(?!skip\.txt$)|src/(text|textfit|type_scale|font|letters|name_lines|kit|layouts|scaled_layout|wiki_text|auto_texts|i18n)|tests/i18n)")
 # Visible text (30.11.2026: one feature's new strings went red 5 times, twice only in the release's pre stage, ~50 min each:
@@ -115,7 +118,7 @@ TEXT_SOURCE = re.compile(r"^(assets/fonts/|assets/i18n/(?!skip\.txt$)|src/(text|
 # gate check), so a translation table catches every new or edited string literal; the Android pages and the Settings painters
 # catch new rows with old strings. A change here runs the text lane (scripts/gate.sh): the Android fit tests in en/de/es
 # (POCKETUI_TEST_ALL_LANGS), the Brick text-fit stage and TEXT_LANE_TESTS.
-TEXT_LANE = re.compile(r"^(assets/i18n/(?!skip\.txt$)[^/]+\.tsv$|docs/user/[^/]+\.md(\.inc)?$|android/src/|"
+TEXT_LANE = re.compile(r"^(assets/i18n/(?!skip\.txt$)[^/]+\.tsv$|docs/user/[^/]+\.md(\.inc)?$|android/player/src/|"
                        r"src/android(?!_[a-z0-9_]*tests\.rs$|_(?:core_run|cores|modules|wake)\.rs$)[a-z0-9_]*\.rs$|"
                        r"src/(app_settings_groups|settings_values|update_page|app_update_hint|app_where)\.rs$|"
                        r"tests/(i18n-states|layout-risk-states)\.txt$)")
@@ -139,10 +142,10 @@ FULL = re.compile(r"^(Cargo\.(toml|lock)|build\.rs|rust-toolchain(\.toml)?|\.car
 
 
 def android_modules(root):
-    """The library modules the Android page tests and android/src use directly (`pocket_ui::<module>`): a change to one of
+    """The library modules the Android player tests and android/player/src use directly (`pocket_ui::<module>`): a change to one of
     them can change what those tests see. Read from the sources, so a new dependency joins the list without an edit here."""
     mods = set()
-    files = [root / f for f in ANDROID_SOURCES] + sorted(root.joinpath("android", "src").glob("*.rs"))
+    files = [root / f for f in ANDROID_SOURCES] + sorted(root.joinpath("android", "player", "src").glob("*.rs"))
     for path in files:
         try:
             text = path.read_text(errors="replace")
@@ -238,7 +241,7 @@ def parts(root, names):
             heavy.update(TEXT)
         if (name.startswith(("assets/i18n/", "docs/user/", "tests/i18n")) and name != "assets/i18n/skip.txt") \
                 or name == "src/i18n.rs":
-            heavy.update({"text_size", "names_never_translated", "meta_line"})
+            heavy.update({"text_size", "names_never_translated", "meta_line", "first_start_cozy"})
             i18n = 1
         # Where a console's name on a card or spine comes from (13.11.: a short-name table left the Atari 800 as "8-bit family"
         # and only the nightly run saw it): the two name suites run, 6 s together when the host is quiet.

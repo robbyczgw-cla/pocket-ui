@@ -1,5 +1,5 @@
 //! The head of Android's touch pause sheet: the game's name at the top and the status line under it ("Saved to slot 2",
-//! an error). Painted by the player (`android/src/player.rs`, `touch_pause`); it lives here so that the host's tests can
+//! an error). Painted by the player (`android/player/src/player.rs`, `touch_pause`); it lives here so that the host's tests can
 //! render it.
 
 use crate::gfx::Canvas;
@@ -121,7 +121,7 @@ pub const PRIMARY_EXTRA: i32 = 16;
 
 /// Where the pause sheet's buttons sit on a `width` x `height` sheet whose rows go from `top` (under the head) to
 /// `bottom` (over the hint line): `(row, area)` for rows 0..=8 but 6 (9 when `achievements`), and `(PICKER, area)`.
-/// The painter (`android/src/player.rs`, `touch_pause`) paints exactly these; the D-pad walks them (`grid_step`).
+/// The painter (`android/player/src/player.rs`, `touch_pause`) paints exactly these; the D-pad walks them (`grid_step`).
 pub fn places(width: i32, height: i32, top: i32, bottom: i32, card: bool, achievements: bool) -> Vec<(usize, Area)> {
     let (w, inner) = (width, width - 2 * EDGE);
     let (pick_extra, primary_extra) = (picker_extra(card), PRIMARY_EXTRA);

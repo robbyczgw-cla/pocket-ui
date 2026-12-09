@@ -57,7 +57,7 @@ pub fn turn_pixels<T: Copy>(w: u32, h: u32, px: &[T], turns: u32) -> (u32, u32, 
 
 
 pub use crate::video_basics::{dest_rect, Rect, Scaling};
-pub use crate::video_settings::{FrameMode, Orientation, VideoSettings};
+pub use crate::video_settings::{FrameMode, Orientation, Placing, VideoSettings};
 
 /// What only pocket-core's side reads: the files (`options::GameSettings`), Kids Mode, the GBA colours' rule.
 impl VideoSettings {
@@ -267,9 +267,9 @@ impl Renderer {
         self.rotation = quarter_turns & 3;
     }
 
-    /// The console being played (picks the frame style) and where frame packs are installed.
-    pub fn set_frame_source(&mut self, system: &str, frames_dir: &Path) {
-        self.bezel.set_source(system, frames_dir);
+    /// The console being played (picks the frame style) and the folders frame packs are read from (`bezel::frame_dirs`).
+    pub fn set_frame_source(&mut self, system: &str, frames_dirs: &[std::path::PathBuf]) {
+        self.bezel.set_source(system, frames_dirs);
     }
 
     /// Prepare a frame that isn't ready on a thread and draw the picture without it meanwhile (`bezel::Layer::set_async`):
@@ -508,7 +508,15 @@ impl Renderer {
             return None;
         }
         let (dw, dh, aspect) = turned_shape(fw, fh, aspect, self.rotation, settings.orientation.turns());
-        Some((dest_rect(settings.scaling, view_w.max(1), view_h.max(1), dw, dh, aspect), self.turns(settings) & 1 == 1))
+        let (view_w, view_h) = (view_w.max(1), view_h.max(1));
+        let placing = Placing { pack: self.pack_window(view_w, view_h, settings), ..settings.placing(self.bezel.system()) };
+        Some((placing.rect(view_w, view_h, dw, dh, aspect), self.turns(settings) & 1 == 1))
+    }
+
+    /// The pack frame Auto draws on a `view_w`×`view_h` screen, which places the picture in its hole
+    /// (`bezel::pack_rect`); None for other frames or when the pack's picture can't be read.
+    fn pack_window(&self, view_w: u32, view_h: u32, settings: &VideoSettings) -> Option<crate::bezel::PackWindow> {
+        settings.draws_packs().then(|| self.bezel.pack_window((view_w, view_h))).flatten()
     }
 
     /// The picture on screen for touch input: its rectangle, the frame's size and how it is turned. `None` before
@@ -556,7 +564,13 @@ impl Renderer {
             self.ambient.show(&self.gl, view_w, view_h, r);
         } else if settings.shows_frame() {
             let fixed = settings.fixed_style(self.bezel.system());
+            let pack = self.pack_window(view_w, view_h, settings);
             self.frame_pending = !self.bezel.draw(&self.gl, view_w, view_h, r, r.h as f32 / dh as f32, fixed);
+            // The pack's picture turned out unreadable: the built-in frame instead, around the picture placed as
+            // without a pack (once: the pack is gone now).
+            if pack.is_some() && self.pack_window(view_w, view_h, settings).is_none() {
+                return self.draw(view_w, view_h, aspect, settings);
+            }
         }
 
         // The old-TV power-on: the picture squeezed into what is lit, the frame around it as placed.
@@ -595,8 +609,9 @@ impl Renderer {
             }
         }
         // A frame may draw over a strip of the picture that holds no game (the Twin frame's hinge in
-        // the gap between the DS screens).
-        if settings.shows_frame() && !ambient {
+        // the gap between the DS screens). Not while a new frame is still being drawn: the old one's strip may lie where the
+        // new picture has game.
+        if settings.shows_frame() && !ambient && !self.frame_pending {
             self.bezel.draw_inlay(&self.gl, view_w, view_h, r);
         }
     }
@@ -692,7 +707,7 @@ mod tests {
 
     #[test]
     fn on_a_tv_the_picture_scales_by_whole_numbers_to_1080_and_2160_lines() {
-        // TV mode asks for 1920x1080 (`display_out::choose_mode`); pocket-core draws at its window's size each frame.
+        // TV mode asks for 1920x1080, 1280x720 on the small chips (`display_out::choose_mode_for`); pocket-core draws at its window's size each frame.
         // (system, frame, aspect, scale on the panel, on a 1080p TV, on a 4K output)
         let cases = [
             ("GB", (160, 144), 160.0 / 144.0, 7, 7, 15),
@@ -712,6 +727,28 @@ mod tests {
         }
         // GBA on a 1080p TV: 1440x960 in the middle.
         assert_eq!(dest_rect(Scaling::Native, 1920, 1080, 240, 160, 1.5), R(240, 60, 1440, 960));
+    }
+
+    /// A 720p TV, what the small chips (the Anbernic H700s) ask for (`display_out::tv_lines`): 240-line consoles at 3x
+    /// fill the 720 lines, the Game Boy 5x, the GBA 4x, a 480-line picture 1x.
+    #[test]
+    fn on_a_720p_tv_the_picture_scales_by_whole_numbers() {
+        let cases = [
+            ("GB", (160, 144), 160.0 / 144.0, 5),
+            ("GBA", (240, 160), 1.5, 4),
+            ("NES", (256, 240), 4.0 / 3.0, 3),
+            ("SNES", (256, 224), 4.0 / 3.0, 3),
+            ("Mega Drive", (320, 224), 4.0 / 3.0, 3),
+            ("PlayStation", (320, 240), 4.0 / 3.0, 3),
+            ("PS1 480i, N64 hi-res", (640, 480), 4.0 / 3.0, 1),
+        ];
+        for (name, (w, h), aspect, n) in cases {
+            let r = dest_rect(Scaling::Native, 1280, 720, w, h, aspect);
+            assert_eq!((r.h, r.h / h), (h * n, n), "{name} on 1280x720");
+            assert!(r.w <= 1280 && r.x + r.w <= 1280 && r.y + r.h <= 720, "{name} on 1280x720");
+        }
+        // PlayStation: the whole height, 960 wide in the middle.
+        assert_eq!(dest_rect(Scaling::Native, 1280, 720, 320, 240, 4.0 / 3.0), R(160, 0, 960, 720));
     }
 
     /// The experimental SM8250 siblings (docs/DEVICES.md): the Pocket 5 and Flip 2 at 1920x1080 scale as a 1080p TV

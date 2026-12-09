@@ -80,7 +80,7 @@ impl StateSet {
     }
 
     /// hakuX in RetroArch: its own state files `<game>.state1` to `.state8`, the auto state RetroArch's `.state.auto` (slot -1)
-    /// and "Before load" in slot 98. Only used once the core has save states (`hakux::core_has_states`).
+    /// and "Before load" in slot 98. Only used with save states on for the game (`hakux::states_for`).
     pub fn hakux(base: &str) -> StateSet {
         let dir = crate::slots::states_dir().join("xbox");
         let file = |slot: i32| crate::hakux::state_file(&dir, base, slot);

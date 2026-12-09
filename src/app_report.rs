@@ -162,7 +162,6 @@ impl App {
         let settings = vec![
             ("Look".to_string(), format!("{:?}", self.theme)),
             ("Language".to_string(), pocket_ui::i18n::current().name().to_string()),
-            ("View".to_string(), "Handheld".to_string()),
         ];
         self.about.run += 1;
         let (said, proxy, run) = (self.about.said.clone(), self.proxy.clone(), self.about.run);
@@ -399,7 +398,7 @@ mod android_report_tests {
         let rescue = include_str!("app_rescue.rs");
         assert!(rescue.contains("if pocket_ui::device::android_profile() { self.android_report(true) } else { self.write_report() }"), "SELECT + START's Report on Android");
         // The Activity behind the handheld view has them (HandheldActivity extends PocketBase).
-        let java = include_str!("../android/java/xyz/pocketui/app/PocketActivity.java");
+        let java = include_str!("../android/java/xyz/pocketui/app/PocketBase.java");
         for m in ["public String shareReport(", "public String copyReport(", "public String recentLog(", "public String deviceReport("] {
             assert!(java.contains(m), "PocketBase has {m}");
         }

@@ -212,6 +212,7 @@ fn stand(c: &mut Canvas, p: Piece, x: i32, floor: i32, k: i32, flip: bool) -> i3
         art::soft_shadow(c, x + k, floor - k, w - 2 * k, 2 * k, 3 * k, 0.35, (0, c.h));
     }
     paint_sprite(c, s, x, floor - h, k, flip, 0);
+    seen_thing("piece", x, floor - h, w, h);
     w
 }
 
@@ -237,6 +238,16 @@ fn stamp(c: &mut Canvas, s: Sticker, cx: i32, cy: i32, k: f32, deg: f32, t: f32,
     let grow = 1.0 + 0.35 * (1.0 - ease(x));
     let pic = sprite_pic(sp, 1);
     art::blit_pose(c, &pic, cx as f32, cy as f32, k * grow, deg.to_radians(), (255.0 * x.min(1.0) * 2.0).min(255.0) as u32, None, (0, c.h));
+    let (bx, by, bw, bh) = sticker_box(s, cx, cy, k);
+    seen_thing("sticker", bx, by, bw, bh);
+}
+
+/// The box a sticker stamped at `(cx, cy)`, `k` times its size, covers at rest.
+fn sticker_box(s: Sticker, cx: i32, cy: i32, k: f32) -> (i32, i32, i32, i32) {
+    ui_art::get(Art::Sticker(s)).map_or((cx, cy, 0, 0), |sp| {
+        let (w, h) = ((sp.w as f32 * k) as i32, (sp.h as f32 * k) as i32);
+        (cx - w / 2, cy - h / 2, w, h)
+    })
 }
 
 fn ease(t: f32) -> f32 {
@@ -246,6 +257,73 @@ fn ease(t: f32) -> f32 {
 /// 0-1 through `t0`..`t0 + d`.
 fn span(t: f32, t0: f32, d: f32) -> f32 {
     ((t - t0) / d).clamp(0.0, 1.0)
+}
+
+// ---- what a card painted where (the layout tests) ----------------------------------------------------------------
+
+/// What a card painted where: every text with the rows it was painted in, and every object in the room, as boxes
+/// (x, y, w, h). Kept only while a test asks (`seen`); painting outside tests records nothing.
+#[cfg(test)]
+#[derive(Default, Debug)]
+struct Seen {
+    said: Vec<Said>,
+    things: Vec<(&'static str, (i32, i32, i32, i32))>,
+}
+
+/// A text as it was to be said (translated) and the rows it was painted in, with their ink boxes.
+#[cfg(test)]
+#[derive(Debug)]
+struct Said {
+    whole: String,
+    rows: Vec<String>,
+    boxes: Vec<(i32, i32, i32, i32)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static SEEN: std::cell::RefCell<Option<Seen>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Records an object standing at `(x, y)`, `w` x `h` (tests only).
+#[inline]
+fn seen_thing(what: &'static str, x: i32, y: i32, w: i32, h: i32) {
+    #[cfg(test)]
+    SEEN.with(|s| {
+        if let Some(s) = s.borrow_mut().as_mut() {
+            s.things.push((what, (x, y, w, h)));
+        }
+    });
+    #[cfg(not(test))]
+    let _ = (what, x, y, w, h);
+}
+
+#[cfg(test)]
+fn seen_said(whole: String, rows: Vec<String>, boxes: Vec<(i32, i32, i32, i32)>) {
+    SEEN.with(|s| {
+        if let Some(s) = s.borrow_mut().as_mut() {
+            s.said.push(Said { whole, rows, boxes });
+        }
+    });
+}
+
+/// The box a row of text inks: from about its cap height over the baseline to its descenders under it.
+#[cfg(test)]
+fn ink_box(text: &mut Text, face: Face, px: u32, x: i32, baseline: i32, s: &str) -> (i32, i32, i32, i32) {
+    let size = crate::type_scale::px(px) as i32;
+    (x, baseline - size * 3 / 4, text.width(face, px, s), size)
+}
+
+/// A text painted by hand (not through `Words`), drawn and recorded the same way.
+#[allow(clippy::too_many_arguments)]
+fn say(c: &mut Canvas, text: &mut Text, face: Face, px: u32, x: i32, baseline: i32, color: u32, english: &str, shown: &str) {
+    text.draw(c, face, px, x, baseline, color, shown);
+    #[cfg(test)]
+    {
+        let b = ink_box(text, face, px, x, baseline, shown);
+        seen_said(crate::i18n::tr(english), vec![crate::i18n::tr(shown)], vec![b]);
+    }
+    #[cfg(not(test))]
+    let _ = english;
 }
 
 // ---- the scene ---------------------------------------------------------------------------------------------------
@@ -288,6 +366,10 @@ thread_local! {
 
 /// The wall, the light of the lamp at `lamp_x` (None: no lamp) and the board along the bottom.
 fn room(c: &mut Canvas, sc: &Scene, lamp_x: Option<i32>) {
+    if let Some(lx) = lamp_x {
+        let (x, y, w, h) = lamp_box(sc, lx);
+        seen_thing("lamp", x, y, w, h);
+    }
     let key: RoomKey = (c.w, c.h, c.pixels().len(), pal(), lamp_x, (sc.lamp * 64.0) as i32, sc.floor);
     let hit = ROOM.with(|r| match &*r.borrow() {
         Some((k, px)) if *k == key && px.len() == c.pixels().len() => {
@@ -327,6 +409,7 @@ fn paint_room(c: &mut Canvas, sc: &Scene, lamp_x: Option<i32>) {
 fn window(c: &mut Canvas, sc: &Scene, which: Piece, x_right: i32, y: i32, k: i32) {
     let s = piece(which);
     paint_sprite(c, s, x_right - s.w as i32 * k, y, k, false, if sc.lamp < 1.0 { ((1.0 - sc.lamp) * 120.0) as u8 } else { 0 });
+    seen_thing("window", x_right - s.w as i32 * k, y, s.w as i32 * k, s.h as i32 * k);
 }
 
 fn window_for(night: bool) -> Piece {
@@ -349,10 +432,52 @@ fn spines(c: &mut Canvas, sc: &Scene, pics: &[&Pic], x: i32, gap: i32, max_x: i3
         if a > 0.0 {
             let lift = ((1.0 - a) * u(c.h, 40.0) as f32) as i32;
             art::blit(c, p, x, sc.floor - p.h + lift, 256, (0, sc.floor + 1));
+            seen_thing("spine", x, sc.floor - p.h, p.w, p.h);
         }
         x += p.w + gap;
     }
     x
+}
+
+/// Where `spines` puts `pics` from `x` (at rest): their boxes.
+fn spine_boxes(sc: &Scene, pics: &[&Pic], x: i32, gap: i32, max_x: i32) -> Vec<(i32, i32, i32, i32)> {
+    let mut x = x;
+    let mut out = Vec::new();
+    for p in pics {
+        if x + p.w > max_x {
+            break;
+        }
+        out.push((x, sc.floor - p.h, p.w, p.h));
+        x += p.w + gap;
+    }
+    out
+}
+
+/// The desk lamp's box when `room` stands it at `lamp_x`.
+fn lamp_box(sc: &Scene, lamp_x: i32) -> (i32, i32, i32, i32) {
+    let lamp = piece(Piece::DeskLamp);
+    let (w, h) = (lamp.w as i32 * sc.k, lamp.h as i32 * sc.k);
+    (lamp_x - w / 2, sc.floor + sc.k - h, w, h)
+}
+
+/// `bottom` for words painted from `x` within `w`, raised above every box of `under` that stands in their column, with
+/// room for the letters under the baseline: nothing on the board runs into a card's words (the new games' spines did on
+/// the 720 and 768 line screens).
+fn above(c_h: i32, bottom: i32, x: i32, w: i32, under: &[(i32, i32, i32, i32)]) -> i32 {
+    let gap = u(c_h, 12.0) + crate::type_scale::px(28) as i32 / 3;
+    under.iter().filter(|b| b.0 < x + w && b.0 + b.2 > x).fold(bottom, |m, b| m.min(b.1 - gap))
+}
+
+/// The width words from `x` may take before the box `b` standing at their column's end (the lamp at the right): a
+/// lamp beside the words takes width from them, not height.
+fn left_of(c_h: i32, x: i32, w: i32, b: (i32, i32, i32, i32)) -> i32 {
+    if b.0 > x { w.min(b.0 - u(c_h, 16.0) - x) } else { w }
+}
+
+/// The width words from `x` may take before the window hung at `right` (`window`) with a gap: a line ran under its
+/// frame in German.
+fn before_window(c_h: i32, sc: &Scene, which: Piece, right: i32, x: i32, w: i32) -> i32 {
+    w.min(right - piece(which).w as i32 * sc.k - u(c_h, 24.0) - x)
 }
 
 /// A case's front standing on the board centred on `cx`, its bottom at `floor` (lifted `lift`); with its spine it comes
@@ -379,6 +504,7 @@ fn front_out(c: &mut Canvas, g: &Shown, cx: i32, floor: i32, t: f32, t0: f32, d:
         }
         _ => art::blit(c, front, x, y, 256, (0, c.h)),
     }
+    seen_thing("front", x, y, fw, fh);
     Some((x, y, fw, fh))
 }
 
@@ -391,10 +517,12 @@ struct Words {
     hero_px: u32,
     hero: Option<(String, u32)>,
     lines: Vec<(String, u32)>,
+    /// The size steps it tries (`STEPS`; `BIG_FIGURE_STEPS` for a figure far larger than the words).
+    steps: &'static [(u32, f32)],
 }
 
 fn words(kicker: impl Into<String>, title: impl Into<String>) -> Words {
-    Words { kicker: kicker.into(), title: title.into(), title_px: 67, hero_px: 96, hero: None, lines: Vec::new() }
+    Words { kicker: kicker.into(), title: title.into(), title_px: 67, hero_px: 96, hero: None, lines: Vec::new(), steps: &STEPS }
 }
 
 impl Words {
@@ -415,53 +543,181 @@ impl Words {
     }
     fn hero_px(mut self, px: u32) -> Self {
         self.hero_px = px;
+        // A figure several times the lines' size gives way first: the lines are what Large text is for.
+        if px >= 120 {
+            self.steps = &BIG_FIGURE_STEPS;
+        }
         self
     }
 
+    /// The first of `STEPS` at which the words fit `w` with every baseline at `bottom` or above, uncut (None: only cut).
+    fn step_for(&self, text: &mut Text, y: i32, w: i32, bottom: i32) -> Option<usize> {
+        self.steps.iter().position(|&step| {
+            let (plan, _, whole) = self.plan(text, y, w, step, false);
+            whole && plan.last().is_none_or(|l| l.baseline <= bottom)
+        })
+    }
+
+    /// Of two places for the words, (width, bottom) each, the one that keeps them larger (the first on a tie); the
+    /// wider when neither holds them uncut, as it cuts the least.
+    fn roomier(&self, text: &mut Text, y: i32, a: (i32, i32), b: (i32, i32)) -> (i32, i32) {
+        match (self.step_for(text, y, a.0, a.1), self.step_for(text, y, b.0, b.1)) {
+            (Some(x), Some(z)) => if z < x { b } else { a },
+            (None, Some(_)) => b,
+            (Some(_), None) => a,
+            (None, None) => if b.0 > a.0 { b } else { a },
+        }
+    }
+
+    /// The height the words take within `w` at `STEPS[step]`, none cut: the room to keep for them.
+    fn height(&self, text: &mut Text, w: i32, step: usize) -> i32 {
+        self.plan(text, 0, w, self.steps[step.min(self.steps.len() - 1)], false).1
+    }
+
+    /// Paints the words from `(x, y)` within `w`, every baseline at `bottom` or above: at the largest of `STEPS` they
+    /// fit at, the lines first a size smaller, then the title and the figure too. Only when even the smallest does not fit
+    /// is anything cut, and then never silently: each line takes at most two rows and the last row that fits ends with
+    /// "…" for what follows. Returns the y under the last line.
     fn paint(&self, c: &mut Canvas, text: &mut Text, x: i32, y: i32, w: i32, bottom: i32) -> i32 {
+        self.paint_from(c, text, x, y, w, bottom, 0)
+    }
+
+    /// `paint`, trying the size steps from `first` on: words beside other words take the same size (`step_for` of each).
+    #[allow(clippy::too_many_arguments)]
+    fn paint_from(&self, c: &mut Canvas, text: &mut Text, x: i32, y: i32, w: i32, bottom: i32, first: usize) -> i32 {
+        let fitting = self.steps.iter().skip(first).find_map(|&step| {
+            let (plan, end, whole) = self.plan(text, y, w, step, false);
+            (whole && plan.last().is_none_or(|l| l.baseline <= bottom)).then_some((plan, end))
+        });
+        let (plan, end) = fitting.unwrap_or_else(|| {
+            let (mut plan, end, _) = self.plan(text, y, w, self.steps[self.steps.len() - 1], true);
+            let end = cut(text, &mut plan, bottom, w).unwrap_or(end);
+            (plan, end)
+        });
+        for l in &plan {
+            text.draw(c, l.face, l.px, x, l.baseline, l.color, &l.text);
+        }
+        #[cfg(test)]
+        self.note(text, &plan, x);
+        end
+    }
+
+    /// Every row of the words from `y` within `w` at a size `step` (`STEPS`), with its baseline, the y under the last,
+    /// and whether the title and the figure took two rows at most each, uncut; `cap`: each text in at most two rows,
+    /// the second ending with "…" when it runs on (the title and the figure always so).
+    fn plan(&self, text: &mut Text, y: i32, w: i32, (body, k): (u32, f32), cap: bool) -> (Vec<Row>, i32, bool) {
+        let mut whole = true;
         let p = pal();
+        let mut rows = Vec::new();
         let mut y = y;
-        let body = crate::type_scale::line(28, 12);
+        let scaled = |px: u32| ((px as f32 * k).round() as u32).max(21);
         if !self.kicker.is_empty() {
-            let k = text.fit(Face::Body, 28, &self.kicker, w);
-            y += 28;
-            text.draw(c, Face::Body, 28, x, y, p.dust, &k);
+            // A size smaller before it is cut ("Ta console principale" in French Large on the Brick), and in two rows where
+            // even the smallest is too wide (a narrow column on the square in Large).
+            let kicks: Vec<(u32, String)> = if text.width(Face::Body, 22, &self.kicker) <= w {
+                vec![text.fit_sizes(Face::Body, &[28, 25, 22], &self.kicker, w)]
+            } else {
+                let parts = if cap { text.wrap_at_most(Face::Body, 22, &self.kicker, w, 2) } else { text.wrap(Face::Body, 22, &self.kicker, w) };
+                whole &= parts.len() <= 2;
+                parts.into_iter().map(|part| (22, part)).collect()
+            };
+            for (j, (px, kick)) in kicks.into_iter().enumerate() {
+                y += if j == 0 { 28 } else { crate::type_scale::line(px, 4) };
+                rows.push(Row { of: 0, face: Face::Body, px, color: p.dust, text: kick, baseline: y });
+            }
             y += 22;
         }
         if !self.title.is_empty() {
-            let px = text.title_px(Face::Title, self.title_px, &self.title, w, 37);
-            let lines = text.wrap(Face::Title, px, &self.title, w);
-            for l in lines.iter().take(2) {
-                let l = text.fit(Face::Title, px, l, w);
+            let px = text.title_px(Face::Title, scaled(self.title_px), &self.title, w, scaled(37));
+            // At most two rows: a size that needs a third is no fit; at the last one a name that runs on ends with "…".
+            let all = text.wrap(Face::Title, px, &self.title, w);
+            whole &= all.len() <= 2;
+            let shown = if cap || all.len() > 2 { text.title_lines(Face::Title, px, &self.title, w) } else { all };
+            for l in shown {
                 y += px as i32;
-                text.draw(c, Face::Title, px, x, y, p.chalk, &l);
+                rows.push(Row { of: 1, face: Face::Title, px, color: p.chalk, text: l, baseline: y });
                 y += px as i32 / 5;
             }
         }
         if let Some((hero, color)) = &self.hero {
-            // As large as fits; a figure in words ("After 12 months away") wraps to two lines before it gets small.
-            let px = text.title_px(Face::Title, self.hero_px, hero, w, 50);
-            let lines = if text.width(Face::Title, px, hero) <= w { vec![hero.clone()] } else { text.wrap(Face::Title, px, hero, w) };
-            for l in lines.iter().take(2) {
-                let l = text.fit(Face::Title, px, l, w);
+            // As large as fits; a figure in words ("After 12 months away") wraps to two rows before it gets small.
+            let px = text.title_px(Face::Title, scaled(self.hero_px), hero, w, scaled(50));
+            let parts = if text.width(Face::Title, px, hero) <= w {
+                vec![hero.clone()]
+            } else {
+                let all = text.wrap(Face::Title, px, hero, w);
+                whole &= all.len() <= 2;
+                if cap || all.len() > 2 { text.wrap_at_most(Face::Title, px, hero, w, 2) } else { all }
+            };
+            for l in parts {
                 y += px as i32 + 6;
-                text.draw(c, Face::Title, px, x, y, *color, &l);
+                rows.push(Row { of: 2, face: Face::Title, px, color: *color, text: l, baseline: y });
             }
             y += 12;
         }
         y += 8;
-        for (l, color) in &self.lines {
-            for part in text.wrap(Face::Body, 28, l, w).into_iter().take(2) {
-                if y + body > bottom {
-                    return y;
-                }
-                y += body;
-                text.draw(c, Face::Body, 28, x, y, *color, &part);
+        let step = crate::type_scale::line(body, 12 * body as i32 / 28);
+        for (j, (l, color)) in self.lines.iter().enumerate() {
+            let parts = if cap { text.wrap_at_most(Face::Body, body, l, w, 2) } else { text.wrap(Face::Body, body, l, w) };
+            for part in parts {
+                y += step;
+                rows.push(Row { of: 3 + j, face: Face::Body, px: body, color: *color, text: part, baseline: y });
             }
             y += 6;
         }
-        y
+        (rows, y, whole)
     }
+
+    /// The whole texts the words are to say, in the order `Row::of` counts them (kicker, title, figure, lines).
+    #[cfg(test)]
+    fn wholes(&self) -> Vec<String> {
+        let mut v = vec![self.kicker.clone(), self.title.clone(), self.hero.as_ref().map(|h| h.0.clone()).unwrap_or_default()];
+        v.extend(self.lines.iter().map(|l| l.0.clone()));
+        v
+    }
+
+    /// For the layout tests: each text as it was to be said and the rows it was painted in, with their boxes.
+    #[cfg(test)]
+    fn note(&self, text: &mut Text, plan: &[Row], x: i32) {
+        for (of, whole) in self.wholes().into_iter().enumerate().filter(|(_, w)| !w.is_empty()) {
+            let rows: Vec<&Row> = plan.iter().filter(|r| r.of == of).collect();
+            let boxes = rows.iter().map(|r| ink_box(text, r.face, r.px, x, r.baseline, &r.text)).collect();
+            // As painted: `draw` translates what is still English (a figure that fit whole, such as "392 h").
+            seen_said(crate::i18n::tr(&whole), rows.iter().map(|r| crate::i18n::tr(&r.text)).collect(), boxes);
+        }
+    }
+}
+
+/// The sizes the words try, largest first: the lines' size, and the share of theirs the title and the figure keep.
+const STEPS: [(u32, f32); 7] = [(28, 1.0), (25, 1.0), (25, 0.85), (22, 0.85), (22, 0.72), (21, 0.6), (21, 0.5)];
+
+/// `STEPS` for words under a figure far larger than they are (the overview's hours): the figure a step smaller first.
+const BIG_FIGURE_STEPS: [(u32, f32); 7] = [(28, 1.0), (28, 0.85), (28, 0.72), (25, 0.72), (25, 0.6), (22, 0.6), (21, 0.5)];
+
+/// One row of a card's words as planned: which text it belongs to (`Words::wholes`), how and where it is painted.
+struct Row {
+    #[cfg_attr(not(test), allow(dead_code))]
+    of: usize,
+    face: Face,
+    px: u32,
+    color: u32,
+    text: String,
+    baseline: i32,
+}
+
+/// The rows past `bottom` go; the last row that stays takes what they said and ends with "…" where it no longer fits
+/// `w` (nothing disappears without a sign). Returns the y under the last row, when any went.
+fn cut(text: &mut Text, plan: &mut Vec<Row>, bottom: i32, w: i32) -> Option<i32> {
+    // The first row always stays: a card never goes without words.
+    let keep = plan.iter().take_while(|r| r.baseline <= bottom).count().max(1);
+    if keep == plan.len() {
+        return None;
+    }
+    let rest: Vec<String> = plan.drain(keep..).map(|r| r.text).collect();
+    let last = plan.last_mut()?;
+    let all = format!("{} {}", last.text, rest.join(" "));
+    last.text = text.fit(last.face, last.px, &all, w);
+    Some(last.baseline + 6)
 }
 
 /// The selection's colour: the hero numbers.
@@ -571,7 +827,9 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
             let w = if *short { w.line("Your shelf remembers every game from here on.", p.dust) } else { w };
             // Down to the tops of the spines (the tallest a case stands).
             let tallest = stage.games.iter().filter_map(|g| g.spine.as_ref().map(|s| s.h)).max().unwrap_or(0);
-            w.paint(c, text, MARGIN, sc.top, right - MARGIN - u(c.h, 200.0), sc.floor - tallest - u(c.h, 12.0));
+            let ww = before_window(c.h, &sc, window_for(dark), right, MARGIN, right - MARGIN - u(c.h, 200.0));
+            let low = above(c.h, sc.floor - tallest - u(c.h, 12.0), MARGIN, ww, &[lamp_box(&sc, MARGIN + u(c.h, 20.0))]);
+            w.paint(c, text, MARGIN, sc.top, ww, low);
         }
         Card::Overview { .. } => paint_empty(c, text, r, &sc, stage, &mut paint_header),
         Card::First { moment, new_games, new } => {
@@ -597,7 +855,12 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
                 (n, _) => format!("{n} games were new to you."),
             };
             let _ = new;
-            words("First off the shelf", &moment.game.name).line(clock(moment), p.chalk).line(names(&moment.game.system).0, p.dust).line(new_line, amber()).paint(c, text, tx, sc.top, right - tx, bottom - u(c.h, 160.0));
+            // Above the new games' spines, which stand in the words' column, and above the lamp.
+            let lamp = lamp_box(&sc, right - u(c.h, 40.0));
+            let low = above(c.h, bottom - u(c.h, 160.0), tx, right - tx, &spine_boxes(&sc, &news, tx, u(c.h, 4.0), right - u(c.h, 140.0)));
+            let said = words("First off the shelf", &moment.game.name).line(clock(moment), p.chalk).line(names(&moment.game.system).0, p.dust).line(new_line, amber());
+            let (ww, low) = said.roomier(text, sc.top, (left_of(c.h, tx, right - tx, lamp), low), (right - tx, above(c.h, low, tx, right - tx, &[lamp])));
+            said.paint(c, text, tx, sc.top, ww, low);
         }
         Card::TopGame { game, percent, .. } => {
             room(c, &sc, Some(right - u(c.h, 40.0)));
@@ -606,6 +869,7 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
             let mut x = MARGIN;
             for s in stage.games.iter().skip(1).filter_map(|g| g.spine.as_deref()) {
                 art::blit(c, s, x, sc.floor - s.h, 190, (0, c.h));
+                seen_thing("spine", x, sc.floor - s.h, s.w, s.h);
                 x += s.w + u(c.h, 4.0);
             }
             let fw = g.front.as_ref().map_or(0, |f| f.w);
@@ -619,6 +883,7 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
                 art::glow(c, cx, sc.floor - ph_ - f.h / 2, f.w, f.h * 3 / 4, if dark { 0xffc464 } else { 0xfff0c8 }, 0.22 * halo);
             }
             paint_sprite(c, plinth, cx - plinth.w as i32 * pk / 2, sc.floor - ph_, pk, false, 0);
+            seen_thing("plinth", cx - plinth.w as i32 * pk / 2, sc.floor - ph_, plinth.w as i32 * pk, ph_);
             let boxed = front_out(c, &g, cx, sc.floor - ph_ + pk * 2, t, 0.25, 0.75, true);
             if let Some((bx, by, _, _)) = boxed {
                 stamp(c, Sticker::TopGame, bx + u(c.h, 14.0), by - u(c.h, 4.0), 1.2, -14.0, t, 1.05);
@@ -629,11 +894,15 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
                 Span::Year => format!("Your top pick of {}", r.period.year()),
                 _ => format!("Your top pick of {}", period_word(r)),
             };
-            words(kick, &game.name)
+            let said = words(kick, &game.name)
                 .hero(ph::duration(game.secs), accent())
                 .line(ph::sessions_text(game.sessions, game.untimed, game.secs), p.chalk)
-                .line(format!("{percent}% of your time · {}", names(&game.system).0), p.dust)
-                .paint(c, text, tx, sc.top, right - tx, bottom);
+                .line(format!("{percent}% of your time · {}", names(&game.system).0), p.dust);
+            // The lamp at the column's end: the words narrowed beside it, or the whole width above it, whichever keeps
+            // them larger (a long name needs the width).
+            let lamp = lamp_box(&sc, right - u(c.h, 40.0));
+            let (ww, low) = said.roomier(text, sc.top, (left_of(c.h, tx, right - tx, lamp), bottom), (right - tx, above(c.h, bottom, tx, right - tx, &[lamp])));
+            said.paint(c, text, tx, sc.top, ww, low);
         }
         Card::Stack { games, line } => {
             room(c, &sc, line.is_empty().then_some(right - u(c.h, 40.0)));
@@ -674,6 +943,7 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
                 let top = yb - lh;
                 if a > 0.0 {
                     art::blit_scaled(c, l, x, top - drop, lw, lh, 256, (0, sc.floor + 1));
+                    seen_thing("box", x, top, lw, lh);
                     if a >= 1.0 {
                         let col = if j == 0 { accent() } else { amber() };
                         let mid = top + lh / 2 + 12;
@@ -696,6 +966,7 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
             if let Some((dark_tv, lit_tv, glass)) = &stage.tv {
                 let y = sc.floor - dark_tv.h + sc.k;
                 art::blit(c, dark_tv, x0, y, 256, (0, c.h));
+                seen_thing("tv", x0, y, dark_tv.w, dark_tv.h);
                 // The TV warms up: a line in the middle of the glass, opening into the picture.
                 let k = span(t, 0.25, 0.9);
                 let (gx, gy, gw, gh) = (x0 + glass.0, y + glass.1, glass.2, glass.3);
@@ -718,15 +989,22 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
                 let drop = ((1.0 - ease(span(t, 0.2, 0.45))) * u(c.h, 50.0) as f32) as i32;
                 let pic = sprite_pic(con, 1);
                 art::blit_scaled(c, &pic, right_of - cw / 2, sc.floor - ch + sc.k * 2 - drop, cw, ch, 256, (0, c.h));
+                seen_thing("console", right_of - cw / 2, sc.floor - ch + sc.k * 2, cw, ch);
                 right_of += cw / 2;
             }
             paint_header(c, text);
             let tx = (right_of + u(c.h, 40.0)).max(c.w / 2);
             let share = if *only { "All of your time, on this one.".to_string() } else { format!("{percent}% of your time") };
+            // Under the words, the bar and a row per console: the words keep room for them at their smallest, and the rows
+            // take the largest size the room left after the words allows (the third row was left out on the Smart Pro).
+            let rows = if systems.len() > 1 { systems.len() as i32 } else { 0 };
+            let ch = c.h;
+            let legend = |px: u32| if rows == 0 { 0 } else { u(ch, 16.0) + u(ch, 22.0) + 8 + rows * crate::type_scale::line(px, 10 * px as i32 / 28) };
             let y = words("Your main console", names(system).0)
                 .hero(ph::time_text(*secs, *untimed, false), accent())
                 .line(format!("{} · {share}", ph::count(*games as usize, "game", "games")), p.chalk)
-                .paint(c, text, tx, sc.top, right - tx, bottom);
+                .paint(c, text, tx, sc.top, right - tx, bottom.min(sc.floor - 8 - legend(22) - 6));
+            let lpx = [28u32, 25, 22].into_iter().find(|&px| y + legend(px) <= sc.floor - 8).unwrap_or(22);
             // The three consoles played most, as a bar that fills.
             if systems.len() > 1 {
                 let total: u64 = systems.iter().map(|s| s.secs).sum::<u64>().max(1);
@@ -744,19 +1022,27 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
                 }
                 let mut ly = by + u(c.h, 22.0) + 8;
                 for (j, s) in systems.iter().enumerate() {
-                    let step = crate::type_scale::line(28, 10);
+                    let step = crate::type_scale::line(lpx, 10 * lpx as i32 / 28);
                     if ly + step > sc.floor - 8 {
+                        // No room for the rest under the bar: they are left out (the bar shows them), noted for the tests.
+                        #[cfg(test)]
+                        for left in &systems[j..] {
+                            seen_said(names(&left.system).1, Vec::new(), Vec::new());
+                        }
                         break;
                     }
                     ly += step;
                     c.rect(bx0, ly - 19, 14, 14, cols[j % 3]);
-                    // The name gets 160 px less than the column, as always, and no more than the time beside it leaves (the
-                    // fixed 160 ran "GameCube" into "6 giờ 36 phút", and into "6 h 36 min" in Large on the 720x720 square).
+                    // The name gets what the time beside it leaves, with a gap (a fixed 160 px less ran "GameCube" into
+                    // "6 giờ 36 phút", and cut "Master System" beside a short time).
                     let time = ph::duration(s.secs);
-                    let time_w = text.width(Face::Body, 28, &time);
-                    let name = text.fit(Face::Body, 28, &names(&s.system).1, (bw - 160).min(bw - 50 - time_w));
-                    text.draw(c, Face::Body, 28, bx0 + 26, ly, p.chalk, &name);
-                    text.draw_right(c, Face::Body, 28, right, ly, p.dust, &time);
+                    let time_w = text.width(Face::Body, lpx, &time);
+                    let full = names(&s.system).1;
+                    let sizes: Vec<u32> = [28u32, 25, 22].into_iter().filter(|&px| px <= lpx).collect();
+                    let (npx, name) = text.fit_sizes(Face::Body, &sizes, &full, bw - 26 - u(c.h, 24.0) - time_w);
+                    say(c, text, Face::Body, npx, bx0 + 26, ly, p.chalk, &full, &name);
+                    let tw = text.width(Face::Body, lpx, &time);
+                    say(c, text, Face::Body, lpx, right - tw, ly, p.dust, &time, &time);
                 }
             }
         }
@@ -773,6 +1059,7 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
             let wy = sc.top + u(c.h, 20.0);
             let fade = 1.0 - ease(span(t, 0.0, 0.4));
             paint_sprite(c, ws, wx, wy, wk, false, (fade * 160.0) as u8);
+            seen_thing("window", wx, wy, ws.w as i32 * wk, ws.h as i32 * wk);
             let sticker = match rhythm.kind {
                 PlayTime::NightOwl => Some(Sticker::NightOwl),
                 PlayTime::EarlyBird => Some(Sticker::EarlyBird),
@@ -836,15 +1123,49 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
             paint_header(c, text);
             let both = longest.is_some() && back.is_some();
             let half = (c.w - 2 * MARGIN) / if both { 2 } else { 1 };
+            // The columns: (the game as shown, kicker, name, figure, line, sticker).
             let mut games = stage.games.iter();
-            let mut col = 0;
-            let mut one = |c: &mut Canvas, text: &mut Text, g: Shown, kick: &str, name: &str, hero: String, sub: String, sticker: Sticker| {
-                let cx = MARGIN + half * col + half / 2;
-                let cub = piece(Piece::Cubby);
-                let ck = ((half - u(c.h, 30.0)) as f32 / cub.w as f32).min(sc.k as f32 * 1.6).max(1.0);
-                let (cw, ch) = ((cub.w as f32 * ck) as i32, (cub.h as f32 * ck) as i32);
-                let cy = sc.floor - ch + sc.k;
+            let mut cols: Vec<(Shown, &str, String, String, String, Sticker)> = Vec::new();
+            if let Some(m) = longest {
+                let g = games.next().cloned().unwrap_or_default();
+                cols.push((g, "Longest session", m.game.name.clone(), ph::duration(m.secs), format!("{} · {}", ph::date(m.day), names(&m.game.system).0), Sticker::Marathon));
+            }
+            if let Some(b) = back {
+                let g = games.next().cloned().unwrap_or_default();
+                cols.push((g, "Welcome back", b.game.name.clone(), ph::gap(b.gap_days), format!("away, back on {} · {}", ph::date(b.day), names(&b.game.system).0), Sticker::CameBack));
+            }
+            let w = half - u(c.h, 24.0);
+            let ty = sc.top - u(c.h, 30.0);
+            let cub = piece(Piece::Cubby);
+            let said: Vec<Words> = cols.iter().map(|(_, kick, name, hero, sub, _)| words(*kick, name.as_str()).big(44).hero(hero.clone(), accent()).hero_px(67).line(sub.clone(), p.dust)).collect();
+            // Each frame stands under its words: no taller than the room they leave at a size a step or two smaller (on
+            // the 720 line screens its top ran through the figure and the date went missing), the sticker on its corner
+            // reaching over its top. Both frames take the smaller of the two sizes, so the pair stands even.
+            let ck = cols
+                .iter()
+                .zip(&said)
+                .map(|(col, said)| {
+                    let over = ui_art::get(Art::Sticker(col.5)).map_or(0, |sp| ((sp.h as f32 * 0.9) as i32 / 2 - u(c.h, 30.0)).max(0));
+                    let room_h = sc.floor + sc.k - (ty + said.height(text, w, 2) + u(c.h, 16.0) + over);
+                    ((half - u(c.h, 30.0)) as f32 / cub.w as f32).min(sc.k as f32 * 1.6).min(room_h as f32 / cub.h as f32).max(1.0)
+                })
+                .fold(f32::MAX, f32::min);
+            let (cw, ch) = ((cub.w as f32 * ck) as i32, (cub.h as f32 * ck) as i32);
+            let cy = sc.floor - ch + sc.k;
+            let c_h = c.h;
+            // The words' bottom in column `col`: above its frame and the sticker on the frame's corner.
+            let bound = |col: usize, sticker: Sticker| {
+                let cx = MARGIN + half * col as i32 + half / 2;
+                let tag = sticker_box(sticker, cx + cw / 2 - u(c_h, 34.0), cy + u(c_h, 30.0), 0.9);
+                above(c_h, cy, cx - w / 2, w, &[(cx - cw / 2, cy, cw, ch), tag])
+            };
+            // Both columns' words at one size: the step the column that needs the smaller one fits at.
+            let step = cols.iter().zip(&said).enumerate().map(|(j, (col, said))| said.step_for(text, ty, w, bound(j, col.5)).unwrap_or(said.steps.len() - 1)).max().unwrap_or(0);
+            for (col, ((g, _, _, _, _, sticker), said)) in cols.into_iter().zip(&said).enumerate() {
+                let cx = MARGIN + half * col as i32 + half / 2;
+                let x = cx - w / 2;
                 art::blit_scaled(c, &sprite_pic(cub, 1), cx - cw / 2, cy, cw, ch, 256, (0, c.h));
+                seen_thing("frame", cx - cw / 2, cy, cw, ch);
                 // The box stands inside, on the cubby's floor (104 of its 136 rows), the frame around it.
                 let inner_floor = cy + ch * 104 / 136;
                 let a = ease(span(t, 0.1 + 0.45 * col as f32, 0.4));
@@ -858,18 +1179,7 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
                     }
                 }
                 stamp(c, sticker, cx + cw / 2 - u(c.h, 34.0), cy + u(c.h, 30.0), 0.9, 6.0, t, 0.5 + 0.45 * col as f32);
-                let w = half - u(c.h, 24.0);
-                let x = cx - w / 2;
-                words(kick, name).big(44).hero(hero, accent()).hero_px(67).line(sub, p.dust).paint(c, text, x, sc.top - u(c.h, 30.0), w, cy - 8);
-                col += 1;
-            };
-            if let Some(m) = longest {
-                let g = games.next().cloned().unwrap_or_default();
-                one(c, text, g, "Longest session", &m.game.name, ph::duration(m.secs), format!("{} · {}", ph::date(m.day), names(&m.game.system).0), Sticker::Marathon);
-            }
-            if let Some(b) = back {
-                let g = games.next().cloned().unwrap_or_default();
-                one(c, text, g, "Welcome back", &b.game.name, ph::gap(b.gap_days), format!("away, back on {} · {}", ph::date(b.day), names(&b.game.system).0), Sticker::CameBack);
+                said.paint_from(c, text, x, ty, w, bound(col, sticker), step);
             }
         }
         Card::Photos { photos, total } => {
@@ -880,6 +1190,7 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
             let bh = (board.h as f32 * bk) as i32;
             let (bx, by) = ((c.w - bw) / 2, sc.top);
             art::blit_scaled(c, &sprite_pic(board, 1), bx, by, bw, bh, 256, (0, c.h));
+            seen_thing("board", bx, by, bw, bh);
             let pol = piece(Piece::Polaroid);
             for (j, ph_) in photos.iter().enumerate().take(3) {
                 let a = span(t, 0.15 + 0.3 * j as f32, 0.25);
@@ -919,7 +1230,11 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
             paint_header(c, text);
             let big = if *total == 1 { "1 big moment saved".to_string() } else { format!("{total} big moments saved") };
             let y0 = by + bh + u(c.h, 18.0);
-            words("Pinned from your album", big).big(50).paint(c, text, MARGIN, y0, right - MARGIN - u(c.h, 200.0), sc.floor);
+            // Beside the lamp, not over it (the words began at the margin, where the lamp stands).
+            let lamp = lamp_box(&sc, MARGIN + u(c.h, 20.0));
+            let wx = MARGIN.max(lamp.0 + lamp.2 + u(c.h, 16.0));
+            let ww = right - wx - u(c.h, 200.0);
+            words("Pinned from your album", big).big(50).paint(c, text, wx, y0, ww, above(c.h, sc.floor, wx, ww, &[lamp]));
         }
         Card::Trophies { games, achievements } => {
             room(c, &sc, None);
@@ -935,6 +1250,7 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
                     let lift = ((1.0 - a) * u(c.h, 30.0) as f32) as i32;
                     art::soft_shadow(c, x + 4, sc.floor - 6, f.w - 8, 8, u(c.h, 14.0), 0.5 * a, (0, c.h));
                     art::blit(c, f, x, sc.floor - f.h + lift, (120.0 + 136.0 * a) as u32, (0, c.h));
+                    seen_thing("front", x, sc.floor - f.h, f.w, f.h);
                 }
                 x += f.w + u(c.h, 18.0);
             }
@@ -968,11 +1284,16 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
             room(c, &sc, Some(MARGIN + u(c.h, 20.0)));
             let lamp_w = piece(Piece::DeskLamp).w as i32 * sc.k;
             let mut x = MARGIN + lamp_w / 2 + u(c.h, 30.0);
+            // What stands on the board under the words: they keep above it.
+            let mut under = vec![lamp_box(&sc, MARGIN + u(c.h, 20.0))];
             if let Some(g) = stage.games.first() {
                 if let Some(f) = &g.front {
                     art::soft_shadow(c, x + 4, sc.floor - 6, f.w - 8, 8, u(c.h, 14.0), 0.5, (0, c.h));
                     art::blit(c, f, x, sc.floor - f.h, 256, (0, c.h));
+                    seen_thing("front", x, sc.floor - f.h, f.w, f.h);
                     stamp(c, Sticker::TopGame, x + u(c.h, 12.0), sc.floor - f.h - u(c.h, 4.0), 1.0, -14.0, t, 0.6);
+                    under.push((x, sc.floor - f.h, f.w, f.h));
+                    under.push(sticker_box(Sticker::TopGame, x + u(c.h, 12.0), sc.floor - f.h - u(c.h, 4.0), 1.0));
                     x += f.w + u(c.h, 24.0);
                 }
             }
@@ -985,11 +1306,16 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
             let limit = con_place.map_or(right - u(c.h, 220.0), |(_, cx, ..)| cx - u(c.h, 16.0)) - piece(Piece::Bookend).w as i32 * sc.k;
             let pics: Vec<&Pic> = stage.games.iter().skip(1).filter_map(|g| g.spine.as_deref()).collect();
             let end = spines(c, &sc, &pics, x, u(c.h, 4.0), limit, t, 0.2);
+            under.extend(spine_boxes(&sc, &pics, x, u(c.h, 4.0), limit));
             if !pics.is_empty() {
                 stand(c, Piece::Bookend, end, sc.floor, sc.k, false);
             }
+            if let Some((_, cx, cw, ch)) = con_place {
+                under.push((cx, sc.floor - ch + sc.k * 2, cw, ch));
+            }
             if let Some((con, cx, cw, ch)) = con_place {
                 art::blit_scaled(c, &sprite_pic(con, 1), cx, sc.floor - ch + sc.k * 2, cw, ch, 256, (0, c.h));
+                seen_thing("console", cx, sc.floor - ch + sc.k * 2, cw, ch);
             }
             stand(c, Piece::Cocoa, right - u(c.h, 90.0), sc.floor, sc.k, false);
             paint_header(c, text);
@@ -1004,24 +1330,38 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
             let mut y = sc.top + 28;
             let hx = MARGIN;
             let h1 = text.fit(Face::Body, 28, &head, right - MARGIN);
-            text.draw(c, Face::Body, 28, hx, y, p.dust, &h1);
+            say(c, text, Face::Body, 28, hx, y, p.dust, &head, &h1);
             y += 22;
             // Three numbers in a row, each with its word under it.
             let nums = [(ph::duration(s.secs), "played"), (s.games.len().to_string(), if s.games.len() == 1 { "game" } else { "games" }), (s.days_played.to_string(), if s.days_played == 1 { "day" } else { "days" })];
             let room_w = right - MARGIN - u(c.h, 330.0);
-            let mut px = 96u32;
             let gap = u(c.h, 48.0);
-            while px > 50 && nums.iter().map(|(n, _)| text.width(Face::Title, px, n)).sum::<i32>() + 2 * gap > room_w {
-                px -= 6;
+            // The figures as large as their row's width and the board's height leave; on a 720 line screen the words
+            // under them come closer too, so the last line stays clear of the box and the spines.
+            let low = above(c.h, sc.floor, MARGIN, right - MARGIN, &under);
+            let spacing = |tight: bool| if tight { (crate::type_scale::line(28, 10), crate::type_scale::line(28, 8)) } else { (crate::type_scale::line(28, 22), crate::type_scale::line(28, 18)) };
+            let mut pick = (42u32, true);
+            'pick: for tight in [false, true] {
+                let (a, b) = spacing(tight);
+                for px in (42..=96).rev().step_by(6) {
+                    let wide = nums.iter().map(|(n, _)| text.width(Face::Title, px, n)).sum::<i32>() + 2 * gap;
+                    if wide <= room_w && y + px as i32 + 6 + a + b <= low {
+                        pick = (px, tight);
+                        break 'pick;
+                    }
+                }
             }
+            let (px, tight) = pick;
+            let (to_words, to_line) = spacing(tight);
             let mut nx = hx;
             y += px as i32 + 6;
             for (j, (n, label)) in nums.iter().enumerate() {
                 let nw = text.width(Face::Title, px, n);
-                text.draw(c, Face::Title, px, nx, y, if j == 0 { accent() } else { p.chalk }, n);
+                say(c, text, Face::Title, px, nx, y, if j == 0 { accent() } else { p.chalk }, n, n);
                 let lw = text.width(Face::Body, 28, label);
                 // Under the figure with room for marks over the letters (Vietnamese "đã chơi").
-                text.draw(c, Face::Body, 28, nx + (nw - lw).max(0) / 2, y + crate::type_scale::line(28, 22), p.dust, label);
+                let shown = crate::i18n::tr(label);
+                say(c, text, Face::Body, 28, nx + (nw - lw).max(0) / 2, y + to_words, p.dust, label, &shown);
                 nx += nw.max(lw) + gap;
             }
             // The stickers earned this year, stuck on the wall to the right.
@@ -1036,8 +1376,8 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
             } else {
                 format!("See you on the shelf in {}.", r.period.year() + 1)
             };
-            let sub = text.fit(Face::Body, 28, &sub, right - MARGIN);
-            text.draw(c, Face::Body, 28, MARGIN, y + crate::type_scale::line(28, 22) + crate::type_scale::line(28, 18), p.dust, &sub);
+            let shown = text.fit(Face::Body, 28, &sub, right - MARGIN);
+            say(c, text, Face::Body, 28, MARGIN, y + to_words + to_line, p.dust, &sub, &shown);
         }
     }
 }
@@ -1107,12 +1447,32 @@ fn paint_empty(c: &mut Canvas, text: &mut Text, r: &Review, sc: &Scene, stage: &
     let k = crate::ui_art::empty_scale(c.h);
     let (aw, ah) = ui_art::size(Art::NothingPlayed, k);
     ui_art::paint(c, Art::NothingPlayed, (c.w / 2 + u(c.h, 80.0)).min(right - aw), sc.floor - ah + sc.k, k);
+    seen_thing("picture", (c.w / 2 + u(c.h, 80.0)).min(right - aw), sc.floor - ah + sc.k, aw, ah);
     header(c, text);
     let (title, line) = empty_words(r, stage.shelf_count);
-    words(kicker_of(r), title).big(60).line(line, amber()).paint(c, text, MARGIN, sc.top, right - MARGIN, sc.floor - u(c.h, 220.0));
+    // Clear of the window (a German line ran under its frame), the lamp, the spines and the picture.
+    let ww = before_window(c.h, sc, window_for(p.void & 0xff < 0x80), right, MARGIN, right - MARGIN);
+    let mut under = spine_boxes(sc, &pics, MARGIN + lamp_w / 2 + u(c.h, 40.0), u(c.h, 4.0), c.w / 2);
+    under.push(lamp_box(sc, MARGIN + u(c.h, 20.0)));
+    under.push(((c.w / 2 + u(c.h, 80.0)).min(right - aw), sc.floor - ah + sc.k, aw, ah));
+    let low = above(c.h, sc.floor - u(c.h, 220.0), MARGIN, ww, &under);
+    words(kicker_of(r), title).big(60).line(line, amber()).paint(c, text, MARGIN, sc.top, ww, low);
 }
 
 // ---- the posters -------------------------------------------------------------------------------------------------
+
+/// The posters' "Main console: …" line in the first of `sizes` it fits `room` at, with the console's short name when the
+/// full one doesn't fit any: (the line, its size, the line as painted).
+fn console_line(text: &mut Text, full: &str, short: &str, sizes: &[u32], room: i32) -> (String, u32, String) {
+    let line = format!("Main console: {full}");
+    let (px, shown) = text.fit_sizes(Face::Body, sizes, &line, room);
+    if !shown.ends_with('…') || short.is_empty() {
+        return (line, px, shown);
+    }
+    let line = format!("Main console: {short}");
+    let (px, shown) = text.fit_sizes(Face::Body, sizes, &line, room);
+    (line, px, shown)
+}
 
 /// The two pictures the finale saves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1140,6 +1500,59 @@ impl Poster {
             Poster::Square => "square",
         }
     }
+}
+
+/// The crown on the most played game's case on a poster: its largest size, its tilt, and how far it stands into the
+/// case's rim (on it, not over the band under it).
+const CROWN_SCALE: f32 = 1.8;
+const CROWN_TILT: f32 = -14.0;
+const CROWN_SINK: f32 = 3.0;
+
+/// How far the tilted crown reaches from its middle at scale 1 (left, right, top, bottom), from its drawn pixels as
+/// `blit_pose` turns them: the tilted picture's box has empty corners, and standing that box on the case left the crown
+/// floating over it.
+fn crown_extent(w: u32, h: u32, px: &[u32]) -> (f32, f32, f32, f32) {
+    let (sin, cos) = CROWN_TILT.to_radians().sin_cos();
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let mut e = (0f32, 0f32, 0f32, 0f32);
+    for y in 0..h {
+        for x in 0..w {
+            if px[(y * w + x) as usize] >> 24 == 0 {
+                continue;
+            }
+            for (ox, oy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                let (sx, sy) = (x as f32 + ox - cx, y as f32 + oy - cy);
+                let (dx, dy) = (sx * cos - sy * sin, sx * sin + sy * cos);
+                e = (e.0.min(dx), e.1.max(dx), e.2.min(dy), e.3.max(dy));
+            }
+        }
+    }
+    e
+}
+
+/// Where the poster's crown goes (its middle, as `blit_pose` takes it) and at what scale: standing on the top edge of
+/// the case (`case`: left, right, top) at its left corner. Lower, it covered the console's mark in the case's top
+/// band. Where that puts it beside the line of games and days (`sub`: where it ends, its baseline), it moves right
+/// along the edge, clear of the words; where the words reach over the whole case (the square poster's smaller case), it
+/// is made smaller to stand between them and the case. `extent`: `crown_extent`.
+fn crown_spot(case: (i32, i32, i32), extent: (f32, f32, f32, f32), sub: (i32, i32)) -> (f32, f32, f32) {
+    let (left, right, top) = case;
+    let (l, r, t, b) = extent;
+    // The words' descenders reach about a third of their size under the baseline.
+    let words_end = (sub.1 + 14) as f32;
+    let corner = left as f32 + 20.0;
+    let standing = |scale: f32| top as f32 + CROWN_SINK - b * scale;
+    let s = CROWN_SCALE;
+    let y = standing(s);
+    if y + t * s >= words_end || corner + l * s >= (sub.0 + 16) as f32 {
+        return (corner, y, s);
+    }
+    let x = (sub.0 + 16) as f32 - l * s;
+    if x <= right as f32 - r * s / 2.0 {
+        return (x, y, s);
+    }
+    let scale = ((top as f32 + CROWN_SINK - words_end) / (b - t)).clamp(0.6, CROWN_SCALE);
+    (corner, standing(scale), scale)
 }
 
 /// What a poster shows besides the counts: the most played games (the first as its case's front, the rest as spines),
@@ -1176,6 +1589,8 @@ fn paint_poster(c: &mut Canvas, text: &mut Text, r: &Review, stage: &PosterStage
     };
     let top_game = r.poster_games().into_iter().next();
     let console = s.systems.first().map(|x| names(&x.system).0).unwrap_or_default();
+    // The console's short name ("NES") when its full one doesn't fit the line even a few sizes smaller.
+    let short_console = s.systems.first().map(|x| names(&x.system).1).unwrap_or_default();
     let hero_px = if kind == Poster::Story { 220 } else { 160 };
     let mut y = m + 40;
     let kicker = text.fit(Face::Body, 36, &kicker, w - 2 * m);
@@ -1193,7 +1608,7 @@ fn paint_poster(c: &mut Canvas, text: &mut Text, r: &Review, stage: &PosterStage
     text.draw(c, Face::Title, 56, yx + 18, yy + 60, 0x22160f, &year);
     y += 64;
     let sub = [ph::count(s.games.len(), "game", "games"), ph::count(s.days_played as usize, "day", "days")].join(" · ");
-    text.draw(c, Face::Title, 44, m, y, p.amber, &sub);
+    let sub_line = (m + text.draw(c, Face::Title, 44, m, y, p.amber, &sub), y);
     // Up to three stickers the year earned, stuck on the wall at the right under the year.
     for (j, st) in earned(r).iter().take(3).enumerate() {
         if let Some(sp) = ui_art::get(Art::Sticker(*st)) {
@@ -1219,7 +1634,9 @@ fn paint_poster(c: &mut Canvas, text: &mut Text, r: &Review, stage: &PosterStage
         art::soft_shadow(c, cx - fw / 2 + 4, shelf1 - ph_ - 4, fw - 8, 8, 18, 0.55, (0, h));
         art::blit(c, top, cx - fw / 2, shelf1 - ph_ + pk * 2 - fh, 256, (0, h));
         if let Some(sp) = ui_art::get(Art::Sticker(Sticker::TopGame)) {
-            art::blit_pose(c, &sprite_pic(sp, 1), (cx - fw / 2 + 20) as f32, (shelf1 - ph_ - fh) as f32, 1.8, (-14f32).to_radians(), 255, None, (0, h));
+            let top = shelf1 - ph_ + pk * 2 - fh;
+            let (x, y, scale) = crown_spot((cx - fw / 2, cx + fw / 2, top), crown_extent(sp.w as u32, sp.h as u32, &sp.px), sub_line);
+            art::blit_pose(c, &sprite_pic(sp, 1), x, y, scale, CROWN_TILT.to_radians(), 255, None, (0, h));
         }
     }
     if kind == Poster::Square {
@@ -1292,14 +1709,15 @@ fn paint_poster(c: &mut Canvas, text: &mut Text, r: &Review, stage: &PosterStage
         }
         art::blit(c, &board, -16, shelf2, 256, (0, h));
         art::soft_shadow(c, -16, shelf2 + board_h, w + 32, 10, 14, 0.5, (0, h));
-        let line = format!("Main console: {console}");
-        let line = text.fit(Face::Body, 40, &line, w - 2 * m);
-        centred(c, text, Face::Body, 40, w / 2, shelf2 + 110, p.chalk, &line);
+        let (line, px, shown) = console_line(text, &console, &short_console, &[40, 36, 32], w - 2 * m);
+        let lw = text.width(Face::Body, px, &shown);
+        say(c, text, Face::Body, px, w / 2 - lw / 2, shelf2 + 110, p.chalk, &line, &shown);
         crate::share_shelf::mark_at(c, text, w / 2, shelf2 + 190);
     } else {
-        let line = format!("Main console: {console}");
-        let line = text.fit(Face::Body, 36, &line, w / 2);
-        text.draw(c, Face::Body, 36, m, shelf1 + 96, p.chalk, &line);
+        // As far as the mark beside it leaves, a size smaller before it is cut ("Console principale : Super Nintendo").
+        let room = w - m - 120 - crate::share_shelf::mark_width(text) / 2 - 24 - m;
+        let (line, px, shown) = console_line(text, &console, &short_console, &[36, 32, 28], room);
+        say(c, text, Face::Body, px, m, shelf1 + 96, p.chalk, &line, &shown);
         crate::share_shelf::mark_at(c, text, w - m - 120, shelf1 + 64);
     }
     // A thin brass line round the picture.
@@ -1379,6 +1797,142 @@ mod tests {
         crate::type_scale::set(TextSize::Normal);
     }
 
+    /// The handhelds the cards are painted for: the canvas and the density their type is painted at (as
+    /// `type_scale::set_screen` sets it for the device; Android's player keeps the design's sizes).
+    fn handhelds() -> Vec<(&'static str, (u32, u32), Option<f32>)> {
+        use crate::type_scale::density_for;
+        vec![
+            ("RG35XX Plus", (1280, 960), density_for(Some(3.5), (640, 480), (1280, 960), (640, 480))),
+            ("RG CubeXX", (1440, 1440), density_for(Some(3.95), (720, 720), (1440, 1440), (1440, 1440))),
+            ("TrimUI Brick", (1024, 768), density_for(Some(3.2), (1024, 768), (1024, 768), (1024, 768))),
+            ("TrimUI Smart Pro", (1280, 720), density_for(Some(4.96), (1280, 720), (1280, 720), (1280, 720))),
+            ("Retroid Mini V2", (1240, 1080), density_for(Some(3.92), (1240, 1080), (1240, 1080), (1240, 1080))),
+            ("Retroid Pocket 5", (1920, 1080), density_for(Some(5.5), (1920, 1080), (1920, 1080), (1920, 1080))),
+            ("Android", (1240, 1080), None),
+        ]
+    }
+
+    /// The stage the App hands a card (`app_year::year_stage`): real spines at the shelf's size for this screen, fronts as
+    /// large as the card's slots let them be, the console's TV and drawing, the shelf of a player who hasn't played.
+    fn stage_for(r: &Review, i: usize, (w, h): (u32, u32), text: &mut Text) -> Stage {
+        let card = &r.cards[i];
+        let k = crate::media::shelf_scale_for(h as i32) / crate::media::shelf_scale();
+        let spine = |text: &mut Text, system: &str, name: &str| {
+            let m = crate::media::Medium::of(system);
+            Rc::new(crate::media::spine_with(text, m, k, crate::media::case_look(system, 0x80_4020, m, None), name, 37.0))
+        };
+        let mut stage = Stage { shelf_count: 40, ..Default::default() };
+        for slot in slots(r, card, w as i32, h as i32) {
+            let size = crate::media::Medium::of(&slot.game.system).size();
+            let front = slot.front.map(|(mh, mw)| {
+                let fh = fit_h(size, mh, mw);
+                Rc::new(Pic::new((fh * size.front / size.front_h.max(1)).max(8), fh, 0xff80_6040))
+            });
+            stage.games.push(Shown { front, spine: Some(spine(text, &slot.game.system, &slot.game.name)), size: Some(size) });
+        }
+        match card {
+            Card::TopSystem { system, .. } => {
+                stage.console = crate::system_art::get(system);
+                let f = pixel(h as i32) + if h >= 700 { 2 } else { 1 };
+                let body = crate::cabinet_tv::body_for(crate::cabinet_tv::TvModel::of(system), f as f32);
+                let pic = Rc::new(body.pic.clone());
+                stage.tv = Some((pic.clone(), pic, body.glass));
+            }
+            Card::Overview { .. } if r.summary.is_empty() => {
+                stage.shelf = crate::play_history::demo_games().iter().take(5).map(|g| spine(text, &g.system, &g.name)).collect();
+            }
+            Card::Finale { .. } => stage.console = r.summary.systems.first().and_then(|s| crate::system_art::get(&s.system)),
+            _ => {}
+        }
+        stage
+    }
+
+    /// What card `i` painted where, at rest, in the letters of `style` (Retro's Departure Mono is much wider than Barlow).
+    fn seen(r: &Review, i: usize, (w, h): (u32, u32), stage: &Stage, style: crate::font_style::FontStyle) -> Seen {
+        SEEN.with(|s| *s.borrow_mut() = Some(Seen::default()));
+        let mut px = vec![0u32; (w * h) as usize];
+        let mut c = Canvas::new(&mut px, w, h);
+        let mut text = Text::new().pinned_to(style);
+        let mut header = |c: &mut Canvas, text: &mut Text, place: &str| {
+            text.draw(c, Face::Body, 28, MARGIN, 72, pal().dust, place);
+        };
+        paint_card(&mut c, &mut text, r, i, stage, &names, 9.0, &mut header);
+        SEEN.with(|s| s.borrow_mut().take()).unwrap_or_default()
+    }
+
+    /// A year begun on 1 January with six games, all new to the player: the first card has the new games' spines
+    /// standing under its words.
+    fn fresh(today: i64) -> Review {
+        let titles = ["Super Castlevania IV", "Super Metroid", "Donkey Kong Country 2 - Diddy's Kong Quest", "Chrono Trigger", "F-Zero", "EarthBound"];
+        let games: Vec<Game> = titles.iter().map(|t| Game { path: format!("/storage/roms/snes/{t}.sfc"), name: (*t).into(), system: "snes".into() }).collect();
+        let first = day_of(2026, 1, 1);
+        let sessions = (0..36i64)
+            .map(|k| Session { game: (k % 6) as usize, start: ((first + k * 9) * DAY + 19 * 3600) as u64, tz: 0, secs: 1800 + (k as u64 % 5) * 900, ended: true, emulator: String::new(), ..Default::default() })
+            .collect();
+        review(&build(games, sessions, Vec::new(), Vec::new()), Period::of(Span::Year, today), today, &Plain)
+    }
+
+    /// Every card of a full year, a new player's three and the empty one, in every language, in Normal and Large text, on
+    /// each handheld at its own type size, with the stage the App gives them: every text says all its words (none cut
+    /// with "…", no line left out), and no row of words runs into a spine, a box, a frame, the lamp, the window or a
+    /// sticker, or past the screen's edge. The new games' spines ran into "2 games were new to you" on the Brick and the
+    /// Smart Pro, German and French lost the second line of a sentence, and the Smart Pro's frames hid a date.
+    #[test]
+    fn every_card_says_all_its_words_and_nothing_runs_into_them() {
+        let today = day_of(2026, 12, 20);
+        let empty = review(&Log::default(), Period::of(Span::Year, today), today, &Plain);
+        let reviews = [("year", rich(today)), ("fresh", fresh(today)), ("short", short(today)), ("empty", empty)];
+        // (what went wrong on which card, where and how): reported grouped, one example each.
+        let mut faults: Vec<(String, String)> = Vec::new();
+        let mut text = Text::new();
+        for (device, (w, h), density) in handhelds() {
+            for (kind, r) in &reviews {
+                for i in 0..r.cards.len() {
+                    let stage = stage_for(r, i, (w, h), &mut text);
+                    crate::type_scale::set_density(density);
+                    for lang in crate::i18n::Lang::ALL {
+                        let _l = crate::i18n::for_this_thread(lang);
+                        for (size, style) in [TextSize::Normal, TextSize::Large].into_iter().flat_map(|z| [crate::font_style::FontStyle::Barlow, crate::font_style::FontStyle::Retro].map(|s| (z, s))) {
+                            crate::type_scale::set(size);
+                            let at = format!("{device} {kind} card {i} {lang:?} {size:?} {style:?}");
+                            let seen = seen(r, i, (w, h), &stage, style);
+                            // Frames side by side stand even: one size, one bottom line.
+                            let frames: Vec<(i32, i32, i32)> = seen.things.iter().filter(|(what, _)| *what == "frame").map(|(_, f)| (f.2, f.3, f.1 + f.3)).collect();
+                            if frames.windows(2).any(|p| p[0] != p[1]) {
+                                faults.push((format!("{kind} card {i}: frames uneven"), format!("{at}: {frames:?}")));
+                            }
+                            for said in &seen.said {
+                                let plain = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+                                if said.rows.iter().any(|row| row.ends_with('…')) || plain(&said.rows.concat()) != plain(&said.whole) {
+                                    faults.push((format!("{kind} card {i}: words lost"), format!("{at}: {:?} painted as {:?}", said.whole, said.rows)));
+                                }
+                                for (row, b) in said.rows.iter().zip(&said.boxes) {
+                                    if b.0 + b.2 > w as i32 {
+                                        faults.push((format!("{kind} card {i}: past the edge"), format!("{at}: {row:?} ends at {} of {w}", b.0 + b.2)));
+                                    }
+                                    for (what, t) in &seen.things {
+                                        let (ox, oy) = ((b.0 + b.2).min(t.0 + t.2) - b.0.max(t.0), (b.1 + b.3).min(t.1 + t.3) - b.1.max(t.1));
+                                        if ox > 2 && oy > 2 {
+                                            faults.push((format!("{kind} card {i}: runs into the {what}"), format!("{at}: {row:?} {b:?} runs into the {what} {t:?}")));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        crate::type_scale::set(TextSize::Normal);
+        crate::type_scale::set_density(None);
+        let mut groups: std::collections::BTreeMap<&str, (usize, &str)> = std::collections::BTreeMap::new();
+        for (key, example) in &faults {
+            groups.entry(key.as_str()).or_insert((0, example.as_str())).0 += 1;
+        }
+        let report: Vec<String> = groups.iter().map(|(key, (n, example))| format!("{key} ({n} times), e.g. {example}")).collect();
+        assert!(faults.is_empty(), "{} faults in {} groups:\n{}", faults.len(), groups.len(), report.join("\n"));
+    }
+
     /// A new player is never left with a lone number; nothing played is a warm card, never "0 h".
     #[test]
     fn a_new_player_gets_three_cards_and_nobody_an_empty_one() {
@@ -1409,6 +1963,85 @@ mod tests {
                 let light = shot.px.iter().filter(|&&p| crate::cabinet::luma(p & 0xffffff) > 180).count();
                 assert!(light > 4000, "{kind:?}: the words ({light} light pixels)");
                 assert!(shot.png().is_some_and(|p| p.len() > 10_000));
+            }
+        }
+    }
+
+    /// The posters' "Main console" line says the whole name in every language (French's "Console principale : Super
+    /// Nintendo" was cut at half the square poster's width).
+    #[test]
+    fn the_posters_name_the_main_console_in_full() {
+        let today = day_of(2026, 12, 20);
+        let stage = PosterStage { top: Some(Pic::new(300, 420, 0xff3a7a3a)), spines: vec![Pic::new(56, 250, 0xff7a3a3a); 3], console: None };
+        let mut text = Text::new();
+        let r = rich(today);
+        // A poster takes the type of the handheld it is made on: the RG35XX Plus's is among the largest.
+        let dense = crate::type_scale::density_for(Some(3.5), (640, 480), (1280, 960), (640, 480));
+        for (full, short) in [("Super Nintendo", "SNES"), ("Nintendo Entertainment System", "NES")] {
+            let names = |_: &str| (full.to_string(), short.to_string());
+            for density in [None, dense] {
+                crate::type_scale::set_density(density);
+                for lang in crate::i18n::Lang::ALL {
+                    let _l = crate::i18n::for_this_thread(lang);
+                    for kind in Poster::ALL {
+                        SEEN.with(|s| *s.borrow_mut() = Some(Seen::default()));
+                        let _ = poster(&mut text, &r, &stage, kind, &names);
+                        let seen = SEEN.with(|s| s.borrow_mut().take()).unwrap_or_default();
+                        let at = format!("{full} {density:?} {lang:?} {kind:?}");
+                        let line = seen.said.iter().find(|s| s.whole.contains(full) || s.whole.ends_with(short)).unwrap_or_else(|| panic!("{at}: no console line"));
+                        assert!(line.rows.iter().all(|r| !r.ends_with('…')) && line.rows.concat() == line.whole, "{at}: {:?} painted as {:?}", line.whole, line.rows);
+                        assert!(line.boxes.iter().all(|b| b.0 + b.2 <= kind.size().0), "{at}: past the edge {:?}", line.boxes);
+                    }
+                }
+            }
+        }
+        crate::type_scale::set_density(None);
+    }
+
+    /// The crown on the most played game's case leaves the case's top band whole: the console's mark and name there
+    /// (the crown stood on the Amiga's mark), on both posters. And it stays clear of the line of games and days above,
+    /// short or long, over a wide case or a narrow one.
+    #[test]
+    fn the_posters_crown_leaves_the_case_top_band_and_the_words_free() {
+        let today = day_of(2026, 12, 20);
+        // A case whose top band (under its rim) has a colour nothing else on the poster has. Compared without alpha: the
+        // poster's pixels have none.
+        const BAND: u32 = 0x12ab34;
+        let (fw, fh, rim, band) = (300, 420, 4, 64);
+        let mut top = Pic::new(fw, fh, 0xff3a7a3a);
+        for y in rim..band {
+            for x in 0..fw {
+                top.px[(y * fw + x) as usize] = 0xff00_0000 | BAND;
+            }
+        }
+        // The square poster shows the case smaller, as `paint_poster` makes it.
+        let square = top.scaled_smooth(fw * 300 / fh, 300);
+        let band_px = |px: &[u32]| px.iter().filter(|&&p| p & 0xffffff == BAND).count();
+        let stage = PosterStage { top: Some(top.clone()), spines: vec![Pic::new(56, 250, 0xff7a3a3a); 3], console: None };
+        let mut text = Text::new();
+        for r in [rich(today), short(today)] {
+            for kind in Poster::ALL {
+                let shot = poster(&mut text, &r, &stage, kind, &names);
+                let whole = band_px(if kind == Poster::Square { &square.px } else { &top.px });
+                assert!(whole > 1000, "{kind:?}: the case has its band");
+                assert_eq!(band_px(&shot.px), whole, "{kind:?}: something covers the case's top band");
+            }
+        }
+        // The words: from the poster's margin to where they end, from their capitals to their descenders.
+        let sp = ui_art::get(Art::Sticker(Sticker::TopGame)).expect("the crown");
+        let (l, r, t, b) = crown_extent(sp.w as u32, sp.h as u32, &sp.px);
+        assert!(b - t > 40.0 && r - l > 60.0, "the crown's drawn size: {:?}", (l, r, t, b));
+        for (left, width, top, baseline) in [(398, 288, 517, 420), (420, 230, 517, 420), (102, 214, 475, 360), (102, 170, 475, 360)] {
+            for sub_end in [180, 300, 398, 480, 560, 700] {
+                let (x, y, scale) = crown_spot((left, left + width, top), (l, r, t, b), (sub_end, baseline));
+                let at = format!("case {left}+{width} at {top}, words to {sub_end} on {baseline}");
+                let bottom = y + b * scale;
+                assert!(bottom <= top as f32 + CROWN_SINK + 0.5, "{at}: the crown stands on the case's rim, above its band");
+                assert!(bottom >= top as f32, "{at}: and on it, not floating ({bottom:.0} over {top})");
+                assert!(x >= left as f32 && x <= (left + width) as f32, "{at}: on the case's top edge");
+                let over_words = x + l * scale < (sub_end + 8) as f32 && y + t * scale < (baseline + 12) as f32;
+                assert!(!over_words, "{at}: the crown ({:.0}..{:.0}, {:.0}..{bottom:.0}) on the words", x + l * scale, x + r * scale, y + t * scale);
+                assert!(scale >= 0.9, "{at}: a crown still ({scale})");
             }
         }
     }

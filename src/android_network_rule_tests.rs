@@ -34,7 +34,7 @@ fn android_downloads_use_the_app_s_own_network_through_one_rule() {
         }
     }
     // The three users: app updates, cores, and the Rust side's question.
-    for (name, call) in [("UpdateInstaller.java", "NetworkRule.network("), ("CoreDownloads.java", "NetworkRule.network("), ("PocketActivity.java", "NetworkRule.network(")] {
+    for (name, call) in [("UpdateInstaller.java", "NetworkRule.network("), ("CoreDownloads.java", "NetworkRule.network("), ("PocketBase.java", "NetworkRule.network(")] {
         let text = &files.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("{name}")).1;
         assert!(text.contains(call), "{name} asks NetworkRule");
     }

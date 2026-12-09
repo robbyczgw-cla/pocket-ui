@@ -30,6 +30,9 @@ enum Family {
     /// RG Rotate defaults study, 01.12.2026: Saturn 85-90 %, GameCube 60-70 % under Android, PS2 40-50 % under
     /// AetherSX2; beebono's own T618 Dolphin config runs at 0.5x with VISkip), until measured on the device.
     T618,
+    /// The RG Vita Pro's Rockchip RK3576 (4x Cortex-A72 + 4x Cortex-A53, Mali-G52 MC3): a faster CPU than the T618 but a
+    /// Mali-G52 GPU of the same family, so the same 3D-heavy systems get the note (and 3DS), until measured on the device.
+    Rk3576,
 }
 
 fn family(model: Model) -> Option<Family> {
@@ -40,6 +43,7 @@ fn family(model: Model) -> Option<Family> {
         Model::H700(_) | Model::Rk3326(_) => Some(Family::H700),
         Model::RgDsPlus | Model::Rk3566(_) => Some(Family::Rk3566),
         Model::RgRotate => Some(Family::T618),
+        Model::RgVitaPro => Some(Family::Rk3576),
         // The RG556's T820 (4x A76 + 4x A55, render_scale::Class::T820) is not measured: no family yet.
         Model::PocketClassic | Model::Rg556 => None,
         #[cfg(feature = "brick")] Model::Brick(_) => None,
@@ -54,6 +58,7 @@ const TABLE: &[(Family, &[&str])] = &[
     (Family::Rk3566, &["n64", "psp", "dreamcast", "saturn"]),
     // No 3DS: no T618 source says how it plays (a table lists it without one).
     (Family::T618, &["saturn", "gamecube", "wii", "ps2"]),
+    (Family::Rk3576, &["gamecube", "wii", "ps2", "3ds"]),
 ];
 
 /// The note for `system` on `model` (None: an unknown handheld, a system without a caution).
@@ -111,6 +116,16 @@ mod tests {
         assert_eq!(systems(Some(Model::RgRotate)), ["saturn", "ps2", "gamecube", "wii"]);
         for sys in ["n64", "psp", "dreamcast", "nds", "psx", "gba"] {
             assert_eq!(note_for(Some(Model::RgRotate), sys), None, "{sys}");
+        }
+    }
+
+    /// The RG Vita Pro's RK3576: the systems with a big GPU load, not the ones its Cortex-A72 cores carry (N64, PSP,
+    /// Dreamcast, Saturn, DS).
+    #[test]
+    fn rg_vita_pro_gets_it_on_the_big_emulators_only() {
+        assert_eq!(systems(Some(Model::RgVitaPro)), ["ps2", "gamecube", "wii", "3ds"]);
+        for sys in ["n64", "psp", "dreamcast", "nds", "saturn", "psx", "gba"] {
+            assert_eq!(note_for(Some(Model::RgVitaPro), sys), None, "{sys}");
         }
     }
 

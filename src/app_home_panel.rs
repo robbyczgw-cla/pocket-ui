@@ -35,9 +35,14 @@ impl App {
         Some(Tile { title: game.name.clone(), system: sys.name.clone(), rom: game.path.clone() })
     }
 
-    /// What Curator's index offers today, as tiles; `None` before the index.
+    /// What Curator's index offers today, as tiles; `None` before the index, and while the pick and count were made for
+    /// other systems on the shelf than Settings › Games › Systems on the shelf has now (the rebuild is under way: the
+    /// toggle touches the index, `CuratorUi::today_hidden`).
     pub(crate) fn curator_today(&self) -> Option<CuratorToday> {
         self.curator.index.as_ref()?;
+        if self.curator.today_hidden != self.hidden {
+            return None;
+        }
         let t = &self.curator.today;
         let pick = t.pick.as_ref().and_then(|p| Some((self.catalog_tile(p.game)?, p.reason.clone())));
         let waiting = t.waiting.as_ref().map(|(kind, n, games)| (*kind, *n, games.iter().filter_map(|g| self.catalog_tile(*g)).collect()));

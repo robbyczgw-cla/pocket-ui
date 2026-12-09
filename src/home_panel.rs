@@ -72,12 +72,23 @@ pub fn curator(today: Option<CuratorToday>) -> Panel {
         // No games: Home has no shelf to speak of; the row still says what it is.
         None => "Lens, smart shelves and labels".into(),
     };
-    if let Some((kind, n, tiles)) = today.waiting.filter(|(_, n, tiles)| *n > 0 && !tiles.is_empty()) {
-        let caption = match kind {
-            Waiting::Rediscover => format!("{n} to rediscover"),
-            Waiting::NotStarted => format!("{n} never played"),
-        };
-        groups.push(Group { caption: Some(caption), tiles, fan: true });
+    if let Some((kind, n, tiles)) = today.waiting.filter(|(_, n, _)| *n > 0) {
+        if !tiles.is_empty() {
+            let caption = match kind {
+                Waiting::Rediscover => format!("{n} to rediscover"),
+                Waiting::NotStarted => format!("{n} never played"),
+            };
+            groups.push(Group { caption: Some(caption), tiles, fan: true });
+        } else if n == 1 && today.pick.is_some() {
+            // Only the day's pick waits: the count under its own cover (no cover shows twice).
+            groups[0].caption = Some(
+                match kind {
+                    Waiting::Rediscover => "Today · 1 to rediscover",
+                    Waiting::NotStarted => "Today · 1 never played",
+                }
+                .into(),
+            );
+        }
     }
     Panel { kicker: Some(CURATOR_KICKER), line, groups, getting_ready: false }
 }
@@ -335,6 +346,13 @@ mod tests {
         // Nothing waits: the pick alone.
         let p = curator(Some(today(None)));
         assert_eq!(p.groups.len(), 1);
+        // The pick is the only game waiting: it is counted, under its own cover, never a second cover of it.
+        for (kind, caption) in [(Waiting::NotStarted, "Today · 1 never played"), (Waiting::Rediscover, "Today · 1 to rediscover")] {
+            let p = curator(Some(today(Some((kind, 1, Vec::new())))));
+            assert_eq!(p.groups.len(), 1, "{caption}");
+            assert_eq!((p.groups[0].caption.as_deref(), p.groups[0].tiles.len()), (Some(caption), 1));
+            assert!(layout(&p, 600, 176, 30, &mut chars).width > 0, "{caption}: the cover and its count fit the panel");
+        }
     }
 
     #[test]

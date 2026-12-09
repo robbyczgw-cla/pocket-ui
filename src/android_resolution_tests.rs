@@ -1,8 +1,8 @@
 //! Android's player and Options → Picture → Resolution, Earlier states and Restore defaults: its picture file
-//! (`android/src/picture.rs`) keeps the choices, and the core gets the Resolution at the start by the rule pocket-core
+//! (`android/player/src/picture.rs`) keeps the choices, and the core gets the Resolution at the start by the rule pocket-core
 //! follows on Linux (`render_scale::for_start`, `StartOption::place`).
 
-#[path = "../android/src/picture.rs"]
+#[path = "../android/player/src/picture.rs"]
 #[allow(dead_code)]
 mod picture;
 
@@ -113,7 +113,7 @@ fn the_button_choices_are_kept_in_linux_s_files_for_the_game_or_the_console() {
     let load = |rom: &Path| picture::Settings::load(&dir, "snes", rom, Default::default());
     // A one step on: it presses B, which swaps (`ControlsPage::step`), kept as the player's step_control keeps it.
     let mut s = load(rom);
-    let mut page = ControlsPage { mapping: Mapping::from_values("snes", &s.values()), targets: crate::controls::targets_from(&[]), system: "snes".into() };
+    let mut page = ControlsPage { mapping: Mapping::from_values("snes", &s.values()), targets: crate::controls::targets_from(&[]), system: "snes".into(), browse: None };
     let ControlsChange::Set(entries) = page.step(page.stick_rows(), 1) else { panic!("a button row") };
     let set: Vec<(String, String)> = entries.iter().map(|(k, v, _)| (format!("{KEY_PREFIX}{k}"), v.clone())).collect();
     s.set_controls(&set, &[], false).unwrap();

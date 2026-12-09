@@ -84,11 +84,13 @@ impl Index {
     /// Picks a game: each work once, by [`Index::surprise_weight`], leaving out `skip` (the picks shown already, so
     /// "Another" brings something new) unless nothing else is left. None for an empty library.
     pub fn surprise(&self, rng: &mut Rng, skip: &[usize]) -> Option<Pick> {
-        let candidates: Vec<(usize, f64)> = (0..self.catalog.works.len())
-            .map(|w| self.preferred_game[w] as usize)
-            .map(|g| (g, self.surprise_weight(g)))
-            .filter(|&(_, w)| w > 0.0)
-            .collect();
+        let all: Vec<usize> = (0..self.catalog.works.len()).map(|w| self.preferred_game[w] as usize).collect();
+        self.surprise_among(rng, skip, &all)
+    }
+
+    /// [`Index::surprise`] among `games` (one version of each work, catalog numbers) only.
+    pub(crate) fn surprise_among(&self, rng: &mut Rng, skip: &[usize], games: &[usize]) -> Option<Pick> {
+        let candidates: Vec<(usize, f64)> = games.iter().map(|&g| (g, self.surprise_weight(g))).filter(|&(_, w)| w > 0.0).collect();
         let fresh: Vec<(usize, f64)> = candidates.iter().copied().filter(|(g, _)| !skip.iter().any(|s| self.catalog.work_of[*s] == self.catalog.work_of[*g])).collect();
         let pool = if fresh.is_empty() { &candidates } else { &fresh };
         let total: f64 = pool.iter().map(|(_, w)| w).sum();

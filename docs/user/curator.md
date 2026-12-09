@@ -104,7 +104,8 @@ starts the big featured game). Pressing Right cycles through every eligible game
 ### Smart shelves
 
 Press **X** in Lens to save your current filters and sort order as a **smart shelf**. pocket-ui suggests a tidy name
-("GBA · Racing") that you can edit or accept with START. Smart shelves sit on Home just like Favourites and update
+("GBA · Racing") that you can edit or accept with START. A suggested name you keep shows in your language on the shelf
+and its case. A name you type stays exactly as you typed it. Smart shelves sit on Home just like Favourites and update
 themselves automatically as you add, finish or star games.
 
 In the Curator menu, press **Y** to pin/unpin a smart shelf on Home, or **X** to edit its filters (reopens Lens; press X
@@ -207,7 +208,8 @@ one for feeds (1080 x 1080). They go to **Screenshots › year** on your card, w
 [web companion](web-companion.md) find them. Everything stays on your Pocket; nothing is sent anywhere.
 
 From 15 December to 15 January, **Your 2026** also stands on Home, and a short note says so once. The rest of the year it
-never pops up uninvited (in January, the row opens the year that just wrapped).
+never pops up uninvited (in January, the row opens the year that just wrapped). It shows up only if you played something
+that year, and only when your Pocket's clock is set.
 
 Flip cards with Left/Right, open a game card with A, change years with L1/R1, exit with B. With Motion off in Settings the
 cards appear without their animations.

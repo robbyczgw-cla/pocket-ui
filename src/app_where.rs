@@ -139,6 +139,7 @@ fn settings_name(page: SettingsPage) -> String {
         Gamelist => "Gamelist",
         Screenshots => "Screenshots",
         AndroidGames => "Android games",
+        AndroidApps => "All apps",
         Emulators => "Emulators",
         AndroidExtras => "Android extras",
         SaveBackup => "Save backup",
@@ -477,8 +478,9 @@ impl App {
         if self.where_was_i.is_some() {
             covers.push(Cover::WhereWasI);
         }
-        // `paint_notice_over_page`, and Home's own: not over a game, nor over "Switching off…".
-        if self.notice.is_some() && self.running.is_none() && place != Place::PoweringOff {
+        // `paint_notice_over_page`, and Home's own: not over a game, nor over "Switching off…", nor over the tour (it
+        // waits until the tour is closed, `overlay_over_notice`, unless it is about the battery).
+        if self.notice.is_some() && self.running.is_none() && place != Place::PoweringOff && (place != Place::Tour || self.notice_about_battery()) {
             covers.push(Cover::Notice);
         }
         if self.sys.power_menu_open() {
@@ -619,7 +621,7 @@ impl App {
                 (self.updates.sel, self.sleep_page.sel, self.about_mark(), self.sync_row(), self.tailscale_row(), self.romm_row(), self.bluetooth_row(), self.perf_fan_row(), self.achievements_row(), self.starter.mark()).hash(h);
                 self.pocket_sync_row().hash(h);
                 (self.tools_row(), self.pc_streaming_row(), self.backup_row(), self.web_row(), self.night_light_row(), self.storage_row(), self.gamelist_row(), self.gallery_row(), self.game_check_mark(), self.conflicts_mark(), self.curator_mark()).hash(h);
-                (self.android_games_row(), self.android_extras_row(), self.save_backup_row(), self.emulators_row(), self.emulators_choice_open().then(|| self.emu_choice_mark()).flatten()).hash(h);
+                (self.android_games_row(), self.android_apps_row(), self.android_extras_row(), self.save_backup_row(), self.emulators_row(), self.emulators_choice_open().then(|| self.emu_choice_mark()).flatten()).hash(h);
             }
             Place::Tour => self.tour_mark().hash(h),
             Place::Setup { .. } => self.setup.as_ref().map(|s| s.ui_mark()).hash(h),
@@ -716,7 +718,7 @@ impl App {
                 self.kids_cancel_home_tap();
             }
             Start => self.start_tap.disarm(),
-            Select => self.select_alone = false,
+            Select => self.select_key.disarm(),
             _ => {}
         }
         if self.held.is_some_and(|(b, _)| b == button) {

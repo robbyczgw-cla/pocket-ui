@@ -1,0 +1,6 @@
+• One view made for the pad: the touch Mobile view is gone, your setup stays
+• Text the same size as on pocket-ui OS, from your screen's density
+• All apps: every app in one list, reachable with the pad
+• Pick a folder for games pocket-ui doesn't find by itself
+• In-app updates install again on Android 9 to 13
+• SELECT opens Search on every shelf, 80s to 2000s rooms in Retro too

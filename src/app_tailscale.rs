@@ -404,8 +404,12 @@ impl App {
         let mut y = y0 + if short { 102 } else { 110 } + pocket_ui::type_scale::grow(44) + lower;
         let status = snap.status.as_ref().filter(|_| snap.state() == State::Connected);
         if let Some(s) = status {
-            // Wider on a wide screen's page, as its type is ("Dispositivos" in Large ran into its value).
-            let label_w = pocket_ui::type_scale::on_wide(190);
+            // Wider on a wide screen's page, as its type is ("Dispositivos" in Large ran into its value), and as wide as the
+            // widest label painted needs where the type grows past the design (Android's RG Rotate at the Brick's
+            // millimetres: "Dispositivos" into "2 de 3 conectados", "Dirección" into the address in Retro).
+            let labels = ["Address", "Name", "Devices"];
+            let widest = labels.iter().map(|l| self.text.width(Face::Body, 26, l)).max().unwrap_or(0);
+            let label_w = pocket_ui::type_scale::on_wide(190).max(widest + 24);
             let mut line = |app: &mut App, c: &mut Canvas, name: &str, value: &str| {
                 app.text.draw(c, Face::Body, 26, left, y, pal().dust, name);
                 let value = app.text.fit(Face::Title, 37, value, right - left - label_w);
@@ -500,7 +504,9 @@ impl App {
                             y += if i > 0 { pocket_ui::type_scale::line(30, 6) } else { 0 };
                             out.push((Face::Body, 30, pal().text, l, y));
                         }
-                        y += 52;
+                        // The steps grow with their type (Android's RG Rotate at the Brick's millimetres: the address's two
+                        // lines ran into each other in Large); the same at the design's size.
+                        y += 52 + pocket_ui::type_scale::grow(30);
                     }
                     y += 24;
                     let or_type = "Or type this address into a browser";
@@ -509,15 +515,15 @@ impl App {
                         y += if i > 0 { pocket_ui::type_scale::line(24, 6) } else { 0 };
                         out.push((Face::Body, 24, pal().dust, l, y));
                     }
-                    y += 52;
+                    y += 52 + pocket_ui::type_scale::grow(33);
                     for line in [host, path.as_str()].into_iter().filter(|l| !l.is_empty()) {
                         out.push((Face::Title, 33, pal().chalk, self.text.fit(Face::Title, 33, line, width), y));
-                        y += 44;
+                        y += 44 + pocket_ui::type_scale::grow(33);
                     }
                     y += 30;
                     // On a second line when the words don't fit beside the code (German in Retro's letters at 1024x768).
                     for (i, line) in self.text.wrap_prose_at_most(Face::Body, 28, &waiting, width, 2).into_iter().enumerate() {
-                        out.push((Face::Body, 28, pal().dust, line, y + i as i32 * 40));
+                        out.push((Face::Body, 28, pal().dust, line, y + i as i32 * (40 + pocket_ui::type_scale::grow(28))));
                     }
                     let bottom = out.last().map_or(y, |l| l.4) + pocket_ui::type_scale::px(28) as i32 / 3;
                     if bottom <= limit || qr <= 200 {

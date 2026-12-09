@@ -281,6 +281,52 @@ pub fn face(layout: &Layout, board: &mut Pic, bx: i32, by: i32, s: f32) {
     }
 }
 
+/// The string hanging from a thin plank's lower edge (`Placed::Hang`) as a patch: the wire pinned every `span` with a
+/// brass pin, sagging `sag` between pins, a bulb at a quarter and three quarters of each span with a 1-pixel warm halo
+/// round it. Static: no blinking.
+fn hanging(x0: i32, x1: i32, y: i32, span: i32, sag: i32, k: i32) -> Patch {
+    let k = k.max(1);
+    let span = span.max(1);
+    let (px0, py0) = (x0 - 2 * k, y - 2 * k);
+    let mut pic = Pic::of(x1 - x0 + 4 * k, sag + 9 * k, vec![0; ((x1 - x0 + 4 * k) * (sag + 9 * k)) as usize]);
+    let at = |x: i32| {
+        let u = ((x - x0) % span) as f32 / span as f32;
+        y + (sag as f32 * 4.0 * u * (1.0 - u)).round() as i32
+    };
+    let wire = 0xff1a_2117;
+    let mut prev = (0, y - py0);
+    for x in x0..=x1 {
+        let pt = (x - px0, at(x.min(x1 - 1)) - py0);
+        line(&mut pic, prev, pt, k, wire);
+        prev = pt;
+    }
+    let mut xa = x0;
+    while xa <= x1 {
+        block(&mut pic, xa - px0 - k / 2, y - py0 - k, k, 0xffc8_a254);
+        xa += span;
+    }
+    let mut xa = x0;
+    while xa + span <= x1 + 1 {
+        for q in [span / 4, span * 3 / 4] {
+            let (bx, by) = (xa + q - px0, at(xa + q) - py0);
+            // the halo: a warm, half-clear ring a bulb pixel wide round the bulb (3 x 4 bulb pixels)
+            for yy in by - k..by + 5 * k {
+                for xx in bx - 2 * k..bx + 2 * k + k {
+                    if (0..pic.w).contains(&xx) && (0..pic.h).contains(&yy) {
+                        let i = (yy * pic.w + xx) as usize;
+                        if pic.px[i] >> 24 < 0x70 {
+                            pic.px[i] = 0x70ff_d08a;
+                        }
+                    }
+                }
+            }
+            bulb(&mut pic, bx, by, k);
+        }
+        xa += span;
+    }
+    Patch { x: px0, y: py0, pic }
+}
+
 /// A picture to copy onto the screen at (`x`, `y`).
 pub struct Patch {
     pub x: i32,
@@ -293,7 +339,10 @@ pub struct Patch {
 /// `taken`: what must stay as it is (the header's text, the TV and the console, the cases): the light is cleared there
 /// too, so not even a glow's edge falls on it.
 pub fn patches(layout: &Layout, s: f32, light_bottom: i32, taken: &[Rect]) -> Vec<Patch> {
-    let mut out = Vec::new();
+    let mut out: Vec<Patch> = layout.items.iter().filter_map(|p| match *p {
+        Placed::Hang { x0, x1, y, span, sag, k } => Some(hanging(x0, x1, y, span, sag, k)),
+        _ => None,
+    }).collect();
     let pad = (30.0 * s * 2.6) as i32;
     for (i, p) in layout.items.iter().enumerate() {
         let Placed::Sprite { piece, x, y, k } = *p else { continue };

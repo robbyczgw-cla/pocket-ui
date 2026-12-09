@@ -77,9 +77,6 @@ VERSION_NAME=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' android/Andro
 python3 -I scripts/android/core_licences.py offer --cache "$ANDROID_CORE_CACHE" --downloads "$OUT/core-downloads" --version "$VERSION_NAME" ${ANDROID_RELEASE_URL:+--release-url "$ANDROID_RELEASE_URL"} --out "$OUT/apk/assets/licences/SOURCE-OFFER.txt"
 python3 -I scripts/android/core_licences.py list --cache "$ANDROID_CORE_CACHE" --downloads "$OUT/core-downloads" --out "$OUT/apk/assets/licences/CORES.tsv"
 python3 -I scripts/android/core_licences.py patches --cache "$ANDROID_CORE_CACHE" --out "$OUT/apk/assets/licences/patches"
-# Audit the Apache-licensed launcher separately from the private GPL-compatible player process.
-scripts/third-party.sh --target aarch64-linux-android --manifest-path android/Cargo.toml --texts "$OUT/apk/assets/licences/RUST-LICENSES.txt" --out "$OUT/apk/assets/licences/RUST-CRATES.md" > "$OUT/licence-report.log" 2>&1 || true
-test -s "$OUT/apk/assets/licences/RUST-LICENSES.txt" && test -s "$OUT/apk/assets/licences/RUST-CRATES.md"
 # The player is a separate library/process without winit: check its linked dependency graph independently.
 # It stops on any linked crate that is not GPLv2-compatible, except the 7z reader's sevenz-rust2 and lzma-rust2: the same
 # Apache-2.0 case as on Linux, accepted 2026-11-20 (NOTICE.md; scripts/export-public.sh lets exactly these through too).
@@ -92,8 +89,8 @@ if ! scripts/third-party.sh --target aarch64-linux-android --manifest-path andro
     echo "player licences: only the accepted 7z crates (sevenz-rust2, lzma-rust2) are Apache-2.0-only, as on Linux (NOTICE.md)"
 fi
 test -s "$OUT/apk/assets/licences/PLAYER-RUST-LICENSES.txt" && test -s "$OUT/apk/assets/licences/PLAYER-RUST-CRATES.md"
-# And the handheld view's library (android/handheld): the Linux app's crates, with winit (Apache-2.0) as the launcher's; no
-# core is linked into it (they load in the player's process), so it is reported like the launcher, not stopped.
+# And the handheld view's library (android/handheld): the Linux app's crates, with winit (Apache-2.0); no core is linked into
+# it (they load in the player's process), so it is reported, not stopped.
 scripts/third-party.sh --target aarch64-linux-android --manifest-path android/handheld/Cargo.toml --texts "$OUT/apk/assets/licences/HANDHELD-RUST-LICENSES.txt" --out "$OUT/apk/assets/licences/HANDHELD-RUST-CRATES.md" > "$OUT/handheld-licence-report.log" 2>&1 || true
 test -s "$OUT/apk/assets/licences/HANDHELD-RUST-LICENSES.txt" && test -s "$OUT/apk/assets/licences/HANDHELD-RUST-CRATES.md"
 
@@ -104,10 +101,9 @@ REMAP_ROOT=$(pwd -P) . scripts/release-rustflags.sh
 # 16 KB memory pages (Android 15+ devices): align our own libraries' segments like the cores' (build-cores.py). Checked by release-check.sh.
 export RUSTFLAGS="$RUSTFLAGS -C link-arg=-Wl,-z,max-page-size=16384"
 # Stage cargo-ndk's output outside apk/lib so stray dependency cdylibs (e.g. libsevenz_rust2-*.so) are never packaged.
-cargo ndk -t arm64-v8a --platform 26 -o "$OUT/ndk-lib" build --locked --release --manifest-path android/Cargo.toml
 cargo ndk -t arm64-v8a --platform 26 -o "$OUT/ndk-lib" build --locked --release --manifest-path android/player/Cargo.toml
-cp "$OUT/ndk-lib/arm64-v8a/libpocket_android.so" "$OUT/ndk-lib/arm64-v8a/libpocket_core_android.so" "$OUT/apk/lib/arm64-v8a/"
-# The handheld view (android/handheld): the Linux app as the third library. An example of its manifest, so it is copied by hand.
+cp "$OUT/ndk-lib/arm64-v8a/libpocket_core_android.so" "$OUT/apk/lib/arm64-v8a/"
+# The handheld view (android/handheld): the Linux app as the second library. An example of its manifest, so it is copied by hand.
 # It reports pocket-ui's own release version (the root Cargo.toml's, as the Linux binaries' POCKETUI_VERSION), not its
 # manifest's: the update tour shows what is new since the version last seen (`update::app_version`;
 # built as 0.2.0, an APK never showed news of 0.3 and later).

@@ -188,7 +188,7 @@ pub fn build(root: &Path) {
         remember("pocket_log_shim", &log_key);
     }
 
-    // rcheevos (also for Android: RetroAchievements in the APK's own player, android/src/achievements.rs): the client (rc_client), the server API (rapi), the achievement runtime, hashing (rhash) and the libretro
+    // rcheevos (also for Android: RetroAchievements in the APK's own player, android/player/src/player_achievements.rs): the client (rc_client), the server API (rapi), the achievement runtime, hashing (rhash) and the libretro
     // memory-map helpers. 3DS decryption is left out (RC_HASH_NO_ENCRYPTED): pocket-core hosts no 3DS.
     let rc = at("vendor/rcheevos");
     let rc = rc.to_string_lossy();

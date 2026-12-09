@@ -138,10 +138,16 @@ impl App {
             self.prev_sel = self.sel;
             let mut c = Canvas::new(&mut buf, frame_w, frame_h);
             // As `App::paint` has it: the Shelf look in the column on a wide Linux screen (`app_column`).
-            if t == Theme::Shelf {
-                self.paint_shelf_look(&mut c);
-            } else {
-                self.paint_home(&mut c, true);
+            // `POCKETUI_LOOK_PREVIEW_REPORT=1` (tests/seasons_calm.rs): what each preview painted of Seasons.
+            let decor = super::app_seasons::decor_painted(|| {
+                if t == Theme::Shelf {
+                    self.paint_shelf_look(&mut c);
+                } else {
+                    self.paint_home(&mut c, true);
+                }
+            });
+            if std::env::var_os("POCKETUI_LOOK_PREVIEW_REPORT").is_some() {
+                println!("look-preview theme={t:?} decor={decor}");
             }
             let frame = Image { w: frame_w, h: frame_h, px: buf.clone() };
             previews.push(frame.resized(pw, ph));
@@ -197,10 +203,10 @@ impl App {
     }
 }
 
-/// The colours, font and button symbols in use (Settings → Look → Colours and Font, Controls → Buttons): the previews are
+/// The colours, font and button symbols in use (Settings → Look → Theme and Style, Controls → Buttons): the previews are
 /// painted again when one changes.
 pub(crate) fn style_mark() -> u32 {
-    // Retro's own colours too: Cocoa or Pea on the first start's Colours row changes the previews.
+    // Retro's own colours too: Cocoa, Pea or an era room on the first start's Theme row changes the previews.
     pocket_ui::button_prompts::get() as u32 | (pocket_ui::palette::colours() as u32) << 4 | (pocket_ui::font_style::get() as u32) << 8 | (pocket_ui::retro::colours() as u32) << 12 | (pocket_ui::font_style::effective_letters() as u32) << 16
 }
 

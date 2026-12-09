@@ -120,6 +120,34 @@ fn games_shown(stdout: &str) -> usize {
     stdout[at..].split_whitespace().next().unwrap().parse().unwrap()
 }
 
+/// Easy's start on a big card: an RG35XX Plus with 1432 games stayed black until the launcher's 45-second guard restarted
+/// it, again and again, because the list of games with a moment looked up every game's twins by parsing es_systems.cfg
+/// and listing the card's ROM folders anew, game by game, before the first frame (which now also waits for the list,
+/// `big_moments_refresh`). With 3,000 games, five of them with a hidden copy of the same name (the one case that needs
+/// the sources), the list reads them exactly once.
+#[test]
+fn easy_starts_on_a_card_with_three_thousand_games_without_reading_the_sources_per_game() {
+    let card = Card::with_games(3000, &["gba", "snes"]);
+    let mut hidden = serde_json::Map::new();
+    for i in 0..5 {
+        let twin = card.path().join("roms/gba").join(format!("Test Game {:02}.zip", i * 2));
+        std::fs::write(&twin, b"x").unwrap();
+        hidden.insert(twin.to_string_lossy().into_owned(), serde_json::json!({"hidden": true}));
+    }
+    std::fs::write(card.path().join("data/library.json"), serde_json::json!({"version": 2, "games": hidden}).to_string()).unwrap();
+    let started = std::time::Instant::now();
+    let shelf = card.show("big-shelf");
+    let took = started.elapsed();
+    let line = shelf.stdout.lines().find(|l| l.starts_with("easy: moment list of ")).unwrap_or_else(|| panic!("no moment list: {}", shelf.stdout));
+    let reads: usize = line.rsplit(", ").next().and_then(|r| r.split_whitespace().next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{line}"));
+    // The five with a hidden copy may stay out (their states are shared); every other game is on the list.
+    let listed: usize = line.trim_start_matches("easy: moment list of ").split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0);
+    assert!((2995..=3000).contains(&listed), "{line}");
+    assert_eq!(reads, 1, "the sources are read once for the whole list, not per game with a hidden twin: {line}");
+    assert!(took < std::time::Duration::from_secs(20), "Easy painted its shelf after {took:?}: {line}");
+    assert!(shelf.words.contains("Test Game"), "the shelf is painted: {}", shelf.words);
+}
+
 #[test]
 fn zero_one_three_twenty_and_twenty_one_games() {
     let empty = Card::with_games(0, &["gba"]);
@@ -129,9 +157,10 @@ fn zero_one_three_twenty_and_twenty_one_games() {
         let shelf = card.show("big-shelf");
         assert_eq!(games_shown(&shelf.stdout), n);
         let w = &shelf.words;
-        // Easy shows three hints: A, HOME and START; Details, Favourite and the jump are in the tour and the manual.
-        assert!(w.contains("Test Game") && w.contains("Settings") && w.contains("Quick settings"), "{n}: {w}");
-        assert!(!w.contains("Details") && !w.contains("Favourite") && !w.contains("Systems"), "{n}: three hints at most: {w}");
+        // Easy shows four hints: A, SELECT Search, HOME and START; Details, Favourite and the jump are in the tour and the
+        // manual.
+        assert!(w.contains("Test Game") && w.contains("Search") && w.contains("Settings") && w.contains("Quick settings"), "{n}: {w}");
+        assert!(!w.contains("Details") && !w.contains("Favourite") && !w.contains("Systems"), "{n}: four hints at most: {w}");
         assert_eq!(w.contains(&format!("1 of {n}")), n > 1, "the place is always there, except with one game: {w}");
         assert!(w.contains("Game Boy Advance") || w.contains("Super Nintendo"), "the game's system in the top line: {w}");
         assert!(!w.contains("Recently played") && !w.contains("Keep playing"), "{w}");
@@ -298,14 +327,15 @@ fn a_failed_start_stays_with_one_thing_to_do_and_no_emulator_on_it() {
 #[test]
 fn the_hints_teach_quick_settings_and_never_show_a_key_without_its_word_at_640x480() {
     let card = Card::new();
-    for (lang, b, settings) in [("en", "Quick settings", "Settings"), ("de", "Schnellmenü", "Einstellungen"), ("es", "Ajustes rápidos", "Ajustes")] {
+    for (lang, b, search, settings) in [("en", "Quick settings", "Search", "Settings"), ("de", "Schnellmenü", "Suchen", "Einstellungen"), ("es", "Ajustes rápidos", "Buscar", "Ajustes")] {
         let shelf = card.show_at("big-shelf", "640x480", "normal", lang);
-        // Easy shows three hints, each with its word: A, HOME (the quick settings) and START. Favourite, Details and the jump
-        // between systems are in the tour and the manual, so no key ever stands without its word.
-        for word in [b, settings] {
+        // Easy shows four hints, each with its word: A, SELECT (the search), HOME (the quick settings) and START (Settings).
+        // Favourite, Details and the jump between systems are in the tour and the manual, so no key ever stands without its word.
+        for word in [b, search, settings] {
             assert!(shelf.words.contains(word), "{lang}: {word}: {}", shelf.words);
         }
-        assert!(shelf.words.contains("HOME") && !shelf.words.lines().any(|l| l == "B" || l == "X" || l == "Y"), "{lang}: {}", shelf.words);
+        let key = |k: &str| shelf.words.lines().any(|l| l == k);
+        assert!(key("HOME") && key("SELECT") && key("START") && !key("B") && !key("X") && !key("Y"), "{lang}: {}", shelf.words);
         let pause = card.show_at("big-pause", "640x480", "normal", lang);
         assert!(pause.words.contains("START") && pause.words.contains(b), "{lang}: {}", pause.words);
     }

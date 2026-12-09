@@ -12,7 +12,7 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 PIN='27b9d76fb4c900d29f9629806f316527b5da90c2'
-ENGINE='99618eb956c66083618395dbae9bb5cbf0241d16'
+ENGINE='286f72107917b5842ee2e8d4da7ed80c0a4fec2b'
 NOTICES=['LICENSE','libretro.h','DSperate/src/core/bios/LICENSE.freebios',
          'DSperate/src/core/io/dsi_font/LICENSE-NotoSans-OFL-1.1.txt',
          'DSperate/src/core/io/dsi_font/LICENSE-WenQuanYi-MicroHei.txt']
@@ -30,7 +30,7 @@ def validate_binary(binary):
 
 def patches():
     return {name:hashlib.sha256((ROOT/'scripts/dsperate'/name).read_bytes()).hexdigest()
-            for name in ['portability.patch','libretro.patch']}
+            for name in ['portability.patch','libretro.patch','vk-nx.patch','gpu_scale.h']}
 
 def record(source,glibc):
     row=next(line.split() for line in (source/'CORES.txt').read_text().splitlines() if line.startswith('dsperate '))
@@ -105,7 +105,9 @@ def stage(source,dest):
         'This offer is valid for anyone who has this information.\n'
     )
     (payload/'BUILD.txt').write_text('The corresponding source archive (see SOURCE-OFFER.txt) includes all applied engine and wrapper changes.\n'
-        'From its extracted root, configure CMake for aarch64 Linux with glibc <=2.17, PIC and the supplied clear-cache header; build dsperate_libretro with two jobs.\n'
+        'From its extracted root, configure CMake for aarch64 Linux with glibc <=2.17, PIC and the supplied clear-cache header, and\n'
+        '-DDSPERATE_VULKAN_INCLUDE=<root>/third_party/vulkan-headers/include (the bundled Khronos headers; without them the build\n'
+        'leaves out the GPU 3D raster and the core draws on the CPU at 1x); build dsperate_libretro with two jobs.\n'
         'The normal pinned fetch/build path is brick-build-cores.sh with BRICK_CORES=dsperate, BRICK_GLIBC=2.17 and JOBS=2.\n'
         'Use the dsperate/ patches and the accompanying source archiver. No ROM or proprietary BIOS is required to build.\n')
     files=[dest/'dsperate_libretro.so',*sorted(p for p in payload.rglob('*') if p.is_file())]

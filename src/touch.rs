@@ -1931,6 +1931,10 @@ pub(crate) mod tests {
     fn side_by_side_layouts_have_it_on_the_right_or_the_left() {
         assert_eq!(nds_bottom(512, 192, &["left-right"]), part(0.5, 0.0, 0.5, 1.0));
         assert_eq!(nds_bottom(512, 192, &["right-left"]), part(0.0, 0.0, 0.5, 1.0));
+        // DSperate at Resolution 2x (docs/DS.md, "Resolution"): the same places at twice the size.
+        assert_eq!(nds_bottom(1024, 384, &["left-right"]), part(0.5, 0.0, 0.5, 1.0));
+        assert_eq!(nds_bottom(512, 384, &["bottom"]), part(0.0, 0.0, 1.0, 1.0));
+        assert_eq!(nds_bottom(512, 384, &["top"]), Bottom::Hidden);
     }
 
     #[test]

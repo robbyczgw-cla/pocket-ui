@@ -51,14 +51,16 @@ pub fn page_column_width(w: i32, h: i32) -> i32 {
 }
 
 /// The Shelf look across the whole screen instead of in the column: Android's handheld view (the host read a phone,
-/// `play_route::phone`) and the Anbernic RG556 on pocket-ui OS for RG556 (its 1920x1080 in the column left 240 px black
-/// on each side, 27.11.2026). Other Linux handhelds keep the column (docs/DEVICES.md "Layouts").
+/// `play_route::phone`), the Anbernic RG556 on pocket-ui OS for RG556 (its 1920x1080 in the column left 240 px black
+/// on each side), and any handheld while its picture is on a TV (`display_out`: a 4:3 column with dark sides on a 16:9
+/// TV looks like a picture that was never widened). Other Linux handhelds on their own panels keep the column
+/// (docs/DEVICES.md "Layouts").
 pub fn shelf_fills_width() -> bool {
-    fills_width(pocket_ui::play_route::phone().is_some(), pocket_ui::device::current().model)
+    fills_width(pocket_ui::play_route::phone().is_some(), pocket_ui::device::current().model, pocket_ui::type_scale::external_output())
 }
 
-fn fills_width(phone: bool, model: Option<pocket_ui::device::Model>) -> bool {
-    phone || model == Some(pocket_ui::device::Model::Rg556)
+fn fills_width(phone: bool, model: Option<pocket_ui::device::Model>, on_tv: bool) -> bool {
+    phone || on_tv || model == Some(pocket_ui::device::Model::Rg556)
 }
 
 impl App {
@@ -136,9 +138,9 @@ mod tests {
     #[test]
     fn the_rg556_shelf_fills_the_whole_width() {
         use pocket_ui::device::Model;
-        assert!(fills_width(false, Some(Model::Rg556)), "the RG556's 1920x1080: no black sides beside the shelf");
-        assert!(fills_width(true, None), "Android's handheld view");
-        assert!(!fills_width(false, Some(Model::Pocket5)), "the Pocket 5 on Linux keeps the column");
-        assert!(!fills_width(false, None));
+        assert!(fills_width(false, Some(Model::Rg556), false), "the RG556's 1920x1080: no black sides beside the shelf");
+        assert!(fills_width(true, None, false), "Android's handheld view");
+        assert!(!fills_width(false, Some(Model::Pocket5), false), "the Pocket 5 on Linux keeps the column");
+        assert!(!fills_width(false, None, false));
     }
 }

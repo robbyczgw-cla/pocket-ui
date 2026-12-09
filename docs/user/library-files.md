@@ -67,7 +67,7 @@ strict: "Crash Bandicoot 3" will never match "Crash Bandicoot 2".
 
 If two files for the same console would clean down to the exact same title, pocket-ui keeps the distinguishing tag
 ("Tobu Tobu Girl (Europe)" and "Tobu Tobu Girl (World)"). That only affects display names in lists; saves, box art, play
-time, favourites and notes stay tied to each file. Recent games (Continue and SELECT), Play history and the web
+time, favourites and notes stay tied to each file. Recent games (Continue and a held SELECT), Play history and the web
 companion all use the same cleaned names.
 
 For Lens, smart shelves, Echoes, Versions, play history and Year in review, see [Curator](curator.md).
@@ -84,3 +84,6 @@ pocket-ui reads your games right where they sit without altering your folders:
 - **Existing artwork comes first:** pocket-ui checks `images`, `Imgs`, `.media`, `covers`, `downloaded_media` and `box`
   folders before downloading anything. Box art takes priority, followed by mixes and screenshots (logos, marquees and
   fan art are skipped). Online box art only downloads when no local box cover is found.
+
+Saves and BIOS files kept in folders of their own need a quick copy: [Bringing your games and saves from another
+setup](bring-your-games.md).

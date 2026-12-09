@@ -36,7 +36,7 @@ pub struct Limits {
 pub const HANDHELD: Limits = Limits { warn: 5, critical: 2 };
 /// A small cell whose gauge runs past the PMIC's cut near 2 %: the RG Rotate (1900 mAh).
 pub const SMALL_CELL: Limits = Limits { warn: 10, critical: 5 };
-/// Android's player (`android/src/player_battery.rs`): it closes the game, Android switches off by itself.
+/// Android's player (`android/player/src/player_battery.rs`): it closes the game, Android switches off by itself.
 pub const ANDROID_PLAYER: Limits = Limits { warn: 5, critical: 2 };
 
 /// The levels of a handheld model (`None`: unknown, the usual ones).
@@ -241,7 +241,7 @@ pub fn warning_text_at(percent: u8, critical: u8) -> String {
 pub const EMPTY_OFF_TEXT: &str = "Battery empty. Connect the charger.";
 
 /// The warning in Android's player: an app can't switch the handheld off, so at [`ANDROID_PLAYER`]'s critical level the
-/// game is saved and the player goes back to the shelf (`android/src/player_battery.rs`).
+/// game is saved and the player goes back to the shelf (`android/player/src/player_battery.rs`).
 pub fn closing_warning_text(percent: u8) -> String {
     let critical = ANDROID_PLAYER.critical;
     format!("Battery low ({percent}%). At {critical}% the game is saved and closed.")
@@ -288,7 +288,7 @@ impl News {
     }
 }
 
-/// What Android's player does with an alert (`android/src/player_battery.rs`).
+/// What Android's player does with an alert (`android/player/src/player_battery.rs`).
 #[derive(Debug, PartialEq)]
 pub enum PlayerAct {
     /// pocket-core's pill over the game says this.
@@ -423,7 +423,7 @@ mod tests {
         assert_eq!(parse_android("87,0").unwrap().corner(), Battery { percent: 87, charging: false });
         assert_eq!(parse_android("87,1").unwrap().corner().label(), "87%, charging");
         assert_eq!(parse_android("100,1").unwrap().corner().label(), "100%", "full on the charger charges no more");
-        let player = include_str!("../android/src/player.rs");
+        let player = include_str!("../android/player/src/player.rs");
         let corner = &player[player.find("fn player_corner()").expect("player_corner")..];
         let corner = &corner[..corner.find("\n}\n").unwrap()];
         assert!(!corner.contains("/sys/class/power_supply"), "Android closes sysfs to the app:\n{corner}");

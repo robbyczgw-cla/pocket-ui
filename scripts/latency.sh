@@ -149,6 +149,8 @@ device_measure() { # $1: local JSON file
     exit \$rc" || rc=$?
   [ $rc = 0 ] && scp -q "$HOST:/tmp/latency.json" "$1"
   [ "$PHASES" = 0 ] || scp -q "$HOST:/tmp/pocket-trace.log" "$TRACE" || say "no trace to fetch from $HOST"
+  # What came from the device keeps no RetroAchievements sign-in (scripts/ra-redact.py).
+  for f in "$1" "$TRACE"; do [ ! -f "$f" ] || python3 -I "$ROOT/scripts/ra-redact.py" "$f" || say "could not check $f for a RetroAchievements sign-in"; done
   device_verify
   return $rc
 }
@@ -179,6 +181,7 @@ RUN
   [ "$st" = 0 ] || return 3
   scp -q "$HOST:/tmp/latency.json" "$1"
   [ "$PHASES" = 0 ] || scp -q "$HOST:/tmp/pocket-trace.log" "$TRACE" || say "no trace to fetch from $HOST"
+  for f in "$1" "$TRACE"; do [ ! -f "$f" ] || python3 -I "$ROOT/scripts/ra-redact.py" "$f" || say "could not check $f for a RetroAchievements sign-in"; done
   device_verify
 }
 

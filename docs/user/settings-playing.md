@@ -6,7 +6,7 @@ achievements, adding games, box art, shelf space and Curator. For Look and how S
 
 ## Playing
 
-Settings → **Playing** controls how games launch, pause, save and run. Android's Handheld view shows Remind me where I was,
+Settings → **Playing** controls how games launch, pause, save and run. pocket-ui for Android shows Remind me where I was,
 Screen frames and RetroAchievements here; its player has its own pause menu. Power-user options (Console boot screen, Over
 the game, Zoom in the pause menu and Performance & fan) live under Settings → System → [Advanced](settings-system.md#advanced).
 
@@ -75,7 +75,7 @@ PC Engine CD always use your real BIOS once present (Mega-CD and PC Engine CD re
 built-in HLE shortcut from skipping the logo. Nintendo DS isn't included because DS emulators either boot direct or stop
 at the DS touchscreen menu.
 
-On Android's Handheld view, this switch works the same with the files in `ROMs/bios` (Dreamcast's may be in `ROMs/bios/dc`);
+On pocket-ui for Android, this switch works the same with the files in `ROMs/bios` (Dreamcast's may be in `ROMs/bios/dc`);
 Mega-CD and PC Engine CD games don't play in the app's own player there yet.
 
 Boot screens only play on a **fresh start**, never when resuming a saved state. Want to boot straight into your last
@@ -140,7 +140,7 @@ Shelf space, From EmulationStation and RomM live under Settings → System → [
 
 | Entry | What it holds |
 |---|---|
-| **Add games** | System grid showing folders, file extensions and BIOS needs, plus File sharing, From your phone (Y) and unreadable-file notices. See [Getting started](getting-started.md#the-systems-grid) and [From your phone](phone-upload.md) |
+| **Add games** | System grid showing folders, file extensions and BIOS needs, plus File sharing, From your phone (Y) and unreadable-file notices. On pocket-ui for Android it shows one way, the tile **Pick a folder…** (any folder, with Android's picker): **A** opens Android's folder picker, and the folder's games stay on your shelf, also after a restart ([pocket-ui on your Android handheld](android-index.md.inc)). See [Getting started](getting-started.md#the-systems-grid) and [From your phone](phone-upload.md) |
 | **Box art & downloads** | Box art, Pictures downloads and Starter pack, plus PortMaster games (ROCKNIX/TrimUI) and optional Cheats (TrimUI). *(Previously called Extras.)* See [Box art & downloads](extras.md) |
 | **Game check** | Scans your card and reports missing BIOS files, bad zips, broken disc sheets or duplicates in plain English (press A to hide duplicates). See [Game check](game-check.md) |
 | **Emulators** | Every console with games and the emulator that plays them now: **Default · …** names the default, **No emulator yet** where nothing plays it, otherwise your choice. A opens that console's [Runs on](options.md#runs-on). The row shows how many consoles you changed. See [Emulators](#emulators) |
@@ -158,9 +158,8 @@ not chosen, or the emulator you chose. Select a console and press A: its [Runs o
 one START opens on a console page. Change the emulator with Left/Right, then **Save changes** › **For this console**; B
 brings you back to the list with the new value.
 
-For a single game, press X on it, then START (**This game** › **Runs on**). On pocket-ui for Android, the handheld view's
-Runs on lists pocket-ui's own player and the emulator apps on your device; **Plays with** in the Mobile view's Settings keeps
-the same choices.
+For a single game, press X on it, then START (**This game** › **Runs on**). On pocket-ui for Android,
+Runs on lists pocket-ui's own player and the emulator apps on your device.
 
 On pocket-ui for Android the list starts with **Pause menu in emulator apps**: **On** (pocket-ui's pause menu, with Save and
 Load, over ARMSX2, Dolphin and the other emulator apps), **On · no Save/Load** (the menu works, Save and Load need Shizuku or
@@ -174,7 +173,7 @@ When Moonlight is installed, **PC streaming** sits unchecked below the consoles;
 [PC streaming](pc-streaming.md) on Home. At the bottom sits **Favourites first** (off by default): tick it so starred
 games sit at the front of each console's shelf, before the A to Z list.
 
-- Press **A** to hide a system from Home, recent games and the game switcher (SELECT); press A again to bring it back.
+- Press **A** to hide a system from Home, recent games and the game switcher (hold SELECT); press A again to bring it back.
 - Press **A** (or Left/Right) on **Favourites first** to put each console's starred games first on its own shelf (in A to Z
   order, followed by the rest A to Z). Off by default so existing shelves stay unchanged.
 - Nothing is deleted. **Starred games stay in Favourites** even if their console is hidden, and recent history returns
@@ -199,6 +198,10 @@ shows your whole library on the shelf.
 - **Opening the crate:** browse boxes with Left/Right as each highlighted case rises out with its cover. Press **A** to
   pull it onto the shelf. If the shelf is full, it lifts into view with your least-recently-played game selected to swap
   out (Left/Right picks another, **A** swaps them into the box and onto the shelf, **B** cancels).
+- **Lots of boxes:** the cases get a little smaller so every box fits on the screen. With too many consoles for that,
+  the row moves on one box at a time, and when there's room the next box peeks in from the right edge to show
+  there's more. On a narrow upright phone screen a full box can be wider than the screen; that row scrolls one game at
+  a time.
 - **From a game card:** pick **Into the crate** (above Delete from the card) to box a game and free up a shelf slot.
 - Changing between 10, 20 and 50 preserves your current shelf (topping up open slots with recent games). Turning it
   **Off** puts everything back on the shelf while remembering your curated selection if you turn it back on later.

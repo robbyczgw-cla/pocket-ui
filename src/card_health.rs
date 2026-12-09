@@ -61,22 +61,58 @@ pub fn judge(f: Facts) -> Health {
     }
 }
 
-/// The mount `path` lies on, from `/proc/mounts`: (device, read-only). The longest mount point wins.
+/// The mount `path` lies on, from `/proc/mounts`: (device, read-only). The longest mount point wins, whatever is mounted
+/// there, except an overlay: its writes go to the mount under it (ROCKNIX's Merged Storage puts `/storage/roms` over the
+/// card's `/storage`), so that one is checked. None when the mount is no card: one without a device (a tmpfs data folder
+/// in RAM) or the system's own squashfs image, which is read-only by design. A device mount further up never stands in
+/// for a tmpfs: a writable RAM folder over the read-only system image is not a card that can't save. `path` as it is:
+/// resolve symlinks first.
 pub fn mount_of(mounts: &str, path: &Path) -> Option<(String, bool)> {
-    let mut best: Option<(usize, String, bool)> = None;
+    let mut best: Option<(usize, String, String, bool)> = None;
     for line in mounts.lines() {
         let mut f = line.split_whitespace();
-        let (Some(dev), Some(point), Some(_fs), Some(opts)) = (f.next(), f.next(), f.next(), f.next()) else { continue };
-        let point = point.replace("\\040", " ");
-        if !path.starts_with(&point) || !dev.starts_with('/') {
+        let (Some(dev), Some(point), Some(fs), Some(opts)) = (f.next(), f.next(), f.next(), f.next()) else { continue };
+        let point = unescape(point);
+        if fs == "overlay" || !path.starts_with(&point) {
             continue;
         }
         // The same point mounted twice (a card put back over a gone one): the later line is the one on top.
         if best.as_ref().is_none_or(|(len, ..)| point.len() >= *len) {
-            best = Some((point.len(), dev.to_string(), opts.split(',').any(|o| o == "ro")));
+            best = Some((point.len(), dev.to_string(), fs.to_string(), opts.split(',').any(|o| o == "ro")));
         }
     }
-    best.map(|(_, dev, ro)| (dev, ro))
+    best.filter(|(_, dev, fs, _)| dev.starts_with('/') && fs != "squashfs").map(|(_, dev, _, ro)| (dev, ro))
+}
+
+/// A mount point as `/proc/mounts` writes it, with a space, a tab, a newline and a backslash as `\040`, `\011`, `\012` and
+/// `\134`.
+fn unescape(point: &str) -> String {
+    let b = point.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let code = b
+            .get(i + 1..i + 4)
+            .filter(|d| b[i] == b'\\' && d.iter().all(|c| (b'0'..=b'7').contains(c)))
+            .map(|d| d.iter().fold(0u16, |n, c| n * 8 + u16::from(c - b'0')))
+            .filter(|n| *n <= 255);
+        match code {
+            Some(n) => {
+                out.push(n as u8);
+                i += 4;
+            }
+            None => {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `path` with its symlinks resolved, so it is checked on the mount it really lies on; as it is when it can't be (gone).
+fn resolved(path: &Path) -> std::path::PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Whether the games folder is on the card's own GAMES drive (docs/SD-IMAGE.md, "The GAMES drive"): `/storage/roms` mounted
@@ -196,9 +232,9 @@ pub fn read_at(root: &Path, path: &Path, log: Option<&str>) -> Health {
 }
 
 /// Whether any of `paths` lies on a mount that is read-only now (`/proc/mounts`): ext4 remounts itself so after a serious
-/// error, and from then on no save reaches the card. Only mounts of a device count (`mount_of`).
+/// error, and from then on no save reaches the card. Only a card counts (`mount_of`), each path with its symlinks resolved.
 pub fn read_only_now(mounts: &str, paths: &[&Path]) -> bool {
-    paths.iter().any(|p| mount_of(mounts, p).is_some_and(|(_, ro)| ro))
+    paths.iter().any(|p| mount_of(mounts, &resolved(p)).is_some_and(|(_, ro)| ro))
 }
 
 /// The shelf's card, once a run, when pocket-ui's own folder or the games' is read-only (`App::storage_check`): what it
@@ -211,6 +247,8 @@ pub fn read(path: &Path) -> Health {
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let real = resolved(path);
+    let path: &Path = &real;
     read_at(Path::new("/"), path, log.as_deref())
 }
 
@@ -238,6 +276,55 @@ mod tests {
         // A games card put back over the mount of the one that went: the one on top counts.
         let stacked = format!("{MOUNTS}/dev/mmcblk1p1 /storage/roms exfat ro 0 0\n/dev/mmcblk1p1 /storage/roms exfat rw 0 0\n");
         assert!(!read_only_now(&stacked, &[roms]));
+    }
+
+    /// A data folder in RAM (a tmpfs, as tests and RAM setups use) over ROCKNIX's read-only squashfs system image is no
+    /// card that can't save: the mount it really lies on counts, the longest mount point, never a device mount further
+    /// up. A real card that went read-only is still said, also under a bind mount, a mount point with a space, or a
+    /// symlinked folder.
+    #[test]
+    fn only_a_card_is_called_read_only_never_a_ram_folder_over_the_system_image() {
+        let root_ro = "/dev/loop0 / squashfs ro,relatime 0 0\n";
+        let tmpfs = "tmpfs /tmp tmpfs rw,nosuid,nodev 0 0\n";
+        let ram = Path::new("/tmp/pocket-ui-data-4f2a9c/data");
+        assert_eq!(mount_of(&format!("{root_ro}{tmpfs}"), ram), None, "a tmpfs is no card");
+        assert!(!read_only_now(&format!("{root_ro}{tmpfs}"), &[ram]), "the RAM folder is writable; the image under it is not the card");
+        assert!(!read_only_now(root_ro, &[Path::new("/usr/share/pocket-ui-4f2a9c")]), "the system image is read-only by design");
+        // The card itself, read-only: still said, with a tmpfs beside it.
+        let card_ro = format!("{root_ro}{tmpfs}/dev/mmcblk0p2 /storage ext4 ro,noatime 0 0\n");
+        assert!(read_only_now(&card_ro, &[Path::new("/storage/.config/pocket-ui-4f2a9c")]));
+        // A tmpfs mounted into the card's tree: the folder is on it, not on the card under it.
+        let ram_on_card = format!("{card_ro}tmpfs /storage/.config/pocket-ui-4f2a9c tmpfs rw 0 0\n");
+        assert!(!read_only_now(&ram_on_card, &[Path::new("/storage/.config/pocket-ui-4f2a9c/saves")]));
+        // A bind mount of the card: the longest mount point, the card's device and its read-only flag.
+        let bind = format!("{root_ro}/dev/mmcblk0p2 /storage ext4 rw 0 0\n/dev/mmcblk0p2 /var/media/data-4f2a9c ext4 ro 0 0\n");
+        assert_eq!(mount_of(&bind, Path::new("/var/media/data-4f2a9c/saves")), Some(("/dev/mmcblk0p2".into(), true)));
+        assert_eq!(mount_of(&bind, Path::new("/storage/saves")), Some(("/dev/mmcblk0p2".into(), false)));
+        assert_eq!(mount_of("/dev/mmcblk0p2 /storage ext4 ro 0 0\n", Path::new("/storage2-4f2a9c/x")), None, "a mount point is a whole folder");
+        // Mount points with a space (and the other escapes `/proc/mounts` writes).
+        let spaced = format!("{root_ro}/dev/sda1 /media/My\\040Card-4f2a9c ext4 ro 0 0\n");
+        assert!(read_only_now(&spaced, &[Path::new("/media/My Card-4f2a9c/roms")]));
+        assert_eq!(unescape("/a\\011b\\134c\\012d\\040e"), "/a\tb\\c\nd e");
+        assert_eq!(unescape("/plain\\9x\\4"), "/plain\\9x\\4", "not an escape: kept as it is");
+    }
+
+    /// A data folder reached through a symlink is checked on the mount of the folder it points to.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_folder_is_checked_where_it_really_is() {
+        let dir = TestDir::new("cardhealth-link");
+        let real = dir.join("real");
+        std::fs::create_dir_all(real.join("data")).unwrap();
+        let real = std::fs::canonicalize(&real).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let point = real.to_string_lossy().replace(' ', "\\040");
+        // The folder's own mount is a writable card; the one under it (by the link's path) a read-only one.
+        let data = link.join("data");
+        let mounts = format!("/dev/sdy1 / ext4 ro 0 0\n/dev/sdz1 {point} ext4 rw 0 0\n");
+        assert!(!read_only_now(&mounts, &[data.as_path()]), "the link's folder is on the writable mount");
+        let mounts_ro = format!("/dev/sdy1 / ext4 rw 0 0\n/dev/sdz1 {point} ext4 ro 0 0\n");
+        assert!(read_only_now(&mounts_ro, &[data.as_path()]), "and its card going read-only is seen");
     }
 
     #[test]
@@ -274,6 +361,9 @@ mod tests {
         assert_eq!(mount_of(MOUNTS, Path::new("/storage/roms")), Some(("/dev/mmcblk0p2".into(), false)));
         assert_eq!(mount_of(MOUNTS_RO, Path::new("/storage/roms")), Some(("/dev/mmcblk0p2".into(), true)));
         assert_eq!(mount_of("overlay / overlay rw 0 0\n", Path::new("/storage/roms")), None, "no device, nothing to say");
+        // Merged Storage: the overlay on /storage/roms writes to the card's /storage under it, and that card is checked.
+        let merged = "/dev/mmcblk0p2 /storage ext4 ro,noatime 0 0\noverlay /storage/roms overlay rw,lowerdir=/storage/games-internal 0 0\n";
+        assert_eq!(mount_of(merged, Path::new("/storage/roms/snes")), Some(("/dev/mmcblk0p2".to_string(), true)));
         assert_eq!(mount_of("", Path::new("/storage")), None);
         assert_eq!(mount_of("/dev/sda1 /storage/roms ext4 rw 0 0\n/dev/mmcblk0p2 /storage ext4 rw 0 0\n", Path::new("/storage/roms/gba")).unwrap().0, "/dev/sda1");
     }

@@ -55,7 +55,6 @@ pub mod curator_page;
 pub mod cabinet;
 pub mod cabinet_art;
 pub mod share_shelf;
-pub mod phone_shelves;
 pub mod media;
 pub mod tape_label;
 pub mod title_block;
@@ -234,9 +233,10 @@ pub mod bezel;
 pub mod frames;
 pub mod frames_more;
 pub mod frames_tv;
+pub mod frames_v2;
 pub mod frame_cache;
 pub mod frame_led;
-pub mod video { pub use crate::video_basics::*; pub use crate::video_program::{Effect, Sharpness}; pub use crate::video_settings::{FrameMode, Orientation, VideoSettings}; }
+pub mod video { pub use crate::video_basics::*; pub use crate::video_program::{Effect, Sharpness}; pub use crate::video_settings::{FrameMode, Orientation, Placing, VideoSettings}; }
 pub mod video_settings;
 /// The games' settings files as Linux keeps them (`game_settings`): the player reads and writes them.
 pub mod game_settings;

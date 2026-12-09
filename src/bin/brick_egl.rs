@@ -87,7 +87,7 @@ fn shaders(window: &str, screen: (i32, i32), frames: usize) {
         let pixels: Vec<u8> = (0..w * h).flat_map(|i| { let (x, y) = (i % w, i / w); [(x * 255 / w) as u8, (y * 255 / h) as u8, ((x / 8 + y / 8) % 2 * 200) as u8, 0] }).collect();
         for pairs in &cases {
             let values = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-            layer.set(Request { system: system.into(), aspect, turns: 0, frames_dir: dir.clone(), values });
+            layer.set(Request { system: system.into(), aspect, turns: 0, frames_dirs: vec![dir.clone()], values });
             let label = pairs.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ");
             // A frame is prepared on a thread: draw until it is there, so its cost is the steady one.
             let begin = Instant::now();

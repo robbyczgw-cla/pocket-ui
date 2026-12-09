@@ -46,7 +46,7 @@ pub struct SoftScreen {
     #[cfg(not(feature = "brick"))]
     aspect: f32,
     #[cfg(not(feature = "brick"))]
-    scaling: crate::video::Scaling,
+    scaling: crate::video::Placing,
     #[cfg(not(feature = "brick"))]
     core_rot: u32,
     #[cfg(not(feature = "brick"))]
@@ -105,7 +105,7 @@ impl SoftScreen {
             #[cfg(not(feature = "brick"))]
             aspect: 0.0,
             #[cfg(not(feature = "brick"))]
-            scaling: crate::video::Scaling::Native,
+            scaling: crate::video::Scaling::Native.into(),
             #[cfg(not(feature = "brick"))]
             core_rot: 0,
             #[cfg(not(feature = "brick"))]
@@ -115,7 +115,7 @@ impl SoftScreen {
 
     /// Sets the picture geometry (display aspect ratio, scaling mode, core SET_ROTATION and user orientation turns).
     #[cfg(not(feature = "brick"))]
-    pub fn set_geometry(&mut self, aspect: f32, scaling: crate::video::Scaling, core_rot: u32, user_rot: u32) {
+    pub fn set_geometry(&mut self, aspect: f32, scaling: crate::video::Placing, core_rot: u32, user_rot: u32) {
         self.aspect = aspect;
         self.scaling = scaling;
         self.core_rot = core_rot & 3;
@@ -321,10 +321,11 @@ fn pixel(format: u32, row: &[u8], x: usize) -> u32 {
 }
 
 /// Where the picture goes with aspect ratio, scaling mode, core SET_ROTATION and user orientation (`video::turned_shape`
-/// + `video::dest_rect`). Shared by live CPU rendering, pause-menu shots, Zoom rects, and Picture previews.
-pub fn placement_for(src: (u32, u32), dst: (u32, u32), aspect: f32, scaling: crate::video::Scaling, core_rot: u32, user_rot: u32) -> (u32, u32, u32, u32) {
+/// + `video::dest_rect`, or the Console frame's window, as `video::Placing` says, so the picture stands where it does with
+/// the GPU). Shared by live CPU rendering, pause-menu shots, Zoom rects, and Picture previews.
+pub fn placement_for(src: (u32, u32), dst: (u32, u32), aspect: f32, scaling: impl Into<crate::video::Placing>, core_rot: u32, user_rot: u32) -> (u32, u32, u32, u32) {
     let (dw, dh, aspect) = crate::video::turned_shape(src.0.max(1), src.1.max(1), aspect, core_rot, user_rot);
-    let r = crate::video::dest_rect(scaling, dst.0.max(1), dst.1.max(1), dw, dh, aspect);
+    let r = scaling.into().rect(dst.0.max(1), dst.1.max(1), dw, dh, aspect);
     (r.x, r.y, r.w, r.h)
 }
 

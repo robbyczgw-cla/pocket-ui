@@ -33,6 +33,7 @@ Start at [user/index.md](user/index.md).
 | [user/how-to.md](user/how-to.md) | Short steps: update over Wi-Fi, a game that won't start, pair a controller, back up saves, sync with a second device |
 | [user/game-check.md](user/game-check.md) | Settings → Games → Game check: will your games start? |
 | [user/coming-from.md](user/coming-from.md) | Coming from ROCKNIX, dArkOS or Android: what happens to saves, states, favourites and settings, what needs a copy, what does not come over |
+| [user/bring-your-games.md](user/bring-your-games.md) | A games card from another system: which folder layouts are read as they are, where saves and BIOS files go, what stays behind |
 | [user/playing.md](user/playing.md) | Home, finding a game, the looks, starting a game, the game switcher, continuing, menu sounds |
 | [user/console-pages.md](user/console-pages.md) | The page about a console (X on a system) and its Credits & links |
 | [user/pause-menu.md](user/pause-menu.md) | The pause menu of each emulator, Quit and Settings → Playing → Continue where I quit, Pixel Path |
@@ -54,7 +55,7 @@ Start at [user/index.md](user/index.md).
 | [user/quick-settings.md](user/quick-settings.md) | Quick settings (HOME), the power menu, sleep, power off and low battery |
 | [user/language.md](user/language.md) | Settings → System → Language: English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese or Japanese, what stays English |
 | [user/night-light.md](user/night-light.md) | Settings → Screen & sound → Night light: warmer, less blue colours in the evening, the schedule, the strength, how it fades and where it reaches |
-| [user/theme.md](user/theme.md) | Settings → Look → Colours and Style: the five colour sets and the three fonts |
+| [user/theme.md](user/theme.md) | Settings → Look → Theme and Style: the colour sets, the era rooms and the fonts |
 | [user/performance.md](user/performance.md) | Settings → Playing → Performance & fan: game defaults, the fan in the menus, Smooth fan, the readout |
 | [user/tour.md](user/tour.md) | The Tour (the basics in 6 cards), the feature cards: what the first start's profiles set, "New in this version" |
 | [user/library.md](user/library.md) | The game card, play status, ratings, notes and hiding games |

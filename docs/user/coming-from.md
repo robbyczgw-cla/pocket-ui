@@ -65,7 +65,7 @@ default, so the saves stay compatible. The full list is on [Systems](systems.md)
 | PlayStation | RetroArch · PCSX ReARMed (32-bit) | PCSX ReARMed (64-bit) | should work, see below |
 | PSP | PPSSPP | PPSSPP | `roms/psp/PSP/SAVEDATA`, shared |
 | Dreamcast | Flycast | Flycast | each game's memory card, shared |
-| Nintendo DS | melonDS / DraStic | melonDS DS (DSperate on H700, Brick, Rockchip, dArkOS) | `.sav`, shared |
+| Nintendo DS | melonDS / DraStic | DSperate (melonDS DS on Android and a few other handhelds) | `.sav`, shared |
 | Sega Saturn | YabaSanshiro | YabaSanshiro, if a Saturn BIOS is in `roms/bios` | **not shared**, see below |
 
 - **PlayStation:** ROCKNIX's default core is the 32-bit PCSX ReARMed, pocket-ui's host runs the 64-bit one. The same
@@ -180,11 +180,8 @@ Want the full pocket-ui? Use [the card](https://pocketui.xyz/install.html#r36s).
 
 If you are switching on a dual-card handheld and keeping your previous system's second card (TF2), back up the card on
 your computer before you start. pocket-ui reads common console folder names in place under `roms`, but systems that keep
-their saves or BIOS outside the game folders need a quick copy: copy each in-game save (`.srm` or `.sav`, plus any
-`.rtc` clock file) right next to its game with the same filename (`Pokemon Emerald.gba` and `Pokemon Emerald.srm`; for
-Nintendo DS, `<game>.sav` or a DraStic `<game>.dsv`), and copy your BIOS files into `roms/bios` (Dreamcast files go in
-`roms/bios/dc`). Leave your originals backed up until you have loaded each game once and checked your progress. Save
-states from a previous system do not carry over: save inside each game before switching.
+their saves or BIOS outside the game folders need a quick copy. Which layouts work as they are, how to rename the saves
+and where the BIOS files go: [Bringing your games and saves from another setup](bring-your-games.md).
 
 ## Coming from Android
 

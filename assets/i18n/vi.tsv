@@ -334,6 +334,8 @@ Your library by feel	Thư viện theo cảm nhận
 Today: {s}	Hôm nay: {s}
 {n} to rediscover	{n} game đáng chơi lại
 {n} never played	{n} game chưa từng chơi
+Today · 1 never played	Hôm nay · 1 game chưa từng chơi
+Today · 1 to rediscover	Hôm nay · 1 game đáng chơi lại
 Press Y on a game to star it, and it shows here	Nhấn Y trên một game để đánh dấu sao, game sẽ hiện ở đây
 Put it on a game from its card: X, then Stickers & labels	Gắn nhãn cho game từ thẻ game: X, rồi Nhãn dán & nhãn
 
@@ -470,6 +472,11 @@ Choose	Chọn
 # --- Safe mode
 Safe mode	Chế độ an toàn
 Safe mode: only recovery tools are loaded. Your games and saves are safe.	Chế độ an toàn: chỉ tải công cụ khôi phục. Game và dữ liệu lưu của bạn vẫn an toàn.
+This ROCKNIX version isn't supported yet.	Phiên bản ROCKNIX này chưa được hỗ trợ.
+Your games and saves are safe.	Game và dữ liệu lưu của bạn vẫn an toàn.
+Open ROCKNIX's menu	Mở menu ROCKNIX
+Open ROCKNIX's menu below to keep playing. pocket-ui runs on ROCKNIX 20261202 and on the pocket-ui OS SD card.	Mở menu ROCKNIX bên dưới để chơi tiếp. pocket-ui chạy trên ROCKNIX 20261202 và trên thẻ SD pocket-ui OS.
+Switch to ROCKNIX's menu. Your games are there too.	Chuyển sang menu của ROCKNIX. Game của bạn cũng có ở đó.
 Last crash: {s}	Sự cố gần nhất: {s}
 What happened	Chuyện gì đã xảy ra
 Switching off…	Đang tắt nguồn…
@@ -1113,6 +1120,8 @@ Saved. This takes effect the next time the game starts.	Đã lưu. Có hiệu l�
 Original (480p)	Gốc (480p)
 2x (960p)	2x (960p)
 The resolution the Xbox's picture is drawn at. Original is the Xbox's own 480p; 2x (960p) is sharper and costs the GPU more. Takes effect the next time the game starts.	Độ phân giải kết xuất hình ảnh Xbox. Gốc là 480p nguyên bản của Xbox; 2x (960p) sắc nét hơn nhưng tốn GPU hơn. Có hiệu lực ở lần mở game tiếp theo.
+On (experimental)	Bật (thử nghiệm)
+Experimental. Save, Load and Continue where you quit, through the Xbox emulator's new save states. A save can take up to a minute. Keep saving in the game too. Takes effect the next time the game starts.	Thử nghiệm. Lưu, Tải và Tiếp tục từ chỗ bạn thoát, nhờ trạng thái lưu mới của trình giả lập Xbox. Một lần lưu có thể mất đến một phút. Hãy vẫn lưu trong game. Có hiệu lực từ lần mở game tiếp theo.
 Internal 3D resolution. Original matches the real console; 2x and up look sharper but work the GPU harder. Applies on next launch.	Độ phân giải 3D nội bộ. Gốc khớp với máy thật; từ 2x trở lên sắc nét hơn nhưng tốn GPU hơn. Áp dụng ở lần mở tiếp theo.
 Aspect is as large as fits, in the picture's own shape (4:3), with black bars.	Đúng tỷ lệ phóng lớn nhất có thể theo khung hình gốc (4:3), có viền đen.
 Fullscreen fills the screen and stretches the picture.	Toàn màn hình lấp đầy màn hình và kéo giãn hình ảnh.
@@ -1321,8 +1330,8 @@ A light tactile tick as you move through menus.	Rung nhẹ đầu ngón tay khi 
 Stick lights	Đèn cần gạt
 Stick rings glow in a soft colour. Tune colour and brightness in Settings.	Vòng đèn quanh cần gạt sáng dịu nhẹ. Chỉnh màu và độ sáng trong Cài đặt.
 Search and the letter jump	Tìm kiếm và nhảy theo chữ cái
-Search sits above Continue. Tap L2 or R2 to jump through any list by letter.	Ô Tìm kiếm nằm phía trên Tiếp tục. Nhấn L2 hoặc R2 để nhảy theo chữ cái trong mọi danh sách.
-Home: one press up. L2 / R2 in any list	Home: nhấn lên một lần. L2 / R2 trong mọi danh sách
+Press SELECT on any shelf to search. Tap L2 or R2 to jump through any list by letter.	Nhấn SELECT trên kệ bất kỳ để tìm kiếm. Nhấn L2 hoặc R2 để nhảy theo chữ cái trong mọi danh sách.
+SELECT on the shelf. L2 / R2 in any list	SELECT trên kệ. L2 / R2 trong mọi danh sách
 Console credits	Ghi công hệ máy
 Console history, hardware specs and family tree, linked straight to your games.	Lịch sử, thông số phần cứng và phả hệ của máy, liên kết thẳng tới game của bạn.
 X on a console page (X on a system on Home)	Nhấn X ở trang hệ máy (nhấn X vào một hệ máy trên Home)
@@ -1882,6 +1891,7 @@ Turned right	Xoay phải
 the launcher can't run	trình khởi chạy không thể chạy
 ROCKNIX's scripts can't run	các tập lệnh của ROCKNIX không thể chạy
 nothing could draw on the screen	không có gì vẽ lên màn hình được
+this ROCKNIX uses a new display system (KWin) that pocket-ui doesn't support yet; pocket-ui runs on ROCKNIX 20261202	ROCKNIX này dùng hệ thống hiển thị mới (KWin) mà pocket-ui chưa hỗ trợ; pocket-ui chạy trên ROCKNIX 20261202
 the launcher and pocket-ui can't talk to sway	trình khởi chạy và pocket-ui không thể giao tiếp với sway
 the launcher can't stop games or hand over to EmulationStation	trình khởi chạy không thể dừng game hoặc chuyển sang EmulationStation
 games pocket-core doesn't play wouldn't start	các game không chạy bằng pocket-core sẽ không mở được
@@ -2309,6 +2319,8 @@ Looking up {n} of {m} pictures{s}	Đang tìm {n}/{m} hình ảnh{s}
 Looking up {n} of 1 cover{s}	Đang tìm {n}/1 ảnh bìa{s}
 Looking up {n} of 1 cover	Đang tìm {n}/1 ảnh bìa
 Looking up {n} of {m} covers{s}	Đang tìm {n}/{m} ảnh bìa{s}
+Looking up pictures{s}	Đang tìm hình ảnh{s}
+Looking up covers{s}	Đang tìm ảnh bìa{s}
 Looking up {n} of {m} pictures	Đang tìm {n}/{m} hình ảnh
 Looking up {n} of {m} covers	Đang tìm {n}/{m} ảnh bìa
 Looking up {n} of {m}	Đang tìm {n}/{m}
@@ -3723,6 +3735,7 @@ The version in use is not there any more. Nothing was moved.	Phiên bản đang 
 # A genre of the offline game list (Advance Wars)
 Turn-based tactics	Chiến thuật theo lượt
 Showing on the TV	Đang hiển thị trên TV
+Showing on the TV. Sound stays on this handheld.	Đang hiển thị trên TV. Âm thanh vẫn phát từ máy này.
 Back on the built-in screen	Đã quay lại màn hình máy
 
 # --- Storage, hide and delete (Settings > System > Storage, the game card's Hide or delete, app_storage.rs)
@@ -4218,7 +4231,7 @@ A wreath, candles and warm lights in winter. Lights only: just the string of lig
 Lights only	Chỉ đèn
 Soft lamp light	Ánh đèn dịu
 A softer lamp light	Ánh đèn dịu hơn
-For the Cabinet look: Settings › Look › Cozy extras › Soft lamp light.	Cho giao diện Tủ game: Cài đặt › Giao diện › Tiện ích ấm cúng › Ánh đèn dịu.
+For the Cabinet look: turn it on in Cozy extras.	Cho giao diện Tủ game: bật trong Tiện ích ấm cúng.
 The cabinet's lamp lights its wall softly, in fine steps instead of rings.	Đèn trong Tủ game chiếu dịu lên vách sau theo từng nấc mịn thay vì thành vòng.
 Case sounds	Âm thanh hộp game
 Old-TV switch-on	Hiệu ứng bật TV cũ
@@ -4269,6 +4282,10 @@ The hints show A, B, X and Y as plain letters.	Gợi ý hiện A, B, X và Y d�
 The hints show A, B, X and Y on green, red, blue and yellow.	Gợi ý hiện A, B, X và Y trên nền xanh lá, đỏ, xanh dương và vàng.
 The hints show cross, circle, square and triangle.	Gợi ý hiện hình chéo, tròn, vuông và tam giác.
 Colours	Màu sắc
+Theme	Chủ đề
+80s, 90s and 2000s rooms	Phòng thập niên 80, 90 và 2000
+Put a full room behind your shelf in Settings › Look › Theme.	Đặt cả một căn phòng phía sau kệ của bạn trong Cài đặt › Giao diện › Chủ đề.
+Settings › Look › Theme	Cài đặt › Giao diện › Chủ đề
 Paper and walnut, the shelf's own colours.	Màu giấy và gỗ óc chó, tông màu nguyên bản của kệ game.
 Deep indigo with lilac, like a little cube of a console.	Chàm đậm pha tím hoa cà, như chiếc máy console hình khối nhỏ.
 Grey handheld plastic with its dark green.	Nhựa xám máy cầm tay cùng sắc xanh rêu đậm.
@@ -4282,8 +4299,7 @@ Look​	Giao diện
 Help & tools	Trợ giúp & công cụ
 Shelf, Cabinet, Minimal, Cards or Split, with a live preview.	Kệ game, Tủ game, Tối giản, Thẻ hoặc Chia đôi, có xem trước trực tiếp.
 Dark, Light, or Automatic by the time of day.	Tối, Sáng hoặc Tự động theo thời gian trong ngày.
-The colours of every page. Left/right: the next set.	Màu sắc của mọi trang. Trái/phải: đổi bộ màu.
-Retro's own colours: Cocoa and Pea. The 80s, 90s and 2000s rooms come with the Barlow style.	Màu riêng của Retro: Ca cao và Đậu Hà Lan. Phong cách Barlow có các phòng theo chủ đề thập niên 80, 90 và 2000.
+Pick a colour set or a full 80s, 90s or 2000s room. Left/right changes it.	Chọn bộ màu hoặc cả một căn phòng thập niên 80, 90 hay 2000. Trái/phải để đổi.
 Which systems are on Home. Their games stay either way.	Chọn hệ máy hiện trên Home. Game của các hệ máy đó vẫn được giữ nguyên.
 Full: selections glide. Reduced: only fades. Off: nothing moves.	Đầy đủ: mục chọn trượt mượt. Giảm: chỉ mờ chuyển. Tắt: không chuyển động.
 Which button confirms, and how the buttons look in the hints.	Nút nào dùng để xác nhận và cách hiển thị nút trong phần gợi ý.
@@ -5302,13 +5318,10 @@ This app can't be started. It may have been removed.	Không thể mở ứng d�
 Help	Trợ giúp
 Short answers to the usual questions. Choose a topic.	Câu trả lời ngắn cho các câu hỏi thường gặp. Chọn một chủ đề.
 Choose your games folder	Chọn thư mục game
-Settings › Choose your ROM folder: pick the folder with one folder per system (gba, snes, psx). Games stay where they are; nothing is copied.	Cài đặt › Chọn thư mục ROM: chọn thư mục chứa từng thư mục hệ máy (gba, snes, psx). Game giữ nguyên tại chỗ; không sao chép gì cả.
 In a game press Back or your handheld's Menu button. Continue, Save, Load, Options, Controls and Save & quit are in it. With a controller, A chooses and B continues.	Trong game, nhấn Quay lại hoặc nút Menu trên máy cầm tay. Trong đó có Tiếp tục, Lưu, Tải, Tùy chọn, Điều khiển và Lưu & thoát. Với tay cầm, A để chọn và B để tiếp tục.
 Save and keep playing	Lưu và chơi tiếp
 Save & quit keeps your place and the game's own saves. Next time the game is under Continue and starts where you stopped. Save and Load have eight slots.	Lưu & thoát giữ nguyên chỗ đang chơi và dữ liệu lưu trong game. Lần sau game nằm trong mục Tiếp tục và mở đúng chỗ bạn dừng. Lưu và Tải có tám ô.
 Copy of your saves	Bản sao dữ liệu lưu
-When a game ends, pocket-ui copies its saves into the folder pocket-ui saves in your games folder. It stays if the app is removed. Check: Settings › Save backup.	Khi kết thúc game, pocket-ui sao chép dữ liệu lưu vào thư mục pocket-ui saves trong thư mục game của bạn. Thư mục này vẫn còn nếu gỡ ứng dụng. Kiểm tra tại: Cài đặt › Sao lưu dữ liệu lưu.
-Settings › Plays with: for each system, A switches between pocket-ui's own player and an emulator app you installed (RetroArch, PPSSPP, DuckStation). Only installed apps appear.	Cài đặt › Chơi bằng: với từng hệ máy, nhấn A để chuyển giữa trình phát của pocket-ui và ứng dụng giả lập bạn đã cài (RetroArch, PPSSPP, DuckStation). Chỉ hiện các ứng dụng đã cài.
 Leave another emulator app	Thoát ứng dụng giả lập khác
 PS2, GameCube, Wii, 3DS and Xbox games open in their own app. Leave through its menu: ARMSX2 Close, Dolphin Exit Emulation, Azahar Close Game and OK, hakuX Exit.	Game PS2, GameCube, Wii, 3DS và Xbox mở bằng ứng dụng riêng. Thoát qua menu của ứng dụng: ARMSX2 chọn Close, Dolphin chọn Exit Emulation, Azahar chọn Close Game rồi OK, hakuX chọn Exit.
 Removes the sign-in key from this device.	Xóa khóa đăng nhập khỏi thiết bị này.
@@ -5320,7 +5333,6 @@ Couldn't reach RetroAchievements. Is this device online?	Không kết nối đư
 A CHD disc can't be identified. A CUE/BIN, ISO or M3U copy of it can	Không thể nhận diện đĩa CHD. Bản sao dạng CUE/BIN, ISO hoặc M3U thì được
 Earn achievements in the games pocket-ui plays itself.	Mở khóa thành tựu trong các game do pocket-ui tự chạy.
 Your password is sent once and never kept.	Mật khẩu của bạn chỉ gửi một lần và không bao giờ lưu.
-Settings › Report a problem: Share sends one text with your device and logs to a chat or mail, Copy puts it on the clipboard for a GitHub issue or a mail to robby@robbyczesany.com. Nothing goes out by itself.	Cài đặt › Báo lỗi: Chia sẻ gửi một đoạn văn bản gồm thông tin thiết bị và nhật ký qua ứng dụng nhắn tin hoặc email, Sao chép đưa vào bộ nhớ tạm để tạo issue trên GitHub hoặc gửi email tới robby@robbyczesany.com. Không có gì tự động gửi đi.
 The extra systems can't be downloaded yet. Try again later; every system already in the app works as it is.	Hiện chưa thể tải các hệ máy bổ sung. Hãy thử lại sau; mọi hệ máy có sẵn trong ứng dụng vẫn hoạt động bình thường.
 The download server isn't answering right now. Try again later.	Máy chủ tải về hiện không phản hồi. Hãy thử lại sau.
 {s} can't start yet: {s2} needs a BIOS file ({s3} or {s4}). Drop one into roms/bios and try again.	{s} chưa thể chạy: {s2} cần tệp BIOS ({s3} hoặc {s4}). Chép một tệp vào roms/bios rồi thử lại.
@@ -5348,7 +5360,6 @@ Jet Black	Đen tuyền
 View	Chế độ xem
 Mobile	Di động
 Handheld	Máy cầm tay
-Handheld: these pages, for the built-in pad. Mobile: touch pages and a folder you pick.	Máy cầm tay: giao diện này, cho tay cầm tích hợp. Di động: giao diện cảm ứng và thư mục bạn chọn.
 Drop your games in this device's ROMs folder, one per system: ROMs/gba, ROMs/snes, ROMs/psx, etc.	Chép game vào thư mục ROMs của thiết bị, mỗi hệ máy một thư mục: ROMs/gba, ROMs/snes, ROMs/psx, v.v.
 Re-run setup for language, games and look. Your games and saves stay safe.	Chạy lại thiết lập ngôn ngữ, trò chơi và giao diện. Game và dữ liệu lưu vẫn an toàn.
 Version, games, free space and battery.	Phiên bản, trò chơi, dung lượng trống và pin.
@@ -5600,6 +5611,29 @@ In RomM: your profile › Client API Tokens › Pair. The code works once, for 5
 The address you open RomM at in a browser, e.g. 192.0.2.10:8080 or romm.example.com.	Địa chỉ bạn dùng để mở RomM trên trình duyệt, ví dụ: 192.0.2.10:8080 hoặc romm.example.com.
 Read the list of games on the server again.	Đọc lại danh sách game trên máy chủ.
 Unlinks this server. Games already downloaded stay on your SD card.	Hủy liên kết máy chủ này. Các game đã tải vẫn giữ trên thẻ SD.
+Box art for	Ảnh bìa cho
+Press A again to delete	Nhấn A lần nữa để xóa
+Delete art of other games	Xóa ảnh của game khác
+All ({n})	Tất cả ({n})
+Downloaded ({n})	Đã tải ({n})
+Downloaded	Đã tải
+Downloaded games	Game đã tải
+Only games on this Pocket are on the shelf. All shows every RomM game.	Chỉ game có trên Pocket này mới nằm trên kệ. Tất cả sẽ hiện mọi game RomM.
+Every RomM game is on the shelf and downloads when you start it.	Mọi game RomM đều nằm trên kệ và được tải khi bạn mở.
+RomM games	Game RomM
+All RomM	Cả RomM
+Search all RomM games	Tìm mọi game RomM
+Every game here and on RomM is searched, {n} in all. Small typos are fine.	Tìm trong toàn bộ {n} game ở đây và trên RomM. Gõ sai vài ký tự vẫn tìm được.
+Box art comes only for games on this Pocket.	Chỉ game có trên Pocket này mới có ảnh bìa.
+Box art for every RomM game. Takes SD card space.	Ảnh bìa cho mọi game RomM. Tốn dung lượng thẻ SD.
+Deletes pictures of RomM games not on this Pocket.	Xóa ảnh của các game RomM không có trên Pocket này.
+Delete {s} of pictures?	Xóa {s} hình ảnh?
+Delete {s} of pictures? Press A again; B keeps them.	Xóa {s} hình ảnh? Bấm A lần nữa; bấm B để giữ.
+Box art and pictures of 1 RomM game that isn't on this Pocket. They come back when you open its card. Your own covers stay.	Ảnh bìa và hình ảnh của 1 game RomM không có trên Pocket này. Ảnh sẽ trở lại khi bạn mở thẻ của game. Ảnh bìa bạn tự thêm vẫn được giữ.
+Box art and pictures of {n} RomM games that aren't on this Pocket. They come back when you open a card. Your own covers stay.	Ảnh bìa và hình ảnh của {n} game RomM không có trên Pocket này. Ảnh sẽ trở lại khi bạn mở thẻ game. Ảnh bìa bạn tự thêm vẫn được giữ.
+Your RomM list has {n} games, so box art comes only for the ones on this Pocket. Change it under Box art for.	Danh sách RomM của bạn có {n} game, nên chỉ game trên Pocket này mới có ảnh bìa. Đổi ở mục Ảnh bìa cho.
+Deleted {s} of pictures.	Đã xóa {s} hình ảnh.
+Deleting pictures	Đang xóa hình ảnh
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	Game trên máy chủ RomM của bạn, đặt ngay trên kệ. Mỗi game sẽ tải ở lần mở đầu tiên.
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	Không kết nối được máy chủ RomM. Kiểm tra Wi-Fi và xem máy chủ có đang bật không.
 That address answers, but not as a RomM server. Check the address.	Địa chỉ đó có phản hồi nhưng không phải máy chủ RomM. Hãy kiểm tra lại địa chỉ.
@@ -6098,10 +6132,9 @@ Battery empty	Hết pin
 Battery empty. Connect the charger.	Hết pin. Hãy cắm sạc.
 Battery empty ({n}%). Connect the charger.	Hết pin ({n}%). Hãy cắm sạc.
 Read your games	Đọc game của bạn
-The Handheld view reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	Giao diện cầm tay đọc game thẳng từ thư mục ROMs (ví dụ ROMs/gba, ROMs/snes). Vì vậy Android cần quyền truy cập mọi tệp. pocket-ui chỉ đọc game và hình ảnh ở đó.
-Without this access, use the Mobile view: there you pick a folder.	Không có quyền này, hãy dùng giao diện di động: ở đó bạn chọn một thư mục.
+pocket-ui reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	pocket-ui đọc game thẳng từ thư mục ROMs (ví dụ ROMs/gba, ROMs/snes). Vì vậy Android cần quyền truy cập mọi tệp. pocket-ui chỉ đọc game và hình ảnh ở đó.
+Prefer not to allow all files? Press X to pick just your games folder.	Không muốn cho truy cập mọi tệp? Nhấn X để chỉ chọn thư mục game của bạn.
 Allow access	Cho phép truy cập
-Mobile view	Giao diện di động
 # Settings › System › Android extras (src/android_extras.rs) and the pause menu over other emulator apps (PadWatch.java)
 Android extras	Tiện ích Android
 Optional: more of Android with Shizuku, a one-time ADB grant or root. Nothing changes until you set it up.	Tùy chọn: dùng thêm Android với Shizuku, quyền ADB một lần hoặc root. Không có gì thay đổi cho đến khi bạn thiết lập.
@@ -6323,6 +6356,7 @@ Couldn't reach ScreenScraper. Try again later.	Không kết nối được với
 
 # ScreenScraper's row (src/setup.rs, src/app_screenscraper.rs)
 No account needed. Signing in (X) raises the daily limit.	Không cần tài khoản. Đăng nhập (X) để tăng giới hạn mỗi ngày.
+Paused while Pictures is Off.	Tạm dừng khi Hình ảnh đang Tắt.
 A free account from screenscraper.fr. Your password stays on this handheld.	Tài khoản miễn phí từ screenscraper.fr. Mật khẩu chỉ lưu trên máy cầm tay này.
 Signed in as {s}.	Đã đăng nhập với tên {s}.
 Today: {n} of {m} lookups.	Hôm nay: {n}/{m} lượt tra cứu.
@@ -6491,11 +6525,28 @@ Your saves now sync with RomM · {s}	Dữ liệu lưu giờ đồng bộ với R
 Save from RomM · {s} ({s2})	Dữ liệu lưu từ RomM · {s} ({s2})
 Save from RomM · {s}	Dữ liệu lưu từ RomM · {s}
 Save sent to RomM · {s}	Đã gửi dữ liệu lưu lên RomM · {s}
+Continue from RomM · {s}	Tiếp tục từ RomM · {s}
+Save and Continue sent to RomM · {s}	Đã gửi dữ liệu lưu và điểm Tiếp tục lên RomM · {s}
+Continue sent to RomM · {s}	Đã gửi điểm Tiếp tục lên RomM · {s}
 Saves synced just now	Vừa đồng bộ dữ liệu lưu
 Saves synced {n} min ago	Đã đồng bộ dữ liệu lưu {n} phút trước
 Saves synced {n} h ago	Đã đồng bộ dữ liệu lưu {n} giờ trước
 Saves synced {n} days ago	Đã đồng bộ dữ liệu lưu {n} ngày trước
 Pair again by QR code to sync saves (RomM 5.0 and newer).	Ghép đôi lại bằng mã QR để đồng bộ dữ liệu lưu (RomM 5.0 trở lên).
+Download BIOS files	Tải file BIOS
+Gets missing BIOS files from RomM. Files already here are never replaced.	Tải các file BIOS còn thiếu từ RomM. File đã có sẽ không bao giờ bị thay.
+Pair again by QR code to download BIOS files (RomM 5.0 and newer).	Ghép đôi lại bằng mã QR để tải file BIOS (RomM 5.0 trở lên).
+Downloading BIOS files	Đang tải file BIOS
+Downloading BIOS files{s}	Đang tải file BIOS{s}
+1 BIOS file downloaded.	Đã tải 1 file BIOS.
+{n} BIOS files downloaded.	Đã tải {n} file BIOS.
+All BIOS files are already on this Pocket.	Pocket này đã có đủ mọi file BIOS.
+RomM has no BIOS files for the systems this Pocket plays.	RomM không có file BIOS cho các hệ máy của Pocket này.
+1 BIOS file couldn't be downloaded. Try again later.	Không tải được 1 file BIOS. Hãy thử lại sau.
+{n} BIOS files couldn't be downloaded. Try again later.	Không tải được {n} file BIOS. Hãy thử lại sau.
+A BIOS file didn't download. Try again later.	Một file BIOS chưa tải được. Hãy thử lại sau.
+This pairing can't download BIOS files. Pair again by QR code to allow it.	Lần ghép đôi này không được tải file BIOS. Ghép đôi lại bằng mã QR để cho phép.
+Not enough free space for the BIOS files: {s} more needed.	Không đủ dung lượng trống cho file BIOS: cần thêm {s}.
 Saves of RomM games sync with every Pocket paired with it.	Dữ liệu lưu của game RomM đồng bộ với mọi Pocket đã ghép đôi.
 Off: your saves stay on this Pocket.	Tắt: dữ liệu lưu chỉ ở trên Pocket này.
 Saves sync with RomM after you play. Switch it off above anytime.	Dữ liệu lưu sẽ đồng bộ với RomM sau khi bạn chơi. Có thể tắt ở trên bất cứ lúc nào.
@@ -6646,7 +6697,7 @@ How the buttons look in the hints, and where A sits in games.	Cách các nút hi
 Back from the emulator app after a few seconds. If the game didn't start there, open that app once and finish its setup (BIOS, games folder), or choose another emulator on the game's Runs on page.	Quay lại từ ứng dụng trình giả lập sau vài giây. Nếu trò chơi không khởi động ở đó, hãy mở ứng dụng đó một lần và hoàn tất thiết lập (BIOS, thư mục trò chơi), hoặc chọn trình giả lập khác ở trang Chạy bằng của game.
 {s} didn't start: another game is still on its way to its emulator app. Try again in a moment.	{s} không khởi động: một game khác vẫn đang được chuyển sang ứng dụng trình giả lập của nó. Hãy thử lại sau giây lát.
 The TV fits your console	TV hợp với máy của bạn
-In the Cabinet look, 80s, 90s and 2000s games each get a TV of their time.	Ở giao diện Tủ game, game thập niên 80, 90 và 2000 mỗi loại có một chiếc TV đúng thời của nó.
+In the Cabinet look, the TV matches your console's era.	Ở giao diện Tủ game, TV hợp với thời của máy chơi game.
 Search from the top shelf	Tìm từ kệ trên cùng
 In the Cabinet look, press Up on the top shelf to search.	Ở giao diện Tủ game, nhấn Lên ở kệ trên cùng để tìm.
 Home: Up on the top shelf	Home: Lên ở kệ trên cùng
@@ -6666,14 +6717,14 @@ The size the menus were made for.	Cỡ chữ mà menu được thiết kế.
 Bigger menus and game info, easier to read.	Menu và thông tin game to hơn, dễ đọc hơn.
 larger text	chữ lớn hơn
 Game Boy Advance runs lighter	Game Boy Advance chạy nhẹ hơn
-A lighter emulator with the same picture and saves. Switch back in Settings › Games › Emulators.	Trình giả lập nhẹ hơn, cùng hình ảnh và bản lưu. Đổi lại trong Cài đặt › Trò chơi › Trình giả lập.
+Lighter than mGBA, with the same picture and in-game saves.	Nhẹ hơn mGBA, cùng hình ảnh và lưu trong game.
 Settings › Look › Text size	Cài đặt › Giao diện › Cỡ chữ
 Settings › Look › Layout › Cabinet	Cài đặt › Giao diện › Bố cục › Tủ game
 Settings › Games › Emulators › Game Boy Advance	Cài đặt › Trò chơi › Trình giả lập › Game Boy Advance
 Old computer games start on disk	Game máy tính cũ mở bằng đĩa mềm
-DOS, Amiga and C64 floppies go into the drive, ZX Spectrum tapes into the deck.	Đĩa mềm DOS, Amiga, C64 trượt vào ổ đĩa, còn băng ZX Spectrum vào hộc băng.
+Disks slide into the drive, ZX Spectrum tapes into the deck.	Đĩa mềm trượt vào ổ đĩa, băng ZX Spectrum vào hộc băng.
 Settings › Look › Game start animation	Cài đặt › Giao diện › Hiệu ứng vào game
-Text now reads the same size on every handheld. Pick the size you like.	Giờ chữ có cùng cỡ trên mọi máy cầm tay. Chọn cỡ bạn thích.
+Text is now the same size on every handheld. Want it bigger? Choose Large.	Giờ chữ có cùng cỡ trên mọi máy cầm tay. Muốn to hơn? Chọn Lớn.
 Your saves live in the app's own folder. Settings › System › Save backup puts them into one file you can keep.	Dữ liệu lưu nằm trong thư mục riêng của ứng dụng. Cài đặt › Hệ thống › Sao lưu dữ liệu lưu gom chúng vào một tệp bạn có thể giữ lại.
 Back to pocket-ui's default emulator and settings for this console and this game.	Trở về trình giả lập và cài đặt mặc định của pocket-ui cho máy này và trò chơi này.
 Copy them into the bios folder in your ROMs folder (ROMs/bios).	Hãy chép chúng vào thư mục bios trong thư mục ROMs của bạn (ROMs/bios).
@@ -6693,7 +6744,7 @@ Boot screens, shelf space, RomM and Android extras.	Màn hình khởi động, k
 Screen colour, controllers, boot screens, shelf space and RomM.	Màu màn hình, tay cầm, màn hình khởi động, khoảng trống kệ và RomM.
 Sleep is off for testing.	Chế độ ngủ đang tắt để kiểm thử.
 Your year on pocket-ui	Năm của bạn trên pocket-ui
-Your year in review as cards on your own shelf, with posters to share. In Curator.	Nhìn lại năm qua bằng các thẻ trên kệ của bạn, kèm poster để chia sẻ. Trong Curator.
+Your year in review, card by card, in Curator.	Nhìn lại năm qua qua từng thẻ, trong Curator.
 pocket-ui's licence and each emulator's, with where its source is.	Giấy phép của pocket-ui và của từng trình giả lập, kèm nơi có mã nguồn.
 80s	Thập niên 80
 90s	Thập niên 90
@@ -6727,7 +6778,7 @@ Pause a game, or open quick settings on the shelf.	Tạm dừng game, hoặc m�
 Pause a game, or open quick settings on the shelf. Back pauses too.	Tạm dừng game, hoặc mở cài đặt nhanh trên kệ. Nút Quay lại cũng tạm dừng được.
 Quick-save (R1) and quick-load (L1) in a game.	Lưu nhanh (R1) và tải nhanh (L1) trong game.
 Change brightness on the shelf and in a game.	Chỉnh độ sáng trên kệ và trong game.
-Recent games: hop straight between games.	Chơi gần đây: chuyển nhanh giữa các game.
+Search your games. Hold it for Recent games.	Tìm game. Giữ để mở Chơi gần đây.
 Star or unstar a game for Favourites.	Gắn hoặc bỏ dấu sao Yêu thích cho game.
 Game card and details, or a console's page on Home.	Thẻ thông tin và chi tiết game, hoặc trang hệ máy ở Màn hình chính.
 Jump by starting letter.	Nhảy nhanh theo chữ cái đầu.
@@ -6773,3 +6824,34 @@ Couldn't load where you quit, and the card is too full to keep that moment and s
 Settings › Look › Seasons	Cài đặt › Giao diện › Mùa
 Settings › Look › Cozy extras › Soft lamp light	Cài đặt › Giao diện › Tiện ích ấm cúng › Ánh đèn dịu
 Settings › Look › Cozy extras	Cài đặt › Giao diện › Tiện ích ấm cúng
+Pick a folder	Chọn thư mục
+Pick a folder…	Chọn thư mục…
+Your games are somewhere else? Pick their folder with Android's picker. Your files stay put.	Game của bạn ở chỗ khác? Chọn thư mục của chúng bằng trình chọn của Android. Tệp giữ nguyên tại chỗ.
+Choose any folder on this device	Chọn bất kỳ thư mục nào trên thiết bị này
+All apps	Tất cả ứng dụng
+Put on shelf	Đặt lên kệ
+Take off shelf	Lấy khỏi kệ
+No other apps found on this device.	Không tìm thấy ứng dụng nào khác trên thiết bị này.
+No app has that name. B clears what you typed.	Không có ứng dụng nào tên như vậy. B xóa nội dung bạn đã gõ.
+Every app on this device, to open with the pad. Y puts one on the Ports & apps shelf.	Mọi ứng dụng trên thiết bị này, mở bằng tay cầm. Y đặt một ứng dụng lên kệ Ports & apps.
+Clear search	Xóa tìm kiếm
+This change couldn't be saved. Try again in a moment.	Không lưu được thay đổi này. Hãy thử lại sau giây lát.
+Picture first	Ưu tiên hình
+Game Boy model	Mẫu Game Boy
+Which Game Boy the Console frame draws.	Khung Hệ máy vẽ mẫu Game Boy nào.
+The console the game ran on, all around the game, with its name.	Hệ máy của game bao quanh hình, kèm tên máy.
+The game as big as it gets; the console's colours and name fill the edges.	Game to hết cỡ; màu và tên hệ máy lấp phần viền.
+Frames that look like your console	Khung trông như hệ máy của bạn
+Options › Picture › Screen frame	Tùy chọn › Hình ảnh › Khung màn hình
+Pick Console or Picture first under Screen frame.	Chọn Hệ máy hoặc Ưu tiên hình ở Khung màn hình.
+Start with the standard look	Khởi động với giao diện chuẩn
+Switch from Easy to the Shelf look and start. Everything else stays as it is.	Chuyển từ Đơn giản sang giao diện Kệ game rồi khởi động. Mọi thứ khác giữ nguyên.
+Couldn't change the look: {s}	Không thể đổi giao diện: {s}
+Open ROCKNIX's menu…	Mở menu ROCKNIX…
+Installed from RomM · {s}	Đã cài đặt từ RomM · {s}
+Couldn't install from RomM · {s}	Không thể cài đặt từ RomM · {s}
+Couldn't install a game from RomM	Không thể cài đặt trò chơi từ RomM
+SELECT now opens Search	SELECT giờ mở Tìm kiếm
+Press SELECT on any shelf to find a game by name. Hold it for Recent games.	Nhấn SELECT trên kệ bất kỳ để tìm game theo tên. Giữ để mở Chơi gần đây.
+SELECT on any shelf	SELECT trên kệ bất kỳ
+Search your games, with a press or a hold.	Tìm game, nhấn hay giữ đều được.

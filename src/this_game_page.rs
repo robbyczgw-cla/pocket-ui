@@ -31,6 +31,9 @@ pub struct Subject {
     /// What plays the game now ("mGBA in RetroArch"), and whether that is pocket-core.
     pub runs_on: String,
     pub on_pocket_core: bool,
+    /// pocket-core's core for it ("dsperate", "melondsds"): Picture leaves out what that core has no use for (Resolution for
+    /// a DS game in melonDS DS, `GameSettings::core`). Empty when another emulator plays it.
+    pub core: String,
     /// The standalone emulator that plays it (PS2, GameCube, Wii, 3DS, Xbox): its rows come from `emu_settings`.
     pub emu: Option<Emu>,
 }
@@ -110,7 +113,10 @@ fn runs_on_words() -> &'static str {
 
 impl ThisGamePage {
     pub fn new(subject: Subject, data_dir: &Path, files: Files) -> ThisGamePage {
-        let settings = subject.hosted.then(|| GameSettings::load(data_dir, &subject.system, &subject.rom));
+        let mut settings = subject.hosted.then(|| GameSettings::load(data_dir, &subject.system, &subject.rom));
+        if let Some(s) = settings.as_mut() {
+            s.core = subject.on_pocket_core.then(|| subject.core.clone()).filter(|c| !c.is_empty());
+        }
         let controls = settings.as_ref().map(|s| EmuMenu::offline(&subject.system, s));
         let standalone = subject.emu.and_then(|e| Menu::for_game(e, &subject.system, &subject.rom, None, &files));
         ThisGamePage { subject, data_dir: data_dir.to_path_buf(), files, settings, controls, standalone, sel: 0, mode: Mode::List, note: None, rev: 0 }
@@ -277,12 +283,16 @@ impl ThisGamePage {
 
     /// "Runs on" changed while the page was open (the App asks on each paint): the note and the standalone emulator's
     /// rows follow the new runner, so a game moved off PPSSPP never shows PPSSPP's rows or names it.
-    pub fn set_runner(&mut self, runs_on: String, on_pocket_core: bool, emu: Option<Emu>) {
-        if runs_on == self.subject.runs_on && on_pocket_core == self.subject.on_pocket_core {
+    pub fn set_runner(&mut self, runs_on: String, on_pocket_core: bool, core: String, emu: Option<Emu>) {
+        if runs_on == self.subject.runs_on && on_pocket_core == self.subject.on_pocket_core && core == self.subject.core {
             return;
         }
         self.subject.runs_on = runs_on;
         self.subject.on_pocket_core = on_pocket_core;
+        if let Some(s) = self.settings.as_mut() {
+            s.core = on_pocket_core.then(|| core.clone()).filter(|c| !c.is_empty());
+        }
+        self.subject.core = core;
         self.subject.emu = emu;
         self.standalone = emu.and_then(|e| Menu::for_game(e, &self.subject.system, &self.subject.rom, None, &self.files));
         self.sel = self.sel.min(self.rows().len() - 1);
@@ -424,7 +434,10 @@ impl ThisGamePage {
                     }
                 }
             }
-            Row::Controls if ok => self.mode = Mode::Controls(0),
+            Row::Controls if ok => {
+                if let Some(c) = self.controls.as_mut() { c.controls_opened(); }
+                self.mode = Mode::Controls(0);
+            }
             Row::Controls => {}
             Row::RunsOn if ok => return Action::RunsOn,
             Row::RunsOn => {}
@@ -506,8 +519,25 @@ mod tests {
             hosted,
             runs_on: if on_core { "mGBA on pocket-core".into() } else { "mGBA in RetroArch".into() },
             on_pocket_core: on_core,
+            core: if on_core { "mgba".into() } else { String::new() },
             emu: None,
         }
+    }
+
+    /// Picture leaves out what the game's core has no use for (Resolution for a DS game in melonDS DS): the page hands the
+    /// runner's core to the settings, also when Runs on changes while it is open; another emulator has none.
+    #[test]
+    fn the_picture_rows_know_the_core_that_plays_the_game() {
+        let dir = crate::testutil::TestDir::new("this-game-core");
+        let files = || Files { system_cfg: dir.join("system.cfg"), root: dir.to_path_buf() };
+        let mut s = subject("nds", true, true);
+        s.core = "melondsds".into();
+        let mut p = ThisGamePage::new(s, &dir, files());
+        assert_eq!(p.settings.as_ref().unwrap().core.as_deref(), Some("melondsds"));
+        p.set_runner("DSperate on pocket-core".into(), true, "dsperate".into(), None);
+        assert_eq!(p.settings.as_ref().unwrap().core.as_deref(), Some("dsperate"));
+        p.set_runner("melonDS".into(), false, String::new(), None);
+        assert_eq!(p.settings.as_ref().unwrap().core, None, "another emulator: no core of pocket-core's");
     }
 
     fn page(dir: &Path, system: &str) -> ThisGamePage {
@@ -663,7 +693,7 @@ mod tests {
         // Runs on moves it off PPSSPP while the page is open: no PPSSPP rows, and the note doesn't name it.
         let mut p = ThisGamePage::new(psp(Some(Emu::OptionsOnly(crate::standalone::OptionsOnly::Ppsspp))), &dir, files());
         p.sel = p.rows().len() - 1;
-        p.set_runner("PPSSPP in RetroArch".into(), false, None);
+        p.set_runner("PPSSPP in RetroArch".into(), false, String::new(), None);
         assert!(!p.rows().iter().any(|r| matches!(r, Row::Standalone(_))), "{:?}", p.rows());
         let note = p.footer().unwrap();
         assert!(note.contains("another emulator") && !note.contains("PPSSPP"), "{note}");

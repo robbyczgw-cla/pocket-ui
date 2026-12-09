@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn ds_actions_are_reachable_in_controls_and_round_trip_through_settings() {
         use crate::controls::{ControlsPage, ControlsChange, MENU_ORDER, KEY_PREFIX};
-        let mut page = ControlsPage { system: "nds".into(), mapping: Mapping::defaults_on("nds", false), targets: Vec::new() };
+        let mut page = ControlsPage { system: "nds".into(), mapping: Mapping::defaults_on("nds", false), targets: Vec::new(), browse: None };
         assert!(page.rows().iter().any(|r| r.0 == "L2" && r.1 == "Stylus mode"));
         assert!(page.rows().iter().any(|r| r.0 == "R2" && r.1 == "Screen layout"));
         let select = page.stick_rows() + MENU_ORDER.iter().position(|i| *i == 2).unwrap();

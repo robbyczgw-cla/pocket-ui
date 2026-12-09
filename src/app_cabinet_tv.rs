@@ -970,7 +970,9 @@ impl App {
                 let v = pocket_ui::video::VideoSettings::load(&data_dir, &system, &rom);
                 let turns = v.orientation.turns() & 3;
                 let src = pocket_ui::launch_picture::Source::Resume(PathBuf::new());
-                let r = pocket_ui::launch_picture::placement(&src, &system, img.w, img.h, Some((v.scaling, turns)), view.0, view.1);
+                let frames = pocket_ui::bezel::frame_dirs(&data_dir, &pocket_ui::hostsys::bios_dir());
+                let placing = v.placing_on(&system, &frames, view);
+                let r = pocket_ui::launch_picture::placement(&src, &system, img.w, img.h, Some((placing, turns)), view.0, view.1);
                 let img = if turns != 0 {
                     let (w, h, px) = pocket_ui::video::turn_pixels(img.w, img.h, &img.px, turns);
                     pocket_ui::image::Image { w, h, px }

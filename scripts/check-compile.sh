@@ -21,7 +21,7 @@ fi
 # Check only configurations this tree still ships. A branch may remove a
 # platform (and its check-platforms argument) while another train is in flight.
 parts=
-if [ -f android/Cargo.toml ] || [ -f android/player/Cargo.toml ]; then parts=android; fi
+if [ -f android/player/Cargo.toml ]; then parts=android; fi
 if [ -n "$parts" ] && [ -f scripts/check-platforms.sh ]; then
     stage=platforms
     sh scripts/check-platforms.sh $parts

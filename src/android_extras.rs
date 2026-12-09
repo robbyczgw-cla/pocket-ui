@@ -914,8 +914,8 @@ mod tests {
         // An F-key meant for an emulator that reaches pocket-ui's own windows does nothing (Android 13 can
         // deliver it elsewhere): the player and the shelf drop it before anything else sees it, and the native views map none.
         let player = include_str!("../android/java/xyz/pocketui/app/PlayerActivity.java");
-        let pocket = include_str!("../android/java/xyz/pocketui/app/PocketActivity.java");
-        for (name, java) in [("PlayerActivity", player), ("PocketActivity", pocket)] {
+        let pocket = include_str!("../android/java/xyz/pocketui/app/PocketBase.java");
+        for (name, java) in [("PlayerActivity", player), ("PocketBase", pocket)] {
             let at = java.find("public boolean dispatchKeyEvent(KeyEvent event)").unwrap_or_else(|| panic!("{name} dispatchKeyEvent"));
             let body = &java[at..];
             let guard = body.find("EmulatorKeys.strayEmulatorKey(").unwrap_or_else(|| panic!("{name} drops stray F-keys"));
@@ -925,26 +925,18 @@ mod tests {
         for code in 131..=142 {
             assert_eq!(crate::pad::android::button(code), None, "Android key {code} (an F-key) is no pad button");
         }
-        // Both native views drop F1 to F12 before anything else in their key arm (the Mobile
-        // view's "any key" steps, skipping a start or the way back and leaving touch mode, ran before any mapping).
-        let mobile = include_str!("../android/src/lib.rs");
+        // The native view drops F1 to F12 before anything else in its key arm.
         let handheld = include_str!("../android/handheld/app_android.rs");
-        // The same filter in both views: all twelve F-keys and Android's raw codes 131 to 142, nothing else.
+        // The filter: all twelve F-keys and Android's raw codes 131 to 142, nothing else.
         let filter = |src: &str| -> String {
             let at = src.find("fn emulator_f_key(key: &PhysicalKey) -> bool {").expect("emulator_f_key");
             src[at..at + src[at..].find("\n}\n").unwrap()].to_string()
         };
-        assert_eq!(filter(mobile), filter(handheld), "the two views' F-key filters differ");
-        let f = filter(mobile);
+        let f = filter(handheld);
         for n in 1..=12 {
             assert!(f.contains(&format!("KeyCode::F{n} ")) || f.contains(&format!("KeyCode::F{n}\n")), "F{n} is filtered");
         }
         assert!(f.contains("NativeKeyCode::Android(131..=142)") && !f.contains("F13"), "Android's F-key codes, no more");
-        let arm = mobile.find("WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed =>").expect("mobile key arm");
-        let guard = mobile[arm..].find("emulator_f_key(&event.physical_key)").expect("mobile drops F-keys");
-        for step in ["skip_insert()", "skip_eject()", "touch_mode = false"] {
-            assert!(guard < mobile[arm..].find(step).unwrap(), "mobile: the F-key guard comes before {step}");
-        }
         let arm = handheld.find("WindowEvent::KeyboardInput { event: KeyEvent { physical_key, state, repeat, .. }, .. } =>").expect("handheld key arm");
         let guard = handheld[arm..].find("emulator_f_key(physical_key)").expect("handheld drops F-keys");
         assert!(guard < handheld[arm..].find("let button = match").unwrap(), "handheld: the guard comes first");

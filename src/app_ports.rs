@@ -61,7 +61,14 @@ impl App {
         for (i, line) in lines.iter().enumerate() {
             self.text.draw(c, face, 28, super::MARGIN, 350 + dy + clear + i as i32 * pocket_ui::type_scale::line(28, 12), pocket_ui::palette::pal().dust, line);
         }
-        if with_hints { self.paint_hint_row(c, &[("A", if card { "Open" } else { "Get PortMaster" }), ("B", "Back")]); }
+        if with_hints {
+            // SELECT opens the search here as on every shelf (`select_key`).
+            let mut hints = vec![("A", if card { "Open" } else { "Get PortMaster" }), ("B", "Back")];
+            if self.search_works() {
+                hints.push(("SELECT", "Search"));
+            }
+            self.paint_hint_row(c, &hints);
+        }
     }
 
     pub(crate) fn empty_ports_snapshot(&mut self, state: &str) -> bool {

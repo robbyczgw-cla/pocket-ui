@@ -12,6 +12,10 @@ pocket-ui/{s} ({s}){s} rcheevos/{s}
 raRequest
 raDownload
 
+# src/achievements/rocknix.rs
+Enabled = False
+the RetroAchievements mark
+
 # src/achievements/offline.rs
 When
 Success
@@ -937,6 +941,7 @@ no EGL config
 Advance Wars.gba
 Super Metroid.sfc
 Super Mario 64 (USA).z64
+Mario Kart DS (USA).nds
 gpu picture: {s} ms mean, median {s}, p99 {s} ({s} passes)
 video: no timer queries on this GL ({s}), GPU timing is off
 
@@ -1167,8 +1172,22 @@ wlan0 not ready yet
 NAME,UUID,TYPE
 what the network programs said (Wi-Fi, Tailscale) and the names of the saved networks
 
-# src/hakux.rs, src/pixel_standalone.rs: RetroArch's core-options file and network commands, a log line
-hakux_render_scale = "{s}"\nhakux_crop_overscan = "enabled"\nhakux_screen_format = "normal"\nhakux_language = "english"\nhakux_video_region = "auto"
+# src/hakux.rs, src/pixel_standalone.rs: RetroArch's core-options file, the core's .info keys and network commands, log
+# lines (why a state file was refused)
+hakux_render_scale = "{s}"\nhakux_crop_overscan = "enabled"\nhakux_screen_format = "normal"\nhakux_language = "english"\nhakux_video_region = "auto"\nhakux_network = "disabled"\nhakux_console_ram = "64"\nhakux_ram_patch = "disabled"
+savestate = "true"
+savestate_features = "basic"
+savestate = "true"\nsavestate_features = "basic"
+can't be opened
+can't be read
+too short
+not a RetroArch state
+no core block first
+not a hakuX-lr state
+the core's part is cut short
+its length doesn't add up
+cut short
+no end block
 SAVE_STATE_SLOT {s}
 LOAD_STATE_SLOT {s}
 hakuX has no settings pocket-ui reads (Pixel Path)
@@ -1194,6 +1213,7 @@ Activity not ready
 null JavaVM
 null Activity
 dataPath
+displayDensity
 speakerState
 localAudioOutput
 volumeState
@@ -2087,6 +2107,10 @@ the sync record was written by a newer pocket-ui
 # src/app_romm.rs: why the shelf is read again (the log); src/romm_page.rs: a part of "{n} games in 1 system"
 RomM unpaired
 RomM list read
+RomM show games
+RomM box art for all games
+RomM games on the card known
+a RomM game downloaded
 1 system
 
 bsnes_mode7_wsMode
@@ -2094,6 +2118,7 @@ bsnes_mode7_wsMode
 # src/android_first_start.rs and its tests (18.11.2026): bridge names, log lines, test data
 openPage
 games folder added
+test door
 {"apps": {"dolphin": [{"p": "org.dolphinemu.dolphinemu", "l": "Dolphin"}]}}
 Step {s} of 4
 • Emulator apps · Dolphin
@@ -2123,6 +2148,7 @@ httpDownload
 # src/app_crate.rs: the physics check's names of things and moments (`scene_check`), never painted
 the floor
 a box's floor
+{s}: a box at {s}..{s} is cut by the edge of the view {s}..{s}
 box {s}
 the selected case, up out of its box
 in the hand, from the crate to the shelf
@@ -2561,6 +2587,18 @@ an older save restore is waiting to finish
 the backup folder can't be synced: {s}
 the save changed meanwhile
 RomM keeps another version of this save on top
+no place for its moments
+the Continue changed since
+{s} bytes, more than a Continue that syncs
+the Continue doesn't read back
+RomM takes no states here ({s})
+RomM keeps no labels on states ({s})
+stateFile
+the game's file can't be read
+pocket-ui state
+pocket-ui save
+the Continue couldn't be written to the card
+the Continue didn't read back as written
 Final Quest.cue
 Pocket CD Demo.cue
 {s}: {s} differs from what was written
@@ -2598,6 +2636,7 @@ focus output {s}
 pocket-ui game info
 DSI-2
 DSI-1
+HDMI-A-1
 Goodix Capacitive TouchScreen
 top and bottom must be different outputs and backlights
 no mode
@@ -2635,6 +2674,13 @@ restart code {s}: {s}, {s}, {s}
 # src/armsx2_launch.rs
 armsx2-qt -bigpicture -fullscreen
 armsx2-qt -batch -nogui -fullscreen
+{s} ∕ {s}
+not a folder
+all apps
+all apps opened
+chooseFolderAt
+{s}/{s} ∕ {s}/{s}
+{s}/{s} ∕ {s} ∕ {s}/{s}
 # The Brick's word swap: words around "Pocket" in names it keeps (i18n::BRICK_KEEPS_BEFORE/AFTER), matched, never painted.
 MINILOONG
 Monsters
@@ -2646,3 +2692,17 @@ Demo
 Fighter
 Color
 Gamepad
+
+# src/romm_installs.rs: why an install from RomM's web page didn't work, sent to RomM for its own notification (RomM shows it
+# as it is), never painted here.
+Not enough free space on the card: {s} more is needed.
+RomM no longer has this game's file.
+The download came out the wrong size.
+The game can't be written to the card.
+This account may not download the game.
+RomM answered with an error ({s}).
+The download kept breaking off.
+The download didn't work.
+This handheld has no system for {s}.
+This handheld has no folder for this system.
+This handheld can't start this game's files.

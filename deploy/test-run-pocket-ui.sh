@@ -111,7 +111,7 @@ echo \$n >"$T/runs"
 echo "pocket-ui run \$n \$(readlink current 2>/dev/null) \$*" >>"$T/calls"
 # A test's own steps for this run (\$n), e.g. Smooth fan's note and heartbeat.
 [ -f "$T/hook" ] && . "$T/hook"
-env | grep -E '^(POCKETUI_TEST_|LD_PRELOAD|POCKETUI_SAFE_REASON|SDL_AUDIODRIVER=|LANG=|LANGUAGE=|LOCPATH=|I18NPATH=|vk_wsi_wayland_prerotate=|egl_wayland_prerotate=)' | sort >"$T/env.\$n"
+env | grep -E '^(POCKETUI_TEST_|LD_PRELOAD|POCKETUI_SAFE_REASON|POCKETUI_UNSUPPORTED|SDL_AUDIODRIVER=|LANG=|LANGUAGE=|LOCPATH=|I18NPATH=|vk_wsi_wayland_prerotate=|egl_wayland_prerotate=)' | sort >"$T/env.\$n"
 word=\$(sed -n "\${n}p" "$T/plan")
 code=\${word%%:*}
 flag=\${word#"\$code"}
@@ -310,6 +310,8 @@ launch() {
     POCKETUI_ES_SETTINGS="$T/rocknix/es_settings" POCKETUI_SYSTEM_CFG="$T/system.cfg" POCKETUI_TZ_CACHE="$T/cache" \
     POCKETUI_LOCALE_DIR="$T/locale" POCKETUI_FAN_ROOT="$T/fansys" POCKETUI_FAN_NOTE="$T/fan.restore" \
     POCKETUI_FAN_BEAT="$T/fan.beat" POCKETUI_FAN_CHECK_SECS="${FANCHECK:-2}" POCKETUI_FAN_STALE_CHECKS="${FANSTALE:-3}" \
+    POCKETUI_SWAY_BIN="${SWAYBIN:-$T/bin/swaymsg}" POCKETUI_KWIN_BIN="${KWINBIN:-$T/no-kwin}" POCKETUI_PROC="${PROCDIR:-$T/no-proc}" \
+    POCKETUI_KWIN_READY="$T/kwin-ready" \
     $SETSID "$TEST_SH" "$LAUNCHER" &
   pid=$!
   wait_for '! kill -0 $pid 2>/dev/null'
@@ -1038,6 +1040,56 @@ unset MESA_LOADER_DRIVER_OVERRIDE
 check "SM8550 PWM and thermal trips untouched" '[ "$(cat "$H/pwm1")" = 120 ] && [ "$(trips)" = "83500 83500 83500 83500 83500 83500 " ]'
 check "SM8550 recovery note was not applied" '[ -f "$T/fan.restore" ]'
 check "Zink environment reached pocket-ui" 'grep -q "mesa zink" "$T/calls"'
+
+# ROCKNIX after 20261202 draws with KWin, not sway (kwin_session): only the rescue page that says pocket-ui doesn't
+# support it yet, then EmulationStation. No 30 s wait for a sway that never comes, no half-working pocket-ui.
+kwin_system() {
+  : >"$T/bin/kwin_wayland"
+  : >"$T/kwin-ready"
+}
+echo "# KWin instead of sway: the notice, and A opens EmulationStation"
+setup "77"
+kwin_system
+started=$(date +%s)
+ESSWAY=1 SWAYBIN="$T/no-sway" KWINBIN="$T/bin/kwin_wayland" SWAY_WAIT=30 launch
+check "one run, the rescue page told it is KWin" '[ "$(runs)" = 1 ] && run_line 1 | grep -q -- "--safe$" && grep -qx "POCKETUI_UNSUPPORTED=kwin" "$T/env.1"'
+check "no wait for sway" '[ $(($(date +%s) - started)) -lt 20 ] && ! grep -q "sway not ready" "$T/log" && ! grep -q "swaymsg -t get_version" "$T/calls"'
+check "start_es.sh exec'd after the player's choice, nothing noted as a failure" 'es_execd && [ ! -e "$ROOT/es-fallback" ] && grep -q "the player chose EmulationStation" "$T/log"'
+check "the log says why" 'grep -q "draws with KWin instead of sway" "$T/log"'
+
+echo "# KWin running, its program elsewhere: the same; a page that fails hands over at once, noted"
+setup "139 139 139"
+mkdir -p "$T/proc/1" "$T/proc/321"
+echo systemd >"$T/proc/1/comm"
+echo kwin_wayland >"$T/proc/321/comm"
+: >"$T/kwin-ready"
+ESSWAY=1 SWAYBIN="$T/no-sway" PROCDIR="$T/proc" launch
+check "one run only: no restarts, no safe mode loop" '[ "$(runs)" = 1 ] && grep -qx "POCKETUI_UNSUPPORTED=kwin" "$T/env.1"'
+check "EmulationStation, with the reason noted for the next start" 'es_execd && grep -q "draws with KWin instead of sway" "$ROOT/es-fallback"'
+
+echo "# KWin not ready yet: the notice comes after the wait anyway"
+setup "77"
+: >"$T/bin/kwin_wayland"
+ESSWAY=1 SWAYBIN="$T/no-sway" KWINBIN="$T/bin/kwin_wayland" SWAY_WAIT=1 launch
+check "logged, then the notice" 'grep -q "KWin not ready after 1 s" "$T/log" && grep -qx "POCKETUI_UNSUPPORTED=kwin" "$T/env.1" && es_execd'
+
+echo "# KWin, the launcher started by hand: EmulationStation's unit comes back without showing the page again"
+setup "77"
+kwin_system
+SWAYBIN="$T/no-sway" KWINBIN="$T/bin/kwin_wayland" launch
+check "the page once, then essway started with the es-only mark left for it" '[ "$(runs)" = 1 ] && [ -e "$T/es-only" ] && grep -q "systemctl start essway" "$T/calls" && [ "$(at "systemctl start essway")" -gt "$(at "pocket-ui run 1")" ]'
+
+echo "# a KWin marker left in dev.env doesn't reach ordinary safe mode on sway"
+setup "139 139 139 139 139 139"
+echo 'POCKETUI_UNSUPPORTED=kwin' >"$ROOT/dev.env"
+RESTARTS=1 SAFE_RESTARTS=0 ESSWAY=1 launch
+check "safe mode without the KWin marker" 'run_line 3 | grep -q -- --safe && ! grep -q POCKETUI_UNSUPPORTED "$T/env.3"'
+
+echo "# sway's system with a KWin program beside it: pocket-ui as always"
+setup "77"
+kwin_system
+ESSWAY=1 KWINBIN="$T/bin/kwin_wayland" launch
+check "a normal run, no notice" '[ "$(runs)" = 1 ] && ! run_line 1 | grep -q -- --safe && ! grep -q POCKETUI_UNSUPPORTED "$T/env.1" && ! grep -q KWin "$T/log"'
 
 end_groups
 echo

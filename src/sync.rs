@@ -101,8 +101,10 @@ const STATES: Dir = Dir {
     label: "Pocket save states",
     path: "/storage/roms/savestates",
     // Earlier's states stay on this device (`timeline`): up to 1 GB, a new one every 5 minutes of play, and only worth
-    // anything on the device that played them. A `.stignore` of the player's own decides instead (`write_ignore_at`).
-    ignore: &["*.pstate.earlier*", "*.pstate.started*"],
+    // anything on the device that played them. An Xbox state on its way (`hakux::TRANSIT_SLOTS`, 15 to 250+ MiB) and one
+    // that never finished (`.failed-<time>`) are no states to share either. A `.stignore` of the player's own decides
+    // instead (`write_ignore_at`).
+    ignore: &["*.pstate.earlier*", "*.pstate.started*", "/xbox/*.state95*", "/xbox/*.state96*", "/xbox/*.state97.new*"],
     wait_for_root: false,
 };
 
@@ -2588,7 +2590,8 @@ mod tests {
                 ("GC/USA/01-GM4E-MarioKart Double Dash!!.gci", false),
             ],
         );
-        // States: every state and its picture, but Earlier's (`timeline`): they stay on the device that played them.
+        // States: every state and its picture, but Earlier's (`timeline`): they stay on the device that played them; and
+        // never an Xbox state still on its way (the transit slot) or one that didn't finish.
         let states = ignore_file(dir("pocket-states")).unwrap();
         for (path, shared) in [
             ("gba/Golden Sun.pstate", true),
@@ -2601,6 +2604,14 @@ mod tests {
             ("gba/Golden Sun.pstate.earlier3", false),
             ("gba/Golden Sun.pstate.earlier3.png", false),
             ("psx/Final Fantasy VII.pstate.started1", false),
+            ("xbox/Halo (USA).state.auto", true),
+            ("xbox/Halo (USA).state1", true),
+            ("xbox/Halo (USA).state97", true),
+            ("xbox/Halo (USA).state96", false),
+            ("xbox/Halo (USA).state95", false),
+            ("xbox/Halo (USA).state97.new", false),
+            ("xbox/Halo (USA).state95.failed-20261207-120000-2", false),
+            ("xbox/Halo (USA).state96.failed-20261207-120000", false),
         ] {
             assert_eq!(!st_ignored(&states, path), shared, "{path}");
         }

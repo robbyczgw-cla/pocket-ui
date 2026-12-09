@@ -116,7 +116,7 @@ Turning Bluetooth on	Bluetooth 켜는 중
 Turning Bluetooth off	Bluetooth 끄는 중
 This takes a few seconds.	몇 초 정도 걸려요.
 Connecting {s}	{s} 연결 중
-If it does not connect, switch the device on (controllers: press the home button).	연결되지 않으면 기기를 켜세요 (컨트롤러: HOME 버튼 누르기).
+If it does not connect, switch the device on (controllers: press the home button).	연결되지 않으면 기기를 켜세요 (컨트롤러: 홈 버튼 누르기).
 Disconnecting {s}	{s} 연결 해제 중
 Forgetting {s}	{s} 연결 기록 삭제 중
 Searching, {n} s left	검색 중, {n}초 남음
@@ -330,6 +330,8 @@ Your library by feel	느낌으로 찾는 라이브러리
 Today: {s}	오늘: {s}
 {n} to rediscover	다시 해 볼 게임 {n}개
 {n} never played	플레이 안 한 게임 {n}개
+Today · 1 never played	오늘 · 플레이 안 한 게임 1개
+Today · 1 to rediscover	오늘 · 다시 해 볼 게임 1개
 Press Y on a game to star it, and it shows here	게임에서 Y로 별표를 누르면 여기에 표시돼요
 Put it on a game from its card: X, then Stickers & labels	게임 카드에서 X를 누른 뒤 스티커 및 라벨에서 추가하세요
 
@@ -465,6 +467,11 @@ Choose	선택
 # --- Safe mode
 Safe mode	안전 모드
 Safe mode: only recovery tools are loaded. Your games and saves are safe.	안전 모드: 복구 도구만 불러왔어요. 게임과 세이브는 안전해요.
+This ROCKNIX version isn't supported yet.	이 ROCKNIX 버전은 아직 지원하지 않아요.
+Your games and saves are safe.	게임과 세이브는 안전해요.
+Open ROCKNIX's menu	ROCKNIX 메뉴 열기
+Open ROCKNIX's menu below to keep playing. pocket-ui runs on ROCKNIX 20261202 and on the pocket-ui OS SD card.	아래에서 ROCKNIX 메뉴를 열어 계속 플레이하세요. pocket-ui는 ROCKNIX 20261202와 pocket-ui OS SD 카드에서 작동해요.
+Switch to ROCKNIX's menu. Your games are there too.	ROCKNIX의 기본 메뉴예요. 게임도 그대로 있어요.
 Last crash: {s}	마지막 충돌: {s}
 What happened	발생한 문제
 Switching off…	끄는 중…
@@ -1108,6 +1115,8 @@ Saved. This takes effect the next time the game starts.	저장했어요. 다음�
 Original (480p)	원본 (480p)
 2x (960p)	2x (960p)
 The resolution the Xbox's picture is drawn at. Original is the Xbox's own 480p; 2x (960p) is sharper and costs the GPU more. Takes effect the next time the game starts.	Xbox 화면을 그리는 해상도예요. 원본은 Xbox 기본 480p이며, 2x (960p)는 더 선명하지만 GPU 부담이 커요. 다음 게임 시작 시 적용돼요.
+On (experimental)	켜짐 (실험적)
+Experimental. Save, Load and Continue where you quit, through the Xbox emulator's new save states. A save can take up to a minute. Keep saving in the game too. Takes effect the next time the game starts.	실험적 기능이에요. Xbox 에뮬레이터의 새 스테이트로 저장, 불러오기, 종료한 곳부터 계속하기를 할 수 있어요. 저장에 최대 1분이 걸릴 수 있어요. 게임 안에서도 계속 저장하세요. 다음에 게임을 시작할 때 적용돼요.
 Internal 3D resolution. Original matches the real console; 2x and up look sharper but work the GPU harder. Applies on next launch.	3D 화면을 그리는 해상도예요. 원본은 콘솔 기본 해상도이며, 2x 이상은 더 선명하지만 GPU 부담이 커요. 다음 게임 시작 시 적용돼요.
 Aspect is as large as fits, in the picture's own shape (4:3), with black bars.	화면 비율은 원래 비율(4:3)을 유지하며 최대한 크게 표시하고 검은 여백을 둬요.
 Fullscreen fills the screen and stretches the picture.	전체 화면은 화면을 가득 채우고 영상을 늘려요.
@@ -1316,8 +1325,8 @@ A light tactile tick as you move through menus.	선택이 이동할 때 손끝�
 Stick lights	스틱 조명
 Stick rings glow in a soft colour. Tune colour and brightness in Settings.	스틱 주변 조명이 차분한 단색으로 빛나요. 색상과 밝기는 설정에서 바꿀 수 있어요.
 Search and the letter jump	검색 및 첫 글자 이동
-Search sits above Continue. Tap L2 or R2 to jump through any list by letter.	검색은 계속하기 위의 행에 있어요. 어떤 목록에서든 L2와 R2로 첫 글자별로 빠르게 이동해요.
-Home: one press up. L2 / R2 in any list	홈: 위로 한 번. 모든 목록에서 L2 / R2
+Press SELECT on any shelf to search. Tap L2 or R2 to jump through any list by letter.	어느 선반에서든 SELECT를 누르면 검색해요. 어떤 목록에서든 L2와 R2로 첫 글자별로 빠르게 이동해요.
+SELECT on the shelf. L2 / R2 in any list	선반에서 SELECT. 모든 목록에서 L2 / R2
 Console credits	콘솔 크레딧
 Console history, hardware specs and family tree, linked straight to your games.	콘솔의 역사, 하드웨어 사양, 계열도를 보여 주고 보유한 게임으로 바로 연결해요.
 X on a console page (X on a system on Home)	콘솔 페이지에서 X (홈의 시스템에서 X)
@@ -1867,6 +1876,7 @@ Turned right	오른쪽으로 회전
 the launcher can't run	런처를 실행할 수 없음
 ROCKNIX's scripts can't run	ROCKNIX 스크립트를 실행할 수 없음
 nothing could draw on the screen	화면에 아무것도 그릴 수 없음
+this ROCKNIX uses a new display system (KWin) that pocket-ui doesn't support yet; pocket-ui runs on ROCKNIX 20261202	이 ROCKNIX는 pocket-ui가 아직 지원하지 않는 새 화면 시스템(KWin)을 사용해요. pocket-ui는 ROCKNIX 20261202에서 작동해요
 the launcher and pocket-ui can't talk to sway	런처와 pocket-ui가 sway와 통신할 수 없음
 the launcher can't stop games or hand over to EmulationStation	런처가 게임을 종료하거나 EmulationStation으로 넘길 수 없음
 games pocket-core doesn't play wouldn't start	pocket-core 외의 게임이 실행되지 않음
@@ -2293,6 +2303,8 @@ Looking up {n} of {m} pictures{s}	이미지 {m}개 중 {n}개 찾는 중{s}
 Looking up {n} of 1 cover{s}	표지 1개 중 {n}개 찾는 중{s}
 Looking up {n} of 1 cover	표지 1개 중 {n}개 찾는 중
 Looking up {n} of {m} covers{s}	표지 {m}개 중 {n}개 찾는 중{s}
+Looking up pictures{s}	이미지 찾는 중{s}
+Looking up covers{s}	표지 찾는 중{s}
 Looking up {n} of {m} pictures	이미지 {m}개 중 {n}개 찾는 중
 Looking up {n} of {m} covers	표지 {m}개 중 {n}개 찾는 중
 Looking up {n} of {m}	{m}개 중 {n}개 찾는 중
@@ -3704,6 +3716,7 @@ The version in use is not there any more. Nothing was moved.	사용 중인 버�
 # A genre of the offline game list (Advance Wars)
 Turn-based tactics	턴제 전술
 Showing on the TV	TV로 출력 중
+Showing on the TV. Sound stays on this handheld.	TV로 출력 중. 소리는 이 기기에서 계속 나옵니다.
 Back on the built-in screen	내장 화면으로 돌아옴
 
 # --- Storage, hide and delete (Settings > System > Storage, the game card's Hide or delete, app_storage.rs)
@@ -4198,7 +4211,7 @@ A wreath, candles and warm lights in winter. Lights only: just the string of lig
 Lights only	조명만
 Soft lamp light	부드러운 램프 빛
 A softer lamp light	더 부드러운 램프 빛
-For the Cabinet look: Settings › Look › Cozy extras › Soft lamp light.	진열장 보기에서: 설정 › 보기 › 여유롭게 부가 기능 › 부드러운 램프 빛.
+For the Cabinet look: turn it on in Cozy extras.	진열장 모습용. 여유롭게 부가 기능에서 켜요.
 The cabinet's lamp lights its wall softly, in fine steps instead of rings.	진열장 램프가 고리 모양 대신 잔잔한 단계로 뒷벽을 부드럽게 비춰요.
 Case sounds	케이스 효과음
 Old-TV switch-on	옛날 TV 켜짐 효과
@@ -4249,6 +4262,10 @@ The hints show A, B, X and Y as plain letters.	안내에 A, B, X, Y를 기본 �
 The hints show A, B, X and Y on green, red, blue and yellow.	안내에 A, B, X, Y를 초록, 빨강, 파랑, 노랑 배경으로 표시해요.
 The hints show cross, circle, square and triangle.	안내에 엑스, 동그라미, 네모, 세모 기호를 표시해요.
 Colours	색상
+Theme	꾸미기
+80s, 90s and 2000s rooms	80년대, 90년대, 2000년대 방
+Put a full room behind your shelf in Settings › Look › Theme.	설정 › 보기 › 꾸미기에서 선반 뒤에 방 하나를 통째로 꾸며요.
+Settings › Look › Theme	설정 › 보기 › 꾸미기
 Paper and walnut, the shelf's own colours.	종이와 호두나무, 선반 고유의 색상이에요.
 Deep indigo with lilac, like a little cube of a console.	작은 큐브 콘솔 같은 짙은 남색과 라일락색이에요.
 Grey handheld plastic with its dark green.	회색 휴대용 기기 플라스틱과 짙은 녹색이에요.
@@ -4262,8 +4279,7 @@ Look​	보기
 Help & tools	도움말 및 도구
 Shelf, Cabinet, Minimal, Cards or Split, with a live preview.	선반, 진열장, 미니멀, 카드, 분할을 실시간 미리보기로 선택해요.
 Dark, Light, or Automatic by the time of day.	다크, 라이트 또는 시간대별 자동이에요.
-The colours of every page. Left/right: the next set.	모든 페이지의 색상이에요. 왼쪽/오른쪽으로 다음 세트를 봐요.
-Retro's own colours: Cocoa and Pea. The 80s, 90s and 2000s rooms come with the Barlow style.	Retro 전용 색상: 코코아와 완두. 80년대, 90년대, 2000년대 방은 Barlow 스타일에서 고를 수 있어요.
+Pick a colour set or a full 80s, 90s or 2000s room. Left/right changes it.	색상이나 80년대, 90년대, 2000년대 방 전체를 골라요. 왼쪽/오른쪽으로 바꿔요.
 Which systems are on Home. Their games stay either way.	홈에 표시할 시스템이에요. 숨겨도 게임은 그대로 유지돼요.
 Full: selections glide. Reduced: only fades. Off: nothing moves.	전체: 선택이 부드럽게 이동해요. 줄이기: 페이드만 적용돼요. 끄기: 움직임이 없어요.
 Which button confirms, and how the buttons look in the hints.	확인 버튼과 안내에 표시되는 버튼 모양이에요.
@@ -5279,13 +5295,10 @@ This app can't be started. It may have been removed.	이 앱을 실행할 수 �
 Help	도움말
 Short answers to the usual questions. Choose a topic.	자주 묻는 질문에 대한 짧은 답변이에요. 주제를 선택하세요.
 Choose your games folder	게임 폴더 선택
-Settings › Choose your ROM folder: pick the folder with one folder per system (gba, snes, psx). Games stay where they are; nothing is copied.	설정 › ROM 폴더 선택에서 시스템별 폴더(gba, snes, psx)가 있는 폴더를 고르세요. 게임은 원래 위치에 남고 복사되지 않아요.
 In a game press Back or your handheld's Menu button. Continue, Save, Load, Options, Controls and Save & quit are in it. With a controller, A chooses and B continues.	게임 중 뒤로 버튼이나 기기의 MENU 버튼을 누르세요. 계속하기, 저장, 불러오기, 옵션, 조작, 저장 후 종료가 있어요. 컨트롤러에서는 A로 선택하고 B로 계속해요.
 Save and keep playing	저장하고 계속 플레이
 Save & quit keeps your place and the game's own saves. Next time the game is under Continue and starts where you stopped. Save and Load have eight slots.	저장 후 종료는 진행 위치와 게임 내 세이브를 보관해요. 다음에는 계속하기에 나타나 멈춘 곳부터 시작해요. 저장과 불러오기에는 슬롯이 8개 있어요.
 Copy of your saves	세이브 사본
-When a game ends, pocket-ui copies its saves into the folder pocket-ui saves in your games folder. It stays if the app is removed. Check: Settings › Save backup.	게임이 끝나면 pocket-ui가 세이브를 게임 폴더 안의 pocket-ui saves 폴더에 복사해요. 앱을 지워도 남아 있어요. 확인: 설정 › 세이브 백업.
-Settings › Plays with: for each system, A switches between pocket-ui's own player and an emulator app you installed (RetroArch, PPSSPP, DuckStation). Only installed apps appear.	설정 › 실행 앱에서 각 시스템마다 A로 pocket-ui 자체 플레이어와 설치된 에뮬레이터 앱(RetroArch, PPSSPP, DuckStation)을 전환해요. 설치된 앱만 표시돼요.
 Leave another emulator app	다른 에뮬레이터 앱 종료
 PS2, GameCube, Wii, 3DS and Xbox games open in their own app. Leave through its menu: ARMSX2 Close, Dolphin Exit Emulation, Azahar Close Game and OK, hakuX Exit.	PS2, GameCube, Wii, 3DS, Xbox 게임은 각자 전용 앱에서 열려요. 해당 앱 메뉴에서 종료하세요: ARMSX2 Close, Dolphin Exit Emulation, Azahar Close Game 후 OK, hakuX Exit.
 Removes the sign-in key from this device.	이 기기에서 로그인 키를 삭제해요.
@@ -5297,7 +5310,6 @@ Couldn't reach RetroAchievements. Is this device online?	RetroAchievements에 �
 A CHD disc can't be identified. A CUE/BIN, ISO or M3U copy of it can	CHD 디스크는 인식할 수 없어요. CUE/BIN, ISO 또는 M3U 사본은 인식돼요
 Earn achievements in the games pocket-ui plays itself.	pocket-ui가 직접 실행하는 게임에서 업적을 획득해요.
 Your password is sent once and never kept.	비밀번호는 한 번만 전송되며 보관하지 않아요.
-Settings › Report a problem: Share sends one text with your device and logs to a chat or mail, Copy puts it on the clipboard for a GitHub issue or a mail to robby@robbyczesany.com. Nothing goes out by itself.	설정 › 문제 신고: 공유는 기기 정보와 로그를 텍스트로 채팅이나 메일에 보내고, 복사는 GitHub 이슈나 robby@robbyczesany.com 메일용으로 클립보드에 복사해요. 자동으로 전송되지는 않아요.
 The extra systems can't be downloaded yet. Try again later; every system already in the app works as it is.	추가 시스템을 아직 다운로드할 수 없어요. 나중에 다시 시도하세요. 앱에 이미 있는 시스템은 그대로 작동해요.
 The download server isn't answering right now. Try again later.	지금은 다운로드 서버가 응답하지 않아요. 나중에 다시 시도하세요.
 {s} can't start yet: {s2} needs a BIOS file ({s3} or {s4}). Drop one into roms/bios and try again.	{s} 게임을 아직 시작할 수 없어요. {s2}에는 본인 콘솔의 파일({s3} 또는 {s4})이 필요한데 SD 카드에 없어요. 하나를 roms/bios에 복사한 뒤 다시 시도하세요.
@@ -5325,7 +5337,6 @@ Jet Black	제트 블랙
 View	화면 모드
 Mobile	모바일
 Handheld	핸드헬드
-Handheld: these pages, for the built-in pad. Mobile: touch pages and a folder you pick.	핸드헬드: 내장 패드용 화면이에요. 모바일: 터치 화면과 직접 고른 폴더를 써요.
 Drop your games in this device's ROMs folder, one per system: ROMs/gba, ROMs/snes, ROMs/psx, etc.	이 기기의 ROMs 폴더에 시스템별 폴더를 만들어 게임을 넣으세요: ROMs/gba, ROMs/snes, ROMs/psx 등.
 Re-run setup for language, games and look. Your games and saves stay safe.	언어, 게임, 보기를 단계별로 다시 설정해요. 게임과 세이브는 유지돼요.
 Version, games, free space and battery.	버전, 게임, 남은 공간, 배터리.
@@ -5577,6 +5588,29 @@ In RomM: your profile › Client API Tokens › Pair. The code works once, for 5
 The address you open RomM at in a browser, e.g. 192.0.2.10:8080 or romm.example.com.	브라우저에서 RomM을 여는 주소예요. 예: 192.0.2.10:8080 또는 romm.example.com.
 Read the list of games on the server again.	서버의 게임 목록을 다시 불러와요.
 Unlinks this server. Games already downloaded stay on your SD card.	이 Pocket에서 서버 연결을 지워요. 다운로드한 게임은 SD 카드에 그대로 남아요.
+Box art for	표지 대상
+Press A again to delete	A를 다시 눌러 삭제
+Delete art of other games	다른 게임 이미지 삭제
+All ({n})	전체 ({n})
+Downloaded ({n})	다운로드됨 ({n})
+Downloaded	다운로드됨
+Downloaded games	다운로드한 게임
+Only games on this Pocket are on the shelf. All shows every RomM game.	이 Pocket에 있는 게임만 선반에 올려요. 전체를 고르면 모든 RomM 게임이 보여요.
+Every RomM game is on the shelf and downloads when you start it.	모든 RomM 게임이 선반에 있고, 시작할 때 다운로드돼요.
+RomM games	RomM 게임
+All RomM	RomM 전체
+Search all RomM games	RomM 게임 전체 검색
+Every game here and on RomM is searched, {n} in all. Small typos are fine.	여기와 RomM의 모든 게임 {n}개를 검색해요. 작은 오타가 있어도 괜찮아요.
+Box art comes only for games on this Pocket.	표지는 이 Pocket에 있는 게임에만 받아요.
+Box art for every RomM game. Takes SD card space.	모든 RomM 게임의 표지를 받아요. SD 카드 공간을 차지해요.
+Deletes pictures of RomM games not on this Pocket.	이 Pocket에 없는 RomM 게임의 이미지를 삭제해요.
+Delete {s} of pictures?	이미지({s})를 삭제할까요?
+Delete {s} of pictures? Press A again; B keeps them.	이미지({s})를 삭제할까요? A를 한 번 더 누르면 삭제하고, B를 누르면 유지해요.
+Box art and pictures of 1 RomM game that isn't on this Pocket. They come back when you open its card. Your own covers stay.	이 Pocket에 없는 RomM 게임 1개의 표지와 이미지예요. 카드를 열면 다시 받아요. 직접 넣은 표지는 남아요.
+Box art and pictures of {n} RomM games that aren't on this Pocket. They come back when you open a card. Your own covers stay.	이 Pocket에 없는 RomM 게임 {n}개의 표지와 이미지예요. 카드를 열면 다시 받아요. 직접 넣은 표지는 남아요.
+Your RomM list has {n} games, so box art comes only for the ones on this Pocket. Change it under Box art for.	RomM 목록에 게임이 {n}개 있어서 표지는 이 Pocket에 있는 게임에만 받아요. 표지 대상에서 바꿀 수 있어요.
+Deleted {s} of pictures.	이미지({s})를 삭제했어요.
+Deleting pictures	이미지 삭제 중
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	내 RomM 서버의 게임을 선반에 올려요. 각 게임은 처음 실행할 때 다운로드돼요.
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	RomM 서버에 연결할 수 없어요. Wi-Fi와 서버가 켜져 있는지 확인하세요.
 That address answers, but not as a RomM server. Check the address.	응답은 있지만 RomM 서버가 아니에요. 주소를 확인하세요.
@@ -6083,10 +6117,9 @@ Battery empty	배터리 방전
 Battery empty. Connect the charger.	배터리가 다 됐어요. 충전기를 연결하세요.
 Battery empty ({n}%). Connect the charger.	배터리가 다 됐어요 ({n}%). 충전기를 연결하세요.
 Read your games	게임 읽기
-The Handheld view reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	핸드헬드 화면은 ROMs 폴더(예: ROMs/gba, ROMs/snes)에서 게임을 바로 읽어요. 그래서 Android가 모든 파일에 대한 접근 권한을 요청해요. pocket-ui는 거기서 게임과 그림만 읽어요.
-Without this access, use the Mobile view: there you pick a folder.	이 권한 없이 쓰려면 모바일 화면을 쓰세요. 거기서 폴더를 골라요.
+pocket-ui reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	pocket-ui는 ROMs 폴더(예: ROMs/gba, ROMs/snes)에서 게임을 바로 읽어요. 그래서 Android가 모든 파일에 대한 접근 권한을 요청해요. pocket-ui는 거기서 게임과 그림만 읽어요.
+Prefer not to allow all files? Press X to pick just your games folder.	모든 파일 접근을 허용하고 싶지 않나요? X를 눌러 게임 폴더만 고르세요.
 Allow access	접근 허용
-Mobile view	모바일 화면
 # Settings › System › Android extras (src/android_extras.rs) and the pause menu over other emulator apps (PadWatch.java)
 Android extras	Android 추가 기능
 Optional: more of Android with Shizuku, a one-time ADB grant or root. Nothing changes until you set it up.	선택 사항: Shizuku, 한 번의 ADB 권한 또는 루트로 Android를 더 활용합니다. 설정하기 전에는 아무것도 바뀌지 않습니다.
@@ -6278,6 +6311,7 @@ Couldn't reach ScreenScraper. Try again later.	ScreenScraper에 연결할 수 �
 
 # ScreenScraper's row (src/setup.rs, src/app_screenscraper.rs)
 No account needed. Signing in (X) raises the daily limit.	계정은 필요 없어요. 로그인(X)하면 하루 한도가 늘어나요.
+Paused while Pictures is Off.	이미지가 꺼져 있는 동안 일시 중지돼요.
 A free account from screenscraper.fr. Your password stays on this handheld.	screenscraper.fr의 무료 계정이에요. 비밀번호는 이 기기에만 남아요.
 Signed in as {s}.	{s}(으)로 로그인했어요.
 Today: {n} of {m} lookups.	오늘 {m}회 중 {n}회 조회했어요.
@@ -6475,11 +6509,28 @@ Your saves now sync with RomM · {s}	이제 세이브가 RomM과 동기화돼요
 Save from RomM · {s} ({s2})	RomM에서 받은 세이브 · {s} ({s2})
 Save from RomM · {s}	RomM에서 받은 세이브 · {s}
 Save sent to RomM · {s}	RomM에 세이브를 보냈어요 · {s}
+Continue from RomM · {s}	RomM에서 받은 계속하기 · {s}
+Save and Continue sent to RomM · {s}	RomM에 세이브와 계속하기를 보냈어요 · {s}
+Continue sent to RomM · {s}	RomM에 계속하기를 보냈어요 · {s}
 Saves synced just now	방금 세이브를 동기화했어요
 Saves synced {n} min ago	{n}분 전에 세이브를 동기화했어요
 Saves synced {n} h ago	{n}시간 전에 세이브를 동기화했어요
 Saves synced {n} days ago	{n}일 전에 세이브를 동기화했어요
 Pair again by QR code to sync saves (RomM 5.0 and newer).	세이브를 동기화하려면 QR 코드로 다시 페어링하세요 (RomM 5.0 이상).
+Download BIOS files	BIOS 파일 다운로드
+Gets missing BIOS files from RomM. Files already here are never replaced.	없는 BIOS 파일을 RomM에서 받아요. 이미 있는 파일은 절대 바꾸지 않아요.
+Pair again by QR code to download BIOS files (RomM 5.0 and newer).	BIOS 파일을 받으려면 QR 코드로 다시 페어링하세요 (RomM 5.0 이상).
+Downloading BIOS files	BIOS 파일 받는 중
+Downloading BIOS files{s}	BIOS 파일 받는 중{s}
+1 BIOS file downloaded.	BIOS 파일 1개를 받았어요.
+{n} BIOS files downloaded.	BIOS 파일 {n}개를 받았어요.
+All BIOS files are already on this Pocket.	BIOS 파일이 모두 이 Pocket에 있어요.
+RomM has no BIOS files for the systems this Pocket plays.	RomM에 이 Pocket의 시스템용 BIOS 파일이 없어요.
+1 BIOS file couldn't be downloaded. Try again later.	BIOS 파일 1개를 받지 못했어요. 나중에 다시 시도하세요.
+{n} BIOS files couldn't be downloaded. Try again later.	BIOS 파일 {n}개를 받지 못했어요. 나중에 다시 시도하세요.
+A BIOS file didn't download. Try again later.	BIOS 파일 하나를 받지 못했어요. 나중에 다시 시도하세요.
+This pairing can't download BIOS files. Pair again by QR code to allow it.	이 페어링으로는 BIOS 파일을 받을 수 없어요. 허용하려면 QR 코드로 다시 페어링하세요.
+Not enough free space for the BIOS files: {s} more needed.	BIOS 파일을 받을 공간이 부족해요. {s} 더 필요해요.
 Saves of RomM games sync with every Pocket paired with it.	RomM 게임의 세이브는 페어링된 모든 Pocket과 동기화돼요.
 Off: your saves stay on this Pocket.	꺼짐: 세이브가 이 Pocket에만 남아요.
 Saves sync with RomM after you play. Switch it off above anytime.	플레이 후 세이브가 RomM과 동기화돼요. 위에서 언제든 끌 수 있어요.
@@ -6630,7 +6681,7 @@ How the buttons look in the hints, and where A sits in games.	힌트에서 버�
 Back from the emulator app after a few seconds. If the game didn't start there, open that app once and finish its setup (BIOS, games folder), or choose another emulator on the game's Runs on page.	몇 초 만에 에뮬레이터 앱에서 돌아왔습니다. 게임이 시작되지 않았다면 그 앱을 한 번 열어 설정(BIOS, 게임 폴더)을 마치거나 게임의 실행 방식 페이지에서 다른 에뮬레이터를 고르세요.
 {s} didn't start: another game is still on its way to its emulator app. Try again in a moment.	{s}이(가) 시작되지 않았습니다: 다른 게임이 아직 에뮬레이터 앱으로 넘어가는 중입니다. 잠시 후 다시 시도하세요.
 The TV fits your console	TV가 콘솔에 맞춰져요
-In the Cabinet look, 80s, 90s and 2000s games each get a TV of their time.	진열장 모습에서 80, 90, 2000년대 게임마다 그 시절 TV가 나와요.
+In the Cabinet look, the TV matches your console's era.	진열장 모습에서 TV가 콘솔의 시대에 맞춰져요.
 Search from the top shelf	맨 위 선반에서 검색
 In the Cabinet look, press Up on the top shelf to search.	진열장 모습에서 맨 위 선반에서 위를 누르면 검색이에요.
 Home: Up on the top shelf	홈: 맨 위 선반에서 위
@@ -6650,14 +6701,14 @@ The size the menus were made for.	메뉴가 원래 만들어진 크기.
 Bigger menus and game info, easier to read.	더 큰 메뉴와 게임 정보, 더 읽기 쉬워요.
 larger text	더 큰 글자
 Game Boy Advance runs lighter	게임보이 어드밴스가 더 가벼워졌어요
-A lighter emulator with the same picture and saves. Switch back in Settings › Games › Emulators.	같은 화면과 세이브로 더 가벼운 에뮬레이터. 되돌리려면 설정 › 게임 › 에뮬레이터.
+Lighter than mGBA, with the same picture and in-game saves.	mGBA보다 가볍고, 화면과 게임 내 세이브는 그대로예요.
 Settings › Look › Text size	설정 › 보기 › 글자 크기
 Settings › Look › Layout › Cabinet	설정 › 보기 › 레이아웃 › 진열장
 Settings › Games › Emulators › Game Boy Advance	설정 › 게임 › 에뮬레이터 › Game Boy Advance
 Old computer games start on disk	옛날 컴퓨터는 플로피로 시작해요
-DOS, Amiga and C64 floppies go into the drive, ZX Spectrum tapes into the deck.	DOS·Amiga·C64는 플로피가 드라이브로, ZX Spectrum은 테이프가 데크로 들어가요.
+Disks slide into the drive, ZX Spectrum tapes into the deck.	플로피는 드라이브로, ZX Spectrum 테이프는 데크로 들어가요.
 Settings › Look › Game start animation	설정 › 보기 › 게임 시작 애니메이션
-Text now reads the same size on every handheld. Pick the size you like.	이제 모든 휴대용 기기에서 글자 크기가 같아요. 마음에 드는 크기를 고르세요.
+Text is now the same size on every handheld. Want it bigger? Choose Large.	이제 모든 휴대용 기기에서 글자 크기가 같아요. 더 크게 보고 싶다면 “크게”를 고르세요.
 Your saves live in the app's own folder. Settings › System › Save backup puts them into one file you can keep.	세이브는 앱 전용 폴더에 있습니다. 설정 › 시스템 › 세이브 백업에서 보관할 수 있는 파일 하나로 묶을 수 있습니다.
 Back to pocket-ui's default emulator and settings for this console and this game.	이 콘솔과 이 게임을 pocket-ui 기본 에뮬레이터와 설정으로 되돌립니다.
 Copy them into the bios folder in your ROMs folder (ROMs/bios).	ROMs 폴더 안의 bios 폴더(ROMs/bios)에 복사하세요.
@@ -6677,7 +6728,7 @@ Boot screens, shelf space, RomM and Android extras.	부팅 화면, 선반 공간
 Screen colour, controllers, boot screens, shelf space and RomM.	화면 색감, 컨트롤러, 부팅 화면, 선반 공간 및 RomM.
 Sleep is off for testing.	테스트를 위해 절전이 꺼져 있습니다.
 Your year on pocket-ui	pocket-ui에서 보낸 한 해
-Your year in review as cards on your own shelf, with posters to share. In Curator.	내 선반 위 카드로 보는 한 해 돌아보기, 공유용 포스터까지. Curator에서.
+Your year in review, card by card, in Curator.	카드 한 장씩 보는 한 해 돌아보기. Curator에서.
 pocket-ui's licence and each emulator's, with where its source is.	pocket-ui와 각 에뮬레이터의 라이선스, 그리고 소스 위치.
 80s	80년대
 90s	90년대
@@ -6711,7 +6762,7 @@ Pause a game, or open quick settings on the shelf.	게임을 일시정지하거�
 Pause a game, or open quick settings on the shelf. Back pauses too.	게임을 일시정지하거나 선반에서 빠른 설정을 엽니다. 뒤로 버튼으로도 일시정지됩니다.
 Quick-save (R1) and quick-load (L1) in a game.	게임 중 빠른 저장(R1) 및 빠른 불러오기(L1).
 Change brightness on the shelf and in a game.	선반과 게임 중에서 화면 밝기를 조절합니다.
-Recent games: hop straight between games.	최근 게임: 게임 사이를 바로 오갑니다.
+Search your games. Hold it for Recent games.	게임을 검색합니다. 길게 누르면 최근 게임.
 Star or unstar a game for Favourites.	게임을 즐겨찾기에 추가하거나 해제합니다.
 Game card and details, or a console's page on Home.	게임 카드와 상세 정보, 홈에서는 기기 페이지를 엽니다.
 Jump by starting letter.	첫 글자별로 빠르게 이동합니다.
@@ -6757,3 +6808,34 @@ Couldn't load where you quit, and the card is too full to keep that moment and s
 Settings › Look › Seasons	설정 › 보기 › 계절
 Settings › Look › Cozy extras › Soft lamp light	설정 › 보기 › 여유롭게 부가 기능 › 부드러운 램프 빛
 Settings › Look › Cozy extras	설정 › 보기 › 여유롭게 부가 기능
+Pick a folder	폴더 고르기
+Pick a folder…	폴더 고르기…
+Your games are somewhere else? Pick their folder with Android's picker. Your files stay put.	게임이 다른 곳에 있나요? Android 선택기로 그 폴더를 고르세요. 파일은 원래 위치에 남아요.
+Choose any folder on this device	이 기기의 원하는 폴더를 골라요
+All apps	모든 앱
+Put on shelf	선반에 올리기
+Take off shelf	선반에서 빼기
+No other apps found on this device.	이 기기에서 다른 앱을 찾지 못했어요.
+No app has that name. B clears what you typed.	그런 이름의 앱이 없어요. B로 입력한 내용을 지워요.
+Every app on this device, to open with the pad. Y puts one on the Ports & apps shelf.	이 기기의 모든 앱을 패드로 열 수 있어요. Y로 Ports & apps 선반에 올려요.
+Clear search	검색 지우기
+This change couldn't be saved. Try again in a moment.	이 변경을 저장하지 못했어요. 잠시 후 다시 해 보세요.
+Picture first	화면 우선
+Game Boy model	Game Boy 모델
+Which Game Boy the Console frame draws.	콘솔 프레임에 그릴 Game Boy예요.
+The console the game ran on, all around the game, with its name.	게임이 돌아가던 콘솔을 이름과 함께 화면 둘레에 그려요.
+The game as big as it gets; the console's colours and name fill the edges.	게임을 최대한 크게 보여 주고, 가장자리는 콘솔 색과 이름으로 채워요.
+Frames that look like your console	콘솔을 닮은 프레임
+Options › Picture › Screen frame	옵션 › 화면 › 화면 프레임
+Pick Console or Picture first under Screen frame.	화면 프레임에서 콘솔이나 화면 우선을 고르세요.
+Start with the standard look	기본 모양으로 시작
+Switch from Easy to the Shelf look and start. Everything else stays as it is.	간편에서 선반 모양으로 바꾸고 시작해요. 나머지는 그대로예요.
+Couldn't change the look: {s}	모양을 바꿀 수 없어요: {s}
+Open ROCKNIX's menu…	ROCKNIX 메뉴 열기…
+Installed from RomM · {s}	RomM에서 설치했어요 · {s}
+Couldn't install from RomM · {s}	RomM에서 설치하지 못했어요 · {s}
+Couldn't install a game from RomM	RomM에서 게임을 설치하지 못했어요
+SELECT now opens Search	이제 SELECT로 검색이 열려요
+Press SELECT on any shelf to find a game by name. Hold it for Recent games.	어느 선반에서든 SELECT를 누르면 이름으로 게임을 찾을 수 있어요. 길게 누르면 최근 게임이에요.
+SELECT on any shelf	어느 선반에서든 SELECT
+Search your games, with a press or a hold.	짧게 누르든 길게 누르든 게임을 검색해요.

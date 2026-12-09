@@ -983,6 +983,43 @@ fn today_is_one_pick_a_day_and_the_games_waiting_without_it() {
     assert_eq!(empty.today(), today::Today::default());
 }
 
+/// Home's count and pick among the systems on the shelf (`Index::today_on`): with the Super Nintendo and the PS2 hidden in
+/// Systems on the shelf, "N never played" is the number of works the other shelves hold, and neither the pick nor a cover
+/// comes from a hidden one. Chrono Trigger (also on the DS and the PS1) and Burnout Dominator (also on the PSP) still
+/// count, once, by a version on the shelf.
+#[test]
+fn today_counts_and_picks_only_the_systems_on_the_shelf() {
+    use today::Waiting;
+    const DAY: u64 = 24 * 3600;
+    let cat = catalog(&CuratorDbFeel);
+    let hidden = vec!["snes".to_string(), "ps2".to_string()];
+    let on_shelf = |g: usize| !hidden.contains(&cat.games[g].system);
+    let works_on_shelf: HashSet<u32> = (0..cat.games.len()).filter(|&g| on_shelf(g)).map(|g| cat.work_of[g]).collect();
+    assert!(works_on_shelf.len() < cat.works.len(), "the hidden systems hold works of their own");
+    for day in 0..8 {
+        let ix = Index::build(cat.clone(), user_state(&cat, &Player { now: 1_700_000_000 + day * DAY, ..Player::default() }));
+        let t = ix.today_on(&hidden);
+        let pick = t.pick.as_ref().expect("a pick on the shelf");
+        assert!(on_shelf(pick.game), "day {day}: the pick {} stands on a hidden shelf", ix.game(pick.game).name);
+        let (kind, n, covers) = t.waiting.clone().expect("games wait");
+        assert_eq!((kind, n), (Waiting::NotStarted, works_on_shelf.len()), "day {day}: the shelves' works never played");
+        assert!(covers.iter().all(|&g| on_shelf(g)), "day {day}: a cover from a hidden shelf");
+        // Nothing hidden: every work, as before.
+        assert_eq!(ix.today_on(&[]), ix.today());
+        assert_eq!(ix.today().waiting.map(|w| w.1), Some(cat.works.len()));
+    }
+    // Every system hidden: nothing to pick, nothing waits.
+    let all: Vec<String> = systems().into_iter().map(|s| s.id).collect();
+    let ix = Index::build(cat.clone(), user_state(&cat, &Player::default()));
+    assert_eq!(ix.today_on(&all), today::Today::default());
+    // One game left on the shelf (Ports' Celeste Classic), never played: it is the pick, and it is counted.
+    let all_but_ports: Vec<String> = all.into_iter().filter(|s| s != "ports").collect();
+    let t = ix.today_on(&all_but_ports);
+    let pick = t.pick.as_ref().expect("the one game is the pick");
+    assert_eq!(cat.games[pick.game].system, "ports");
+    assert_eq!(t.waiting, Some((Waiting::NotStarted, 1, Vec::new())), "\"1 never played\": the pick, with no cover beside it");
+}
+
 /// Curator knows only what the shelf lists (`app_curator`): with a Mac's and Windows' litter next to a game, one game.
 #[test]
 fn a_macs_and_windows_litter_never_reaches_the_curator() {
@@ -1273,4 +1310,111 @@ fn r36s_pressure_catalog_does_not_keep_a_second_copy_of_indexed_terms() {
     let ix = index(&CuratorDbFeel);
     assert!(ix.catalog.vectors.iter().any(|v| !v.is_empty()));
     assert!(ix.catalog.games.iter().all(|g| g.terms.capacity() == 0));
+}
+
+/// A smart shelf the Lens named reads in the interface's language on its plate, case and spine, as its heading does; a
+/// shelf the player named reads as typed everywhere, also when its words are the Lens's own ("Racing" on a PS2 shelf).
+/// Every painter of the name translates what it gets (`read`); only the painted line changes, the stored name stays
+/// English, as `curator.json` and Pocket Sync keep it.
+#[test]
+fn smart_shelf_names_the_lens_made_follow_the_language_and_typed_names_stay() {
+    use super::lens::shelf_shown_name;
+    use crate::i18n::{self, Lang, NAME_MARK};
+    let ix = index(&CuratorDbFeel);
+    let _language = i18n::for_this_thread(Lang::De);
+    Lang::De.table().expect("the German table");
+    let shown = |name: &str, lens: &Lens| shelf_shown_name(name, lens, Some(&ix.suggest_name(lens)));
+    let read = |name: &str, lens: &Lens| i18n::tr(&shown(name, lens));
+    let mut racing = Lens::default();
+    racing.toggle(Facet::Family, "racing");
+    assert_eq!(ix.suggest_name(&racing), "Racing");
+    assert_eq!(read("Racing", &racing), "Rennspiel", "the Lens's own name, as the heading reads it");
+    assert_eq!(shown("Racing 2", &racing), "Racing 2", "the number Prefs::add_shelf adds to a name taken");
+    assert_eq!(shelf_shown_name("Racing", &racing, None), "Racing", "before the index: as stored, as it always was");
+    // The player's own name stays theirs, with none of our words swapped in.
+    let mut ps2 = Lens::default();
+    ps2.toggle(Facet::System, "ps2");
+    let typed = shown("Racing", &ps2);
+    assert_eq!(typed.replace(NAME_MARK, ""), "Racing", "typed on a PS2 shelf: not the Lens's name for it");
+    assert_eq!(i18n::tr(&typed), typed, "and no table entry, pattern or device word matches it");
+    // Typed on a PS2-and-Racing shelf, on a device without PS2 games, whose Lens leaves PS2 out of the name: still
+    // typed (one part for two facets picked).
+    let mut ps2_racing = ps2.clone();
+    ps2_racing.toggle(Facet::Family, "racing");
+    let elsewhere = shelf_shown_name("Racing", &ps2_racing, Some("Racing"));
+    assert_eq!(elsewhere.replace(NAME_MARK, ""), "Racing");
+    assert_eq!(i18n::tr(&elsewhere), elsewhere);
+    assert_eq!(shown(&ix.suggest_name(&ps2_racing), &ps2_racing), ix.suggest_name(&ps2_racing), "here it is the Lens's");
+    // Typed "Racing" on a Racing-or-Platformer shelf, where a device without platformers suggests "Racing": typed
+    // (one word for two picks).
+    let mut racing_platformer = racing.clone();
+    racing_platformer.toggle(Facet::Family, "platformer");
+    assert!(i18n::is_as_typed(&shelf_shown_name("Racing", &racing_platformer, Some("Racing"))));
+    // Typed "Rated 4 and up" on a 5-, 4- and 2-star shelf, where a device without 2-star games suggests just that:
+    // typed. The Lens's own "Rated 4 and up" for 5 and 4 stars is the Lens's on every device.
+    let mut gap = Lens::default();
+    for stars in ["5", "4", "2"] {
+        gap.toggle(Facet::Rating, stars);
+    }
+    assert!(i18n::is_as_typed(&shelf_shown_name("Rated 4 and up", &gap, Some("Rated 4 and up"))));
+    let mut three_up = Lens::default();
+    for stars in ["5", "4", "3"] {
+        three_up.toggle(Facet::Rating, stars);
+    }
+    assert!(i18n::is_as_typed(&shelf_shown_name("Rated 4 and up", &three_up, Some("Rated 4 and up"))), "the picks say 3 and up");
+    // Cut to the name limit, a typed name still has to be the picks' own name once made whole.
+    let mut long_gap = three_up.clone();
+    long_gap.toggle(Facet::System, "ps2");
+    long_gap.toggle(Facet::Family, "racing");
+    long_gap.toggle(Facet::Family, "platformer");
+    let local = "PS2 · Racing or Platformer · Rated 4 and up";
+    let typed: String = local.chars().take(super::prefs::SHELF_NAME_MAX).collect();
+    assert!(i18n::is_as_typed(&shelf_shown_name(&typed, &long_gap, Some(local))) || shelf_shown_name(&typed, &long_gap, Some(local)) == typed);
+    assert_ne!(shelf_shown_name(&typed, &long_gap, Some(local)), local, "not made whole into another range");
+    let mut four_up = Lens::default();
+    four_up.toggle(Facet::Rating, "5");
+    four_up.toggle(Facet::Rating, "4");
+    assert_eq!(shelf_shown_name("Rated 4 and up", &four_up, Some("Rated 4 and up")), "Rated 4 and up");
+    assert_eq!(i18n::tr("Rated 4 and up"), "Ab 4 Sternen");
+    // Before the index the picks alone decide: the Lens's name goes to the painters as before, a name of another shape
+    // stays typed.
+    assert_eq!(shelf_shown_name("PS2 · Racing", &ps2_racing, None), "PS2 · Racing");
+    assert!(i18n::is_as_typed(&shelf_shown_name("Racing", &ps2_racing, None)));
+    assert!(i18n::is_as_typed(&shelf_shown_name("Racing", &racing_platformer, None)));
+    // A game called like the Lens's name: the heading's painter keeps a game's name, the case keeps it too.
+    i18n::learn_names(["Zyxwv Kart"]);
+    let named = shelf_shown_name("Zyxwv Kart", &racing, Some("Zyxwv Kart"));
+    assert_eq!(named.replace(NAME_MARK, ""), "Zyxwv Kart");
+    assert!(i18n::is_as_typed(&named));
+    assert_eq!(shown("My Road Trips", &racing), "My Road Trips", "a name the table doesn't have: as stored, no marks");
+    assert_eq!(shown("Rennspiele", &racing), "Rennspiele");
+    // A name of parts: the same words in another order are still the Lens's (a library that counts its genres
+    // differently lists a facet's picks the other way round).
+    let mut two = Lens::default();
+    two.toggle(Facet::Family, "racing");
+    two.toggle(Facet::Family, "platformer");
+    let suggested = ix.suggest_name(&two);
+    let (a, b) = suggested.split_once(" or ").expect("two picks of one facet");
+    let swapped = format!("{}{} or {}", b[..1].to_uppercase(), &b[1..], a.to_lowercase());
+    assert_eq!(shown(&suggested, &two), suggested);
+    assert_eq!(shown(&swapped, &two), swapped, "no marks: the painters translate it as the heading always did");
+    // A long name `Prefs::add_shelf` cut to its first characters reads whole, translated.
+    let mut long = Lens::default();
+    for system in ["ps2", "snes", "gba", "n64", "gamecube"] {
+        long.toggle(Facet::System, system);
+    }
+    long.toggle(Facet::Family, "racing");
+    long.toggle(Facet::Players, "couch-coop");
+    let whole = ix.suggest_name(&long);
+    assert!(whole.chars().count() > super::prefs::SHELF_NAME_MAX, "{whole}");
+    let mut p = super::prefs::Prefs::default();
+    let at = p.add_shelf(&whole, long.clone());
+    let stored = p.shelves[at].name.clone();
+    assert_ne!(stored, whole);
+    assert_eq!(shown(&stored, &long), whole);
+    assert!(read(&stored, &long).contains("Rennspiel"), "{}", read(&stored, &long));
+    // English: the stored name, as it is.
+    i18n::set(Lang::En);
+    assert_eq!(read("Racing", &racing), "Racing");
+    assert_eq!(read("Racing 2", &racing), "Racing 2");
 }

@@ -10,7 +10,8 @@
 //! The pieces never cover a case, a spine, the console, the TV or text: they are placed in what is free in every state
 //! of the room (`seasons::layout`): the header's text and the hints are kept clear, the TV's and the console's place
 //! (the same on every shelf), and the cases (the garland stays on the board's face, so a shelf sunk behind the top
-//! board is never covered). A case taken out of its shelf stands in front of them, as the window's sill did.
+//! board is never covered). A case taken out of its shelf stands in front of what stands on the board, as the window's
+//! sill did; the wall's wreath never hangs where such a case can stand (it would hang half behind it).
 //!
 //! Calm (06.12.2026, on the Mini V2: "the decorations jump around way too much"): what the pieces are placed
 //! from is the screen and the cabinet, never the selection, the row or the scroll. The Cabinet keeps the wall clear of
@@ -85,13 +86,15 @@ impl App {
         self.save_settings();
         self.cabinet.room.seasons = None;
         self.cabinet.room.season_art = None;
+        // The look step's previews show Seasons too: made again with the new setting (the first start's Back to it).
+        self.look_previews = None;
         self.request_redraw();
     }
 
     /// The season now and the setting, when the room shows them: the Shelf or the Cabinet, Seasons not Off, a season
-    /// 0.9 knows; never in the look step's sample cabinet.
+    /// 0.9 knows; the look step's previews too, so a look is shown as its shelf will be.
     pub(crate) fn room_seasons(&mut self) -> Option<(Season, Mode)> {
-        if self.seasons == Mode::Off || !matches!(self.theme, Theme::Shelf | Theme::Cabinet) || self.sample_cover.is_some() {
+        if self.seasons == Mode::Off || !matches!(self.theme, Theme::Shelf | Theme::Cabinet) {
             return None;
         }
         let now = Instant::now();
@@ -113,8 +116,10 @@ impl App {
         // The TV's and the console's place (the same on every shelf, `paint_cabinet_tv`): from the console's left edge, or
         // the TV's when no console stands there; before the first frame painted it, the right 56 % of the screen.
         let tv = &self.cabinet.tv;
+        // The look step's sample cabinet has no TV (`paint_cabinet_tv`): no place to wait for, none kept free.
+        let no_tv = self.sample_cover.is_some();
         // (or placed for another screen size, before a resize: the frame is painted again the same way once it has its place)
-        let guessed = (tv.console_place.is_none() && tv.place.is_none() && tv.left.is_none()) || tv.placed_for != (w, h);
+        let guessed = !no_tv && ((tv.console_place.is_none() && tv.place.is_none() && tv.left.is_none()) || tv.placed_for != (w, h));
         let reserve = tv.console_place.map(|c| c.0).or(tv.place.map(|p| p.0)).or(tv.left).unwrap_or((w as f32 * 0.44) as i32) - (12.0 * h as f32 / 768.0) as i32;
         let s = h as f32 / 768.0;
         let board_top = show_bottom - top_h;
@@ -126,9 +131,9 @@ impl App {
             keep_clear.push((super::app_cabinet::CAB_X, y - (10.0 * s) as i32, w - 2 * super::app_cabinet::CAB_X, (26.0 * s) as i32));
         }
         // Where a case out of any shelf can stand (`case_out_reach`: the same for every shelf and every case), with room for
-        // its shadow, down to the board top: the wall keeps clear of it where it can, the board's pieces stand there all the
-        // same and the case passes in front (`seasons::Room::soft`). Never the current shelf's or case's own place: that
-        // moved the pieces with the selection.
+        // its shadow, down to the board top: the wall's wreath always keeps clear of it (else it is left out), the board's
+        // pieces stand there all the same and the case passes in front (`seasons::Room::soft`). Never the current shelf's or
+        // case's own place: that moved the pieces with the selection.
         let soft: Vec<Rect> = self
             .case_out_reach(w, show_bottom)
             .map(|(x, y, cw, ch)| {
@@ -142,6 +147,7 @@ impl App {
         // still sliding into place lays out the same.
         let gap = (12.0 * s) as i32;
         let tv_cols = match (tv.console_place, tv.place) {
+            _ if no_tv => Vec::new(),
             (Some((cx, _, _, ch)), Some((px, _, _, _))) => vec![
                 Rect::new(cx - gap, board_top - ch - 2 * gap, px - cx + gap, ch + 2 * gap + top_h),
                 Rect::new(px - gap, 0, w - px + gap, show_bottom),
@@ -177,6 +183,7 @@ impl App {
                 .chain(keep_clear.iter().map(|&(x, y, ew, eh)| Rect::new(x, y, ew, eh)))
                 .collect(),
             soft,
+            hang: None,
         };
         let layout = seasons::layout(&room, season, mode, &|p| {
             let pic = season_art::piece_pic(p, 1);
@@ -219,6 +226,12 @@ impl App {
             s,
             taken: vec![Rect::new(0, 0, w, top), Rect::new(x0, top, x1 - x0, floor - top), Rect::new(0, hint_top, w, h - hint_top)],
             soft: Vec::new(),
+            // A face under 8 screen pixels (640x480, drawn at two canvas pixels a screen pixel) shows the
+            // bulbs as a row of dots: the string hangs from the plank's lower edge there, above the hint bar.
+            hang: {
+                let px = pocket_ui::scaled_layout::step() as i32;
+                ((board_h - bar) / px.max(1) < 8).then_some((hint_top, px))
+            },
         };
         let layout = seasons::layout(&room, season, mode, &|p| {
             let pic = season_art::piece_pic(p, 1);
@@ -239,6 +252,20 @@ pub(crate) fn paint_patches(c: &mut pocket_ui::gfx::Canvas, art: &SeasonArt, boa
     WALK_SEEN.with(|w| {
         if let Some(seen) = w.borrow_mut().as_mut() {
             *seen = format!("{:?} dy={dy} wall={}", art.layout.items, art.wall_top);
+            // the wreath with its ribbon, on the screen this frame, and the board's top it was placed for
+            let wreath = art.layout.items.iter().find_map(|p| match *p {
+                pocket_ui::seasons::Placed::Ribbon { ny, x, w, y, k, .. } => {
+                    let piece = art.layout.items.iter().find_map(|q| match *q {
+                        pocket_ui::seasons::Placed::Sprite { piece: piece @ (pocket_ui::seasons::Piece::Wreath | pocket_ui::seasons::Piece::WreathSmall), .. } => Some(piece),
+                        _ => None,
+                    })?;
+                    let h = pocket_ui::season_art::piece_pic(piece, k).h;
+                    Some((x, ny + dy, w, y + h - ny))
+                }
+                _ => None,
+            });
+            WALK_WREATH.with(|r| *r.borrow_mut() = (wreath, art.board_top));
+            WALK_HINT.with(|h| h.set(pocket_ui::kit::hint_bar_top(c.h)));
         }
     });
     for p in &art.patches {
@@ -268,6 +295,13 @@ pub(crate) fn paint_patches(c: &mut pocket_ui::gfx::Canvas, art: &SeasonArt, boa
     }
 }
 
+/// What `paint` painted of the season, as `seasons-walk`'s `decor=` says it ("none": nothing), for a test's report line.
+pub(crate) fn decor_painted(paint: impl FnOnce()) -> String {
+    let before = WALK_SEEN.with(|s| s.replace(Some("none".into())));
+    paint();
+    WALK_SEEN.with(|s| s.replace(before)).unwrap_or_default()
+}
+
 fn hash(v: &[i64]) -> u64 {
     v.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ *x as u64).wrapping_mul(0x0100_0000_01b3))
 }
@@ -275,6 +309,10 @@ fn hash(v: &[i64]) -> u64 {
 thread_local! {
     /// While a `seasons-walk` snapshot runs: what the last frame painted of the season (`paint_patches`), "none" before.
     static WALK_SEEN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// The same frame's wreath with its ribbon (x, y, w, h on the screen, None: no wreath) and the board top it was placed for.
+    static WALK_WREATH: std::cell::RefCell<(Option<(i32, i32, i32, i32)>, i32)> = const { std::cell::RefCell::new((None, 0)) };
+    /// The same frame's hint bar top (what stands under it is not seen).
+    static WALK_HINT: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
 }
 
 impl App {
@@ -282,8 +320,10 @@ impl App {
     /// every key of `keys` pressed as on the pad (`r` `l` `u` `d` Right Left Up Down, `L` `R` the shoulders, `a` `b`, `.` none)
     /// and the frames after it painted as the device paints them, about 60 a second for `POCKETUI_SEASONS_WALK_MS` (500 ms)
     /// after each key, so the case coming out, the shelf gliding and the next shelf coming up are all seen. Prints a line a
-    /// frame: `seasons-walk frame=<n> key=<k> ms=<since the key> home=<1: Home's shelf or cabinet painted it> decor=<where
-    /// every piece of the season was painted, or none>`; `POCKETUI_SEASONS_WALK_DIR=<dir>` also writes each frame there (`<n>.png`).
+    /// frame: `seasons-walk frame=<n> key=<k> ms=<since the key> home=<1: Home's shelf or cabinet painted it>
+    /// hint=<the hint bar's top> wreath=<x,y,w,h of the wreath with its ribbon, or -> out=<the selected case's front, Cabinet, or -> reach=<where a case
+    /// out of any shelf can stand, Cabinet, or -> decor=<where every piece of the season was painted, or none>`;
+    /// `POCKETUI_SEASONS_WALK_DIR=<dir>` also writes each frame there (`<n>.png`).
     pub(crate) fn seasons_walk_snapshot(&mut self, rest: &str, w: u32, h: u32) {
         use pocket_ui::pad::Button;
         let (look, keys) = rest.split_once(':').unwrap_or((rest, ""));
@@ -323,11 +363,16 @@ impl App {
             loop {
                 let ms = at.elapsed().as_millis();
                 WALK_SEEN.with(|s| *s.borrow_mut() = Some("none".into()));
+                WALK_WREATH.with(|r| *r.borrow_mut() = (None, 0));
                 self.paint(&mut super::snap_canvas(&mut buf, w, h));
                 let seen = WALK_SEEN.with(|s| s.borrow().clone()).unwrap_or_default();
                 // whether the frame is Home's shelf or cabinet (a key may lead off it: Up past the top shelf)
                 let home = self.painted == super::app_where::Painter::Home && matches!(self.screen, super::Screen::Home | super::Screen::Games(_));
-                println!("seasons-walk frame={n} key={key} ms={ms} home={} decor={seen}", home as u8);
+                let (wreath, board_top) = WALK_WREATH.with(|r| *r.borrow());
+                // (the board top is known only from a frame that painted the season: none, no reach either)
+                let (out, reach) = if look == "cabinet" && wreath.is_some() { self.case_out_rects(w as i32, board_top) } else { (None, None) };
+                let rect = |r: Option<(i32, i32, i32, i32)>| r.map_or("-".to_string(), |(x, y, w, h)| format!("{x},{y},{w},{h}"));
+                println!("seasons-walk frame={n} key={key} ms={ms} home={} hint={} wreath={} out={} reach={} decor={seen}", home as u8, WALK_HINT.with(|h| h.get()), rect(wreath), rect(out), rect(reach));
                 if let Some(d) = &dir {
                     super::write_png(&buf, w, h, &format!("{d}/{n:04}.png"));
                 }

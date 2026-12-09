@@ -134,7 +134,7 @@ fn android_hw_context_teardown_runs_callback_once_before_object_release() {
 }
 
 #[allow(dead_code)]
-#[path = "../android/src/play_cards.rs"]
+#[path = "../android/player/src/play_cards.rs"]
 mod cards;
 #[test]
 fn sega_touch_pad_offers_six_saturn_buttons_and_dreamcast_triggers() {
@@ -177,7 +177,7 @@ fn dreamcast_touch_arrows_move_the_stick_without_swallowing_its_trigger() {
 
 // Test the actual pad painter as well as the controls card's table.
 use cards as play_cards;
-#[path = "../android/src/player_touch.rs"]
+#[path = "../android/player/src/player_touch.rs"]
 mod painted_touch;
 #[test]
 fn painted_sega_buttons_reach_every_console_button_shown_on_the_controls_card() {

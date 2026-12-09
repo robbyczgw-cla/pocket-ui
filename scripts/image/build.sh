@@ -7,10 +7,10 @@
 #   build.sh assemble VERSION EPOCH
 #       /w/image.img (a copy of base.img) gets the boot files from /w/sd-efi, the initramfs hooks, the notes from
 #       /w/info, and pocket-ui from /w/bin on STORAGE. EPOCH (seconds) is the time stamp of every added file.
-# FAMILY=H700, SM8550, RK3566 or RK3326 (scripts/make-image-family.sh): that family's pins instead; strip-system works on its SYSTEM,
+# FAMILY=H700, SM8550, RK3566, RK3326 or RK3576 (scripts/make-image-family.sh): that family's pins instead; strip-system works on its SYSTEM,
 # and assemble takes MODEL (and no boot files from /w/sd-efi): no GRUB; on the H700 the FAT root gets dtb.img, a copy of
 # that model's tree from device_trees/, and on the RK3566 extlinux.conf names that model's tree instead of the X55's (the X55's
-# own card keeps it unchanged). The
+# own card keeps it unchanged); the RK3576 card keeps ROCKNIX's boot files as they are (its one tree is the RG Vita Pro's). The
 # SM8550 Retroids (pins.sh SM8550_EFI_MODELS) are the exception: they take /w/sd-efi as the SM8250 cards do, next to KERNEL.
 # On the RK3326 extlinux.conf's commented FDT line names the model's tree; a "b" card (pins.sh is_image_b) takes image b's first
 # 16 MiB and boot.scr from /w/base-b.img; the R36S cards' FAT gets r36s-panels/ (/w/panels) and STORAGE the screen hook; the
@@ -201,6 +201,16 @@ assemble() {
       sed "s#^  FDT $RK3566_DEFAULT_FDT\$#  FDT /device_trees/$DTB_NAME.dtb#" /tmp/extlinux.orig >"$W/extlinux.conf"
       [ "$(diff /tmp/extlinux.orig "$W/extlinux.conf" | grep -c '^[<>]')" = 2 ] || die "extlinux.conf: more than the FDT line changed"
     fi
+  elif [ "$FAMILY" = RK3576 ]; then
+    # ROCKNIX's U-Boot and extlinux.conf already start the RG Vita Pro (its tree is the one FDT line names, the only tree in
+    # device_trees/): both stay byte for byte, as on the X55's card.
+    is_default_fdt RK3576 "$MODEL" || die "$MODEL: every RK3576 card keeps ROCKNIX's extlinux.conf (pins.sh is_default_fdt)"
+    mcopy -n -i "$FAT" "::/device_trees/$DTB_NAME.dtb" /tmp/tree.dtb
+    [ "$(md5 /tmp/tree.dtb)" = "$DTB_MD5_WANT" ] || die "device_trees/$DTB_NAME.dtb is not the expected tree (md5 $DTB_MD5_WANT)"
+    [ "$(mdir -b -i "$FAT" ::/device_trees | sed 's#.*/##')" = "$DTB_NAME.dtb" ] || die "device_trees/ holds more than $DTB_NAME.dtb"
+    mcopy -n -i "$FAT" ::/extlinux/extlinux.conf /tmp/extlinux.orig
+    [ "$(md5 /tmp/extlinux.orig)" = "$RK3576_EXTLINUX_MD5" ] || die "extlinux/extlinux.conf is not ROCKNIX's (md5 $RK3576_EXTLINUX_MD5)"
+    [ "$(grep -c "^  FDT $RK3576_DEFAULT_FDT\$" /tmp/extlinux.orig)" = 1 ] || die "extlinux.conf has no single FDT $RK3576_DEFAULT_FDT line"
   elif [ "$FAMILY" = RK3326 ]; then
     # ROCKNIX's extlinux.conf (FDTDIR /, the trees in the FAT root) with its commented "# FDT" line made into the model's FDT line,
     # what ROCKNIX's own extlinux.conf.r36s says (boot.scr has no R36S branch). The rest, FDTOVERLAYS /overlays/mipi-panel.dtbo
@@ -326,7 +336,7 @@ assemble() {
   echo "== FAT partition"
   # rocknix_abl/ holds ROCKNIX's replacement for Retroid's bootloader (abl) and scripts that flash it. This boot
   # path never uses it, and flashing it is what this setup avoids, so it is not on the card.
-  case $FAMILY in H700 | RK3566 | RK3326) ;; SM4450)
+  case $FAMILY in H700 | RK3566 | RK3326 | RK3576) ;; SM4450)
     mdeltree -i "$FAT" ::/openabl
     # The Classic trees of pins.sh SM4450_TREES stay (OpenABL starts the one its device model names); the others go.
     [ "$(echo "$SM4450_TREES" | awk 'NF { print $1 }' | sort -u | tr '\n' ' ')" = "sm4450-retroid-pocket-classic sm4450-retroid-pocket-classic-6-revq sm4450-retroid-pocket-classic-revq " ] ||

@@ -21,7 +21,8 @@ come first, followed by each console and its games, and it opens straight onto t
 - No on-screen counters: the FPS/CPU readout and Pixel Path stay hidden in Easy, no matter what
   [Over the game](settings-playing.md#over-the-game) is set to. Your setting isn't overwritten, so switching to another
   layout brings them right back.
-- No game switcher by design: **SELECT** on the shelf (and **HOME + SELECT** or **SELECT** in the pause screen) does
-  nothing here. The other layouts keep the [switcher](playing.md#recent-games).
+- No game switcher by design: **SELECT** on the shelf opens [search](playing.md#finding-a-game) (pressed or held), and
+  **HOME + SELECT** or **SELECT** in the pause screen do nothing here. The other layouts keep the
+  [switcher](playing.md#recent-games) on a held SELECT.
 - If a game can't launch, you get a plain message that stays on screen: press **A** to open the right fix (Game check or
   Add games), or **B** to go back. An empty card shows **No games yet** as usual.

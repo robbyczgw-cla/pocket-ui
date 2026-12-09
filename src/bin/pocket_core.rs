@@ -107,6 +107,11 @@ fn data_dir() -> PathBuf {
     PathBuf::from(std::env::var("POCKETUI_DATA").unwrap_or_else(|_| DATA_DIR.into()))
 }
 
+/// Where frame packs and bezel sets are read from: the data folder's `frames`, then `frames` beside the games' `bios`.
+fn frame_dirs() -> Vec<PathBuf> {
+    pocket_ui::bezel::frame_dirs(&data_dir(), &hostsys::bios_dir())
+}
+
 static TERMINATE: AtomicBool = AtomicBool::new(false);
 static PROGRESS: std::sync::LazyLock<Arc<pocket_ui::exit_guard::Progress>> = std::sync::LazyLock::new(pocket_ui::exit_guard::Progress::new);
 
@@ -491,7 +496,7 @@ impl App {
         pocket_ui::startup::mark("gfx current/GL");
         let mut video = Renderer::new(gl).map_err(|e| format!("video shaders: {e}"))?;
         pocket_ui::startup::mark("gfx renderer");
-        video.set_frame_source(&self.video_src.0, &data_dir().join("frames"));
+        video.set_frame_source(&self.video_src.0, &frame_dirs());
         // The screen frame doesn't hold up the first frame: read from the cache or drawn on a thread, it fades in when
         // it is there (perf/bezel-cache, docs/FRAMES.md "Cache"). Off again once it has faded in (`draw`).
         video.set_frame_async(true);
@@ -583,10 +588,10 @@ impl App {
 
     /// Aspect ratio, scaling mode, core SET_ROTATION and user orientation for non-Brick software rendering and captures.
     #[cfg(not(feature = "brick"))]
-    fn soft_geometry(&self) -> (f32, pocket_ui::video::Scaling, u32, u32) {
+    fn soft_geometry(&self) -> (f32, pocket_ui::video::Placing, u32, u32) {
         let aspect = Self::display_aspect(&self.core, &self.video_src.0);
         let core_rot = self.rotate_override.unwrap_or_else(|| self.core.rotation());
-        (aspect, self.video.scaling, core_rot, self.video.orientation.turns())
+        (aspect, self.video.placing(&self.video_src.0), core_rot, self.video.orientation.turns())
     }
 
     /// Software placement rectangle and combined quarter turns for `frame` on a `view`-sized screen (non-Brick CPU path).
@@ -748,8 +753,11 @@ impl App {
         let ready = gfx.video.has_frame() && !gfx.video.frame_pending();
         self.picture_out(DrawPath::Gl { ready });
         if self.shown_at.is_some_and(|t| t.elapsed() >= pocket_ui::overlay::VEIL) {
+            // Console and Picture first take longer to draw than the other frames: a new picture size during play (a game
+            // switching its resolution) shows black around the picture for a moment rather than holding up the game.
+            let keep_async = matches!(self.video.frame, pocket_ui::video::FrameMode::Console | pocket_ui::video::FrameMode::PictureFirst);
             if let Some(gfx) = self.gfx.as_mut() {
-                gfx.video.set_frame_async(false);
+                gfx.video.set_frame_async(keep_async);
             }
         }
     }
@@ -2901,7 +2909,7 @@ fn dump_options(core: &str) {
 /// `--frame-demo` and `--export-frame` (see the top of this file). Returns false for other arguments.
 fn frame_tools(args: &[String]) -> bool {
     use pocket_ui::bezel;
-    use pocket_ui::video::{dest_rect, FrameMode};
+    use pocket_ui::video::FrameMode;
     // Display aspect of the consoles whose pixels aren't square, as their cores report it.
     let aspect = |system: &str| if matches!(system, "nes" | "snes" | "famicom" | "sfc" | "megadrive" | "genesis" | "mastersystem" | "pcengine" | "atari2600" | "atari7800") { 4.0 / 3.0 } else { 0.0 };
     // The Mini V2's 1240x1080 unless FRAME_DEMO_VIEW=<w>x<h> asks for another screen (720x720: the RG Rotate, CubeXX).
@@ -2912,7 +2920,7 @@ fn frame_tools(args: &[String]) -> bool {
         .unwrap_or((1240, 1080));
     // Auto's built-in style unless another frame is asked for (Ambient is drawn live only).
     let frame = |system: &str, v: &VideoSettings, w: u32, h: u32| {
-        let rect = dest_rect(v.scaling, view_w, view_h, w, h, aspect(system));
+        let rect = v.picture_rect(system, view_w, view_h, w, h, aspect(system));
         let style = v.fixed_style(system).unwrap_or(bezel::style_for(system));
         let b = (v.shows_frame() && v.frame != FrameMode::Ambient).then(|| bezel::generate(style, view_w, view_h, rect, rect.h as f32 / h as f32)).flatten();
         (rect, b)
@@ -2929,7 +2937,7 @@ fn frame_tools(args: &[String]) -> bool {
             v.set("scaling", args.get(5).map_or("native", String::as_str));
             v.set("frame", args.get(6).map_or("auto", String::as_str));
             if let Some(sub) = args.get(7) {
-                for key in ["frame_colour", "frame_tv", "frame_brick", "frame_pocket", "frame_clamshell"] {
+                for key in ["frame_colour", "frame_tv", "frame_brick", "frame_pocket", "frame_clamshell", "frame_gb"] {
                     v.set(key, sub);
                 }
             }
@@ -4044,7 +4052,7 @@ impl App {
     fn brick_request(&mut self, aspect: f32, turns: u32) -> pocket_ui::brick_picture::Request {
         let (system, rom) = (&self.video_src.0, &self.video_src.1);
         let values = self.brick_picture.values.get_or_insert_with(|| pocket_ui::brick_picture::values(&data_dir(), system, rom, pocket_ui::kids::Config::load(&data_dir()).on)).clone();
-        pocket_ui::brick_picture::Request { system: system.clone(), aspect, turns, frames_dir: data_dir().join("frames"), values }
+        pocket_ui::brick_picture::Request { system: system.clone(), aspect, turns, frames_dirs: frame_dirs(), values }
     }
 
     /// The direct way (`brick_gles`) draws with the bridge's renderer inside pocket-core: the same settings as the bridge, given again

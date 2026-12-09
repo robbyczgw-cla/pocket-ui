@@ -38,6 +38,15 @@ pub mod cheats;
 mod image_files;
 
 pub const APP_ROOT: &str = "/storage/pocket-ui";
+
+/// The installed releases' folder the launcher keeps its notes in: `APP_ROOT`, or under POCKETUI_MOCK the launcher's own
+/// POCKETUI_ROOT (deploy/run-pocket-ui.sh), so a journey runs the launcher and this program on one throwaway card.
+pub fn app_root() -> PathBuf {
+    match std::env::var_os("POCKETUI_ROOT").filter(|r| !r.is_empty() && std::env::var_os("POCKETUI_MOCK").is_some()) {
+        Some(root) => PathBuf::from(root),
+        None => PathBuf::from(APP_ROOT),
+    }
+}
 /// Where the initramfs looks for updates.
 pub const OS_UPDATE_DIR: &str = "/storage/.update";
 /// In OS_UPDATE_DIR: "<sha256>  <tar name>" of the update `stage_os` checked. The SD image's initramfs hook installs

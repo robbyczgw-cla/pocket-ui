@@ -481,7 +481,7 @@ mod tests {
     }
 }
 
-/// The handhelds' pause menu in Android's player (`android/src/player.rs`): the whole window as on Linux (not the safe insets
+/// The handhelds' pause menu in Android's player (`android/player/src/player.rs`): the whole window as on Linux (not the safe insets
 /// Android reports round a handheld's corners and bars, Mini V2 17.11.), less only a phone's camera hole (`hole`: its left,
 /// top, right and bottom edges in pixels, 19.11.: on 20:9 phones it stood over the menu's left edge). The area as (x, y
 /// from the bottom, w, h), with its top edge from the window's top.

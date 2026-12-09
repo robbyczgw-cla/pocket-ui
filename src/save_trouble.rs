@@ -155,7 +155,7 @@ pub const NOTHING_EARLIER: &str = "Nothing earlier yet: a moment is kept every 5
 /// What the player shows for an error: a sentence of ours as it is (one the interface translates), anything else (an
 /// OS error, a core's or a library's words) as `instead` (the caller logs the raw text). Android's player showed "No
 /// such file or directory (os error 2)" for Load on an empty slot (13.11.2026); every error that reaches its screen
-/// goes through here (`android/src/player.rs`, `said`).
+/// goes through here (`android/player/src/player.rs`, `said`).
 pub fn shown(error: &str, instead: &'static str) -> String {
     // A line of the table as it stands, or with numbers in it ("No save in slot {n} yet"); never a pattern with a
     // value in it: "{s} failed" would take "load libmgba.so: dlopen failed".
@@ -295,7 +295,7 @@ mod tests {
     /// pause menu's line (`message`), the start dialog. A new raw path fails here.
     #[test]
     fn every_error_on_the_android_player_s_screen_goes_through_said() {
-        const PLAYER: &str = include_str!("../android/src/player.rs");
+        const PLAYER: &str = include_str!("../android/player/src/player.rs");
         let mut raw = vec![];
         for (n, line) in PLAYER.lines().enumerate() {
             let Some(at) = line.find("message = ").or_else(|| line.find("message=")) else { continue };

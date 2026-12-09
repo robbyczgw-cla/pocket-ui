@@ -12,8 +12,8 @@ Press **START** on the shelf to open Settings on **Look**. Use **L1** and **R1**
 | Screen & sound | Brightness and volume (matching quick settings), menu sounds, case sounds and mono audio. |
 | Controls | Buttons (Button symbols and Game buttons: Auto, Xbox or Nintendo, in case A and B are swapped in games) and Game rumble (global On/Off; Off overrides each game's own Rumble option). Pair external controllers in Android's settings. |
 | Playing | Remind me where I was, screen frames and RetroAchievements. |
-| Games | Add games, box art & downloads (including the starter pack), Game check, Emulators (pick the player or app per console, plus pause menu in emulator apps), Systems on the shelf, Curator, Photos of big moments, Screenshots and Ports & apps. |
-| System | Updates, Language, View (Handheld or Mobile), Home app, Storage (Hidden games to unhide titles), Save backup (export and import your saves and save states) and Advanced (console boot screen, shelf space, RomM, Android extras and Run in background). |
+| Games | Add games (with **Pick a folder…** for any games folder of your own, through Android's folder picker), box art & downloads (including the starter pack), Game check, Emulators (pick the player or app per console, plus pause menu in emulator apps), Systems on the shelf, Curator, Photos of big moments, Screenshots and Ports & apps. |
+| System | Updates, Language, Home app, Storage (Hidden games to unhide titles), Save backup (export and import your saves and save states) and Advanced (console boot screen, shelf space, RomM, Android extras and Run in background). |
 | Help & tools | Shortcuts (essential controls on one page), this guide, the Tour, How you like to play, First-start setup, Report a problem (share or copy a diagnostic report), Licences (pocket-ui's licence and every bundled emulator's licence, source and patches) and About. |
 
 ## Emulators
@@ -21,8 +21,7 @@ Press **START** on the shelf to open Settings on **Look**. Use **L1** and **R1**
 Settings › Games › **Emulators** lists every console with games and shows what plays it (**Default · …** until you change
 it, your chosen emulator, or **No emulator yet** if nothing installed can run it). Highlight a console and press **A** to
 open its **Runs on** page and pick between pocket-ui's built-in player and installed emulator apps. Choose with Left/Right,
-then pick **Save changes** › **For this console**; press **B** to return to the list. Mobile view's Settings › **Plays with**
-shares these exact choices.
+then pick **Save changes** › **For this console**; press **B** to return to the list.
 
 The first row is **Pause menu in emulator apps**: press **A** to jump to that switch inside Settings › System › Advanced ›
 **Android extras** (below), and **B** to come back.
@@ -86,7 +85,14 @@ lartti (tray), ottoojala (jewel case), and ryanharding95 and ewellis (DVD cases)
 
 Press **HOME** on the shelf to open quick settings for brightness and volume (adjust with Left/Right). You can also hold
 **START** and press a volume button to adjust brightness on the shelf or in a game; the level you set stays when you return
-to the shelf.
+to the shelf. The last row, **All apps**, opens every app on your handheld (see below).
+
+## All apps
+
+**All apps** lists every app on your handheld, so pocket-ui works as your Home app with the pad alone. Open it from quick
+settings (**HOME** on the shelf, then **All apps**) or with **X** on Settings → Games → **Ports & apps**. The apps you opened
+last stand at the top. **A** opens an app, **Y** puts it on the **Ports & apps** shelf or takes it off, **X** searches by
+name with the on-screen keyboard, and **L1**/**R1** jump by letter. **B** clears a search first, then goes back.
 
 ## Ports & apps
 
@@ -95,9 +101,8 @@ case featuring its icon or banner. Apps Android categorises as games appear auto
 streaming apps stay off. If you have no matching apps, the shelf stays hidden.
 
 Settings → Games → **Ports & apps** lists every installed app on your handheld: press **A** to add an app to the shelf or
-remove it ("Taken off" marks apps you removed). On the shelf, pressing **A** plays the crate launch animation and opens the
-app; when you exit, you return to the same case and the game appears in Recent games. Manually added apps stay synced with
-Mobile view. These apps manage their own saves and do not use save states.
+remove it ("Taken off" marks apps you removed), or **X** for **All apps**. On the shelf, pressing **A** plays the crate launch animation and opens the
+app; when you exit, you return to the same case and the game appears in Recent games. These apps manage their own saves and do not use save states.
 
 ## Updates
 
@@ -106,7 +111,7 @@ never mobile data). When a new release is ready, select **Install pocket-ui …*
 confirms ("After updating, pocket-ui closes. Open it again; your games and settings stay."), downloads the APK, and hands
 off to Android's installer (press **B** to cancel while downloading). **Check again** runs a manual check and shows
 "Everything is up to date." or explains why it couldn't connect. **Check for updates automatically** toggles the shelf update
-banner (shared with Mobile view). **Send anonymous chip class, memory and version** (On by default) sends only your chip
+banner. **Send anonymous chip class, memory and version** (On by default) sends only your chip
 class, memory tier and pocket-ui version at most once a day over an unmetered network, with no device ID or game data; turn
 it Off to send nothing beyond the normal update check.
 

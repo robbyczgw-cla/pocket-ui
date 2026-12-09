@@ -475,6 +475,8 @@ points to ROCKNIX's repository at the tag (see the GPL source section).
 
 
 
+The RK3576 family (Anbernic RG Vita Pro, a pre-alpha test build) is in SD-IMAGE-RK3576.md.
+
 ## Offline check (`scripts/check-image.sh`)
 
 Runs on the `.img.xz` (unpacks it into `build/image/check/`) or a raw `.img`. 58 checks until 2026-10-26, 63 with the

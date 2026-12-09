@@ -860,9 +860,22 @@ impl App {
             (None, None, true, false) => pocket_ui::device::wifi_or("Direct sync over your Wi-Fi or Tailscale. No cloud.", pocket_ui::device::NEEDS_NETWORK).into(),
         };
         let hints = p.hints();
-        let foot = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &hints, p.describe(p.row()), 2, pal().text);
+        // In Large up to three lines beside the hints: a French line needed a third on the Brick and was cut. Normal keeps
+        // its two.
+        let large = pocket_ui::type_scale::get() == pocket_ui::type_scale::TextSize::Large;
+        let foot = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, &hints, p.describe(p.row()), if large { 3 } else { 2 }, pal().text);
         let color = if p.problem.is_some() { pal().alert } else { pal().quiet };
-        self.text.paragraph(c, Face::Body, 26, (left, y), width, pocket_ui::type_scale::line(26, 8), foot - 8, color, &note);
+        // The note a size smaller before it is cut ("Pas …"): over a footer of three lines the Brick's 768 lines in Large
+        // German and French left it one line short.
+        let bottom = foot - 8;
+        let fits = |text: &mut pocket_ui::text::Text, px: u32| {
+            let step = pocket_ui::type_scale::line(px, 8);
+            let room = if y > bottom { 0 } else { (bottom - y) / step.max(1) + 1 };
+            text.wrap_at_most(Face::Body, px, &note, width, usize::MAX).len() as i32 <= room
+        };
+        let sizes: &[u32] = if large { &[26, 24, 22] } else { &[26] };
+        let px = sizes.iter().copied().find(|&px| fits(&mut self.text, px)).unwrap_or(sizes[sizes.len() - 1]);
+        self.text.paragraph(c, Face::Body, px, (left, y), width, pocket_ui::type_scale::line(px, 8), bottom, color, &note);
     }
 
     /// This Pocket's code in large digits, and the Pockets nearby that show one.

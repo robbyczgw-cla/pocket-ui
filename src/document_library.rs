@@ -86,7 +86,7 @@ pub fn is_ps1_bios_name(name: &str) -> bool {
     let digits = code.trim_end_matches(|c: char| c.is_ascii_lowercase());
     (3..=5).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) && code.len() - digits.len() <= 1
 }
-/// Whether the player's private BIOS folder holds a PlayStation BIOS (`PocketActivity.copyBios` fills it).
+/// Whether the player's private BIOS folder holds a PlayStation BIOS (`PocketBase.copyBios` fills it).
 pub fn has_ps1_bios(folder: &Path) -> bool {
     std::fs::read_dir(folder).is_ok_and(|entries| {
         entries.flatten().any(|e| is_ps1_bios_name(&e.file_name().to_string_lossy()) && e.metadata().is_ok_and(|m| m.is_file() && m.len() == PS1_BIOS_BYTES as u64))
@@ -683,7 +683,7 @@ mod tests {
     fn a_track_outside_the_sheets_folder_is_named_so_the_start_can_refuse_it() {
         let games = scan(vec![doc("cue", "psx/Game/Game.cue", "FILE \"../Shared.bin\" BINARY"), doc("bin", "psx/Shared.bin", "")]);
         let game = games.iter().find(|g| g.relative.ends_with(".cue")).unwrap();
-        assert_eq!(game.parts[0].name, "../Shared.bin", "PocketActivity refuses a name that leaves the copy's folder");
+        assert_eq!(game.parts[0].name, "../Shared.bin", "PocketBase refuses a name that leaves the copy's folder");
     }
     #[test]
     fn a_playstation_bios_is_no_game_wherever_it_lies_and_is_found_for_the_player() {

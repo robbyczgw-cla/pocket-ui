@@ -334,6 +334,8 @@ Your library by feel	按感觉逛游戏库
 Today: {s}	今日推荐：{s}
 {n} to rediscover	{n} 款待重温
 {n} never played	{n} 款从未玩过
+Today · 1 never played	今天 · 1 款从未玩过
+Today · 1 to rediscover	今天 · 1 款待重温
 Press Y on a game to star it, and it shows here	在游戏上按 Y 收藏，就会显示在这里
 Put it on a game from its card: X, then Stickers & labels	在游戏卡片上添加：按 X，再选贴纸与标签
 
@@ -470,6 +472,11 @@ Choose	选择
 # --- Safe mode
 Safe mode	安全模式
 Safe mode: only recovery tools are loaded. Your games and saves are safe.	安全模式：仅加载恢复工具。你的游戏和存档都很安全。
+This ROCKNIX version isn't supported yet.	暂不支持此 ROCKNIX 版本。
+Your games and saves are safe.	你的游戏和存档都很安全。
+Open ROCKNIX's menu	打开 ROCKNIX 菜单
+Open ROCKNIX's menu below to keep playing. pocket-ui runs on ROCKNIX 20261202 and on the pocket-ui OS SD card.	在下方打开 ROCKNIX 菜单继续游玩。pocket-ui 可在 ROCKNIX 20261202 和 pocket-ui OS SD 卡上运行。
+Switch to ROCKNIX's menu. Your games are there too.	切换到 ROCKNIX 自带菜单，你的游戏也在那里。
 Last crash: {s}	上次崩溃：{s}
 What happened	崩溃原因
 Switching off…	正在关机…
@@ -1113,6 +1120,8 @@ Saved. This takes effect the next time the game starts.	已保存。将在下次
 Original (480p)	原始（480p）
 2x (960p)	2x（960p）
 The resolution the Xbox's picture is drawn at. Original is the Xbox's own 480p; 2x (960p) is sharper and costs the GPU more. Takes effect the next time the game starts.	Xbox 画面的渲染分辨率。原始为 Xbox 原生 480p；2x（960p）更清晰，但对 GPU 负载更高。下次启动游戏时生效。
+On (experimental)	开（实验性）
+Experimental. Save, Load and Continue where you quit, through the Xbox emulator's new save states. A save can take up to a minute. Keep saving in the game too. Takes effect the next time the game starts.	实验性功能。借助 Xbox 模拟器新的即时存档，可以保存、读取并从退出处继续。一次保存最长可能需要一分钟。请继续在游戏内存档。下次启动游戏时生效。
 Internal 3D resolution. Original matches the real console; 2x and up look sharper but work the GPU harder. Applies on next launch.	内部 3D 分辨率。原始与实机一致；2x 及以上更清晰，但会加重 GPU 负载。下次启动时生效。
 Aspect is as large as fits, in the picture's own shape (4:3), with black bars.	“原比例”按画面原本的 4:3 比例尽可能放大，保留黑边。
 Fullscreen fills the screen and stretches the picture.	“全屏”会铺满整个屏幕并拉伸画面。
@@ -1321,8 +1330,8 @@ A light tactile tick as you move through menus.	在菜单中移动光标时提�
 Stick lights	摇杆灯环
 Stick rings glow in a soft colour. Tune colour and brightness in Settings.	摇杆灯环发出柔和光晕，可在设置中调整颜色与亮度。
 Search and the letter jump	搜索与字母跳转
-Search sits above Continue. Tap L2 or R2 to jump through any list by letter.	搜索栏位于“继续”上方。在任意列表中按 L2 或 R2 可按字母快速跳转。
-Home: one press up. L2 / R2 in any list	主页向上按一次；任意列表按 L2 / R2
+Press SELECT on any shelf to search. Tap L2 or R2 to jump through any list by letter.	在任意货架上按 SELECT 即可搜索。在任意列表中按 L2 或 R2 可按字母快速跳转。
+SELECT on the shelf. L2 / R2 in any list	货架上按 SELECT；任意列表按 L2 / R2
 Console credits	主机档案与制作人员
 Console history, hardware specs and family tree, linked straight to your games.	查看主机历史、硬件规格与家族谱系，并直达你的相关游戏。
 X on a console page (X on a system on Home)	在主机页面按 X（主页中选中系统按 X）
@@ -1882,6 +1891,7 @@ Turned right	向右旋转
 the launcher can't run	启动器无法运行
 ROCKNIX's scripts can't run	ROCKNIX 脚本无法运行
 nothing could draw on the screen	屏幕无法进行任何绘制
+this ROCKNIX uses a new display system (KWin) that pocket-ui doesn't support yet; pocket-ui runs on ROCKNIX 20261202	此 ROCKNIX 使用 pocket-ui 暂不支持的新显示系统（KWin）；pocket-ui 可在 ROCKNIX 20261202 上运行
 the launcher and pocket-ui can't talk to sway	启动器和 pocket-ui 无法与 sway 通信
 the launcher can't stop games or hand over to EmulationStation	启动器无法停止游戏或切换至 EmulationStation
 games pocket-core doesn't play wouldn't start	pocket-core 不负责的游戏将无法启动
@@ -2309,6 +2319,8 @@ Looking up {n} of {m} pictures{s}	正在查找第 {n} / {m} 张图片{s}
 Looking up {n} of 1 cover{s}	正在查找第 {n} / 1 张封面{s}
 Looking up {n} of 1 cover	正在查找第 {n} / 1 张封面
 Looking up {n} of {m} covers{s}	正在查找第 {n} / {m} 张封面{s}
+Looking up pictures{s}	正在查找图片{s}
+Looking up covers{s}	正在查找封面{s}
 Looking up {n} of {m} pictures	正在查找第 {n} / {m} 张图片
 Looking up {n} of {m} covers	正在查找第 {n} / {m} 张封面
 Looking up {n} of {m}	正在查找第 {n} / {m} 项
@@ -3723,6 +3735,7 @@ The version in use is not there any more. Nothing was moved.	当前使用的版�
 # A genre of the offline game list (Advance Wars)
 Turn-based tactics	回合制战棋
 Showing on the TV	正在电视上显示
+Showing on the TV. Sound stays on this handheld.	正在电视上显示。声音仍从本机播放。
 Back on the built-in screen	已切回机身屏幕
 
 # --- Storage, hide and delete (Settings > System > Storage, the game card's Hide or delete, app_storage.rs)
@@ -4218,7 +4231,7 @@ A wreath, candles and warm lights in winter. Lights only: just the string of lig
 Lights only	仅灯光
 Soft lamp light	柔和的台灯光
 A softer lamp light	更柔和的台灯光
-For the Cabinet look: Settings › Look › Cozy extras › Soft lamp light.	用于陈列柜外观：设置 › 外观 › 舒适细节 › 柔和的台灯光。
+For the Cabinet look: turn it on in Cozy extras.	用于陈列柜外观：在舒适细节中开启。
 The cabinet's lamp lights its wall softly, in fine steps instead of rings.	陈列柜里的台灯以细腻的层次柔和地照亮后壁，而不是一圈圈的光环。
 Case sounds	开盒音效
 Old-TV switch-on	老电视开机效果
@@ -4269,6 +4282,10 @@ The hints show A, B, X and Y as plain letters.	提示栏以纯字母显示 A、B
 The hints show A, B, X and Y on green, red, blue and yellow.	提示栏以绿、红、蓝、黄底色显示 A、B、X 和 Y。
 The hints show cross, circle, square and triangle.	提示栏显示叉、圆、方框和三角符号。
 Colours	配色
+Theme	主题
+80s, 90s and 2000s rooms	80、90、2000 年代的房间
+Put a full room behind your shelf in Settings › Look › Theme.	在 设置 › 外观 › 主题 里为书架配上整个房间。
+Settings › Look › Theme	设置 › 外观 › 主题
 Paper and walnut, the shelf's own colours.	纸张与胡桃木色，书架的原生配色。
 Deep indigo with lilac, like a little cube of a console.	深靛蓝配淡紫，致敬经典小方块主机。
 Grey handheld plastic with its dark green.	经典灰掌机外壳配深绿屏幕色。
@@ -4282,8 +4299,7 @@ Look​	外观
 Help & tools	帮助与工具
 Shelf, Cabinet, Minimal, Cards or Split, with a live preview.	书架、陈列柜、极简、卡片或分栏，支持实时预览。
 Dark, Light, or Automatic by the time of day.	深色、浅色，或按时间自动切换。
-The colours of every page. Left/right: the next set.	全局界面配色，左右键切换方案。
-Retro's own colours: Cocoa and Pea. The 80s, 90s and 2000s rooms come with the Barlow style.	Retro 专属配色：可可和青豆。切换到 Barlow 风格即可选择 80 年代、90 年代和 2000 年代的房间。
+Pick a colour set or a full 80s, 90s or 2000s room. Left/right changes it.	选择配色，或整间 80、90、2000 年代的房间。左右键切换。
 Which systems are on Home. Their games stay either way.	选择显示在主页的系统，隐藏不会删除游戏。
 Full: selections glide. Reduced: only fades. Off: nothing moves.	完整：顺滑移动；精简：仅淡入淡出；关闭：无任何动效。
 Which button confirms, and how the buttons look in the hints.	设置确认键位置及提示栏中的按键样式。
@@ -5302,13 +5318,10 @@ This app can't be started. It may have been removed.	无法启动此应用，可
 Help	帮助
 Short answers to the usual questions. Choose a topic.	常见问题的简明解答，请选择一个主题。
 Choose your games folder	选择游戏文件夹
-Settings › Choose your ROM folder: pick the folder with one folder per system (gba, snes, psx). Games stay where they are; nothing is copied.	设置 › 选择你的 ROM 文件夹：选择包含各系统子目录（gba、snes、psx）的文件夹。游戏保留在原处，不会复制。
 In a game press Back or your handheld's Menu button. Continue, Save, Load, Options, Controls and Save & quit are in it. With a controller, A chooses and B continues.	游戏中按返回键或掌机菜单键即可呼出菜单，内含继续、保存、读取、选项、按键和存档并退出。使用手柄时按 A 选择，按 B 继续游玩。
 Save and keep playing	保存并继续游玩
 Save & quit keeps your place and the game's own saves. Next time the game is under Continue and starts where you stopped. Save and Load have eight slots.	“存档并退出”会保留当前进度与游戏内存档。下次游戏会出现在“继续”中并从停下的地方接着玩。保存和读取共有 8 个槽位。
 Copy of your saves	存档副本
-When a game ends, pocket-ui copies its saves into the folder pocket-ui saves in your games folder. It stays if the app is removed. Check: Settings › Save backup.	游戏结束时，pocket-ui 会将存档复制到游戏文件夹内的 pocket-ui saves 目录中，卸载应用后依然保留。可在“设置 › 存档备份”中查看。
-Settings › Plays with: for each system, A switches between pocket-ui's own player and an emulator app you installed (RetroArch, PPSSPP, DuckStation). Only installed apps appear.	设置 › 运行方式：按系统按 A 在 pocket-ui 内置播放器与已安装的模拟器应用（RetroArch、PPSSPP、DuckStation）之间切换，仅显示已安装的应用。
 Leave another emulator app	退出其他模拟器应用
 PS2, GameCube, Wii, 3DS and Xbox games open in their own app. Leave through its menu: ARMSX2 Close, Dolphin Exit Emulation, Azahar Close Game and OK, hakuX Exit.	PS2、GameCube、Wii、3DS 和 Xbox 游戏会在各自的应用中打开，请通过其菜单退出：ARMSX2 选 Close，Dolphin 选 Exit Emulation，Azahar 选 Close Game 并确认，hakuX 选 Exit。
 Removes the sign-in key from this device.	从此设备移除登录密钥。
@@ -5320,7 +5333,6 @@ Couldn't reach RetroAchievements. Is this device online?	无法连接 RetroAchie
 A CHD disc can't be identified. A CUE/BIN, ISO or M3U copy of it can	无法识别 CHD 光盘镜像，请改用 CUE/BIN、ISO 或 M3U 格式
 Earn achievements in the games pocket-ui plays itself.	在 pocket-ui 内置播放器运行的游戏中解锁成就。
 Your password is sent once and never kept.	你的密码仅发送一次，绝不保存。
-Settings › Report a problem: Share sends one text with your device and logs to a chat or mail, Copy puts it on the clipboard for a GitHub issue or a mail to robby@robbyczesany.com. Nothing goes out by itself.	设置 › 反馈问题：“分享”可将包含设备信息与日志的文本发到聊天或邮件，“复制”可复制到剪贴板以便粘贴到 GitHub issue 或发往 robby@robbyczesany.com。不会自动对外发送任何内容。
 The extra systems can't be downloaded yet. Try again later; every system already in the app works as it is.	暂时无法下载额外系统，请稍后再试；应用内已有的系统均可正常使用。
 The download server isn't answering right now. Try again later.	下载服务器当前无响应，请稍后再试。
 {s} can't start yet: {s2} needs a BIOS file ({s3} or {s4}). Drop one into roms/bios and try again.	{s} 暂时无法启动：{s2} 需要 BIOS 文件（{s3} 或 {s4}）。请将其中一个放入 roms/bios 后重试。
@@ -5348,7 +5360,6 @@ Jet Black	漆黑
 View	视图模式
 Mobile	手机视图
 Handheld	掌机视图
-Handheld: these pages, for the built-in pad. Mobile: touch pages and a folder you pick.	掌机视图：当前这套面向实体按键的界面。手机视图：触控界面并可自选文件夹。
 Drop your games in this device's ROMs folder, one per system: ROMs/gba, ROMs/snes, ROMs/psx, etc.	将游戏放入本机的 ROMs 文件夹，每个系统一个子文件夹：ROMs/gba、ROMs/snes、ROMs/psx 等。
 Re-run setup for language, games and look. Your games and saves stay safe.	重新运行引导以设置语言、游戏和外观，你的游戏和存档都会保留。
 Version, games, free space and battery.	版本、游戏数、可用空间与电池。
@@ -5600,6 +5611,29 @@ In RomM: your profile › Client API Tokens › Pair. The code works once, for 5
 The address you open RomM at in a browser, e.g. 192.0.2.10:8080 or romm.example.com.	你在浏览器中打开 RomM 的地址，例如 192.0.2.10:8080 或 romm.example.com。
 Read the list of games on the server again.	重新从服务器拉取游戏列表。
 Unlinks this server. Games already downloaded stay on your SD card.	取消与此服务器的关联，已下载到 SD 卡的游戏仍会保留。
+Box art for	封面范围
+Press A again to delete	再按一次 A 删除
+Delete art of other games	删除其他游戏的图片
+All ({n})	全部（{n}）
+Downloaded ({n})	已下载（{n}）
+Downloaded	已下载
+Downloaded games	已下载的游戏
+Only games on this Pocket are on the shelf. All shows every RomM game.	书架上只显示此 Pocket 上的游戏。选择“全部”可显示所有 RomM 游戏。
+Every RomM game is on the shelf and downloads when you start it.	所有 RomM 游戏都在书架上，启动时下载。
+RomM games	RomM 游戏
+All RomM	全部 RomM
+Search all RomM games	搜索 RomM 全部游戏
+Every game here and on RomM is searched, {n} in all. Small typos are fine.	将搜索本机和 RomM 上的全部 {n} 款游戏，允许少量拼写误差。
+Box art comes only for games on this Pocket.	只为此 Pocket 上的游戏获取封面。
+Box art for every RomM game. Takes SD card space.	为每款 RomM 游戏获取封面，会占用 SD 卡空间。
+Deletes pictures of RomM games not on this Pocket.	删除不在此 Pocket 上的 RomM 游戏的图片。
+Delete {s} of pictures?	要删除 {s} 图片吗？
+Delete {s} of pictures? Press A again; B keeps them.	要删除 {s} 图片吗？再按 A 确认，按 B 保留。
+Box art and pictures of 1 RomM game that isn't on this Pocket. They come back when you open its card. Your own covers stay.	1 款不在此 Pocket 上的 RomM 游戏的封面与图片。打开它的卡片时会重新获取。你自己的封面会保留。
+Box art and pictures of {n} RomM games that aren't on this Pocket. They come back when you open a card. Your own covers stay.	{n} 款不在此 Pocket 上的 RomM 游戏的封面与图片。打开卡片时会重新获取。你自己的封面会保留。
+Your RomM list has {n} games, so box art comes only for the ones on this Pocket. Change it under Box art for.	你的 RomM 列表有 {n} 款游戏，因此只为此 Pocket 上的游戏获取封面。可在“封面范围”中更改。
+Deleted {s} of pictures.	已删除 {s} 图片。
+Deleting pictures	正在删除图片
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	在你书架上展示自建 RomM 服务器中的游戏，每款游戏在首次启动时下载。
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	无法连接你的 RomM 服务器，请检查 Wi-Fi 并确认服务器已启动。
 That address answers, but not as a RomM server. Check the address.	该地址有响应，但并非 RomM 服务器，请检查地址是否正确。
@@ -6098,10 +6132,9 @@ Battery empty	电量耗尽
 Battery empty. Connect the charger.	电量耗尽。请连接充电器。
 Battery empty ({n}%). Connect the charger.	电量耗尽（{n}%）。请连接充电器。
 Read your games	读取你的游戏
-The Handheld view reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	掌机视图直接从 ROMs 文件夹读取游戏（例如 ROMs/gba、ROMs/snes）。为此 Android 需要访问所有文件的权限。pocket-ui 在那里只读取游戏和图片。
-Without this access, use the Mobile view: there you pick a folder.	没有此权限时，请使用手机视图：在那里选择一个文件夹。
+pocket-ui reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	pocket-ui 直接从 ROMs 文件夹读取游戏（例如 ROMs/gba、ROMs/snes）。为此 Android 需要访问所有文件的权限。pocket-ui 在那里只读取游戏和图片。
+Prefer not to allow all files? Press X to pick just your games folder.	不想允许访问所有文件？按 X 只选择你的游戏文件夹。
 Allow access	允许访问
-Mobile view	手机视图
 # Settings › System › Android extras (src/android_extras.rs) and the pause menu over other emulator apps (PadWatch.java)
 Android extras	Android 扩展功能
 Optional: more of Android with Shizuku, a one-time ADB grant or root. Nothing changes until you set it up.	可选：借助 Shizuku、一次性 ADB 授权或 root 获得更多 Android 功能。在你设置之前什么都不会改变。
@@ -6293,6 +6326,7 @@ Couldn't reach ScreenScraper. Try again later.	无法连接 ScreenScraper。请�
 
 # ScreenScraper's row (src/setup.rs, src/app_screenscraper.rs)
 No account needed. Signing in (X) raises the daily limit.	无需账户。登录（X）可提高每日上限。
+Paused while Pictures is Off.	游戏截图关闭时暂停。
 A free account from screenscraper.fr. Your password stays on this handheld.	screenscraper.fr 的免费账户。密码只保存在这台掌机上。
 Signed in as {s}.	已登录为 {s}。
 Today: {n} of {m} lookups.	今日已查询 {n}/{m} 次。
@@ -6490,11 +6524,28 @@ Your saves now sync with RomM · {s}	你的存档现在会与 RomM 同步 · {s}
 Save from RomM · {s} ({s2})	来自 RomM 的存档 · {s}（{s2}）
 Save from RomM · {s}	来自 RomM 的存档 · {s}
 Save sent to RomM · {s}	存档已发送到 RomM · {s}
+Continue from RomM · {s}	来自 RomM 的继续进度 · {s}
+Save and Continue sent to RomM · {s}	存档和继续进度已发送到 RomM · {s}
+Continue sent to RomM · {s}	继续进度已发送到 RomM · {s}
 Saves synced just now	刚刚同步了存档
 Saves synced {n} min ago	{n} 分钟前同步了存档
 Saves synced {n} h ago	{n} 小时前同步了存档
 Saves synced {n} days ago	{n} 天前同步了存档
 Pair again by QR code to sync saves (RomM 5.0 and newer).	请扫码重新配对以同步存档（需要 RomM 5.0 及以上）。
+Download BIOS files	下载 BIOS 文件
+Gets missing BIOS files from RomM. Files already here are never replaced.	从 RomM 下载缺少的 BIOS 文件。已有的文件绝不会被替换。
+Pair again by QR code to download BIOS files (RomM 5.0 and newer).	请扫码重新配对以下载 BIOS 文件（需要 RomM 5.0 及以上）。
+Downloading BIOS files	正在下载 BIOS 文件
+Downloading BIOS files{s}	正在下载 BIOS 文件{s}
+1 BIOS file downloaded.	已下载 1 个 BIOS 文件。
+{n} BIOS files downloaded.	已下载 {n} 个 BIOS 文件。
+All BIOS files are already on this Pocket.	所有 BIOS 文件都已在此 Pocket 上。
+RomM has no BIOS files for the systems this Pocket plays.	RomM 上没有此 Pocket 所玩系统的 BIOS 文件。
+1 BIOS file couldn't be downloaded. Try again later.	有 1 个 BIOS 文件未能下载，请稍后再试。
+{n} BIOS files couldn't be downloaded. Try again later.	有 {n} 个 BIOS 文件未能下载，请稍后再试。
+A BIOS file didn't download. Try again later.	有一个 BIOS 文件未能下载，请稍后再试。
+This pairing can't download BIOS files. Pair again by QR code to allow it.	此次配对无法下载 BIOS 文件。请扫码重新配对以允许下载。
+Not enough free space for the BIOS files: {s} more needed.	BIOS 文件所需空间不足：还需 {s}。
 Saves of RomM games sync with every Pocket paired with it.	RomM 游戏的存档会与所有已配对的 Pocket 同步。
 Off: your saves stay on this Pocket.	关闭：存档只保留在这台 Pocket 上。
 Saves sync with RomM after you play. Switch it off above anytime.	游玩后存档会与 RomM 同步。可随时在上方关闭。
@@ -6645,7 +6696,7 @@ How the buttons look in the hints, and where A sits in games.	提示中按键的
 Back from the emulator app after a few seconds. If the game didn't start there, open that app once and finish its setup (BIOS, games folder), or choose another emulator on the game's Runs on page.	几秒后从模拟器应用返回。如果游戏没有在那里启动，请打开该应用一次并完成设置（BIOS、游戏文件夹），或在游戏的“运行核心”页面选择其他模拟器。
 {s} didn't start: another game is still on its way to its emulator app. Try again in a moment.	{s} 未能启动：另一个游戏仍在交给它的模拟器应用的途中。请稍后再试。
 The TV fits your console	电视配合你的主机
-In the Cabinet look, 80s, 90s and 2000s games each get a TV of their time.	在陈列柜外观中，80、90 和 2000 年代的游戏各配一台那个年代的电视。
+In the Cabinet look, the TV matches your console's era.	在陈列柜外观中，电视会配合主机的年代。
 Search from the top shelf	从最上层搜索
 In the Cabinet look, press Up on the top shelf to search.	在陈列柜外观中，在最上层按上即可搜索。
 Home: Up on the top shelf	主页：在最上层按上
@@ -6665,14 +6716,14 @@ The size the menus were made for.	菜单设计时的大小。
 Bigger menus and game info, easier to read.	更大的菜单和游戏信息，更易阅读。
 larger text	更大的字
 Game Boy Advance runs lighter	Game Boy Advance 更轻快
-A lighter emulator with the same picture and saves. Switch back in Settings › Games › Emulators.	更轻量的模拟器，画面和存档不变。可在 设置 › 游戏 › 模拟器 中改回。
+Lighter than mGBA, with the same picture and in-game saves.	比 mGBA 更轻量，画面和游戏内存档不变。
 Settings › Look › Text size	设置 › 外观 › 字体大小
 Settings › Look › Layout › Cabinet	设置 › 外观 › 布局 › 陈列柜
 Settings › Games › Emulators › Game Boy Advance	设置 › 游戏 › 模拟器 › Game Boy Advance
 Old computer games start on disk	老电脑游戏从软盘启动
-DOS, Amiga and C64 floppies go into the drive, ZX Spectrum tapes into the deck.	DOS、Amiga 和 C64 软盘插入软驱，ZX Spectrum 磁带放入磁带仓。
+Disks slide into the drive, ZX Spectrum tapes into the deck.	软盘滑入软驱，ZX Spectrum 磁带放入磁带仓。
 Settings › Look › Game start animation	设置 › 外观 › 游戏启动动画
-Text now reads the same size on every handheld. Pick the size you like.	现在每台掌机上的文字大小都一样。选你喜欢的大小。
+Text is now the same size on every handheld. Want it bigger? Choose Large.	现在每台掌机上的文字大小都一样。想要更大？选“大”。
 Your saves live in the app's own folder. Settings › System › Save backup puts them into one file you can keep.	你的存档保存在应用自己的文件夹中。“设置 › 系统 › 存档备份”可将它们打包成一个可保存的文件。
 Back to pocket-ui's default emulator and settings for this console and this game.	将此主机和此游戏恢复为 pocket-ui 的默认模拟器和设置。
 Copy them into the bios folder in your ROMs folder (ROMs/bios).	请将它们复制到 ROMs 文件夹中的 bios 文件夹（ROMs/bios）。
@@ -6692,7 +6743,7 @@ Boot screens, shelf space, RomM and Android extras.	开机画面、书架空间�
 Screen colour, controllers, boot screens, shelf space and RomM.	屏幕色温、手柄、开机画面、书架空间与 RomM。
 Sleep is off for testing.	为测试已关闭休眠。
 Your year on pocket-ui	你在pocket-ui的一年
-Your year in review as cards on your own shelf, with posters to share. In Curator.	在你自己的架子上用卡片回顾这一年，还有可分享的海报。在Curator中。
+Your year in review, card by card, in Curator.	用卡片一张张回顾你的一年，在Curator中。
 pocket-ui's licence and each emulator's, with where its source is.	pocket-ui 和各模拟器的许可证，以及源代码的位置。
 80s	80年代
 90s	90年代
@@ -6726,7 +6777,7 @@ Pause a game, or open quick settings on the shelf.	暂停游戏，或在书架�
 Pause a game, or open quick settings on the shelf. Back pauses too.	暂停游戏，或在书架打开快捷设置。返回键也能暂停。
 Quick-save (R1) and quick-load (L1) in a game.	游戏内快速存档 (R1) 和快速读档 (L1)。
 Change brightness on the shelf and in a game.	在书架和游戏内调节屏幕亮度。
-Recent games: hop straight between games.	最近游玩：在游戏之间快速切换。
+Search your games. Hold it for Recent games.	搜索游戏。长按打开最近游玩。
 Star or unstar a game for Favourites.	将游戏加入或移出收藏。
 Game card and details, or a console's page on Home.	打开游戏卡片和详情，或在主页打开主机页面。
 Jump by starting letter.	按首字母快速跳转。
@@ -6772,3 +6823,34 @@ Couldn't load where you quit, and the card is too full to keep that moment and s
 Settings › Look › Seasons	设置 › 外观 › 季节
 Settings › Look › Cozy extras › Soft lamp light	设置 › 外观 › 舒适细节 › 柔和的台灯光
 Settings › Look › Cozy extras	设置 › 外观 › 舒适细节
+Pick a folder	选择文件夹
+Pick a folder…	选择文件夹…
+Your games are somewhere else? Pick their folder with Android's picker. Your files stay put.	游戏在别处？用 Android 的选择器选择它们所在的文件夹。你的文件仍留在原位。
+Choose any folder on this device	选择这台设备上的任意文件夹
+All apps	所有应用
+Put on shelf	放上书架
+Take off shelf	从书架取下
+No other apps found on this device.	这台设备上没有找到其他应用。
+No app has that name. B clears what you typed.	没有这个名字的应用。按 B 清除输入。
+Every app on this device, to open with the pad. Y puts one on the Ports & apps shelf.	本设备上的所有应用，用手柄打开。按 Y 放到 Ports & apps 书架上。
+Clear search	清除搜索
+This change couldn't be saved. Try again in a moment.	这项更改没能保存。请稍后再试。
+Picture first	画面优先
+Game Boy model	Game Boy 型号
+Which Game Boy the Console frame draws.	“主机”边框画出的 Game Boy 型号。
+The console the game ran on, all around the game, with its name.	游戏原本的主机围在画面四周，并印上主机名。
+The game as big as it gets; the console's colours and name fill the edges.	游戏画面尽量放大，四周用主机的颜色和名字填满。
+Frames that look like your console	像你的主机一样的边框
+Options › Picture › Screen frame	选项 › 画面 › 屏幕边框
+Pick Console or Picture first under Screen frame.	在“屏幕边框”中选择“主机”或“画面优先”。
+Start with the standard look	以标准外观启动
+Switch from Easy to the Shelf look and start. Everything else stays as it is.	从简约切换到书架外观并启动。其他设置保持不变。
+Couldn't change the look: {s}	无法更改外观：{s}
+Open ROCKNIX's menu…	打开 ROCKNIX 菜单…
+Installed from RomM · {s}	已从 RomM 安装 · {s}
+Couldn't install from RomM · {s}	无法从 RomM 安装 · {s}
+Couldn't install a game from RomM	无法从 RomM 安装游戏
+SELECT now opens Search	SELECT 现在打开搜索
+Press SELECT on any shelf to find a game by name. Hold it for Recent games.	在任意货架上按 SELECT 可按名称查找游戏。长按打开最近游玩。
+SELECT on any shelf	在任意货架上按 SELECT
+Search your games, with a press or a hold.	短按或长按都可搜索游戏。

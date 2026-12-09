@@ -14,15 +14,15 @@ Learned game names bypass it; other device profiles retain HOME. The slow-load n
 
 ### Android 0.2 controller regressions
 
-`src/android_02_tests.rs` includes `android/src/ui.rs` and `play_cards.rs` in the Linux
-library-test harness, so real navigation, preference reload, control names, crop boundaries
-and preservation of rejected PSP moments are checked without a device. Run
-`cargo test --profile gate --lib android_02_tests`; include the focused `type_scale`,
-`controls::tests` and `frozen_phone` filters after changes to the shared rules. Compile both
+`src/android_player_tests.rs` includes the player's `play_cards.rs`, `player_touch.rs`, `picture.rs` and
+`player_graphics.rs` (android/player/src) in the Linux library-test harness, so control names, crop boundaries,
+the touch pad and preservation of rejected PSP moments are checked without a device. Run
+`cargo test --profile gate --lib android_player_tests`; include the focused `type_scale`,
+`controls::tests` and `frozen_phone` filters after changes to the shared rules. Compile the
 Android libraries with `scripts/check-platforms.sh android`. The disposable AVD journeys
 and shell-only pinch/uinput probes are documented in [the Android guide](../../android/README.md#android-02-preview).
 
-Android’s internal player holds the reminder until a button or touch; `android/src/player.rs` has no reminder deadline.
+Android’s internal player holds the reminder until a button or touch; `android/player/src/player.rs` has no reminder deadline.
 
 ### Identity-bound Linux controller layouts
 
@@ -144,12 +144,10 @@ For a mixed system/year/player caption, translate the player-count wording befor
 literal fit. Chooser `Choice::Entry` rows contain names; `Choice::NoEntry` contains our
 translated title and explanation. The rendered UI counterchecks cover both cases in DE/ES.
 
-Android 0.3 regressions extend `src/android_02_tests.rs` with actual Retro palette navigation, complete painted
-selected names in all six phone looks/orientations at 100%/200%, provider artwork/sidecar isolation and persisted
-cheat failures. `android/src/moments.rs` fault tests distinguish refused loads, failed Before load writes and failed
+Android 0.3 regressions (now in `src/android_player_tests.rs`) cover provider artwork/sidecar isolation and persisted
+cheat failures. `android/player/src/moments.rs` fault tests distinguish refused loads, failed Before load writes and failed
 rollback (blocked saves). The existing bounded-core cheat regression covers Nestopia as well as Snes9x.
 
-The Android name regression paints actual DE/ES phone rows, title bands, box headers and pause titles against a literal reference, checks raw accessibility names, and verifies that surrounding interface text still translates.
 
 Power-key inhibitor lifecycle: `sleep_child.rs` transfers the inhibitor from its startup thread to the UI.
 Its stdin pipe, rather than that short thread, owns its lifetime; inherited descriptors close at exec.

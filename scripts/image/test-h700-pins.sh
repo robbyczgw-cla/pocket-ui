@@ -242,12 +242,42 @@ sh scripts/make-image-family.sh --family RK3326 --models r36s-devtest --authoriz
 rm -rf "${TMPDIR:-/tmp}/pu-keys.$$" "${TMPDIR:-/tmp}/pu-out.$$"
 sh deploy/image/test-r36s-stock-panel.sh >/dev/null && ok "deploy/image/test-r36s-stock-panel.sh" || bad "deploy/image/test-r36s-stock-panel.sh"
 fi
+# RK3576 (the RG Vita Pro beta card): ROCKNIX 20261101 like the RK3566, one model, ROCKNIX's boot files unchanged.
+if [ -f scripts/image/pins-rk3576.sh ]; then
+hex "$RK3576_GZ_SHA256" 64 && hex "$RK3576_IMG_SHA256" 64 && hex "$RK3576_KERNEL_MD5" 32 && hex "$RK3576_SYSTEM_MD5" 32 \
+  && hex "$RK3576_LOADER_MD5" 32 && hex "$RK3576_EXTLINUX_MD5" 32 && hex "$RK3576_COMMIT" 40 && ok "RK3576 pins are hashes" || bad "an RK3576 pin is not a hash"
+case $RK3576_POCKET_SYSTEM_MD5 in unset) ok "RK3576_POCKET_SYSTEM_MD5 is unset (first build)" ;; *) hex "$RK3576_POCKET_SYSTEM_MD5" 32 && ok "RK3576_POCKET_SYSTEM_MD5 is a hash" || bad "RK3576_POCKET_SYSTEM_MD5" ;; esac
+[ "$RK3576_IMG" = "ROCKNIX-RK3576.aarch64-$RK3576_TAG.img" ] && [ "${RK3576_URL##*/}" = "$RK3576_IMG.gz" ] && [ "$RK3576_TAG" = "$RK3566_TAG" ] && [ "$RK3576_COMMIT" = "$RK3566_COMMIT" ] \
+  && ok "RK3576: the image of the RK3566's ROCKNIX release (tag and commit)" || bad "RK3576 image name, URL or release"
+[ "$(echo "$RK3576_MODELS" | awk 'NF { printf "%s %s %s %s;", $1, $2, $4, $5 }')" = "rg-vita-pro rk3576-anbernic-rg-vita-pro Anbernic_RG_Vita_Pro ;" ] \
+  && ok "RK3576: the RG Vita Pro on its own tree, the only model" || bad "RK3576_MODELS changed"
+[ "$RK3576_DEFAULT_FDT" = /device_trees/rk3576-anbernic-rg-vita-pro.dtb ] && is_default_fdt RK3576 rg-vita-pro && ! is_generic RK3576 rg-vita-pro \
+  && ! is_image_b RK3576 rg-vita-pro && ! is_devtest RK3576 rg-vita-pro && ! is_efi_card RK3576 rg-vita-pro \
+  && ok "RK3576: the card keeps ROCKNIX's extlinux.conf (is_default_fdt), no other card kind" || bad "RK3576 card kind"
+[ "$(image_hostname rg-vita-pro)" = pocket-rg-vita-pro ] && ok "RK3576: hostname pocket-rg-vita-pro" || bad "RK3576 hostname"
+grep -qx 'RK3576 rg-vita-pro rg-vita-pro' deploy/image/early-splash/cards.txt && ok "RK3576: the early picture names the RG Vita Pro" || bad "RK3576 early picture line"
+family_pins RK3576
+[ "$ROCKNIX_TAG" = 20261101 ] && [ "$ROCKNIX_COMMIT" = "$RK3576_COMMIT" ] && [ "$ROCKNIX_LICENSE_FILES" = 75 ] && [ "$FAM_IMG" = "$RK3576_IMG" ] \
+  && ok "family_pins RK3576 gives ROCKNIX 20261101's tag, commit and licence count" || bad "family_pins RK3576: $ROCKNIX_TAG $ROCKNIX_COMMIT"
+family_pins H700
+[ "$ROCKNIX_TAG" = 20261001 ] && ok "the other families stay on 20261001 after an RK3576 lookup" || bad "family_pins H700 after RK3576: $ROCKNIX_TAG"
+[ -z "$RK3576_GAMES_DRIVE_MODELS" ] && ! grep -q GAMES deploy/image/README-rk3576.txt.in && ok "RK3576: no GAMES drive, the notes don't name it" || bad "RK3576 GAMES drive"
+! grep -q '^#' deploy/image/README-rk3576.txt.in && ok "README-rk3576: one model, no #if blocks" || bad "README-rk3576 has #if lines"
+for t in README SOURCE-OFFER; do
+  for ph in $(grep -o '@[A-Z_]*@' "deploy/image/$t-rk3576.txt.in" | sort -u); do
+    echo "$known" | grep -qx "$ph" || bad "$t-rk3576.txt.in: $ph is not filled in by make-image-family.sh"
+  done
+done
+c=$(grep -Ec '^  [0-9a-f]{32} ' deploy/image/firmware-licences-rk3576/README.txt)
+[ "$c" = 292 ] && ok "firmware-licences-rk3576/README.txt lists the 292 firmware files with md5" || bad "RK3576 firmware list has $c md5 lines"
+for f in $RK3576_FW_SHARED; do [ -s "deploy/image/firmware-licences/$f" ] || bad "shared licence text missing: $f"; done
+fi
 sh scripts/make-image-family.sh --family AMD64 >/dev/null 2>&1 && bad "an unknown family was accepted" || ok "an unknown family is refused"
 # Every card gives its handheld its own name on the network (system.hostname): lowercase ASCII, at most 24 characters, never
 # ROCKNIX's default, different on each model, and image-defaults.sh has the one NAME line the build and the checks replace.
-hosts=$(for m in "" $(echo "$H700_MODELS $SM8550_MODELS $SM4450_MODELS $RK3566_MODELS ${RK3326_MODELS:-}" | awk 'NF { print $1 }'); do image_hostname "$m"; done)
+hosts=$(for m in "" $(echo "$H700_MODELS $SM8550_MODELS $SM4450_MODELS $RK3566_MODELS ${RK3326_MODELS:-} ${RK3576_MODELS:-}" | awk 'NF { print $1 }'); do image_hostname "$m"; done)
 bad_host=$(echo "$hosts" | grep -Ev '^[a-z][a-z0-9-]{0,23}$|^$')
-[ -z "$bad_host" ] && ! echo "$hosts" | grep -qix 'rocknix\|sm8250\|sm8550\|h700\|rk3566\|rk3326' && ok "every image has a valid hostname of its own kind" || bad "hostname not valid: $bad_host"
+[ -z "$bad_host" ] && ! echo "$hosts" | grep -qix 'rocknix\|sm8250\|sm8550\|h700\|rk3566\|rk3326\|rk3576' && ok "every image has a valid hostname of its own kind" || bad "hostname not valid: $bad_host"
 [ -z "$(echo "$hosts" | sort | uniq -d)" ] && [ "$(image_hostname "")" = pocket-mini-v2 ] && [ "$(image_hostname rg35xx-plus)" = pocket-rg35xx-plus ] && [ "$(image_hostname rg-ds-plus)" = pocket-rg-ds-plus ] \
   && ok "hostnames are unique: pocket-mini-v2, pocket-rg35xx-plus, ..." || bad "hostnames clash or changed: $(echo $hosts)"
 [ "$(grep -c '^NAME=pocket-ui$' deploy/image/image-defaults.sh)" = 1 ] && grep -q 'set_setting system.hostname "\$NAME"' deploy/image/image-defaults.sh \
@@ -292,7 +322,7 @@ want="755 0:0 d ./pocket-ui/releases/9.9/cores
 [ "$(sh scripts/armgba-files.sh --expected 9.9 "$T/cores" 2>/dev/null)" = "$want" ] && grep -q 'armgba-files.sh --expected "$V"' scripts/image/check-h700.sh \
   && ok "armGBA: the image check expects the core, its folder and exactly the files its SHA256SUMS names" || bad "armGBA expected list"
 # hakuX (Xbox): non-Xbox families refuse --hakux at CLI parsing; hakux-files.sh --check and --expected work on a valid bundle.
-for fam in H700 RK3566 RK3326 SM4450; do
+for fam in H700 RK3566 RK3326 RK3576 SM4450; do
   sh scripts/make-image-family.sh --family "$fam" --hakux "$T" >/dev/null 2>&1 \
     && bad "--hakux accepted for non-Xbox family $fam" || ok "$fam image builder refuses --hakux"
 done

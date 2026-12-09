@@ -51,6 +51,11 @@ fn copy_dir(from: &Path, to: &Path) {
 /// The picture: width, height, RGB.
 /// In Android's handheld view (`android`: the host read a phone, here a made-up one without apps or cores) or on Linux.
 fn shot_on(tmp: &Path, stub: &Option<Stub>, look: &str, size: &str, state: &str, android: bool) -> (i32, i32, Vec<u8>) {
+    shot_with(tmp, stub, look, size, state, android, &[])
+}
+
+/// `shot_on` with more of pocket-ui's environment (`POCKETUI_SNAPSHOT_TV`).
+fn shot_with(tmp: &Path, stub: &Option<Stub>, look: &str, size: &str, state: &str, android: bool, env: &[(&str, &str)]) -> (i32, i32, Vec<u8>) {
     let lib = tmp.join(format!("lib-{look}"));
     if !lib.exists() {
         let ok = Command::new("python3").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
@@ -60,7 +65,8 @@ fn shot_on(tmp: &Path, stub: &Option<Stub>, look: &str, size: &str, state: &str,
             .expect("python3 for scripts/curator-fake-library.py");
         assert!(ok.success());
     }
-    let name = format!("{}{look}-{size}-{}", if android { "android-" } else { "" }, state.replace(':', "_"));
+    let extra: String = env.iter().map(|(k, v)| format!("-{}{v}", k.to_lowercase())).collect();
+    let name = format!("{}{look}-{size}-{}{extra}", if android { "android-" } else { "" }, state.replace(':', "_"));
     let data = tmp.join(format!("data-{name}"));
     copy_dir(&lib.join("data"), &data);
     // Settings → Look → Look: Shelf, whatever the made-up library chose.
@@ -87,10 +93,11 @@ fn shot_on(tmp: &Path, stub: &Option<Stub>, look: &str, size: &str, state: &str,
         .env("POCKETUI_SNAPSHOT_SIZE", size)
         .env("POCKETUI_ES_SYSTEMS", lib.join("es_systems.cfg"))
         .env("POCKETUI_DATA", &data)
+        .envs(env.iter().copied())
         .output()
         .expect("run pocket-ui");
     assert!(out.status.success() && png.exists(), "{state} at {size}: {}", String::from_utf8_lossy(&out.stderr));
-    if let Some(dir) = std::env::var_os("SHELF_SHOTS").filter(|_| android) {
+    if let Some(dir) = std::env::var_os("SHELF_SHOTS").filter(|_| android || !env.is_empty()) {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::copy(&png, Path::new(&dir).join(format!("{name}.png")));
     }
@@ -224,6 +231,37 @@ fn android_shelf_uses_the_whole_width_of_a_wide_screen_and_keeps_4_3_and_square(
             let row = |pic: &(i32, i32, Vec<u8>), r: i32| pic.2[(r * w * 3) as usize..((r + 1) * w * 3) as usize].to_vec();
             if android.0 != w || android.1 != h || (top..h).any(|r| row(&linux, r) != row(&android, r)) {
                 wrong.push(format!("{state} at {size}: Android's shelf (from y {top} down) is not Linux's"));
+            }
+        }
+    }
+    drop(stub);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A handheld's picture on a TV (an Anbernic RG40XX V over HDMI, 07.12.2026: "the UI is not scaling to 16:9 but stays in
+/// 4:3 with black bars"): the Shelf look reaches from the left margin to the right one on a 16:9 TV at 720p (what an
+/// H700 asks for, `display_out::tv_lines`) and at 1080p, as the shelf does on Android, instead of a 4:3 column with dark
+/// sides. A handheld's own wide panel keeps the column (`the_shelf_stops_at_the_ends_of_its_list_at_every_size`, the
+/// Pocket 5). `SHELF_SHOTS=<dir>` keeps the pictures.
+#[test]
+fn on_a_tv_the_shelf_uses_the_whole_16_9_picture() {
+    let _tmp_guard = tempfile::tempdir().unwrap();
+    let tmp = _tmp_guard.path().to_path_buf();
+    let stub = wayland(&tmp);
+    let mut wrong = Vec::new();
+    for size in ["1280x720", "1920x1080"] {
+        for state in ["home:0:device=rg40xx-v", "home:device=rg40xx-v"] {
+            let pic = shot_with(&tmp, &stub, "dark", size, state, false, &[("POCKETUI_SNAPSHOT_TV", "speaker")]);
+            let (left, right, y) = shelf_line_on(pic.0, pic.1, true);
+            let r = runs(&pic, y);
+            let (first, last) = (r.first().map_or(i32::MAX, |r| r.0), r.last().map_or(0, |r| r.1));
+            let what = format!("RG40XX V on a TV, {state} at {size}: along y {y} from {left} to {right}: spines from {first} to {last}");
+            if first < left || last > right {
+                wrong.push(format!("{what}: painted past the shelf's ends"));
+            }
+            // From margin to margin, at least 90 % of it (a 4:3 column at 1080p covers 1296 of 1776).
+            if (last - first) * 10 < (right - left) * 9 {
+                wrong.push(format!("{what}: the spines cover {} % of the room between the margins", (last - first) * 100 / (right - left).max(1)));
             }
         }
     }

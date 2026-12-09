@@ -51,12 +51,18 @@ pub enum Item {
     /// A series' shelf on Home in place of the systems while Home is by series (index into the App's series shelves,
     /// `app_series`): A opens its games, X its card.
     Series(usize),
+    /// A paired RomM's game that Search found while Show games keeps it off the shelf (Downloaded): (system, game) in
+    /// the App's list of those games (`romm_shelf::off_shelf`). Only its card shows it; A on the card downloads and
+    /// starts it as on the shelf.
+    OffShelf(usize, usize),
 }
 
 impl Item {
-    /// A game/system name or a player's own shelf/sticker wording, rather than our UI copy.
+    /// A game/system name or a player's own sticker wording, rather than our UI copy. Not a smart shelf: its case gets
+    /// the name as the shelf's heading does (`curator::lens::shelf_shown_name`), the Lens's own words translated, a
+    /// name the player typed marked to stay as typed.
     pub fn title_is_name(self) -> bool {
-        matches!(self, Item::Game(..) | Item::Recent(_) | Item::System(_) | Item::SmartShelf(_) | Item::Sticker(_))
+        matches!(self, Item::Game(..) | Item::Recent(_) | Item::System(_) | Item::Sticker(_))
     }
 
     /// Adds the apps to Home's list: "PC streaming" after the recent games and Favorites, before the systems,
@@ -188,8 +194,9 @@ pub fn toggle_hidden(hidden: &mut Vec<String>, id: &str, with_games: &[&str]) ->
 
 /// The key hints of the bottom bar as (key, label); `home` is false in a system's list and in Favourites.
 /// `system_page`: the selected system has a console page (`consoles::for_system`).
-/// For a smart shelf or sticker, `starred` says whether it is pinned to Home.
-pub fn hints(selected: Option<Item>, home: bool, starred: bool, system_page: bool) -> Vec<(&'static str, &'static str)> {
+/// For a smart shelf or sticker, `starred` says whether it is pinned to Home. `search`: SELECT opens the search here (there
+/// are games to find); without it SELECT opens Recent games. The bar ranks them with `kit::SHELF_LEAD`.
+pub fn hints(selected: Option<Item>, home: bool, starred: bool, system_page: bool, search: bool) -> Vec<(&'static str, &'static str)> {
     let action = match selected {
         Some(Item::System(_) | Item::Series(_) | Item::Favorites | Item::Crate | Item::Search | Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover) => "Open",
         Some(Item::Streaming) => "Start",
@@ -228,7 +235,8 @@ pub fn hints(selected: Option<Item>, home: bool, starred: bool, system_page: boo
         hints.push(("X", "Options"));
         hints.push(("Y", if starred { "Unpin" } else { "Pin" }));
     }
-    hints.push(("SELECT", "Recent games"));
+    // SELECT: a tap opens the search, holding it Recent games (`select_key`).
+    hints.push(("SELECT", if search { "Search" } else { "Recent games" }));
     // Settings is not an entry of the list: START opens it (as the menu button does in NextUI).
     hints.push(("START", "Settings"));
     hints
@@ -316,7 +324,7 @@ mod tests {
         assert_eq!(Item::first_row(&home), 0);
         assert_eq!(Item::first_row(&[Item::Search]), 0);
         assert_eq!(Item::first_row(&[]), 0);
-        let hints = hints(Some(Item::Search), true, false, false);
+        let hints = hints(Some(Item::Search), true, false, false, true);
         assert!(hints.contains(&("A", "Open")), "{hints:?}");
         assert!(!hints.iter().any(|(k, _)| *k == "Y" || *k == "X"), "nothing to star or show: {hints:?}");
     }
@@ -349,7 +357,7 @@ mod tests {
 
     #[test]
     fn pc_streaming_is_started_not_played_and_cannot_be_starred() {
-        let hints = hints(Some(Item::Streaming), true, false, false);
+        let hints = hints(Some(Item::Streaming), true, false, false, true);
         assert!(hints.contains(&("A", "Start")), "{hints:?}");
         assert!(!hints.iter().any(|(k, _)| *k == "Y"), "{hints:?}");
         assert!(hints.contains(&("START", "Settings")));
@@ -367,9 +375,9 @@ mod tests {
         assert_eq!(no_favs, vec![Item::Recent(0), Item::Curator, Item::SmartShelf(0), Item::Sticker(3), Item::System(0)]);
         assert_eq!(Item::with_curator(Item::home(std::iter::empty(), false, 0..1), rows.clone(), false)[0], Item::Curator, "first on a new device");
         assert_eq!(Item::with_curator(Item::home([0usize].into_iter(), true, 0..1), Vec::new(), false), Item::home([0usize].into_iter(), true, 0..1), "switched off: nothing");
-        let h = hints(Some(Item::SmartShelf(0)), true, true, false);
+        let h = hints(Some(Item::SmartShelf(0)), true, true, false, true);
         assert!(h.contains(&("A", "Open")) && h.contains(&("Y", "Unpin")) && h.contains(&("X", "Options")), "{h:?}");
-        let h = hints(Some(Item::Curator), true, false, false);
+        let h = hints(Some(Item::Curator), true, false, false, true);
         assert!(h.contains(&("A", "Open")) && !h.iter().any(|(k, _)| *k == "Y"), "{h:?}");
     }
 
@@ -430,27 +438,30 @@ mod tests {
         assert_eq!(toggle_hidden(&mut hidden, "snes", &with_games), Toggle::LastOne);
     }
 
-    /// On a console's shelf and in Favourites START Settings pushed Y Star / Unstar out of the bar, so
-    /// nothing said how to unstar a game. Every key a shelf answers is in its bar of four, or listed with why not.
+    /// Every key a shelf answers is in its bar of four, or listed with why not (a START Settings that pushed Y Star out of
+    /// every console's bar once left nothing saying how to unstar a game). The shelf ranks with `kit::SHELF_LEAD`: X
+    /// first (a game's box and its back), then SELECT Search, then HOME and START.
     #[test]
     fn every_shelf_key_is_in_the_bar_or_listed() {
         // (home, key, label, why it may stay out)
         const OUT: &[(bool, &str, &str, &str)] = &[
-            (false, "START", "Settings", "on Home's bar always; below Home the game's own keys come first"),
-            (false, "SELECT", "Recent games", "Home's bar names it where nothing else needs the room"),
-            (true, "SELECT", "Recent games", "on a game Details and Star come first; on Home's other rows it shows"),
-            (true, "Y", "Star", "Home has Settings first; a console's shelf and Favourites show it"),
+            (true, "START", "Settings", "on a row with X, Details and Search come first; Home's other rows show it"),
+            (false, "START", "Settings", "on Home's bar; below Home the game's own keys come first"),
+            (true, "Y", "Star", "Details, Search and the quick settings come first"),
             (true, "Y", "Unstar", "as Star"),
-            (true, "X", "Details", "a console's fact sheet: last, as in the approved mockup (a game's Details always shows, below)"),
-            (false, "X", "Details", "as on Home"),
-            (true, "Y", "Pin", "on Home a smart shelf's Options (which also takes it off Home) come first (since 0.9)"),
+            (false, "Y", "Star", "below Home Details and Search come first; wider bars add it"),
+            (false, "Y", "Unstar", "as Star"),
+            (true, "Y", "Pin", "on Home a smart shelf's Options (which also takes it off Home) come first"),
             (true, "Y", "Unpin", "as Pin"),
+            (false, "Y", "Pin", "as on Home"),
+            (false, "Y", "Unpin", "as Pin"),
         ];
+        let _lead = crate::kit::lead_ranks(crate::kit::SHELF_LEAD);
         let mut missing = Vec::new();
-        for selected in [None, Some(Item::Recent(0)), Some(Item::Game(0, 0)), Some(Item::System(0)), Some(Item::Favorites), Some(Item::SmartShelf(0)), Some(Item::JustPlay)] {
+        for selected in [None, Some(Item::Recent(0)), Some(Item::Game(0, 0)), Some(Item::System(0)), Some(Item::Favorites), Some(Item::SmartShelf(0)), Some(Item::JustPlay), Some(Item::Series(0))] {
             for home in [true, false] {
                 for starred in [false, true] {
-                    let all = hints(selected, home, starred, true);
+                    let all = hints(selected, home, starred, true, true);
                     let _order = crate::kit::start_yields(start_yields(selected, home));
                     let shown = crate::kit::top_hints(&all, crate::kit::MAX_HINTS);
                     for (key, label) in &all {
@@ -458,29 +469,42 @@ mod tests {
                             missing.push(format!("{selected:?}, home {home}: {key} {label} is in no bar: {shown:?}"));
                         }
                     }
-                    if matches!(selected, Some(Item::Game(..) | Item::Recent(_))) {
-                        assert!(shown.contains(&("X", "Details")), "a game's card: {shown:?}");
-                    }
-                    if !home && matches!(selected, Some(Item::Game(..) | Item::Recent(_))) {
-                        assert!(shown.contains(&("Y", if starred { "Unstar" } else { "Star" })), "below Home a game says Star / Unstar: {shown:?}");
+                    // A game's card (its box, the back of the box) and the search stay on every bar of four.
+                    if all.iter().any(|h| h.0 == "X") {
+                        assert!(shown.iter().any(|h| h.0 == "X"), "{selected:?}, home {home}: X stays: {shown:?}");
                     }
                     if matches!(selected, Some(Item::SmartShelf(_))) {
                         // Found in the 0.9 hint-bar check: the one way to change, order, rename or delete a smart shelf.
                         assert!(shown.contains(&("X", "Options")), "a smart shelf says Options: {shown:?}");
                     }
+                    assert!(shown.contains(&("SELECT", "Search")), "{selected:?}, home {home}: {shown:?}");
+                    assert!(shown.iter().any(|h| h.0 == "A"), "{shown:?}");
                 }
             }
         }
         assert!(missing.is_empty(), "{}", missing.join("\n"));
     }
 
+    /// Without games there is nothing to search: SELECT opens Recent games as before, and the bar says so.
+    #[test]
+    fn select_says_search_only_where_there_is_something_to_find() {
+        for selected in [None, Some(Item::Recent(0)), Some(Item::System(0)), Some(Item::Favorites), Some(Item::Game(0, 0))] {
+            for home in [true, false] {
+                let with = hints(selected, home, false, true, true);
+                assert!(with.contains(&("SELECT", "Search")) && !with.contains(&("SELECT", "Recent games")), "{with:?}");
+                let without = hints(selected, home, false, true, false);
+                assert!(without.contains(&("SELECT", "Recent games")) && !without.iter().any(|h| h.1 == "Search"), "{without:?}");
+            }
+        }
+    }
+
     #[test]
     fn the_hint_bar_offers_start_for_settings_everywhere() {
         for selected in [None, Some(Item::Recent(0)), Some(Item::System(0)), Some(Item::Favorites), Some(Item::Game(0, 0))] {
             for home in [true, false] {
-                let hints = hints(selected, home, false, true);
+                let hints = hints(selected, home, false, true, true);
                 assert!(hints.contains(&("START", "Settings")), "{selected:?}, home {home}: {hints:?}");
-                assert!(hints.contains(&("SELECT", "Recent games")), "SELECT stays: {hints:?}");
+                assert!(hints.contains(&("SELECT", "Search")), "SELECT stays: {hints:?}");
             }
         }
     }
@@ -489,24 +513,24 @@ mod tests {
     fn games_and_systems_with_a_console_page_offer_x_and_nothing_else_does() {
         for selected in [Some(Item::Recent(0)), Some(Item::Game(0, 0))] {
             for page in [false, true] {
-                let h = hints(selected, true, false, page);
+                let h = hints(selected, true, false, page, true);
                 assert_eq!(h.iter().filter(|h| **h == ("X", "Details")).count(), 1, "{selected:?}: {h:?}");
             }
         }
-        assert!(hints(Some(Item::System(0)), true, false, true).contains(&("X", "Details")), "a system with a fact sheet");
+        assert!(hints(Some(Item::System(0)), true, false, true, true).contains(&("X", "Details")), "a system with a fact sheet");
         // The emulator choice was "extremely hidden": the bar shows X Details on a console, the way to its page
         // and its START Runs on; last in the list, it gave way to SELECT and START.
-        let shown = crate::kit::top_hints(&hints(Some(Item::System(0)), true, false, true), crate::kit::MAX_HINTS);
+        let shown = crate::kit::top_hints(&hints(Some(Item::System(0)), true, false, true, true), crate::kit::MAX_HINTS);
         assert!(shown.contains(&("X", "Details")), "{shown:?}");
-        assert!(!hints(Some(Item::System(0)), true, false, false).iter().any(|h| h.0 == "X"), "a system without one (Ports)");
+        assert!(!hints(Some(Item::System(0)), true, false, false, true).iter().any(|h| h.0 == "X"), "a system without one (Ports)");
         // A series said "A Play" and had no X; it opens (its games) and X shows its card.
         for page in [false, true] {
             // What the bar shows (four at most, `kit::top_hints`), not only what the list holds.
-            let h = crate::kit::top_hints(&hints(Some(Item::Series(0)), true, false, page), crate::kit::MAX_HINTS);
+            let h = crate::kit::top_hints(&hints(Some(Item::Series(0)), true, false, page, true), crate::kit::MAX_HINTS);
             assert!(h.contains(&("A", "Open")) && h.contains(&("X", "Details")), "{h:?}");
         }
         for selected in [None, Some(Item::Favorites), Some(Item::Streaming)] {
-            assert!(!hints(selected, true, false, true).iter().any(|h| h.0 == "X"), "{selected:?}");
+            assert!(!hints(selected, true, false, true, true).iter().any(|h| h.0 == "X"), "{selected:?}");
         }
     }
 

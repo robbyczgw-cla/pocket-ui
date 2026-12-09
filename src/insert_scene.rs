@@ -1,5 +1,5 @@
 //! The start of a game as a picture and a schedule, for pocket-ui on Linux (`app_cabinet`) and the Android launcher
-//! (`android/src/insert.rs`): the console comes up, the case opens, the medium leaves it and goes in, by its console's
+//! (the Mobile view, until 0.9): the console comes up, the case opens, the medium leaves it and goes in, by its console's
 //! real mechanism where there is a rig (`insert_rig`), the plain way otherwise. Each host makes the case's front and the
 //! medium with its own caches and says where the console stands ([`Stage`]); [`Scene::paint`] draws one moment,
 //! [`cues`] are the sounds with their waits and [`hold`] how long the game's window keeps back.

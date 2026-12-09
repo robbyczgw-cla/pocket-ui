@@ -59,9 +59,9 @@ You need (the SSH way below)
   with it; an Anbernic H700 handheld with ROCKNIX for H700; an RK3566 handheld of the list below with ROCKNIX for
   RK3566, or a MiniLoong Pocket 1 with AURKNIX for RK3566; an R36S with ROCKNIX for RK3326 on its own tree, where SSH
   needs a USB Wi-Fi adapter), version @TESTED_ROCKNIX@
-  or newer, started normally at least once. A newer ROCKNIX is fine when
-  pocket-ui's own check passes; an older one is refused ("update ROCKNIX first"), as is another device;
-  see "Options" below.
+  up to 20261202 (tested with ROCKNIX 20261202), started normally at least once. ROCKNIX releases after 20261202
+  use a new display system (KWin) that pocket-ui doesn't support yet: install.sh refuses them and says so. An older
+  ROCKNIX is refused ("update ROCKNIX first"), as is another device; see "Options" below.
 - SSH switched on in ROCKNIX (EmulationStation: Network Settings -> Enable SSH) and a computer on the
   same Wi-Fi. ROCKNIX's login is root, password rocknix unless you changed it.
 - About @NEED_MB@ MB free on the card.
@@ -99,7 +99,8 @@ What the checks refuse
 install.sh changes nothing unless all of these pass:
 - the package is complete (files/SHA256SUMS),
 - the system is ROCKNIX for SM8250, SM8550, H700, RK3566 or RK3326 (aarch64), version @TESTED_ROCKNIX@ or newer
-  (AURKNIX, a ROCKNIX fork, counts as ROCKNIX for RK3566: its system says so),
+  with sway, as every release up to 20261202 has (later releases use KWin instead; AURKNIX, a ROCKNIX fork, counts
+  as ROCKNIX for RK3566: its system says so),
 - the device is a Retroid Pocket Mini V2, or one of the experimental Pocket 5, Flip 2 and first Mini
   (its device tree says so; the experimental ones are noted, not refused); on the H700 image exactly the
   Anbernic models above, whatever the options say; on

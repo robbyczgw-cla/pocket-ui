@@ -22,7 +22,7 @@ const BIG: u64 = 64 << 20;
 /// What a big game's copy leaves free: `GameCopy.KEEP_FREE`.
 const KEEP_FREE: u64 = 256 << 20;
 
-/// What `PocketActivity.checkListing` returns.
+/// What `PocketBase.checkListing` returns.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Listing {
     pub roots: Vec<Root>,

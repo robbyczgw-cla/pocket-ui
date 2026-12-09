@@ -186,7 +186,7 @@ thread_local! {
 }
 
 /// The palette in use. Dark until `set_blend` says otherwise (and always in pocket-core); mixed again from the new
-/// colours' when Settings → Look → Theme → Colours changed them (one atomic load a call otherwise).
+/// colours' when Settings → Look → Theme changed them (one atomic load a call otherwise).
 pub fn pal() -> Palette {
     CURRENT.with(|c| {
         let (p, made) = c.get();
@@ -207,7 +207,7 @@ pub fn set_blend(t: u8) {
 }
 
 /// The colours in use and their number for `CURRENT`: a Retro style's own (`retro`, from 100 on), else Settings → Look
-/// → Colours'.
+/// → Theme's.
 fn active() -> (u8, &'static Scheme) {
     if crate::retro::on() {
         let r = crate::retro::colours();
@@ -225,7 +225,7 @@ pub fn scoped<R>(t: u8, f: impl FnOnce() -> R) -> R {
     out
 }
 
-/// Settings → Look → **Colours**: five sets of the tokens above, each a dark and a light
+/// Settings → Look → **Theme** (called Colours until 0.9.1): eight sets of the tokens above (three of them era rooms), each a dark and a light
 /// palette, with the Cabinet's wood, plates and light to match. Warm is the design's own (`DARK`, `LIGHT`); the others
 /// lean on the colours of well-known consoles without their names. Every text pair of each is checked for WCAG AA in
 /// both appearances (the tests below).
@@ -293,7 +293,7 @@ impl Colours {
     }
 
     pub fn step(self, forward: bool) -> Colours {
-        // The Mobile view (android/Cargo.toml, no `handheld` feature) paints no room; Linux and Android's handheld view do.
+        // Android without the `handheld` feature (the player's build, android/player) paints no room; Linux and Android's handheld view do.
         self.step_on(forward, cfg!(all(target_os = "android", not(feature = "handheld"))))
     }
 
@@ -347,10 +347,10 @@ pub fn set_colours(c: Colours) {
     COLOURS.with(|v| v.store(c as u8, std::sync::atomic::Ordering::Relaxed));
 }
 
-/// The era room in use (`era_room`): the colour set's, while the Retro style (which brings its own palettes) is off.
+/// The era room in use (`era_room`): the Theme row's, Retro's own choice while the Retro style is on (`retro::Colours`).
 pub fn era_now() -> Option<crate::era_room::Era> {
     if crate::retro::on() {
-        return None;
+        return crate::retro::colours().era();
     }
     colours().era()
 }

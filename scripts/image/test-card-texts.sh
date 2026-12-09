@@ -66,7 +66,7 @@ for m in $(echo "$SM8250_MODELS" | awk -F '|' 'NF { print $1 }'); do
 done
 
 echo "== families (scripts/make-image-family.sh, scripts/image/check-h700.sh)"
-for fam in H700 SM8550 SM4450 RK3566 RK3326; do
+for fam in H700 SM8550 SM4450 RK3566 RK3326 RK3576; do
   eval "list=\${${fam}_MODELS:-}"
   [ -n "$list" ] || continue
   f=$(echo "$fam" | tr 'A-Z' 'a-z')

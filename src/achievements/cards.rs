@@ -1,6 +1,6 @@
 //! What a game shows of its achievements, without a screen of its own: the unlock cards one after the other (each waits
 //! a moment for its badge), and the notes ("Achievements: 12 of 40"). The Android player paints them over the game
-//! (`android/src/player_achievements.rs`); pocket-core keeps the same line in its HUD (`overlay`).
+//! (`android/player/src/player_achievements.rs`); pocket-core keeps the same line in its HUD (`overlay`).
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};

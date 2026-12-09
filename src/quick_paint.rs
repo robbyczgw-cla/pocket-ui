@@ -15,8 +15,12 @@ use crate::pad::Button;
 use crate::quick_profiles::Which;
 use crate::system_ctl::NtpState;
 use crate::touch::Area;
+
 use crate::text::{Face, Text};
 use crate::timezone;
+
+/// Quick settings › All apps' line (Android, on the shelf).
+pub const APPS_HELP: &str = "Every app on this device, to open with the pad. Y puts one on the Ports & apps shelf.";
 
 const PAD: i32 = 30;
 const PILL: i32 = 90;
@@ -32,6 +36,22 @@ const NAME_PILL: u32 = crate::palette::DARK.select;
 /// A row: 66 px around `FONT`, taller with Settings → Text size (`type_scale`).
 fn row() -> i32 {
     crate::type_scale::row(66, FONT)
+}
+
+/// The RomM games row's value: Show games as the RomM page names it.
+fn romm_games_value(games: Option<crate::romm_shelf::Games>) -> &'static str {
+    match games {
+        Some(crate::romm_shelf::Games::Downloaded) => "Downloaded",
+        _ => "All",
+    }
+}
+
+/// The explanation under the RomM games row: the RomM page's line for Show games.
+fn romm_games_line(games: Option<crate::romm_shelf::Games>) -> &'static str {
+    match games {
+        Some(crate::romm_shelf::Games::Downloaded) => crate::romm_page::SHOW_DOWNLOADED_LINE,
+        _ => crate::romm_page::SHOW_ALL_LINE,
+    }
 }
 
 /// The explanation under the Night light row in Quick settings (backend-aware like `app_night_light`).
@@ -384,13 +404,15 @@ impl Sys {
                 Row::Power => RowView::new(Row::Power.label(), ">"),
                 Row::Performance => profile(Which::Performance),
                 Row::Fan => profile(Which::Fan),
+                Row::RommGames => RowView::new(Row::RommGames.label(), romm_games_value(self.romm_games)),
                 Row::BackToEs => RowView::new(Row::BackToEs.label(), ""),
+                Row::Apps => RowView::new(Row::Apps.label(), ">"),
             };
-            if i > 0 && matches!(row, Row::Wifi | Row::Performance | Row::Power | Row::BackToEs) {
+            if i > 0 && matches!(row, Row::Wifi | Row::Performance | Row::Power | Row::BackToEs | Row::Apps) {
                 v.gap = 18;
             }
             // The levels and the switches change with Left/Right: ‹ › round the selected one's value, as in Settings.
-            if matches!(row, Row::Brightness | Row::Volume | Row::NightLight | Row::Wifi | Row::Bluetooth) {
+            if matches!(row, Row::Brightness | Row::Volume | Row::NightLight | Row::Wifi | Row::Bluetooth | Row::RommGames) {
                 v.arrows = true;
             }
             views.push(v);
@@ -405,19 +427,21 @@ impl Sys {
             Row::Bluetooth => ("Press A to toggle Bluetooth for wireless pads and headphones.".to_string(), pal().text),
             Row::Performance => (self.profiles.desc(Which::Performance), pal().text),
             Row::Fan => (self.profiles.desc(Which::Fan), pal().text),
+            Row::RommGames => (romm_games_line(self.romm_games).to_string(), pal().text),
             Row::Power if self.ram_booted() => (
                 "Sleep, Restart, Power off. Note: booted from a PC, so Restart returns to Android.".to_string(),
                 pal().alert,
             ),
             Row::Power => ("Sleep, Restart, Power off and Restart pocket-ui.".to_string(), pal().text),
             Row::BackToEs => (crate::rescue::BACK_QUICK_HELP.to_string(), pal().text),
+            Row::Apps => (APPS_HELP.to_string(), pal().text),
         };
         let hints: &[(&str, &str)] = match rows[sel] {
             Row::Brightness | Row::Volume => &[("< >", "Change"), ("B", "Close")],
             // A dimmed profile row (not available here) changes with no key: none offered (the navigation explorer, 2026-11-07).
             Row::Performance if !self.profiles.available(Which::Performance) => &[("B", "Close")],
             Row::Fan if !self.profiles.available(Which::Fan) => &[("B", "Close")],
-            Row::NightLight | Row::Performance | Row::Fan => &[("< >", "Change"), ("B", "Close"), ("A", "Next")],
+            Row::NightLight | Row::Performance | Row::Fan | Row::RommGames => &[("< >", "Change"), ("B", "Close"), ("A", "Next")],
             _ => &[("B", "Close"), ("A", "Choose")],
         };
         // The rows stop over the explanation as it stands (up to four lines beside the hints): a fixed 140 lines over the
@@ -445,11 +469,15 @@ impl Sys {
         const HINT_SIZE: u32 = 26;
         const LEVEL: u32 = 37;
         const MARK_W: i32 = 64;
+        // The marks grow as the names beside them (Settings → Text size, a screen's density): drawn at fixed pixels they
+        // stood a size small beside Large names.
+        let mark_k = (crate::type_scale::px(FONT) as f32 / FONT as f32).max(1.0);
+        let mark_w = (MARK_W as f32 * mark_k).round() as i32;
         let (top_h, hint_h) = (crate::type_scale::row(60, FONT), crate::type_scale::line(HINT_SIZE, 14));
         let row_h = top_h + hint_h;
         // 960 wide, or as wide as the longest choice's line needs (Large text's Sleep line) where the screen has the room.
         let longest = choices.iter().map(|ch| text.width(Face::Body, HINT_SIZE, ch.hint(ctx))).max().unwrap_or(0);
-        let panel_w = (longest + 28 + MARK_W + 10 + BTN_PAD / 2).max(960).min(c.w - 2 * PAD);
+        let panel_w = (longest + 28 + mark_w + 10 + BTN_PAD / 2).max(960).min(c.w - 2 * PAD);
         let inner_w = panel_w - 2 * BTN_PAD;
         // Restart pocket-ui: Kids Mode).
         let brick = { #[cfg(feature = "brick")] { crate::device::brick() } #[cfg(not(feature = "brick"))] { false } };
@@ -512,7 +540,7 @@ impl Sys {
                 crate::nav_probe::focus(c, (rx, ry, rw, rh));
             }
             let label = choice.label();
-            let label_x = rx + MARK_W + 10;
+            let label_x = rx + mark_w + 10;
             let mid = ry + 4 + (top_h - 4) / 2;
             // One mark for the selected row, over its whole height, as on Settings (`kit::selection`). Clean had a bar
             // over the row and a pill around the name on it: two marks at once (R36S hand test 20.11.2026 #15c).
@@ -528,7 +556,7 @@ impl Sys {
                 SPINE
             };
             let fg = if selected { INK } else { 0xf2f2f2 };
-            paint_mark(c, rx + MARK_W / 2 + 8, mid, choice.mark(), fg, bg);
+            paint_mark(c, rx + mark_w / 2 + 8, mid, choice.mark(), mark_k, fg, bg);
             text.draw(c, Face::Body, FONT, label_x, mid + crate::type_scale::mid(FONT), fg, label);
             // A line a little too long for the row (a wide face, a long translation) steps down up to 4 px before it is cut;
             // on a screen with type at the Brick's millimetres down to the size it had there before them (the square's
@@ -849,37 +877,40 @@ fn switch_label(busy: bool, on: Option<bool>) -> String {
     }
 }
 
-/// A power menu entry's mark (`power_menu::Mark`), about 24 px, centred on (cx, cy): drawn, not a glyph
-/// (docs/DESIGN.md). `bg` is what is behind it, for the cut-outs (the moon's bite, the gaps of the rings).
-fn paint_mark(c: &mut Canvas, cx: i32, cy: i32, mark: power_menu::Mark, fg: u32, bg: u32) {
+/// A power menu entry's mark (`power_menu::Mark`), about 24 px times `k` (the names' growth with the text size), centred on
+/// (cx, cy): drawn, not a glyph (docs/DESIGN.md). `bg` is what is behind it, for the cut-outs (the moon's bite, the gaps of
+/// the rings).
+fn paint_mark(c: &mut Canvas, cx: i32, cy: i32, mark: power_menu::Mark, k: f32, fg: u32, bg: u32) {
     use power_menu::Mark;
+    let s = |v: i32| (v as f32 * k).round() as i32;
     match mark {
         Mark::Moon => {
-            c.disc(cx, cy, 12, fg);
-            c.disc(cx + 7, cy - 5, 10, bg);
+            c.disc(cx, cy, s(12), fg);
+            c.disc(cx + s(7), cy - s(5), s(10), bg);
         }
         Mark::Round => {
             // A ring open at the top right, an arrow head at the end of the arc pointing into the gap.
-            c.ring(cx, cy, 12, 3, fg);
-            c.rect(cx + 1, cy - 13, 13, 11, bg);
-            let head: Vec<_> = (-6..=6).map(|dy| (cx - 1, cy - 11 + dy, 7 - dy.abs(), 1)).collect();
+            c.ring(cx, cy, s(12), s(3), fg);
+            c.rect(cx + 1, cy - s(13), s(13), s(11), bg);
+            let half = s(6);
+            let head: Vec<_> = (-half..=half).map(|dy| (cx - 1, cy - s(11) + dy, half + 1 - dy.abs(), 1)).collect();
             c.fill_rects(&head, fg);
         }
         Mark::Power => {
-            c.ring(cx, cy + 1, 12, 3, fg);
-            c.rect(cx - 5, cy - 12, 10, 9, bg);
-            c.rect(cx - 1, cy - 13, 3, 13, fg);
+            c.ring(cx, cy + 1, s(12), s(3), fg);
+            c.rect(cx - s(5), cy - s(12), s(10), s(9), bg);
+            c.rect(cx - 1, cy - s(13), s(3), s(13), fg);
         }
         Mark::Shelf => {
             // Three spines of different heights on one shelf.
             for (dx, h) in [(-11, 20), (-3, 24), (5, 17)] {
-                c.round_rect(cx + dx, cy + 12 - h, 6, h, 2, fg);
+                c.round_rect(cx + s(dx), cy + s(12) - s(h), s(6), s(h), s(2), fg);
             }
-            c.rect(cx - 13, cy + 12, 26, 2, fg);
+            c.rect(cx - s(13), cy + s(12), s(26), s(2), fg);
         }
         Mark::Lines => {
             for dy in [-8, 0, 8] {
-                c.round_rect(cx - 11, cy + dy - 1, 22, 3, 1, fg);
+                c.round_rect(cx - s(11), cy + s(dy) - 1, s(22), s(3), 1, fg);
             }
         }
     }

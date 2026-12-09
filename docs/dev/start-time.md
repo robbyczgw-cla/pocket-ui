@@ -154,7 +154,7 @@ draws the letter on the hint's cap, Xbox the letter on its colour (`colours`), P
 one letter. Unset: `device::Device::prompt_style` (Xbox on Retroid and AYN, Nintendo on Anbernic and unknown devices);
 `POCKETUI_PROMPTS=nintendo|xbox|playstation` overrides settings.json for snapshots (`buttons[:<row>][:<presses>]` is the Buttons page). Prose ("Press A to …") keeps its letters.
 
-**Look → Colours** (`palette::Colours`, `Scheme`): five sets of the palette tokens, each with a dark and a light
+**Look → Theme** (`palette::Colours`, `Scheme`): five sets of the palette tokens, each with a dark and a light
 `Palette` and the Cabinet's stain (`wood`, `stain`), plate (`holder`, `card`, `card_ink`) and slot light (`lamp`).
 `pal()` mixes the set in use; a new token or a new set needs no other change, and `palette::tests` checks every text pair
 of every set for 4.5:1 in both appearances and a page colour of its own per set (caches like the Cabinet's wood are

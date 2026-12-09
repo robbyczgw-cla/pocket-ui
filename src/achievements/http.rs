@@ -189,7 +189,7 @@ pub fn parse_bridge_reply(reply: &str) -> Response {
     }
 }
 
-/// QA builds only: another transport for `system` (a server answered from the device, `android/src/ra_replay.rs`). No
+/// QA builds only: another transport for `system` (a server answered from the device, `android/player/src/ra_replay.rs`). No
 /// release build sets it.
 static QA_TRANSPORT: std::sync::OnceLock<fn(String) -> Box<dyn Transport>> = std::sync::OnceLock::new();
 

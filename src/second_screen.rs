@@ -671,7 +671,7 @@ mod tests {
     fn one_screen_handhelds_never_get_a_second_screen() {
         use crate::device::{Model, H700_BOARDS, RK3326_BOARDS, RK3566_BOARDS};
         let models: Vec<Model> = [Model::PocketClassic, Model::MiniV2, Model::MiniV1, Model::Pocket5, Model::Flip2, Model::Pocket6,
-            Model::Nova, Model::Odin2, Model::Odin2Mini, Model::Odin2Portal, Model::RgRotate, Model::Rg556]
+            Model::Nova, Model::Odin2, Model::Odin2Mini, Model::Odin2Portal, Model::RgRotate, Model::Rg556, Model::RgVitaPro]
             .into_iter()
             .chain(H700_BOARDS.iter().map(Model::H700))
             .chain(RK3566_BOARDS.iter().map(Model::Rk3566))

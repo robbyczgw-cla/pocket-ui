@@ -222,9 +222,15 @@ impl CreditsPage {
         let left = corner.map_or(c.w - MARGIN, |k| k.paint(c, text, c.w - MARGIN, 80, pal().dust));
         let corner_w = c.w - MARGIN - crate::status_corner::room_left_of(left, c.w - MARGIN);
         let title = text.fit(Face::Title, 67, "Credits & links", full_w - corner_w);
-        text.draw(c, Face::Title, 67, MARGIN, TITLE_BASE, pal().text, &title);
         let sub = text.fit(Face::Body, 28, &self.data.console_name, full_w);
-        text.draw(c, Face::Body, 28, MARGIN, HEAD_BASE, pal().quiet, &sub);
+        // The console's name lower by the part of what Large adds that stands above the baseline (under the title, large
+        // already, its taller letters touched it on the square in Spanish); the title higher by as much as its letters would
+        // still meet the name, as on the Sources page (Spanish "Créditos y enlaces" over "Game Boy" in Large on Android's
+        // RG Rotate at the Brick's millimetres).
+        let sub_base = HEAD_BASE + crate::type_scale::large_grow(28) * 7 / 10;
+        let lift = text.lower_under((Face::Title, 67, &title), (Face::Body, 28, &sub), sub_base - TITLE_BASE);
+        text.draw(c, Face::Title, 67, MARGIN, TITLE_BASE - lift, pal().text, &title);
+        text.draw(c, Face::Body, 28, MARGIN, sub_base, pal().quiet, &sub);
         // The credit line stands over the hint bar, and the body ends a line higher (the bar's width follows the selection,
         // so the line does not stand beside it: the page would change size as the selection moves).
         const CREDIT: &str = "Facts: Wikidata (CC0), Wikipedia · summaries written for pocket-ui";

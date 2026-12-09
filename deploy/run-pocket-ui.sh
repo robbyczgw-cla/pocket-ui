@@ -31,6 +31,8 @@
 #   5. EmulationStation, only if even that fails, if the program cannot be run (missing, not executable, exit
 #      126/127) or sway does not answer. The reason goes to the log and to `es-fallback`, which pocket-ui shows once at
 #      its next start.
+# A ROCKNIX that draws with KWin instead of sway (every release after 20261202) gets none of these stages: only the
+# rescue page saying pocket-ui doesn't support it yet, with EmulationStation one press away (`kwin_notice`).
 # Black screen guard: a pocket-ui that has shown no picture POCKETUI_FIRST_FRAME_SECS after it started is ended and
 # counts as a failed start. pocket-ui notes its first picture in POCKETUI_FRAME_FILE. Every helper the launcher calls
 # runs under a time limit (`bounded`), so a hung swaymsg, systemctl or pocket-core never leaves the screen black.
@@ -81,6 +83,12 @@ HELPER_SECS=${POCKETUI_HELPER_SECS:-10}
 GAME_GRACE=${POCKETUI_GAME_GRACE:-15}
 # How long to wait for sway to take connections before the first start (at boot it comes up after essway).
 SWAY_WAIT=${POCKETUI_SWAY_WAIT:-30}
+# ROCKNIX after 20261202 draws with KWin instead of sway (kwin_session below): sway's and KWin's programs, where the
+# processes are, and the file ROCKNIX's kwin-session touches once the screens are set up.
+SWAY_BIN=${POCKETUI_SWAY_BIN:-/usr/bin/sway}
+KWIN_BIN=${POCKETUI_KWIN_BIN:-/usr/bin/kwin_wayland}
+PROC_DIR=${POCKETUI_PROC:-/proc}
+KWIN_READY=${POCKETUI_KWIN_READY:-/run/rocknix/kwin-ready}
 # Read before dev.env, which must not change them.
 AS_ESSWAY=${POCKETUI_AS_ESSWAY:-}
 START_ES=${POCKETUI_START_ES:-/usr/bin/start_es.sh}
@@ -327,6 +335,8 @@ load_env() {
   done <"$1"
 }
 [ -f "$ROOT/dev.env" ] && load_env "$ROOT/dev.env"
+# The KWin page is the launcher's to ask for (kwin_notice), never dev.env's: ordinary safe mode keeps all its rows.
+unset POCKETUI_UNSUPPORTED
 
 # Keeps the logs on the card, where a freeze or a watchdog reboot cannot take them (ROCKNIX's /var/log is RAM): a
 # copy of $LOG, the kernel's messages and a sample of the sensors every 5 s, three boots' worth, see src/logs.rs
@@ -540,6 +550,40 @@ hand_over() {
 
 sway_answers() { bounded 2 swaymsg -t get_version >/dev/null 2>&1; }
 
+# The system draws with KWin, not sway: no sway program, and KWin's program there or running.
+kwin_session() {
+  [ -e "$SWAY_BIN" ] && return 1
+  [ -e "$KWIN_BIN" ] && return 0
+  for c in "$PROC_DIR"/[0-9]*/comm; do
+    [ "$(cat "$c" 2>/dev/null)" = kwin_wayland ] && return 0
+  done
+  return 1
+}
+
+# On KWin pocket-ui can't put its menu over a game (it does that through sway), so it doesn't start: its rescue page
+# says so (`rescue::Unsupported`), with EmulationStation selected. A press on it, or a page that can't be shown, hands
+# over to EmulationStation; when that ends, the unit starts this launcher again and the page comes back.
+kwin_notice() {
+  log "this ROCKNIX draws with KWin instead of sway: pocket-ui doesn't support it yet, showing the notice"
+  deadline=$(($(date +%s) + SWAY_WAIT))
+  until [ -e "$KWIN_READY" ] || [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; do
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      log "KWin not ready after ${SWAY_WAIT} s, showing the notice anyway"
+      break
+    fi
+    sleep 0.05
+  done
+  export POCKETUI_UNSUPPORTED=kwin
+  export POCKETUI_SAFE_REASON="This ROCKNIX draws with KWin instead of sway."
+  run_ui --safe
+  # Started by hand: the essway unit that hand_over starts runs this launcher again, which would show the page a second
+  # time. The es-only mark (as `dev.sh stop` leaves it) sends that one straight to EmulationStation.
+  # A failed write must not end the launcher before the hand-over (a redirection error ends BusyBox's sh).
+  [ "$AS_ESSWAY" = 1 ] || touch "$ES_ONLY_FILE" 2>/dev/null || :
+  [ "$code" = "$CODE_OPEN_ES" ] && hand_over "pocket-ui doesn't support KWin yet: the player chose EmulationStation"
+  es_fallback "pocket-ui doesn't support this ROCKNIX yet: it draws with KWin instead of sway (exit $code)"
+}
+
 # A freshly installed version that failed goes back to the previous one.
 can_roll_back() { [ -f update-pending ] && [ -L previous ]; }
 roll_back() {
@@ -664,6 +708,8 @@ start_logd
 # ROCKNIX's UI start (above): the environment now, the pre-rotation while sway comes up, the chores after the first
 # picture.
 rocknix_ui_env
+# ROCKNIX with KWin: only the notice, then EmulationStation (kwin_notice never returns).
+kwin_session && kwin_notice
 prerotate_start
 # At boot essway starts as soon as sway.service has, before sway takes connections: pocket-ui would die with
 # NoCompositor. Wait until sway answers (POCKETUI_SWAY_WAIT seconds at most, by the clock: a swaymsg that hangs

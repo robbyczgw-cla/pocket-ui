@@ -80,10 +80,9 @@ TargetKey reads the input dispatcher's own focused window (the `input` service's
 parsing of the window manager) and sends only when it belongs to the emulator's uid, then looks again right after the down
 ("unsure" → "Not sent safely" when it moved). **Rest risk on Android 13:** a window that takes the focus in the
 milliseconds between that first look and the down gets the key (one of F1 to F12, nothing else). pocket-ui drops such a key on
-these paths: the player's `dispatchKeyEvent` and the views' `PocketBase.dispatchKeyEvent` (`EmulatorKeys.strayEmulatorKey`,
-F1 to F12 from Android's virtual keyboard), and first in both native views' key arms (`emulator_f_key`,
-before the Mobile view's "any key" steps). The native filter can't tell where a key came from, so a real keyboard's F1 to F12 also do
-nothing in the native views (they had no action there before either, apart from the "any key" steps); the player's Java
+these paths: the player's `dispatchKeyEvent` and the view's `PocketBase.dispatchKeyEvent` (`EmulatorKeys.strayEmulatorKey`,
+F1 to F12 from Android's virtual keyboard), and first in the native view's key arm (`emulator_f_key`). The native filter can't tell where a key came from, so a real
+keyboard's F1 to F12 also do nothing in the native view (they had no action there before either); the player's Java
 filter lets a real keyboard's F-keys through to computer cores. Not covered: our dialogs (AlertDialog windows of their own); none of them acts
 on F1 to F12 today.
 Fifth round (Android 13 stays best effort): the dump is read strictly

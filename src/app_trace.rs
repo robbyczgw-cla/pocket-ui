@@ -63,6 +63,7 @@ impl App {
             Some(Item::JustPlay) => "just-play".into(),
             Some(Item::Crate) => "crate".into(),
             Some(Item::Series(i)) => format!("series:{i}"),
+            Some(Item::OffShelf(..)) => "off-shelf".into(),
             Some(Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover) => "curator".into(),
             None => "-".into(),
         };

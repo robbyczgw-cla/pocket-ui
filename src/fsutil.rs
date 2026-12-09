@@ -133,6 +133,13 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
 /// A game file with nothing in it (0 bytes): a copy that never finished, or a placeholder. No emulator can start it, and
 /// no picture belongs to it (new-user test 2026-10-30: an empty Tetris got a cover and a box like a healthy game).
 pub fn is_empty_file(path: &Path) -> bool {
+    // A game of a folder Android's handheld view reads through Android stands as an empty placeholder: the game is its
+    // document, so the size Android listed for it counts (before, Continue said "its file is empty" for every such game).
+    // A size Android didn't give is left to the start, which refuses a document with no bytes.
+    #[cfg(any(not(target_os = "android"), feature = "handheld"))]
+    if crate::android_handheld::picked::is_placeholder(path) {
+        return crate::android_handheld::picked::placeholder_size(path) == Some(0);
+    }
     crate::background_io::metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
 }
 
@@ -434,6 +441,31 @@ pub fn flush_all() {
         // SAFETY: sync takes no arguments and cannot fail.
         unsafe { libc::sync() };
     }
+}
+
+/// A rename over a file in `dir` orders the new file's data before the rename: ext4 mounted with `auto_da_alloc` (its
+/// default) and ordered or journalled data. Then a replace by rename needs no fsync of its own to never leave an empty
+/// file. Read from `/proc/mounts`; anything else (another file system, those options off, no answer) says no.
+pub fn rename_orders_data(dir: &Path) -> bool {
+    let (Ok(mounts), Ok(dir)) = (fs::read_to_string("/proc/mounts"), fs::canonicalize(dir)) else { return false };
+    rename_orders_data_in(&mounts, &dir)
+}
+
+/// [`rename_orders_data`] for the mount table `mounts` (the text of `/proc/mounts`).
+fn rename_orders_data_in(mounts: &str, dir: &Path) -> bool {
+    let entry = mounts
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let (_, at, kind, opts) = (f.next()?, f.next()?, f.next()?, f.next()?);
+            // `/proc/mounts` writes a space in a mount point as \040.
+            let at = PathBuf::from(at.replace("\\040", " "));
+            dir.starts_with(&at).then(|| (at, kind.to_string(), opts.to_string()))
+        })
+        .max_by_key(|(at, _, _)| at.components().count());
+    entry.is_some_and(|(_, kind, opts)| {
+        kind == "ext4" && !opts.split(',').any(|o| o == "noauto_da_alloc" || o == "data=writeback")
+    })
 }
 
 /// A folder's own entries (a rename into it, a new link) on the card. Some file systems refuse to sync a folder; that is
@@ -1024,6 +1056,23 @@ pub fn wait_new_version(path: &Path, before: Option<Stamp>, within: std::time::D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rename over an Xbox state is trusted without an fsync only on ext4 with its ordering on: the deepest mount that
+    /// holds the folder decides, and a FAT card, `noauto_da_alloc` or `data=writeback` need the fsync.
+    #[test]
+    fn only_ordered_ext4_lets_a_rename_stand_without_an_fsync() {
+        let mounts = "/dev/mmcblk0p2 /storage ext4 rw,noatime,data=ordered 0 0\n\
+                      /dev/mmcblk1p1 /storage/games-external\\040card vfat rw,relatime 0 0\n\
+                      /dev/sda1 /media/fast ext4 rw,noauto_da_alloc 0 0\n\
+                      /dev/sdb1 /media/wb ext4 rw,data=writeback 0 0\n\
+                      tmpfs /tmp tmpfs rw 0 0\n";
+        assert!(rename_orders_data_in(mounts, Path::new("/storage/roms/savestates/xbox")));
+        assert!(!rename_orders_data_in(mounts, Path::new("/storage/games-external card/savestates/xbox")), "the card's FAT");
+        assert!(!rename_orders_data_in(mounts, Path::new("/media/fast/x")));
+        assert!(!rename_orders_data_in(mounts, Path::new("/media/wb/x")));
+        assert!(!rename_orders_data_in(mounts, Path::new("/tmp/x")));
+        assert!(!rename_orders_data_in("", Path::new("/storage")));
+    }
 
     /// The exit save's read-back (`exit_receipt`): a file cut short, one with a byte changed in the whole-file range, and a
     /// big one changed inside a sample all fail; what was written passes. A missing file is the read's own error.

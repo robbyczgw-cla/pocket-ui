@@ -36,8 +36,8 @@ If you already flashed the official ROCKNIX image yourself, you can add pocket-u
 no terminal:
 
 1. New to ROCKNIX on the Mini V2? Follow [ROCKNIX's own guide](https://rocknix.org/devices/retroid/retroid-pocket-mini/)
-   once (flashing + ROCKNIX's one-time bootloader step), then come back. Flash ROCKNIX 20261001 or newer, and **don't
-   power on yet**.
+   once (flashing + ROCKNIX's one-time bootloader step), then come back. Flash ROCKNIX 20261202 (pocket-ui is tested with it;
+   newer ROCKNIX releases aren't supported yet), and **don't power on yet**.
 2. Unplug and replug the card so your computer mounts the **ROCKNIX** drive.
 3. Drop `mount-storage.sh` and `pocket-ui-seed.tar.gz` (from the pocket-ui card zip) into the root of that drive. Do not
    rename or unpack them. Safely eject the card.
@@ -126,7 +126,7 @@ Aa** at top right, **Aa Large** while it is Large). You can re-run setup later i
 4. **How your games stand.** Previews each shelf layout using your own library (or sample games on an empty card). Use
    Left/Right to compare layouts (Easy notes "One big game at a time, simple menus."). Press Down once to reach **Order**
    beside the layout name (**By console** by default, or **By series** to give each series its own shelf; see
-   [Shelves by series](playing.md#shelves-by-series)). Further down, adjust **Style** (Barlow or [Retro](theme.md#style)), **Colours** (Cocoa or Pea when Retro is active) and
+   [Shelves by series](playing.md#shelves-by-series)). Further down, adjust **Style** (Barlow or [Retro](theme.md#style)), **Theme** (Cocoa, Pea, 80s, 90s or 2000s when Retro is active) and
    **Appearance** (Dark, Light or Automatic), seeing every change live. Press **A** ("Next") from any row to keep
    your pick and continue, or B to go back to your games. A short note below reminds you that layouts can change anytime in
    Settings → Look and that optional downloads live in Settings → Games → Box art & downloads. See [Playing](playing.md#looks) for all four looks.

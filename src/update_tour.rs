@@ -458,7 +458,9 @@ impl UpdateTour {
 
 }
 
-/// "Also new": a dot, the title, what it does; as many lines as fit whole, the rest left out (never cut).
+/// "Also new": a dot, the title, what it does. Every entry with its line or every entry without one (never some with
+/// and some without), a line whole or not at all (never cut); where even the titles don't all fit, the last ones are
+/// left out.
 fn paint_also(c: &mut Canvas, text: &mut Text, list: &[usize], limit: i32) {
     let w = c.w - 2 * MARGIN;
     let title = text.fit(Face::Title, 67, "Also new", w);
@@ -467,48 +469,57 @@ fn paint_also(c: &mut Canvas, text: &mut Text, list: &[usize], limit: i32) {
     let footer_h = crate::type_scale::line(22, 8) + 12;
     let indent = 34;
     // The lines that fit whole, measured first: on a tall page the block stands a little above the middle of the room under
-    // the title, not at its top (a page of two lines on the square was a strip).
+    // the title, not at its top.
     // The height the loop below paints for an entry of `n` lines with `gap` under it.
     let item_h = |n: usize, gap: i32| crate::type_scale::px(28) as i32 + 6 + n as i32 * crate::type_scale::line(24, 6) + gap + crate::type_scale::line(24, 6) - crate::type_scale::px(24) as i32;
-    // An entry's line whole in `most` lines, or not at all (its title says what is new; never a line cut with "…").
+    // An entry's line whole in `most` lines, or not at all (never a line cut with "…").
     let lines_of = |text: &mut Text, f: &Feature, most: usize| {
         let all = text.wrap_prose(Face::Body, 24, features::line_in(f, crate::device::android_profile()), w - indent);
         if all.len() <= most { all } else { Vec::new() }
     };
     let top = 160 + 30;
-    // Every entry before any detail: two lines each, else one, else the titles alone (a short screen in Large text had room
-    // for three of five entries); only where even the titles don't all fit are the last ones left out.
-    let fits = |text: &mut Text, most: usize, gap: i32| {
+    // How many entries fit in `most` lines each with `gap` under them and `foot` kept for the footer, the block's height,
+    // and whether every one of them kept its line (an entry whose line needs more than `most` lines has none).
+    let fits = |text: &mut Text, most: usize, gap: i32, foot: i32| {
         let mut block = 0;
         let mut shown = 0;
+        let mut every_line = true;
         for &i in list {
-            let h = item_h(lines_of(text, &FEATURES[i], most).len(), gap);
-            if top + block + h > limit - footer_h {
+            let f = &FEATURES[i];
+            let lines = lines_of(text, f, most);
+            every_line &= !lines.is_empty() || features::line_in(f, crate::device::android_profile()).is_empty();
+            let h = item_h(lines.len(), gap);
+            // (the gap under an entry is room only when another follows: the last one may end at the limit)
+            if top + block + h - gap > limit - foot {
                 break;
             }
             block += h;
             shown += 1;
         }
-        (shown, block)
+        (shown, block, every_line)
     };
-    let tiers = [(2usize, 16), (1, 8), (0, 6)];
-    let (mut most, mut gap, mut shown, mut block) = (0, 6, 0, 0);
-    for (m, g) in tiers {
-        let (n, b) = fits(text, m, g);
-        (most, gap, shown, block) = (m, g, n, b);
-        if n == list.len() {
+    // (lines at most, the gap under an entry, the footer shown), in this order: up to two lines each, the same closer
+    // together, the same closer still without the footer; the first where every entry fits with its line wins. Else the
+    // titles alone, as many as fit.
+    let tiers = [(2usize, 16, true), (2, 8, true), (2, 0, false), (0, 6, true)];
+    let (mut most, mut gap, mut foot, mut shown, mut block) = (0, 6, footer_h, 0, 0);
+    for (m, g, with_footer) in tiers {
+        let f = if with_footer { footer_h } else { 0 };
+        let (n, b, every_line) = fits(text, m, g, f);
+        (most, gap, foot, shown, block) = (m, g, f, n, b);
+        if n == list.len() && (m == 0 || every_line) {
             break;
         }
     }
     // Never a page of only its title: the first entry's title, however short the screen.
     if shown == 0 && !list.is_empty() {
-        (shown, most, gap) = (1, 0, 6);
+        (shown, most, gap, foot) = (1, 0, 6, footer_h);
         block = item_h(0, 6);
     }
     // A tall page with few entries: they stand a little apart (up to two lines more each), then the block sinks.
-    let spread = ((limit - footer_h - top - block) / (shown as i32 + 1)).clamp(0, crate::type_scale::line(24, 6) * 2);
+    let spread = ((limit - foot - top - block) / (shown as i32 + 1)).clamp(0, crate::type_scale::line(24, 6) * 2);
     let block = block + spread * shown as i32;
-    let mut y = top + ((limit - footer_h - top - block) * 2 / 5).max(0);
+    let mut y = top + ((limit - foot - top - block) * 2 / 5).max(0);
     for &i in &list[..shown] {
         let f = &FEATURES[i];
         let name = text.fit(Face::Body, 28, f.title, w - indent);
@@ -524,7 +535,9 @@ fn paint_also(c: &mut Canvas, text: &mut Text, list: &[usize], limit: i32) {
         }
         y += gap + crate::type_scale::line(24, 6) - crate::type_scale::px(24) as i32 + spread;
     }
-    text.draw(c, Face::Body, 22, MARGIN, y + crate::type_scale::px(22) as i32 + 4, pal().quiet, footer);
+    if foot > 0 {
+        text.draw(c, Face::Body, 22, MARGIN, y + crate::type_scale::px(22) as i32 + 4, pal().quiet, footer);
+    }
 }
 
 /// The game names Text size's picture can show, longest first.

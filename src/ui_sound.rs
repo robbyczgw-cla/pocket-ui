@@ -292,6 +292,8 @@ pub fn sound_for(input: Input, before: View, after: View, refused: bool) -> Opti
         Input::Press(Button::Up | Button::Down | Button::Left | Button::Right | Button::L1 | Button::R1 | Button::L2 | Button::R2) => Some(Sound::Nav),
         Input::Repeat(_) => Some(Sound::Nav),
         Input::Press(_) => Some(Sound::Confirm),
+        // SELECT let go on the shelf opened the search (`select_key`): as A on the Search row does.
+        Input::Release(Button::Select) => Some(Sound::Confirm),
         Input::Release(_) | Input::VolumeStep => None,
     }
 }
@@ -2121,6 +2123,9 @@ mod tests {
         assert_eq!(sound_for(Input::Release(Button::Mode), at(1), over(Overlay::PauseMenu, 7), false), Some(Sound::Menu));
         assert_eq!(sound_for(Input::Release(Button::Mode), at(1), over(Overlay::QuickSettings, 7), false), Some(Sound::Menu));
         assert_eq!(sound_for(Input::Release(Button::Select), at(1), over(Overlay::Switcher, 7), false), Some(Sound::Switcher));
+        // SELECT let go on the shelf: the search, which is a page, not an overlay; as A on the Search row.
+        assert_eq!(sound_for(Input::Release(Button::Select), at(1), at(2), false), Some(Sound::Confirm));
+        assert_eq!(sound_for(Input::Release(Button::Select), at(1), at(1), false), None, "nothing opened, nothing heard");
         // SELECT in the pause menu opens the switcher over it.
         assert_eq!(sound_for(Input::Press(Button::Select), over(Overlay::PauseMenu, 1), over(Overlay::Switcher, 7), false), Some(Sound::Switcher));
     }
@@ -2504,7 +2509,7 @@ mod tests {
     #[test]
     fn player_sound_subset_covers_every_sound_the_player_and_crt_on_play() {
         assert!(decode_wav(&[], WAV_RATE).is_empty(), "omitted sound returns silence cleanly");
-        let player = include_str!("../android/src/player.rs");
+        let player = include_str!("../android/player/src/player.rs");
         let crt = include_str!("../src/crt_on.rs");
         for sound in ALL {
             let needle = format!("Sound::{sound:?}");

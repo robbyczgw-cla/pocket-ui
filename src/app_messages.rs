@@ -11,6 +11,24 @@ use pocket_ui::touch::{Phase, TouchEvent};
 use super::{App, CANCEL, CONFIRM};
 
 impl App {
+    /// What the launcher left for this start in its folder `root` (deploy/run-pocket-ui.sh): that it handed over to
+    /// EmulationStation by itself last time (`rescue`), or took back a version that didn't start or kept crashing
+    /// (`update-pending`, known-good). Each said once.
+    pub(crate) fn say_launcher_notes(&mut self, root: &std::path::Path) {
+        if let Some(note) = pocket_ui::rescue::take_es_note(root) {
+            if self.notice.is_none() {
+                self.notice = Some(Notice::new(note));
+            } else {
+                self.toast = Some((note, std::time::Instant::now()));
+            }
+        }
+        if let Some(version) = pocket_ui::update::take_rollback_note(root) {
+            let note = format!("Version {version} didn't start properly, so the last version that worked is back.");
+            self.warn(note.clone());
+            self.updates.message = Some(note);
+        }
+    }
+
     /// Says what went wrong: a notice that stays until it is closed. One that is up is not pushed away unread: the
     /// new words wait and come up when it is closed.
     pub(crate) fn warn(&mut self, text: impl Into<String>) {
@@ -47,8 +65,16 @@ impl App {
     /// Quick settings, the power menu and the time screens (`sys`), and the dialog before EmulationStation (`leave`),
     /// paint after the notice and cover it: while one is open its A and B are its own, and the notice waits behind it
     /// (0.8.2: A on the power menu's Sleep only closed the hidden notice; under the update notice it opened Updates).
+    /// The tour ("New in this version", Settings › Tour) is read whole too: a notice that comes while it is open (a
+    /// library scan that found files it can't read) waits until it is closed, and A and B stay the tour's. Not one
+    /// about the battery: a low battery is told at once, over the tour, while there is time to plug in.
     fn overlay_over_notice(&self) -> bool {
-        self.sys.is_open() || self.leave.is_some()
+        self.sys.is_open() || self.leave.is_some() || (self.tour.is_open() && !self.notice_about_battery())
+    }
+
+    /// The notice up is about the battery (its manual page, `notice::more::BATTERY`): it never waits behind the tour.
+    pub(crate) fn notice_about_battery(&self) -> bool {
+        self.notice.as_ref().is_some_and(|n| n.more_at() == Some(pocket_ui::notice::more::BATTERY))
     }
 
     /// The file-access sheet takes the whole screen. A pending notice waits for the shelf. Under quick settings, the

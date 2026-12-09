@@ -1,6 +1,6 @@
 //! Part of the pocket-ui binary: Settings › System › Save backup (Android's handheld view only). Every game's saves and save
 //! states go into one ZIP file where Android's file picker says, and come back from one: the Mobile view's Settings → Save
-//! backup (android/src/saves_page.rs) with the same steps and the same safety. `pocket_ui::save_transfer` decides what goes
+//! backup with the same steps and the same safety. `pocket_ui::save_transfer` decides what goes
 //! where; the Activity asks for the file and moves the bytes (`PocketBase.exportSaves`, `importSaves`, `importApply`,
 //! `savesStatus`, `savesCancel` → `SaveBackup.java`). An import only unpacks beside the saves; `save_transfer::commit_import`
 //! then swaps whole folders with a journal (all or nothing, finished at the next start after a kill: `recover_import`).
@@ -25,7 +25,7 @@ use super::{App, SettingsPage, UserEvent, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD, N
 pub(crate) const SETTINGS_NAME: &str = "Save backup";
 pub(crate) const SETTINGS_LINE: &str = "Back up your saves and save states to one file, or bring them back. Removing the app deletes them.";
 
-/// The Mobile view's words (android/src/saves_page.rs), where they say nothing of a phone.
+/// The Mobile view's words, where they say nothing of a phone.
 pub(crate) const ABOUT: &str = "Your saves and save states are kept inside this app, and Android deletes them when the app is removed. Export writes them into one file. Import brings them back.";
 pub(crate) const WRITING: &str = "Writing the backup. Choose where it goes when Android asks.";
 pub(crate) const STOPPED: &str = "Nothing was changed.";

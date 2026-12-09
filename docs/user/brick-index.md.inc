@@ -36,7 +36,7 @@ Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Viet
 7. [Settings](settings.md): the Settings categories and the entries of Look; [Playing and Games](settings-playing.md): the entries of those two categories; [Screen & sound, Controls](settings-sound.md): brightness, volume, the screen and sounds; the buttons and controllers; [Connections, System and Help & tools](settings-system.md): Wi-Fi, Bluetooth, Tailscale, SSH, Sync, the clock, sleep, backups, the Tour and this guide; [quick settings, sleep and power](quick-settings.md); [storage](storage.md): what takes up space on the SD card, clean-ups, hidden games; [Bluetooth](bluetooth.md): pairing controllers, headphones and speakers.
 8. [Language](language.md): English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese or Japanese menus, and what stays English.
 9. [Night light](night-light.md): warmer, less blue colours in the evening, on a schedule or all the time.
-10. [Colours and style](theme.md): the colour sets, fonts and the Retro style for every screen, switched in place.
+10. [Theme and style](theme.md): colours, era rooms, fonts and the Retro style for every screen, switched in place.
 11. [Performance](performance.md): how fast the processor may run in games and menus.
 12. [Features and the Tour](tour.md): every feature on a card, the first start's profiles, new in this version.
 13. [Your library](library.md): game cards, play status, ratings and notes; [your files, gamelists and discs](library-files.md); [Curator](curator.md): Lens, smart shelves, Echoes, Versions and play history.

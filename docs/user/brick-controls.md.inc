@@ -30,7 +30,8 @@ puts A at the bottom and B on the right in every menu of pocket-ui; games keep t
 | B | From a system's game list, Favourites or a Curator list, back to where you opened it. |
 | Y | Star the selected game, or unstar it. Starred games are listed under Favourites on Home. On a smart shelf or label: pin it to Home, or take it off. |
 | X | Open the selected game's [card](library.md): facts, play status, your note, related games you own. On a system: its [console page](console-pages.md) (START there: [Runs on](options.md#runs-on), the console's emulator; every console's is also in Settings › Games › [Emulators](settings-playing.md#emulators)); on a console page: its [Credits & links](console-pages.md#credits--links). On a smart shelf or label: its options (rename, delete …). |
-| SELECT (press and release) | Open [Recent games](playing.md#recent-games). |
+| SELECT (press and release) | Open [search](playing.md#finding-a-game) with the keyboard, in every layout. It comes back with what you typed last time: type a letter to start over, or press B to clear it. |
+| SELECT (hold) | Open [Recent games](playing.md#recent-games) (Easy has none: holding opens search too). |
 | START (press and release) | Open [Settings](controls-settings.md#in-settings), from Home and from a system's game list or Favourites alike. Settings is a button, not an entry of the list. It opens on the rows of its first category, L1/R1 (or Up to the symbols at the top, then Left/Right) go to the others; B comes back to the list you came from. START held together with SELECT or a volume key is a combo, not this. |
 | SELECT + START, held for 1 second | Asks what to do: **Cancel**, **Restart pocket-ui** or **Report a problem**. Escape on a keyboard does the same. |
 

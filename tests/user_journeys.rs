@@ -442,11 +442,20 @@ fn romm_says_what_is_going_on_in_every_state() {
         ("romm:code", &["M9JXERPY", "Waiting for approval", "Open the camera on your phone."]),
         ("romm:pairing", &["Asking RomM for a code"]),
         ("romm:unpair", &["Press A again to unpair", "Unlinks this server."]),
+        ("romm:big", &["Show games", "All (12345)", "Box art for", "Downloaded games", "so box art comes only for the ones on this Pocket", "Delete art of other games", "1.2 GB"]),
+        ("romm:free", &["Press A again to delete", "Delete 1.2 GB of pictures?", "10400 RomM games", "Your own covers stay"]),
+        ("romm:downloaded", &["Downloaded (87)", "Only games on this Pocket are on the shelf."]),
         ("romm:saves", &["Sync saves", "On", "Saves synced 10 min ago", "sync with every Pocket paired"]),
         ("romm:savesoff", &["Sync saves", "Off"]),
         ("romm:saveswait", &["2 saves will go to RomM with the next sync."]),
         ("romm:savesread", &["Pair again", "Pair again by QR code to sync saves"]),
         ("romm:justpaired", &["Saves sync with RomM after you play. Switch it off above anytime."]),
+        ("romm:bios", &["Download BIOS files", "Gets missing BIOS files from RomM", "never replaced"]),
+        ("romm:biosbusy", &["Downloading BIOS files", "2 / 5"]),
+        ("romm:biosdone", &["3 BIOS files downloaded."]),
+        ("romm:biosall", &["All BIOS files are already on this Pocket."]),
+        ("romm:biosnone", &["RomM has no BIOS files for the systems this Pocket plays."]),
+        ("romm:biosread", &["Pair again", "This pairing can't download BIOS files. Pair again by QR code to allow it."]),
     ] {
         let text = card.shot(state, "normal");
         for w in wanted {
@@ -675,6 +684,121 @@ mod fifo {
         });
     }
 
+    /// Noon UTC of a day, as Unix seconds.
+    fn utc_noon(y: i32, m: u32, d: u32) -> u64 {
+        (pocket_ui::play_history::day_of(y, m, d) * 86_400 + 12 * 3600) as u64
+    }
+
+    /// "Your year" on Home (docs/HISTORY.md "Your year"): Play history on (as by default) with a log of the Game Boy
+    /// game's sessions (start, seconds), the clock at `now` (UTC), the Lens switch as given.
+    fn year_home(name: &str, now: u64, sessions: &[(u64, u64)], lens: bool) -> Driver {
+        Driver::start(name, true, |tmp, cmd| {
+            use pocket_ui::play_log;
+            let game = play_log::Game { path: tmp.join("gb/Tobu Tobu Girl (World).gb").to_string_lossy().into_owned(), name: "Tobu Tobu Girl".into(), system: "gb".into() };
+            let sessions = sessions.iter().map(|&(start, secs)| play_log::Session { game: 0, start, tz: 0, secs, ended: true, emulator: "pocket-core".into(), ..Default::default() }).collect();
+            std::fs::write(tmp.join("data").join(play_log::FILE), play_log::encode(&play_log::build(vec![game], sessions, Vec::new(), Vec::new()))).unwrap();
+            std::fs::write(tmp.join("data/curator.json"), format!(r#"{{"lens":{lens},"just_play":true}}"#)).unwrap();
+            // The Split look: a list whose every row says its name (the Shelf look's spines are pictures).
+            std::fs::write(tmp.join("data/settings.json"), r#"{"onboarded":true,"seen_version":"9.9.9","motion":"off","art":"off","theme":"split"}"#).unwrap();
+            cmd.env_remove("POCKETUI_NO_HISTORY").env("POCKETUI_MOCK_NOW", now.to_string()).env("TZ", "UTC");
+        })
+    }
+
+    /// The year said once (`year_told` in settings.json), or never.
+    fn year_told(ui: &Driver) -> Option<i64> {
+        let text = std::fs::read_to_string(ui.card.tmp.join("data/settings.json")).ok()?;
+        serde_json::from_str::<serde_json::Value>(&text).ok()?.get("year_told")?.as_i64()
+    }
+
+    /// Home after the log came in (its History row stands there) shows no year at all for a while: no row, no toast.
+    fn no_year_on_home(ui: &mut Driver) {
+        ui.sees("History");
+        let until = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < until {
+            let text = ui.frame();
+            assert!(!text.contains("Your 19") && !text.contains("Your 20") && !text.contains("on pocket-ui is ready"), "no year on Home: {text}");
+        }
+        assert_eq!(year_told(ui), None, "nothing was said, so nothing is kept");
+    }
+
+    /// 15 December with games played that month: the year's row stands on Home and one toast says so; the year it was
+    /// said for is kept, so it never comes twice.
+    #[test]
+    fn your_year_stands_on_home_from_15_december_with_one_toast() {
+        let played = [(utc_noon(2026, 12, 10) + 8 * 3600, 1800), (utc_noon(2026, 12, 12) + 8 * 3600, 2400)];
+        let mut ui = year_home("year-december", utc_noon(2026, 12, 15), &played, false);
+        let text = ui.sees("Your 2026 on pocket-ui is ready");
+        assert!(text.contains("History"), "the year's row comes with History: {text}");
+        ui.wait(|d| year_told(d) == Some(2026));
+        // The toast goes, the row stays, and the toast doesn't come back.
+        let text = ui.wait_frame(|t| !t.contains("on pocket-ui is ready"));
+        assert!(text.contains("Your 2026") && !text.contains("Your 2025") && !text.contains("Your 2027"), "the year's row: {text}");
+        let until = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < until {
+            let text = ui.frame();
+            assert!(!text.contains("on pocket-ui is ready"), "the toast came twice: {text}");
+        }
+    }
+
+    /// A player who began on 2 January has no 2026 to look back on: no "Your 2026" row, no toast, no year kept (it
+    /// opened on "Not recorded" before).
+    #[test]
+    fn a_january_newcomer_gets_no_year_before_their_first_game() {
+        let played = [(utc_noon(2027, 1, 2) + 8 * 3600, 1800), (utc_noon(2027, 1, 3) + 8 * 3600, 2400)];
+        let mut ui = year_home("year-newcomer", utc_noon(2027, 1, 5), &played, false);
+        no_year_on_home(&mut ui);
+    }
+
+    /// A handheld whose clock was never set wakes on 1 January 1970: the window stays shut ("Your 1969" stood on Home and
+    /// was kept as said before), whatever the log holds.
+    #[test]
+    fn an_unset_clock_never_opens_your_year() {
+        let played = [(utc_noon(2026, 12, 10) + 8 * 3600, 1800)];
+        let mut ui = year_home("year-unset-clock", 600, &played, false);
+        no_year_on_home(&mut ui);
+    }
+
+    /// The Curator list (and with it the Cabinet's Curator shelf) of a card with the Lens on: History, and no year's row.
+    fn no_year_in_the_curator_list(ui: &mut Driver) {
+        ui.sees("Curator");
+        // The Curator row is Home's top row: Up as far as it goes, then A.
+        for _ in 0..6 {
+            ui.send("up");
+        }
+        ui.send("a");
+        ui.wait(|d| std::fs::read_to_string(d.card.tmp.join("ui.status")).unwrap_or_default().contains("place=shelf:Curator"));
+        let text = ui.sees("History");
+        assert!(!text.contains("Your 19") && !text.contains("Your 20"), "no year's row: {text}");
+    }
+
+    /// The same unset clock in the Curator list: History stays, but no year's row ("Your 1969 so far" stood there).
+    #[test]
+    fn an_unset_clock_leaves_your_year_out_of_the_curator_list() {
+        let played = [(utc_noon(2026, 12, 10) + 8 * 3600, 1800)];
+        let mut ui = year_home("year-unset-curator", 600, &played, true);
+        no_year_in_the_curator_list(&mut ui);
+    }
+
+    /// A January newcomer's Curator list offers no "Your 2026" either (it opened on "Not recorded").
+    #[test]
+    fn a_january_newcomer_has_no_year_in_the_curator_list() {
+        let played = [(utc_noon(2027, 1, 2) + 8 * 3600, 1800)];
+        let mut ui = year_home("year-newcomer-curator", utc_noon(2027, 1, 5), &played, true);
+        no_year_in_the_curator_list(&mut ui);
+    }
+
+    /// With the Lens on (every card that ran before Curator had its own settings), the year's row must not push the
+    /// Curator row off the top of Home: Curator first, the year below it.
+    #[test]
+    fn with_the_lens_on_curator_stays_above_your_year() {
+        let played = [(utc_noon(2026, 12, 10) + 8 * 3600, 1800)];
+        let mut ui = year_home("year-lens", utc_noon(2026, 12, 24), &played, true);
+        // The rows alone, once the toast (which names the year too) is gone: Curator first, Search under it, the year below.
+        let text = ui.wait_frame(|t| t.contains("Your 2026") && !t.contains("on pocket-ui is ready"));
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} on Home: {text}"));
+        assert!(at("Curator") < at("Search") && at("Search") < at("Your 2026"), "Curator on top, the year below: {text}");
+    }
+
     struct Driver {
         card: Card,
         child: std::process::Child,
@@ -712,6 +836,30 @@ while [ "$i" -lt 2400 ]; do sleep 0.05; i=$((i+1)); done
 "#,
             );
             std::fs::write(card.tmp.join("wakealarm"), "+3600").unwrap();
+            let (child, nav) = Self::spawn(&card, prepare);
+            let mut driver = Self { card, child, nav };
+            driver.wait(|d| d.card.tmp.join("ui.in").exists());
+            driver
+        }
+
+        /// The next start on the same card, as after a reboot: this pocket-ui ends, a new one starts on the same folders
+        /// (`prepare` as for `start`).
+        fn restart(&mut self, prepare: impl FnOnce(&Path, &mut Command)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            match std::fs::remove_file(self.card.tmp.join("ui.in")) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("the old command FIFO stays: {e}"),
+                _ => {}
+            }
+            let (child, nav) = Self::spawn(&self.card, prepare);
+            self.child = child;
+            self.nav = nav;
+            self.wait(|d| d.card.tmp.join("ui.in").exists());
+        }
+
+        /// pocket-ui on `card` under the test driver.
+        fn spawn(card: &Card, prepare: impl FnOnce(&Path, &mut Command)) -> (std::process::Child, Option<PathBuf>) {
+            let data = card.tmp.join("data");
             let log = std::fs::File::create(card.tmp.join("ui.log")).unwrap();
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
             cmd.args(["--test-driver", card.tmp.to_str().unwrap()])
@@ -739,10 +887,7 @@ while [ "$i" -lt 2400 ]; do sleep 0.05; i=$((i+1)); done
                 cmd.pre_exec(|| if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) });
             }
             let nav = cmd.get_envs().find(|(key, _)| *key == "POCKETUI_NAV_PROBE").and_then(|(_, value)| value.map(PathBuf::from));
-            let child = cmd.spawn().unwrap();
-            let mut driver = Self { card, child, nav };
-            driver.wait(|d| d.card.tmp.join("ui.in").exists());
-            driver
+            (cmd.spawn().unwrap(), nav)
         }
         fn wait(&mut self, mut condition: impl FnMut(&mut Self) -> bool) {
             // Polls every 5 ms, so a generous bound costs nothing when all is well; a gate under load needed more than 8 s.
@@ -755,6 +900,10 @@ while [ "$i" -lt 2400 ]; do sleep 0.05; i=$((i+1)); done
                     panic!("UI exited ({status}): {}", self.log());
                 }
                 std::thread::sleep(Duration::from_millis(5));
+            }
+            // Once more after the deadline: a test descheduled past it may find the event already there.
+            if condition(self) {
+                return;
             }
             panic!(
                 "journey did not finish; visible text:\n{}\nUI status:\n{}\nUI log:\n{}",
@@ -1545,6 +1694,35 @@ sleep 30
         })
     }
 
+    /// A notice that comes while the update tour is open waits until the tour is closed: after the update to 0.9 a
+    /// library scan found a file it can't read and "Some game files can't be read" lay over the tour, its B closing the
+    /// notice instead of the tour. Now the tour stays whole and keeps its A and B, and the notice comes up after it.
+    #[test]
+    fn a_notice_waits_until_the_update_tour_is_closed() {
+        let mut d = Driver::start("notice-after-tour", true, |tmp, cmd| {
+            std::fs::write(tmp.join("gb/Tobu Two.gb"), "game").unwrap();
+            // A file the shelf can't read as it is: the scan counts it.
+            std::fs::write(tmp.join("gb/Half a copy.rar"), "x").unwrap();
+            std::fs::write(tmp.join("data/settings.json"), r#"{"onboarded":true,"seen_version":"0.2.2","motion":"off","art":"off"}"#).unwrap();
+            cmd.env("POCKETUI_NEW_IN", "0.3.0").env_remove("POCKETUI_LIBRARY_CACHE");
+        });
+        d.sees("New in pocket-ui 0.3.0");
+        // The folders read again while the tour is open: the count of files it can't read comes in, and the shelf has
+        // taken it (its warning is up or waiting) before the frames below.
+        d.send("page rescan");
+        d.wait(|d| d.log().contains("library: read again (test door)"));
+        d.wait(|d| d.log().lines().any(|l| l.starts_with("library: ") && l.contains(" unread, rose true")));
+        for _ in 0..10 {
+            let f = d.frame();
+            assert!(f.contains("New in pocket-ui 0.3.0") && !f.contains("can't be read"), "the notice waits behind the tour: {f}");
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        // B is the tour's: it closes, and the notice comes up on the shelf.
+        d.send("b");
+        let f = d.sees("can't be read");
+        assert!(!f.contains("New in pocket-ui"), "the tour closed with B: {f}");
+    }
+
     fn settings_json(d: &Driver) -> serde_json::Value {
         serde_json::from_slice(&std::fs::read(d.card.tmp.join("data/settings.json")).unwrap()).unwrap()
     }
@@ -1666,14 +1844,52 @@ sleep 30
         assert!(!page.contains("Seasons in your room") && !page.contains("Lights only"), "{page}");
     }
 
-    /// One rule across every look, through the real launch, output writer and exit save.
+    /// One rule across every look, through the real launch, output writer and exit save: the game shows moving
+    /// pictures with sound, HOME pauses it silently, Save & quit keeps the played moment, and Continue names it. The
+    /// exact 60 Hz pacing of the same run is measured alone in the timing tier (a shared, loaded gate host drops frames
+    /// that a handheld would not).
     #[test]
-    fn game_start_rule_every_look_reaches_audio_pause_save_and_continue() { game_start_rule(false); }
+    fn game_start_rule_every_look_reaches_audio_pause_save_and_continue() { game_start_rule(false, Pacing::Plays); }
 
     #[test]
-    fn dsperate_rule_reaches_our_pause_menu_save_quit_and_continue() { game_start_rule(true); }
+    fn dsperate_rule_reaches_our_pause_menu_save_quit_and_continue() { game_start_rule(true, Pacing::Plays); }
 
-    fn game_start_rule(ds: bool) {
+    /// The same journey with steady play measured to the frame and sample: 60 pictures and 48,000 sample frames a
+    /// second, none repeated or skipped, sound with the first picture.
+    #[test]
+    #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
+    fn timing_game_start_rule_every_look_plays_at_60_hz_with_steady_sound() { game_start_rule(false, Pacing::Exact); }
+
+    #[test]
+    #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
+    fn timing_dsperate_rule_plays_at_60_hz_with_steady_sound() { game_start_rule(true, Pacing::Exact); }
+
+    /// How closely steady play is judged. `Plays`: what a player sees on any host, a game whose picture and sound keep
+    /// going (a frozen picture, silence or a game that stops fail; its speed is `Exact`'s). `Exact`: 60 Hz to the frame
+    /// and sample, for a quiet host.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Pacing { Plays, Exact }
+
+    /// The whole lines of a file another process is still appending to (the last one may be half written), each split
+    /// into its `fields` numbers; a line that isn't that is left out.
+    fn whole_rows(path: &Path, fields: usize) -> Vec<Vec<f64>> {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        text.split_inclusive('\n').filter(|l| l.ends_with('\n')).filter_map(|l| {
+            let v: Vec<f64> = l.split_whitespace().map(|v| v.parse().ok()).collect::<Option<_>>()?;
+            (v.len() == fields).then_some(v)
+        }).collect()
+    }
+
+    /// The core's presented frames from the trace (whole lines only): when, in seconds, and the frame number.
+    fn presented_frames(trace: &Path) -> Vec<(f64, u64)> {
+        let text = std::fs::read_to_string(trace).unwrap_or_default();
+        text.split_inclusive('\n').filter(|l| l.ends_with('\n') && l.contains(" core-present frame="))
+            .filter_map(|l| Some((l.split_whitespace().next()?.parse::<f64>().ok()? / 1e6, l.split("frame=").nth(1)?.trim().parse().ok()?)))
+            .collect()
+    }
+
+    fn game_start_rule(ds: bool, pacing: Pacing) {
+        let exact = pacing == Pacing::Exact;
         let started = Instant::now();
         let (system, title, file, core) = if ds { ("nds", "Nintendo DS", "DS Demo", "dsperate") }
             else { ("gb", "Game Boy", "Tobu Tobu Girl (World)", "gambatte") };
@@ -1717,66 +1933,104 @@ sleep 30
                     .env("LIBGL_ALWAYS_SOFTWARE", "1").env("vblank_mode", "0").env("LD_LIBRARY_PATH", r)
                     .env("POCKET_CORE_AUDIO", "pulse").env("POCKET_TEST_AUDIO_OUT", tmp.join("audio.out"));
             });
+            let (audio_out, trace_txt) = (d.card.tmp.join("audio.out"), d.card.tmp.join("trace.txt"));
+            // The sink's lines: when (s), sample frames, peak level.
+            let sounding_rows = |path: &Path| whole_rows(path, 3).into_iter().filter(|v| v[2] > 0.0).collect::<Vec<_>>();
             if look != "big" { d.sees(title); d.send("a"); }
             d.sees(game_title);
             let launch = Instant::now();
             d.send("a");
-            // Live-appended audio.out may briefly end in a partial line; ignore incomplete lines while polling.
-            d.wait(|d| std::fs::read_to_string(d.card.tmp.join("audio.out")).unwrap_or_default().lines().any(|l| l.split_whitespace().nth(2).and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v > 0)));
-            assert!(launch.elapsed() < test_clock::timeout(Duration::from_secs(5)), "{look}: sound arrived late");
-            d.wait(|d| std::fs::read_to_string(d.card.tmp.join("trace.txt")).unwrap_or_default().lines().any(|l| l.contains(" core-present frame=")));
-            // core_pacing's own panel rule judges after one second of startup.
-            // Fix the two-second window before waiting, from both initialized outputs.
-            let first_sound = std::fs::read_to_string(d.card.tmp.join("audio.out")).unwrap().lines()
-                .map(|l| l.split_whitespace().map(|v| v.parse::<f64>().unwrap()).collect::<Vec<_>>()).find(|v| v[2]>0.0).unwrap()[0];
-            let first_present = std::fs::read_to_string(d.card.tmp.join("trace.txt")).unwrap().lines().find(|l| l.contains(" core-present frame="))
-                .unwrap().split_whitespace().next().unwrap().parse::<f64>().unwrap()/1e6;
+            d.wait(|_| !sounding_rows(&audio_out).is_empty());
+            if exact {
+                assert!(launch.elapsed() < test_clock::timeout(Duration::from_secs(5)), "{look}: sound arrived late");
+            }
+            d.wait(|_| !presented_frames(&trace_txt).is_empty());
+            // Distinct GL-rendered shared-memory buffers the compositor received (from `from` seconds on): a trace of
+            // attempted draws alone cannot establish a working display path.
+            let pictures = |from: f64, to: f64| -> std::collections::HashSet<String> {
+                std::fs::read_to_string(&display_log).unwrap_or_default().split_inclusive('\n').filter(|l| l.ends_with('\n')).filter_map(|line| {
+                    let fields: Vec<_> = line.split_whitespace().collect();
+                    if fields.first() != Some(&"buffer") || fields.len() != 4 { return None; }
+                    let t: f64 = fields[1].parse().ok()?;
+                    (t >= from && t < to).then_some(fields[3].to_string())
+                }).collect()
+            };
+            let first_sound = sounding_rows(&audio_out)[0][0];
+            let first_present = presented_frames(&trace_txt)[0].0;
+            let offset = first_sound - first_present;
+            let now = || pocket_ui::trace::now_us() as f64 / 1e6;
+            let mut summary = String::new();
+            // Exact: the two-second window of steady play, fixed before waiting (core_pacing's own panel rule judges after
+            // one second of startup), from both initialized outputs.
             let measuring_from = first_sound.max(first_present)+1.0;
             let measuring_to = measuring_from+2.0;
-            let remaining = measuring_to - pocket_ui::trace::now_us() as f64 / 1e6;
-            if remaining>0.0 { std::thread::sleep(Duration::from_secs_f64(remaining)); }
-            // The compositor receives real, changing GL-rendered shared-memory buffers.
-            // A trace of attempted draws alone cannot establish a working display path.
-            let pixels = std::fs::read_to_string(&display_log).unwrap();
-            let pictures: std::collections::HashSet<_> = pixels.lines().filter_map(|line| {
-                let fields: Vec<_> = line.split_whitespace().collect();
-                if fields.first() != Some(&"buffer") { return None; }
-                let t: f64 = fields[1].parse().unwrap();
-                (t >= measuring_from && t < measuring_to).then_some(fields[3])
-            }).collect();
-            assert!(pictures.len() >= 100, "{look}: real compositor received only {} distinct rendered pictures: {pixels}", pictures.len());
+            if exact {
+                let remaining = measuring_to - now();
+                if remaining>0.0 { std::thread::sleep(Duration::from_secs_f64(remaining)); }
+                let shown = pictures(measuring_from, measuring_to).len();
+                assert!(shown >= 100, "{look}: real compositor received only {shown} distinct rendered pictures: {}", std::fs::read_to_string(&display_log).unwrap());
+            } else {
+                // The game plays, and keeps playing: in each of two stretches one after the other its frame count runs on,
+                // the picture changes and the tone sounds. Judged by what has happened, not by how fast: a busy shared host
+                // takes its time; a frozen picture, silence or a game that stops after its start never gets there.
+                let mut from = (now(), presented_frames(&trace_txt).last().unwrap().1);
+                for stretch in 1..=2 {
+                    // The event decides; the scaled deadline only catches a game that stopped (checked after a look).
+                    let until = Instant::now() + test_clock::timeout(Duration::from_secs(30));
+                    loop {
+                        let frames = presented_frames(&trace_txt).iter().filter(|(t, _)| *t >= from.0).map(|(_, n)| *n).max().unwrap_or(0);
+                        let seen = (frames.saturating_sub(from.1), pictures(from.0, f64::MAX).len(), sounding_rows(&audio_out).iter().filter(|v| v[0] >= from.0).count());
+                        if seen.0 >= 45 && seen.1 >= 15 && seen.2 > 10 {
+                            break;
+                        }
+                        assert!(Instant::now() < until, "{look}: play did not go on in stretch {stretch} (frames, pictures, sound blocks: {seen:?})");
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    from = (now(), presented_frames(&trace_txt).last().unwrap().1);
+                }
+            }
             d.send("home"); d.sees("Continue");
             d.wait(|d| d.log().contains("play paused"));
-            let audio = std::fs::read_to_string(d.card.tmp.join("audio.out")).unwrap();
-            let sounding: Vec<Vec<f64>> = audio.lines().map(|l| l.split_whitespace().map(|v| v.parse().unwrap()).collect()).filter(|v: &Vec<f64>| v[2] > 0.0).collect();
-            assert!(sounding.len() > 20, "{look}: audio never flowed: {audio}");
-            let trace = std::fs::read_to_string(d.card.tmp.join("trace.txt")).unwrap();
-            let all_presented: Vec<(f64,u64)> = trace.lines().filter(|l| l.contains(" core-present frame="))
-                .filter_map(|l| Some((l.split_whitespace().next()?.parse::<f64>().ok()? / 1e6, l.split("frame=").nth(1)?.trim().parse().ok()?))).filter(|&(_,n)| n > 0).collect();
-            let in_play: Vec<_> = all_presented.iter().filter(|(t,_)| (measuring_from..=measuring_to).contains(t)).copied().collect();
-            let presented: Vec<u64> = in_play.iter().map(|(_,n)| *n).collect();
-            let expected = (measuring_to - measuring_from) * 60.0;
-            assert!((presented.len() as f64 - expected).abs() <= 2.5, "{look}: steady play delivered {} frames, expected {expected:.1}", presented.len());
-            let playing_sound: Vec<_> = sounding.iter().filter(|v| (measuring_from..=measuring_to).contains(&v[0])).collect();
-            assert!(playing_sound.len() > 20 && playing_sound.last().unwrap()[0] > measuring_to - 0.3, "{look}: tone did not flow during steady play");
-            let audio_frames: u64 = playing_sound.iter().map(|v| v[1] as u64).sum();
-            let expected_audio = ((measuring_to - measuring_from) * 48_000.0).round() as u64;
-            // At most two 256-frame output blocks straddle the fixed window.
-            assert!(audio_frames.abs_diff(expected_audio) <= 512,
-                "{look}: steady audio delivered {audio_frames} sample frames, expected {expected_audio} at 48 kHz");
-            let mut gaps: Vec<f64> = in_play.windows(2).map(|w| w[1].0 - w[0].0).collect();
-            gaps.sort_by(f64::total_cmp);
-            let median = gaps[gaps.len() / 2];
-            assert!((0.9 / 60.0..1.1 / 60.0).contains(&median), "{look}: output did not follow 60Hz: median {median:.4}s");
-            assert!(presented.windows(2).all(|w| w[1] == w[0] + 1), "{look}: repeated or skipped output frames: {presented:?}");
-            let offset = sounding[0][0] - first_present;
-            assert!((-0.3..0.3).contains(&offset), "{look}: sound vs first picture: {offset:.3}s");
-            std::thread::sleep(Duration::from_millis(200));
-            let paused_at = pocket_ui::trace::now_us() as f64 / 1e6;
-            std::thread::sleep(Duration::from_millis(100));
-            let paused = std::fs::read_to_string(d.card.tmp.join("audio.out")).unwrap();
-            assert!(paused.lines().all(|l| { let v: Vec<f64> = l.split_whitespace().map(|v| v.parse().unwrap()).collect(); v[0] < paused_at || v[2] == 0.0 }), "{look}: sound while paused");
-            assert!(sounding.windows(2).all(|w| w[1][0]-w[0][0] < 0.3), "{look}: audio delivery stalled: {audio}");
+            let paused_seen = now();
+            // The tone as it was when the pause was taken (the steady play's numbers below are read from it).
+            let sounding = sounding_rows(&audio_out);
+            // Paused, the game falls silent: what was already on its way may still land, then the tone stays off.
+            let mut quiet = Vec::new();
+            test_clock::wait_for(|| {
+                quiet = sounding_rows(&audio_out);
+                quiet.last().is_none_or(|v| v[0] < now() - 0.5)
+            }, Duration::from_secs(10), &format!("{look}: silence while paused"));
+            let tail = quiet.iter().filter(|v| v[0] > paused_seen).count();
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(sounding_rows(&audio_out).len(), quiet.len(), "{look}: sound while paused");
+            // Never more than a quarter of a second of tone after the pause was seen (256-frame blocks at 48 kHz).
+            assert!(tail <= 48, "{look}: {tail} blocks of tone after the pause");
+            assert!(sounding.len() > 20, "{look}: audio never flowed: {}", std::fs::read_to_string(&audio_out).unwrap_or_default());
+            let presented: Vec<u64> = presented_frames(&trace_txt).into_iter().map(|(_,n)| n).filter(|&n| n > 0).collect();
+            // The game only moves forward: never an older picture after a newer one.
+            assert!(presented.windows(2).all(|w| w[1] >= w[0]), "{look}: output frames went backwards: {presented:?}");
+            if exact {
+                let in_play: Vec<_> = presented_frames(&trace_txt).into_iter().filter(|&(t,n)| n > 0 && (measuring_from..=measuring_to).contains(&t)).collect();
+                let presented: Vec<u64> = in_play.iter().map(|(_,n)| *n).collect();
+                let expected = (measuring_to - measuring_from) * 60.0;
+                assert!((presented.len() as f64 - expected).abs() <= 2.5, "{look}: steady play delivered {} frames, expected {expected:.1}", presented.len());
+                let playing_sound: Vec<_> = sounding.iter().filter(|v| (measuring_from..=measuring_to).contains(&v[0])).collect();
+                assert!(playing_sound.len() > 20 && playing_sound.last().unwrap()[0] > measuring_to - 0.3, "{look}: tone did not flow during steady play");
+                let audio_frames: u64 = playing_sound.iter().map(|v| v[1] as u64).sum();
+                let expected_audio = ((measuring_to - measuring_from) * 48_000.0).round() as u64;
+                // At most two 256-frame output blocks straddle the fixed window.
+                assert!(audio_frames.abs_diff(expected_audio) <= 512,
+                    "{look}: steady audio delivered {audio_frames} sample frames, expected {expected_audio} at 48 kHz");
+                let mut gaps: Vec<f64> = in_play.windows(2).map(|w| w[1].0 - w[0].0).collect();
+                gaps.sort_by(f64::total_cmp);
+                let median = gaps[gaps.len() / 2];
+                assert!((0.9 / 60.0..1.1 / 60.0).contains(&median), "{look}: output did not follow 60Hz: median {median:.4}s");
+                assert!(presented.windows(2).all(|w| w[1] == w[0] + 1), "{look}: repeated or skipped output frames: {presented:?}");
+                assert!((-0.3..0.3).contains(&offset), "{look}: sound vs first picture: {offset:.3}s");
+                assert!(sounding.windows(2).all(|w| w[1][0]-w[0][0] < 0.3), "{look}: audio delivery stalled: {sounding:?}");
+                summary = format!("steady {} frames, median {:.2}ms; audio {audio_frames}/{expected_audio} samples, ", presented.len(), median * 1000.0);
+            }
+            summary += &format!("{tail} blocks after the pause, ");
             if look == "big" {
                 d.sees("Save & quit");
                 d.send("down");
@@ -1792,28 +2046,28 @@ sleep 30
             d.wait(|d| d.log().contains("player pacing:"));
             let log = d.log();
             let pacing = log.lines().find(|l| l.starts_with("player pacing:")).unwrap();
-            let startup: Vec<_> = all_presented.iter().filter(|(t,_)| *t < measuring_from).take(8).map(|(_,n)| *n).collect();
-            eprintln!("{look}: steady {} frames, median {:.2}ms, repeats/skips 0; audio {audio_frames}/{expected_audio} samples, offset {offset:.3}s; startup {startup:?}; entire session: {pacing}",presented.len(),median*1000.0);
+            eprintln!("{look}: {summary}offset {offset:.3}s; {} frames presented; entire session: {pacing}", presented.len());
             let legacy = d.card.tmp.join("states").join(system).join(file);
             let base = if ds { pocket_ui::ds::state_base(&legacy,core) } else { legacy };
             let state = pocket_ui::slots::auto_path(&base);
-            d.wait(|_| pocket_ui::state_file::exists(&state));
+            test_clock::wait_for(|| pocket_ui::state_file::exists(&state), Duration::from_secs(30), &format!("{look}: the exit save Save & quit writes, for Continue"));
             let saved = pocket_ui::state_file::read(&state).unwrap();
             if ds { assert!(pocket_ui::ds::state_is_dsperate(&saved)); }
             let saved=if ds { &saved[8..] } else { &saved[..] };
             assert!(saved.starts_with(b"STUBSTATE"), "exit save belongs to the running game");
-            assert!(u32::from_le_bytes(saved[16..20].try_into().unwrap()) >= 60, "save contains played frames");
+            let saved_frames = u32::from_le_bytes(saved[16..20].try_into().unwrap());
+            assert!(saved_frames >= 60, "save contains played frames");
             d.wait(|d| !status_of(d).contains("game=playing") && !status_of(d).contains("game=paused"));
             d.wait(|d| !pocket_ui::recents::Recents::load(&d.card.tmp.join("data")).list.is_empty());
             let recent = pocket_ui::recents::Recents::load(&d.card.tmp.join("data"));
             assert_eq!(recent.list[0].path, d.card.tmp.join(system).join(format!("{file}.{}",if ds {"nds"} else {"gb"})));
-            let frame = d.frame();
+            // The shelf comes back on the game; the Big shelf then names the saved moment (a frame or two after the
+            // game has ended: the first frame back may still say "Open means your moment is waiting").
+            let frame = d.wait_frame(|f| f.contains(game_title) && (look != "big" || f.contains("Continue")));
             assert!(frame.contains(game_title), "{look}: shelf returns to the game: {frame}");
-            if look == "big" {
-                assert!(frame.contains("Continue"), "Easy names the saved moment: {frame}");
-            } else {
+            if look != "big" {
                 d.send("b\nup");
-                let home = d.sees("Continue");
+                let home = d.wait_frame(|f| f.contains("Continue") && f.contains(game_title));
                 assert!(home.contains(game_title), "{look}: Continue names the game: {home}");
             }
             if ds {
@@ -1822,14 +2076,15 @@ sleep 30
                 // The stub creates ds-resumed before writing the frame count; wait for the parsed number, not just the file.
                 let mut restored = 0u32;
                 d.wait(|d| {
-                    if let Ok(n) = std::fs::read_to_string(d.card.tmp.join("ds-resumed")).unwrap_or_default().trim().parse::<u32>() {
+                    // A whole line only: the stub writes the number and its line end, and the test may read in between.
+                    if let Some(Ok(n)) = std::fs::read_to_string(d.card.tmp.join("ds-resumed")).unwrap_or_default().strip_suffix('\n').map(str::parse::<u32>) {
                         restored = n;
                         true
                     } else {
                         false
                     }
                 });
-                assert!(restored>=60,"Continue restores the played moment inside DSperate, frame {restored}");
+                assert!(restored >= saved_frames, "Continue restores the saved moment inside DSperate: frame {restored}, saved at {saved_frames}");
             }
         }
         eprintln!("game start rule: {:?}", started.elapsed());
@@ -1900,9 +2155,10 @@ sleep 30
             .unwrap();
             let bin = tmp.join("bin");
             std::fs::create_dir_all(&bin).unwrap();
-            // The download: the file to -o and the status curl's -w prints; the request (with the token) comes on stdin.
+            // The download: the file to -o and the status curl's -w prints; the requests (with the token) come on stdin, kept
+            // one after another.
             let body = if reachable {
-                "#!/bin/sh\nout=; prev=\nfor a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\ncat > \"$0.request\"\nif [ -n \"$out\" ]; then printf 'RACER-ROM' >> \"$out\"; printf 200; exit 0; fi\nprintf '{}\\n404'\n"
+                "#!/bin/sh\nout=; prev=\nfor a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\ncat >> \"$0.request\"\nif [ -n \"$out\" ]; then printf 'RACER-ROM' >> \"$out\"; printf 200; exit 0; fi\nprintf '{}\\n404'\n"
             } else {
                 "#!/bin/sh\ncat > /dev/null\nexit 7\n"
             };
@@ -1929,9 +2185,151 @@ sleep 30
         assert!(!d.card.tmp.join("gb/.pocket-ui-romm").exists(), "nothing left of the download");
         let request = std::fs::read_to_string(d.card.tmp.join("bin/curl.request")).unwrap();
         assert!(request.contains("/api/roms/7/content/Homebrew%20Racer.gb") && request.contains("Authorization: Bearer example_token"), "{request}");
+        // The system's first download asks RomM for its BIOS files too; a server that has none still lets the game start.
+        assert!(request.contains("/api/firmware"), "{request}");
         let log = d.log();
         assert!(log.contains("romm: downloading Homebrew Racer.gb") && log.contains("romm: Homebrew Racer.gb downloaded"), "{log}");
         assert!(!log.contains("example_token"), "the token is never in the log");
+    }
+
+    /// A card paired with a RomM (when `paired`) whose list has a Game Boy game not on the card, "Tobu Tobu Racer", beside
+    /// the card's "Tobu Tobu Girl", with Settings → Games → RomM → Show games: Downloaded. Search remembers "tobu".
+    fn romm_downloaded_only(name: &str, paired: bool) -> Driver {
+        Driver::start(name, true, move |tmp, cmd| {
+            std::fs::write(tmp.join("data/curator.json"), r#"{"lens":false}"#).unwrap();
+            std::fs::write(tmp.join("data/search.json"), r#"{"list":["tobu"]}"#).unwrap();
+            let romm = tmp.join("data/romm");
+            std::fs::create_dir_all(&romm).unwrap();
+            if paired {
+                std::fs::write(romm.join("account.json"), r#"{"server":"http://romm.test:8080","user":"sam"}"#).unwrap();
+                std::fs::write(romm.join("token"), "example_token_0123456789abcdef").unwrap();
+            }
+            std::fs::write(
+                romm.join("catalog.json"),
+                r#"{"server":"http://romm.test:8080","fetched":1,"games":[{"id":8,"system":"gb","file":"Tobu Tobu Racer.gb","name":"Tobu Tobu Racer","size":9}]}"#,
+            )
+            .unwrap();
+            std::fs::write(romm.join("shelf.json"), r#"{"games":"downloaded","art":"all"}"#).unwrap();
+            let bin = tmp.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            executable(
+                &bin.join("curl"),
+                "#!/bin/sh\nout=; prev=\nfor a in \"$@\"; do [ \"$prev\" = -o ] && out=$a; prev=$a; done\ncat > \"$0.request\"\nif [ -n \"$out\" ]; then printf 'RACER-ROM' >> \"$out\"; printf 200; exit 0; fi\nprintf '{}\\n404'\n",
+            );
+            let host = tmp.join("pocket-core-stand-in");
+            std::fs::write(&host, "").unwrap();
+            cmd.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()))
+                .env("POCKETUI_HOST_BIN", host)
+                .env("POCKETUI_STATES", tmp.join("states"));
+        })
+    }
+
+    /// From Home's first system up to the Search row and into the search (its recent searches).
+    fn open_search(d: &mut Driver) -> String {
+        d.sees("Game Boy");
+        for _ in 0..8 {
+            d.send("up");
+        }
+        d.send("a");
+        d.sees("Recent searches")
+    }
+
+    /// The Game Boy shelf's second game, if it has one (the shelf names the selected game), then back to Home.
+    fn game_boy_shelf(d: &mut Driver) -> String {
+        d.sees("Game Boy");
+        d.send("a");
+        d.sees("Tobu Tobu Girl");
+        d.send("down");
+        std::thread::sleep(Duration::from_millis(400));
+        let shelf = d.frame();
+        d.send("b");
+        d.wait(|d| std::fs::read_to_string(d.card.tmp.join("ui.status")).unwrap_or_default().contains("place=shelf:Home"));
+        shelf
+    }
+
+    /// Show games: Downloaded. Search finds the card's games, and SELECT ("All RomM") finds the RomM game that isn't
+    /// downloaded too: X opens its card, A downloads and starts it, as on a shelf that shows every RomM game.
+    #[test]
+    fn romm_search_finds_the_games_not_downloaded_after_select() {
+        let mut d = romm_downloaded_only("romm-search-all", true);
+        assert!(!game_boy_shelf(&mut d).contains("Tobu Tobu Racer"), "Downloaded: not on the shelf");
+        let page = open_search(&mut d);
+        assert!(page.contains("All RomM"), "SELECT's hint: {page}");
+        d.send("start");
+        d.send("a");
+        let found = d.sees("1 game");
+        assert!(found.contains("Tobu Tobu Girl") && !found.contains("Tobu Tobu Racer"), "only the card's games first: {found}");
+        d.send("select");
+        let all = d.sees("2 games");
+        assert!(all.contains("Tobu Tobu Racer") && all.contains("Search all RomM games") && all.contains("Downloaded"), "{all}");
+        // The RomM game is the second result: its card, then back to the results.
+        d.send("down");
+        d.send("x");
+        d.wait(|d| d.log().contains("card ") && d.log().contains("Tobu Tobu Racer.gb"));
+        d.send("b");
+        d.sees("2 games");
+        d.send("a");
+        d.wait(|d| d.card.tmp.join("run-game.started").exists());
+        assert_eq!(std::fs::read(d.card.tmp.join("gb/Tobu Tobu Racer.gb")).unwrap(), b"RACER-ROM", "downloaded and started");
+        let log = d.log();
+        assert!(log.contains("romm: downloading Tobu Tobu Racer.gb") && log.contains("launch gb"), "{log}");
+        // Show games stays as the player chose it.
+        assert!(std::fs::read_to_string(d.card.tmp.join("data/romm/shelf.json")).unwrap().contains("downloaded"));
+    }
+
+    /// Quick settings' RomM games row is Show games: Right shows every RomM game on the shelf, and back to the downloaded
+    /// ones, kept where Settings › Games › RomM keeps it.
+    #[test]
+    fn quick_settings_switches_romm_show_games_and_the_shelf_follows() {
+        let mut d = romm_downloaded_only("romm-quick", true);
+        assert!(!game_boy_shelf(&mut d).contains("Tobu Tobu Racer"));
+        let shelf_json = d.card.tmp.join("data/romm/shelf.json");
+        for (reads, (now, shows)) in [("All", true), ("Downloaded", false)].into_iter().enumerate() {
+            d.send("home");
+            d.sees("RomM games");
+            // Down to the row: its line under the rows says what Show games does.
+            let mut on_row = false;
+            for _ in 0..12 {
+                let f = d.frame();
+                if f.contains("Only games on this Pocket are on the shelf") || f.contains("Every RomM game is on the shelf") {
+                    on_row = true;
+                    break;
+                }
+                d.send("down");
+            }
+            assert!(on_row, "the RomM games row: {}", d.frame());
+            d.send("right");
+            d.wait(|d| d.frame().contains(now));
+            d.wait(|d| std::fs::read_to_string(&shelf_json).is_ok_and(|t| t.contains(&now.to_lowercase())));
+            d.send("b");
+            d.wait(|d| d.log().matches("library: read again (RomM show games)").count() > reads);
+            let mut shelf = String::new();
+            d.wait(|d| {
+                shelf = game_boy_shelf(d);
+                shelf.contains("Tobu Tobu Racer") == shows
+            });
+        }
+    }
+
+    /// Not paired: Quick settings has no RomM row, and Search no SELECT hint (SELECT there changes nothing), whatever
+    /// list or choices an old pairing left on the card.
+    #[test]
+    fn without_a_romm_pairing_quick_settings_and_search_stay_as_they_were() {
+        let mut d = romm_downloaded_only("romm-unpaired", false);
+        d.sees("Game Boy");
+        d.send("home");
+        let quick = d.sees("Quick settings");
+        assert!(!quick.contains("RomM"), "{quick}");
+        d.send("b");
+        let page = open_search(&mut d);
+        assert!(!page.contains("All RomM"), "{page}");
+        d.send("start");
+        d.send("a");
+        let found = d.sees("1 game");
+        d.send("select");
+        std::thread::sleep(Duration::from_millis(300));
+        let after = d.frame();
+        assert!(!after.contains("Tobu Tobu Racer") && after.contains("Tobu Tobu Girl") && !after.contains("Search all RomM games"), "{found}\n{after}");
     }
 
     /// RomM save sync: the save another Pocket left on RomM comes right before the start (whole, as RomM's MD5 says) and
@@ -1991,6 +2389,72 @@ esac
         let args = std::fs::read_to_string(d.card.tmp.join("bin/curl.args")).unwrap();
         assert!(!args.contains("example_token"), "never on curl's command line: {args}");
         assert!(requests.contains("/api/saves/9/content?device_id=dev-a"), "{requests}");
+    }
+
+    /// RomM save sync at a game's very first start on this Pocket (kubrick89, 0.9.0): the game isn't on the card yet, so the
+    /// start downloads it, and the save another Pocket left on RomM must come down before the game starts, as on every
+    /// later start. RomM's checksum of the file is not the file's own here (a zipped game's is of the ROM inside), so only
+    /// the note "downloaded from RomM" says the file is RomM's; that note was written on a thread and came too late, and the
+    /// first start skipped the save ("it isn't RomM's file").
+    #[test]
+    fn a_romm_save_from_another_pocket_comes_before_the_first_start_after_the_download() {
+        let mut d = Driver::start("romm-first-save", true, move |tmp, cmd| {
+            std::fs::write(tmp.join("data/curator.json"), r#"{"lens":false}"#).unwrap();
+            let romm = tmp.join("data/romm");
+            std::fs::create_dir_all(&romm).unwrap();
+            std::fs::write(romm.join("account.json"), r#"{"server":"http://romm.test:8080","user":"sam","device_id":"dev-a","saves":true}"#).unwrap();
+            std::fs::write(romm.join("token"), "example_token_0123456789abcdef").unwrap();
+            // Not on the card; RomM's MD5 for the file is the one of its contents, not of the bytes that arrive.
+            std::fs::write(
+                romm.join("catalog.json"),
+                r#"{"server":"http://romm.test:8080","fetched":1,"games":[{"id":7,"system":"gb","file":"Homebrew Racer.gb","name":"Homebrew Racer","size":9}],"md5s":{"7":[["Homebrew Racer.gb","0123456789abcdef0123456789abcdef"]]}}"#,
+            )
+            .unwrap();
+            let bin = tmp.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let script = r#"#!/bin/sh
+out=; prev=
+for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done
+req=$(cat)
+printf '%s
+--
+' "$req" >> "$0.requests"
+case "$req" in
+*'/api/roms/7/content'*) printf 'RACER-ROM' >> "$out"; printf 200 ;;
+*'/api/saves/9/content'*) printf 'OTHER-SAVE' > "$out"; printf 200 ;;
+*'form = '*) printf '{"id": 10}
+200' ;;
+*'/api/saves?rom_id=7'*) printf '[{"id":9,"rom_id":7,"file_size_bytes":10,"updated_at":"2026-11-01T10:00:00+00:00","content_hash":"8d667fc364abc722d62665a2ca7883f3","slot":"autosave","origin_device_id":"dev-b"}]
+200' ;;
+*'/api/devices/dev-b'*) printf '{"name":"pocket-ui (TrimUI Brick)"}
+200' ;;
+*) printf '{}
+404' ;;
+esac
+"#;
+            executable(&bin.join("curl"), script);
+            let host = tmp.join("pocket-core-stand-in");
+            std::fs::write(&host, "").unwrap();
+            cmd.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()))
+                .env("POCKETUI_HOST_BIN", host)
+                .env("POCKET_CORE_SAVE_DIR", tmp.join("saves"))
+                .env("POCKETUI_STATES", tmp.join("states"));
+        });
+        d.sees("Game Boy");
+        d.send("a");
+        d.sees("Homebrew Racer");
+        d.send("a");
+        d.wait(|d| d.card.tmp.join("run-game.started").exists());
+        let log = d.log();
+        let requests = std::fs::read_to_string(d.card.tmp.join("bin/curl.requests")).unwrap_or_default();
+        assert_eq!(std::fs::read(d.card.tmp.join("gb/Homebrew Racer.gb")).ok().as_deref(), Some(&b"RACER-ROM"[..]), "downloaded at this start\n{log}");
+        assert_eq!(
+            std::fs::read(d.card.tmp.join("saves/gb/Homebrew Racer.srm")).ok().as_deref(),
+            Some(&b"OTHER-SAVE"[..]),
+            "the save from RomM is in place before the first start\n{log}\n{requests}"
+        );
+        assert!(log.contains("romm: save of Homebrew Racer.srm (game 7): Fetched"), "{log}");
+        assert!(!log.contains("it isn't RomM's file"), "{log}");
     }
 
     /// RomM: the server is gone at the start. The start ends with plain words, no half game lands on the card, and the game
@@ -2415,7 +2879,8 @@ raise SystemExit(1)
         d.send("a");
         let file = d.card.tmp.join("data/kids.json");
         d.wait(|_| std::fs::read_to_string(&file).is_ok_and(|t| t.contains("\"on\": false") || t.contains("\"on\":false")));
-        let shelf = d.sees("Settings");
+        // The card has no games: the normal shelf's empty page, not the child's.
+        let shelf = d.sees("No games yet");
         assert!(!shelf.contains("No games here yet"), "{shelf}");
     }
 
@@ -2756,6 +3221,82 @@ raise SystemExit(1)
         assert!(!text.contains("Ghost") && !text.contains("README"), "{text}");
     }
 
+    /// A cold first start on an empty card in a handheld without Wi-Fi (the R36S: no Wi-Fi step, the clock set by hand):
+    /// by the pad alone through every step to a shelf that says it has no games and what to do, its A, X and START each
+    /// opening a page with a way back; the next start (a reboot) goes straight to that shelf.
+    #[test]
+    fn a_cold_first_start_on_an_empty_card_without_wifi_ends_on_a_usable_shelf_and_comes_once() {
+        {
+            let device = "r36s";
+            let prepare = |tmp: &Path, cmd: &mut Command| {
+                // An empty card: the console folders and nothing in them. No network interface at all on the R36S.
+                std::fs::remove_file(tmp.join("gb/Tobu Tobu Girl (World).gb")).unwrap();
+                std::fs::remove_file(tmp.join("segacd/Pocket CD Demo (USA).cue")).unwrap();
+                std::fs::remove_file(tmp.join("segacd/Pocket CD Demo (USA).bin")).unwrap();
+                std::fs::create_dir_all(tmp.join("net")).unwrap();
+                // The Wi-Fi region as a card without Wi-Fi has it (none set), not the test machine's: a country of several
+                // zones would ask for one.
+                std::fs::create_dir_all(tmp.join("bin")).unwrap();
+                executable(&tmp.join("bin/iw"), "#!/bin/sh\necho 'global'\necho 'country 00: DFS-UNSET'\n");
+                cmd.env("POCKETUI_DEVICE", device).env("POCKETUI_NET_CLASS", tmp.join("net"))
+                    .env("PATH", format!("{}:{}", tmp.join("bin").display(), std::env::var("PATH").unwrap_or_default()));
+            };
+            let again = |tmp: &Path, cmd: &mut Command| {
+                cmd.env("POCKETUI_DEVICE", device).env("POCKETUI_NET_CLASS", tmp.join("net"))
+                    .env("PATH", format!("{}:{}", tmp.join("bin").display(), std::env::var("PATH").unwrap_or_default()));
+            };
+            let mut ui = Driver::start(&format!("cold-{device}"), false, prepare);
+            assert!(!ui.card.tmp.join("data/settings.json").exists(), "{device}: a card that never ran pocket-ui");
+            ui.sees("Welcome to your Pocket");
+            ui.send("a");
+            // No Wi-Fi: no Wi-Fi step, the clock comes next and says why it asks; its first row (Looks right) is the
+            // clock it found.
+            let next = ui.wait_frame(|f| (f.contains("Time zone") && !f.contains("Looking at your time zone")) || f.lines().any(|l| l == "Wi-Fi"));
+            assert!(!next.lines().any(|l| l == "Wi-Fi"), "{device}: a Wi-Fi step on a handheld with no Wi-Fi: {next}");
+            assert!(next.contains("No Wi-Fi here"), "{device}: the clock page says why it asks: {next}");
+            ui.send("a");
+            let games = ui.sees("I'll add games later");
+            assert!(games.contains("Add games"), "{device}: an empty card is offered the way to add games: {games}");
+            ui.send("down\na");
+            ui.sees("How your games stand");
+            ui.send("a");
+            ui.sees("How cozy should it be?");
+            ui.send("a");
+            ui.sees("Your 4 buttons");
+            ui.send("a");
+            // The shelf: no blank page, it says there are no games and what to do.
+            let shelf = ui.sees("No games yet");
+            assert!(shelf.contains("Add games"), "{device}: the empty shelf names the way to add games: {shelf}");
+            assert!(status_of(&ui).contains("\tplace=shelf:"), "{device}: {}", status_of(&ui));
+            // The choices are kept as the shelf comes: a power cut now doesn't bring the first start back.
+            let settings = ui.card.tmp.join("data/settings.json");
+            test_clock::wait_for(|| std::fs::read_to_string(&settings).unwrap_or_default().contains("\"onboarded\": true"), Duration::from_secs(5),
+                &format!("{device}: the finished first start kept in settings.json, for the next start"));
+            // A, X and START as the shelf offers them each open a page with its way back (B), never a dead end.
+            for (key, opens) in [("a", "Starter pack"), ("x", "One folder per system"), ("start", "place=settings:")] {
+                ui.send(key);
+                // Without a network the starter pack says so (once it has looked at the card's folders); START opens
+                // Settings on a category of its own (the status names the page), its rows and the keys to the others.
+                ui.wait(|d| {
+                    let page = d.frame();
+                    let on_settings = status_of(d).contains(opens) && ["L1", "R1", "Back"].iter().all(|k| page.lines().any(|l| l == *k))
+                        && page.lines().filter(|l| !l.starts_with('‹')).count() > 8;
+                    (page.contains(opens) || on_settings) && (key != "a" || page.contains("Needs a network"))
+                });
+                let page = ui.frame();
+                assert!(!page.contains("No games yet"), "{device}: {key} on the empty shelf opened nothing: {page}");
+                ui.send("b");
+                ui.sees("No games yet");
+            }
+            // The next start: the shelf, never the first start's welcome on the way.
+            ui.restart(again);
+            let next_boot = ui.wait_frame(|f| f.contains("No games yet") || f.contains("Welcome to your Pocket"));
+            assert!(!next_boot.contains("Welcome to your Pocket"), "{device}: the first start came back: {next_boot}");
+            assert!(next_boot.contains("Add games"), "{device}: {next_boot}");
+            assert!(status_of(&ui).contains("\tplace=shelf:"), "{device}: the next start opens on the shelf: {}", status_of(&ui));
+        }
+    }
+
     /// H700 0.2.0 shipped slow GBA with mGBA. Fresh games must launch the lighter bundled gpSP;
     /// an existing mGBA Continue must keep its owner. Real fps/audio remain a device release check.
     #[test]
@@ -2872,11 +3413,61 @@ raise SystemExit(1)
         let quick = ui.sees("Brightness");
         assert!(!quick.contains("Settings"), "the panel has no shelf hint (\"Quick settings\" is its title): {quick}");
         ui.send("b");
-        ui.sees("Settings");
+        ui.sees("Quick settings");
     }
 
-    /// Easy has no game switcher, on purpose: SELECT on its shelf, and HOME + SELECT or SELECT in the pause screen in
-    /// a game, do nothing. The other looks keep all three (docs/BIG-SHELF.md "No game switcher").
+    /// SELECT on the shelf opens the search with the keyboard, in every look, and the bar says so. A game started from it,
+    /// SELECT brings the search back with what was typed, marked: B clears it at once, a second B closes. Holding SELECT
+    /// opens Recent games (Easy has none: the search).
+    #[test]
+    fn select_opens_the_search_in_every_look_and_it_comes_back_with_the_last_query() {
+        for look in ["shelf", "split", "cabinet", "big"] {
+            let mut ui = Driver::start(&format!("select-search-{look}"), true, |tmp, _| {
+                std::fs::write(tmp.join("data/settings.json"), format!(r#"{{"onboarded":true,"seen_version":"9.9.9","motion":"off","art":"off","theme":"{look}"}}"#)).unwrap();
+            });
+            let shelf = ui.sees("Quick settings");
+            assert!(shelf.lines().any(|l| l == "SELECT") && !shelf.contains("Recent games"), "{look}: the bar names SELECT Search: {shelf}");
+            ui.send("select");
+            let page = ui.sees("Any game, by its name");
+            assert!(page.contains("Type"), "{look}: on the keyboard: {page}");
+            // The keyboard starts on "q": four keys right is "t", for the card's Tobu Tobu Girl.
+            ui.send("right\nright\nright\nright\na");
+            ui.sees("Tobu Tobu Girl");
+            ui.send("start\na");
+            ui.wait(|d| matches!(std::fs::read_to_string(d.card.tmp.join("run-game.started")).as_deref(), Ok("started\n")));
+            ui.send("home");
+            ui.sees("Continue");
+            // Quit: the last row of the pause menu (Up wraps there); in Easy's the row under Continue, and a game that saves
+            // only in the game asks once (a second A).
+            ui.send(if look == "big" { "down\na\na" } else { "up\na" });
+            ui.wait(|d| d.log().contains("game exited"));
+            // Back on the shelf (in the list looks the game's console, where B leads after a game from the search).
+            let on_shelf = |d: &mut Driver| {
+                let f = d.frame();
+                f.lines().any(|l| l == "SELECT") && !f.contains("Recent games") && !f.contains("Any game, by its name")
+            };
+            ui.wait(on_shelf);
+            ui.send("select");
+            let again = ui.sees("Tobu Tobu Girl");
+            assert!(again.contains("Clear") && !again.contains("Any game, by its name"), "{look}: the last query, marked: {again}");
+            let saved = std::fs::read_to_string(ui.card.tmp.join("data/search.json")).unwrap_or_default();
+            let last = serde_json::from_str::<serde_json::Value>(&saved).ok().and_then(|v| v["last"].as_str().map(str::to_string));
+            assert_eq!(last.as_deref(), Some("t"), "{look}: kept for the next start too: {saved}");
+            ui.send("b");
+            ui.sees("Any game, by its name");
+            ui.send("b");
+            ui.wait(on_shelf);
+            ui.send("selecthold");
+            if look == "big" {
+                ui.sees("Any game, by its name");
+            } else {
+                ui.sees("Recent games");
+            }
+        }
+    }
+
+    /// Easy has no game switcher, on purpose: SELECT held on its shelf opens the search like a tap, and HOME + SELECT or
+    /// SELECT in the pause screen in a game do nothing. The other looks keep all three (docs/BIG-SHELF.md "No game switcher").
     #[test]
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
     fn timing_just_play_has_no_game_switcher_and_the_other_looks_keep_theirs() {
@@ -2884,18 +3475,19 @@ raise SystemExit(1)
             let mut ui = Driver::start(&format!("switcher-{look}"), true, |tmp, _| {
                 std::fs::write(tmp.join("data/settings.json"), format!(r#"{{"onboarded":true,"seen_version":"9.9.9","motion":"off","art":"off","theme":"{look}"}}"#)).unwrap();
             });
-            ui.sees("Settings");
-            // SELECT on the shelf.
-            ui.send("select");
+            // The shelf is up (Easy's hints: A, SELECT Search, HOME Quick settings, START Settings).
+            ui.sees("Quick settings");
+            // SELECT held on the shelf (a tap opens the search).
+            ui.send("selecthold");
             if switcher {
                 ui.sees("Nothing played yet");
                 ui.send("b");
                 ui.wait(|d| !d.frame().contains("Nothing played yet"));
             } else {
-                std::thread::sleep(Duration::from_millis(600));
-                let text = ui.frame();
+                let text = ui.sees("Any game, by its name");
                 assert!(!text.contains("Nothing played yet") && !text.contains("No recent games"), "{text}");
-                assert!(text.contains("Quick settings"), "still the shelf: {text}");
+                ui.send("b");
+                ui.sees("Quick settings");
             }
             // A game, then the pause screen and SELECT there.
             ui.send(if switcher { "a\na" } else { "a" });
@@ -3275,8 +3867,9 @@ sleep 30
         // The card or the 3D case; START opens This game from both (the case's bar shows SELECT first).
         ui.wait_frame(|f| f.contains("START") || f.contains("Turn over"));
         ui.send("start\na\ndown\ndown");
-        // Game Boy: none, then Auto, Ambient, the three Game Boys, then the TVs; no GBA, DS or PSP between.
-        for (name, row) in [("Auto", None), ("Ambient", None), ("DMG", Some("DMG colour")), ("GB Pocket", Some("GB Pocket finish")), ("GBC", Some("GBC colour")), ("CRT", Some("TV cabinet"))] {
+        // Game Boy: none, then Auto, Console (with its Game Boy model), Picture first, Ambient, the three Game Boys, then the
+        // TVs; no GBA, DS or PSP between.
+        for (name, row) in [("Auto", None), ("Console", Some("Game Boy model")), ("Picture first", None), ("Ambient", None), ("DMG", Some("DMG colour")), ("GB Pocket", Some("GB Pocket finish")), ("GBC", Some("GBC colour")), ("CRT", Some("TV cabinet"))] {
             ui.send("right");
             let page = ui.sees(&format!("\u{2039}\n{name}\n\u{203a}"));
             if let Some(row) = row {
@@ -4949,7 +5542,7 @@ raise SystemExit(1)
                 .env("POCKETUI_BACKLIGHT", tmp.join("no-backlight"))
                 .env("POCKETUI_REBOOT_CMD", format!("echo reboot >> '{}'", tmp.join("power.log").display()));
         });
-        ui.sees("Settings");
+        ui.sees("Quick settings");
         ui.send("powerdown");
         ui.wait(|d| d.log().contains("sleep: power key held, power menu"));
         ui.sees("Power off");
@@ -5789,8 +6382,8 @@ raise SystemExit(1)
         };
         moved(&mut d, "shelf:Home", "down");
         moved(&mut d, "shelf:Home", "up");
-        // Recent games (SELECT).
-        d.send("select");
+        // Recent games (SELECT held).
+        d.send("selecthold");
         d.sees("Recent games");
         moved(&mut d, "recent games", "down");
         d.send("b");
@@ -5837,7 +6430,7 @@ raise SystemExit(1)
             std::fs::write(tmp.join("ui.status"), "owner status\n").unwrap();
             cmd.env("POCKETUI_STATUS", tmp.join("probe.status"));
         });
-        d.sees("Settings");
+        d.sees("Quick settings");
         d.wait(|d| std::fs::read_to_string(d.card.tmp.join("probe.status")).is_ok_and(|s| s.contains("place=shelf:Home")));
         d.send("start");
         d.wait(|d| std::fs::read_to_string(d.card.tmp.join("probe.status")).is_ok_and(|s| s.contains("place=settings:List Look")));
@@ -5857,7 +6450,7 @@ raise SystemExit(1)
             std::fs::write(tmp.join("data/sleep.json"), r#"{"screen_off_secs":0,"sleep_after_min":0,"short_press":"screen_off"}"#).unwrap();
             cmd.env("POCKETUI_POWER_KEY", "1").env("POCKETUI_BACKLIGHT", tmp.join("no-backlight"));
         });
-        d.sees("Settings");
+        d.sees("Quick settings");
         let (rc, out, err) = ui_status(&d, &["expect", "shelf:Home", "20"]);
         assert_eq!((rc, out.trim()), (0, "shelf:Home"), "{err}");
         let line = std::fs::read_to_string(d.card.tmp.join("ui.status")).unwrap();
@@ -5896,7 +6489,7 @@ raise SystemExit(1)
             cmd.env("POCKETUI_POWER_KEY", "1").env("POCKETUI_BACKLIGHT", tmp.join("no-backlight"));
         });
         let clockless = |t: String| t.lines().filter(|l| !(l.len() == 5 && l.as_bytes()[2] == b':')).collect::<Vec<_>>().join("\n");
-        let shelf = clockless(ui.sees("Settings"));
+        let shelf = clockless(ui.sees("Quick settings"));
         ui.send("power");
         ui.wait(|d| d.log().contains("sleep: power key, screen off"));
         // Extra travel after the waking edge belongs to that same pull, including inside the wake guard.

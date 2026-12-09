@@ -19,8 +19,10 @@ testing, so save before putting the handheld away ([Settings](quick-settings.md#
 been rotated since, though it still needs fresh confirmation on real hardware. Report any mirrored or rotated taps;
 developers can override rotation with `POCKETUI_TOUCH_ROTATE` ([DEVELOPING.md](../DEVELOPING.md)).
 
-**TV output (USB-C to HDMI) hasn't been tested on hardware yet.** Audio currently routes to the TV even with headphones
-plugged in, and sleep leaves the TV signal active ([Playing on a TV](playing.md#playing-on-a-tv)).
+**TV output is still being tested.** On Anbernic handhelds with HDMI the sound stays on the handheld, because the
+system doesn't support HDMI sound there yet. On the Retroid Pocket Mini V2 the sound should switch to the TV (even
+with headphones plugged in), which hasn't been tested on real hardware yet. Sleep leaves the TV signal active
+([Playing on a TV](playing.md#playing-on-a-tv)).
 
 **Options, shortcuts and run-ahead apply to pocket-ui's own player**, while visual save slots work there plus PS2,
 GameCube, Wii and 3DS ([Systems](systems.md#on-pocket-uis-own-host)).
@@ -291,8 +293,13 @@ crash or a power cut leaves the old or the new content, not a half-written file.
 
 **The Pocket shows "Safe mode".**
 pocket-ui stopped several times in a row, and the last version that worked did too. The page says what happened.
-Choose Restart normally first; if safe mode comes back, try Use previous version or Reset pocket-ui settings (nothing is
-deleted, see [Safe mode](safe-mode.md#safe-mode)), and send the logs.
+Choose Restart normally first; if safe mode comes back, try Start with the standard look (when your layout is Easy), Use
+previous version or Reset pocket-ui settings (nothing is deleted, see [Safe mode](safe-mode.md#safe-mode)), and send the
+logs.
+
+**The Pocket says "This ROCKNIX version isn't supported yet".**
+ROCKNIX was updated to a release pocket-ui doesn't support yet. Press A to keep playing in ROCKNIX's own menu; your games
+and saves are safe. See [Safe mode](safe-mode.md#a-rocknix-version-pocket-ui-doesnt-support-yet) for what to do.
 
 **The screen says "The device shut down unexpectedly last time."**
 The last time the Pocket ran, it did not shut down the normal way: it froze and restarted by itself, the battery ran

@@ -66,8 +66,7 @@ Always do this before reflashing an SD card, since flashing erases everything on
 
 Restoring never overwrites a newer save; both versions are kept. More: [Backup & reset](settings-system.md#backup--reset).
 
-On pocket-ui for Android it is Settings → System → **Save backup** in the Handheld view (**Save backup** in
-the Mobile view's Settings): **Export saves**, then **Import saves** on the new handheld. More: [Save backup](android-mvp.md#save-backup).
+On pocket-ui for Android it is Settings → System → **Save backup**: **Export saves**, then **Import saves** on the new handheld. More: [Save backup](android-mvp.md#save-backup).
 
 ![Backup & reset](pictures/backup.webp)
 

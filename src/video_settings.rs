@@ -70,6 +70,10 @@ pub enum FrameMode {
     Studio,
     PortableTv,
     Woodgrain,
+    /// The console the game ran on, filling the screen (`frames_v2.rs`): the frame places the picture in its window.
+    Console,
+    /// The picture as Screen scaling places it; the console's colours, name and edges fill what it leaves.
+    PictureFirst,
 }
 
 impl FrameMode {
@@ -91,8 +95,38 @@ impl FrameMode {
             "studio" => Self::Studio,
             "portable-tv" => Self::PortableTv,
             "woodgrain" => Self::Woodgrain,
+            "console" => Self::Console,
+            "picture-first" => Self::PictureFirst,
             _ => Self::None,
         }
+    }
+}
+
+/// How pocket-core places a game's picture: by Screen scaling, in the window of the Console frame (`frames_v2`), or in
+/// the hole of an installed pack's frame that lies off the screen's centre (`bezel::pack_rect`). The game's start
+/// picture, the switcher's card and pocket-core use it alike, so the picture never jumps between them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Placing {
+    pub scaling: Scaling,
+    pub console: Option<crate::frames_v2::Design>,
+    /// The pack frame Auto draws, for the screen the picture is placed on (`bezel::pack_window`).
+    pub pack: Option<crate::bezel::PackWindow>,
+}
+
+impl Placing {
+    pub fn rect(&self, view_w: u32, view_h: u32, src_w: u32, src_h: u32, aspect: f32) -> crate::video::Rect {
+        match (self.console, self.pack) {
+            (Some(d), _) => crate::frames_v2::console_rect(d, self.scaling, view_w, view_h, src_w, src_h, aspect),
+            (None, Some(pack)) => crate::bezel::pack_rect(pack, self.scaling, view_w, view_h, src_w, src_h, aspect)
+                .unwrap_or_else(|| crate::video_basics::dest_rect(self.scaling, view_w, view_h, src_w, src_h, aspect)),
+            (None, None) => crate::video_basics::dest_rect(self.scaling, view_w, view_h, src_w, src_h, aspect),
+        }
+    }
+}
+
+impl From<Scaling> for Placing {
+    fn from(scaling: Scaling) -> Self {
+        Placing { scaling, console: None, pack: None }
     }
 }
 
@@ -108,6 +142,8 @@ pub struct VideoSettings {
     pub frame_brick: crate::bezel::BrickColour,
     pub frame_pocket: crate::bezel::SlimFinish,
     pub frame_clamshell: crate::bezel::ClamFinish,
+    /// The Game Boy model the Console and Picture first frames draw for Game Boy and Game Boy Color games (`frame_gb`).
+    pub frame_gb: crate::frames_v2::GbModel,
     /// LCD grid with the Game Boy Advance screen's colours (`lcd_colour`; offered for the GBA only, see
     /// `options::applies`).
     pub lcd_colour: bool,
@@ -131,6 +167,7 @@ impl VideoSettings {
             frame_brick: crate::bezel::BrickColour::parse(get("frame_brick")),
             frame_pocket: crate::bezel::SlimFinish::parse(get("frame_pocket")),
             frame_clamshell: crate::bezel::ClamFinish::parse(get("frame_clamshell")),
+            frame_gb: crate::frames_v2::GbModel::parse(get("frame_gb")),
             lcd_colour: get("lcd_colour") == "on",
             core_colour: false,
             orientation: Orientation::parse(get("orientation")),
@@ -149,6 +186,7 @@ impl VideoSettings {
             "frame_brick" => self.frame_brick = crate::bezel::BrickColour::parse(value),
             "frame_pocket" => self.frame_pocket = crate::bezel::SlimFinish::parse(value),
             "frame_clamshell" => self.frame_clamshell = crate::bezel::ClamFinish::parse(value),
+            "frame_gb" => self.frame_gb = crate::frames_v2::GbModel::parse(value),
             "lcd_colour" => self.lcd_colour = value == "on",
             "orientation" => self.orientation = Orientation::parse(value),
             _ => return false,
@@ -182,8 +220,39 @@ impl VideoSettings {
             FrameMode::Studio => Some(Style::Studio),
             FrameMode::PortableTv => Some(Style::PortableTv),
             FrameMode::Woodgrain => Some(Style::Woodgrain),
+            FrameMode::Console => Some(Style::V2(crate::frames_v2::design(crate::frames_v2::Variant::Console, system, self.frame_gb))),
+            FrameMode::PictureFirst => Some(Style::V2(crate::frames_v2::design(crate::frames_v2::Variant::PictureFirst, system, self.frame_gb))),
             FrameMode::None | FrameMode::Auto | FrameMode::Ambient => None,
         }
+    }
+
+    /// How the picture of `system` is placed: as Screen scaling says, or in the Console frame's window when that frame
+    /// shows.
+    pub fn placing(&self, system: &str) -> Placing {
+        let console = (self.frame == FrameMode::Console && self.shows_frame())
+            .then(|| self.fixed_style(system))
+            .flatten()
+            .and_then(|s| if let crate::bezel::Style::V2(d) = s { Some(d) } else { None });
+        Placing { scaling: self.scaling, console, pack: None }
+    }
+
+    /// Whether an installed pack's frame may show and place the picture: Screen frame on Auto, and a picture that
+    /// leaves room for a frame.
+    pub fn draws_packs(&self) -> bool {
+        self.frame == FrameMode::Auto && self.shows_frame()
+    }
+
+    /// `placing` with the pack frame Auto draws on a `screen` from `frames_dirs` (`bezel::frame_dirs`), as pocket-core
+    /// places the picture: for the start picture, drawn before pocket-core runs.
+    pub fn placing_on(&self, system: &str, frames_dirs: &[std::path::PathBuf], screen: (u32, u32)) -> Placing {
+        let pack = if self.draws_packs() { crate::bezel::pack_window(frames_dirs, system, screen) } else { None };
+        Placing { pack, ..self.placing(system) }
+    }
+
+    /// Where the picture goes on a `view_w`×`view_h` screen, for a `src_w`×`src_h` picture of display aspect `aspect`,
+    /// without a pack frame.
+    pub fn picture_rect(&self, system: &str, view_w: u32, view_h: u32, src_w: u32, src_h: u32, aspect: f32) -> crate::video::Rect {
+        self.placing(system).rect(view_w, view_h, src_w, src_h, aspect)
     }
 
     /// Kids Mode: as large as fits in the game's shape, whatever is saved for the console or the game, and no frame

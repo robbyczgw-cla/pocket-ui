@@ -7,7 +7,9 @@
 //!   rule as the script's `other_good` / `other_previous`).
 //! * Safe mode (`--safe` or `POCKETUI_SAFE=1`): the rescue page. What happened (the launcher's reason, the last line of
 //!   `crash.log`, the launcher's last lines), and Restart normally · Use previous version · Reset pocket-ui settings ·
-//!   Open EmulationStation… · Power off.
+//!   Open ROCKNIX's menu… · Power off.
+//! * A system pocket-ui doesn't run on yet (`POCKETUI_UNSUPPORTED`, set by the launcher: ROCKNIX with KWin in place of
+//!   sway): the same page, cut down to what helps there. It says so and offers EmulationStation and Power off.
 //! * The dialog in front of EmulationStation (SELECT + START held, Escape, Settings → About, the rescue page), with
 //!   the warning about the two things in it that harm this device.
 
@@ -35,6 +37,33 @@ pub const REASON_ENV: &str = "POCKETUI_SAFE_REASON";
 pub const FRAME_FILE_ENV: &str = "POCKETUI_FRAME_FILE";
 /// In the app's root: why the launcher handed over to EmulationStation by itself; shown once at the next start.
 pub const ES_NOTE_FILE: &str = "es-fallback";
+/// Set by the launcher when the system is one pocket-ui doesn't run on yet (`deploy/run-pocket-ui.sh`, `kwin_session`).
+pub const UNSUPPORTED_ENV: &str = "POCKETUI_UNSUPPORTED";
+
+/// Why the system is one pocket-ui doesn't run on yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsupported {
+    /// ROCKNIX after 20261202: KWin draws the screen instead of sway. pocket-ui needs sway's window control to put its
+    /// menu over a running game (`control.rs`), so it doesn't start there; EmulationStation does.
+    Kwin,
+}
+
+impl Unsupported {
+    /// The launcher's `POCKETUI_UNSUPPORTED` value; None for anything else.
+    pub fn from_env(value: Option<&str>) -> Option<Unsupported> {
+        match value.map(str::trim) {
+            Some("kwin") => Some(Unsupported::Kwin),
+            _ => None,
+        }
+    }
+}
+
+/// The unsupported system page's words: the headline, the line under the title, and what to do.
+pub const UNSUPPORTED_HEADLINE: &str = "This ROCKNIX version isn't supported yet.";
+pub const UNSUPPORTED_SAFE: &str = "Your games and saves are safe.";
+pub const UNSUPPORTED_WHAT_TO_DO: &str =
+    "Open ROCKNIX's menu below to keep playing. pocket-ui runs on ROCKNIX 20261202 and on the pocket-ui OS SD card.";
+
 /// The launcher's link to the last version that ran long enough with a picture.
 pub const KNOWN_GOOD: &str = "known-good";
 
@@ -168,6 +197,26 @@ pub fn stamp(unix_secs: u64) -> String {
     t.chars().filter(|c| c.is_ascii_digit() || *c == ' ').collect::<String>().split_whitespace().collect::<Vec<_>>().join("-")
 }
 
+/// settings.json chose the Easy look: `theme` "big", or the switch it had before it was a look (`big_shelf`). False when the
+/// file can't be read: the page then offers what it always did.
+pub fn easy_look(data_dir: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(data_dir.join("settings.json")) else { return false };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
+    v.get("theme").and_then(|t| t.as_str()) == Some("big") || v.get("big_shelf").and_then(|b| b.as_bool()) == Some(true)
+}
+
+/// Sets the look in settings.json from Easy to the standard one (Shelf) and changes nothing else: every other key is
+/// written back as it was read (safe mode's way out of a start that fails only in Easy). The write replaces the file
+/// at once (`fsutil::write_json`).
+pub fn leave_easy(data_dir: &Path) -> io::Result<()> {
+    let path = data_dir.join("settings.json");
+    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?).map_err(io::Error::other)?;
+    let Some(map) = v.as_object_mut() else { return Err(io::Error::other("settings.json is not an object")) };
+    map.insert("theme".into(), serde_json::Value::String("shelf".into()));
+    map.remove("big_shelf");
+    crate::fsutil::write_json(&path, &v)
+}
+
 /// Moves everything in the data folder except `KEPT_ON_RESET` into `backup_dir` (renames on the same card: instant,
 /// nothing deleted). Games and saves live elsewhere (`/storage/roms`) and are not touched. pocket-ui starts like new
 /// afterwards (first-start setup included). Returns the backup folder.
@@ -191,6 +240,8 @@ pub fn reset_settings(data_dir: &Path, stamp: &str) -> io::Result<PathBuf> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
     RestartNormally,
+    /// The look was Easy: switch to the standard look and start normally (`leave_easy`).
+    StandardLook,
     PreviousVersion,
     ResetSettings,
     OpenEs,
@@ -539,6 +590,8 @@ pub enum Action {
     Exit(i32),
     /// Move the settings aside (`reset_settings`), then say where they went.
     ResetSettings,
+    /// Set the look from Easy to the standard one (`leave_easy`), then start normally.
+    StandardLook,
     PowerOff,
 }
 
@@ -556,15 +609,51 @@ pub struct RescuePage {
     pub backup: String,
     /// The settings were moved: Reset is done.
     pub reset_done: bool,
+    /// The system is one pocket-ui doesn't run on yet: only EmulationStation and Power off.
+    pub unsupported: Option<Unsupported>,
+    /// settings.json chose the Easy look (`easy_look`): the page offers the standard look.
+    pub easy: bool,
 }
 
 impl RescuePage {
     pub fn new(what: WhatHappened, previous: Option<String>, backup: String) -> RescuePage {
-        RescuePage { sel: 0, what, previous, dialog: None, message: None, backup, reset_done: false }
+        RescuePage { sel: 0, what, previous, dialog: None, message: None, backup, reset_done: false, unsupported: None, easy: false }
+    }
+
+    /// The page on a system pocket-ui doesn't run on yet: what it means and what to do, EmulationStation selected.
+    pub fn for_unsupported(why: Unsupported) -> RescuePage {
+        let what = WhatHappened { reason: Some(UNSUPPORTED_HEADLINE.to_string()), last_crash: None, launcher: Vec::new() };
+        RescuePage { unsupported: Some(why), ..RescuePage::new(what, None, String::new()) }
+    }
+
+    /// The page's title.
+    pub fn title(&self) -> &'static str {
+        if self.unsupported.is_some() { "pocket-ui" } else { "Safe mode" }
+    }
+
+    /// The line under the title.
+    pub fn subtitle(&self) -> &'static str {
+        if self.unsupported.is_some() {
+            UNSUPPORTED_SAFE
+        } else {
+            "Safe mode: only recovery tools are loaded. Your games and saves are safe."
+        }
+    }
+
+    /// What to do, under the headline in the panel; None on the ordinary rescue page.
+    pub fn what_to_do(&self) -> Option<&'static str> {
+        self.unsupported.map(|_| UNSUPPORTED_WHAT_TO_DO)
     }
 
     pub fn rows(&self) -> Vec<Row> {
+        if self.unsupported.is_some() {
+            // Restart, the previous version and a reset all start pocket-ui again on the same system: no way out.
+            return vec![Row::OpenEs, Row::PowerOff];
+        }
         let mut rows = vec![Row::RestartNormally];
+        if self.easy && !self.reset_done {
+            rows.push(Row::StandardLook);
+        }
         if self.previous.is_some() {
             rows.push(Row::PreviousVersion);
         }
@@ -590,9 +679,15 @@ impl RescuePage {
     pub fn label(&self, row: Row) -> String {
         match row {
             Row::RestartNormally => "Restart normally".into(),
+            Row::StandardLook => "Start with the standard look".into(),
             Row::PreviousVersion => format!("Use previous version ({})", self.previous.as_deref().unwrap_or("?")),
             Row::ResetSettings => "Reset pocket-ui settings…".into(),
-            Row::OpenEs => "Open EmulationStation…".into(),
+            // Straight there, no warning first: there is nothing else to go back to on this system. Named in plain words,
+            // as the page's advice line names it.
+            Row::OpenEs if self.unsupported.is_some() => "Open ROCKNIX's menu".into(),
+            // ROCKNIX's menu in plain words, as the page for an unsupported system says it (no other frontend named on the
+            // page); the warning comes first.
+            Row::OpenEs => "Open ROCKNIX's menu…".into(),
             Row::PowerOff => "Power off".into(),
         }
     }
@@ -601,8 +696,10 @@ impl RescuePage {
     pub fn describe(&self, row: Row) -> &'static str {
         match row {
             Row::RestartNormally => "Launch pocket-ui normally. If it crashes again, safe mode returns.",
+            Row::StandardLook => "Switch from Easy to the Shelf look and start. Everything else stays as it is.",
             Row::PreviousVersion => "Roll back to the version that ran before this one. Your games and settings stay safe.",
             Row::ResetSettings => "Back up your settings and start fresh. Your games and saves stay safe.",
+            Row::OpenEs if self.unsupported.is_some() => "Switch to ROCKNIX's menu. Your games are there too.",
             Row::OpenEs => "Switch to ROCKNIX's menu (warning first).",
             Row::PowerOff => "Switch the Pocket off.",
         }
@@ -633,11 +730,13 @@ impl RescuePage {
             b if b == confirm => {
                 return match self.row() {
                     Row::RestartNormally => Action::Exit(RESTART_CODE),
+                    Row::StandardLook => Action::StandardLook,
                     Row::PreviousVersion => Action::Exit(PREVIOUS_CODE),
                     Row::ResetSettings => {
                         self.dialog = Some(Dialog { backup: Some(self.backup.clone()), ..Dialog::new(DialogKind::Reset) });
                         Action::Nothing
                     }
+                    Row::OpenEs if self.unsupported.is_some() => Action::Exit(OPEN_ES_CODE),
                     Row::OpenEs => {
                         self.dialog = Some(Dialog::new(DialogKind::OpenEs));
                         Action::Nothing
@@ -666,6 +765,49 @@ impl RescuePage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A start that fails only in the Easy look (a big card at 0.9.0 stayed black until the launcher gave up) left the
+    /// player in safe mode with a reset as the only way back to a shelf. Safe mode now offers the standard look: it
+    /// changes the look alone and starts normally.
+    #[test]
+    fn safe_mode_offers_the_standard_look_only_for_easy_and_changes_nothing_else() {
+        let dir = crate::testutil::TestDir::new("rescue-easy");
+        let file = dir.join("settings.json");
+        let what = || WhatHappened { reason: None, last_crash: None, launcher: Vec::new() };
+        // Not Easy, or no settings at all: the page as it always was.
+        assert!(!easy_look(&dir));
+        std::fs::write(&file, r#"{"theme": "cabinet", "onboarded": true}"#).unwrap();
+        assert!(!easy_look(&dir));
+        assert!(!RescuePage { easy: easy_look(&dir), ..RescuePage::new(what(), None, String::new()) }.rows().contains(&Row::StandardLook));
+        // Easy, also as the switch it was before it became a look.
+        for easy in [r#"{"theme": "big", "onboarded": true, "favourites_first": true, "language": "de"}"#, r#"{"theme": "cabinet", "big_shelf": true, "language": "de"}"#] {
+            std::fs::write(&file, easy).unwrap();
+            assert!(easy_look(&dir), "{easy}");
+            let mut page = RescuePage { easy: easy_look(&dir), ..RescuePage::new(what(), Some("0.8.3".into()), String::new()) };
+            assert_eq!(page.rows()[..2], [Row::RestartNormally, Row::StandardLook], "right under Restart normally");
+            page.sel = 1;
+            assert_eq!(page.label(page.row()), "Start with the standard look");
+            assert_eq!(page.press(Button::South, Button::South, Button::East), Action::StandardLook);
+            let before: serde_json::Value = serde_json::from_str(easy).unwrap();
+            leave_easy(&dir).unwrap();
+            let after: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            assert_eq!(after["theme"], "shelf", "{after}");
+            assert!(after.get("big_shelf").is_none(), "{after}");
+            for (k, v) in before.as_object().unwrap().iter().filter(|(k, _)| *k != "theme" && *k != "big_shelf") {
+                assert_eq!(&after[k], v, "{k} stays as it was");
+            }
+            assert!(!easy_look(&dir), "not Easy any more");
+            assert_eq!(crate::settings::Settings::load(&dir).theme, crate::settings::Theme::Shelf, "the start reads the standard look");
+        }
+        // After a reset there is nothing left to switch.
+        std::fs::write(&file, r#"{"theme": "big"}"#).unwrap();
+        let page = RescuePage { easy: true, reset_done: true, ..RescuePage::new(what(), None, String::new()) };
+        assert!(!page.rows().contains(&Row::StandardLook));
+        // A file that can't be read is said, not overwritten.
+        std::fs::write(&file, "{ broken").unwrap();
+        assert!(leave_easy(&dir).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ broken");
+    }
 
     /// Dolphin's card (19.11.2026): before the first GameCube or Wii game, A on "Start the game" (selected) starts it and B
     /// or Cancel starts nothing; from the game's card it is read and closed with OK. The steps name Dolphin's own settings.
@@ -912,5 +1054,32 @@ mod tests {
         assert_eq!(p.press(B, A, B), Action::Nothing, "B on the page itself goes nowhere: there is nothing behind it");
         let without = RescuePage::new(WhatHappened::default(), None, String::new());
         assert!(!without.rows().contains(&Row::PreviousVersion));
+    }
+
+    /// ROCKNIX with KWin (after 20261202): the launcher starts only this page. A opens EmulationStation at once (no
+    /// warning to read past), nothing on it starts pocket-ui again on the same system, and it says games and saves are
+    /// safe and what to do.
+    #[test]
+    fn on_a_kwin_system_the_page_offers_emulationstation_first() {
+        assert_eq!(Unsupported::from_env(Some("kwin")), Some(Unsupported::Kwin));
+        assert_eq!(Unsupported::from_env(Some(" kwin\n")), Some(Unsupported::Kwin));
+        assert_eq!(Unsupported::from_env(Some("")), None);
+        assert_eq!(Unsupported::from_env(None), None);
+        let mut p = RescuePage::for_unsupported(Unsupported::Kwin);
+        assert_eq!(p.rows(), [Row::OpenEs, Row::PowerOff]);
+        assert_eq!(p.row(), Row::OpenEs, "EmulationStation is selected");
+        assert_eq!(p.label(Row::OpenEs), "Open ROCKNIX's menu");
+        assert_eq!(p.what.headline(), "This ROCKNIX version isn't supported yet.");
+        assert!(p.what.last_crash.is_none() && p.what.launcher.is_empty());
+        assert_eq!(p.subtitle(), "Your games and saves are safe.");
+        assert!(p.what_to_do().is_some_and(|t| t.contains("Open ROCKNIX's menu") && !t.contains("EmulationStation") && t.contains("20261202")));
+        assert_eq!(p.press(A, A, B), Action::Exit(OPEN_ES_CODE));
+        assert!(p.dialog.is_none());
+        p.press(Button::Down, A, B);
+        assert_eq!(p.press(A, A, B), Action::PowerOff);
+        assert_eq!(p.press(B, A, B), Action::Nothing);
+        let ordinary = RescuePage::new(WhatHappened::default(), None, String::new());
+        assert_eq!((ordinary.title(), ordinary.what_to_do()), ("Safe mode", None));
+        assert!(ordinary.rows().contains(&Row::RestartNormally));
     }
 }

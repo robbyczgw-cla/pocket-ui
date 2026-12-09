@@ -1,0 +1,6 @@
+• Eine Ansicht fürs Pad: die Touch-Ansicht ist weg, deine Einrichtung bleibt
+• Schrift so groß wie auf pocket-ui OS, nach der Pixeldichte deines Bildschirms
+• Alle Apps: jede App in einer Liste, mit dem Pad erreichbar
+• Ordner wählen für Spiele, die pocket-ui nicht selbst findet
+• Updates in der App installieren wieder unter Android 9 bis 13
+• SELECT öffnet die Suche in jedem Regal, Räume der 80er bis 2000er auch in Retro

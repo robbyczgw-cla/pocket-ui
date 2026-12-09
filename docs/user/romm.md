@@ -21,7 +21,7 @@ profile → *Client API Tokens*, create a read-only token for your Pocket, click
 (valid once for 5 minutes).
 
 pocket-ui never asks for your RomM password. It stores only the token RomM issues (readable only by pocket-ui). It reads
-your games, consoles, files, covers and username, and writes nothing but your saves (see
+your games, consoles, files, covers, BIOS files and username, and writes nothing but your saves (see
 [Your saves on every Pocket](#your-saves-on-every-pocket)). A token from **Pair with a code** only reads.
 
 ## Playing a RomM game
@@ -36,11 +36,70 @@ the next launch picks up right where it left off.
 - Favourites, play time and saves work identically before and after downloading.
 - Downloaded games stay on your card even if you unpair or your server goes offline.
 
+## Send a game from RomM's website
+
+On RomM 5.4 or newer you can send a game to your Pocket from your computer or phone: open the game in RomM, choose
+**Install on device** and pick your Pocket. While your Pocket is on its shelf and online, it picks up the game within a
+minute, downloads it into its console folder and shows **Installed from RomM · Golden Sun**. The game is on the shelf
+right away, and RomM tells you it's done.
+
+- RomM lists your Pocket as a device once it is paired by QR code. A Pocket paired before keeps working: it shows up in
+  RomM after its next start with Wi-Fi.
+- Nothing is downloaded while you play, while pocket-ui updates or in Kids Mode. When you start a game mid-download, the
+  download pauses and continues later, right where it stopped.
+- If the connection drops, the download continues on the next try. A half-downloaded game never shows up on the shelf.
+- A game already on your SD card is never replaced: RomM hears that it's already installed.
+- When a game can't be installed (not enough space, or a console your Pocket doesn't play), your Pocket says **Couldn't
+  install from RomM** and RomM's notification tells you why.
+- Older RomM servers don't have this feature. pocket-ui notices that and doesn't ask them again.
+
+## BIOS files from RomM
+
+Some consoles need a BIOS file to start their games, like the Sega CD, the PC Engine CD and the Saturn, and a few
+PlayStation games run better with one. If your RomM server keeps BIOS files (RomM calls them firmware), your Pocket gets
+them from there too:
+
+- **With a console's first game:** the first time you download a RomM game for a console, pocket-ui also gets that
+  console's BIOS files your Pocket doesn't have yet, before the game starts. If RomM has none or can't be reached, the
+  game starts anyway. A game you send from RomM's website brings its console's BIOS files the same way.
+- **Anytime:** Settings → System → Advanced → RomM → **Download BIOS files** gets every BIOS file RomM has for the
+  consoles your Pocket plays and that isn't on your Pocket yet. The row shows the progress ("2 / 5"), and the page says
+  what happened: "3 BIOS files downloaded." or "All BIOS files are already on this Pocket."
+
+BIOS files go into the BIOS folder your emulators read (`roms/bios`; on Android the `bios` folder of your games folder),
+with Dreamcast's in `bios/dc`. A file that is already there, under any mix of capital and small letters, is never
+replaced, and each new file is checked against RomM's size and checksum before it goes in.
+
+**Paired before?** If the row says **Pair again**, press A and approve the QR code once more (RomM 5.0 and newer) so
+RomM lets your Pocket download BIOS files.
+
 ## Keeping the list up to date
 
 pocket-ui refreshes your RomM library automatically shortly after booting (when online and idle), or anytime you press
 **Refresh the games**. The RomM page shows how many games and consoles were found and when it last synced. Systems your
 Pocket doesn't play (like PS5 or PC) stay off the shelf and are counted separately on the page.
+
+## Big libraries: what comes onto your SD card
+
+Two rows on the RomM page keep a big library from filling your SD card:
+
+| Row | Choices | What it does |
+|---|---|---|
+| **Show games** | All, Downloaded | **All** puts every RomM game on the shelf, and each downloads the first time you start it. **Downloaded** shows only the games already on this Pocket. The row shows how many games each choice has. |
+| **Box art for** | All games, Downloaded games | **All games** downloads box art, screenshots and title screens for every RomM game. **Downloaded games** gets them only for games on this Pocket. A game that isn't here gets its pictures when you open its card. |
+
+With **Show games** on **Downloaded**, your RomM library is still one press away: in [search](playing.md#finding-a-game),
+press **SELECT** (**All RomM**) to find every RomM game, downloaded or not. Pick one and press A to download and play it,
+or X for its card. You can also switch **Show games** from the shelf: tap HOME and change **RomM games** in
+[Quick settings](quick-settings.md). Both places change the same setting.
+
+When you first pair with a RomM list of more than 2,000 games, **Box art for** starts at **Downloaded games** and the
+page says so. Pairings from before keep **All** and **All**.
+
+While **Box art for** is on **Downloaded games**, **Delete art of other games** shows how much the pictures of the games
+that aren't on this Pocket take. Press A and the page asks once more with the size; press A again to delete them, or B
+to keep them. Only pictures pocket-ui downloaded for those games are deleted. Covers you set yourself and the pictures of
+games on this Pocket stay.
 
 ## Your saves on every Pocket
 
@@ -60,10 +119,21 @@ pairing says it once: **Saves sync with RomM.** Switch it under Settings → Sys
   RomM's save is in Older saves"). Your next in-game save goes to RomM as usual.
 - **No Wi-Fi or the server is off?** You play your save as always; it goes up with the next sync, after the next game
   or when the list is read. The page says how many saves wait.
+- **Your Continue syncs too.** When you quit a RomM game, the moment you quit at goes to RomM along with its save
+  ("Save and Continue sent to RomM · Golden Sun"). Start the game on another Pocket that plays it with the same emulator
+  core, and you land right at that moment ("Continue from RomM · Golden Sun").
+- **Only with the same core.** A moment only works in the core that made it, so a Pocket that plays the game with
+  another core (gpSP and armGBA, or melonDS and DSperate) leaves RomM's moment alone and starts from your save as
+  usual. Its own Continue stays as it is.
+- **Your own Continue is kept.** If RomM's moment is newer, the one on this Pocket moves to **Previous quit** in the
+  pause menu's Load. If yours is newer, nothing changes and yours goes to RomM after you play.
+- **Big moments:** up to 48 MB sync, which covers every console pocket-ui plays (most are well under 1 MB; N64 and
+  PSP moments are the largest). On slow Wi-Fi a big moment may not arrive in time for this start. The game then
+  starts from your save here, and the download picks up where it stopped at the next start.
 - Saves from RomM's own player in the browser and from other RomM apps come to your Pocket too.
 - **What syncs:** the in-game save (`.srm`, `.sav`) of games pocket-ui plays itself. A DS game that still has a
   DraStic `.dsv` beside it doesn't sync. Once you have played it here and saved in the game, move the `.dsv` to another
-  folder (keep it as a copy) and the game syncs from then on. Not yet: save states, the cartridge
+  folder (keep it as a copy) and the game syncs from then on. Not yet: save slots, the cartridge
   clock (`.rtc`), memory cards (PlayStation 2, GameCube) and games that play in another emulator.
 - **Two games of one name** (on the same console, in any folder, also hidden ones, like a translation beside the
   original or two discs both called "Disc 1"): such a game doesn't sync with RomM, so no save can go to the wrong game.
@@ -88,6 +158,8 @@ Errors show up in plain English right on the RomM page or when a download can't 
 | Can't sync saves · Pair again | Pair again in Settings → System → Advanced → RomM (QR code, RomM 5.0 and newer). |
 | Couldn't reach RomM · … goes up with the next sync | Nothing is lost: the save goes after your next game or when the list is read. |
 | RomM doesn't have this game any more | Run **Refresh the games**. |
+| Couldn't install from RomM · … | RomM's notification says why: free up space, or pick a game for a console your Pocket plays. |
+| This pairing can't download BIOS files | Press **Download BIOS files** (it says **Pair again**) and approve the QR code once more. |
 
 ## Unpair
 

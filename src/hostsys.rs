@@ -483,6 +483,11 @@ pub fn route_for(system: &str, bios_dir: &Path, model: Option<crate::device::Mod
     if two_screens_rocknix_first(system, model) {
         return None;
     }
+    // Nintendo DS: the same core Runs on starts without a choice (`ds::default_for_model`: DSperate on the small chips and the
+    // handhelds that draw its 3D at 2x, melonDS DS elsewhere).
+    if system == "nds" {
+        return Some(crate::ds::default_for_model(model));
+    }
     route_on(system, bios_dir, model.is_some_and(|m| m.small_chip()))
 }
 
@@ -1106,7 +1111,9 @@ mod tests {
         for m in [Model::MiniV2, Model::Odin2Mini, Model::H700(&crate::device::H700_BOARDS[0])] {
             assert!(!m.two_screens(), "{m:?}");
             assert!(!spans_both_screens(m.two_screens(), "nds", "drastic", "drastic-sa"), "{m:?}");
-            assert_eq!(route_for("nds", bios, Some(m)), route_on("nds", bios, m.small_chip()), "{m:?}");
+            // The core Runs on starts without a choice: DSperate on the Mini V2, the 8 Gen 2 and the H700 (`ds::default_for_model`).
+            assert_eq!(route_for("nds", bios, Some(m)), Some(crate::ds::default_for_model(Some(m))), "{m:?}");
+            assert_eq!(route_for("nds", bios, Some(m)), Some("dsperate"), "{m:?}");
             assert!(!two_screens_rocknix_first("nds", Some(m)), "{m:?}");
         }
     }
@@ -1233,6 +1240,15 @@ mod tests {
         assert_eq!(host_core("megadrive"), Some("genesis_plus_gx"));
         assert_eq!(host_core("segacd"), None, "no BIOS to check with: stays on RetroArch");
         assert_eq!(host_core("nds"), Some("melondsds"));
+        // The route a DS game takes without a choice: the core Runs on shows (`ds::default_for_model`).
+        {
+            use crate::device::{Model, H700_BOARDS};
+            let bios = Path::new("/nonexistent/bios");
+            assert_eq!(route_for("nds", bios, Some(Model::MiniV2)), Some("dsperate"), "Snapdragon 865: DSperate at 2x");
+            assert_eq!(route_for("nds", bios, Some(Model::H700(&H700_BOARDS[0]))), Some("dsperate"));
+            assert_eq!(route_for("nds", bios, Some(Model::Rg556)), Some("melondsds"), "T820: not measured");
+            assert_eq!(route_for("nds", bios, Some(Model::RgDsPlus)), None, "two screens: ROCKNIX's DraStic first");
+        }
         assert_eq!(find("nds").unwrap().save_ext, "sav", "shared with standalone melonDS");
         assert_eq!(find("psp").unwrap().save_ext, "srm");
     }

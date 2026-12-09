@@ -1338,8 +1338,8 @@ mod tests {
         for lang in ["de", "es", "pt", "fr", "it"] {
             let tsv = std::fs::read_to_string(root.join(format!("assets/i18n/{lang}.tsv"))).unwrap();
             let lines = tsv.lines().filter(|l| l.contains(crate::CONTACT)).count();
-            // The device texts that carry it: row help, attach, copied, Android help (the Source request offer has none).
-            if lines < 4 { missing.push(format!("assets/i18n/{lang}.tsv has it on {lines} lines, wants 4")); }
+            // The device texts that carry it: row help, attach, copied (the Source request offer has none).
+            if lines < 3 { missing.push(format!("assets/i18n/{lang}.tsv has it on {lines} lines, wants 3")); }
             for l in tsv.lines().filter(|l| l.contains("@robbyczesany.com") && !l.contains(crate::CONTACT)) {
                 missing.push(format!("{lang}.tsv: another address: {l}"));
             }

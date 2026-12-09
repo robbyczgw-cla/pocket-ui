@@ -1,8 +1,11 @@
 # Android launcher and pocket-core
 
-The native ARM64 APK uses the shared pocket-ui library. The launcher and the private `:player` Activity have
-separate native libraries; the player does not link winit, and its licence graph is checked independently. It has six launcher looks, search, favourites, Curator
-facets, game boxes and an EGL/GLES 3 player using shared `libretro::Core` and the shared audio pipeline with AAudio.
+The native ARM64 APK uses the shared pocket-ui library. The app's one view (the handheld view, `HandheldActivity`,
+[android/handheld](handheld/README.md): the Linux app's pages) and the private `:player` Activity have separate native
+libraries; the player does not link winit, and its licence graph is checked independently. The touch-first Mobile view
+(`PocketActivity`, `android/src`) was removed after 0.9; its device smoke scripts under `scripts/android/` that start
+`.PocketActivity` now reach the handheld view through the manifest's alias. The view has the Linux looks, search,
+favourites, Curator facets, game boxes, and the APK has an EGL/GLES 3 player using shared `libretro::Core` and the shared audio pipeline with AAudio.
 mGBA (GB/GBC/GBA), Nestopia (NES), bsnes (SNES), Gearsystem (SMS/GG), ClownMDEmu (Mega Drive cartridges), Beetle WonderSwan, Stella (2600), optional Gambatte (GB/GBC), Beetle PCE Fast (PC Engine), Beetle NGP (NGP/Color), Handy (Lynx), PCSX ReARMed (PlayStation), YabaSanshiro (Saturn), PPSSPP (PSP, with its system files), melonDS DS, Mupen64Plus-Next (N64) and Flycast (Dreamcast) are built and bundled; since 0.5.x no core is a download. Saturn and Dreamcast use the in-app GLES player. The production touch-pad painter shares the controls-card table: Saturn gets A/B/C/X/Y/Z and L/R, Dreamcast gets A/B/X/Y and its trigger bits; neither offers Select. N64, PSP, DS, Saturn and Dreamcast are **experimental**: their system line and Controls page say so; real-game frame rate, sound, save/resume and DS touch are not release-qualified. Other large systems use version-sensitive external intents.
 This is an incremental milestone, not feature parity with the complete Linux App or the full requested core set.
 
@@ -177,9 +180,9 @@ Recovery uses the exact raw or compressed state selected by the core, with its m
 crash point from another app version is still present. A later automatic save cannot remove that retained moment.
 It does not relax the pinned PPSSPP parser's safety checks.
 
-Host regressions live in `src/android_02_tests.rs` (the Android controller/painters themselves):
-`cargo test --profile gate --lib android_02_tests`. `scripts/check-platforms.sh android` checks
-both native libraries. `scripts/android/02-smoke.py` drives a disposable AVD through actual SAF,
+Host regressions of the player's painters live in `src/android_player_tests.rs`:
+`cargo test --profile gate --lib android_player_tests`. `scripts/check-platforms.sh android` checks
+both native libraries (player and handheld view). `scripts/android/02-smoke.py` drives a disposable AVD through actual SAF,
 Back, the new pages in both orientations/appearances at 100%/200% fonts, pinch, background
 save, a uinput gamepad, Hold to toggle, reminders and battery saver. Its helpers in
 `scripts/android/test/` are shell-only probes, never packaged in the APK. Build `Gestures.java`
@@ -327,8 +330,7 @@ references are staged together by the existing `GameCopy` path. Both cores open 
 large discs are not limited by the cartridge memory ceiling. They remain outside the direct SAF-FD
 allowlist until that path has separate core evidence.
 
-Host checks: `cargo test --profile gate --lib android_gles_tests`, the document-library tests and
-`android_02_tests::unverified_android_systems_are_labelled_before_play_and_continue`. Run the pure
+Host checks: `cargo test --profile gate --lib android_gles_tests` and the document-library tests. Run the pure
 JDK `scripts/android/test/BiosFilesTest.java` with `BiosFiles.java` for copy-size and preservation checks.
 Odin checks need an actual playing scene, 180 seconds of image/PCM statistics, pause, slot save/load
 and Continue after restarting the launcher; muted runs do not qualify audible speaker quality.

@@ -55,7 +55,9 @@ impl App {
         if matches!(system.as_str(), "ports") && !pocket_ui::device::darkos_port() && self.port_needs_files(&path) { return; }
         // A stored id ("genesis" in Recent) finds the shelf it is on now; the game starts as its folder's system
         // (`region_pairs`: `genesis/` on the merged Mega Drive shelf is `-P genesis`, its saves and states its own).
-        let Some(sys) = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, &system)) else { return };
+        // A RomM game Search found off the shelf (Show games: Downloaded) starts as its system's games would.
+        let off_shelf = self.off_shelf_system(&system, &path);
+        let Some(sys) = off_shelf.as_ref().or_else(|| self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, &system))) else { return };
         let system = sys.own_id(&path).to_string();
         // Android (a phone, `play_route`): our player is always there, it is the APK's.
         let host = std::path::Path::new(super::host_bin()).exists() || pocket_ui::play_route::phone().is_some();
@@ -111,7 +113,7 @@ impl App {
             .then(|| std::sync::Arc::new(pocket_ui::j2me_java::Fetch::default()));
         self.java_fetch = java.clone();
         // A RomM game not on the card yet: downloaded first, its bar over the start (`app_romm`).
-        let romm = self.romm_fetch_for(&system, &path);
+        let romm = self.romm_fetch_for(&game);
         self.romm.get_mut().fetch = romm.clone();
         let run = Run { name: name.clone(), player, system: system.clone(), core, path: path.clone() };
         pocket_ui::motion::set_cozy(self.cozy());

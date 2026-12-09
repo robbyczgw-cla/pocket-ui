@@ -229,6 +229,12 @@ impl App {
                 self.frozen_refresh();
             }
             Action::Logout => {
+                // ROCKNIX's emulators sign out too: what pocket-ui handed over is taken back, on a thread (it may wait for
+                // ROCKNIX's lock); what fails there is taken back at the next game start.
+                #[cfg(not(target_os = "android"))]
+                if let Some(paths) = pocket_ui::achievements::rocknix::Paths::device(&self.data_dir) {
+                    let _ = std::thread::Builder::new().name("ra-rocknix".into()).spawn(move || pocket_ui::achievements::rocknix::forget(&paths));
+                }
                 if !Account::remove(&self.data_dir) {
                     pocket_ui::ui_sound::refuse();
                 }

@@ -63,6 +63,12 @@ pub fn base_for_core_at(system: &str, rom: &Path, core: &str) -> PathBuf {
     for_core(base_at(system, rom), system, core)
 }
 
+/// [`for_core`] for a DS base, for tests: where a core's moments of the game at `base` live.
+#[cfg(test)]
+pub fn for_core_path_check(base: &Path, core: &str) -> PathBuf {
+    for_core(base.to_path_buf(), "nds", core)
+}
+
 fn for_core(base: PathBuf, system: &str, core: &str) -> PathBuf {
     if system=="nds" { return crate::ds::state_base(&base,core); }
     #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]

@@ -3,7 +3,7 @@
 #[test]
 fn every_linux_player_operation_has_an_android_hook_or_an_explicit_exception() {
     const LINUX: &str = include_str!("../src/core_command.rs");
-    const ANDROID: &str = include_str!("../android/src/player.rs");
+    const ANDROID: &str = include_str!("../android/player/src/player.rs");
     let supported = [
         ("AudioStats", "player audio:"), ("Pause", "self.pause(true)"),
         ("Resume", "self.pause(false)"), ("Sleep", "nativeSuspend"),
@@ -55,7 +55,7 @@ fn every_linux_player_operation_has_an_android_hook_or_an_explicit_exception() {
 #[test]
 fn the_volume_keys_step_the_volume_with_pocket_uis_bar_on_the_shelf_and_in_a_game() {
     const HANDHELD: &str = include_str!("../android/handheld/app_android.rs");
-    const PLAYER: &str = include_str!("../android/src/player.rs");
+    const PLAYER: &str = include_str!("../android/player/src/player.rs");
     const PLAYER_JAVA: &str = include_str!("../android/java/xyz/pocketui/app/PlayerActivity.java");
     assert!(HANDHELD.contains(".handle_volume_keys()"), "the handheld view leaves the volume keys to Android's panel");
     for (key, button) in [("AudioVolumeUp", "VolUp"), ("AudioVolumeDown", "VolDown")] {

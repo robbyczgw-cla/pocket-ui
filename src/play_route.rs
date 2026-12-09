@@ -5,7 +5,7 @@
 //! player chose for the system or for this game (`Way::App`), or, for a system the own player doesn't have (PS2, GameCube
 //! and Wii, 3DS, Xbox), in the first installed app that takes it (`Way::App` again) or nowhere (`Way::NoApp`).
 //!
-//! The Mobile view (`android/src`) asks `chosen_app`; the handheld view asks `Phone::way`, shows the same ways on its
+//! The Mobile view (until 0.9) asked `chosen_app`; the handheld view asks `Phone::way`, shows the same ways on its
 //! "Runs on" page (`runs_on_android`, `app_runs_on_android`) and stores the choices where Mobile does: `plays_with` (system →
 //! package) and `plays_with_game` (game key → package, or `OWN`) in launcher.json. The two views never disagree about
 //! what starts a game because neither has a second rule.

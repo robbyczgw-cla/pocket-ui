@@ -39,7 +39,7 @@ Most consoles also have a [console page](console-pages.md) (press X on the syste
 | Nintendo 64 | `n64` | Mupen64Plus-Next; [RetroArch on H700, RK3566 and RK3326](#on-standalone-emulators) |
 | PSP | `psp` | PPSSPP; [standalone PPSSPP on RK3326](#on-standalone-emulators) |
 | Dreamcast | `dreamcast` | Flycast; [RetroArch Flycast 2021 on H700, RK3566 and RK3326](#on-standalone-emulators) |
-| Nintendo DS | `nds` | melonDS DS; **DSperate** on H700, RK3566, RK3326, TrimUI Brick/Smart Pro and dArkOS |
+| Nintendo DS | `nds` | **DSperate** on Snapdragon 865 and 8 Gen 2, H700, RK3566, RK3326, TrimUI Brick/Smart Pro and dArkOS; melonDS DS elsewhere |
 | Sega Saturn | `saturn` | YabaSanshiro (needs a Saturn BIOS, see below); Yabause on TrimUI Brick/Smart Pro |
 | DOS | `pc` | DOSBox Pure |
 | ScummVM | `scummvm` (see below) | ScummVM |
@@ -89,9 +89,12 @@ need to change it for visual effects).
 in-game before quitting; standalone PPSSPP uses its own states while existing pocket-core states stay safe; your own
 **Runs on** choice always wins).
 
-**Nintendo DS:** **DSperate** is the default DS core on Anbernic H700, RK3566, RK3326 (R36S), TrimUI Brick/Smart Pro and dArkOS
-handhelds, delivering much faster software emulation with pocket-ui's full pause menu, while Snapdragon handhelds default
-to **melonDS DS**. Switch between cores per game or per console under [Runs on](options.md#runs-on); in-game `.sav`
+**Nintendo DS:** **DSperate** is the default DS core on Snapdragon 865 and 8 Gen 2 handhelds (such as the Retroid Pocket Mini
+V2, Pocket 5 and AYN Odin 2), Anbernic H700, RK3566, RK3326 (R36S), TrimUI Brick/Smart Pro and dArkOS handhelds, with
+pocket-ui's full pause menu. On the Snapdragon handhelds it draws the 3D at twice the DS's resolution
+([Resolution](options.md#resolution)). A game you already played in melonDS there keeps playing in melonDS, so Continue
+picks up where you left off; pick DSperate under [Runs on](options.md#runs-on) to switch it. Other handhelds and pocket-ui for
+Android use **melonDS DS**. Switch between cores per game or per console under [Runs on](options.md#runs-on); in-game `.sav`
 files are shared (compatible with standalone melonDS too), while save states remain separate per core. Screens stack
 vertically at maximum size; tap the bottom screen directly or steer the stylus with the right stick. On handhelds
 without touch or sticks, **L2** toggles **Stylus mode** (D-pad moves pointer, A touches) and **R2** taps to swap screens
@@ -212,8 +215,7 @@ sun sensor. Settings › Games › [Emulators](options.md#runs-on) shows **Defau
   starting on that core, so Continue picks up right where you were; a game without a Continue goes by its newest save
   slot the same way. Every other game starts on armGBA.
 - **Want another core?** On the Brick and Smart Pro pick **pocket-core · gpSP** or **pocket-core · mGBA** under
-  [Runs on](options.md#runs-on) for a whole console or one game; on Android it is **pocket-ui · mGBA** in the Handheld
-  view and **mGBA** under Plays with in the Mobile view's Settings. A pick always wins, also over the rule above.
+  [Runs on](options.md#runs-on) for a whole console or one game; on Android it is **pocket-ui · mGBA**. A pick always wins, also over the rule above.
 - **Elsewhere you choose it:** on H700 and RK3326 handhelds gpSP stays the default for now, mGBA on the other handhelds,
   and Gambatte for Game Boy and Game Boy Color everywhere; pick **pocket-core · armGBA** under Runs on.
 
@@ -302,8 +304,9 @@ You can also choose xemu under [Runs on](options.md#runs-on).
 
 - **Pause menu (HOME):** Continue, Options, Quick settings, Quit. [Options](options-big.md#xbox-experimental) lets you
   pick Resolution (Original 480p or 2x 960p) and Screen scaling (Aspect, Fullscreen, Integer), applied on next start.
-- **Saves:** in-game saves work and store inside pocket-ui's folder (never cluttering `roms/xbox`). **Save states aren't
-  supported yet**; Save, Load and Continue will appear once the core adds them.
+- **Saves:** in-game saves work and store inside pocket-ui's folder (never cluttering `roms/xbox`). Save states are off.
+  You can turn them on for a game under [Options](options-big.md#xbox-experimental) → Save states (experimental). Then
+  Save, Load and Continue appear in its pause menu. A save can take up to a minute, so keep saving in the game too.
 - Compatibility, speed and audio vary on this young port; let us know what works for you.
 - Credits: hakuX-lr 0.38.0 by portare-ch (PortareOS), based on hakuX by rfandango, GPL-3.0-or-later, release
   linux-v0.38.0 at dbc8b16. Full licence and source links live in `/storage/pocket-ui/licences/NOTICE.md`.

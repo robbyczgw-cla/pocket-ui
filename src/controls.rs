@@ -184,6 +184,18 @@ pub struct ControlsPage {
     /// The console's buttons the core describes (`targets_for`); empty: the standard set.
     pub targets: Vec<Target>,
     pub system: String,
+    /// The button whose row is being stepped through, its layout before the first step and after the latest one
+    /// (`step`). Cleared by a step on another row.
+    pub browse: Option<Browse>,
+}
+
+/// Stepping through one button's choices: each step tries the next choice on the layout from before the first step,
+/// so the button that gave up its action gets its own back when the step moves on, and no other button changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Browse {
+    button: u8,
+    before: [Option<u8>; 16],
+    after: [Option<u8>; 16],
 }
 
 /// What a step on the Controls page changed: entries (key without `KEY_PREFIX`, value, back to the default), or every
@@ -289,6 +301,7 @@ impl ControlsPage {
     /// one swaps), Hold to toggle the next button it can hold, Reset controls puts everything back.
     pub fn step(&mut self, sel: usize, delta: i32) -> ControlsChange {
         let defaults = Mapping::defaults(&self.system);
+        let browse = self.browse.take();
         if sel == 0 {
             self.mapping.stick_dpad = !self.mapping.stick_dpad;
             return ControlsChange::Set(vec![(STICK_KEY, on_off(self.mapping.stick_dpad).into(), self.mapping.stick_dpad == defaults.stick_dpad)]);
@@ -300,11 +313,16 @@ impl ControlsPage {
         } else if sel <= MENU_ORDER.len() + 1 {
             let id = MENU_ORDER[sel - 2];
             let choices = self.choices();
-            let current = self.mapping.target[id as usize];
-            let now = choices.iter().position(|c| *c == current).unwrap_or(0) as i32;
+            let shown = self.mapping.target;
+            let now = choices.iter().position(|c| *c == shown[id as usize]).unwrap_or(0) as i32;
             let next = choices[(now + delta).rem_euclid(choices.len() as i32) as usize];
-            let changed = self.mapping.assign(id, next);
-            ControlsChange::Set(changed.into_iter().map(|c| (KEYS[c as usize], self.mapping.value_of(c).to_string(), self.mapping.target[c as usize] == defaults.target[c as usize])).collect())
+            // Still on the same row and nothing else changed the layout: the previous step's swap is undone first.
+            let before = browse.filter(|b| b.button == id && b.after == shown).map_or(shown, |b| b.before);
+            self.mapping.target = before;
+            self.mapping.assign(id, next);
+            self.browse = Some(Browse { button: id, before, after: self.mapping.target });
+            let changed = (0..16u8).filter(|c| self.mapping.target[*c as usize] != shown[*c as usize]);
+            ControlsChange::Set(changed.map(|c| (KEYS[c as usize], self.mapping.value_of(c).to_string(), self.mapping.target[c as usize] == defaults.target[c as usize])).collect())
         } else if sel == MENU_ORDER.len() + 2 {
             let choices = self.hold_choices();
             let now = choices.iter().position(|c| *c == self.mapping.hold_toggle).unwrap_or(0) as i32;
@@ -952,7 +970,7 @@ mod controls_page_tests {
     /// and whether it is back to the default.
     #[test]
     fn the_controls_page_steps_swaps_and_resets_as_linux_s() {
-        let mut page = ControlsPage { mapping: Mapping::defaults("snes"), targets: targets_from(&[]), system: "snes".into() };
+        let mut page = ControlsPage { mapping: Mapping::defaults("snes"), targets: targets_from(&[]), system: "snes".into(), browse: None };
         let rows = page.rows();
         assert_eq!(rows.len(), page.count());
         assert_eq!(rows[0].0, "Left stick as D-pad");
@@ -979,7 +997,7 @@ mod controls_page_tests {
     #[test]
     fn the_choices_reach_the_game() {
         let (a, b) = (1u16 << 8, 1u16 << 0);
-        let mut page = ControlsPage { mapping: Mapping::defaults("snes"), targets: targets_from(&[]), system: "snes".into() };
+        let mut page = ControlsPage { mapping: Mapping::defaults("snes"), targets: targets_from(&[]), system: "snes".into(), browse: None };
         let row_of = |id: u8, page: &ControlsPage| page.stick_rows() + MENU_ORDER.iter().position(|i| *i == id).unwrap();
         // A (MENU_ORDER's first) one step on: B, which swaps.
         page.step(row_of(8, &page), 1);
@@ -990,7 +1008,7 @@ mod controls_page_tests {
         page.step(page.count() - 1, 1);
         assert_eq!(pad_input(&page.mapping, a, 0, 0, 0, [0; 4]).0, a, "Reset: A is A again");
         // D-pad as left stick (a console whose games use a stick).
-        let mut n64 = ControlsPage { mapping: Mapping::defaults("n64"), targets: targets_from(&[]), system: "n64".into() };
+        let mut n64 = ControlsPage { mapping: Mapping::defaults("n64"), targets: targets_from(&[]), system: "n64".into(), browse: None };
         assert_eq!(n64.stick_rows(), 2);
         if !n64.mapping.dpad_stick {
             n64.step(1, 1);
@@ -999,5 +1017,45 @@ mod controls_page_tests {
         let (buttons, sticks) = pad_input(&n64.mapping, right, 0, 0, 0, [0; 4]);
         assert_eq!(buttons & right, 0, "the D-pad's Right moves the stick instead");
         assert!(sticks.is_some_and(|s| s[0] > 0), "{sticks:?}");
+    }
+
+    /// Stepping one button through its choices changes only that button: putting Stylus mode on L2 in a DS game on a
+    /// handheld with sticks must not leave the D-pad pressing other buttons, as it did when every choice passed on the
+    /// way swapped with its owner. Each step undoes the previous step's swap; the choice that stays still swaps once.
+    #[test]
+    fn stepping_a_button_through_its_choices_leaves_every_other_button_as_it_was() {
+        let pressed = |page: &ControlsPage, id: u8| pad_input(&page.mapping, 1 << id, 0, 0, 0, [0; 4]).0;
+        let mut page = ControlsPage { system: "nds".into(), mapping: Mapping::defaults_on("nds", true), targets: targets_from(&[]), browse: None };
+        let row_of = |id: u8, page: &ControlsPage| page.stick_rows() + MENU_ORDER.iter().position(|i| *i == id).unwrap();
+        let l2 = row_of(12, &page);
+        let mut steps = 0;
+        while page.rows()[l2].1 != "Stylus mode" {
+            page.step(l2, 1);
+            steps += 1;
+            assert!(steps < 40, "Stylus mode is one of L2's choices");
+        }
+        assert!(steps > 4, "the way to Stylus mode passes the D-pad and the face buttons ({steps} steps)");
+        for id in (0..16u8).filter(|id| *id != 12) {
+            assert_eq!(pressed(&page, id), 1 << id, "{} presses what it did before", physical_label(id));
+        }
+        // Back to where L2 started: the layout is the default again, nothing stays changed.
+        for _ in 0..steps {
+            page.step(l2, -1);
+        }
+        assert_eq!(page.mapping, Mapping::defaults_on("nds", true));
+        // A choice another button owns swaps once, and moving on from it gives that button its own back.
+        let a = row_of(8, &page);
+        page.step(a, 1);
+        let taken = page.mapping.target[8].unwrap();
+        assert_eq!(pressed(&page, taken), 1 << 8, "the button whose action A took presses A");
+        page.step(a, 1);
+        assert_eq!(pressed(&page, taken), 1 << taken, "and gets its own back when A moves on");
+        // Leaving the row keeps the swap: the next row starts from the layout as it is.
+        let kept = page.mapping;
+        page.step(row_of(9, &page), 1);
+        page.step(row_of(9, &page), -1);
+        assert_eq!(page.mapping, kept);
+        page.step(a, 1);
+        assert_ne!(page.mapping.target[8], kept.target[8], "A steps on from its kept choice");
     }
 }

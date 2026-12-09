@@ -49,8 +49,13 @@ pub(crate) struct YearUi {
     pub told: i32,
     /// Snapshots: the card painted this many seconds into its animation (None: at rest).
     pub at: Option<f32>,
-    /// The year whose row Home should show, as last seen (`year_tick`: Home is rebuilt when it changes).
-    row: Option<Option<i32>>,
+    /// The year whose row Home should show, and the year of the Curator list's row (the Cabinet's Curator shelf: it
+    /// turns to the new year on 1 February), as last seen (`year_tick`: Home is rebuilt when either changes).
+    row: Option<(Option<i32>, Option<i32>)>,
+    /// Whether the reviewed year has play in the log, for this (log, its sessions, year, today): `year_on_home` is
+    /// asked on every tick and the log only changes when a session does. The log is held weakly, so its address can't
+    /// be taken by a newer one while it is kept here.
+    played: std::cell::RefCell<Option<(std::sync::Weak<pocket_ui::play_log::Log>, usize, i32, i64, bool)>>,
 }
 
 impl YearUi {
@@ -69,21 +74,39 @@ type PlanKey = (Vec<String>, i32, i32, usize);
 pub(crate) type Saved = Result<PathBuf, String>;
 
 impl App {
-    /// The local day now (the history's clock: a snapshot's own moment).
-    fn year_today(&self) -> i64 {
+    /// Now and the local day (the history's clock: a snapshot's own moment), worked out once for a check.
+    fn year_now(&self) -> (u64, i64) {
         let now = self.curator.history.now.unwrap_or_else(pocket_ui::recents::now_secs);
-        ph::local_day(now, pocket_ui::appearance::utc_offset_now(now as i64))
+        (now, ph::local_day(now, pocket_ui::appearance::utc_offset_now(now as i64)))
     }
 
-    /// From 15 December to 15 January: the year's row stands on Home.
-    pub(crate) fn year_window(&self) -> bool {
-        let (_, m, d) = ph::civil(self.year_today());
-        (m == 12 && d >= WINDOW_FROM) || (m == 1 && d <= WINDOW_TO)
-    }
-
-    /// Home's row for the year, in its window, once something was played.
+    /// Home's row for the year: from 15 December to 15 January on a set clock, when something was played in that year
+    /// (a player who began in January has no year before to look back on).
     pub(crate) fn year_on_home(&self) -> bool {
-        self.year_window() && self.history_shown()
+        let (now, today) = self.year_now();
+        in_window(now, today) && self.history_shown() && self.year_played(review_year_of(today), today)
+    }
+
+    /// The year's review row of the Curator list: none while the clock was never set (a handheld that lost its clock
+    /// would offer "Your 1969 so far").
+    pub(crate) fn year_row(&self) -> Option<Item> {
+        let (now, today) = self.year_now();
+        let year = review_year_of(today);
+        (clock_set(now) && self.year_played(year, today)).then_some(Item::Review(year))
+    }
+
+    /// Whether the log has play in `year` up to `today` (`play_history::has_play`), kept until the log, the year or the
+    /// day changes.
+    fn year_played(&self, year: i32, today: i64) -> bool {
+        let Some(log) = pocket_ui::play_log::view() else { return false };
+        if let Some((seen, n, y, t, played)) = self.year.played.borrow().as_ref() {
+            if seen.as_ptr() == std::sync::Arc::as_ptr(&log) && (*n, *y, *t) == (log.sessions.len(), year, today) {
+                return *played;
+            }
+        }
+        let played = ph::has_play(&log, ph::Period::of(ph::Span::Year, ph::day_of(year, 6, 1)), today);
+        *self.year.played.borrow_mut() = Some((std::sync::Arc::downgrade(&log), log.sessions.len(), year, today, played));
+        played
     }
 
     /// The one gentle toast, the first time Home is shown in the window (never in a game, never twice a year).
@@ -97,12 +120,21 @@ impl App {
         let year = self.review_year();
         let row = Item::Review(year);
         let want = self.year_on_home().then_some(year);
+        // The Curator list's row follows the clock too: set after the start (network time), the Cabinet's Curator shelf
+        // gets the year without waiting for another rebuild.
+        let listed = self.year_row().and_then(|i| if let Item::Review(y) = i { Some(y) } else { None });
         // Only when the window opens or closes (or the year changes): a look whose Home has no such rows (Easy, Kids)
         // is never rebuilt over and over.
-        let changed = self.year.row != Some(want);
-        self.year.row = Some(want);
+        let was = self.year.row.replace((want, listed));
+        let changed = was.map(|w| w.0) != Some(want);
+        let relisted = was.is_some_and(|w| w.1 != listed);
         let has = self.items.iter().find_map(|i| if let Item::Review(y) = i { Some(*y) } else { None });
-        if changed && want != has {
+        if relisted {
+            // As when the log comes in (`history_tick`): the Cabinet's Curator shelf and Curator's lists follow.
+            self.cases_look_changed();
+            self.curator.touch();
+        }
+        if (changed && want != has) || relisted {
             let sel = self.items.get(self.sel).copied();
             self.rebuild();
             if let Some(at) = sel.and_then(|it| self.items.iter().position(|i| *i == it)) {
@@ -429,6 +461,31 @@ pub(crate) fn poster_stage(text: &mut pocket_ui::text::Text, entries: &[Option<E
     PosterStage { top, spines, console }
 }
 
+/// The year the review row opens on the local day `today`: this one, the one just ended in January.
+pub(crate) fn review_year_of(today: i64) -> i32 {
+    let (y, m, _) = ph::civil(today);
+    if m == 1 {
+        y - 1
+    } else {
+        y
+    }
+}
+
+/// Whether the clock `now` was ever set (`play_log::CLOCK_SET`): before it there is no year to speak of.
+pub(crate) fn clock_set(now: u64) -> bool {
+    now >= pocket_ui::play_log::CLOCK_SET
+}
+
+/// From 15 December to 15 January on the local day `today`, when the clock `now` was set (`play_log::CLOCK_SET`): a
+/// handheld that lost its clock wakes on 1 January 1970, which must not open the window for "Your 1969".
+pub(crate) fn in_window(now: u64, today: i64) -> bool {
+    if !clock_set(now) {
+        return false;
+    }
+    let (_, m, d) = ph::civil(today);
+    (m == 12 && d >= WINDOW_FROM) || (m == 1 && d <= WINDOW_TO)
+}
+
 /// Pure gate for the once-a-year Home toast in `App::year_tick`: mirrors `app_warm::warm_can_show_on_shelf` so
 /// the greeting only appears on the free Home shelf and never consumes `year.told` behind a notice or overlay.
 fn can_tell_year(
@@ -445,7 +502,24 @@ fn can_tell_year(
 
 #[cfg(test)]
 mod tests {
-    use super::can_tell_year;
+    use super::{can_tell_year, clock_set, in_window};
+    use pocket_ui::play_history as ph;
+
+    /// The window opens on 15 December and closes after 15 January, on the local day; a clock that was never set (1970,
+    /// or any time before `CLOCK_SET`) never opens it, also on its own 1 January.
+    #[test]
+    fn the_window_needs_a_set_clock() {
+        let at = |y, m, d| ((ph::day_of(y, m, d) * ph::DAY) as u64 + 12 * 3600, ph::day_of(y, m, d));
+        for (y, m, d, open) in [(2026, 12, 14, false), (2026, 12, 15, true), (2026, 12, 31, true), (2027, 1, 1, true), (2027, 1, 15, true), (2027, 1, 16, false), (2026, 6, 1, false)] {
+            let (now, today) = at(y, m, d);
+            assert_eq!(in_window(now, today), open, "{y}-{m}-{d}");
+        }
+        let (now, today) = at(1970, 1, 1);
+        assert!(!in_window(now, today), "an unset clock on 1 January 1970");
+        let (now, today) = at(2023, 1, 2);
+        assert!(!in_window(now, today), "before CLOCK_SET");
+        assert!(!clock_set(600) && clock_set(pocket_ui::play_log::CLOCK_SET), "the Curator list's year row follows the same clock");
+    }
 
     #[test]
     fn year_toast_waits_for_free_shelf_without_consuming_told() {

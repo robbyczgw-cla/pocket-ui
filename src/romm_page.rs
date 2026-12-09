@@ -4,8 +4,11 @@
 //!
 //! Not paired: the server's address (typed once with the gamepad keyboard), **Pair with QR code** (RomM's device flow: the
 //! code and its QR code on screen, approved on the phone) and **Pair with a code** (RomM 4.8 and newer: the 8 digits of a
-//! Client API Token's pairing). Paired: the address, **Refresh the games**, **Sync saves** (`romm_saves`: on, off, or
-//! "Pair again" for a pairing that may only read) and **Unpair** (asks once more; downloaded games stay on the card).
+//! Client API Token's pairing). Paired: the address, **Refresh the games**, **Show games** and **Box art for** (all, or
+//! downloaded games only, `romm_shelf`), **Delete art** of games not on the card (while Box art is for downloaded games
+//! and there is some; asks once more with the size), **Sync saves** (`romm_saves`: on, off, or "Pair again" for a
+//! pairing that may only read), **Download BIOS files** (`romm_bios`: the BIOS files RomM has that this Pocket lacks, or
+//! "Pair again" for a pairing RomM refused them) and **Unpair** (asks once more; downloaded games stay on the card).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -21,13 +24,34 @@ pub enum Row {
     PairQr,
     PairCode,
     Refresh,
+    /// All of RomM's games on the shelf, or only the downloaded ones.
+    ShowGames,
+    /// Box art and pictures for all games, or for downloaded games only.
+    ArtFor,
+    /// Deletes the art of games not on the card (asks once more, with the size).
+    FreeArt,
     /// RomM save sync: A switches it (a pairing that may only read pairs again by QR code).
     SyncSaves,
+    /// Downloads RomM's BIOS files this Pocket doesn't have (a pairing RomM refused them pairs again by QR code).
+    Bios,
     Unpair,
 }
 
 const UNPAIRED: [Row; 3] = [Row::Server, Row::PairQr, Row::PairCode];
-const PAIRED: [Row; 4] = [Row::Server, Row::Refresh, Row::SyncSaves, Row::Unpair];
+const PAIRED: [Row; 7] = [Row::Server, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::SyncSaves, Row::Bios, Row::Unpair];
+const PAIRED_FREE: [Row; 8] = [Row::Server, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::FreeArt, Row::SyncSaves, Row::Bios, Row::Unpair];
+
+/// What the RomM games take on the card, counted on a thread when the page opens (`romm_shelf`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sizes {
+    /// RomM's games that are on the card.
+    pub on_card: usize,
+    /// Pictures of games not on the card that Delete art would remove, and their bytes.
+    pub art_files: usize,
+    pub art_bytes: u64,
+    /// The games those pictures are of.
+    pub art_games: usize,
+}
 
 /// What the page shows of save sync (`romm_saves::Book`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -89,6 +113,12 @@ pub enum Action {
     Refresh,
     /// The Sync saves switch, set to this.
     SetSaves(bool),
+    /// Show games or Box art for changed: keep these.
+    SetShelf(crate::romm_shelf::Prefs),
+    /// Delete art confirmed.
+    FreeArt,
+    /// Download BIOS files: the ones RomM has that this Pocket doesn't.
+    FetchBios,
     Unpair,
 }
 
@@ -101,7 +131,32 @@ pub enum Event {
     Paired(Result<Account, Failure>),
     /// The list was read.
     Listed(Result<Summary, Failure>),
+    /// Counted what the RomM games take (`Sizes`).
+    Sizes(Sizes),
+    /// Box art for was decided by the size of a new pairing's list (`romm_shelf::Prefs::decide`).
+    Shelf(crate::romm_shelf::Prefs),
+    /// Delete art is done: what it freed.
+    Freed(u64),
+    /// Download BIOS files: files done of all.
+    BiosWorking(usize, usize),
+    /// Download BIOS files ended.
+    Bios(Result<crate::romm_bios::Report, Failure>),
 }
+
+/// What the page shows of Download BIOS files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bios {
+    /// RomM refused this pairing its BIOS files (`romm_bios::State::refused`): the row pairs again.
+    pub refused: bool,
+    /// Files done of all while it runs.
+    pub working: Option<(usize, usize)>,
+    /// What the last run did, said in the status.
+    pub lines: Vec<String>,
+}
+
+/// Show games' line on this page and under Quick settings' RomM games row: Downloaded, and All.
+pub const SHOW_DOWNLOADED_LINE: &str = "Only games on this Pocket are on the shelf. All shows every RomM game.";
+pub const SHOW_ALL_LINE: &str = "Every RomM game is on the shelf and downloads when you start it.";
 
 pub struct RommPage {
     pub sel: usize,
@@ -120,6 +175,16 @@ pub struct RommPage {
     pub saves: Saves,
     /// Paired a moment ago on this page: the status names save sync once.
     pub just_paired: bool,
+    /// Show games and Box art for (`romm_shelf`).
+    pub shelf: crate::romm_shelf::Prefs,
+    /// What the RomM games take, once counted.
+    pub sizes: Option<Sizes>,
+    /// The first press on Delete art asks (with the size); the second does it, B keeps them.
+    pub confirm_free: bool,
+    /// What the last Delete art freed, said once in the status.
+    pub freed: Option<u64>,
+    /// Download BIOS files.
+    pub bios: Bios,
 }
 
 impl RommPage {
@@ -137,11 +202,25 @@ impl RommPage {
             cancel: Arc::new(AtomicBool::new(false)),
             saves: Saves { on: true, ..Saves::default() },
             just_paired: false,
+            shelf: crate::romm_shelf::Prefs::default(),
+            sizes: None,
+            confirm_free: false,
+            freed: None,
+            bios: Bios::default(),
         }
     }
 
     pub fn rows(&self) -> &'static [Row] {
-        if self.account.is_some() { &PAIRED } else { &UNPAIRED }
+        match &self.account {
+            None => &UNPAIRED,
+            Some(_) if self.offers_free() => &PAIRED_FREE,
+            Some(_) => &PAIRED,
+        }
+    }
+
+    /// Delete art is offered: Box art is for downloaded games and games not on the card have some.
+    pub fn offers_free(&self) -> bool {
+        self.shelf.art_downloaded_only() && self.sizes.is_some_and(|s| s.art_files > 0)
     }
 
     pub fn row(&self) -> Row {
@@ -164,7 +243,12 @@ impl RommPage {
             Row::PairQr => "Pair with QR code",
             Row::PairCode => "Pair with a code",
             Row::Refresh => "Refresh the games",
+            Row::ShowGames => "Show games",
+            Row::ArtFor => "Box art for",
+            Row::FreeArt if self.confirm_free => "Press A again to delete",
+            Row::FreeArt => "Delete art of other games",
             Row::SyncSaves => "Sync saves",
+            Row::Bios => "Download BIOS files",
             Row::Unpair if self.confirm_unpair => "Press A again to unpair",
             Row::Unpair => "Unpair",
         }
@@ -174,8 +258,19 @@ impl RommPage {
         match row {
             Row::Server => self.server.as_deref().map(crate::romm::shown_server).map(str::to_string).unwrap_or_else(|| "Not set".into()),
             Row::Refresh => self.summary.as_ref().map(|s| games_line(s.games)).unwrap_or_default(),
+            Row::ShowGames => match (self.shelf.games_downloaded_only(), self.sizes, &self.summary) {
+                (true, Some(z), _) => format!("Downloaded ({})", z.on_card),
+                (true, None, _) => "Downloaded".into(),
+                (false, _, Some(s)) => format!("All ({})", s.games),
+                (false, _, None) => "All".into(),
+            },
+            Row::ArtFor if self.shelf.art_downloaded_only() => "Downloaded games".into(),
+            Row::ArtFor => "All games".into(),
+            Row::FreeArt => self.sizes.map(|z| crate::storage::size_localized(z.art_bytes)).unwrap_or_default(),
             Row::SyncSaves if !self.may_sync_saves() => "Pair again".into(),
             Row::SyncSaves => if self.saves.on { "On" } else { "Off" }.into(),
+            Row::Bios if self.bios.refused => "Pair again".into(),
+            Row::Bios => self.bios.working.map(|(done, all)| format!("{done} / {all}")).unwrap_or_default(),
             _ => String::new(),
         }
     }
@@ -187,9 +282,16 @@ impl RommPage {
             Row::PairQr => "Shows a QR code to scan on your phone, sign in to RomM and approve this Pocket (RomM 5.0+).",
             Row::PairCode => "In RomM: your profile › Client API Tokens › Pair. Type the 8-digit code it shows.",
             Row::Refresh => "Read the list of games on the server again.",
+            Row::ShowGames if self.shelf.games_downloaded_only() => SHOW_DOWNLOADED_LINE,
+            Row::ShowGames => SHOW_ALL_LINE,
+            Row::ArtFor if self.shelf.art_downloaded_only() => "Box art comes only for games on this Pocket.",
+            Row::ArtFor => "Box art for every RomM game. Takes SD card space.",
+            Row::FreeArt => "Deletes pictures of RomM games not on this Pocket.",
             Row::SyncSaves if !self.may_sync_saves() => "Pair again by QR code to sync saves (RomM 5.0 and newer).",
             Row::SyncSaves if !self.saves.on => "Off: your saves stay on this Pocket.",
             Row::SyncSaves => "Saves of RomM games sync with every Pocket paired with it.",
+            Row::Bios if self.bios.refused => "Pair again by QR code to download BIOS files (RomM 5.0 and newer).",
+            Row::Bios => "Gets missing BIOS files from RomM. Files already here are never replaced.",
             Row::Unpair => "Unlinks this server. Games already downloaded stay on your SD card.",
         }
     }
@@ -218,8 +320,13 @@ impl RommPage {
             return Action::Nothing;
         }
         let n = self.rows().len();
+        if self.confirm_free && b == cancel {
+            self.confirm_free = false;
+            return Action::Nothing;
+        }
         if b != confirm {
             self.confirm_unpair = false;
+            self.confirm_free = false;
         }
         if b == Button::Up {
             self.sel = (self.sel + n - 1) % n;
@@ -279,6 +386,39 @@ impl RommPage {
                     Action::SetSaves(self.saves.on)
                 }
             },
+            Row::Bios => match self.server.clone().filter(|_| self.bios.refused) {
+                // RomM refused this pairing its BIOS files: pair again by QR code, which asks for them.
+                Some(server) => self.start_pairing(server),
+                None => {
+                    self.bios.lines.clear();
+                    self.bios.working = Some((0, 0));
+                    self.busy = Some("Downloading BIOS files");
+                    Action::FetchBios
+                }
+            },
+            Row::ShowGames => {
+                self.shelf.games = match self.shelf.games {
+                    crate::romm_shelf::Games::All => crate::romm_shelf::Games::Downloaded,
+                    crate::romm_shelf::Games::Downloaded => crate::romm_shelf::Games::All,
+                };
+                Action::SetShelf(self.shelf)
+            }
+            Row::ArtFor => {
+                self.shelf.art = if self.shelf.art_downloaded_only() { crate::romm_shelf::Art::All } else { crate::romm_shelf::Art::Downloaded };
+                self.shelf.art_by_size = false;
+                // The size of what Delete art would remove is counted again (`App::romm_count`).
+                self.sizes = None;
+                Action::SetShelf(self.shelf)
+            }
+            Row::FreeArt => {
+                if !self.confirm_free {
+                    self.confirm_free = true;
+                    return Action::Nothing;
+                }
+                self.confirm_free = false;
+                self.busy = Some("Deleting pictures");
+                Action::FreeArt
+            }
             Row::Unpair => {
                 if !self.confirm_unpair {
                     self.confirm_unpair = true;
@@ -362,6 +502,8 @@ impl RommPage {
                 // A new pairing starts with saves syncing when RomM allowed it, and says so once.
                 self.just_paired = account.saves;
                 self.saves = Saves { on: true, ..Saves::default() };
+                // A new pairing is asked for the BIOS files anew.
+                self.bios = Bios::default();
                 self.server = Some(account.server.clone());
                 self.account = Some(account);
                 self.summary = None;
@@ -390,7 +532,84 @@ impl RommPage {
                     Err(f) => self.error = Some(f.words()),
                 }
             }
+            Event::Sizes(z) => {
+                let row = self.row();
+                // A new count: a question asked with the old count is asked again.
+                self.confirm_free = false;
+                self.sizes = Some(z);
+                self.keep_on(row);
+            }
+            Event::Shelf(prefs) => {
+                let row = self.row();
+                self.shelf = prefs;
+                self.keep_on(row);
+            }
+            Event::Freed(bytes) => {
+                self.busy = None;
+                self.freed = Some(bytes);
+                self.sizes = self.sizes.map(|z| Sizes { art_files: 0, art_bytes: 0, art_games: 0, ..z });
+                let rows = PAIRED;
+                self.sel = rows.iter().position(|r| *r == Row::ArtFor).unwrap_or(0);
+            }
+            Event::BiosWorking(done, all) => {
+                if self.bios.working.is_some() {
+                    self.bios.working = Some((done, all));
+                }
+            }
+            Event::Bios(result) => {
+                if self.bios.working.take().is_some() {
+                    self.busy = None;
+                }
+                self.bios.refused = result == Err(Failure::NoAccess);
+                self.bios.lines = crate::romm_bios::words(&result);
+            }
         }
+    }
+
+    /// The rows changed (Delete art came or went): the selection stays on `row`, or on Box art for when it is gone.
+    fn keep_on(&mut self, row: Row) {
+        let rows = self.rows();
+        self.sel = rows.iter().position(|r| *r == row).or_else(|| rows.iter().position(|r| *r == Row::ArtFor)).unwrap_or(0);
+        if self.row() != Row::FreeArt {
+            self.confirm_free = false;
+        }
+    }
+
+    /// The line at the bottom for the selected row; while Delete art asks, its question with the size (it always shows,
+    /// whatever room the status below the rows has).
+    pub fn footer(&self) -> String {
+        match self.free_question() {
+            Some(_) => {
+                let size = crate::storage::size_localized(self.sizes.map_or(0, |z| z.art_bytes));
+                format!("Delete {size} of pictures? Press A again; B keeps them.")
+            }
+            None => self.describe(self.row()).to_string(),
+        }
+    }
+
+    /// The question Delete art asks before it deletes: a heading with the size and what goes.
+    pub fn free_question(&self) -> Option<(String, String)> {
+        let z = self.sizes.filter(|_| self.confirm_free)?;
+        let size = crate::storage::size_localized(z.art_bytes);
+        let what = match z.art_games {
+            1 => "Box art and pictures of 1 RomM game that isn't on this Pocket. They come back when you open its card. Your own covers stay.".to_string(),
+            n => format!("Box art and pictures of {n} RomM games that aren't on this Pocket. They come back when you open a card. Your own covers stay."),
+        };
+        Some((format!("Delete {size} of pictures?"), what))
+    }
+
+    /// The status's lines of Show games and Box art for: why Box art is for downloaded games after a new pairing, and what
+    /// Delete art freed.
+    pub fn shelf_lines(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.shelf.art_by_size && self.shelf.art_downloaded_only() {
+            let n = self.summary.as_ref().map_or(0, |s| s.games);
+            out.push(format!("Your RomM list has {n} games, so box art comes only for the ones on this Pocket. Change it under Box art for."));
+        }
+        if let Some(bytes) = self.freed {
+            out.push(format!("Deleted {} of pictures.", crate::storage::size_localized(bytes)));
+        }
+        out
     }
 }
 
@@ -463,6 +682,27 @@ pub fn saves_line(o: &crate::romm_saves::Outcome, game: &str, when: When, first:
     })
 }
 
+/// The start's note when the Continue came from RomM (`romm_states`), in `lang` (pocket-core paints it as it comes).
+pub fn continue_note_in(lang: crate::i18n::Lang, game: &str) -> String {
+    let game = crate::i18n::keep_name(game);
+    crate::i18n::tr_in(lang, &format!("Continue from RomM · {game}"))
+}
+
+/// The shelf's line after a game whose Continue went to RomM (`sent`), with what its save sync did; None when the save
+/// sync's own line says more (a save played apart, a first sync, a problem).
+pub fn continue_line(o: &crate::romm_saves::Outcome, sent: bool, first: bool, game: &str) -> Option<String> {
+    use crate::romm_saves::Outcome as O;
+    if !sent || first {
+        return None;
+    }
+    let game = crate::i18n::keep_name(game);
+    match o {
+        O::Sent => Some(format!("Save and Continue sent to RomM · {game}")),
+        O::Same => Some(format!("Continue sent to RomM · {game}")),
+        _ => None,
+    }
+}
+
 /// "Saves synced just now", "Saves synced 5 min ago", …
 pub fn synced_line(at: u64, now: u64) -> String {
     let secs = now.saturating_sub(at);
@@ -510,6 +750,10 @@ mod tests {
         p.press(Button::Start, A, B)
     }
 
+    fn at(p: &RommPage, row: Row) -> usize {
+        p.rows().iter().position(|r| *r == row).expect("the row is there")
+    }
+
     fn account() -> Account {
         Account { server: "http://nas:8080".into(), user: "sam".into(), device_id: None, saves: true }
     }
@@ -528,7 +772,7 @@ mod tests {
         assert!(matches!(&p.view, View::Pairing { code: Some(c) } if c.user_code == "M9JXERPY"));
         p.event(Event::Paired(Ok(account())));
         assert!(matches!(p.view, View::List));
-        assert_eq!(p.rows(), &[Row::Server, Row::Refresh, Row::SyncSaves, Row::Unpair]);
+        assert_eq!(p.rows(), &[Row::Server, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::SyncSaves, Row::Bios, Row::Unpair]);
         assert_eq!(p.busy, Some("Reading the list of games"));
         assert_eq!(p.value(Row::SyncSaves), "On", "saves sync by default after a pairing that allows it");
         assert_eq!(saves_lines(&p, 0), ["Saves sync with RomM after you play. Switch it off above anytime."], "and the page says so once");
@@ -576,7 +820,7 @@ mod tests {
     fn unpair_asks_once_more() {
         let mut p = RommPage::new(Some(account()), None, Some(Summary { games: 2, systems: 1, ..Summary::default() }));
         assert_eq!(p.value(Row::Server), "nas:8080");
-        p.sel = 3;
+        p.sel = at(&p, Row::Unpair);
         assert_eq!(p.press(A, A, B), Action::Nothing);
         assert_eq!(p.label(Row::Unpair), "Press A again to unpair");
         p.press(Button::Up, A, B);
@@ -608,7 +852,7 @@ mod tests {
         assert_eq!(age_line(1000, 1000 + 3 * 3600), "Read 3 h ago");
         assert_eq!(age_line(1000, 1000 + 3 * 86_400), "Read 3 days ago");
         let p = RommPage::new(None, None, None);
-        for r in [Row::Server, Row::PairQr, Row::PairCode, Row::Refresh, Row::SyncSaves, Row::Unpair] {
+        for r in [Row::Server, Row::PairQr, Row::PairCode, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::FreeArt, Row::SyncSaves, Row::Bios, Row::Unpair] {
             assert!(!p.describe(r).is_empty() && !p.label(r).is_empty());
         }
         assert_eq!(synced_line(1000, 1030), "Saves synced just now");
@@ -618,7 +862,7 @@ mod tests {
     #[test]
     fn sync_saves_switches_and_says_what_waits() {
         let mut p = RommPage::new(Some(account()), None, None);
-        p.sel = 2;
+        p.sel = at(&p, Row::SyncSaves);
         assert_eq!(p.row(), Row::SyncSaves);
         assert_eq!(p.value(Row::SyncSaves), "On");
         assert!(saves_lines(&p, 0).is_empty(), "nothing synced yet, nothing waits: no line");
@@ -658,13 +902,21 @@ mod tests {
         assert!(line(O::Late, When::Start, false, false).is_some());
         assert!(line(O::NotFetched(Failure::Broke), When::Start, false, false).unwrap().starts_with("Couldn't get RomM's newer save"), "a save that couldn't come is never silent");
         assert_eq!(line(O::KeptAside, When::Start, false, false).unwrap(), "Golden Sun: your Continue is newer, RomM's save is in Older saves");
+        // The Continue (`romm_states`): one line with the save's, never a second one.
+        assert_eq!(continue_line(&O::Sent, true, false, "Golden Sun").unwrap(), "Save and Continue sent to RomM · Golden Sun");
+        assert_eq!(continue_line(&O::Same, true, false, "Golden Sun").unwrap(), "Continue sent to RomM · Golden Sun");
+        assert_eq!(continue_line(&O::Sent, false, false, "Golden Sun"), None, "no Continue went: the save's own line");
+        assert_eq!(continue_line(&O::Sent, true, true, "Golden Sun"), None, "the first sync is named as before");
+        assert_eq!(continue_line(&O::KeptOurs, true, false, "Golden Sun"), None, "where the other save is matters more");
+        assert_eq!(continue_note_in(crate::i18n::Lang::De, "Save Sync Test"), "Fortsetzen von RomM · Save Sync Test", "the start's note in the interface's language");
+        assert_eq!(crate::i18n::tr_in(crate::i18n::Lang::De, &continue_line(&O::Sent, true, false, "Save Sync Test").unwrap()), "Spielspeicher und Fortsetzen an RomM gesendet · Save Sync Test");
     }
 
     #[test]
     fn a_pairing_that_may_only_read_pairs_again_for_saves() {
         let read_only = Account { saves: false, ..account() };
         let mut p = RommPage::new(Some(read_only), None, None);
-        p.sel = 2;
+        p.sel = at(&p, Row::SyncSaves);
         assert_eq!(p.value(Row::SyncSaves), "Pair again");
         assert!(p.describe(Row::SyncSaves).contains("QR code"));
         let mut off = RommPage::new(Some(account()), None, None);
@@ -678,5 +930,122 @@ mod tests {
         // A server that approved reading only: no promise of saves.
         p.event(Event::Paired(Ok(Account { saves: false, ..account() })));
         assert!(!p.just_paired && saves_lines(&p, 0).is_empty());
+    }
+
+    #[test]
+    fn show_games_and_box_art_for_switch_and_show_their_counts() {
+        use crate::romm_shelf::{Art, Games};
+        let mut p = RommPage::new(Some(account()), None, Some(Summary { games: 12_345, systems: 9, ..Summary::default() }));
+        assert_eq!((p.value(Row::ShowGames), p.value(Row::ArtFor)), ("All (12345)".to_string(), "All games".to_string()), "an existing pairing: All and All");
+        p.sel = at(&p, Row::ShowGames);
+        let Action::SetShelf(prefs) = p.press(A, A, B) else { panic!("Show games changes") };
+        assert_eq!(prefs.games, Games::Downloaded);
+        assert_eq!(p.value(Row::ShowGames), "Downloaded", "counted on a thread");
+        p.event(Event::Sizes(Sizes { on_card: 87, ..Sizes::default() }));
+        assert_eq!(p.value(Row::ShowGames), "Downloaded (87)");
+        assert!(p.describe(Row::ShowGames).starts_with("Only games on this Pocket"));
+        p.sel = at(&p, Row::ArtFor);
+        let Action::SetShelf(prefs) = p.press(A, A, B) else { panic!("Box art for changes") };
+        assert_eq!((prefs.art, p.value(Row::ArtFor).as_str()), (Art::Downloaded, "Downloaded games"));
+        assert_eq!(p.sizes, None, "what Delete art would remove is counted again");
+        let Action::SetShelf(prefs) = p.press(A, A, B) else { panic!() };
+        assert_eq!(prefs.art, Art::All);
+    }
+
+    /// Delete art is there only while Box art is for downloaded games and there is something to delete; its first A asks
+    /// with the size, B keeps the pictures (and stays on the page), the second A deletes.
+    #[test]
+    fn delete_art_asks_with_the_size_and_b_keeps_the_pictures() {
+        let mut p = RommPage::new(Some(account()), None, Some(Summary { games: 5000, systems: 4, ..Summary::default() }));
+        p.event(Event::Sizes(Sizes { on_card: 3, art_files: 900, art_bytes: 340_000_000, art_games: 300 }));
+        assert!(!p.rows().contains(&Row::FreeArt), "Box art for all games: nothing to offer");
+        p.shelf.art = crate::romm_shelf::Art::Downloaded;
+        assert!(p.rows().contains(&Row::FreeArt));
+        p.sel = at(&p, Row::FreeArt);
+        assert_eq!(p.value(Row::FreeArt), "340 MB");
+        assert_eq!(p.press(A, A, B), Action::Nothing);
+        assert_eq!(p.label(Row::FreeArt), "Press A again to delete");
+        let (head, what) = p.free_question().expect("the question");
+        assert_eq!(head, "Delete 340 MB of pictures?");
+        assert!(what.contains("300 RomM games") && what.contains("Your own covers stay"));
+        assert_eq!(p.press(B, A, B), Action::Nothing, "B keeps them and stays on the page");
+        assert!(p.free_question().is_none() && p.label(Row::FreeArt) == "Delete art of other games");
+        p.press(A, A, B);
+        assert_eq!(p.press(A, A, B), Action::FreeArt);
+        p.event(Event::Freed(340_000_000));
+        assert!(!p.rows().contains(&Row::FreeArt), "nothing left to delete");
+        assert_eq!(p.row(), Row::ArtFor);
+        assert_eq!(p.shelf_lines(), ["Deleted 340 MB of pictures."]);
+        // Nothing to delete: no row.
+        p.event(Event::Sizes(Sizes { on_card: 3, ..Sizes::default() }));
+        assert!(!p.rows().contains(&Row::FreeArt));
+        // A count that brings the row back while Sync saves is selected: the selection stays on Sync saves.
+        p.sel = at(&p, Row::SyncSaves);
+        p.event(Event::Sizes(Sizes { on_card: 3, art_files: 5, art_bytes: 5_000, art_games: 1 }));
+        assert!(p.rows().contains(&Row::FreeArt));
+        assert_eq!(p.row(), Row::SyncSaves);
+        // A new count while the question is open: asked again with the new size.
+        p.sel = at(&p, Row::FreeArt);
+        p.press(A, A, B);
+        assert!(p.footer().starts_with("Delete 5 KB of pictures?"), "{}", p.footer());
+        p.event(Event::Sizes(Sizes { on_card: 3, art_files: 6, art_bytes: 9_000, art_games: 2 }));
+        assert!(!p.confirm_free && p.free_question().is_none());
+        assert_eq!(p.press(A, A, B), Action::Nothing, "the first A asks again");
+    }
+
+    #[test]
+    fn a_big_new_pairing_says_why_box_art_is_for_downloaded_games() {
+        let mut p = RommPage::new(Some(account()), None, Some(Summary { games: 12_345, systems: 9, ..Summary::default() }));
+        assert!(p.shelf_lines().is_empty());
+        let mut prefs = crate::romm_shelf::Prefs::default().for_new_pairing();
+        prefs.decide(12_345);
+        p.event(Event::Shelf(prefs));
+        assert_eq!(p.value(Row::ArtFor), "Downloaded games");
+        assert_eq!(p.shelf_lines(), ["Your RomM list has 12345 games, so box art comes only for the ones on this Pocket. Change it under Box art for."]);
+        p.sel = at(&p, Row::ArtFor);
+        p.press(A, A, B);
+        assert!(p.shelf_lines().is_empty(), "the player chose: no more word about it");
+    }
+    #[test]
+    fn download_bios_files_shows_its_progress_and_says_what_it_did() {
+        let mut p = RommPage::new(Some(account()), None, Some(Summary { games: 12, systems: 3, ..Summary::default() }));
+        assert!(RommPage::new(None, Some("http://nas:8080".into()), None).rows().iter().all(|r| *r != Row::Bios), "only when paired");
+        p.sel = at(&p, Row::Bios);
+        assert_eq!(p.label(Row::Bios), "Download BIOS files");
+        assert_eq!(p.press(A, A, B), Action::FetchBios);
+        assert_eq!(p.busy, Some("Downloading BIOS files"));
+        assert_eq!(p.press(A, A, B), Action::Nothing, "one run at a time");
+        p.event(Event::BiosWorking(2, 5));
+        assert_eq!(p.value(Row::Bios), "2 / 5");
+        p.event(Event::Bios(Ok(crate::romm_bios::Report { downloaded: vec!["a.bin".into(), "b.bin".into(), "dc/dc_boot.bin".into()], already: 2, ..Default::default() })));
+        assert_eq!((p.busy, p.value(Row::Bios)), (None, String::new()));
+        assert_eq!(p.bios.lines, ["3 BIOS files downloaded."]);
+        p.press(A, A, B);
+        assert!(p.bios.lines.is_empty(), "a new run starts without the old line");
+        p.event(Event::Bios(Ok(crate::romm_bios::Report { already: 4, ..Default::default() })));
+        assert_eq!(p.bios.lines, ["All BIOS files are already on this Pocket."]);
+    }
+
+    #[test]
+    fn a_pairing_refused_the_bios_files_offers_to_pair_again() {
+        let mut p = RommPage::new(Some(account()), None, None);
+        p.sel = at(&p, Row::Bios);
+        p.press(A, A, B);
+        p.event(Event::Bios(Err(Failure::NoAccess)));
+        assert_eq!(p.value(Row::Bios), "Pair again");
+        assert_eq!(p.describe(Row::Bios), "Pair again by QR code to download BIOS files (RomM 5.0 and newer).");
+        assert_eq!(p.bios.lines, [crate::romm_bios::REFUSED]);
+        // A: the QR code pairing, which asks RomM for the BIOS files too.
+        assert_eq!(p.press(A, A, B), Action::StartPairing { server: "http://nas:8080".into() });
+        p.event(Event::Paired(Ok(account())));
+        assert_eq!(p.value(Row::Bios), "", "a new pairing is asked anew");
+        assert!(p.bios.lines.is_empty());
+        // Offline: the network's words, and the row stays a download.
+        p.sel = at(&p, Row::Bios);
+        p.busy = None;
+        p.press(A, A, B);
+        p.event(Event::Bios(Err(Failure::Unreachable)));
+        assert_eq!(p.bios.lines, [Failure::Unreachable.words()]);
+        assert_eq!(p.value(Row::Bios), "");
     }
 }

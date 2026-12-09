@@ -1981,7 +1981,7 @@ mod tests {
     fn every_kit_card_has_its_early_art() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut kit = std::collections::BTreeSet::new();
-        for (file, families) in [("scripts/image/pins.sh", &["SM8250", "H700", "SM8550", "SM4450"][..]), ("scripts/image/pins-rk3566.sh", &["RK3566"][..]), ("scripts/image/pins-rk3326.sh", &["RK3326"][..])] {
+        for (file, families) in [("scripts/image/pins.sh", &["SM8250", "H700", "SM8550", "SM4450"][..]), ("scripts/image/pins-rk3566.sh", &["RK3566"][..]), ("scripts/image/pins-rk3326.sh", &["RK3326"][..]), ("scripts/image/pins-rk3576.sh", &["RK3576"][..])] {
             let text = std::fs::read_to_string(root.join(file)).unwrap();
             for fam in families {
                 let start = text.find(&format!("\n{fam}_MODELS=\"")).unwrap_or_else(|| panic!("{fam}_MODELS in {file}")) + fam.len() + 10;

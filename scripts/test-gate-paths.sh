@@ -498,14 +498,14 @@ done
 # checks, and a red one turns the gate red. A non-text change pays none of it.
 for suite in where_states small_screen no_wifi_walk text_size; do [ -f "$T/tree/tests/$suite.rs" ] || { : >"$T/tree/tests/$suite.rs"; echo "$suite" >>"$T/lane-made"; }; done
 for changed_path in assets/i18n/de.tsv assets/i18n/es.tsv assets/i18n/pt.tsv assets/i18n/fr.tsv assets/i18n/it.tsv assets/i18n/zh.tsv \
-        docs/user/settings.md android/src/updates_page.rs src/android_handheld.rs src/app_settings_groups.rs src/update_page.rs \
+        docs/user/settings.md android/player/src/play_cards.rs src/android_handheld.rs src/app_settings_groups.rs src/update_page.rs \
         tests/i18n-states.txt src/app_where.rs src/text.rs assets/fonts/new.ttf src/font_style.rs src/kit.rs src/layouts.rs src/i18n.rs \
-        src/main.rs src/android_core_run.rs src/android_02_tests.rs assets/i18n/skip.txt docs/user/pictures/new.png \
+        src/main.rs src/android_core_run.rs src/android_player_tests.rs assets/i18n/skip.txt docs/user/pictures/new.png \
         src/settings_visibility_snapshot.rs; do
     printf '%s\n' "$changed_path" >"$T/tree/.gate-changed"
     : >"$T/cargo"; : >"$T/cargo.alllangs"
     GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || { echo "FAIL $changed_path gate"; cat "$T/out"; exit 1; }
-    case $changed_path in src/main.rs|src/android_core_run.rs|src/android_02_tests.rs|assets/i18n/skip.txt|docs/user/pictures/*|src/settings_visibility_snapshot.rs) want=0 ;; *) want=1 ;; esac
+    case $changed_path in src/main.rs|src/android_core_run.rs|src/android_player_tests.rs|assets/i18n/skip.txt|docs/user/pictures/*|src/settings_visibility_snapshot.rs) want=0 ;; *) want=1 ;; esac
     if grep -q -- '-- --ignored every_snapshot_state_names_the_page_it_painted every_state_renders_at_960x544_without_panicking' "$T/cargo"; then ran=1; else ran=0; fi
     [ "$ran" = "$want" ] || { echo "FAIL $changed_path: text lane ran=$ran (wanted $want)"; cat "$T/cargo"; exit 1; }
     if [ "$want" = 1 ]; then
@@ -594,7 +594,7 @@ for changed_path in tests/shelf_moves.rs tests/launch_frames.rs src/sleep.rs scr
     grep -q -- '--skip settings_first_frame_is_not_much_slower_than_the_next' "$T/cargo" || { echo "FAIL $changed_path: Settings time budget ran in merge gate"; cat "$T/cargo"; exit 1; }
     if grep -q timing_ "$T/cargo"; then echo "FAIL $changed_path: the merge gate ran the timing tier"; exit 1; fi
     grep -q -- '--lib --bins' "$T/cargo.quick" || { echo "FAIL $changed_path: the merge gate ran the matrices whole (no POCKETUI_TEST_QUICK)"; exit 1; }
-    grep -q -- '--skip android_eject_tests::the_way_back_hands_over_to_the_still_shelf_without_a_jump' "$T/cargo" || { echo "FAIL $changed_path: a nightly-only test ran"; cat "$T/cargo"; exit 1; }
+    grep -q -- '--skip search::tests::five_thousand_games_index_and_search_in_time' "$T/cargo" || { echo "FAIL $changed_path: a nightly-only test ran"; cat "$T/cargo"; exit 1; }
     pass=$((pass + 1))
     echo "ok $changed_path: no time budget, no timing tier, matrices as their sample"
 done
@@ -602,31 +602,30 @@ printf '%s\n' tests/shelf_moves.rs >"$T/tree/.gate-changed"; : >"$T/cargo"; : >"
 GATE_FULL=1 GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || { echo "FAIL GATE_FULL gate"; cat "$T/out"; exit 1; }
 [ ! -s "$T/cargo.quick" ] || { echo 'FAIL GATE_FULL=1 ran a matrix as its sample'; cat "$T/cargo.quick"; exit 1; }
 grep -q 'timing_ -- --ignored --test-threads=1' "$T/cargo" || { echo 'FAIL GATE_FULL=1 lost the timing tier'; exit 1; }
-if grep -q -- '--skip android_eject_tests::the_way_back' "$T/cargo"; then echo 'FAIL GATE_FULL=1 skipped a nightly-only test'; exit 1; fi
+if grep -q -- '--skip search::tests::five_thousand_games' "$T/cargo"; then echo 'FAIL GATE_FULL=1 skipped a nightly-only test'; exit 1; fi
 if grep -q -- '--skip settings_first_frame_is_not_much_slower_than_the_next' "$T/cargo"; then echo 'FAIL GATE_FULL=1 skipped Settings time budget'; exit 1; fi
 grep -q -- '^test --profile gate -q$' "$T/cargo" || { echo 'FAIL GATE_FULL=1 picked suites instead of running all'; cat "$T/cargo"; exit 1; }
 rm "$T/tree/tests/shelf_moves.rs" "$T/tree/tests/launch_frames.rs" "$T/tree/tests/user_journeys.rs" "$T/tree/tests/settings_open.rs"
 pass=$((pass + 1))
 echo 'ok GATE_FULL=1 runs the budgets, the timing tier, the whole matrices and the nightly-only tests'
-# The Android page tests (android_02_tests, android_eject_tests) run when the change can reach them: Android sources, text,
+# The Android player tests (android_player_tests) run when the change can reach them: Android sources, text,
 # translations, fonts, assets, or a library module they use. Otherwise they wait for the nightly run; the filter names them.
-mkdir -p "$T/tree/android/src"
-printf 'use pocket_ui::eject::Case;\n' >"$T/tree/src/android_02_tests.rs"
-: >"$T/tree/src/eject.rs"; : >"$T/tree/src/sleep.rs"; : >"$T/tree/src/hostsys.rs"; : >"$T/tree/android/src/ui.rs"
-for changed_path in src/sleep.rs src/eject.rs src/hostsys.rs android/src/ui.rs src/android_core_run.rs src/text.rs assets/i18n/de.tsv assets/consoles/new.png docs/DEVELOPING.md+src/sleep.rs; do
+mkdir -p "$T/tree/android/player/src"
+printf 'use pocket_ui::eject::Case;\n' >"$T/tree/src/android_player_tests.rs"
+: >"$T/tree/src/eject.rs"; : >"$T/tree/src/sleep.rs"; : >"$T/tree/src/hostsys.rs"; : >"$T/tree/android/player/src/play_cards.rs"
+for changed_path in src/sleep.rs src/eject.rs src/hostsys.rs android/player/src/play_cards.rs src/android_core_run.rs src/text.rs assets/i18n/de.tsv assets/consoles/new.png docs/DEVELOPING.md+src/sleep.rs; do
     case $changed_path in docs/DEVELOPING.md+src/sleep.rs) printf 'docs/DEVELOPING.md\nsrc/sleep.rs\n' >"$T/tree/.gate-changed" ;; *) printf '%s\n' "$changed_path" >"$T/tree/.gate-changed" ;; esac
     : >"$T/cargo"
     GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || { echo "FAIL $changed_path gate"; cat "$T/out"; exit 1; }
-    if grep -q -- '--skip android_02_tests::' "$T/cargo"; then skipped=1; else skipped=0; fi
+    if grep -q -- '--skip android_player_tests::' "$T/cargo"; then skipped=1; else skipped=0; fi
     case $changed_path in src/sleep.rs|src/hostsys.rs|docs/DEVELOPING.md+src/sleep.rs) want=1 ;; *) want=0 ;; esac
     [ "$skipped" = "$want" ] || { echo "FAIL Android page tests skipped=$skipped for $changed_path (wanted $want)"; cat "$T/cargo"; exit 1; }
-    if [ "$skipped" = 1 ]; then grep -q -- '--skip android_eject_tests::' "$T/cargo" || { echo "FAIL $changed_path: android_eject_tests still run"; exit 1; }; fi
     pass=$((pass + 1))
     echo "ok Android page tests skipped=$skipped for $changed_path"
 done
 # A translation line reaches the Android pages only when its English text is drawn from a source they use (placeholders are
 # cut out; anything unclear counts). Without the list of lines (a gate without git, an old caller) every translation counts.
-printf 'tr("Help")\n' >"$T/tree/android/src/ui.rs"; printf 'tr("Deploying {} saves")\n' >"$T/tree/src/eject.rs"; printf 'tr("Only on the Linux shelf")\n' >"$T/tree/src/sleep.rs"
+printf 'tr("Help")\n' >"$T/tree/android/player/src/play_cards.rs"; printf 'tr("Deploying {} saves")\n' >"$T/tree/src/eject.rs"; printf 'tr("Only on the Linux shelf")\n' >"$T/tree/src/sleep.rs"
 printf 'assets/i18n/de.tsv\n' >"$T/tree/.gate-changed"
 for case_keys in 'Help:1' 'Deploying {n} saves:1' 'Only on the Linux shelf:0' 'Only on the Linux shelf|Help:1' 'Ab:1' '-:1' 'none:unknown'; do
     keys=${case_keys%:*}; want=${case_keys##*:}
@@ -634,7 +633,7 @@ for case_keys in 'Help:1' 'Deploying {n} saves:1' 'Only on the Linux shelf:0' 'O
     [ "$keys" = none ] || printf '%s\n' "$keys" | tr '|' '\n' >"$T/tree/.gate-i18n-changed"
     : >"$T/cargo"
     GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || { echo "FAIL translation gate"; cat "$T/out"; exit 1; }
-    if grep -q -- '--skip android_02_tests::' "$T/cargo"; then skipped=1; else skipped=0; fi
+    if grep -q -- '--skip android_player_tests::' "$T/cargo"; then skipped=1; else skipped=0; fi
     [ "$want" = unknown ] && want=1 skipped_expect=0 || skipped_expect=$((1 - want))
     [ "$want" = 1 ] && skipped_expect=0
     [ "$skipped" = "$skipped_expect" ] || { echo "FAIL translation line '$keys': Android skipped=$skipped (wanted $skipped_expect)"; cat "$T/cargo"; exit 1; }

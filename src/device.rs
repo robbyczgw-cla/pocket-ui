@@ -104,6 +104,7 @@ impl Model {
             Model::RgDsPlus => "Anbernic RG DS Plus",
             Model::RgRotate => "Anbernic RG Rotate",
             Model::Rg556 => "Anbernic RG556",
+            Model::RgVitaPro => "Anbernic RG Vita Pro",
             #[cfg(feature = "brick")] Model::Brick(b) => b.name(),
         }
     }
@@ -123,6 +124,8 @@ impl Model {
             // 3.5" IPS at 720x720 (Anbernic's specification; 0.45" smaller than the CubeXX's 3.95" of the same resolution).
             Model::RgRotate => 3.5,
             Model::Rg556 => 5.48,
+            // 5.46" at 1920x1080 (Anbernic's specification): 403 px an inch, finer than the RG556's.
+            Model::RgVitaPro => 5.46,
             // Each of its two screens: 4.3" at 1024x768 (11.7 px a millimetre, coarser than the Brick: the design's sizes).
             Model::RgDsPlus => 4.3,
             Model::H700(b) | Model::Rk3566(b) | Model::Rk3326(b) => return board_inches(b.key),
@@ -140,7 +143,8 @@ impl Model {
             Model::H700(b) | Model::Rk3566(b) | Model::Rk3326(b) => b.screen,
             #[cfg(feature = "brick")] Model::Brick(b) => b.screen(),
             // The RG556's panel is 1080x1920 portrait; sway turns it (fbcon=rotate:1, ROCKNIX's 111-sway-init).
-            Model::Pocket5 | Model::Flip2 | Model::Pocket6 | Model::Odin2 | Model::Odin2Mini | Model::Odin2Portal | Model::Rg556 => (1920, 1080),
+            // The RG Vita Pro's likewise: 1080x1920 with `rotation = <270>` in ROCKNIX's tree (`rocknix,generic-dsi`).
+            Model::Pocket5 | Model::Flip2 | Model::Pocket6 | Model::Odin2 | Model::Odin2Mini | Model::Odin2Portal | Model::Rg556 | Model::RgVitaPro => (1920, 1080),
         }
     }
 
@@ -257,6 +261,7 @@ impl Model {
             Model::RgDsPlus => "rgdsplus",
             Model::RgRotate => "rgrotate",
             Model::Rg556 => "rg556",
+            Model::RgVitaPro => "rg-vita-pro",
             #[cfg(feature = "brick")] Model::Brick(b) => b.key(),
         }
     }
@@ -302,15 +307,16 @@ impl Device {
     }
 
 
-    /// A fan the system can run. None on the H700 handhelds and the RG DS Plus: the fan page says so instead of offering a fan.
+    /// A fan the system can run. None on the H700 handhelds and the RG DS Plus, nor on the RG Vita Pro (no fan node in ROCKNIX's
+    /// RK3576 tree): the fan page says so instead of offering a fan.
     #[cfg(not(feature = "brick"))]
     pub fn has_fan(&self) -> bool {
-        !self.model.is_some_and(|m| m.small_chip() || m == Model::RgRotate)
+        !self.model.is_some_and(|m| m.small_chip() || m == Model::RgRotate || m == Model::RgVitaPro)
     }
 
     #[cfg(feature = "brick")]
     pub fn has_fan(&self) -> bool {
-        !self.model.is_some_and(|m| m.small_chip() || m == Model::RgRotate || { #[cfg(feature = "brick")] { matches!(m, Model::Brick(_)) } #[cfg(not(feature = "brick"))] { false } })
+        !self.model.is_some_and(|m| m.small_chip() || m == Model::RgRotate || m == Model::RgVitaPro || { #[cfg(feature = "brick")] { matches!(m, Model::Brick(_)) } #[cfg(not(feature = "brick"))] { false } })
     }
 
     /// A touch screen. None on the H700 handhelds (the kernel has no touch driver there) and the R36S (no touch panel).
@@ -327,10 +333,10 @@ impl Device {
     /// A second card slot, for a games card ROCKNIX reads by itself: every H700 handheld has one (TF2; every H700 device
     /// tree in ROCKNIX's image has `mmc@4020000` and `mmc@4022000`, both with `cd-gpios`), and the RG DS Plus (two TF
     /// slots), the RK3326 rows (TF1 for the system, TF2 for games: each tree has two card controllers with card detect) and
-    /// the RK3566 rows with TF2 (`rk3566_second_card_slot`: the `rg*` rows, the MiniLoong Pocket 1, the X55). The SM8250 and SM8550 trees
-    /// have one card slot (`sdhc_2`).
+    /// the RK3566 rows with TF2 (`rk3566_second_card_slot`: the `rg*` rows, the MiniLoong Pocket 1, the X55), and the RG Vita Pro
+    /// (`sdmmc` and `sdio`, both TF slots with card detect in ROCKNIX's tree). The SM8250 and SM8550 trees have one card slot (`sdhc_2`).
     pub fn has_second_card_slot(&self) -> bool {
-        self.model.is_some_and(|m| m.is_h700() || m.is_rk3326() || m == Model::RgDsPlus || matches!(m, Model::Rk3566(b) if crate::device_model::rk3566_second_card_slot(b)))
+        self.model.is_some_and(|m| m.is_h700() || m.is_rk3326() || m == Model::RgDsPlus || m == Model::RgVitaPro || matches!(m, Model::Rk3566(b) if crate::device_model::rk3566_second_card_slot(b)))
     }
 
     /// The card's games folder shows up on Windows and macOS as it is: the TrimUI Brick's own FAT card. On the ROCKNIX
@@ -362,7 +368,7 @@ impl Device {
     /// boot menu and its "To start Android" note. Not on the Anbernic H700 and Rockchip boards (R36S hand test 20.11.2026
     /// #15a: the RK3326's syscon reboot-mode knows "bootloader", and the menu offered Android there), nor on the Brick.
     pub fn android_beside(&self) -> bool {
-        !matches!(self.model, Some(Model::H700(_) | Model::Rk3566(_) | Model::Rk3326(_) | Model::RgRotate | Model::Rg556))
+        !matches!(self.model, Some(Model::H700(_) | Model::Rk3566(_) | Model::Rk3326(_) | Model::RgRotate | Model::Rg556 | Model::RgVitaPro))
             && !{ #[cfg(feature = "brick")] { matches!(self.model, Some(Model::Brick(_))) } #[cfg(not(feature = "brick"))] { false } }
     }
 
@@ -444,7 +450,7 @@ impl Device {
     pub fn prompt_style(&self) -> crate::button_prompts::PromptStyle {
         use crate::button_prompts::PromptStyle;
         match self.model {
-            Some(Model::H700(_) | Model::Rk3566(_) | Model::Rk3326(_) | Model::RgDsPlus | Model::RgRotate | Model::Rg556) | None => PromptStyle::Nintendo,
+            Some(Model::H700(_) | Model::Rk3566(_) | Model::Rk3326(_) | Model::RgDsPlus | Model::RgRotate | Model::Rg556 | Model::RgVitaPro) | None => PromptStyle::Nintendo,
             Some(_) => PromptStyle::Xbox,
         }
     }
@@ -533,6 +539,8 @@ pub fn identify(model: &str, compatible: &[u8]) -> Device {
             "ayn,odin2mini" => Some(Model::Odin2Mini),
             "ayn,odin2portal" => Some(Model::Odin2Portal),
             "anbernic,rg-ds-plus" => Some(Model::RgDsPlus),
+            // ROCKNIX's `rk3576-anbernic-rg-vita-pro.dts`: model "Anbernic RG Vita Pro".
+            "anbernic,rg-vita-pro" => Some(Model::RgVitaPro),
             _ => None,
         })
         .or_else(|| {
@@ -556,6 +564,7 @@ pub fn identify(model: &str, compatible: &[u8]) -> Device {
         "Anbernic RG Rotate" => Some(Model::RgRotate),
         // A device tree of our own for the RG556, once there is one (today: the stock one, `rg556_on_stock_tree`).
         "Anbernic RG556" => Some(Model::Rg556),
+        "Anbernic RG Vita Pro" => Some(Model::RgVitaPro),
         other => h700_board(other, &[]).map(Model::H700).or_else(|| rk3566_board(other, &[]).map(Model::Rk3566)).or_else(|| rk3326_board(other, &[]).map(Model::Rk3326)),
     });
     let panel = if model.ends_with(" Visionox") { Panel::Visionox } else { Panel::Original };
@@ -570,7 +579,7 @@ pub fn from_override(v: &str) -> Device {
         Some(k) => (k, Panel::Visionox),
         None => (lower.as_str(), Panel::Original),
     };
-    match [Model::PocketClassic, Model::MiniV2, Model::MiniV1, Model::Pocket5, Model::Flip2, Model::Pocket6, Model::Nova, Model::Odin2, Model::Odin2Mini, Model::Odin2Portal, Model::RgDsPlus, Model::RgRotate, Model::Rg556]
+    match [Model::PocketClassic, Model::MiniV2, Model::MiniV1, Model::Pocket5, Model::Flip2, Model::Pocket6, Model::Nova, Model::Odin2, Model::Odin2Mini, Model::Odin2Portal, Model::RgDsPlus, Model::RgRotate, Model::Rg556, Model::RgVitaPro]
         .into_iter()
         .chain(H700_BOARDS.iter().map(Model::H700))
         .chain(RK3566_BOARDS.iter().map(Model::Rk3566))
@@ -754,9 +763,9 @@ pub fn hides_in(key: &str, sticks: bool, nextui_owned: bool, android: bool) -> b
     if android && ANDROID_HIDES.contains(&key) {
         return true;
     }
-    // Settings → View (handheld or Mobile), System → Home app, System → Android extras, System → Save backup, System → Run in
+    // System → Home app, System → Android extras, System → Save backup, System → Run in
     // background and Games → Ports & apps are Android's alone.
-    if key == "android_view" || key == "android_games" || key == "android_home" || key == "android_extras" || key == "android_saves" || key == "android_background" || key == "android_licences" {
+    if key == "android_games" || key == "android_home" || key == "android_extras" || key == "android_saves" || key == "android_background" || key == "android_licences" {
         return !android;
     }
     // Settings → System → Back to EmulationStation is dArkOS's alone (src/darkos.rs).
@@ -897,8 +906,8 @@ mod tests {
         for key in ["radios", "sleep", "updates", "gamelist", "backup"] {
             assert!(!super::hides_in(key, true, false, false), "{key} on Linux");
         }
-        assert!(super::hides_in("android_view", true, false, false), "no View row on Linux");
-        assert!(!super::hides_in("android_view", true, false, true), "the View row on Android");
+        assert!(super::hides_in("android_home", true, false, false), "no Home app row on Linux");
+        assert!(!super::hides_in("android_home", true, false, true), "the Home app row on Android");
         assert!(super::hides_in("android_home", true, false, false), "no Home app row on Linux: pocket-ui OS is the home");
         assert!(!super::hides_in("android_home", true, false, true), "the Home app row on Android");
         assert!(super::hides_in("android_extras", true, false, false) && !super::hides_in("android_extras", true, false, true), "Android extras: Android only");
@@ -1412,6 +1421,10 @@ mod tests {
         let want: Vec<String> = RK3326_BOARDS.iter().map(|b| b.name.to_string()).collect();
         assert_eq!(list(install, "MODELS_RK3326="), want, "deploy/package/install.sh MODELS_RK3326");
         assert_eq!(list(hook, "pu_rk3326_models="), want, "deploy/fat/mount-storage.sh.in pu_rk3326_models");
+        // RK3576: the RG Vita Pro, its image's only handheld.
+        let want = vec![Model::RgVitaPro.name().to_string()];
+        assert_eq!(list(install, "MODELS_RK3576="), want, "deploy/package/install.sh MODELS_RK3576");
+        assert_eq!(list(hook, "pu_rk3576_models="), want, "deploy/fat/mount-storage.sh.in pu_rk3576_models");
     }
 
     /// ROCKNIX's R36S tree (`rk3326-gameconsole-r36s.dts`, tag 20261001), which the RK3326 card boots by name: the R36S
@@ -1443,6 +1456,38 @@ mod tests {
         }
         // dArkOS's R36S row stays the port's (an H700-shaped row, found by start.sh), not this one.
         assert_ne!(from_override("darkos-r36s").model, Some(m));
+    }
+
+    /// ROCKNIX's RG Vita Pro tree (`rk3576-anbernic-rg-vita-pro.dts`, 20261101, read from the RK3576 card's FAT), the only one of
+    /// its RK3576 image: the profile with what a player notices (1920x1080 on a 5.46" panel, so type comes out at the same
+    /// millimetres as elsewhere; two sticks with lights, two card slots, touch, Wi-Fi, no fan page, plain letters, HOME as the
+    /// pause key, no Android boot entry in the power menu) and the full games of a big chip; another RK3576 board stays unknown.
+    #[test]
+    fn the_rg_vita_pro_is_told_by_rocknix_tree_and_says_what_it_has() {
+        let d = identify("Anbernic RG Vita Pro\0", b"anbernic,rg-vita-pro\0rockchip,rk3576\0");
+        assert_eq!(d.model, Some(Model::RgVitaPro));
+        assert_eq!(identify("Anbernic RG Vita Pro\0", b"").model, Some(Model::RgVitaPro), "the model alone says the same");
+        assert_eq!(identify("", b"anbernic,rg-vita-pro\0rockchip,rk3576\0").model, Some(Model::RgVitaPro), "the compatible alone too");
+        assert_eq!(from_override("rg-vita-pro").model, Some(Model::RgVitaPro));
+        let m = Model::RgVitaPro;
+        assert!(!m.small_chip() && !m.h700_class() && !m.is_rk3566() && !m.large_audio_quantum());
+        assert!(d.experimental() && !m.beta() && !m.played_on() && !d.screen_off_only() && !d.is_sm8550());
+        assert_eq!(d.screen(), (1920, 1080));
+        let ppmm = 1920f32.hypot(1080.0) / (5.46 * 25.4);
+        assert!((ppmm - 15.9).abs() < 0.1, "{ppmm} px a millimetre");
+        assert_eq!(m.panel_inches(), Some(5.46));
+        assert!(d.has_sticks() && d.offers_stick_lights() && d.has_second_card_slot() && d.has_touch() && d.has_wifi());
+        assert!(!d.has_fan() && !d.has_lid() && !d.rocknix_fan() && !d.android_beside());
+        assert_eq!(d.prompt_style(), crate::button_prompts::PromptStyle::Nintendo);
+        assert_eq!(pause_key_for(Some(m)), "HOME");
+        assert_eq!(d.about_line().as_deref(), Some("Anbernic RG Vita Pro (experimental)"));
+        assert_eq!(m.key(), "rg-vita-pro");
+        for (model, compatible) in [
+            ("Rockchip RK3576 EVB\0", &b"rockchip,rk3576-evb1-v10\0rockchip,rk3576\0"[..]),
+            ("Anbernic RG Vita\0", b"anbernic,rg-vita\0sprd,ums512\0"),
+        ] {
+            assert_eq!(identify(model, compatible).model, None, "{model}");
+        }
     }
 
     /// The handhelds of ROCKNIX's RK3326 image b (pins-rk3326.sh, docs/SD-IMAGE-RK3326.md): each card boots its model's tree by
@@ -1521,6 +1566,7 @@ pub fn pause_key() -> &'static str {
 /// - The dArkOS port (`darkos::BOARDS`, H700-shaped rows): F (BTN_MODE of `retrogame_joypad`) on the RG353M/V, RG503 and
 ///   MiniLoong; on the RK3326's `GO-Super Gamepad` FN (708) on the R36S family and R3 (707, dArkOS's own hotkey) on the
 ///   others (`darkos::pad_button`).
+/// - RG Vita Pro: HOME, the tree's `adc-keys-home` (InputPlumber's F1, `pad::linux` makes it HOME), and its BTN_MODE key.
 /// - HOME everywhere else: the Retroid and AYN pads print it, and it stays where the key isn't known yet (RG556, RG Rotate,
 ///   dArkOS's RK2023 and generic row, an unknown handheld).
 pub fn pause_key_for(model: Option<Model>) -> &'static str {

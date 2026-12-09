@@ -485,7 +485,11 @@ impl App {
         let (g1, g2) = (pocket_ui::type_scale::grow(38), pocket_ui::type_scale::grow(28));
         let fixed = |font: u32| inner + 44 + 20 + 34 + 30 + inner - 10 + g1 + g2 + pocket_ui::type_scale::grow(font);
         let (mut font, mut lines) = (30u32, Vec::new());
-        for f in [30u32, 27, 24] {
+        // In Large the biggest size that keeps the paragraph whole, a pixel at a time: with three steps a long one fell
+        // from 30 to 24 and painted no larger than in Normal.
+        let large = pocket_ui::type_scale::get() == pocket_ui::type_scale::TextSize::Large;
+        let sizes: &[u32] = if large { &[30, 29, 28, 27, 26, 25, 24] } else { &[30, 27, 24] };
+        for &f in sizes {
             font = f;
             lines = self.text.wrap_prose(Face::Body, f, &s.about, w - 2 * inner);
             let step = pocket_ui::type_scale::line(f, 12);

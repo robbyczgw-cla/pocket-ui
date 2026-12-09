@@ -343,6 +343,8 @@ pub fn frame_value(v: &crate::video::VideoSettings) -> &'static str {
         FrameMode::Studio => "studio",
         FrameMode::PortableTv => "portable-tv",
         FrameMode::Woodgrain => "woodgrain",
+        FrameMode::Console => "console",
+        FrameMode::PictureFirst => "picture-first",
     }
 }
 
@@ -585,6 +587,14 @@ fn turned(r: &Report) -> (u32, u32, f32) {
     (dw, dh, if aspect > 0.0 { aspect } else { dw.max(1) as f32 / dh.max(1) as f32 })
 }
 
+/// How many times the console's own lines a 3D core draws at. The DS's frame holds both screens (stacked: twice the lines, side by
+/// side: twice the width, plus any gap), so a screen's size is the smaller of the two ratios: DSperate at Resolution 2x hands over
+/// 512x768 stacked, which is 2x, not 4x.
+fn drawn_factor(system: &str, fw: u32, fh: u32, native: u32) -> f32 {
+    let lines = fh as f32 / native as f32;
+    if system == "nds" { lines.min(fw as f32 / 256.0) } else { lines }
+}
+
 fn source_stage(r: &Report, known: &Known) -> Stage {
     let s = &r.source;
     let (fw, fh) = if s.frame_w > 0 { (s.frame_w, s.frame_h) } else { (s.base_w, s.base_h) };
@@ -593,9 +603,13 @@ fn source_stage(r: &Report, known: &Known) -> Stage {
     } else {
         known.system_name.clone()
     };
-    if s.hw {
+    // DSperate's 3D resolution (Options → Picture → Resolution) comes as a software frame of both screens at 2x or 3x: drawn
+    // larger than the DS did, as a hardware core's is.
+    // melonDS DS's software frames are 1x whatever their size (its hybrid layout is 768x384 at the DS's own size).
+    let ds_scaled = r.system == "nds" && r.core == "DSperate" && native_lines(&r.system).is_some_and(|n| drawn_factor(&r.system, fw, fh, n) >= 1.5);
+    if s.hw || ds_scaled {
         if let Some(native) = native_lines(&r.system) {
-            let factor = fh as f32 / native as f32;
+            let factor = drawn_factor(&r.system, fw, fh, native);
             let value = format!("{fw}×{fh} · {}", hz(s.fps));
             if factor >= 1.5 {
                 let x = if (factor - factor.round()).abs() < 0.05 {
@@ -876,6 +890,7 @@ fn frame_name(frame: &str) -> Option<&'static str> {
         "glow" => Some("Glow frame"),
         "brick" | "pocket" | "clamshell" | "wide" | "twin" | "gloss" => Some("Handheld frame"),
         "studio" | "portable-tv" | "woodgrain" => Some("TV frame"),
+        "console" | "picture-first" => Some("Console frame"),
         _ => None,
     }
 }
@@ -1654,6 +1669,36 @@ mod tests {
         assert_eq!(path(&r2, &k).stages[1].grade, Grade::Pristine);
         (r2.source.frame_w, r2.source.frame_h) = (160, 120);
         assert_eq!(path(&r2, &k).stages[1].grade, Grade::Compromised);
+    }
+
+    /// melonDS DS's OpenGL renderer at 2x (a renderer saved on the Emulator page before it was hidden): both screens in one
+    /// frame at twice the DS's size, whichever way they are arranged, read as 2x of a screen's 192 lines (768 stacked lines
+    /// are not 4x).
+    #[test]
+    fn ds_frames_count_one_screen_s_lines() {
+        let (mut r, mut k) = demo("n64").unwrap();
+        r.system = "nds".into();
+        k.system_name = "Nintendo DS".into();
+        for (w, h) in [(512, 768), (1024, 384), (512, 384)] {
+            (r.source.frame_w, r.source.frame_h) = (w, h);
+            let p = path(&r, &k);
+            assert_eq!(p.stages[1].grade, Grade::Enhanced, "{w}x{h}");
+            assert_eq!(p.stages[1].line, "Drawn at 2× the Nintendo DS's 192 lines.", "{w}x{h}");
+        }
+        // The DS's own size (both screens stacked, 256x384): native.
+        (r.source.frame_w, r.source.frame_h) = (256, 384);
+        assert_eq!(path(&r, &k).stages[1].grade, Grade::Pristine);
+        // DSperate at 3x: a software frame (its GPU raster's 3D merged with the 2D layers on the CPU), Enhanced all the same.
+        r.source.hw = false;
+        r.core = "DSperate".into();
+        (r.source.frame_w, r.source.frame_h) = (768, 1152);
+        assert_eq!(path(&r, &k).stages[1].line, "Drawn at 3× the Nintendo DS's 192 lines.");
+        (r.source.frame_w, r.source.frame_h) = (256, 384);
+        assert_eq!(path(&r, &k).stages[1].grade, Grade::Pristine, "DSperate at 1x: the DS's own picture");
+        // melonDS DS's hybrid layout in software: 768x384 at the DS's own size, not 2x.
+        r.core = "melonDS DS".into();
+        (r.source.frame_w, r.source.frame_h) = (768, 384);
+        assert_eq!(path(&r, &k).stages[1].grade, Grade::Pristine, "melonDS's hybrid layout is 1x");
     }
 
     #[test]

@@ -192,6 +192,137 @@ impl Index {
     }
 }
 
+/// A smart shelf's name as its plate, title, case and spine get it. Every one of them translates what it gets (the case
+/// through `media::printed_title`), so a name the Lens made for the shelf's own picks (`Index::suggest_name`, kept as
+/// `Prefs::add_shelf` stores it: maybe cut to `SHELF_NAME_MAX`, maybe with a number, "Racing 2") goes as it is, in
+/// English, and reads in the interface's language everywhere alike; cut, it goes whole. A name the player typed reads
+/// as typed: when the table would translate it ("Racing" on a PS2 shelf) it goes marked (`i18n::as_typed`).
+/// `suggested` is this device's Lens name for the shelf's picks; it depends on the library (a value no game here has is
+/// left out), so a name also has to be put together as the synced picks say (`parts_fit`), which every device reads
+/// the same: "Racing" typed on a PS2-and-Racing shelf stays typed on a device without PS2 games. Before the index is
+/// built (`suggested` None) the picks alone decide. Only the painted line changes: `curator.json` and Pocket Sync keep
+/// the stored name.
+pub fn shelf_shown_name(name: &str, lens: &Lens, suggested: Option<&str>) -> String {
+    let (base, number) = split_number(name);
+    let tries = [(base, number), (name, "")];
+    let tries = if number.is_empty() { &tries[1..] } else { &tries[..] };
+    for &(base, number) in tries {
+        // The suggestion is whole; a stored name may be cut.
+        let ours = match suggested {
+            Some(suggested) => made_by_lens(base, suggested).map(|ours| (ours, false)),
+            None => Some((base, base.chars().count() >= super::prefs::SHELF_NAME_MAX)),
+        };
+        if let Some((ours, _)) = ours.filter(|&(ours, cut)| parts_fit(ours, lens, cut)) {
+            let ours = format!("{ours}{number}");
+            // A game called so (`i18n::learn_names`): the heading's painter keeps it, so the case does too.
+            return if crate::i18n::is_name(&ours) { crate::i18n::as_typed(&ours) } else { ours };
+        }
+    }
+    if table_changes(name) { crate::i18n::as_typed(name) } else { name.to_string() }
+}
+
+/// Whether a name is put together as `suggest_name` puts the picks of `lens` together, as far as the picks alone say:
+/// one " · " part for each facet picked in (up to three, "…" after them when there are more; "All games" for none),
+/// and in each part as many " or " words as its facet's picks make (`pick_count`). A name `cut` to `SHELF_NAME_MAX` may
+/// lack its last parts, and its last part may be cut.
+fn parts_fit(name: &str, lens: &Lens, cut: bool) -> bool {
+    let picked: Vec<(Facet, usize)> = Facet::ALL.iter().map(|&f| (f, lens.keys(f).len())).filter(|&(_, n)| n > 0).collect();
+    let more = name.ends_with(" …");
+    let parts: Vec<&str> = name.trim_end_matches(" …").split(" · ").collect();
+    if picked.is_empty() {
+        return parts.len() == 1 && !more;
+    }
+    let want = picked.len().min(3);
+    let whole = match cut {
+        true if parts.len() <= want => parts.len() - 1,
+        false if parts.len() == want && more == (picked.len() > 3) => parts.len(),
+        _ => return false,
+    };
+    parts.iter().zip(&picked).take(whole).all(|(part, &(facet, _))| part_fits(part, lens, facet))
+}
+
+/// Whether a part of a name has the words `suggest_name` makes of a facet's picks: as many (`pick_count`), and for a
+/// Length or Rating range the range itself ("under 15 hours", "rated 4 and up"), which the picks alone say.
+fn part_fits(part: &str, lens: &Lens, facet: Facet) -> bool {
+    let words: Vec<&str> = part.split(" or ").collect();
+    if words.len() != pick_count(lens, facet) {
+        return false;
+    }
+    let keys: Vec<&str> = lens.keys(facet).iter().map(String::as_str).collect();
+    let range = match facet {
+        Facet::Length => length_range(&keys),
+        Facet::Rating => rating_range(&keys),
+        _ => None,
+    };
+    range.is_none_or(|r| words[0].to_lowercase() == r.to_lowercase())
+}
+
+/// How many " or " words `suggest_name` makes of a facet's picks when this device has every one of them: one each, but
+/// neighbouring Lengths and Ratings as one range ("under 15 hours", "rated 4 and up"), with "endless" and "not rated"
+/// after it. The same on every device: these come from the picks alone.
+fn pick_count(lens: &Lens, facet: Facet) -> usize {
+    let keys: Vec<&str> = lens.keys(facet).iter().map(String::as_str).collect();
+    match facet {
+        Facet::Length if length_range(&keys).is_some() => 1 + usize::from(keys.contains(&"length-endless")),
+        Facet::Rating if rating_range(&keys).is_some() => 1 + usize::from(keys.contains(&"unrated")),
+        _ => keys.len(),
+    }
+}
+
+/// "Racing 2" as ("Racing", " 2"): the number `Prefs::add_shelf` puts after a name already taken.
+fn split_number(name: &str) -> (&str, &str) {
+    match name.rsplit_once(' ') {
+        Some((base, n)) if !base.trim().is_empty() && n.parse::<u32>().is_ok_and(|n| n >= 2) => (base, &name[base.len()..]),
+        _ => (name, ""),
+    }
+}
+
+/// The Lens's wording that `name` is, when it is its suggestion for the shelf's picks: the whole suggestion when the
+/// stored name is its first `SHELF_NAME_MAX` characters, else `name`. The same words in another order count too: a
+/// library with other genre counts lists a facet's picks in another order ("Racing or Platformer").
+fn made_by_lens<'a>(name: &'a str, suggested: &'a str) -> Option<&'a str> {
+    let cut = suggested.char_indices().nth(super::prefs::SHELF_NAME_MAX).map_or(suggested, |(at, _)| &suggested[..at]);
+    if name.trim_end() == cut.trim_end() {
+        return Some(suggested);
+    }
+    // The same words with the same marks between them are as long.
+    if name.len() != suggested.len() {
+        return None;
+    }
+    let words = |s: &str| {
+        let mut w: Vec<String> = s.trim_end_matches(" …").split(" · ").flat_map(|p| p.split(" or ")).map(str::to_lowercase).collect();
+        w.sort_unstable();
+        w
+    };
+    (words(name) == words(suggested)).then_some(name)
+}
+
+/// Whether the interface's table would change `name` (a whole entry or a pattern's parts), asked once per name and
+/// language: the plate, the title and the case ask it in every frame, and the patterns are slow to run.
+fn table_changes(name: &str) -> bool {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::hash::{Hash, Hasher};
+    thread_local! {
+        static SEEN: RefCell<HashMap<(crate::i18n::Lang, u64), bool>> = RefCell::new(HashMap::new());
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut h);
+    let key = (crate::i18n::current(), h.finish());
+    if let Some(known) = SEEN.with(|s| s.borrow().get(&key).copied()) {
+        return known;
+    }
+    let changes = crate::i18n::tr(name) != name;
+    SEEN.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.len() >= 64 {
+            s.clear();
+        }
+        s.insert(key, changes);
+    });
+    changes
+}
+
 /// Two or more ratings picked from 5 stars down without a gap ("Not rated" aside) as one: "rated 4 and up". None
 /// otherwise.
 pub fn rating_range(keys: &[&str]) -> Option<String> {

@@ -675,7 +675,8 @@ pub static N3DS: Table = Table {
 /// Xbox: hakuX in RetroArch (`hakux.rs`). Both rows are pocket-ui's own per-game keys in system.cfg, written into RetroArch's
 /// appendconfig and the core's options at every start; the Xbox default is the same key without a game (`xbox.<key>`) or the
 /// first choice. The core reads its resolution once before the console boots, and RetroArch has no command for the picture
-/// size, so both apply at the next start (`Live::NextStart`: a restart would lose the game, there are no save states yet).
+/// size, so both apply at the next start (`Live::NextStart`: a restart would lose the game). "Save states" (off unless the
+/// player turns it on) decides at the start whether Save, Load and Continue are there (`hakux::prepare`).
 pub static XBOX: Table = Table {
     title: "hakuX",
     platform: "xbox",
@@ -694,6 +695,15 @@ pub static XBOX: Table = Table {
             store: Store::Es(crate::hakux::SCALING_KEY),
             ini: (BaseFile::SystemCfg, "", crate::hakux::SCALING_KEY),
             choices: &[c("Aspect", "aspect", "aspect"), c("Fullscreen", "fullscreen", "fullscreen"), c("Integer", "integer", "integer")],
+            live: Live::NextStart,
+        },
+        // Off by default: the core's states are a beta (`hakux::states_for`, docs/XBOX.md "Save states").
+        Setting {
+            name: "Save states",
+            desc: "Experimental. Save, Load and Continue where you quit, through the Xbox emulator's new save states. A save can take up to a minute. Keep saving in the game too. Takes effect the next time the game starts.",
+            store: Store::Es(crate::hakux::STATES_KEY),
+            ini: (BaseFile::SystemCfg, "", crate::hakux::STATES_KEY),
+            choices: &[c("Off", "off", "off"), c("On (experimental)", "on", "on")],
             live: Live::NextStart,
         },
         PERFORMANCE,
@@ -3932,9 +3942,9 @@ mod tests {
         assert_eq!(t.title, "hakuX");
         assert!(table(Emu::Hakux, "ps2").is_none());
         let names: Vec<&str> = t.settings.iter().map(|s| s.name).collect();
-        assert_eq!(names, ["Resolution", "Screen scaling", "Performance"]);
+        assert_eq!(names, ["Resolution", "Screen scaling", "Save states", "Performance"]);
         for s in t.settings.iter().filter(|s| s.name != "Performance") {
-            assert_eq!(s.live, Live::NextStart, "{}: no restart, the game has no state to come back to", s.name);
+            assert_eq!(s.live, Live::NextStart, "{}: no restart, the game may have no state to come back to", s.name);
             assert!(s.desc.contains("next time the game starts"), "{}: the row says when it applies", s.name);
         }
         // The first choice is the default: the labels are pocket-core's.
@@ -3943,6 +3953,8 @@ mod tests {
         assert_eq!(scaling.choices.iter().map(|c| c.label).collect::<Vec<_>>(), ["Aspect", "Fullscreen", "Integer"]);
         assert_eq!(t.settings[0].choices[0].stored, crate::hakux::DEFAULT_SCALE, "the first choice is the default (measured)");
         assert_eq!(t.settings[0].choices.iter().map(|c| c.stored).collect::<Vec<_>>().len(), 2);
+        // Save states are experimental: Off first, so a game nobody set has none.
+        assert_eq!(t.settings[2].choices[0].stored, "off");
     }
 
 

@@ -4,7 +4,7 @@
 //! 02.12.2026). Now only while Android has a service listening (TalkBack, Switch Access, a UI test's UiAutomation).
 
 fn frame_body() -> &'static str {
-    let player = include_str!("../android/src/player.rs");
+    let player = include_str!("../android/player/src/player.rs");
     let at = player.find("pub extern \"system\" fn Java_xyz_pocketui_app_PlayerActivity_nativeFrame(").expect("nativeFrame");
     let body = &player[at..];
     &body[..body.find("\n}\n").expect("its end")]
@@ -24,7 +24,7 @@ fn the_player_gathers_the_accessibility_tree_only_while_a_service_listens() {
     assert!(frame.contains(".filter(|_| !listening)") && frame.contains("p.semantics.clear();"));
 
     // The flag follows Android's AccessibilityManager from the Activity's start to its end, from any thread.
-    let player = include_str!("../android/src/player.rs");
+    let player = include_str!("../android/player/src/player.rs");
     let native = &player[player.find("fn Java_xyz_pocketui_app_PlayerActivity_nativeAccessibility(").expect("nativeAccessibility")..];
     let native = &native[..native.find("\n}\n").unwrap()];
     assert!(native.contains("ACCESSIBILITY.store(") && !native.contains("PLAYER.with"), "only an atomic, no GL-thread state:\n{native}");

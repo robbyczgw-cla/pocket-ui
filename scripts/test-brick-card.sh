@@ -8,9 +8,18 @@
 # What they cannot prove: anything about the real hardware (see the doc's "Only a real boot can answer").
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-fails=0
-ok() { echo "ok   $*"; }
-bad() { echo "FAIL $*"; fails=$((fails + 1)); }
+fails=0 checks=0 finished=0
+ok() { echo "ok   $*"; checks=$((checks + 1)); }
+bad() { echo "FAIL $*"; fails=$((fails + 1)); checks=$((checks + 1)); }
+# A run that ends before its last line (a command that ends the shell, a timeout's TERM) says so and fails: the cases it
+# never reached must not look passed. A full run takes about 20 minutes.
+on_exit() {
+  rc=$?
+  [ -z "${WORK:-}" ] || rm -rf "$WORK"
+  if [ "$finished" != 1 ]; then echo "test-brick-card: stopped early after $checks checks ($fails FAILED, exit $rc)"; exit 1; fi
+}
+trap on_exit EXIT
+trap 'exit 143' TERM INT HUP
 check() { if eval "$2"; then ok "$1"; else bad "$1: $2"; fi; }
 
 if python3 "$ROOT/scripts/test-brickpro.py"; then ok "Brick Pro identity and inputd suspend handshake"; else bad "Brick Pro regression tests"; fi
@@ -22,7 +31,7 @@ done
 if [ ! -f "$ROOT/scripts/brick-publish.sh" ]; then echo "skip: publish source sidecars (no scripts/brick-publish.sh in this tree)"
 elif python3 -I "$ROOT/scripts/test-brick-publish-sources.py"; then ok "source sidecars are separate and accessible with the matching release"; else bad "publish source sidecar regressions"; fi
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/brick-card-test.XXXXXX"); trap 'rm -rf "$WORK"' EXIT
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/brick-card-test.XXXXXX")
 
 # Exercise power loss with tiny program folders: no daemons, hardware or sleeps.
 # BRICK_BOOT_TESTS_ONLY=1 runs just this recovery suite while iterating.
@@ -271,6 +280,7 @@ delta_recovery_tests() {
 if [ "${BRICK_LICENCE_TESTS_ONLY:-0}" != 1 ] && [ "${BRICK_SLIDER_TESTS_ONLY:-0}" != 1 ]; then delta_recovery_tests; fi
 if [ "${BRICK_LICENCE_TESTS_ONLY:-0}" != 1 ] && [ "${BRICK_SLIDER_TESTS_ONLY:-0}" != 1 ]; then asset_recovery_tests; fi
 if [ "${BRICK_BOOT_TESTS_ONLY:-0}" = 1 ]; then
+  finished=1
   if [ "$fails" = 0 ]; then echo 'test-brick-card recovery: all passed'; else echo "test-brick-card recovery: $fails FAILED"; exit 1; fi
   exit 0
 fi
@@ -386,6 +396,7 @@ if [ "${BRICK_SLIDER_TESTS_ONLY:-0}" = 1 ]; then
       fi
     done
   done
+  finished=1
   [ "$fails" = 0 ] || exit 1
   echo 'test-brick-card slider: all passed'; exit 0
 fi
@@ -413,6 +424,7 @@ for SH in dash "busybox ash"; do
     '[ "$rc" = 124 ] && cmp -s "$src/ATTRIBUTION.txt" "$dst/ATTRIBUTION.txt" && grep -qx keep "$dst/player-note.txt"'
 done
 if [ "${BRICK_LICENCE_TESTS_ONLY:-0}" = 1 ]; then
+  finished=1
   [ "$fails" = 0 ] || exit 1
   echo 'test-brick-card licences: all passed'; exit 0
 fi
@@ -1308,6 +1320,8 @@ time.sleep(1)' "$PW/ev" "$@" & }
 import struct, sys, time
 f = open(sys.argv[1], "wb", buffering=0)
 f.write(struct.pack("qqHHi", 0, 0, 1, 116, 1)); time.sleep(2.5); f.write(struct.pack("qqHHi", 0, 0, 1, 116, 0)); time.sleep(0.5)' "$PW/ev2"
+  # The power off the hold started runs on (the game saves first): wait for it, 15 s at most, before reading its log.
+  i=0; while ! grep -q '^poweroff' "$PW/log" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.1; i=$((i + 1)); done
   check "the whole chain: hold, the game saves and ends, then power off" "grep -q 'game: saved' $PW/log && grep -q '^poweroff' $PW/log && [ \$(grep -n 'game: saved' $PW/log | cut -d: -f1) -lt \$(grep -n '^poweroff' $PW/log | head -1 | cut -d: -f1) ]"
   kill $WATCH 2>/dev/null; wait $WATCH 2>/dev/null
   unset BRICK_GAME_PIDFILE BRICK_SYSTEMCTL BRICK_POWER_LOG
@@ -1350,4 +1364,5 @@ else
 fi
 
 echo
-if [ "$fails" = 0 ]; then echo "test-brick-card: all passed"; else echo "test-brick-card: $fails FAILED"; exit 1; fi
+finished=1
+if [ "$fails" = 0 ]; then echo "test-brick-card: all passed ($checks checks)"; else echo "test-brick-card: $fails FAILED"; exit 1; fi

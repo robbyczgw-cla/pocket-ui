@@ -1210,7 +1210,7 @@ mod tests {
 
     #[test]
     fn android_counts_missed_refreshes_without_doubling_expensive_turns() {
-        let player = include_str!("../android/src/player.rs");
+        let player = include_str!("../android/player/src/player.rs");
         let paint = player.find("        self.paint();").unwrap();
         let work = player.find("let work_wall = call.elapsed().saturating_sub(clear_idle);").expect("Android measures whole play turn minus clear wait");
         let report = player.find("self.pacer.took(work_wall / ticks)").expect("Android reports the whole play turn");
@@ -1258,7 +1258,7 @@ mod tests {
     /// the core by the wall clock until 17.11.2026, pocket-core had its own until 18.11.2026; two clocks drifted apart).
     #[test]
     fn both_players_pace_with_this_module_and_no_clock_of_their_own() {
-        let players = [("src/bin/pocket_core.rs", include_str!("bin/pocket_core.rs")), ("android/src/player.rs", include_str!("../android/src/player.rs"))];
+        let players = [("src/bin/pocket_core.rs", include_str!("bin/pocket_core.rs")), ("android/player/src/player.rs", include_str!("../android/player/src/player.rs"))];
         for (name, src) in players {
             // Tests at the end of a file may name the old ways.
             let code = src.split("\n#[cfg(test)]").next().unwrap();
@@ -1684,7 +1684,7 @@ mod tests {
     /// rate every second and marks planned rests in its line.
     #[test]
     fn android_votes_the_core_rate_and_follows_the_panel() {
-        let player = include_str!("../android/src/player.rs");
+        let player = include_str!("../android/player/src/player.rs");
         assert!(player.contains("strings(\"requestFrameRate\"") && player.contains("vote_frame_rate(core.av.timing.fps)"));
         assert!(player.contains("self.fast_panel && self.rate_checked.elapsed() >= rate_every"));
         assert!(player.contains("Duration::from_millis(100)") && player.contains("rate_watch_until"), "read often right after a vote");

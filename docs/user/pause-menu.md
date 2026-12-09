@@ -295,11 +295,16 @@ what it was, as a change in Options does.
 ## Xbox
 
 Xbox games (`roms/xbox`, `.iso`) run in RetroArch with the hakuX core, which is experimental. The menu has Continue, Options
-(resolution and screen scaling, applied at the next start),
+(resolution, screen scaling and save states, applied at the next start),
 Quit, and says "No save states for Xbox games yet: save in the game before you quit." There is no
-Save, Load or Earlier: the core cannot save states yet. The Xbox's own saves in the game work, and they stay on the Pocket
-(not in `roms/xbox`). Quit closes the game cleanly; if it hangs, pocket-ui stops it after about 20 seconds. The Save and Load rows
-appear by themselves when a later core can save states. More in [Systems](systems.md#xbox).
+Save, Load or Earlier while save states are off, which is the default. The Xbox's own saves in the game work, and they stay on
+the Pocket (not in `roms/xbox`). Quit closes the game cleanly; if it hangs, pocket-ui stops it after about 20 seconds.
+
+**Save states (experimental):** turn them on for a game in Options → Save states. From its next start the menu has Save and
+Load with 8 slots, and Quit keeps where you were for Continue. Each save takes the whole console, so it can take up to a
+minute; after Quit the screen says it is still saving. If a save doesn't finish, your earlier one stays as it was. There is no
+"Before load" for Xbox games, and no save when the handheld goes to sleep. Keep saving in the game too: the game's own saves
+are the safe way. More in [Systems](systems.md#xbox).
 
 ## PSP on PPSSPP
 

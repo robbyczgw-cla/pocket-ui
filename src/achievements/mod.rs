@@ -16,6 +16,8 @@
 //! - [`cards`]: the unlock cards and notes a game shows (the Android player paints them; Linux's HUD has its own line).
 //! - [`chime`]: the unlock sound, mixed into the game's own sound when UI sounds are on.
 //!
+//! - [`rocknix`]: ROCKNIX's emulators (PS2, GameCube/Wii, PSP, RetroArch) get the same account through system.cfg,
+//!   softcore only (docs/user/achievements.md "In PS2 games").
 //! - [`hardcore`]: Hardcore, switched on Settings > RetroAchievements: no state loads, rewind, fast-forward or cheats,
 //!   Continue starts from the in-game save; softcore otherwise (docs/user/achievements.md "Hardcore").
 
@@ -26,7 +28,7 @@ pub mod cards;
 pub mod chime;
 pub mod consoles;
 pub mod ffi;
-// pocket-core's HUD side; Android's player has its own (android/src/achievements.rs).
+// pocket-core's HUD side; Android's player has its own (android/player/src/player_achievements.rs).
 #[cfg(not(target_os = "android"))]
 pub mod game;
 pub mod hardcore;
@@ -34,6 +36,9 @@ pub mod http;
 pub mod lookup;
 pub mod mastery;
 pub mod offline;
+// ROCKNIX's emulators (ARMSX2, Dolphin, PPSSPP, RetroArch) sign in with the same account through system.cfg.
+#[cfg(not(target_os = "android"))]
+pub mod rocknix;
 pub mod session;
 pub mod snapshot;
 

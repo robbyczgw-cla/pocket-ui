@@ -196,7 +196,9 @@ The profile is recomputed in the background after each session.
     - A toggles a value.
     - The header reads "37 games".
     - START shows the games.
-    - X saves the Lens as a smart shelf, with a suggested name such as "GBA · Action · short".
+    - X saves the Lens as a smart shelf, with a suggested name such as "GBA · Action · short". The name is stored in
+      English. While it is still the Lens's suggestion for the shelf's own filters, its plate, title, case and spine
+      show it in the interface's language; a name the player typed is painted as typed (`lens::shelf_shown_name`).
     - Y clears the facet.
     - B goes back.
 - **Game card (X).**
@@ -822,7 +824,12 @@ field" where a game shows its box art, and Favorites should show the games' pict
   (260 px high, centred; the line under the name takes two lines there):
   - **Curator**: the cover of the day's pick with "Today" under it, then a fan of up to three of the games waiting
     ("4 to rediscover": started, not finished, not played for 30 days; with none of those, "12 never played", the pick counted too, as the Lens's Played → Never counts),
-    each a little behind the one before. The line under the name: "Today: Super Metroid · Never played · you gave it
+    each a little behind the one before. Pick, fan and count take only the systems on the shelf (`Index::today_on`): a
+    system hidden in Settings › Games › Systems on the shelf adds nothing. So Home's count is the shelves' games, and
+    equals the Lens's Played → Never only while no system is hidden (the Lens, the smart shelves' and stickers' counts
+    and Rediscover go by the whole library). Games in the crate (Shelf space) still count. When the pick is the only
+    game waiting, its own caption says it ("Today · 1 never played"). After a system is hidden or shown, the panel
+    stays empty until the index made for it arrives (`CuratorUi::today_hidden`). The line under the name: "Today: Super Metroid · Never played · you gave it
     5 stars", the reason being Surprise me's (`surprise_reason`). A line too long for its room loses its last
     " · " parts first (`fit_parts`, two parts stay), then is cut with "…"; and before the pick's reason would go, the
     fan gives way (`panel_make_room`: Large text, German).

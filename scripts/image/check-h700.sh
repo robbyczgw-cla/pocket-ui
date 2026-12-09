@@ -1,5 +1,5 @@
 #!/bin/sh
-# Offline checks of a pocket-ui SD image of a family that boots ROCKNIX's own way: FAMILY=H700, SM8550, RK3566 or RK3326 (the other half
+# Offline checks of a pocket-ui SD image of a family that boots ROCKNIX's own way: FAMILY=H700, SM8550, RK3566, RK3326 or RK3576 (the other half
 # of scripts/image/check.sh). Runs in the pocket-image-tools container (scripts/check-image-family.sh starts it), with the
 # repository at /repo. Only reads the image: the FAT partition through mtools, STORAGE as a copy.
 #   FAMILY=H700 check-h700.sh IMG VERSION WORKDIR MODEL
@@ -120,6 +120,12 @@ elif [ $GENERIC = 1 ]; then
     '[ "$(loader_md5 "$IMG")" = "$RK3566_GENERIC_LOADER_MD5" ]'
 fi
 
+# RK3576: ROCKNIX's idbloader, U-Boot and GPT, as on the RK3566.
+if [ "$FAMILY" = RK3576 ]; then
+  check "ROCKNIX's idbloader, U-Boot and GPT (the card's first 16 MiB) unchanged, but for p2's size" \
+    '[ "$(loader_md5 "$IMG")" = "$RK3576_LOADER_MD5" ]'
+fi
+
 # RK3326: ROCKNIX's legacy U-Boot (image "a") in the 16 MiB before the first partition; a "b" card: image b's mainline U-Boot.
 if [ "$FAMILY" = RK3326 ] && [ $IMAGEB = 0 ]; then
   check "ROCKNIX's legacy U-Boot and the MBR (the card's first 16 MiB) unchanged, but for p2's size" \
@@ -176,6 +182,11 @@ fi
 if [ "$FAMILY" = RK3566 ]; then
   grep -Ev '^(dtb\.img|overlays/sun50i-)' "$W/lists/fat.expected" >"$W/lists/fat.expected.new"
   printf 'overlays/rk3566-undervolt-cpu-l%s.dtbo\n' 1 2 3 >>"$W/lists/fat.expected.new"
+  mv "$W/lists/fat.expected.new" "$W/lists/fat.expected"
+fi
+# RK3576: extlinux.conf names the one tree in device_trees/ (no dtb.img), no overlays.
+if [ "$FAMILY" = RK3576 ]; then
+  grep -Ev '^(dtb\.img|overlays/)' "$W/lists/fat.expected" >"$W/lists/fat.expected.new"
   mv "$W/lists/fat.expected.new" "$W/lists/fat.expected"
 fi
 # RK3326: the trees in the FAT root (FDTDIR /), boot.scr, ROCKNIX's extlinux variants and READMEs, and on the R36S cards
@@ -247,7 +258,7 @@ for k in ssh.enabled samba.enabled syncthing.enabled; do
 done
 check "no SSH keys or host keys in SYSTEM (usr/config/ssh/authorized_keys, ssh_host_*)" \
   '! grep -Eq "(^usr/config/ssh/authorized_keys|ssh_host_.*key)" "$W/lists/system"'
-if [ "$FAMILY" = H700 ] || [ "$FAMILY" = RK3566 ] || [ "$FAMILY" = RK3326 ]; then
+if [ "$FAMILY" = H700 ] || [ "$FAMILY" = RK3566 ] || [ "$FAMILY" = RK3326 ] || [ "$FAMILY" = RK3576 ]; then
 [ "$FAMILY" != H700 ] || check "the kernel command line does not turn SSH on (no ssh word)" '! grep -Eq "^ *APPEND .* ssh( |$)" "$W/fat/extlinux/extlinux.conf"'
 check "the only BIOS files in SYSTEM are DraStic's open replacement pair (BSD, drastic_bios_arm7/arm9.bin)" \
   '[ "$(grep -i "bios.*\\.bin$" "$W/lists/system" | sort | tr "\n" " ")" = "usr/config/drastic/system/drastic_bios_arm7.bin usr/config/drastic/system/drastic_bios_arm9.bin " ]'
@@ -380,6 +391,20 @@ mcopy -n -i "$FAT" "::/device_trees/$DTB_NAME.dtb" "$W/fat/tree.dtb" 2>/dev/null
 check "device_trees/$DTB_NAME.dtb is ROCKNIX's (md5 $DTB_MD5_WANT), model $DT_MODEL" \
   '[ "$(md5 "$W/fat/tree.dtb")" = "$DTB_MD5_WANT" ] && [ "$(fdtget -t s "$W/fat/tree.dtb" / model | tr A-Z a-z)" = "$(echo "$DT_MODEL" | tr A-Z a-z)" ]'
 }
+boot_rk3576() {
+X=$W/fat/extlinux/extlinux.conf
+# ROCKNIX's U-Boot reads extlinux/extlinux.conf, which already names the RG Vita Pro's tree, the only one in device_trees/:
+# the card keeps it byte for byte (pins.sh is_default_fdt).
+check "extlinux.conf is ROCKNIX's, unchanged (md5 $RK3576_EXTLINUX_MD5): LINUX /KERNEL, FDT $RK3576_DEFAULT_FDT, boot=LABEL=ROCKNIX disk=LABEL=STORAGE" \
+  '[ "$(md5 "$X")" = "$RK3576_EXTLINUX_MD5" ] && grep -qx "  LINUX /KERNEL" "$X" && grep -qx "  FDT /device_trees/$DTB_NAME.dtb" "$X" && [ "/device_trees/$DTB_NAME.dtb" = "$RK3576_DEFAULT_FDT" ] && grep -Eq "^  APPEND boot=LABEL=ROCKNIX disk=LABEL=STORAGE " "$X"'
+check "the kernel command line does not turn SSH on (no ssh word)" '! grep -Eq "^ *APPEND .* ssh( |$)" "$X"'
+check "no GRUB, no EFI folder, no boot/ folder, no dtb.img, no overlays (ROCKNIX's U-Boot boots it)" '! grep -Eq "^(EFI|boot|overlays)/|^dtb\.img$" "$W/lists/fat"'
+check "device_trees/ holds the RG Vita Pro's tree only" '[ "$(grep "^device_trees/." "$W/lists/fat")" = "device_trees/$DTB_NAME.dtb" ]'
+mcopy -n -i "$FAT" "::/device_trees/$DTB_NAME.dtb" "$W/fat/tree.dtb" 2>/dev/null
+check "device_trees/$DTB_NAME.dtb is ROCKNIX's (md5 $DTB_MD5_WANT), model $DT_MODEL, compatible anbernic,rg-vita-pro (pocket-ui's profile)" \
+  '[ "$(md5 "$W/fat/tree.dtb")" = "$DTB_MD5_WANT" ] && [ "$(fdtget -t s "$W/fat/tree.dtb" / model)" = "$DT_MODEL" ] && fdtget -t s "$W/fat/tree.dtb" / compatible | grep -qw "anbernic,rg-vita-pro"'
+check_tree_firmware "$W/fat/tree.dtb" none-ok
+}
 boot_rk3326() {
 X=$W/fat/extlinux/extlinux.conf
 # ROCKNIX's legacy U-Boot runs boot.scr (no R36S branch), then extlinux.conf. Ours is ROCKNIX's with its "# FDT" comment made into
@@ -471,7 +496,7 @@ boot_sm8550_efi() {
   check "GRUB version recorded: $(cat "$W/fat/boot/grub/grub-efi-arm64-bin.version" 2>/dev/null)" 'grep -qx "grub-efi-arm64-bin $GRUB_DEB_VERSION (source grub2 $GRUB_DEB_VERSION)" "$W/fat/boot/grub/grub-efi-arm64-bin.version"'
   rm -f "$W/lists/efi.img"* "$W/lists/efi-back.dtb"
 }
-case $FAMILY in H700) boot_h700 ;; SM8550) boot_sm8550 ;; SM4450) boot_sm4450 ;; RK3566) boot_rk3566 ;; RK3326) boot_rk3326 ;; esac
+case $FAMILY in H700) boot_h700 ;; SM8550) boot_sm8550 ;; SM4450) boot_sm4450 ;; RK3566) boot_rk3566 ;; RK3326) boot_rk3326 ;; RK3576) boot_rk3576 ;; esac
 check "KERNEL.md5 is KERNEL's" '[ "$(cut -d" " -f1 "$W/fat/KERNEL.md5")" = "$(md5 "$W/fat/KERNEL")" ]'
 check "initramfs hook mount-storage.sh is deploy/image/mount-storage.sh" 'same "$W/fat/mount-storage.sh" /repo/deploy/image/mount-storage.sh'
 check "initramfs hook post-flash.sh is deploy/image/post-flash.sh" 'same "$W/fat/post-flash.sh" /repo/deploy/image/post-flash.sh'
@@ -506,6 +531,12 @@ elif [ "$FAMILY" = RK3566 ]; then
 check "names the model: $DT_MODEL, and that extlinux.conf names its tree device_trees/$DTB_NAME.dtb" 'grep -q "for the $DT_MODEL: SD card image" "$R" && grep -q "device_trees/$DTB_NAME.dtb" "$R"'
 check "clearly labels the card Experimental or a test image" 'image_test_warning "$R"'
 check "warns about charging (ROCKNIX PR #3539): weak 5 V chargers, charge fully under the original system first" 'grep -q "3539" "$R" && grep -q "5 V" "$R" && grep -q "original system" "$R"'
+check "says the firmware not traced and the Mali driver's terms are open" 'grep -q "not traced" "$R" && grep -q "Mali" "$R"'
+elif [ "$FAMILY" = RK3576 ]; then
+check "names the model: $DT_MODEL, and that extlinux.conf names its tree device_trees/$DTB_NAME.dtb unchanged" 'grep -q "for the $DT_MODEL: SD card image" "$R" && grep -q "device_trees/$DTB_NAME.dtb" "$R" && grep -q "ROCKNIX.s, unchanged (FDT /device_trees/$DTB_NAME.dtb)" "$R"'
+check "says it is a pre-alpha test build not tried on real hardware, at your own risk, and where to report" 'grep -q "This card is a pre-alpha test build" "$R" && grep -q "been tried on real hardware yet" "$R" && grep -q "Use it at your own risk; it comes with no warranty." "$R" && grep -q "report" "$R"'
+check "says Android stays on the internal memory and the card never writes there" 'grep -q "Android" "$R" && grep -q "never writes to the internal memory" "$R"'
+check "says HOME opens the pause menu" 'grep -q "HOME" "$R"'
 check "says the firmware not traced and the Mali driver's terms are open" 'grep -q "not traced" "$R" && grep -q "Mali" "$R"'
 elif [ "$FAMILY" = RK3326 ]; then
 check "names the model: $DT_MODEL, and that extlinux.conf names its tree $DTB_NAME.dtb" 'grep -q "for the $DT_MODEL: SD card image" "$R" && grep -q "$DTB_NAME.dtb" "$R"'
@@ -578,6 +609,7 @@ check "no #if lines of the notes' template left" '! grep -Eq "^#(if|else|endif)"
 [ "$FAMILY" != H700 ] || check "going back: the original card, into the first slot (TF1)" 'grep -q "original card back" "$R"'
 [ "$FAMILY" != RK3566 ] || check "going back: the original card" 'grep -q "original card back" "$R"'
 [ "$FAMILY" != RK3326 ] || check "going back: the original card" 'grep -q "original card back" "$R"'
+[ "$FAMILY" != RK3576 ] || check "going back: take the card out, Android starts" 'grep -q "take the card out" "$R"'
 if [ $DEVTEST = 0 ]; then
 check "says remote access is off, and that pocket-ui makes the password" 'grep -q "Remote access (SSH), file sharing and Syncthing are off" "$R"'
 fi
@@ -707,7 +739,7 @@ if [ -f "$S/pocket-ui/releases/$V/cores/armgba_libretro.so" ] || LC_ALL=C grep -
   sh /repo/scripts/armgba-files.sh --expected "$V" "$S/pocket-ui/releases/$V/cores" >>"$W/lists/storage.expected"
   sort -u -o "$W/lists/storage.expected" "$W/lists/storage.expected"
 fi
-# hakuX (Xbox): SM8550 is Xbox-capable and must carry it; H700/RK3566/RK3326/SM4450 must never carry it.
+# hakuX (Xbox): SM8550 is Xbox-capable and must carry it; H700/RK3566/RK3326/RK3576/SM4450 must never carry it.
 if [ "$FAMILY" = SM8550 ]; then
   if [ -d "$S/pocket-ui/releases/$V/hakux" ] || LC_ALL=C grep -a -q 'hakux_libretro.so' "$S/pocket-ui/releases/$V/pocket-ui"; then
     check "hakuX Xbox core is intact on SM8550 card (scripts/hakux-files.sh --check)" \

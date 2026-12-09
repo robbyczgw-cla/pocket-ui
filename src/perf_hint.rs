@@ -309,7 +309,7 @@ mod tests {
     /// player's report shows whether the phone took it.
     #[test]
     fn the_android_player_reports_each_played_refresh_and_logs_the_hint() {
-        let player = include_str!("../android/src/player.rs");
+        let player = include_str!("../android/player/src/player.rs");
         let paint = player.find("        self.paint();").expect("the paint");
         let work = player.find("let work_wall = call.elapsed().saturating_sub(clear_idle);").expect("the turn work");
         let report = player.find("self.hint.report(work_wall)").expect("the report");

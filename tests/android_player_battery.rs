@@ -1,4 +1,4 @@
-//! Android's player acts on the low-battery guard in every frame it draws (`android/src/player_battery.rs`,
+//! Android's player acts on the low-battery guard in every frame it draws (`android/player/src/player_battery.rs`,
 //! `Player::battery`). 26.11.2026 in the emulator: a lost audio focus paused the game into its menu through
 //! `nativeSuspend`, which sets `suspended` while the game stays on screen; `battery` returned on `suspended`, so the
 //! 2 % alert waited there and the game was neither saved nor closed. The player only draws while it is in front, so
@@ -6,7 +6,7 @@
 
 #[test]
 fn the_battery_guard_acts_in_the_pause_menu_too() {
-    let player = include_str!("../android/src/player.rs");
+    let player = include_str!("../android/player/src/player.rs");
     let at = player.find("    fn battery(&mut self) {").expect("Player::battery");
     let body = &player[at..];
     let body = &body[..body.find("\n    }\n").expect("its end")];
@@ -24,7 +24,7 @@ fn the_battery_guard_acts_in_the_pause_menu_too() {
 /// game), as Save & quit says its failures.
 #[test]
 fn a_failed_save_at_2_percent_is_said_in_the_pause_menu_too() {
-    let player = include_str!("../android/src/player.rs");
+    let player = include_str!("../android/player/src/player.rs");
     let at = player.find("    fn battery(&mut self) {").unwrap();
     let body = &player[at..];
     let body = &body[..body.find("\n    }\n").unwrap()];

@@ -4,8 +4,9 @@
 //! Safe mode (`pocket-ui --safe`, started by run-pocket-ui.sh after a crash loop) is its own small event loop with its
 //! own state, not the App with parts switched off: it reads no game list, decodes no picture (covers, frames, previews),
 //! opens no Curator index, starts no achievements, sync, store, Wi-Fi watchdog, cover or search threads, uses the
-//! built-in type and no theme, and reads only the appearance from settings.json (defaults if that fails). What it shares
-//! with the normal start is the window, the type, the pads and the touch screen: the least a page needs.
+//! built-in type and no theme, and reads only the appearance and whether the look is Easy from settings.json (defaults if
+//! that fails). What it shares with the normal start is the window, the type, the pads and the touch screen: the least a
+//! page needs.
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -165,13 +166,13 @@ fn paint_page(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, page: &RescueP
     let (pad, row, font) = (NU_PAD, pocket_ui::type_scale::row(66, 36), 36u32);
     let (left, right) = (pad + NU_BTN_PAD, c.w - pad - NU_BTN_PAD);
     let width = right - left;
-    text.draw(c, Face::Title, 50, left, pocket_ui::kit::header_title(c.h), pal().chalk, "Safe mode");
+    text.draw(c, Face::Title, 50, left, pocket_ui::kit::header_title(c.h), pal().chalk, page.title());
     // On two lines when it is wider than the page (German, larger text); the panel moves down with it.
-    let sub = text.wrap_prose(Face::Body, NU_SMALL, "Safe mode: only recovery tools are loaded. Your games and saves are safe.", width);
+    let sub = text.wrap_prose(Face::Body, NU_SMALL, page.subtitle(), width);
     let sub_step = pocket_ui::type_scale::line(NU_SMALL, 12);
     // Lower by as much as its letters would meet the title's (Large on the 720x720 square in Vietnamese); the panel
     // follows (`sub_extra`).
-    let clear = sub.first().map_or(0, |l| text.lower_under((Face::Title, 50, "Safe mode"), (Face::Body, NU_SMALL, l), 48));
+    let clear = sub.first().map_or(0, |l| text.lower_under((Face::Title, 50, page.title()), (Face::Body, NU_SMALL, l), 48));
     for (k, l) in sub.iter().take(2).enumerate() {
         text.draw(c, Face::Body, NU_SMALL, left, pad + 58 + 48 + clear + k as i32 * sub_step, pal().quiet, l);
     }
@@ -182,6 +183,12 @@ fn paint_page(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, page: &RescueP
     let mut lines: Vec<(String, u32, u32)> = Vec::new();
     for l in text.wrap_prose(Face::Body, NU_SMALL, &w.headline(), width - 2 * 28).into_iter().take(2) {
         lines.push((l, NU_SMALL, pal().text));
+    }
+    // An unsupported system: what to do, under the headline (that page has no crash or launcher lines).
+    if let Some(todo) = page.what_to_do() {
+        for l in text.wrap_prose(Face::Body, NU_SMALL, todo, width - 2 * 28).into_iter().take(4) {
+            lines.push((l, NU_SMALL, pal().quiet));
+        }
     }
     let mut crash: Vec<(String, u32, u32)> = Vec::new();
     if let Some(last) = &w.last_crash {
@@ -275,7 +282,7 @@ impl App {
         let port = false;
         if !port || self.kids_live() || pocket_ui::device::android_profile() { return; }
         self.exit_since = None;
-        self.select_alone = false;
+        self.select_key.disarm();
         self.start_tap.disarm();
         self.power_paused_game = false;
         self.leave = None;
@@ -297,7 +304,7 @@ impl App {
         if self.running.is_some() || self.kids_live() {
             return;
         }
-        self.select_alone = false;
+        self.select_key.disarm();
         self.start_tap.disarm();
         // Android's handheld view has its own (`DialogKind::AndroidLeave`: Restart pocket-ui, Report a problem): the Linux
         // ways out (EmulationStation) are none there, Android has Home. Until 03.12.2026 SELECT +
@@ -615,6 +622,17 @@ impl Rescue {
                 }
                 self.page.reset_finished(result);
             }
+            Action::StandardLook => match rescue::leave_easy(&self.data_dir) {
+                Ok(()) => {
+                    println!("rescue: the look is the standard one again; starting normally");
+                    self.exit_code = rescue::RESTART_CODE;
+                    el.exit();
+                }
+                Err(e) => {
+                    println!("rescue: couldn't change the look: {e}");
+                    self.page.message = Some(format!("Couldn't change the look: {e}"));
+                }
+            },
             Action::PowerOff => {
                 self.switching_off = true;
                 let cmd = std::env::var("POCKETUI_POWEROFF_CMD").unwrap_or_else(|_| "systemctl poweroff".into());
@@ -773,12 +791,16 @@ impl ApplicationHandler<UserEvent> for Rescue {
 
 /// The rescue page as it opens for `data_dir`, with the launcher's reason.
 fn page_for(data_dir: &Path, reason: Option<String>) -> RescuePage {
+    // A system pocket-ui doesn't run on yet (the launcher's `kwin_session`): only that page.
+    if let Some(why) = rescue::Unsupported::from_env(std::env::var(rescue::UNSUPPORTED_ENV).ok().as_deref()) {
+        return RescuePage::for_unsupported(why);
+    }
     let log = std::env::var_os("POCKETUI_LOG").map_or_else(|| PathBuf::from("/var/log/pocket-ui.log"), PathBuf::from);
     let what = WhatHappened::read(reason, data_dir, &log);
     let root = Path::new(pocket_ui::update::APP_ROOT);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let backup = rescue::backup_dir(data_dir, &rescue::stamp(now)).display().to_string();
-    RescuePage::new(what, rescue::other_version(root), backup)
+    RescuePage { easy: rescue::easy_look(data_dir), ..RescuePage::new(what, rescue::other_version(root), backup) }
 }
 
 /// Light or dark as settings.json says (Automatic follows the clock); dark when it can't be read.
@@ -826,12 +848,25 @@ pub(crate) fn run(data_dir: PathBuf) -> ! {
 
 /// `pocket-ui --safe --snapshot rescue[:<row>][:<reset|es>[:<choice>]][:done] out.png`: the rescue page with a
 /// made-up reason, crash and launcher lines (and a previous version), the row selected, a dialog open.
+/// `rescue-kwin[:<row>]`: the page a ROCKNIX with KWin gets instead (`RescuePage::for_unsupported`).
 pub(crate) fn snapshot(data_dir: PathBuf, args: &[String]) {
     let (Some(state), Some(out)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: pocket-ui --safe --snapshot rescue[:<row>][:<reset|es>[:<choice>]][:done] <out.png>");
+        eprintln!("usage: pocket-ui --safe --snapshot rescue[:<row>][:<reset|es>[:<choice>]][:done] | rescue-kwin[:<row>] <out.png>");
         return;
     };
     let mut parts = state.split(':').skip(1);
+    // `rescue-kwin[:<row>]`: the page on a ROCKNIX with KWin (`RescuePage::for_unsupported`).
+    if state == "rescue-kwin" || state.starts_with("rescue-kwin:") {
+        let mut page = RescuePage::for_unsupported(rescue::Unsupported::Kwin);
+        page.sel = parts.next().and_then(|r| r.parse().ok()).unwrap_or(0).min(page.rows().len() - 1);
+        let mut app = Rescue::new(data_dir.clone(), page, wants_light(&data_dir));
+        app.kids = None;
+        let (w, h) = super::snapshot_dims();
+        let mut buf = vec![0u32; (w * h) as usize];
+        app.paint(&mut Canvas::new(&mut buf, w, h));
+        super::write_png(&buf, w, h, out);
+        return;
+    }
     let what = WhatHappened {
         reason: Some("pocket-ui stopped 4 times in a row (exit 139).".into()),
         last_crash: Some("2026-10-23 07:41:12 UTC pocket-ui panicked at src/image.rs:212:9: attempt to multiply with overflow".into()),
@@ -841,6 +876,8 @@ pub(crate) fn snapshot(data_dir: PathBuf, args: &[String]) {
         ],
     };
     let mut page = RescuePage::new(what, Some("0.9.4".into()), rescue::backup_dir(&data_dir, "20261023-074130").display().to_string());
+    // The standard look's row, when the snapshot's settings.json chose Easy (as in safe mode itself, `page_for`).
+    page.easy = rescue::easy_look(&data_dir);
     page.sel = parts.next().and_then(|r| r.parse().ok()).unwrap_or(0).min(page.rows().len() - 1);
     match parts.next() {
         Some("reset") => {

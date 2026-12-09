@@ -1148,7 +1148,7 @@ mod tests {
     /// set before it, or the start can shake.
     #[test]
     fn android_s_player_sets_game_rumble_before_the_core_runs() {
-        let player = include_str!("../android/src/player.rs");
+        let player = include_str!("../android/player/src/player.rs");
         let set = player.find("set_games_rumble_live(pocket_ui::rumble::player_games_rumble(").expect("the player sets Game rumble");
         let start = player.find("match Player::new(&core").expect("the player's start");
         assert!(set < start, "Game rumble is set before the core runs");

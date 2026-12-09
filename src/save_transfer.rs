@@ -5,7 +5,7 @@
 //! the app. A backup is one zip the player puts where they like: those two folders as they are, and
 //! [`MANIFEST`], which says what each key was (console and file name) and when each file was written.
 //!
-//! Android's side only moves bytes (`PocketActivity.exportSaves`, `importSaves`); what goes in, what comes back and where
+//! Android's side only moves bytes (`PocketBase.exportSaves`, `importSaves`); what goes in, what comes back and where
 //! it lands is decided here, so it is tested on Linux:
 //! - [`export_plan`]: every file of every game that has any.
 //! - [`read_backup`]: what a picked zip holds. A game is found again by its key, or, on another phone or card where the
@@ -84,7 +84,7 @@ pub struct ExportPlan {
 }
 
 impl ExportPlan {
-    /// For `PocketActivity.exportSaves`: `{"manifest": "...", "files": [["saves/…", "/data/…"], …]}`.
+    /// For `PocketBase.exportSaves`: `{"manifest": "...", "files": [["saves/…", "/data/…"], …]}`.
     pub fn json(&self) -> String {
         serde_json::json!({
             "manifest": self.manifest,
@@ -208,7 +208,7 @@ pub struct Backup {
     here: BTreeSet<String>,
 }
 
-/// What to do with a backup: `PocketActivity.importApply` does exactly this.
+/// What to do with a backup: `PocketBase.importApply` does exactly this.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ImportPlan {
     pub take: Vec<Take>,

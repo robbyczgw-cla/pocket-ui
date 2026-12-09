@@ -117,7 +117,7 @@ UNIT_COVERAGE = {
     # The home screen's Continue list: missing, broken and unchanged lists, old pictures removed (docs/ANDROID-CONTINUE-WIDGET.md).
     'android_handheld/continue_feed.rs': [('src/android_handheld/continue_feed.rs','list_and_pictures_are_written_and_old_pictures_go'),('src/android_handheld/continue_feed.rs','pictures_get_a_new_name_when_the_case_changes')],
     'android_handheld/files.rs': [('src/android_handheld/files.rs','file_source_rule_handheld_activity_files'),('src/android_handheld/files.rs','file_source_rule_handheld_return_picture')],
-    'android/src/play_cards.rs': [('src/android_02_tests.rs', 'file_source_rule_mobile_preferences_and_buttons')],
+    'android/player/src/play_cards.rs': [('src/android_player_tests.rs', 'file_source_rule_player_preferences_and_buttons')],
     'dpad_stick_rocknix.rs': [('src/dpad_stick_rocknix.rs', 'file_source_rule_standalone_dpad_settings')],
     # A GitHub symlink's text in the cover download (`covers::symlink_in`): missing/empty/cut/flipped/encoding/too big.
     'covers.rs': [('src/covers.rs', 'a_github_symlink_is_followed_to_the_picture_beside_it')],
@@ -136,7 +136,7 @@ UNIT_COVERAGE = {
     'standalone.rs': [('src/standalone.rs', 'file_source_rule_standalone_game_headers'), ('src/standalone.rs', 'file_source_rule_standalone_configuration')],
     'system_ctl.rs': [('src/system_ctl.rs', 'file_source_rule_real_hardware_preferences')],
     'wifi.rs': [('src/wifi.rs', 'file_source_rule_wifi_configuration')],
-    'android_games.rs': [('src/android_games.rs', 'file_source_rule_android_app_icons'), ('src/android_02_tests.rs', 'file_source_rule_mobile_preferences_and_buttons')],
+    'android_games.rs': [('src/android_games.rs', 'file_source_rule_android_app_icons'), ('src/android_player_tests.rs', 'file_source_rule_player_preferences_and_buttons')],
     'platform/android_content.rs': [('src/platform/android_content.rs', 'file_source_rule_document_identity_cache')],
     'fn_keys.rs': [('src/fn_keys.rs', 'file_source_rule_kids_key_restore')],
     'core_prewarm.rs': [('src/core_prewarm.rs', 'file_source_rule_private_prefetch_elf')],

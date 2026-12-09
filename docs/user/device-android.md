@@ -14,8 +14,10 @@ The same shelf, real boxes and instant Continue as an app: keep Android, install
   card, with BIOS files in `ROMs/bios`. pocket-ui scans every `ROMs` folder it finds and leaves your files untouched. Any card format
   works (exFAT, FAT32, ext4, NTFS); if a card has a ROCKNIX games partition, pocket-ui leaves it to ROCKNIX instead of scanning it automatically. If a card has
   no readable games, first-time setup lets you know and offers any games folder it spots for you to pick.
-- **Made for the pad:** the app opens in Handheld view (on phones too), with full button control
-  ([pocket-ui on your Android handheld](android-index.md.inc)).
+- **Another games folder:** Settings → Games → **Add games**, then **Pick a folder…**, opens Android's folder picker for a folder pocket-ui
+  doesn't find by itself, also without access to all files.
+- **Made for the pad:** one view for handhelds with a built-in pad or a controller, with full button control; the hints at
+  the bottom can be tapped too ([pocket-ui on your Android handheld](android-index.md.inc)).
 - **Emulators built in:** Nintendo DS, PSP, Nintendo 64 and Dreamcast start right away. PS2, GameCube, Wii and 3DS start in
   emulator apps such as ARMSX2, NetherSX2, Dolphin or Azahar ([Games in other emulator apps](android-mvp.md#games-in-other-emulator-apps)).
 - **Updates:** the shelf tells you when a new version is out, or Settings → System → **Updates**

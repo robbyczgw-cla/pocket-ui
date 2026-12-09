@@ -547,9 +547,11 @@ pub fn curation(core: &str) -> Curation {
         // flight 41 -> 46 fps. The card has no Resolution row (`render_scale`). Defaults only: Options › Emulator wins, e.g. for
         // a game whose effect needs the copy.
         "mupen64plus_next" if cfg!(feature = "brick") => Curation { defaults: BRICK_MUPEN64, ..Curation::default() },
+        // dsperate_gpu3d_scale: Options → Picture → Resolution decides it where the handheld has the row (`render_scale`, its GPU
+        // raster); elsewhere it stays 1, the software renderer. Read at load only (the core's "(restart)").
         "dsperate" => Curation {
             defaults:&[("dsperate_frameskip","auto"),("dsperate_slot2","empty"),("dsperate_analog","off")],
-            hidden:&["dsperate_jit","dsperate_frameskip"],
+            hidden:&["dsperate_jit","dsperate_frameskip","dsperate_gpu3d_scale"],
             only:&[],
         },
         "melondsds" => Curation {
@@ -576,6 +578,12 @@ pub fn curation(core: &str) -> Curation {
                 "melonds_show_unsupported_features",
                 "melonds_show_bios_warnings",
                 "melonds_audio_bitdepth",
+                // The renderer and its resolution stay the core's: software, the DS's own 256x192 a screen. Switching to OpenGL
+                // mid-game asks for a new GL context, which pocket-core makes only while a game loads; and OpenGL (Classic) at 2x
+                // drew the 3D textures as stripes on the Mini V2 (HeartGold's floors, Super Mario 64 DS's grass; docs/HOST.md,
+                // "DS 2x"). Android's core has no OpenGL at all.
+                "melonds_render_mode",
+                "melonds_opengl_resolution",
             ],
             only: &[],
         },
@@ -1533,6 +1541,37 @@ mod tests {
                 assert!(k.starts_with(prefix), "{core}: {k}");
             }
         }
+    }
+
+    /// DSperate's 3D resolution is never an Emulator-page row: Options → Picture → Resolution sets it at the start where the
+    /// handheld has the GPU raster (`render_scale`), and elsewhere it stays the software renderer's 1x.
+    #[test]
+    fn dsperate_resolution_is_not_an_emulator_page_row() {
+        let mut o = OptionSet::new(curation("dsperate"), &[]);
+        o.declare(vec![], vec![def("dsperate_gpu3d_scale", &["1", "2", "3", "4"]), def("dsperate_solar", &["5", "0"])]);
+        let rows: Vec<String> = o.snapshot().1.iter().map(|s| s.key.clone()).collect();
+        assert!(!rows.iter().any(|k| k == "dsperate_gpu3d_scale"), "{rows:?}");
+        assert!(rows.iter().any(|k| k == "dsperate_solar"), "{rows:?}");
+        assert_eq!(o.get("dsperate_gpu3d_scale"), Some("1"), "nothing chosen: the core's own 1x");
+    }
+
+    /// melonDS DS's renderer and its resolution are not on the Emulator page: a switch mid-game asks for a GL context pocket-core
+    /// doesn't make then, and OpenGL at 2x drew broken 3D textures on the Mini V2 (07.12.2026). Its other options stay, and a
+    /// value saved there before still reaches the core.
+    #[test]
+    fn melonds_renderer_is_not_an_emulator_page_row() {
+        let defs = || vec![
+            def("melonds_render_mode", &["software", "opengl", "compute"]),
+            def("melonds_opengl_resolution", &["1", "2", "3", "4", "5", "6", "7", "8"]),
+            def("melonds_screen_gap", &["0", "1", "2"]),
+        ];
+        let saved = [("melonds_render_mode".to_string(), "opengl".to_string())];
+        let mut o = OptionSet::new(curation("melondsds"), &saved);
+        o.declare(vec![], defs());
+        let rows: Vec<String> = o.snapshot().1.iter().map(|s| s.key.clone()).collect();
+        assert!(!rows.iter().any(|k| k == "melonds_render_mode" || k == "melonds_opengl_resolution"), "{rows:?}");
+        assert!(rows.iter().any(|k| k == "melonds_screen_gap"), "{rows:?}");
+        assert_eq!(o.get("melonds_render_mode"), Some("opengl"), "hidden, not dropped");
     }
 
     #[test]

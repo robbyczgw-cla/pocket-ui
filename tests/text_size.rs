@@ -489,6 +489,36 @@ fn on_the_dense_screens_type_at_the_bricks_millimetres_keeps_its_lines_apart() {
     assert!(found.is_empty(), "{} problems at the Brick's millimetres (O: runs into another string or a hint bar, V: cut by the top or bottom edge, E: cut by the side edge, X: past the right edge):\n{}", found.len(), found.join("\n"));
 }
 
+/// Settings → RomM with its Download BIOS files row on the 640x480 handhelds (the RG35XX Plus paints 1280x960, and a
+/// plain 640x480 picture) and a 1280x720 page, Normal and Large text, English and German: the longest list (Delete art
+/// offered too), a row whose line under the list takes two lines, the run with its progress, each result and the "Pair
+/// again" state. No string runs into another or the hints, or off the page: with seven or eight rows in Large on 720
+/// lines the status panel ran into the footer's second line.
+#[test]
+fn romm_page_with_every_row_fits_small_and_short_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    fake_library(tmp.path());
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
+    let stub = wayland(tmp.path());
+    let states = ["romm:free", "romm:paired", "romm:bios", "romm:biosbusy", "romm:biosdone", "romm:biosall", "romm:biosnone", "romm:biosread"];
+    let mut found = Vec::new();
+    for (picture, device) in [("1280x960", Some("rg35xx-plus")), ("640x480", None), ("1280x720", None)] {
+        let mut jobs = Vec::new();
+        for size in ["normal", "large"] {
+            for lang in ["en", "de"] {
+                for (i, s) in states.iter().enumerate() {
+                    jobs.push((format!("bios-{picture}-{size}-{lang}-{i}"), size, lang, false, s.to_string()));
+                }
+            }
+        }
+        let env: Vec<(&str, &str)> = device.map(|d| vec![("POCKETUI_DEVICE", d), ("POCKETUI_SNAPSHOT_NATIVE", "1")]).unwrap_or_default();
+        found.extend(render_all_in(tmp.path(), &bin, stub.as_ref(), jobs, Some(picture), "OVEX", &env, false).into_iter().map(|f| format!("{picture} {f}")));
+    }
+    drop(stub);
+    found.sort();
+    assert!(found.is_empty(), "{} problems on Settings → RomM at 640x480 and 1280x720 (O: runs into another string or a hint bar, V: cut by the top or bottom edge, E: cut by the side edge, X: past the right edge):\n{}", found.len(), found.join("\n"));
+}
+
 /// The panels that say "Status" over the page's state (Tailscale, RetroAchievements, RomM, Sync) on the 720x720 square's page
 /// (the RG Rotate and the CubeXX: 1440x1440, `type_scale::SQUARE_PAGE`): the state stood a fixed step under the label,
 /// so where the type grows the label's hanzi, hangul and Vietnamese marks below the line ran into the state ("状态" into
@@ -501,7 +531,7 @@ fn status_panels_on_the_square_keep_the_state_clear_of_its_label_in_tall_letters
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
     let stub = wayland(tmp.path());
     let pages = ["tailscale", "tailscale:off", "tailscale:loggedout", "tailscale:connected", "tailscale:error", "tailscale:offline",
-        "achievements", "achievements:in", "achievements:offline", "achievements:error", "romm", "romm:paired", "romm:error", "romm:busy", "romm:savesread", "romm:justpaired", "sync:off", "sync:busy"];
+        "achievements", "achievements:in", "achievements:offline", "achievements:error", "romm", "romm:paired", "romm:error", "romm:busy", "romm:savesread", "romm:justpaired", "romm:big", "romm:free", "sync:off", "sync:busy"];
     let mut jobs = Vec::new();
     for lang in ["zh", "ko", "vi", "ja", "en"] {
         for size in ["normal", "large"] {
@@ -1139,6 +1169,13 @@ fn textfit_rest_031_first_start_with_the_untested_hint_keeps_its_rows_above_the_
 #[test]
 fn textfit_rest_031_safe_mode_rows_are_whole_and_reachable() {
     check_textfit_jobs(&["rescue", "rescue:1", "rescue:2", "rescue:3", "rescue:4", "rescue:3:es", "rescue:2:reset"], "OVETX", &ALL_LOOKS, true);
+}
+
+/// The page a ROCKNIX with KWin gets (`RescuePage::for_unsupported`): its headline and what-to-do lines and both rows
+/// whole, above the hints, in every look at Large text.
+#[test]
+fn textfit_kwin_page_keeps_its_words_and_rows_whole() {
+    check_textfit_jobs(&["rescue-kwin", "rescue-kwin:1"], "OVETX", &ALL_LOOKS, true);
 }
 
 /// 0.3.1 (rest): whichever row of safe mode is selected (Down from the top, as the D-pad does), its whole band is on the
@@ -1826,4 +1863,148 @@ fn your_year_cards_fit_every_screen_language_and_text_size() {
     drop(stub);
     found.sort();
     assert!(found.is_empty(), "{} problems on the year's cards (O over another string or the hint bar, T touching, E/V cut by an edge, X English left):\n{}", found.len(), found.join("\n"));
+}
+
+/// Renders each job `(name, state, size)` at 640x480 on the RG40XX V (4", the panel whose type is the Brick's millimetres
+/// without growth) with `env`, and returns each one's navigation record (`POCKETUI_NAV_PROBE`): `(x0, y0, x1, y1, string)`.
+fn nav_records(tmp: &Path, jobs: Vec<(String, String, &'static str)>, env: &[(&str, &str)]) -> std::collections::HashMap<String, Vec<(i32, i32, i32, i32, String)>> {
+    fake_library(tmp);
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
+    let stub = wayland(tmp);
+    let (stub_path, tmp) = (stub.as_ref().map(|s| s.path.clone()), tmp.to_path_buf());
+    let env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let work = Arc::new(Mutex::new(jobs));
+    let found = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let threads: Vec<_> = (0..std::thread::available_parallelism().map_or(4, |n| n.get().min(8)))
+        .map(|_| {
+            let (work, found, tmp, bin, stub_path, env) = (work.clone(), found.clone(), tmp.clone(), bin.clone(), stub_path.clone(), env.clone());
+            std::thread::spawn(move || loop {
+                let Some((name, state, size)) = work.lock().unwrap().pop() else { break };
+                let data = tmp.join(format!("data-{name}"));
+                copy_dir(&tmp.join("data"), &data);
+                let (png, nav) = (tmp.join(format!("{name}.png")), tmp.join(format!("{name}.nav")));
+                let (state, safe) = match state.strip_prefix("safe ") { Some(s) => (s.to_string(), true), None => (state, false) };
+                let mut cmd = Command::new(&bin);
+                if safe {
+                    cmd.arg("--safe");
+                }
+                if let Some(path) = &stub_path {
+                    cmd.env("WAYLAND_DISPLAY", path);
+                }
+                cmd.envs(env.iter().map(|(k, v)| (k, v)));
+                let out = cmd
+                    .args(["--snapshot", &state, png.to_str().unwrap()])
+                    .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+                    .env("POCKETUI_LANG", "en").env("POCKETUI_DEVICE", "rg40xx-v").env("POCKETUI_SNAPSHOT_SIZE", "640x480")
+                    .env("POCKETUI_SNAPSHOT_WIFI", "1")
+                    .env("POCKETUI_TEXT_SIZE", size)
+                    .env("POCKETUI_NAV_PROBE", &nav)
+                    .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
+                    .env("POCKETUI_DATA", &data)
+                    .output()
+                    .expect("run pocket-ui");
+                let record: Vec<(i32, i32, i32, i32, String)> = std::fs::read_to_string(&nav).unwrap_or_default().lines().filter_map(|l| {
+                    let mut f = l.splitn(5, '\t');
+                    let n: Vec<i32> = f.by_ref().take(4).filter_map(|v| v.parse().ok()).collect();
+                    Some((*n.first()?, *n.get(1)?, *n.get(2)?, *n.get(3)?, f.next()?.to_string()))
+                }).collect();
+                if !out.status.success() || !nav.exists() {
+                    found.lock().unwrap().insert(format!("failed {name}"), vec![(0, 0, 0, 0, format!("{state} ({size}) didn't render or left no record of its text: {}", String::from_utf8_lossy(&out.stderr)))]);
+                }
+                let _ = std::fs::remove_dir_all(&data);
+                let _ = std::fs::remove_file(&png);
+                let _ = std::fs::remove_file(&nav);
+                found.lock().unwrap().insert(name, record);
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    drop(stub);
+    let found = found.lock().unwrap().clone();
+    let failed: Vec<&str> = found.iter().filter(|(k, _)| k.starts_with("failed ")).flat_map(|(_, v)| v.iter().map(|r| r.4.as_str())).collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    found
+}
+
+/// The ink height of `s` in a record (its first painting), if it is there.
+fn ink_height(record: &[(i32, i32, i32, i32, String)], s: &str) -> Option<i32> {
+    record.iter().find(|r| r.4 == s).map(|r| r.3 - r.1)
+}
+
+/// On a 4" 640x480 handheld (the RG40XX V) in Large text the top of Settings stayed as in Normal (the L1 and R1 keys
+/// and the category symbols were fixed pixels, the Wi-Fi symbol was drawn at the design's size beside a clock that grew),
+/// and Box art & downloads and PortMaster games stood a size under the Settings list they open from: in Large about
+/// as the list in Normal, which read as pages that ignore the text size. Normal and Large of each: the keys at the top
+/// of Settings grow with the text, and the rows of Box art & downloads (with Wi-Fi and the ScreenScraper rows, nine
+/// of them) and PortMaster games are painted no smaller than the Settings list's.
+#[test]
+fn settings_chrome_and_the_pages_under_games_grow_with_large_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut jobs = Vec::new();
+    for size in ["normal", "large"] {
+        for (key, state) in [("settings", "settings:5"), ("extras", "setup:extras-art-error"), ("ports", "setup:ports")] {
+            jobs.push((format!("{key}-{size}"), state.to_string(), size));
+        }
+    }
+    let records = nav_records(tmp.path(), jobs, &[("POCKETUI_SCREENSCRAPER_ROW", "1")]);
+    let get = |name: &str| records.get(name).unwrap_or_else(|| panic!("{name}: no record"));
+    let key = |name: &str| get(name).iter().find(|r| r.4.starts_with("‹nav:hint›L1\t")).map(|r| r.3 - r.1).unwrap_or_else(|| panic!("{name}: no L1 key"));
+    assert!(key("settings-large") > key("settings-normal"), "the L1 key at the top of Settings grows with Large: {} px, Normal {} px", key("settings-large"), key("settings-normal"));
+    for size in ["normal", "large"] {
+        let settings = get(&format!("settings-{size}"));
+        // Names with capitals and no descenders: their ink is the type's cap height.
+        let list = ink_height(settings, "Emulators").expect("Settings › Games has Emulators");
+        let extras = ink_height(get(&format!("extras-{size}")), "Pictures").expect("Box art & downloads has Pictures");
+        assert!(extras >= list - 1, "{size}: Box art & downloads' rows ({extras} px) as large as the Settings list's ({list} px)");
+        let ports = get(&format!("ports-{size}"));
+        let port = ports.iter().find(|r| r.4 == "2048").map(|r| r.3 - r.1).expect("PortMaster games lists 2048");
+        assert!(port * 100 >= list * 95, "{size}: PortMaster games' rows ({port} px) about as large as the Settings list's ({list} px)");
+    }
+}
+
+/// Every page in Normal and Large on a 4" 640x480 handheld: a page whose reading type (strings under 44 px of ink, the
+/// size Large stops growing at) doesn't grow clearly from Normal to Large ignores the text size. Large is 15 % over
+/// Normal for lists, titles and hints, while the small notes keep the Large they had (`type_scale::old_large_sized`); with
+/// the ink of a small string losing up to a pixel to rounding, a page of mostly notes measures about 1.08, so a page's
+/// median must be at least 1.07. Exceptions, by design:
+/// the charge screen (its own loop before any setting is read), what pocket-core paints over the game, and the Curator's
+/// shelves of printed title cards (pictures of a fixed size, as a case's spine), and Pixel Path's About sheet, whose long
+/// paragraph steps its type down to stay whole in its fixed sheet.
+#[test]
+#[ignore = "release check: every state in Normal and Large at 640x480 (about 2000 snapshots)"]
+fn every_page_grows_its_text_from_normal_to_large() {
+    const FIXED: [&str; 5] = ["charge", "game-save-warning", "game-twin-note", "curator:hub", "curator:home"];
+    let tmp = tempfile::tempdir().unwrap();
+    let mut jobs = Vec::new();
+    for (i, (safe, state)) in states().into_iter().enumerate() {
+        if FIXED.iter().any(|f| state.starts_with(f)) || state.starts_with("pixel-path:") && state.ends_with(":about") {
+            continue;
+        }
+        let state = if safe { format!("safe {state}") } else { state };
+        for size in ["normal", "large"] {
+            jobs.push((format!("{i}-{size}"), state.clone(), size));
+        }
+    }
+    let names: Vec<(usize, String)> = jobs.iter().filter(|j| j.2 == "normal").map(|j| (j.0.split('-').next().unwrap().parse().unwrap(), j.1.clone())).collect();
+    let records = nav_records(tmp.path(), jobs, &[]);
+    let mut flat = Vec::new();
+    for (i, state) in names {
+        let (Some(n), Some(l)) = (records.get(&format!("{i}-normal")), records.get(&format!("{i}-large"))) else { continue };
+        let once = |rec: &[(i32, i32, i32, i32, String)], s: &str| rec.iter().filter(|r| r.4 == s).count() == 1;
+        let mut ratios: Vec<f32> = n.iter()
+            .filter(|r| !r.4.starts_with('‹') && r.4.chars().filter(|c| c.is_alphabetic()).count() >= 2 && r.3 - r.1 < 44 && once(n, &r.4) && once(l, &r.4))
+            .filter_map(|r| ink_height(l, &r.4).map(|h| h as f32 / (r.3 - r.1).max(1) as f32))
+            .collect();
+        if ratios.is_empty() {
+            continue;
+        }
+        ratios.sort_by(f32::total_cmp);
+        let median = ratios[ratios.len() / 2];
+        if median < 1.07 {
+            flat.push(format!("{state}: its strings are {median:.2} times as high in Large ({} strings)", ratios.len()));
+        }
+    }
+    assert!(flat.is_empty(), "{} pages whose text doesn't grow with Large at 640x480:\n{}", flat.len(), flat.join("\n"));
 }

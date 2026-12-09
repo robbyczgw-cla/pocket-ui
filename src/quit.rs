@@ -76,7 +76,7 @@ pub fn power_off_waits_for(wait: Duration, waited: Duration, alive: bool, saving
 pub fn grace(how: How) -> Duration {
     match how {
         How::RetroArch => RETROARCH_GRACE,
-        How::Standalone => crate::standalone::QUIT_GRACE,
+        How::Standalone => crate::standalone::quit_grace(),
         How::Window => WINDOW_GRACE,
         How::Guest => crate::standalone::GUEST_GRACE,
     }

@@ -56,6 +56,8 @@ pub(crate) enum Event {
         catalog_ms: u128,
         index_ms: u128,
         today: Today,
+        /// The systems hidden from the shelf `today` was made for (`Index::today_on`).
+        today_hidden: Vec<String>,
         connections: Option<Arc<pocket_ui::connections::Index>>,
         rediscover: Vec<super::app_connections::Rediscovered>,
     },
@@ -159,6 +161,9 @@ pub(crate) struct CuratorUi {
     pub sticker_tops: HashMap<u32, Vec<usize>>,
     /// What Home's Curator row offers, from the index thread with `index` (`curator::today`).
     pub today: Today,
+    /// The systems hidden from the shelf `today` was made for: while Settings › Games › Systems on the shelf says otherwise,
+    /// Home shows no pick and no count until the index made for it arrives (`App::curator_today`).
+    pub today_hidden: Vec<String>,
     /// Settings → Curator's selected row.
     pub settings_sel: usize,
     /// Play history's pages and rows (`app_history`).
@@ -289,6 +294,8 @@ impl App {
         let (gamelist, log) = (self.gamelist.index.clone(), pocket_ui::play_log::view());
         let connections_stale = std::mem::take(&mut self.curator.connections.stale);
         let tz = pocket_ui::appearance::utc_offset_now(player.now as i64);
+        // Home's Curator row counts and picks among the systems on the shelf only (`Index::today_on`).
+        let hidden = self.hidden.clone();
         let job = move || {
             let t = Instant::now();
             let make_connections = old.is_none() || connections_stale;
@@ -320,8 +327,8 @@ impl App {
             let index = Arc::new(Index::build(catalog, user));
             let index_ms = t.elapsed().as_millis();
             // Home's Curator row: one draw and one pass over the works, well under a millisecond (`curator::today`).
-            let today = index.today();
-            Some(Event::Built { gen, index, catalog_ms, index_ms, today, connections, rediscover })
+            let today = index.today_on(&hidden);
+            Some(Event::Built { gen, index, catalog_ms, index_ms, today, today_hidden: hidden, connections, rediscover })
         };
         if now {
             self.curator_event(job().unwrap_or(Event::Deferred));
@@ -347,7 +354,7 @@ impl App {
                 self.curator.building = false;
                 self.curator.dirty = true;
             }
-            Event::Built { gen, index, catalog_ms, index_ms, today, connections, rediscover } => {
+            Event::Built { gen, index, catalog_ms, index_ms, today, today_hidden, connections, rediscover } => {
                 self.curator.building = false;
                 println!("curator: {} games, catalog {catalog_ms} ms, index {index_ms} ms (library {gen})", index.len());
                 let new_catalog = self.curator.index.as_ref().is_none_or(|old| !Arc::ptr_eq(&old.catalog, &index.catalog));
@@ -374,6 +381,7 @@ impl App {
                 }
                 self.curator.connections.rediscover = rediscover;
                 self.curator.today = today;
+                self.curator.today_hidden = today_hidden;
                 self.curator_counts();
                 if let Some(Page::Lens(p)) = self.curator.page.as_mut() {
                     if let Some(ix) = self.curator.index.as_ref() {
@@ -499,12 +507,20 @@ impl App {
         }
     }
 
+    /// A smart shelf's name as its plate, title, case and spine get it: the Lens's own wording for them to translate,
+    /// a name the player typed marked to stay as typed (`lens::shelf_shown_name`). The stored name stays as it is.
+    pub(crate) fn smart_shelf_name(&self, i: usize) -> Option<String> {
+        let s = self.curator.prefs.shelves.get(i)?;
+        let suggested = self.curator.index.as_ref().map(|ix| ix.suggest_name(&s.lens));
+        Some(pocket_ui::curator::lens::shelf_shown_name(&s.name, &s.lens, suggested.as_deref()))
+    }
+
     /// The name on a Curator shelf's plate, and whether it is a sticker's (the plate is a sticker then).
     pub(crate) fn cabinet_curator_plate(&self, key: ShelfKey) -> Option<(String, bool)> {
         match key {
             ShelfKey::Curator => Some(("Curator".into(), false)),
             ShelfKey::Lens => Some((self.curator_screen_title(Screen::LensResults)?, false)),
-            ShelfKey::SmartShelf(i) => Some((self.curator.prefs.shelves.get(i)?.name.clone(), false)),
+            ShelfKey::SmartShelf(i) => Some((self.smart_shelf_name(i)?, false)),
             ShelfKey::Sticker(id) => Some((self.library.stickers().iter().find(|s| s.id == id)?.name.clone(), true)),
             ShelfKey::Connection | ShelfKey::Rediscover => Some((self.connection_title(shelf_screen(key)?)?, false)),
             _ => None,
@@ -547,11 +563,8 @@ impl App {
             // Without the Lens there is no Curator row: History stands on Home itself, once something was played.
             rows.push(Item::History);
         }
-        // From 15 December to 15 January the year's cards stand on Home (`app_year`), first among these rows.
-        if self.year_on_home() {
-            rows.insert(0, Item::Review(self.review_year()));
-        }
-        rows
+        // From 15 December to 15 January the year's cards stand on Home (`app_year`).
+        with_year_row(rows, self.year_on_home().then(|| self.review_year()))
     }
 
     /// The Curator list: the Lens, the smart shelves, History and the Year in review, the stickers.
@@ -567,7 +580,8 @@ impl App {
             items.push(Item::Rediscover);
         }
         if self.history_shown() {
-            items.extend([Item::History, Item::Review(self.review_year())]);
+            items.push(Item::History);
+            items.extend(self.year_row());
         }
         items
     }
@@ -596,7 +610,7 @@ impl App {
             Screen::Curator => ("Curator".to_string(), Order::Name),
             Screen::Shelf(i) => {
                 let s = self.curator.prefs.shelves.get(i)?;
-                (s.name.clone(), s.order)
+                (self.smart_shelf_name(i)?, s.order)
             }
             Screen::Sticker(id) => (self.library.stickers().iter().find(|s| s.id == id)?.name.clone(), Order::Name),
             Screen::Connection | Screen::Rediscover => return self.connection_title(screen),
@@ -637,7 +651,8 @@ impl App {
             Item::Curator => {
                 let (shelves, stickers) = (self.curator.prefs.shelves.len(), { 0 });
                 let today = self.curator_today();
-                let side = if !ready {
+                // Nothing before the index, nor while it is made again for other hidden systems (`curator_today`).
+                let side = if !ready || today.is_none() {
                     String::new()
                 } else if let Some((pick, _)) = today.as_ref().and_then(|t| t.pick.as_ref()) {
                     // The day's pick at the spine's end: Curator says what it has for you before it is opened.
@@ -682,7 +697,7 @@ impl App {
                     Some(how) => format!("{meta} · {how}"),
                     None => meta.to_string(),
                 };
-                (s.name.clone(), CURATOR_STRIPE.into(), side, meta)
+                (self.smart_shelf_name(i).unwrap_or_default(), CURATOR_STRIPE.into(), side, meta)
             }
             Item::Sticker(id) => {
                 let Some(s) = self.library.stickers().iter().find(|s| s.id == id) else { return Default::default() };
@@ -2388,6 +2403,36 @@ pub(crate) fn look_named(name: &str) -> pocket_ui::settings::Theme {
         "split" => Theme::Split,
         "cabinet" => Theme::Cabinet,
         _ => Theme::Shelf,
+    }
+}
+
+/// Home's Curator rows with the year's row (`Some(year)` in its window): first among them, but after the Curator row,
+/// which `Item::with_curator` lifts to the top of the list looks only while it leads the rows.
+pub(crate) fn with_year_row(mut rows: Vec<Item>, year: Option<i32>) -> Vec<Item> {
+    if let Some(year) = year {
+        let at = usize::from(rows.first() == Some(&Item::Curator));
+        rows.insert(at, Item::Review(year));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod year_row_tests {
+    use super::{with_year_row, Item};
+
+    /// With the Lens on, the year's row must not push the Curator row off the top of Home: it stands first among the
+    /// other Curator rows. Without the Lens it leads them (before History); outside its window nothing changes.
+    #[test]
+    fn the_year_row_keeps_curator_on_top() {
+        let home = vec![Item::Recent(0), Item::System(0)];
+        let lens = with_year_row(vec![Item::Curator, Item::SmartShelf(0)], Some(2026));
+        assert_eq!(lens, [Item::Curator, Item::Review(2026), Item::SmartShelf(0)]);
+        let items = Item::with_curator(home.clone(), lens, true);
+        assert_eq!(items, [Item::Curator, Item::Recent(0), Item::Review(2026), Item::SmartShelf(0), Item::System(0)], "Curator on top, the year after Continue");
+        assert_eq!(with_year_row(vec![Item::History], Some(2026)), [Item::Review(2026), Item::History]);
+        assert_eq!(with_year_row(vec![Item::Curator], None), [Item::Curator]);
+        let cabinet = Item::with_curator(home, with_year_row(vec![Item::Curator], Some(2026)), false);
+        assert_eq!(cabinet, [Item::Recent(0), Item::Curator, Item::Review(2026), Item::System(0)], "the cabinet keeps them as shelves after Continue");
     }
 }
 

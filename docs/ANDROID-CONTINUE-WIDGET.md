@@ -73,7 +73,6 @@ window-less Activity in the main process (no history, not in Recents). Each game
   can't start now (deleted, card out, hidden) leaves the shelf with "<game> isn't on your shelf right now."
 - Back from a game when the tap came (an emulator app's game, then the widget): the game the tap names starts instead of
   the way back's scene; one that can't start leaves the way back as it was.
-- The Mobile view writes no list: a player who uses only it sees the empty state, and its tap opens pocket-ui's chosen view.
 
 ## Building
 

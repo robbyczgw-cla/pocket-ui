@@ -74,7 +74,8 @@ impl App {
         };
         let before = self.leds;
         match rows[sel] {
-            Row::Mode => self.leds.step_mode(step),
+            // The H700 has no battery colours for its sticks (`leds::Kind::modes`).
+            Row::Mode => self.leds.step_mode_in(Leds::system().kind().modes(), step),
             Row::Colour => self.leds.step_hue(step),
             // A goes round (a button has no "back"); left and right stop at the ends.
             Row::Brightness if b == CONFIRM && self.leds.level == LEVELS.len() - 1 => self.leds.level = 0,

@@ -110,23 +110,17 @@ pass it to `scripts/brick/journey.py --owner-watch-binary PATH` for device-side 
 then are removed. `scripts/audio-bench/brick-volume.py` converts measured mixer readbacks into relative dB steps and CSV.
 
 Android update work spans shared `src/update/channel.rs`, `src/signed_data.rs`, `src/update_page.rs`,
-the Android page/worker (`android/src/updates_page.rs`, `updates.rs`) and `UpdateInstaller.java`.
-Run the focused `android_updates` UI tests and `scripts/android/test-release-channel.py` with a built
+the handheld view's side (`android/handheld/app_android.rs`) and `UpdateInstaller.java`.
+Run `scripts/android/test-release-channel.py` with a built
 `STORE_TOOL`, plus the Android compile check. Channel preparation is described in
 [UPDATE-CHANNEL.md](UPDATE-CHANNEL.md#android-apk-channel).
 
-The drawer under the shelf (Android apps and the Android shelf): `android/src/apps_page.rs` and
-`android/java/xyz/pocketui/app/AppDrawer.java`; `src/android_drawer_tests.rs` (in `android_02_tests::drawer`) walks it on
-the Retroid screens. [The Android guide](ANDROID-MVP.md#android-apps) has the visibility choice.
-
-Phone formats: `src/android_phones_tests.rs` (in `android_02_tests::phones`) paints every Android page at 8 phone,
-foldable and tablet screens (1080x2400 at 420 dpi, 1440x3200 at 560, 720x1600, a fold open and closed, two tablets), upright
-and turned, at font sizes 1.0 and 1.3, in English, German and Spanish, inside the safe area a camera hole and the gesture bar
-leave (`Ui::canvas_for` is the launcher's own canvas rule, so the test and the window agree); it also measures the touch pad
-over the picture and the pause sheet. `android_phone_format_sweep` and `android_phone_pad_sweep` (`--ignored`) list every fault
-and write the pictures (`PHONES_SHOTS`, `PHONES_MATCH`, `PHONES_ONLY`). The insets were measured on an Android 15 emulator
-with gesture navigation (`SafeInsets.java`): launcher 8 dp at the sides, 24 dp top and 32 dp bottom, a camera hole 52 dp
-on its edge; the player's back-gesture zones 30 dp each side.
+Phone formats: `src/android_player_tests.rs` paints the player's touch pad, pause sheet and screen frames at 8 phone,
+foldable and tablet screens (1080x2400 at 420 dpi, 1440x3200 at 560, 720x1600, a fold open and closed, two tablets) and the
+Retroid Pocket Mini V2, upright and turned, inside the safe area a camera hole, the gesture bar and the back-gesture zones
+leave. `android_phone_pad_sweep` (`--ignored`) lists every fault and writes the pictures (`PHONES_SHOTS`, `PHONES_MATCH`).
+The insets were measured on an Android 15 emulator with gesture navigation (`SafeInsets.java`): 24 dp top and 32 dp
+bottom, a camera hole 52 dp on its edge; the player's back-gesture zones 30 dp each side.
 
 Android Sega disc support: `document_library::player_bios` discovers firmware in granted roots;
 `android/java/xyz/pocketui/app/BiosFiles.java` validates and installs private copies.
@@ -148,9 +142,9 @@ black, and its selection must survive the frontend's readback. Set `POCKET_REQUI
 require a real GLES driver instead of allowing the usual explicit skip when none is available.
 
 `POCKET_REQUIRE_GL=1 cargo test --profile gate --lib android_video_tests` runs the production
-Android compositor (`android/src/player_graphics.rs`) and picture retention (`player_video.rs`)
+Android compositor (`android/player/src/player_graphics.rs`) and picture retention (`player_video.rs`)
 on headless EGL. The `android_gles_tests` also run the actual touch painter in
-`android/src/player_touch.rs` against its visible controls and hit areas. `tests/fixtures/video_contract.c` delivers its first picture during bootstrap,
+`android/player/src/player_touch.rs` against its visible controls and hit areas. `tests/fixtures/video_contract.c` delivers its first picture during bootstrap,
 then NULL duplicates; input changes its pixel format and padded pitch or stops callbacks.
 The tests assert visible colours, retained images, post-resume precedence, cached overlays
 and a cancelled CRT transition.

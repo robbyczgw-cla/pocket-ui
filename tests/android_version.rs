@@ -44,8 +44,8 @@ fn the_package_name_is_the_same_in_the_manifest_the_java_classes_and_the_native_
     assert_eq!(others.len(), classes.len(), "Java files outside {folder}: {others:?}");
     let mangled = format!("Java_{}_", PACKAGE.replace('.', "_"));
     let mut natives = 0;
-    for file in ["lib.rs", "player.rs"] {
-        let text = std::fs::read_to_string(format!("{root}/android/src/{file}")).unwrap();
+    for file in ["android/handheld/app_android.rs", "android/player/src/player.rs"] {
+        let text = std::fs::read_to_string(format!("{root}/{file}")).unwrap();
         for name in text.split("extern \"system\" fn ").skip(1).map(|rest| rest.split('(').next().unwrap_or_default()) {
             assert!(name.starts_with(&mangled), "{file}: {name} is not a function of {PACKAGE}");
             natives += 1;
@@ -66,11 +66,15 @@ fn the_launcher_is_offered_as_home_screen_and_the_player_is_not() {
         let rest = &manifest[start..];
         rest[..rest.find("</activity>").or_else(|| rest.find("/>")).unwrap()].to_string()
     };
-    let launcher = activity(".PocketActivity");
-    let home = launcher.split("<intent-filter>").find(|f| f.contains("category.HOME")).expect("PocketActivity has a HOME filter");
+    // The launcher entry keeps its old name as an alias of the one view (an icon or a Home app chosen before 0.9 stays).
+    let start = manifest.find("<activity-alias android:name=\".PocketActivity\"").expect("the old launcher name is an alias");
+    let launcher = &manifest[start..start + manifest[start..].find("</activity-alias>").unwrap()];
+    assert!(launcher.contains("android:targetActivity=\".HandheldActivity\""), "the alias opens the view");
+    assert!(start > manifest.find("android:name=\".HandheldActivity\"").unwrap(), "an alias comes after its target");
+    let home = launcher.split("<intent-filter>").find(|f| f.contains("category.HOME")).expect("the launcher entry has a HOME filter");
     assert!(home.contains("action.MAIN") && home.contains("category.DEFAULT"), "Android lists a home only with MAIN and DEFAULT");
     assert!(launcher.contains("category.LAUNCHER"), "the app icon stays");
-    assert!(launcher.contains("singleTask"), "one launcher instance, also as home");
+    assert!(activity(".HandheldActivity").contains("singleTask"), "one view instance, also as home");
     assert!(!activity(".PlayerActivity").contains("category.HOME"));
 }
 

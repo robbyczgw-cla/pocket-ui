@@ -317,7 +317,7 @@ and are unchanged.
   20261001; the USB-C port's only where no charger's `online` can be read), or,
   on a device without any `online`, the battery `status` Charging, Full or Not charging. So `no-autosuspend` on the charger overnight keeps the device up.
 - Not covered: a charger too weak to keep up while plugged (it counts as external power).
-- Android's player (26.11.2026, `android/src/player_battery.rs`): the same `Guard` on a thread of the `:player` process,
+- Android's player (26.11.2026, `android/player/src/player_battery.rs`): the same `Guard` on a thread of the `:player` process,
   fed every 30 s from Android's sticky battery broadcast (`PlayerActivity.batteryLevel`: percent and `EXTRA_PLUGGED`,
   `low_battery::parse_android`), a fresh guard for each game. At ≤ 5 % pocket-core's pill over the game says "Battery
   low (5%). At 2% the game is saved and closed."; at ≤ 2 % twice in a row "Battery empty. Saving…" for a frame, then

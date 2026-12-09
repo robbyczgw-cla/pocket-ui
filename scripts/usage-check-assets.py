@@ -2,11 +2,11 @@
 """Single source of truth for per-model / Android (SoC class + RAM) anonymous usage count files.
 
 Since 0.8.2 every version's files live on ONE separate, permanent counter release (tag COUNTER_TAG, a prerelease that is
-never Latest), named `update-check-<version>-<slug>.json` (77 files per version since the RK3326 image b rows, 73 before; ~80 bytes each). GitHub's per-asset
+never Latest), named `update-check-<version>-<slug>.json` (83 files per version since the RG Vita Pro row, `--slugs | wc -l`; ~80 bytes each). GitHub's per-asset
 `download_count` gives anonymous daily checks per model (chip + RAM follow from the model) and version with zero server.
 0.8.1 builds keep fetching `v0.8.1/update-check-<slug>.json` (that release keeps its old assets).
 
-GitHub allows MAX_ASSETS files per release: one counter release holds about MAX_ASSETS // 77 = 12 versions. When the next
+GitHub allows MAX_ASSETS files per release: one counter release holds about MAX_ASSETS // 83 = 12 versions. When the next
 version does not fit, `--plan` fails: bump COUNTER_TAG here and USAGE_COUNTER_TAG in src/update_hint.rs (`usage-2`, ...)
 in the release tree; older builds keep counting on the older tag, nothing is ever deleted or overwritten.
 
@@ -85,6 +85,8 @@ TARGETS = [
     ("eeclone", "rk3326", "RK3326", "1 GB"),
     ("rgb20s", "rk3326", "RK3326", "1 GB"),
     ("rgb10x", "rk3326", "RK3326", "1 GB"),
+    # Rockchip RK3576 (ROCKNIX)
+    ("rg-vita-pro", "rk3576", "RK3576", "4 GB"),
     # Unisoc (pocket-ui OS / Linux)
     ("rg556", "rg556", "T820", "8 GB"),
     ("rgrotate", "rgrotate", "T618", "3 GB"),

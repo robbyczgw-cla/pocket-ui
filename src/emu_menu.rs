@@ -32,6 +32,8 @@ pub struct EmuMenu {
     values: HashMap<String, String>,
     mapping: Mapping,
     system: String,
+    /// The Controls row being stepped through (`controls::ControlsPage::browse`).
+    browse: Option<controls::Browse>,
 }
 
 
@@ -87,7 +89,7 @@ impl EmuMenu {
         } else {
             settings.values.remove(&hold);
         }
-        Some(EmuMenu { file, values, mapping, system: system.to_string() })
+        Some(EmuMenu { file, values, mapping, system: system.to_string(), browse: None })
     }
 
     /// The Controls page for a game that is not running ("This game" on the shelf): the standard button names, the
@@ -95,7 +97,7 @@ impl EmuMenu {
     pub fn offline(system: &str, settings: &GameSettings) -> EmuMenu {
         let mapping = Mapping::from_values(system, &settings.values);
         let file = CoreOptionsFile { controls: mapping.to_file(Vec::new()), ..CoreOptionsFile::default() };
-        EmuMenu { file, values: HashMap::new(), mapping, system: system.to_string() }
+        EmuMenu { file, values: HashMap::new(), mapping, system: system.to_string(), browse: None }
     }
 
     /// Whether the core has anything to show on the Emulator page.
@@ -152,7 +154,7 @@ impl EmuMenu {
 
     /// The Controls page as Android's player shows it too (`controls::ControlsPage`).
     fn controls_page(&self) -> controls::ControlsPage {
-        controls::ControlsPage { mapping: self.mapping, targets: self.file.controls.targets.clone(), system: self.system.clone() }
+        controls::ControlsPage { mapping: self.mapping, targets: self.file.controls.targets.clone(), system: self.system.clone(), browse: self.browse }
     }
 
     /// Row 0 is the stick, then D-pad as left stick, the Mini V2's buttons in `MENU_ORDER`, then "Hold to toggle" and
@@ -165,6 +167,11 @@ impl EmuMenu {
         self.controls_page().count()
     }
 
+    /// The Controls page opens: its first step starts from the layout as it is (`controls::ControlsPage::browse`).
+    pub fn controls_opened(&mut self) {
+        self.browse = None;
+    }
+
     /// A step on the Controls page (`ControlsPage::step`): kept in the game's settings where it differs from the
     /// default, and sent to pocket-core at once.
     pub fn control_step(&mut self, sel: usize, delta: i32, settings: &mut GameSettings) {
@@ -172,6 +179,7 @@ impl EmuMenu {
         let mut page = self.controls_page();
         let change = page.step(sel, delta);
         self.mapping = page.mapping;
+        self.browse = page.browse;
         match change {
             controls::ControlsChange::Set(entries) => {
                 for (key, value, default) in entries {
@@ -376,13 +384,13 @@ mod tests {
         m.control_step(3, -1, &mut s);
         assert_eq!(m.control_rows()[3].value, "None");
         assert_eq!(s.values["ctl.x"], "none", "None differs from the default identity, so it is stored");
-        // X took A, so the old A now has X (not a button this console describes).
-        // The first step restores A, the next chooses B and swaps the former B too.
-        assert_eq!(m.control_rows()[1].value, "None");
-        m.control_step(1, 1, &mut s);
+        // Stepping on from A gave the A button its own A back: browsing one row never leaves another button changed.
         assert_eq!(m.control_rows()[1].value, "A");
+        assert!(!s.values.contains_key("ctl.a"), "the A button is back to its default");
+        // A one step on chooses B and swaps the former B.
         m.control_step(1, 1, &mut s);
         assert_eq!(m.control_rows()[1].value, "B");
+        assert_eq!(m.control_rows()[2].value, "A");
         assert_eq!(s.values["ctl.a"], "b");
         // Reset removes every ctl.* entry.
         let last = m.control_count() - 1;

@@ -96,12 +96,15 @@ lines in the column beside the pill, longer ones across the page above (`kit::fo
 `options`, `picture`). Every page has hints, the pause menu's pages too: B Back first in the pill, then A Open (a
 row that opens a page), A Choose (an action) or "< >" Change (a value). Same word, same action: Back goes up a level,
 Close shuts an overlay (quick settings), Cancel leaves a dialog. A key never stands without its word. The four most
-needed hints always get their room (Easy shows three, `kit::at_most`, and still hands a TV remote's sheet all of them); the page's further hints join, in its order of
+needed hints always get their room (Easy shows four, `kit::at_most`, and still hands a TV remote's sheet all of them); the page's further hints join, in its order of
 need, while they fit beside them at the same type (`kit::pill_layout`; before 0.9: the Rotate's 1440-px bar showed four and
 hid the Details page's way back), at most six (`kit::MAX_SHOWN`); a long one that doesn't fit leaves its place to a shorter one after it. A fitting bar keeps its spacing and type. When the chosen hints do not fit, the gaps close first, then the letters get a little smaller; only after that do whole hints go, the least needed first (A, B, HOME and START last, then
-the page's order from the front; `kit::top_hints`, `type_scale::hints_that_fit`). On Home that is `A · HOME Quick
-settings · START Settings` plus Details; SELECT and Star are in the manual and the tour. The pause menu keeps START
-(the way to the quick settings) before SELECT.
+the page's order from the front; `kit::top_hints`, `type_scale::hints_that_fit`). The shelf ranks its own way
+(`kit::SHELF_LEAD`): A, B, X (Details, a game's box and its back), SELECT Search, then HOME and START. On Home with a
+game selected a bar of four is `A Play · X Details · SELECT Search · HOME Quick settings`, START Settings joining where
+there is room; below Home `A · B · X Details · SELECT Search`, Star joining where there is room. Easy keeps four:
+`A · SELECT Search · HOME Quick settings · START Settings` (`kit::EASY_LEAD`). The pause menu keeps START (the way to the quick
+settings) before SELECT.
 
 **Messages.** One rule (`src/app_messages.rs`, `src/notice.rs`, `toast_len` in `src/main.rs`). A short confirmation is a
 **toast**: a pill that goes by itself (on Home at the bottom over the hint line, where it covers no game's name; over
@@ -109,7 +112,8 @@ the search and the quick settings at the top), for 2 s at the least and longer w
 most 6 s), so a sentence is read to its end ("Added to Favourites", "Hidden: … Settings › System › Storage brings it
 back."). What went wrong or needs a decision is a **notice** (`App::warn`): a card with a red stroke that stays until
 B or A (or a tap) closes it, over every page of the shelf; a second one waits behind the first so nothing is pushed
-away unread. A game that did not start uses the same card. Every notice **leads on** (`notice::Go`, `notice::more`),
+away unread. Under the quick settings, the power menu and the tour (New in this version, Settings › Tour) it waits
+until they are closed. A game that did not start uses the same card. Every notice **leads on** (`notice::Go`, `notice::more`),
 from one table (`notice::lead_for`, by what the notice says, so a new message needs no code of its own; a caller that
 knows more, as `start_failed::lead_on` with the game's file, sets its own): where something can be put right, A goes
 there (Game check opened at that game, Game check, Time, Storage, Backup & reset, Updates, Web companion); SELECT
@@ -270,15 +274,25 @@ saved as `"text_size": "large"` in settings.json (Normal is not written, and is 
 Medium, a step between until 05.12.2026, is gone (two steps, Normal the same everywhere); a saved `"medium"` reads as
 Large (`TextSize`'s serde alias). One rule for every size, applied in one place (`src/type_scale.rs`): the painters
 keep asking for the design's sizes and `Text` paints, measures, fits and wraps each at `type_scale::px(size)`, so a
-width that a layout measures is the width it gets. Large is a quarter more, at most 10 px more and never past 64, rounded
-to the nearest pixel:
+width that a layout measures is the width it gets. Large is 15 % more than Normal paints the same size on the same screen
+(`type_scale::LARGE`), rounded half up, never past 64 and never larger than Large was before that rule (a quarter over the
+design or the screen's floor: `old_large_sized`), so every layout fitted at it still fits (the wide and square pages keep
+their own Large, below). On a screen without a density (the design's sizes in Normal):
 
-| Design | 20 | 21 | 24 | 26 | 28 | 30 | 36 | 37 | 44 | 46 | 50 | 67 and up |
+| Design | 20 | 21 | 24 | 26 | 28 | 30 | 36 | 37 | 44 | 46 | 50 | 64 and up |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Large | 25 | 26 | 30 | 33 | 35 | 38 | 45 | 46 | 54 | 56 | 60 | the same |
+| Large | 23 | 24 | 28 | 30 | 32 | 35 | 41 | 43 | 51 | 53 | 58 | the same |
 
-The rows (`row`: 76 px for Settings' 66) follow by the same rule. Large's Body 28 becomes 35 (capitals about 1.5 mm high instead of 1.2; the 2.2 mm of reading glasses would need 44-52 px, too
-big for the panel's rows). Titles of 64 px and more (a pulled-out label, the switcher, the battery figure, the letter
+On the Brick and every handheld at the Brick's millimetres Large grows from that screen's Normal: a Settings row's 36 is
+41 (45 before), a title's 50 is 58 (60), Body 31 stays 35 and a small note's 25 stays 26, the sizes they had. A quarter
+over the design read as huge for lists and titles on a 4" 640x480 panel; the small notes, which the Brick's floor raises
+in Normal already, keep their old Large so that no layout has to fit larger type than before. The rows (`row`: 72 px for Settings' 66 on a screen without a
+density) follow by the same rule. What stands beside the type grows with it too: the hint bar and its keys (`kit::hint_h`,
+`hint_key`), the Wi-Fi symbol in the status corner and its pill (drawn at the size the clock beside it is painted at), and
+the top of Settings, whose L1 and R1 keys grow as their letters and whose category symbols (16 px art at 32) take whole
+steps of their art as the type grows (`type_scale::symbol`: 48 in Large). A page of rows reached from Settings paints its
+rows at the Settings list's size (`kit::row`, `kit::ROW_FONT`; Box art & downloads, PortMaster games' lists near it), so
+that it doesn't read a size smaller than the list it opens from. Titles of 64 px and more (a pulled-out label, the switcher, the battery figure, the letter
 of a jump) are large already. A third, larger step was left out: in Large the densest pages (Sync, Performance & fan,
 the look step) already scroll their list or shorten a note to stay above the hints, and half as much again would not
 fit them.
@@ -288,8 +302,9 @@ TV). The design's sizes are made for the Mini V2's 1240x1080; on 1920x1080 a cat
 in small type inside a ¾ column (a hand test on the Odin, 15.11.2026). The pages of rows and text (Settings and the manual,
 the first start's steps, quick settings, the pause menu's pages) are painted with `type_scale::wide_page`'s factor, the
 screen's height over 830 lines (1.3 at 1080, at most 1.6): Body 36 is 47, a row 86 px instead of 66, a line's gap 1.3
-times as large (`type_scale::panel`, `px`, `row`, `line`). Large adds half of its own growth on top (36 px:
-51); all of it (58) ran the fixed steps of the denser pages (the pause menu's notes, the Status labels) into
+times as large (`type_scale::panel`, `px`, `row`, `line`). Large adds half of its growth on top, as it did
+before Large became 15 % over Normal (36 px: 51; these pages' Large was never more than about a tenth over Normal); all of
+it (58) ran the fixed steps of the denser pages (the pause menu's notes, the Status labels) into
 each other. A category of eight rows and its explanation fit without scrolling at 1080 lines. Drawings of a fixed size
 keep their type: Pixel Path's diagram, the Add games tiles and ways, the play step's preview frame (`panel(1.0)`); the
 first start's row of consoles grows its cells with the type. Screens under 1600 px wide (the Mini V2 and V1, the
@@ -325,7 +340,7 @@ words, on up to three lines. Without a window (Disc, Zoom, Quit's words) its pla
 other screen keeps its arrangement. Measured by tests/square_pause.rs.
 
 The layouts follow the same rule: a row that was `h` px around type of `font` px is `type_scale::row(h, font)` (taller by
-the type's growth and a fifth of it again: Settings' 66 px rows at 36 px are 76, a 72 px spine 82), the step between two
+the type's growth and a fifth of it again: Settings' 66 px rows at 36 px are 72 on a screen without a density, a 72 px spine 78), the step between two
 lines is `type_scale::line(font, gap)` (the line grows, the gap stays), a baseline in a row's middle is
 `type_scale::mid(font)`, and a column of labels is `type_scale::wide(w, font)`. So a page shows fewer rows in Large and
 scrolls sooner; nothing else moves. The pause menu's Picture page shows four of its rows on every console (`preview::PAGE_ROWS`; three or two where the
@@ -355,7 +370,7 @@ the Tour's pictures of screens. pocket-core's overlay over a game is not scaled.
 design's small sizes are too small there at arm's length (Body 28 is 1.8 mm high, a note's 21 only 1.3 mm). Its Normal is
 therefore a little larger for the sizes up to Body 28: 18 to 21 px four more (a note's 21 is 25, 1.6 mm), 22 to 28 three
 more (Body 28 is 31, 2.0 mm; facts and counters at 24 are 27), the Settings family's 30 two more (32), and from 36 up (rows, titles, the
-pause menu) nothing. Large keeps the sizes of the table above where they are larger. The case spines and shelf cards stay fixed (`unscaled`). Other devices and the default build are the design
+pause menu) nothing. Large is 15 % over that Normal, at most its size before (a note 26, Body 35, a row 41). The case spines and shelf cards stay fixed (`unscaled`). Other devices and the default build are the design
 as before. Before dropping a short system fact on the Brick, the facts try Body 24 with its normal line spacing in
 that same band, only when it preserves an additional complete row. The info page tries the next smaller metadata/value size and a compact
 "None · Y" rating hint before cutting it; its label/value column widths stay fixed and Retro tries the next distinct pixel-grid step; if Retro keeps two sizes on the same pixel grid, the Favourite mark takes one visible step down before losing the year; long metadata also tries the next distinct Retro size and an existing console alias (such as NES), reserving the complete year before trimming only an unknown system name; Credits and keyboard notes also try one smaller size. The Brick recent-games hint is "Recent" (German "Zuletzt"). Pixel Path keeps its short-screen grades under their stage names, one step smaller and closer, reserving the selected explanation and live line above the hints. The Performance readings measure the single-column labels as they do in two columns. The Extras subtitle fits at 28 or 24; Spanish keeps the no-Wi-Fi explanation short. Sleep & power allows its existing footer up to eight lines on a short Brick screen, so both the screen-off note and selected explanation remain complete; the existing list scrolls above that reserved area.
@@ -365,17 +380,41 @@ fonts"). The design's sizes are canvas pixels, and a canvas pixel is 11.7 a mill
 Mini V2, 18 on the RG35XX Plus (1280x960 shown at 640x480) and 20.3 on the 720x720 square: Body 28 was 1.4-1.7 mm on the
 1080-line screens and 1.1-1.4 mm on the square against the Brick's 2.0. Every handheld whose panel diagonal is known
 (`device::Model::panel_inches`, the maker's figure) therefore paints each size at least as many millimetres as the Brick
-paints it in the same text size (Normal: `brick_base`; Large: its growth or `brick_base`, whichever is
-larger): the canvas's pixels a millimetre over the Brick's 15.75, at most 1.3 times on a canvas of 1080 lines and more and
+paints it in Normal (`brick_base`; Large is 15 % over that on every screen): the canvas's pixels a millimetre over the Brick's 15.75, at most 1.3 times on a canvas of 1080 lines and more and
 1.15 times on the small panels' 960 lines, about the RG35XX Plus's own 1.143 that their pages are fitted at (`density_max`;
 the RG28XX's 2.83" would need 1.41, the RG34XX's 1.27, and at more the first start's look step lost its last line in
 German), never past 64 px, and nothing from 64 px up. Body 28 in Normal is 35 px on the RG35XX Plus, 33 on the Mini V2,
-40 on the square, 31 on the 1920x1080 screens and the RG40XX (as on the Brick); Large is the Brick's Large in millimetres
-(Body 35 there: 40 on the Plus, 37 on the Mini V2, 45 on the square). Screens whose design is larger already keep it (the
+40 on the square, 31 on the 1920x1080 screens and the RG40XX (as on the Brick); Large is 15 % over each of those, at most its
+size before (Body 35 on the Brick and the RG40XX, 40 on the Plus). Screens whose design is larger already keep it (the
 Smart Pro's 2.4 mm, the Brick Pro, the Nova, the Odin 2 and Portal, the RG503, the RG DS Plus's two 4.3" screens). Rows, line steps and label columns follow
 (`row`, `line`, `wide`). Only the handheld's own screen: an HDMI picture, a TV or an unknown handheld keeps the rules above.
-The wide and square pages keep their page factor on top (half of the growth, `wide_px`). Measured per model and size by
+The wide and square pages keep their page factor on top (half of the growth, `wide_px`; their Large as before, `old_large_sized`). Measured per model and size by
 `type_scale::tests::every_handheld_paints_type_at_the_bricks_millimetres` (a new model without a diagonal fails there).
+
+**Android's handheld view** has no model of ours for its screen: it takes the millimetres from the display Android describes
+(`PocketBase.displayDensity`: `DisplayMetrics.xdpi`/`ydpi`, `densityDpi`, the display's whole size, the panel's largest mode
+and `Display.FLAG_PRESENTATION` off the built-in display; read at the start and again whenever the window's insets are applied,
+a display is added, removed or changed, the view starts or gets the focus, or the reading differs from the last one checked (read
+every 2 s while the view is started: a move between two displays of the same configuration reaches no callback), and the
+reading changed, e.g. on the AYN Thor's lower screen, then
+a frame is asked for; `type_scale::AndroidDisplay`, `set_android_display`,
+`refresh_android_display`, `density_from_ppi`). The measured `xdpi`/`ydpi` count where they agree within a tenth, are not the
+placeholder pair 160/160 on another density class, stay within 0.6 to 1.67 times the density class and give 100 to 800 ppi on
+a 2.5" to 14" display; else the density class stands in under the same ppi and diagonal checks; else the design's sizes stay.
+Where Android draws at another resolution than the panel's largest mode on either edge (a lowered resolution setting, a
+partition) only the density class counts; an external display (presentation, never the built-in one) keeps the design, as an
+HDMI picture on pocket-ui OS; a second built-in screen marked for presentations (Android 16 allows it) keeps it too. The canvas's pixels a millimetre are
+the display's pixels an inch over 25.4 times canvas over window pixels (the window is part of the same panel, also in split
+screen), with the same caps (`density_max`: 1.3, 1.15 where the canvas's short side is under 1080 lines) and the same fitting
+fixes as pocket-ui OS. Body 28 in Normal, from the makers' diagonals (Android's own readings not measured yet): the RG Rotate's
+3.5" square 40 px (the cap, as on Linux; Android has no square page factor, so its pages take the density too), the Odin 2
+Mini's 5" 34, the Mini V2's and the Thor's lower 3.92" 33, the RG556's 5.48" and the Retroid Pocket 5's and Flip 2's 5.5" 31,
+the Thor's upper 6" 28 (its notes 21 -> 23); the Odin 2 Portal's 7" keeps the design. Phones and tablets in the handheld view
+follow the same rule (a 6.3" 1080p phone: 32). TV mode keeps the design. Linux tests and snapshots in Android's profile give a
+display with `POCKETUI_ANDROID_DISPLAY=xdpi,ydpi,densityDpi,width,height[,physicalWidth,physicalHeight,presentation]`; without
+it they paint the device's model as before. Measured by
+`type_scale::tests::android_s_handheld_view_paints_type_at_the_bricks_millimetres_from_the_display_s_density`, fitted by
+`tests/android_mini_v2_handheld.rs` (the Mini V2, and the RG Rotate, Odin 2 Mini and RG556).
 
 A short screen is 720 to 899 lines (`kit::short_screen`: the Brick's 1024x768 and the Smart Pro's 1280x720, both painted
 natively). Pages tuned to 768 lines take the Smart Pro's 48 fewer only under 768 (`c.h < 768`), so the Brick's pictures
@@ -404,7 +443,11 @@ what a row of that type needs, makes the facts of a connection stand as far apar
 help paragraphs that fit whole above the footer, at 26, 24 or 22 px, the last paragraphs (and the tip about SSH) left out
 before one is cut ("…" only as the last resort, for the first paragraph); the first start's **welcome step** (with the
 "not tested on this device" paragraph and the third row) lifts its title and drops the two pictures above it when the
-lifted title leaves them no room; **safe mode** shows the window of its five rows round the selected one, with a scroll
+lifted title leaves them no room; the first start's **Your games** keeps what must stand over its rows (a BIOS a system
+can't start without, what in roms isn't read, the line about the selected row): where the page can't hold them the rows
+close up to the short screen's pitch, then the line under the title goes, then the add-games paragraph gives up lines and
+the gap under the title closes, and last the rows scroll in a window of at least three with the selected one in the middle
+(Android's six rows in Large; a BIOS line that is only advice and the consoles give way first); **safe mode** shows the window of its five rows round the selected one, with a scroll
 bar, when even the least row height leaves less room than they need.
 
 **Cost.** Normal is the design to the pixel and costs one thread-local read per string. The glyph cache is keyed by
@@ -422,13 +465,9 @@ over the list).
 
 ## Phones (Android)
 
-The same shelf and sheet, held in one hand and touched (`android/src/phone.rs`, docs/ANDROID-MVP.md). Sizes are in
-dp from the phone's density instead of handheld pixels: Body 16, sheet rows 56 dp, list rows 64, buttons 48-52 dp
-high and round at half their height, 16 dp margins in portrait and 24 in landscape. The tabs go to the bottom with
-the Settings icons' style (16 x 16, one colour: cartridge, star, glass, crate, cog); the current tab sits on a paper
-pill. The primary action of a page (Play, Continue, Show games, Choose your ROM folder) is paper with ink across
-the width; the others are pills in the sheet's colour, a favourite's in amber. Hint keys only show while a
-controller is the input. Portrait turns the shelf into stacked boards of fronts; landscape keeps the handheld shelf.
+pocket-ui for Android shows the handhelds' pages (the handheld view, `android/handheld`), on a phone too; the touch-first
+phone pages (the Mobile view) were removed after 0.9. The player's touch pad and pause sheet keep their phone sizes
+(`android/player/src`, docs/ANDROID-MVP.md).
 
 ## Small-panel presentation
 
@@ -708,8 +747,14 @@ hint ("X Credits").
 plain spine ("All games" at its right end); Home opens on Continue, so Search is one press up and nothing moved for
 the player who doesn't use it. The Cabinet
 has no row for it: Up on its top shelf opens it. The shelf counter says so there, "▲ Search  1 / 7" in Dust 24
-("▲ Search" alone with one shelf; the "▲" it draws for the shelf above anyway); the hints add "UP Search" only where
-a fifth hint fits (05.12.2026).
+("▲ Search" alone with one shelf; the "▲" it draws for the shelf above anyway).
+
+**SELECT** opens the search from every shelf in every look (`select_key`: a tap, counted on release; held for half a
+second SELECT opens Recent games instead, while it is still down; with another button it is a modifier and opens
+nothing). Every shelf's bar names it, "SELECT Search", right after X Details. Without games on the card (and in Kids
+Mode) SELECT keeps opening Recent games and the bar says that. The search opens on the keyboard with the last query
+typed and its games listed (`Recent::last`, saved in `search.json` when the search closes or starts a game); the query
+is marked like selected text (a tint of the ink under the letters, no caret after it), the first letter typed replaces it and B clears it at once ("B Clear").
 
 The search screen is built from the shelf's own parts. "Search" in Dust 28 where a list's title goes, the query
 in Title 50 on a paper field (the label: this is what is being worked on) with an ink caret, the count of games
@@ -780,7 +825,7 @@ the power menu panel, the volume/brightness OSD, notices and toasts, the "Saving
 pocket-core draws (it never sets an appearance). The switcher's screen bezel stays dark too: it is the
 handheld's own screen.
 
-**Colours** (Settings → Look → Colours, `palette::Colours`): the table above is **Warm**, the default.
+**Theme** (Settings → Look → Theme, `palette::Colours`; the row was called Colours until 0.9.1, settings.json keeps `"colours"`): the table above is **Warm**, the default.
 Four more sets give every token a dark and a light value of their own, named after a feeling, not a product: **Indigo
 Cube** (indigo page and surfaces, lavender paper, a lilac accent), **Grey Brick** (a grey handheld's plastic, its dark
 green for the chips, the band and the accent), **Green X** (green on near-black: the label itself bright green with
@@ -1036,9 +1081,7 @@ Three rows of Settings → Look → Cozy extras, all on from the start, Shelf lo
   backwards. A disc's lid opens before the disc lifts, the case closes with the existing case sample once the medium
   is inside, then returns to its place. Cabinet, Shelf, Easy and the child's shelf share the same path. Any button,
   touch or active stick cancels before other gestures handle it. Reduced/Off and Quick skip the effect.
-  Android plays the same way back over its own shelf after Save & quit (`android/src/eject.rs`; Shelf and Cabinet looks,
-  not the list or a page without the case, as its start), and its case's game then slides a little out of it
-  (`eject::AJAR_IN`, its own clock: the shelf's animations don't start again). The console comes up from wholly below
+  Android's handheld view plays the same way back (the same code). The console comes up from wholly below
   the screen and goes back there, also on a phone held upright (its floor is high on the screen).
 
 - **A console's real mechanism** (Cozy + Playful cases, `src/insert_rig.rs`, `insert_scene::Scene::paint`): PS1, GameCube,

@@ -149,10 +149,13 @@ Saving is local: nothing is sent anywhere; the web companion, when the player op
 offers them like the screenshots. `--snapshot year-posters[:short] <out.png>` writes both (the square one at `<out>-square.png`).
 
 **Home:** from 15 December to 15 January (`app_year::WINDOW_FROM`, `WINDOW_TO`) the year's row (`Item::Review`) stands
-first among Home's Curator rows once something was played, and one toast says so the first time Home is shown in the
+first among Home's Curator rows (after the Curator row itself, which stays on top) once something was played in that
+year (`play_history::has_play`: a player who began in January gets no row for the year before), and never while the
+clock was not set (before `play_log::CLOCK_SET`, `app_year::in_window`). One toast says so the first time Home is shown in the
 window (`year_told` in settings.json: the year it was said for), only where that row stands on the Home shown and never
 while the update tour is open; the rows follow when the window opens or closes while Home is up. Outside it the review
-opens only from Curator and History.
+opens only from Curator and History (the Curator list leaves its year's row out too while the clock was never set or nothing was played in that year,
+`App::year_row`, so the Cabinet's Curator shelf never offers an empty year either).
 
 **Snapshots:** `curator:review:<year|month|short|zero>[:<card>[:<seconds>]]` (seconds: a moment of the card's animation).
 

@@ -76,7 +76,8 @@ same-chip RG35XX Plus). Use Settings → Help & tools → Report a problem if an
 | RG-SP | 720×480 | yes | no | yes | |
 | RG CubeXX | 720×720 | yes | yes | no | RGB |
 
-All H700 models have 1 GB RAM, no touchscreen and no fan. RG40XX RGB rings stay under ROCKNIX control.
+All H700 models have 1 GB RAM, no touchscreen and no fan. On the models with RGB rings, Settings → Controls →
+[LEDs](settings-sound.md#leds) turns them off or sets their colour.
 
 ### Install
 
@@ -98,7 +99,7 @@ Only if you build the ROCKNIX card yourself or want pocket-ui beside ROCKNIX's o
 
 1. **Use a spare microSD card and leave your stock card untouched.** H700 handhelds boot entirely from slot 1, so you
    can always swap back to stock by swapping cards. Back up your ROM card before inserting it.
-2. Flash ROCKNIX's **H700 image** (20261001 or newer) from the
+2. Flash ROCKNIX's **H700 image** (20261202; pocket-ui is tested with it, newer ROCKNIX releases aren't supported yet) from the
    [official ROCKNIX H700 install page](https://rocknix.org/configure/h700-installation/) using balenaEtcher or Raspberry
    Pi Imager. **Try the DDR4 image first;** if the screen stays black on boot, flash the **DDR3** image onto the same
    card instead. For the **RG-SP** and **2026 Metallic Blue RG34XX-SP** (1 GB RAM or less), start with **DDR3**.

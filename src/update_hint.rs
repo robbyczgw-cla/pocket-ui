@@ -183,7 +183,7 @@ pub const USAGE_MIN_UNIX: u64 = 1_767_225_600;
 pub const USAGE_RELEASE_BASE: &str = "https://github.com/robbyczgw-cla/pocket-ui/releases/download";
 /// The one separate, permanent counter release (a prerelease, never Latest) that holds every version's count files as
 /// `update-check-<version>-<slug>.json` (since 0.8.2; 0.8.1 builds keep counting on `v0.8.1`). GitHub allows 1000 assets
-/// per release, so one counter release holds 12 versions of 77 files (13 of 73 before the RK3326 image b rows); the release kit refuses to publish when the next
+/// per release, so one counter release holds 12 versions of 83 files; the release kit refuses to publish when the next
 /// version does not fit, and the fix is a new tag here (`usage-2`, ...): older builds keep their files on the old tag.
 /// Kept in lockstep with `COUNTER_TAG` in `scripts/usage-check-assets.py` (unit test).
 pub const USAGE_COUNTER_TAG: &str = "usage-1";
@@ -201,6 +201,8 @@ pub const USAGE_TARGETS: &[&str] = &[
     "rg353m", "rg353p", "rg353ps", "rg353v", "rg353vs", "rg503",
     "rgb30", "rgb20sx", "rk2023", "rg-arc-d", "rg-arc-s", "rgb10max3", "rgb20-pro", "miniloong", "x55",
     "rgdsplus", "r36s", "g350", "eeclone", "rgb20s", "rgb10x",
+    // Rockchip RK3576 (ROCKNIX)
+    "rg-vita-pro",
     // Unisoc Linux
     "rg556", "rgrotate",
     // TrimUI A133P
@@ -1058,6 +1060,7 @@ mod tests {
             (Model::RgDsPlus, "rgdsplus"),
             (Model::RgRotate, "rgrotate"),
             (Model::Rg556, "rg556"),
+            (Model::RgVitaPro, "rg-vita-pro"),
         ];
         for (m, want) in fixed {
             let got = usage_target_for(Some(m), false, false, false, "");

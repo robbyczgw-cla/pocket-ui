@@ -224,6 +224,15 @@ impl App {
     }
 
     pub(crate) fn paint_controllers(&mut self, c: &mut Canvas, sel: usize) {
+        // A connected controller's own HOME is HOME (`Text::other_pad`); the Pocket's built-in pad names its pause key as
+        // printed (MENU on an H700, `device::pause_key`).
+        let external = self.pad.controllers().iter().find(|p| p.key == self.controller_setup.key).is_some_and(|p| !p.is_builtin());
+        let was = self.text.set_other_pad(external);
+        self.paint_controller_setup(c, sel);
+        self.text.set_other_pad(was);
+    }
+
+    fn paint_controller_setup(&mut self, c: &mut Canvas, sel: usize) {
         c.clear(pal().void);
         self.sheet_header(c, "Controller setup");
         let pads = self.pad.controllers();

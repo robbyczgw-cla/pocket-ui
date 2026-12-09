@@ -64,6 +64,7 @@ impl Model {
             Style::Brick(_) | Style::PocketSlim(_) => Model::RedDims,
             Style::Gloss => Model::GreenBlinksOrange,
             Style::Handheld => Model::RedFlashes,
+            Style::V2(d) => d.model(),
             _ => Model::GreenToRed,
         }
     }

@@ -146,6 +146,8 @@ pub const GROUPS: &[Group] = &[
                 choices: &[
                     c("none", "None"),
                     c("auto", "Auto"),
+                    c("console", "Console"),
+                    c("picture-first", "Picture first"),
                     c("ambient", "Ambient"),
                     c("brick", "DMG"),
                     c("pocket", "GB Pocket"),
@@ -211,6 +213,14 @@ pub const GROUPS: &[Group] = &[
                 choices: &[c("platinum", "Platinum"), c("cobalt", "Cobalt"), c("flame", "Flame red"), c("graphite", "Graphite")],
                 default: 0,
                 shown_when: Some(("frame", "clamshell")),
+            },
+            Setting {
+                key: "frame_gb",
+                name: "Game Boy model",
+                desc: "Which Game Boy the Console frame draws.",
+                choices: &[c("auto", "By console"), c("dmg", "Original"), c("pocket", "Pocket"), c("color", "Color")],
+                default: 0,
+                shown_when: Some(("frame", "console")),
             },
             // How the Pocket is held (`video::Orientation`): the picture turns on the panel, the Pocket's D-pad and
             // sticks with it.
@@ -472,6 +482,8 @@ pub fn picture_help(key: &str, value: &str, gba_colours: bool, android: bool) ->
         "scaling" => line(s.choices.iter().position(|c| c.value == value).unwrap_or(0)),
         "frame" => match value {
             "none" => FRAME_NONE,
+            "console" => FRAME_CONSOLE,
+            "picture-first" => FRAME_PICTURE_FIRST,
             "auto" => line(0),
             "ambient" | "glow" => line(1),
             _ => line(2),
@@ -536,6 +548,8 @@ pub const MODE7_HD_ANDROID: &str = "Sharper turning floors. Takes effect the nex
 pub const MODE7_WIDE: &str = "Sharper floors that also fill a wide screen's sides. Takes effect the next time the game starts.";
 pub const WIDESCREEN_OFF: &str = "The game's own 4:3 picture. Takes effect the next time the game starts.";
 pub const FRAME_NONE: &str = "No frame: black around the game.";
+pub const FRAME_CONSOLE: &str = "The console the game ran on, all around the game, with its name.";
+pub const FRAME_PICTURE_FIRST: &str = "The game as big as it gets; the console's colours and name fill the edges.";
 pub const LCD_COLOURS_OFF: &str = "The game's colours as it sends them, brighter than the real screen.";
 pub const WIDESCREEN_PATCH: &str = "16:9 with a fix made for this game, if it has one. Takes effect the next time the game starts.";
 pub const WIDESCREEN_HACK: &str = "16:9 for every 3D game, but the sides can show gaps. Takes effect the next time the game starts.";
@@ -588,6 +602,8 @@ pub fn android_reading<'a>(key: &str, value: &'a str) -> &'a str {
         ("scaling", "integer-smaller") => "native",
         // Ambient is pocket-core's fill around the picture, drawn live: the player draws none.
         ("frame", "ambient") => "none",
+        // The Console and Picture first frames are pocket-core's: the player draws the console's own frame.
+        ("frame", "console" | "picture-first") => "auto",
         _ => value,
     }
 }
@@ -634,6 +650,8 @@ pub fn offered_in(setting: &Setting, value: &str, system: &str, android: bool) -
         "frame" => frame_systems(value).is_none_or(|systems| systems.contains(&system)),
         // LCD grid for the handhelds, Scanlines and Old TV for the rest (`look::kind`).
         LOOK => look::Look::from_value(value).is_none_or(|l| look::offered(l, Some(system))),
+        // Custom's Effect row: on a Mali-G31 only the effects that hold full speed (`look::HEAVY_EFFECTS`).
+        "effect" => look::effect_full_speed(value, look::small_gpu()),
         // Only the factors that run at full speed on this handheld.
         crate::render_scale::KEY => crate::render_scale::offers(crate::render_scale::here(system), value),
         // HD widescreen only on a wide screen (`mode7_hd::offer`).
@@ -661,6 +679,7 @@ pub fn applies_in(key: &str, system: &str, android: bool) -> bool {
         "run_ahead" => run_ahead_for(system),
         // Game Boy Color colours are the emulator's (gambatte corrects them out of the box).
         "lcd_colour" => system == "gba",
+        "frame_gb" => matches!(system, "gb" | "gbh" | "gbc" | "gbch"),
         // Earlier keeps save states: not for the systems that have none (ScummVM, PICO-8, TIC-80).
         crate::timeline_policy::KEY => has_states(system),
         // No fan (the H700 handhelds, the Brick): the row set a fan that isn't there (settings walk 06.11.).

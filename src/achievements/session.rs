@@ -1015,7 +1015,7 @@ mod tests {
         close_cleanly(s);
     }
 
-    /// The QA replay set (android/src/ra_replay.rs) rests on this: conditions with a hit count (the same one
+    /// The QA replay set (android/player/src/ra_replay.rs) rests on this: conditions with a hit count (the same one
     /// true for N frames) unlock by themselves after N frames, no game memory needed, and the last unlock masters the game.
     #[test]
     fn a_set_of_hit_counts_unlocks_by_itself_after_a_few_frames_and_masters_the_game() {

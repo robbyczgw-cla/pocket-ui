@@ -98,6 +98,12 @@ pub fn checksums(system: &str, rom: &Path) -> io::Result<Option<Sums>> {
 }
 
 fn checksums_until(system: &str, rom: &Path, stop: impl Fn() -> bool) -> io::Result<Option<Sums>> {
+    // A game of a folder Android's handheld view reads through Android: its placeholder's bytes are not the game's. (The
+    // player's library, Android's module set without `handheld`, has no picked folders.)
+    #[cfg(any(not(target_os = "android"), feature = "handheld"))]
+    if crate::android_handheld::picked::is_placeholder(rom) {
+        return Ok(None);
+    }
     if dat_name(system).is_none() {
         return Ok(None);
     }

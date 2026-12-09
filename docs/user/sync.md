@@ -12,8 +12,7 @@ another device.
 
 Settings → Connections → **Pocket Sync** syncs saves straight between your handhelds with no PC, no account and no
 cloud. It works completely independently of Syncthing (you don't need Syncthing at all). Supported on pocket-ui OS
-(ROCKNIX), TrimUI Brick, pocket-ui beta for dArkOS (saves live in `storage/saves/<system>`), and pocket-ui for Android
-(Handheld view).
+(ROCKNIX), TrimUI Brick, pocket-ui beta for dArkOS (saves live in `storage/saves/<system>`), and pocket-ui for Android.
 
 **Pair once.** Enable **Sync with my Pockets** on both handhelds on the same Wi-Fi (or Tailscale), then open **Pair a
 Pocket** on both. Each displays a six-digit code and lists nearby Pockets waiting to pair. Select the other Pocket and
@@ -31,11 +30,12 @@ time both are awake. Sync never runs mid-game, and errors always speak up ("Not 
 turn Tailscale on, and pair normally. pocket-ui OS lists waiting Pockets on your tailnet; the Android app cannot scan
 your tailnet, so display the code on Android and select it from the other Pocket. Once paired, they sync from anywhere.
 
-**On Android** (pocket-ui for Android, Handheld view): enable Settings → Connections → **Pocket Sync** (off by default).
+**On Android** (pocket-ui for Android): enable Settings → Connections → **Pocket Sync** (off by default).
 It syncs saves from your ROMs folders (internal storage and SD card) only while the app is open: pulling updates when
 launched or resumed, and pushing changes after you quit a game. Nothing runs in the background. Saves for games not yet
 on Android wait safely on your other Pockets until you copy the game over. Replaced saves go into the app's backup
-folder.
+folder. Games in a folder you picked that pocket-ui reads through Android (without access to all files) are left out
+of syncing.
 
 **Checking paired Pockets.** Under **Paired**, each handheld shows a tick or cross plus its status: **Synced · 3 min
 ago**, **Syncing…**, **Not reachable since 14:05** (asleep, powered off or on another network), **Playing a game**
@@ -99,7 +99,7 @@ running. **A** on the row still shares or stops sharing it.
 
 **Earlier states stay here.** The states the pause menu's [Earlier](pause-menu-saves.md#earlier) keeps by itself (up to 1 GB, a
 new one every 5 minutes of play) are left out of **Save states** by its `.stignore` (`*.pstate.earlier*`,
-`*.pstate.started*`); pocket-ui adds those lines to a folder that was shared before, after the next game. To share them
+`*.pstate.started*`), and so is an Xbox save state that is still being written (`/xbox/*.state95*`, `/xbox/*.state96*`, `/xbox/*.state97.new*`); pocket-ui adds those lines to a folder that was shared before, after the next game. To share them
 anyway, write your own `.stignore` in `/storage/roms/savestates` (one that doesn't start with pocket-ui's first line);
 pocket-ui then leaves it alone.
 

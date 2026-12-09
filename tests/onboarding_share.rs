@@ -163,3 +163,65 @@ fn first_start_and_update_tour_pages_fill_every_screen() {
     }
     assert!(bad.is_empty(), "pages that leave the screen empty:\n{}", bad.join("\n"));
 }
+
+/// Without any white space: a line wrapped over two painted lines reads as one (CJK lines join without a space, Latin
+/// ones with one).
+fn squeezed(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// "Also new" with the six 0.9 entries: every name with its line under it, or every name without one, never some with
+/// and some without; in Normal text every line is there, on every screen of the build, in Barlow and in the Retro style
+/// (the Brick's 1024x768 among them). A line may wrap over two painted lines.
+#[test]
+fn also_new_shows_every_line_or_none() {
+    let scene = scene();
+    let root = scene.dir.path();
+    #[cfg(not(feature = "brick"))]
+    let screens: &[(&str, &str, bool)] = &[("rg35xx-plus", "640x480", false), ("rgcubexx", "720x720", false), ("miniv2", "1240x1080", false), ("miniv2", "1240x1080", true)];
+    #[cfg(feature = "brick")]
+    let screens: &[(&str, &str, bool)] = &[("brick", "1024x768", false), ("smartpro", "1280x720", false)];
+    let ids = ["your_year", "tv_era", "search_cue", "lamp_soft", "armgba", "computer_media"];
+    let state = format!("tour-new:{}", ids.join(","));
+    let mut bad = Vec::new();
+    for (device, screen, android) in screens {
+        for font in ["barlow", "retro"] {
+            for (lang, size) in [("en", "normal"), ("de", "normal"), ("en", "large"), ("de", "large")] {
+                let png = root.join(format!("also-{device}-{android}-{font}-{lang}-{size}.png"));
+                let seen = png.with_extension("txt");
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+                cmd.args(["--snapshot", &state]).arg(&png)
+                    .env("WAYLAND_DISPLAY", root.join("wl")).env_remove("SWAYSOCK")
+                    .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+                    .env("POCKETUI_ES_SYSTEMS", root.join("es_systems.cfg")).env("POCKETUI_DATA", root.join("data"))
+                    .env("POCKETUI_SNAPSHOT_FROZEN", "1").env("POCKETUI_SNAPSHOT_SIZE", screen).env("POCKETUI_DEVICE", device)
+                    .env("POCKETUI_LANG", lang).env("POCKETUI_TEXT_SIZE", size)
+                    .env("POCKETUI_FONT", font).env("POCKETUI_RETRO", if font == "retro" { "cocoa" } else { "off" })
+                    .env("POCKETUI_VISIBLE_TEXT", &seen);
+                if *android {
+                    cmd.env("POCKETUI_ANDROID_PROFILE", "1");
+                }
+                let out = cmd.output().unwrap();
+                let what = format!("{device} {screen}{} {font} {lang} {size}", if *android { " Android" } else { "" });
+                assert!(out.status.success(), "{what}: {}", String::from_utf8_lossy(&out.stderr));
+                let all = squeezed(&std::fs::read_to_string(&seen).unwrap_or_default());
+                let l = pocket_ui::i18n::Lang::from_locale(lang);
+                let (mut with_line, mut without_line) = (Vec::new(), Vec::new());
+                for id in ids {
+                    let f = pocket_ui::features::FEATURES.iter().find(|f| f.id == id).unwrap();
+                    let title = pocket_ui::i18n::tr_in(l, f.title);
+                    let line = pocket_ui::i18n::tr_in(l, pocket_ui::features::line_in(f, *android));
+                    if all.contains(&squeezed(&format!("{title}{line}"))) {
+                        with_line.push(title);
+                    } else {
+                        without_line.push(title);
+                    }
+                }
+                if !without_line.is_empty() && (size == "normal" || !with_line.is_empty()) {
+                    bad.push(format!("{what}: without their line: {} (with one: {})", without_line.join(" | "), with_line.join(" | ")));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "\"Also new\" lines:\n{}", bad.join("\n"));
+}

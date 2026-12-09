@@ -30,7 +30,7 @@ pub(crate) fn entries_for(android: bool, pause_key: &'static str, brightness: bo
     };
     let mut out = vec![
         home,
-        Entry { key: "SELECT", what: "Recent games: hop straight between games." },
+        Entry { key: "SELECT", what: "Search your games. Hold it for Recent games." },
         Entry { key: "Y", what: "Star or unstar a game for Favourites." },
         Entry { key: "X", what: "Game card and details, or a console's page on Home." },
         Entry { key: "L2 / R2", what: "Jump by starting letter." },
@@ -57,15 +57,27 @@ fn save_chord(pause_key: &str) -> &'static str {
     }
 }
 
-fn entries() -> Vec<Entry> {
-    entries_for(pocket_ui::device::android_profile(), pocket_ui::device::pause_key(), pocket_ui::system_ctl::brightness_available())
+/// `easy`: the Easy look, which has no Recent games: SELECT opens the search there, pressed or held (`select_key`).
+fn entries(easy: bool) -> Vec<Entry> {
+    for_look(entries_for(pocket_ui::device::android_profile(), pocket_ui::device::pause_key(), pocket_ui::system_ctl::brightness_available()), easy)
 }
+
+/// The SELECT line as the look has it.
+fn for_look(mut list: Vec<Entry>, easy: bool) -> Vec<Entry> {
+    if easy {
+        list.iter_mut().filter(|e| e.key == "SELECT").for_each(|e| e.what = EASY_SELECT);
+    }
+    list
+}
+
+const EASY_SELECT: &str = "Search your games, with a press or a hold.";
 
 /// Every translated line Android's handheld view shows here, for the Linux-only-word guard.
 #[cfg(test)]
 pub(crate) fn android_lines() -> Vec<&'static str> {
     let mut out = vec![SETTINGS_NAME, SETTINGS_LINE];
     out.extend(entries_for(true, "HOME", true).into_iter().map(|e| e.what));
+    out.push(EASY_SELECT);
     out
 }
 
@@ -75,7 +87,7 @@ impl App {
     }
 
     pub(crate) fn shortcuts_input(&mut self, scroll: usize, b: Button) -> Option<SettingsPage> {
-        let len = entries().len();
+        let len = entries(self.big_on()).len();
         match b {
             b if b == CANCEL => Some(SettingsPage::List(settings_row(SETTINGS_NAME))),
             Button::Up => Some(SettingsPage::Shortcuts(scroll.saturating_sub(1))),
@@ -90,7 +102,7 @@ impl App {
         let pad = NU_PAD;
         let top = pocket_ui::kit::header_bottom(c.h) + 18;
         let hints_top = pocket_ui::kit::hint_bar_top(c.h) - 18;
-        let list = entries();
+        let list = entries(self.big_on());
         let key_font = 26u32;
         let body_font = 30u32;
         let pill_h = pocket_ui::type_scale::row(44, key_font);
@@ -113,18 +125,22 @@ impl App {
         let desc_x = left + pill_col + 24;
         let desc_w = (c.w - pad - NU_BTN_PAD - desc_x).max(160);
 
-        // Pre-wrap every description so we know exact row heights and whether scrolling is needed.
+        // Pre-wrap every description so we know exact row heights and whether scrolling is needed. Every row starts with
+        // a band as tall as the pill or a line, whichever is taller: the pill and the description's first line are both
+        // centred in it, and a longer description's further lines follow under it. So the step from one row's last line
+        // to the next row's first line is the same after a one-line row as after a longer one.
+        let band = pill_h.max(line_h);
         let mut wrapped: Vec<Vec<String>> = Vec::with_capacity(list.len());
         let mut heights: Vec<i32> = Vec::with_capacity(list.len());
         for e in &list {
             let lines = self.text.wrap_prose(Face::Body, body_font, e.what, desc_w);
-            let text_h = (lines.len().max(1) as i32) * line_h;
-            heights.push(text_h.max(pill_h) + row_gap);
+            heights.push(band + (lines.len().max(1) as i32 - 1) * line_h + row_gap);
             wrapped.push(lines);
         }
 
         let avail = (hints_top - top).max(1);
-        let total_h: i32 = heights.iter().sum();
+        // The last row's gap is never painted (the loop below stops at a row's text): not counted either.
+        let total_h: i32 = heights.iter().sum::<i32>() - row_gap;
         let needs_scroll = total_h > avail;
         let max_scroll = if !needs_scroll {
             0
@@ -148,17 +164,13 @@ impl App {
             }
             let e = &list[i];
             let pw = (key_ws[i] + 28).max(52);
-            let pill_y = y;
+            let pill_y = y + (band - pill_h) / 2;
             c.round_rect(left, pill_y, pw, pill_h, pill_h / 2, pal().band);
             let key_base = pill_y + pill_h / 2 + pocket_ui::type_scale::mid(key_font);
             self.text.set_translate(false);
             self.text.draw(c, Face::Body, key_font, left + (pw - key_ws[i]) / 2, key_base, pal().chalk, e.key);
-            // Wrapped lines are already translated by `wrap_prose`.
-            let first_base = if wrapped[i].len() <= 1 {
-                pill_y + pill_h / 2 + pocket_ui::type_scale::mid(body_font)
-            } else {
-                pill_y + pocket_ui::type_scale::mid(body_font) + 12
-            };
+            // Wrapped lines are already translated by `wrap_prose`; the first on the pill's middle.
+            let first_base = y + band / 2 + pocket_ui::type_scale::mid(body_font);
             for (n, line) in wrapped[i].iter().enumerate() {
                 self.text.draw(c, Face::Body, body_font, desc_x, first_base + n as i32 * line_h, pal().text, line);
             }
@@ -204,5 +216,13 @@ mod tests {
         let android_tv = entries_for(true, "HOME", pocket_ui::system_ctl::brightness_available());
         assert_eq!(android_tv.len(), 5);
         assert!(!android_tv.iter().any(|e| e.key == "HOME + Vol"));
+    }
+
+    /// SELECT is the search; a hold is Recent games, but Easy has none: its line says the hold searches too.
+    #[test]
+    fn the_select_line_follows_the_look() {
+        let what = |easy: bool| for_look(entries_for(false, "HOME", true), easy).into_iter().find(|e| e.key == "SELECT").unwrap().what;
+        assert!(what(false).contains("Search") && what(false).contains("Recent games"), "{}", what(false));
+        assert!(what(true).contains("Search") && !what(true).contains("Recent"), "{}", what(true));
     }
 }

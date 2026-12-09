@@ -24,12 +24,13 @@ untouched ([Button layout](#button-layout)).
 | B | Return from a console list, Favourites or Curator list. |
 | Y | Star/unstar the selected game for Favourites (or pin/unpin a smart shelf or label on Home). |
 | X | Open a game's [card](library.md) (facts, status, notes, related games), a system's [console page](console-pages.md) (START there: [Runs on](options.md#runs-on), the console's emulator), [Credits & links](console-pages.md#credits--links) from a console page, or options on a smart shelf/label. |
-| SELECT (tap) | Open [Recent games](playing.md#recent-games). |
+| SELECT (tap) | Open [search](playing.md#finding-a-game) with the keyboard, in every layout. It comes back with what you typed last time: type a letter to start over, or press B to clear it. Without games on the card, SELECT opens Recent games. |
+| SELECT (hold) | Open [Recent games](playing.md#recent-games) (Easy has none: holding opens search too). |
 | START (tap) | Open [Settings](controls-settings.md#in-settings) from Home, any console or Favourites (L1/R1 switch categories; B returns where you left off). Holding START with SELECT or Volume triggers a combo instead. |
-| SELECT + START, held for 1 second | Opens recovery dialog: **Cancel**, **Restart pocket-ui**, **Report a problem** or **Open EmulationStation** (ROCKNIX's menu, with warning; see [Safe mode](safe-mode.md#opening-rocknixs-own-menu)). Escape on a keyboard does the same. In Android's Handheld view it asks **Restart pocket-ui?** with **Cancel**, **Restart pocket-ui** and **Report a problem**. |
+| SELECT + START, held for 1 second | Opens recovery dialog: **Cancel**, **Restart pocket-ui**, **Report a problem** or **Open EmulationStation** (ROCKNIX's menu, with warning; see [Safe mode](safe-mode.md#opening-rocknixs-own-menu)). Escape on a keyboard does the same. In pocket-ui for Android it asks **Restart pocket-ui?** with **Cancel**, **Restart pocket-ui** and **Report a problem**. |
 
 In the **Cabinet** layout, Left/Right move along a shelf and Up/Down switch shelves (landing on the nearest case).
-Both L1/R1 and L2/R2 jump by starting letter. Pressing Up from the top shelf opens [search](playing.md#finding-a-game); the shelf count there says so, with **Search** after its arrow up (for example **Search 1 / 6**).
+Both L1/R1 and L2/R2 jump by starting letter. SELECT opens [search](playing.md#finding-a-game) here too, and so does Up from the top shelf; the shelf count there says so, with **Search** after its arrow up (for example **Search 1 / 6**).
 B stays quiet since every shelf is already on screen (except returning from a Curator or Lens list). To choose a console's
 emulator there: X on a game, then **X More** › **Console page** and START, or Settings › Games › [Emulators](settings-playing.md#emulators).
 
@@ -41,6 +42,7 @@ emulator there: X on a game, then **X More** › **Console page** and START, or 
 | A | Type the highlighted key (or jump to results when on **Results**). |
 | B | Backspace, or close search when empty. |
 | START | Jump to matching games (or recent searches if nothing is typed). |
+| SELECT | With [RomM](romm.md) set to **Show games: Downloaded**: also search the RomM games that aren't on this Pocket (**All RomM**), and press again for your downloaded games only. Works in the results too. |
 
 Inside search results:
 
@@ -229,18 +231,11 @@ printed buttons; games stay positional, so screenshots are HOME + the right face
 
 ## On Android
 
-In the **Handheld view** (the default on handhelds with a pad) the buttons are in the [Quick manual for
-Android](android-quick-manual.md.inc): **HOME** opens Quick settings on the shelf and the pause menu in a game, and
-**SELECT + START** held for 1 second on the shelf asks to restart pocket-ui or send a report. On **Android TV and Google TV**, hold **OK** on the remote
-for **More actions** ([On a TV](device-android.md#on-a-tv)). The rest of this section is about the touch-first **Mobile
-view**.
+pocket-ui for Android is made for handhelds with a built-in pad or a controller; its buttons are in the [Quick manual for
+Android](android-quick-manual.md.inc), and the hints at the bottom of each page can be tapped too. **HOME** opens Quick settings
+on the shelf; in a game **HOME** or Android's **Back** opens the pause menu, and **SELECT + START** held for 1 second on the
+shelf asks to restart pocket-ui or send a report. On **Android TV and Google TV**, hold **OK** on the remote for **More
+actions** ([On a TV](device-android.md#on-a-tv)).
 
-System **Back** (gesture or button) opens the pause sheet during gameplay and returns to it from subpages without
-quitting (use **Save & quit** to exit). Disconnecting a gamepad pauses the game and brings back touch controls. Android
-face buttons follow physical positions.
-
-Pause-sheet **Zoom** freezes the frame: pinch to zoom, drag to pan, or use D-pad + A for 2x/3x (Back closes).
-**Options → Controls → Hold to toggle** latches any single game button (tap to hold, tap again to release; clears on
-pause, load, backgrounding or controller changes; saved per game). **Haptics** in Android Settings starts Off and
-respects Android's system haptics toggle. **Text size** uses whichever is larger between the app setting and Android's
-font scale (up to 200%).
+In a game, Pause → **Options** has **Zoom** (a closer look at small text, as on the other handhelds) and **Controls**, with
+**Hold to toggle** to latch a game button you would otherwise hold down. Android face buttons follow physical positions.

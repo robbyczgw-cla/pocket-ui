@@ -31,8 +31,8 @@ library; `platform/` supplies Android SAF/JNI, HTTPS/system queries and AAudio. 
 `platform/android_pcm.rs`; its host tests cover missing tails, restart fades, stereo order and concurrent counter wrap. The callback follows the [AAudio real-time restrictions](https://developer.android.com/ndk/guides/audio/aaudio/aaudio). The EGL Android player uses shared `libretro::Core` and save logic. The complete composition, supported subset,
 intent table and build/emulator scripts are documented in [ANDROID-MVP.md](../ANDROID-MVP.md) and
 [the Android build guide](../../android/README.md). The older feasibility section above records the original spike.
-N64, PSP and DS remain experimental: `android/src/play_cards.rs` supplies the translated status
-for phone shelves, game cards and Controls; `src/android_02_tests.rs` covers all phone looks and Continue.
+N64, PSP and DS remain experimental: `android/player/src/play_cards.rs` supplies the translated status
+for the player's Controls card; `src/android_player_tests.rs` paints the player's pieces at phone and handheld formats.
 
 The hardware cores render into a colour texture in a shared EGL context. The player draws that texture with the
 same Picture shader as software cores, respecting the core's origin and RGB order. GLES fences confirm GPU writes and reads across the two contexts. A GPU copy retains the last delivered picture
@@ -88,15 +88,12 @@ cores at 50, 59.94, 60 and the consoles' rates), `scripts/android/test/FrameRate
 ### Android 0.1.14 refresh modules
 
 `src/state_policy.rs` is the portable raw-state size exception list, used by
-`hostsys::core_states_vary` and `android/src/player.rs`, through `Core::apply_state_policy`. PPSSPP is not in the
+`hostsys::core_states_vary` and `android/player/src/player.rs`, through `Core::apply_state_policy`. PPSSPP is not in the
 shorter-as-is list (it ignores the length it is given); it is in the padded list (`core_pads_short_states`), because its
 `retro_serialize_size` is 128 MiB until its renderer is up (Android resumes before that) and later an 8 MiB-rounded
 measure, while the state written at quit is 40 MiB.
-`android/src/phone.rs` paints Easy and the Games Just Play action; `ui.rs` refreshes
-Curator user history before the shared choice policy and launches through `Command::Launch`.
-`onboarding.rs` uses separate action IDs for Animations/Appearance so adding a Look
-cannot collide with those controls. See [ANDROID-MVP.md](../ANDROID-MVP.md#android-refresh-for-0114-branch-build)
-for supported behavior and the remaining picture/player differences.
+See [ANDROID-MVP.md](../ANDROID-MVP.md#android-refresh-for-0114-branch-build) for supported behavior and the remaining
+picture/player differences.
 
 `scripts/android/release-apk.sh` refuses a private tree (a marker file of the private tree) before building,
 creating output or accessing signing material. Build public APKs from the exported public tree, then run
@@ -145,10 +142,9 @@ which defers expensive captures to a quiet pause.
 
 Since 0.5.x every core is in the APK and nothing is offered (docs/STORE.md#android-core-packages); a core downloaded with an
 older APK is retired at start (`android_cores::retire_bundled`). The download path below stays for a core that may need it.
-`android/src/core_downloads.rs` connects first-start selections and Extras to the shared store installer.
 `CoreDownloads.java` selects an unmetered Wi-Fi network and retains partial archives; `ResumableDownload.java`
 provides size-bounded HTTPS with Range continuation. Host coverage is `ResumableDownloadTest.java`,
-`android_cores::tests` and the real Android controller in `android_02_tests`.
+`android_cores::tests`.
 The package builder and local catalog instructions are in [STORE.md](../STORE.md#android-core-packages).
 
 ## Direct documents

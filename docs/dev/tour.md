@@ -70,7 +70,12 @@ three pages (`src/update_tour.rs`, one consistent tour instead of a card per fea
 2. `Page::Pair`: the next one or two choices as rows with a small preview (Text size shows its two sizes instead).
 3. `Page::Also`: up to `MAX_ALSO` features without a switch, title and `line`, plus choices that did not fit and
    `update_tour::LINE_ONLY` (ScreenScraper: switched on only on its own page, where it says what it sends). Lines that
-   don't fit whole are left out, never cut.
+   don't fit whole are left out, never cut. `paint_also` tries, in order: up to two lines each, the same closer together,
+   the same closer still without the footer; the first where every entry fits with its line wins, else the names alone.
+   So every entry has its line or none has. Keep each `line` one line on the Brick (1024x768) in Normal text in every
+   language: six entries have room for one line each there. `tests/onboarding_share.rs`
+   (`also_new_shows_every_line_or_none`) fails when some entries show their line and others don't, and in Normal text
+   when any line is missing, also in the Retro style on the Brick.
 
 A page with nothing on it is left out, and with nothing due there is no tour. Every choice starts on what is set, A only
 goes on, Left/Right change the choice in focus at once (the App takes `take_switches` through `App::adopt_switches`), B and

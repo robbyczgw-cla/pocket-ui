@@ -123,14 +123,15 @@ fn brick_home_keeps_system_age_and_short_play_time_at_1024x768() {
 
 #[cfg(not(feature = "brick"))]
 #[test]
-fn mini_v2_home_keeps_details_beside_quick_settings_settings_and_resume() {
+fn mini_v2_home_keeps_details_beside_search_quick_settings_and_resume() {
     matrix(|scene, lang, font, size| {
         let mut bad = Vec::new();
         for (look, state) in [("shelf", "home:3"), ("cabinet", "home:1")] {
             scene.look(look);
             let (shown, boxes, nav) = scene.shot(state, "", "1240x1080", lang, font, size);
             bad.extend(faults(&boxes));
-            for (key, label) in [("HOME", "Quick settings"), ("START", "Settings"), ("X", "Details"), ("A", "Continue")] {
+            // START Settings joins where the bar has room; Details and SELECT Search come first (`kit::SHELF_LEAD`).
+            for (key, label) in [("HOME", "Quick settings"), ("SELECT", "Search"), ("X", "Details"), ("A", "Continue")] {
                 let label = i18n::tr_in(Lang::from_locale(lang), label);
                 if !nav.contains(&format!("{}{}\t", pocket_ui::nav_probe::HINT, key)) || !shown.lines().any(|s| s == label) { bad.push(format!("{look}: missing {key} {label}: {shown}")); }
             }
@@ -207,6 +208,32 @@ fn screenscraper_row_keeps_its_rows_and_licence_whole_at_1024x768() {
             let all = squeeze(&shown.replace('\n', " ")).replace("（ ", "（").replace(" ）", "）");
             if !all.contains(&credit) && !all.replace(" ", "").contains(&credit.replace(" ", "")) { bad.push(format!("{demo}: the credit {credit:?} missing: {shown}")); }
             if !shown.lines().any(|s| squeeze(s).contains("CC BY-NC-SA 4.0")) { bad.push(format!("{demo}: \"CC BY-NC-SA 4.0\" broken apart: {shown}")); }
+        }
+        bad
+    });
+}
+
+/// With ScreenScraper On and Pictures Off nothing downloads, and the row said nothing about why. On the RG35XX Plus
+/// (640x480), every language, letters and size: the ScreenScraper row says "Paused while Pictures is Off." in the
+/// interface's language, whole and inside the page; with Pictures on, the same row says nothing about a pause.
+#[test]
+fn screenscraper_on_with_pictures_off_says_it_is_paused_at_640x480() {
+    every_language(|scene, lang, font, size| {
+        let l = Lang::from_locale(lang);
+        let note = squeeze(&i18n::tr_in(l, "Paused while Pictures is Off."));
+        let mut bad = Vec::new();
+        for demo in ["paused", "on"] {
+            let state = format!("setup:extras-screenscraper={demo}");
+            let (shown, boxes, _) = scene.shot_env(&state, "rg35xx-plus", "640x480", lang, font, size, &[("POCKETUI_SCREENSCRAPER_ROW", "1")]);
+            bad.extend(faults(&boxes).into_iter().map(|f| format!("{demo}: {f}")));
+            if !shown.lines().any(|s| s.trim() == i18n::tr_in(l, "ScreenScraper")) { bad.push(format!("{demo}: no ScreenScraper row: {shown}")); }
+            let all = squeeze(&shown.replace('\n', " "));
+            let says = all.contains(&note) || all.replace(' ', "").contains(&note.replace(' ', ""));
+            match demo {
+                "paused" if !says => bad.push(format!("paused: {note:?} not on the page: {shown}")),
+                "on" if says => bad.push(format!("on: a pause with Pictures on: {shown}")),
+                _ => {}
+            }
         }
         bad
     });

@@ -335,6 +335,8 @@ Your library by feel	気分で選ぶライブラリ
 Today: {s}	今日：{s}
 {n} to rediscover	再発見したいゲーム {n} 本
 {n} never played	未プレイ {n} 本
+Today · 1 never played	今日 · 未プレイ 1 本
+Today · 1 to rediscover	今日 · 再発見したいゲーム 1 本
 Press Y on a game to star it, and it shows here	ゲームで Y を押して星を付けるとここに表示されます
 Put it on a game from its card: X, then Stickers & labels	ゲームカードで X を押し、「ステッカーとラベル」から付けられます
 
@@ -471,6 +473,11 @@ Choose	選ぶ
 # --- Safe mode
 Safe mode	セーフモード
 Safe mode: only recovery tools are loaded. Your games and saves are safe.	セーフモード：復旧ツールのみ読み込んでいます。ゲームやセーブは安全です。
+This ROCKNIX version isn't supported yet.	この ROCKNIX バージョンにはまだ対応していません。
+Your games and saves are safe.	ゲームやセーブは安全です。
+Open ROCKNIX's menu	ROCKNIX のメニューを開く
+Open ROCKNIX's menu below to keep playing. pocket-ui runs on ROCKNIX 20261202 and on the pocket-ui OS SD card.	下の ROCKNIX のメニューを開くと、そのまま遊べます。pocket-ui は ROCKNIX 20261202 と pocket-ui OS の SD カードで動作します。
+Switch to ROCKNIX's menu. Your games are there too.	ROCKNIX のメニューに切り替えます。ゲームもそこにあります。
 Last crash: {s}	前回のクラッシュ：{s}
 What happened	発生した内容
 Switching off…	電源を切っています…
@@ -1114,6 +1121,8 @@ Saved. This takes effect the next time the game starts.	保存しました。次
 Original (480p)	オリジナル (480p)
 2x (960p)	2x (960p)
 The resolution the Xbox's picture is drawn at. Original is the Xbox's own 480p; 2x (960p) is sharper and costs the GPU more. Takes effect the next time the game starts.	Xbox の映像を描画する解像度です。オリジナルは実機と同じ 480p、2x (960p) は鮮明ですが GPU 負荷が上がります。次回のゲーム起動時に反映されます。
+On (experimental)	オン（実験的）
+Experimental. Save, Load and Continue where you quit, through the Xbox emulator's new save states. A save can take up to a minute. Keep saving in the game too. Takes effect the next time the game starts.	実験的機能です。Xbox エミュレーターの新しいステートセーブで、セーブ、ロード、終了した所からの続きができます。セーブには最大 1 分かかることがあります。ゲーム内でのセーブも続けてください。次にゲームを起動したときに反映されます。
 Internal 3D resolution. Original matches the real console; 2x and up look sharper but work the GPU harder. Applies on next launch.	内部 3D 解像度です。オリジナルは実機と同じで、2x 以上は鮮明になりますが GPU 負荷が上がります。次回起動時に反映されます。
 Aspect is as large as fits, in the picture's own shape (4:3), with black bars.	比率維持は元の比率 (4:3) のまま黒帯付きで最大サイズに表示します。
 Fullscreen fills the screen and stretches the picture.	フルスクリーンは画面いっぱいに引き伸ばして表示します。
@@ -1322,8 +1331,8 @@ A light tactile tick as you move through menus.	メニュー移動時に軽い�
 Stick lights	スティックライト
 Stick rings glow in a soft colour. Tune colour and brightness in Settings.	スティック周囲のリングが柔らかな色で光ります。色と明るさは設定で調整できます。
 Search and the letter jump	検索と頭文字ジャンプ
-Search sits above Continue. Tap L2 or R2 to jump through any list by letter.	検索は「続きから」の上にあります。L2 や R2 でどのリストでも頭文字ジャンプができます。
-Home: one press up. L2 / R2 in any list	ホームで上を 1 回。各リストで L2 / R2
+Press SELECT on any shelf to search. Tap L2 or R2 to jump through any list by letter.	どの棚でも SELECT で検索できます。L2 や R2 でどのリストでも頭文字ジャンプができます。
+SELECT on the shelf. L2 / R2 in any list	棚で SELECT。各リストで L2 / R2
 Console credits	機種クレジット
 Console history, hardware specs and family tree, linked straight to your games.	機種の歴史・ハードウェア仕様・系統図を表示し、所持ゲームへ直接移動できます。
 X on a console page (X on a system on Home)	機種ページで X（ホームの機種上で X）
@@ -1883,6 +1892,7 @@ Turned right	右回転
 the launcher can't run	ランチャーが起動できない
 ROCKNIX's scripts can't run	ROCKNIX のスクリプトが実行できない
 nothing could draw on the screen	画面に何も描画できない
+this ROCKNIX uses a new display system (KWin) that pocket-ui doesn't support yet; pocket-ui runs on ROCKNIX 20261202	この ROCKNIX は pocket-ui がまだ対応していない新しい表示システム（KWin）を使っています。pocket-ui は ROCKNIX 20261202 で動作します
 the launcher and pocket-ui can't talk to sway	ランチャーと pocket-ui が sway と通信できない
 the launcher can't stop games or hand over to EmulationStation	ランチャーがゲームを終了したり EmulationStation へ切り替えたりできない
 games pocket-core doesn't play wouldn't start	pocket-core 以外のゲームが起動できない
@@ -2310,6 +2320,8 @@ Looking up {n} of {m} pictures{s}	画像 {m} 件中 {n} 件目を検索中{s}
 Looking up {n} of 1 cover{s}	カバー 1 件中 {n} 件目を検索中{s}
 Looking up {n} of 1 cover	カバー 1 件中 {n} 件目を検索中
 Looking up {n} of {m} covers{s}	カバー {m} 件中 {n} 件目を検索中{s}
+Looking up pictures{s}	画像を検索中{s}
+Looking up covers{s}	カバーを検索中{s}
 Looking up {n} of {m} pictures	画像 {m} 件中 {n} 件目を検索中
 Looking up {n} of {m} covers	カバー {m} 件中 {n} 件目を検索中
 Looking up {n} of {m}	{m} 件中 {n} 件目を検索中
@@ -3724,6 +3736,7 @@ The version in use is not there any more. Nothing was moved.	使用中のバー�
 # A genre of the offline game list (Advance Wars)
 Turn-based tactics	ターン制タクティクス
 Showing on the TV	テレビに表示中
+Showing on the TV. Sound stays on this handheld.	テレビに表示中。音声は本体から出ます。
 Back on the built-in screen	本体画面に戻りました
 
 # --- Storage, hide and delete (Settings > System > Storage, the game card's Hide or delete, app_storage.rs)
@@ -4219,7 +4232,7 @@ A wreath, candles and warm lights in winter. Lights only: just the string of lig
 Lights only	ライトのみ
 Soft lamp light	やわらかなランプの光
 A softer lamp light	よりやわらかなランプの光
-For the Cabinet look: Settings › Look › Cozy extras › Soft lamp light.	キャビネットの外観で：設定 › 外観 › ゆったり演出 › やわらかなランプの光。
+For the Cabinet look: turn it on in Cozy extras.	キャビネットの見た目用。ゆったり演出でオンにできます。
 The cabinet's lamp lights its wall softly, in fine steps instead of rings.	キャビネットのランプが輪ではなく、細かな段階でやわらかく奥の壁を照らします。
 Case sounds	ケース音
 Old-TV switch-on	ブラウン管オン演出
@@ -4270,6 +4283,10 @@ The hints show A, B, X and Y as plain letters.	ヒントに A、B、X、Y をシ
 The hints show A, B, X and Y on green, red, blue and yellow.	ヒントに A、B、X、Y を緑・赤・青・黄の色付きで表示します。
 The hints show cross, circle, square and triangle.	ヒントに×・○・□・△を表示します。
 Colours	カラー
+Theme	着せ替え
+80s, 90s and 2000s rooms	80年代・90年代・2000年代の部屋
+Put a full room behind your shelf in Settings › Look › Theme.	設定 › 外観 › 着せ替え で、棚の後ろに部屋をまるごと置けます。
+Settings › Look › Theme	設定 › 外観 › 着せ替え
 Paper and walnut, the shelf's own colours.	紙とウォールナット、棚になじむ標準カラーです。
 Deep indigo with lilac, like a little cube of a console.	小さな立方体のゲーム機を思わせる、深いインディゴとライラック。
 Grey handheld plastic with its dark green.	グレーの携帯機ボディと深緑の組み合わせ。
@@ -4283,8 +4300,7 @@ Look​	外観
 Help & tools	ヘルプとツール
 Shelf, Cabinet, Minimal, Cards or Split, with a live preview.	シェルフ、キャビネット、ミニマル、カード、分割をライブプレビュー付きで選べます。
 Dark, Light, or Automatic by the time of day.	ダーク、ライト、または時間帯による自動切替。
-The colours of every page. Left/right: the next set.	全ページの配色を設定します。左右で次の配色へ切り替えます。
-Retro's own colours: Cocoa and Pea. The 80s, 90s and 2000s rooms come with the Barlow style.	Retro専用の配色：ココアとピーグリーン。80年代・90年代・2000年代の部屋はBarlowスタイルで選べます。
+Pick a colour set or a full 80s, 90s or 2000s room. Left/right changes it.	配色か、80年代・90年代・2000年代の部屋まるごとを選べます。左右で切り替えます。
 Which systems are on Home. Their games stay either way.	ホームに表示する機種を選びます。オフにしてもゲームは残ります。
 Full: selections glide. Reduced: only fades. Off: nothing moves.	フル：選択が滑らかに動きます。控えめ：フェードのみ。オフ：動きを止めます。
 Which button confirms, and how the buttons look in the hints.	決定ボタンの割り当てと、ヒントでのボタン表記を設定します。
@@ -5303,13 +5319,10 @@ This app can't be started. It may have been removed.	このアプリを起動で
 Help	ヘルプ
 Short answers to the usual questions. Choose a topic.	よくある質問への簡潔な回答です。項目を選んでください。
 Choose your games folder	ゲームフォルダを選ぶ
-Settings › Choose your ROM folder: pick the folder with one folder per system (gba, snes, psx). Games stay where they are; nothing is copied.	設定 › ROM フォルダを選択：機種ごとのフォルダ（gba、snes、psx など）が入ったフォルダを選びます。ゲームは元の場所のままコピーされません。
 In a game press Back or your handheld's Menu button. Continue, Save, Load, Options, Controls and Save & quit are in it. With a controller, A chooses and B continues.	ゲーム中に戻るボタンか携帯機のメニューボタンを押すと、続きから・セーブ・ロード・オプション・操作・保存して終了が表示されます。コントローラーでは A で決定、B で再開します。
 Save and keep playing	セーブして続けて遊ぶ
 Save & quit keeps your place and the game's own saves. Next time the game is under Continue and starts where you stopped. Save and Load have eight slots.	「保存して終了」は現在の状態とゲーム内セーブの両方を保存します。次回は「続きから」に表示され、終了した箇所から再開します。セーブとロードには 8 つのスロットがあります。
 Copy of your saves	セーブのコピー
-When a game ends, pocket-ui copies its saves into the folder pocket-ui saves in your games folder. It stays if the app is removed. Check: Settings › Save backup.	ゲーム終了時に、pocket-ui はゲームフォルダ内の pocket-ui saves にセーブをコピーします。アプリを削除しても残ります。確認先：設定 › セーブバックアップ。
-Settings › Plays with: for each system, A switches between pocket-ui's own player and an emulator app you installed (RetroArch, PPSSPP, DuckStation). Only installed apps appear.	設定 › 使用コア：機種ごとに A で pocket-ui 内蔵プレイヤーとインストール済みエミュレーターアプリ（RetroArch、PPSSPP、DuckStation）を切り替えられます。導入済みのアプリのみ表示されます。
 Leave another emulator app	別エミュレーターアプリを終了
 PS2, GameCube, Wii, 3DS and Xbox games open in their own app. Leave through its menu: ARMSX2 Close, Dolphin Exit Emulation, Azahar Close Game and OK, hakuX Exit.	PS2、GameCube、Wii、3DS、Xbox のゲームはそれぞれのアプリで開きます。各メニューから終了してください：ARMSX2 は Close、Dolphin は Exit Emulation、Azahar は Close Game のあと OK、hakuX は Exit。
 Removes the sign-in key from this device.	この端末からサインインキーを削除します。
@@ -5321,7 +5334,6 @@ Couldn't reach RetroAchievements. Is this device online?	RetroAchievements に�
 A CHD disc can't be identified. A CUE/BIN, ISO or M3U copy of it can	CHD ディスクは識別できません。CUE/BIN、ISO、または M3U 形式なら対応します
 Earn achievements in the games pocket-ui plays itself.	pocket-ui 内蔵プレイヤーで遊ぶゲームの実績を獲得できます。
 Your password is sent once and never kept.	パスワードは 1 度だけ送信され、保存されません。
-Settings › Report a problem: Share sends one text with your device and logs to a chat or mail, Copy puts it on the clipboard for a GitHub issue or a mail to robby@robbyczesany.com. Nothing goes out by itself.	設定 › 問題を報告：共有は端末情報とログを 1 つのテキストにしてチャットやメールへ送り、コピーは GitHub の Issue や robby@robbyczesany.com 宛てメール用にクリップボードへ保存します。自動で送信されることはありません。
 The extra systems can't be downloaded yet. Try again later; every system already in the app works as it is.	追加機種はまだダウンロードできません。後ほどお試しください。アプリ内の既存機種はそのまま動作します。
 The download server isn't answering right now. Try again later.	ダウンロードサーバーが応答していません。後ほどお試しください。
 {s} can't start yet: {s2} needs a BIOS file ({s3} or {s4}). Drop one into roms/bios and try again.	{s} はまだ起動できません：{s2} には BIOS ファイル（{s3} または {s4}）が必要です。いずれかを roms/bios に入れてもう一度お試しください。
@@ -5349,7 +5361,6 @@ Jet Black	ジェットブラック
 View	表示モード
 Mobile	モバイル
 Handheld	携帯機
-Handheld: these pages, for the built-in pad. Mobile: touch pages and a folder you pick.	携帯機：内蔵パッド向けのこの表示。モバイル：タッチ操作向け画面と任意のフォルダ選択。
 Drop your games in this device's ROMs folder, one per system: ROMs/gba, ROMs/snes, ROMs/psx, etc.	この端末の ROMs フォルダ内に機種ごとのフォルダ（ROMs/gba、ROMs/snes、ROMs/psx など）を作ってゲームを入れてください。
 Re-run setup for language, games and look. Your games and saves stay safe.	言語、ゲーム、外観の初期設定をやり直します。ゲームとセーブはそのまま残ります。
 Version, games, free space and battery.	バージョン、ゲーム数、空き容量、バッテリー。
@@ -5601,6 +5612,29 @@ In RomM: your profile › Client API Tokens › Pair. The code works once, for 5
 The address you open RomM at in a browser, e.g. 192.0.2.10:8080 or romm.example.com.	ブラウザで RomM を開くアドレス（例：192.0.2.10:8080 または romm.example.com）。
 Read the list of games on the server again.	サーバーのゲーム一覧を再読み込みします。
 Unlinks this server. Games already downloaded stay on your SD card.	このサーバーとの連携を解除します。ダウンロード済みのゲームは SD カードに残ります。
+Box art for	カバーの対象
+Press A again to delete	もう一度 A で削除
+Delete art of other games	ほかのゲームの画像を削除
+All ({n})	すべて（{n}）
+Downloaded ({n})	ダウンロード済み（{n}）
+Downloaded	ダウンロード済み
+Downloaded games	ダウンロード済みのゲーム
+Only games on this Pocket are on the shelf. All shows every RomM game.	この Pocket にあるゲームだけを棚に表示します。「すべて」で RomM のゲームをすべて表示します。
+Every RomM game is on the shelf and downloads when you start it.	RomM のゲームをすべて棚に表示し、起動時にダウンロードします。
+RomM games	RomMのゲーム
+All RomM	RomM全体
+Search all RomM games	RomMの全ゲームを検索
+Every game here and on RomM is searched, {n} in all. Small typos are fine.	ここと RomM にある全 {n} 本のゲームを検索します。多少の入力ミスがあっても見つかります。
+Box art comes only for games on this Pocket.	カバーはこの Pocket にあるゲームだけに付きます。
+Box art for every RomM game. Takes SD card space.	RomM の全ゲームにカバーを付けます。SD カードの容量を使います。
+Deletes pictures of RomM games not on this Pocket.	この Pocket にない RomM ゲームの画像を削除します。
+Delete {s} of pictures?	画像（{s}）を削除しますか？
+Delete {s} of pictures? Press A again; B keeps them.	画像（{s}）を削除しますか？もう一度 A で削除、B で残します。
+Box art and pictures of 1 RomM game that isn't on this Pocket. They come back when you open its card. Your own covers stay.	この Pocket にない RomM ゲーム 1 本のカバーと画像です。カードを開くとまた取得されます。ご自身のカバーは残ります。
+Box art and pictures of {n} RomM games that aren't on this Pocket. They come back when you open a card. Your own covers stay.	この Pocket にない RomM ゲーム {n} 本のカバーと画像です。カードを開くとまた取得されます。ご自身のカバーは残ります。
+Your RomM list has {n} games, so box art comes only for the ones on this Pocket. Change it under Box art for.	RomM のリストに {n} 本のゲームがあるため、カバーはこの Pocket にあるゲームだけに付きます。「カバーの対象」で変更できます。
+Deleted {s} of pictures.	画像（{s}）を削除しました。
+Deleting pictures	画像を削除中
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	ご自身の RomM サーバーにあるゲームを棚に表示します。各ゲームは初回起動時にダウンロードされます。
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	RomM サーバーに接続できません。Wi-Fi とサーバーの稼働状態を確認してください。
 That address answers, but not as a RomM server. Check the address.	そのアドレスは応答しましたが、RomM サーバーではありません。アドレスを確認してください。
@@ -6099,10 +6133,9 @@ Battery empty	バッテリー切れ
 Battery empty. Connect the charger.	バッテリー切れ。充電器を接続してください。
 Battery empty ({n}%). Connect the charger.	バッテリー切れ ({n}%)。充電器を接続してください。
 Read your games	ゲームの読み込み
-The Handheld view reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	携帯機ビューは ROMs フォルダー (例: ROMs/gba、ROMs/snes) からゲームを直接読み込みます。そのため Android がすべてのファイルへのアクセスを求めます。pocket-ui がそこで読むのはゲームと画像だけです。
-Without this access, use the Mobile view: there you pick a folder.	このアクセスなしで使うならモバイルビューを選んでください。そこでフォルダーを選べます。
+pocket-ui reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.	pocket-ui は ROMs フォルダー (例: ROMs/gba、ROMs/snes) からゲームを直接読み込みます。そのため Android がすべてのファイルへのアクセスを求めます。pocket-ui がそこで読むのはゲームと画像だけです。
+Prefer not to allow all files? Press X to pick just your games folder.	すべてのファイルへのアクセスを許可したくない場合は、X を押してゲームフォルダーだけを選んでください。
 Allow access	アクセスを許可
-Mobile view	モバイルビュー
 # Settings › System › Android extras (src/android_extras.rs) and the pause menu over other emulator apps (PadWatch.java)
 Android extras	Android の追加機能
 Optional: more of Android with Shizuku, a one-time ADB grant or root. Nothing changes until you set it up.	任意：Shizuku、1 回だけの ADB 許可、または root で Android をもっと活用します。設定するまで何も変わりません。
@@ -6324,6 +6357,7 @@ Couldn't reach ScreenScraper. Try again later.	ScreenScraper に接続できま�
 
 # ScreenScraper's row (src/setup.rs, src/app_screenscraper.rs)
 No account needed. Signing in (X) raises the daily limit.	アカウントは不要です。サインイン（X）すると 1 日の上限が増えます。
+Paused while Pictures is Off.	画像がオフの間は一時停止しています。
 A free account from screenscraper.fr. Your password stays on this handheld.	screenscraper.fr の無料アカウントです。パスワードはこの携帯機にだけ保存されます。
 Signed in as {s}.	{s} としてサインイン済みです。
 Today: {n} of {m} lookups.	今日の検索：{n}/{m} 回
@@ -6492,11 +6526,28 @@ Your saves now sync with RomM · {s}	セーブが RomM と同期されるよう�
 Save from RomM · {s} ({s2})	RomM からのセーブ · {s}（{s2}）
 Save from RomM · {s}	RomM からのセーブ · {s}
 Save sent to RomM · {s}	RomM にセーブを送信しました · {s}
+Continue from RomM · {s}	RomM の続きから再開 · {s}
+Save and Continue sent to RomM · {s}	RomM にセーブと続きからを送信しました · {s}
+Continue sent to RomM · {s}	RomM に続きからを送信しました · {s}
 Saves synced just now	たった今セーブを同期しました
 Saves synced {n} min ago	{n} 分前にセーブを同期しました
 Saves synced {n} h ago	{n} 時間前にセーブを同期しました
 Saves synced {n} days ago	{n} 日前にセーブを同期しました
 Pair again by QR code to sync saves (RomM 5.0 and newer).	セーブを同期するには、QR コードでペアリングし直してください（RomM 5.0 以降）。
+Download BIOS files	BIOS ファイルをダウンロード
+Gets missing BIOS files from RomM. Files already here are never replaced.	足りない BIOS ファイルを RomM からダウンロードします。すでにあるファイルは置き換えません。
+Pair again by QR code to download BIOS files (RomM 5.0 and newer).	BIOS ファイルをダウンロードするには、QR コードでペアリングし直してください（RomM 5.0 以降）。
+Downloading BIOS files	BIOS ファイルをダウンロード中
+Downloading BIOS files{s}	BIOS ファイルをダウンロード中{s}
+1 BIOS file downloaded.	BIOS ファイルを 1 件ダウンロードしました。
+{n} BIOS files downloaded.	BIOS ファイルを {n} 件ダウンロードしました。
+All BIOS files are already on this Pocket.	BIOS ファイルはすべてこの Pocket にあります。
+RomM has no BIOS files for the systems this Pocket plays.	RomM にはこの Pocket のシステム用の BIOS ファイルがありません。
+1 BIOS file couldn't be downloaded. Try again later.	BIOS ファイル 1 件をダウンロードできませんでした。後ほどもう一度お試しください。
+{n} BIOS files couldn't be downloaded. Try again later.	BIOS ファイル {n} 件をダウンロードできませんでした。後ほどもう一度お試しください。
+A BIOS file didn't download. Try again later.	BIOS ファイルをダウンロードできませんでした。後ほどもう一度お試しください。
+This pairing can't download BIOS files. Pair again by QR code to allow it.	このペアリングでは BIOS ファイルをダウンロードできません。許可するには QR コードでペアリングし直してください。
+Not enough free space for the BIOS files: {s} more needed.	BIOS ファイル用の空き容量が不足しています：あと {s} 必要です。
 Saves of RomM games sync with every Pocket paired with it.	RomM のゲームのセーブは、ペアリングしたすべての Pocket と同期されます。
 Off: your saves stay on this Pocket.	オフ：セーブはこの Pocket の中だけに残ります。
 Saves sync with RomM after you play. Switch it off above anytime.	プレイ後にセーブが RomM と同期されます。上の項目でいつでもオフにできます。
@@ -6647,9 +6698,9 @@ How the buttons look in the hints, and where A sits in games.	ヒントでのボ
 Back from the emulator app after a few seconds. If the game didn't start there, open that app once and finish its setup (BIOS, games folder), or choose another emulator on the game's Runs on page.	数秒でエミュレーターアプリから戻りました。ゲームが起動しなかった場合は、そのアプリを一度開いて設定（BIOS、ゲームフォルダ）を済ませるか、ゲームの「実行コア」ページで別のエミュレーターを選んでください。
 {s} didn't start: another game is still on its way to its emulator app. Try again in a moment.	{s} は起動しませんでした：別のゲームがまだエミュレーターアプリへ渡される途中です。少し待ってからもう一度お試しください。
 The TV fits your console	テレビが本体に合わせて変わります
-In the Cabinet look, 80s, 90s and 2000s games each get a TV of their time.	キャビネットの見た目では、80年代・90年代・2000年代のゲームにそれぞれの時代のテレビが付きます。
+In the Cabinet look, the TV matches your console's era.	キャビネットの見た目では、テレビが本体の時代に合います。
 Search from the top shelf	いちばん上の棚から検索
-In the Cabinet look, press Up on the top shelf to search.	キャビネットの見た目では、いちばん上の棚で上を押すと検索できます。
+In the Cabinet look, press Up on the top shelf to search.	キャビネットでは、いちばん上の棚で上を押すと検索できます。
 Home: Up on the top shelf	ホーム：いちばん上の棚で上
 Aa  Large	Aa  大
 Bigger menus and game info, on every page.	大きなメニューとゲーム情報、すべてのページで。
@@ -6667,14 +6718,14 @@ The size the menus were made for.	メニューが作られた大きさ。
 Bigger menus and game info, easier to read.	大きなメニューとゲーム情報で読みやすく。
 larger text	大きな文字
 Game Boy Advance runs lighter	ゲームボーイアドバンスが軽快に
-A lighter emulator with the same picture and saves. Switch back in Settings › Games › Emulators.	画面もセーブも同じ、より軽いエミュレーター。戻すには 設定 › ゲーム › エミュレーター。
+Lighter than mGBA, with the same picture and in-game saves.	mGBAより軽く、画面もゲーム内セーブも同じ。
 Settings › Look › Text size	設定 › 外観 › 文字サイズ
 Settings › Look › Layout › Cabinet	設定 › 外観 › レイアウト › キャビネット
 Settings › Games › Emulators › Game Boy Advance	設定 › ゲーム › エミュレーター › Game Boy Advance
 Old computer games start on disk	昔のパソコンはフロッピーで起動します
-DOS, Amiga and C64 floppies go into the drive, ZX Spectrum tapes into the deck.	DOS・Amiga・C64はフロッピーがドライブに入り、ZX Spectrumはテープがデッキに入ります。
+Disks slide into the drive, ZX Spectrum tapes into the deck.	フロッピーはドライブに、ZX Spectrumのテープはデッキに。
 Settings › Look › Game start animation	設定 › 外観 › 起動演出
-Text now reads the same size on every handheld. Pick the size you like.	文字の大きさがどの携帯機でも同じになりました。好きな大きさを選んでください。
+Text is now the same size on every handheld. Want it bigger? Choose Large.	文字の大きさがどの携帯機でも同じになりました。もっと大きくしたいときは「大」を選んでください。
 Your saves live in the app's own folder. Settings › System › Save backup puts them into one file you can keep.	セーブデータはアプリ専用のフォルダにあります。「設定 › システム › セーブバックアップ」で、保管できる1つのファイルにまとめられます。
 Back to pocket-ui's default emulator and settings for this console and this game.	このコンソールとこのゲームを、pocket-ui の標準のエミュレーターと設定に戻します。
 Copy them into the bios folder in your ROMs folder (ROMs/bios).	ROMs フォルダ内の bios フォルダ（ROMs/bios）にコピーしてください。
@@ -6694,7 +6745,7 @@ Boot screens, shelf space, RomM and Android extras.	起動画面、棚のスペ�
 Screen colour, controllers, boot screens, shelf space and RomM.	画面色調、コントローラー、起動画面、棚のスペース、RomM。
 Sleep is off for testing.	テストのためスリープをオフにしています。
 Your year on pocket-ui	pocket-uiでのあなたの1年
-Your year in review as cards on your own shelf, with posters to share. In Curator.	あなたの棚に並ぶカードで1年をふり返り、シェア用のポスターも。Curatorで。
+Your year in review, card by card, in Curator.	カードで1枚ずつ、あなたの1年をふり返り。Curatorで。
 pocket-ui's licence and each emulator's, with where its source is.	pocket-ui と各エミュレーターのライセンス、およびソースの場所。
 80s	80年代
 90s	90年代
@@ -6728,7 +6779,7 @@ Pause a game, or open quick settings on the shelf.	ゲーム中は一時停止�
 Pause a game, or open quick settings on the shelf. Back pauses too.	ゲーム中は一時停止し、棚ではクイック設定を開きます。戻るボタンでも一時停止できます。
 Quick-save (R1) and quick-load (L1) in a game.	ゲーム中のクイックセーブ（R1）とクイックロード（L1）。
 Change brightness on the shelf and in a game.	棚やゲーム中で画面の明るさを調整します。
-Recent games: hop straight between games.	最近のゲーム：ゲーム間をすばやく切り替えます。
+Search your games. Hold it for Recent games.	ゲームを検索。長押しで最近のゲーム。
 Star or unstar a game for Favourites.	ゲームをお気に入りに追加・解除します。
 Game card and details, or a console's page on Home.	ゲームカードと詳細、ホームでは本体のページを開きます。
 Jump by starting letter.	頭文字ごとにジャンプします。
@@ -6774,3 +6825,34 @@ Couldn't load where you quit, and the card is too full to keep that moment and s
 Settings › Look › Seasons	設定 › 外観 › 季節
 Settings › Look › Cozy extras › Soft lamp light	設定 › 外観 › ゆったり演出 › やわらかなランプの光
 Settings › Look › Cozy extras	設定 › 外観 › ゆったり演出
+Pick a folder	フォルダーを選ぶ
+Pick a folder…	フォルダーを選ぶ…
+Your games are somewhere else? Pick their folder with Android's picker. Your files stay put.	ゲームが別の場所にありますか？Android のピッカーでそのフォルダーを選んでください。ファイルは移動しません。
+Choose any folder on this device	この端末の好きなフォルダーを選ぶ
+All apps	すべてのアプリ
+Put on shelf	棚に置く
+Take off shelf	棚から外す
+No other apps found on this device.	この端末にほかのアプリは見つかりません。
+No app has that name. B clears what you typed.	その名前のアプリはありません。B で入力を消します。
+Every app on this device, to open with the pad. Y puts one on the Ports & apps shelf.	この端末のすべてのアプリをパッドで開けます。Y で Ports & apps の棚に置きます。
+Clear search	検索を消す
+This change couldn't be saved. Try again in a moment.	この変更を保存できませんでした。少ししてからもう一度試してください。
+Picture first	画面優先
+Game Boy model	Game Boy のモデル
+Which Game Boy the Console frame draws.	「ゲーム機」フレームに描く Game Boy です。
+The console the game ran on, all around the game, with its name.	ゲームが動いていたゲーム機を、名前入りでまわりに描きます。
+The game as big as it gets; the console's colours and name fill the edges.	ゲームをできるだけ大きく表示し、まわりをゲーム機の色と名前で埋めます。
+Frames that look like your console	ゲーム機そっくりのフレーム
+Options › Picture › Screen frame	オプション › 映像 › 画面フレーム
+Pick Console or Picture first under Screen frame.	画面フレームで「ゲーム機」か「画面優先」を選べます。
+Start with the standard look	標準の見た目で起動
+Switch from Easy to the Shelf look and start. Everything else stays as it is.	かんたんからシェルフの見た目に切り替えて起動します。ほかの設定はそのままです。
+Couldn't change the look: {s}	見た目を変更できませんでした：{s}
+Open ROCKNIX's menu…	ROCKNIX のメニューを開く…
+Installed from RomM · {s}	RomM からインストールしました · {s}
+Couldn't install from RomM · {s}	RomM からインストールできませんでした · {s}
+Couldn't install a game from RomM	RomM からゲームをインストールできませんでした
+SELECT now opens Search	SELECT で検索が開くようになりました
+Press SELECT on any shelf to find a game by name. Hold it for Recent games.	どの棚でも SELECT を押すと、名前でゲームを探せます。長押しで最近のゲーム。
+SELECT on any shelf	どの棚でも SELECT
+Search your games, with a press or a hold.	押しても長押ししてもゲームを検索。

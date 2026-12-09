@@ -137,7 +137,7 @@ impl App {
         }
         let img = picture.unwrap_or_else(made_up_moment);
         let src = pocket_ui::launch_picture::Source::Resume(Default::default());
-        let r = pocket_ui::launch_picture::placement(&src, "snes", img.w, img.h, Some((pocket_ui::video::Scaling::Aspect, 0)), w, h);
+        let r = pocket_ui::launch_picture::placement(&src, "snes", img.w, img.h, Some((pocket_ui::video::Scaling::Aspect.into(), 0)), w, h);
         let img = pocket_ui::launch_picture::scaled(&img, r.w, r.h);
         self.where_was_i_picture((what != "missing").then_some(pocket_ui::launch_picture::Prepared { rom: Default::default(), x: r.x as i32, y: r.y as i32, img }));
         if what == "wait" {

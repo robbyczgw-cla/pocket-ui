@@ -689,7 +689,7 @@ mod tests {
         let found = scan(&shots);
         assert_eq!(found.len(), 1, "the player's picture is in the gallery: {found:?}");
         assert_eq!((found[0].system.as_str(), found[0].game.as_str()), ("gba", "Golden Sun"), "under its system and game (the card's row)");
-        let player = include_str!("../android/src/player.rs");
+        let player = include_str!("../android/player/src/player.rs");
         assert!(player.contains("screenshot_name::target(&self.data.join(\"screenshots\")"), "the player names its screenshots as Linux does, in files/screenshots");
         let view = include_str!("../android/handheld/app_android.rs");
         assert!(view.contains("std::env::set_var(\"POCKETUI_SCREENSHOTS\", files.join(\"screenshots\"))"), "the view reads the same folder");

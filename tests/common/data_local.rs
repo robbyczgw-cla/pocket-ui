@@ -183,7 +183,7 @@ pub fn probe(source: &str, d: &Path, file: &Path, bytes: Option<&[u8]>, valid: b
         "scummvm-ini" => { let got=pocket_ui::hostsys::scummvm_ini(std::str::from_utf8(bytes.unwrap_or_default()).unwrap_or(""), |_|false); if valid { assert!(got.unwrap().contains("extrapath=")); } }
         "sounds-config" => { let got=pocket_ui::ui_sound::Config::load(&data); if valid { assert!(!got.on); assert_eq!(got.volume,5); } }
         "night-light" => { let got=pocket_ui::night_light::Prefs::load(&data); if valid { assert_eq!(got.strength,4); } assert!(!got.summary().is_empty()); }
-        "frame-pack" => { let got=pocket_ui::bezel::find_pack_frame(&d.join("framepacks"),"gb"); if valid { let (path,hole)=got.unwrap(); assert_eq!(hole.w,1); assert!(pocket_ui::bezel::load_png_rgba(&path).is_some()); } }
+        "frame-pack" => { let got=pocket_ui::bezel::find_pack_frame(&d.join("framepacks"),"gb",(1240,1080)); if valid { let (path,hole)=got.unwrap(); assert_eq!(hole.w,1); assert!(pocket_ui::bezel::load_png_rgba(&path).is_some()); } }
         "rig-json" | "rig-base" => { std::env::set_var("POCKETUI_RIG_ASSETS",d.join("rigs")); let got=pocket_ui::insert_rig::files("gb",pocket_ui::media::Game::of("gb","Reader Rule Game.gb")); if valid { assert_eq!(got.unwrap().base.len(),super::seed("cover",d).len()); } let _=pocket_ui::bezel::load_png_rgba(&d.join("rigs/gb/base.png")); }
         "sleep-config" => { let got=pocket_ui::sleep::Config::load(&data); if valid { assert_eq!(got.screen_off,None); } }
         "haptics" => { let got=pocket_ui::rumble::load_menu_haptics(&data); if valid { assert!(got); } }

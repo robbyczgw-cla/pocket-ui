@@ -456,6 +456,7 @@ sys:quick-headphones
 sys:quick-bluetooth
 sys:quick-bluetooth-long
 sys:quick-unknown
+sys:quick-romm
 sys:quick-wifi-off
 sys:quick-wifi-failed
 sys:quick-wifi-save-failed
@@ -517,6 +518,7 @@ search:typing:mario
 search:results:mario
 search:none:qqqq
 search:results:nario kart
+search:romm:mario
 letters:gba:2
 
 # The pause menu
@@ -863,6 +865,8 @@ safe rescue:1
 safe rescue:2:reset
 safe rescue:3:es
 safe rescue:0:done
+safe rescue-kwin
+safe rescue-kwin:1
 
 # The charge screen (src/app_charge.rs): charging, held Power, starting, unplugged and switching off, no reading
 charge
@@ -1058,6 +1062,12 @@ romm:savesoff
 romm:saveswait
 romm:savesread
 romm:justpaired
+romm:bios
+romm:biosbusy
+romm:biosdone
+romm:biosall
+romm:biosnone
+romm:biosread
 pockets:what
 pockets:faults
 pockets:syncing

@@ -44,3 +44,4 @@ RK3326 g350 g350
 RK3326 eeclone eeclone
 RK3326 rgb20s rgb20s
 RK3326 rgb10x rgb10x
+RK3576 rg-vita-pro rg-vita-pro

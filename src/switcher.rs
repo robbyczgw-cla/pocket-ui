@@ -28,7 +28,6 @@ use crate::pad::Button;
 use crate::palette::*;
 use crate::slots;
 use crate::text::{Face, Text};
-use crate::video::Scaling;
 
 /// The carousel slides this long after a move.
 /// The row slides with an ease-out that settles in about 200 ms (a card is wide: a little slower than a row).
@@ -192,19 +191,21 @@ impl Entry {
         self
     }
 
-    /// The running game, with the screen as it was when the switcher opened. For a pocket-core game,
-    /// `scaling` (its Picture setting) finds the game's picture inside the screen, leaving out the frame
+    /// The running game, with the screen as it was when the switcher opened. `game`: where pocket-core drew the picture
+    /// in that screen, as it sent it with the shot (cut to exactly that, so no frame comes along). Without it, for a
+    /// pocket-core game `scaling` (its Picture setting) finds the game's picture inside the screen, leaving out the frame
     /// around it; the size of the core's frame comes from one of its save-state pictures.
-    pub fn now_playing(mut self, screen: Option<&Image>, scaling: Option<Scaling>) -> Self {
+    pub fn now_playing(mut self, screen: Option<&Image>, scaling: Option<crate::video::Placing>, game: Option<crate::preview::GameRect>) -> Self {
         self.current = true;
         // Only the size of the core's frame is wanted: the PNG's header, not the picture (a decode on the UI thread).
         let frame = scaling.and_then(|s| self.shots.iter().find_map(|p| image::png_size(p)).map(|(w, h)| (s, w, h)));
-        let cropped = screen.map(|img| match frame {
-            Some((s, fw, fh)) => {
-                let r = crate::video::dest_rect(s, img.w, img.h, fw, fh, display_aspect(&self.system, fw, fh));
+        let cropped = screen.map(|img| match (game, frame) {
+            (Some((x, y, w, h)), _) if w > 0 && h > 0 && x + w <= img.w && y + h <= img.h => crop(img, x, y, w, h),
+            (_, Some((s, fw, fh))) => {
+                let r = s.rect(img.w, img.h, fw, fh, display_aspect(&self.system, fw, fh));
                 crop(img, r.x, r.y, r.w, r.h)
             }
-            None => crop_black(img),
+            _ => crop_black(img),
         });
         if let Some(img) = cropped {
             let aspect = img.w as f32 / img.h.max(1) as f32;

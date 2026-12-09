@@ -49,10 +49,17 @@ impl Look {
     /// Crisp wherever it looks the same as Sharp at Integer scaling and under Scanlines and Old TV (the shader steers
     /// those by Crisp anyway) and gives equal-sized pixels at Aspect; LCD grid keeps the hard texels under the grid.
     pub fn canonical(self) -> Option<(&'static str, &'static str)> {
+        self.canonical_for(small_gpu())
+    }
+
+    /// `canonical` for a GPU of the kind given. On a Mali-G31 Bloom keeps Sharp: Crisp under it took the SNES to 56 fps
+    /// there, Sharp holds 60 (07.12.2026), and both read back as Bloom (`derive`).
+    pub fn canonical_for(self, small_gpu: bool) -> Option<(&'static str, &'static str)> {
         match self {
             Look::Clean => Some(("crisp", "none")),
             Look::Smooth => Some(("crisp", "smooth")),
             Look::Soft => Some(("soft", "none")),
+            Look::Bloom if small_gpu => Some(("sharp", "softglow")),
             Look::Bloom => Some(("crisp", "softglow")),
             Look::LcdGrid => Some(("sharp", "grid")),
             Look::Scanlines => Some(("crisp", "scanlines")),
@@ -79,9 +86,39 @@ pub fn kind(system: &str) -> Kind {
     }
 }
 
-/// Whether `look` is a choice of the row for `system`; with no console (None) every Look is.
+/// The effects a Mali-G31 can't draw at 60 fps over a 640x480 picture (measured 07.12.2026 on an RG35XX Plus with
+/// pocket-core's bench: SNES and Mega Drive at 27-38 fps, the GBA's smaller picture at 50; the GPU needed 20-30 ms a
+/// frame). 648 MHz instead of 600 gains 7 %, not enough.
+pub const HEAVY_EFFECTS: [&str; 3] = ["scanlines", "crt", "smooth"];
+
+/// This handheld's GPU is a Mali-G31 (the H700 and RK3326 handhelds, `Model::h700_class`): the heavy effects are left out.
+/// Unit tests see no small GPU whatever `POCKETUI_DEVICE` says (the device is read once per process); the small-GPU
+/// rules are tested through `offered_for`, `canonical_for` and `effect_full_speed`.
+pub fn small_gpu() -> bool {
+    #[cfg(any(test, target_os = "android"))]
+    {
+        false
+    }
+    #[cfg(not(any(test, target_os = "android")))]
+    {
+        crate::device::current().model.is_some_and(|m| m.h700_class())
+    }
+}
+
+/// Whether an effect (`effect`'s saved value) is offered on a GPU of this kind.
+pub fn effect_full_speed(effect: &str, small_gpu: bool) -> bool {
+    !(small_gpu && HEAVY_EFFECTS.contains(&effect))
+}
+
+/// Whether `look` is a choice of the row for `system` on this handheld; with no console (None) every Look the GPU holds is.
 pub fn offered(look: Look, system: Option<&str>) -> bool {
-    !matches!((look, system.map(kind)), (Look::LcdGrid, Some(Kind::Tv)) | (Look::Scanlines | Look::OldTv, Some(Kind::Handheld)))
+    offered_for(look, system, small_gpu())
+}
+
+/// `offered` for a GPU of the kind given.
+pub fn offered_for(look: Look, system: Option<&str>, small_gpu: bool) -> bool {
+    let full_speed = look.canonical_for(small_gpu).is_none_or(|(_, effect)| effect_full_speed(effect, small_gpu));
+    full_speed && !matches!((look, system.map(kind)), (Look::LcdGrid, Some(Kind::Tv)) | (Look::Scanlines | Look::OldTv, Some(Kind::Handheld)))
 }
 
 /// The Look that shows for the values in use. Sharp and Crisp count as the same (they are, at Integer scaling and under
@@ -181,6 +218,33 @@ mod tests {
             assert_eq!(offered, ["clean", "smooth", "soft", "bloom", "scanlines", "oldtv", "custom"], "{system}");
         }
         assert_eq!(ALL.into_iter().filter(|l| offered(*l, None)).count(), 8, "no console: all of them");
+    }
+
+    /// Most SNES Looks ran at half speed on an RG40XXV. On a Mali-G31 only what held 60 fps on the
+    /// RG35XX Plus is offered, for every console kind; every Look offered there saves a pair whose effect is offered too.
+    #[test]
+    fn a_small_gpu_is_offered_only_the_looks_that_hold_full_speed() {
+        for system in ["gb", "gba", "nds", "psp", "nes", "snes", "megadrive", "psx", "n64", "arcade"] {
+            let offered: Vec<_> = ALL.into_iter().filter(|l| offered_for(*l, Some(system), true)).map(Look::value).collect();
+            let want: &[&str] = if kind(system) == Kind::Handheld { &["clean", "soft", "bloom", "lcd", "custom"] } else { &["clean", "soft", "bloom", "custom"] };
+            assert_eq!(offered, want, "{system}");
+            for look in ALL.into_iter().filter(|l| offered_for(*l, Some(system), true)) {
+                if let Some((sharpness, effect)) = look.canonical_for(true) {
+                    assert!(effect_full_speed(effect, true), "{look:?} saves {effect} on {system}");
+                    assert_eq!(derive(sharpness, effect, Some(system)), look, "{look:?} reads back on {system}");
+                }
+            }
+        }
+        assert_eq!(Look::Bloom.canonical_for(true), Some(("sharp", "softglow")), "Crisp under Bloom missed 60 fps");
+        assert_eq!(Look::Bloom.canonical_for(false), Some(("crisp", "softglow")), "elsewhere as before");
+        for effect in HEAVY_EFFECTS {
+            assert!(!effect_full_speed(effect, true) && effect_full_speed(effect, false), "{effect}");
+        }
+        for effect in ["none", "grid", "softglow"] {
+            assert!(effect_full_speed(effect, true), "{effect}");
+        }
+        // Other GPUs keep every Look of their kind.
+        assert_eq!(ALL.into_iter().filter(|l| offered_for(*l, Some("snes"), false)).count(), 7);
     }
 
     #[test]

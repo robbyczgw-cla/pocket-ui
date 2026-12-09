@@ -90,8 +90,8 @@ fn every_cabinet_shelf_has_a_visible_case_title_showcase_and_hints_at_native_102
 #[path = "../src/test_clock.rs"]
 mod test_clock;
 
-/// The Cabinet has no Search row: Up on the top shelf opens the search. The hint bar names "UP Search" only where a fifth
-/// hint fits (cut on 34 of 60 measured bars, the TrimUI Brick in English among them), so the shelf counter says it: the top
+/// The Cabinet has no Search row: Up on the top shelf opens the search (SELECT does too, and the bar says so). An "UP
+/// Search" hint showed only where a fifth hint fitted (cut on 34 of 60 measured bars), so the shelf counter says it: the top
 /// shelf reads "▲ Search  1 / 5", whole and clear of the game's name and its line, in every language, text size and screen;
 /// the shelves below keep "2 / 5" alone. `POCKETUI_TEST_QUICK` (the merge gate's sample): 640x480 and 1024x768, English,
 /// German, French and Japanese.
@@ -144,13 +144,14 @@ fn the_cabinet_top_shelf_counter_names_search_on_every_screen_size_and_language(
                     fs::read_to_string(root.join("visible.txt")).unwrap()
                 };
                 let top = shot("cabinet:", "top");
-                // The word is the counter's own (not the hint bar's "UP Search" where a fifth hint fits): on the count's line, just
+                // The word is the counter's own (not the hint bar's "SELECT Search"): on the count's line, just
                 // left of it, with the drawn "▲" in front of it (native panels, where the record is in screen pixels).
-                let probe: Vec<([i32; 4], String)> = fs::read_to_string(root.join("probe.tsv")).unwrap().lines().filter_map(|l| {
+                let read_probe = || -> Vec<([i32; 4], String)> { fs::read_to_string(root.join("probe.tsv")).unwrap().lines().filter_map(|l| {
                     let v: Vec<&str> = l.splitn(5, '\t').collect();
                     let n = |i: usize| v.get(i).and_then(|n| n.parse().ok());
                     Some(([n(0)?, n(1)?, n(2)?, n(3)?], v.get(4)?.to_string()))
-                }).collect();
+                }).collect() };
+                let probe = read_probe();
                 let name = format!("{lang} {text_size} {size}");
                 let count = probe.iter().find(|(_, s)| s == "1 / 5").unwrap_or_else(|| panic!("{name}: no shelf count: {top}")).0;
                 let cue = probe.iter().find(|(b, s)| *s == word && b[1] < count[3] && b[3] > count[1])
@@ -171,7 +172,10 @@ fn the_cabinet_top_shelf_counter_names_search_on_every_screen_size_and_language(
                 }
                 assert!(top.contains("Fixture gba"), "{lang} {text_size} {size}: the game's name stays: {top}");
                 let second = shot("cabinet:d", "second");
-                assert!(second.contains("2 / 5") && !second.contains(&word), "{lang} {text_size} {size}: the second shelf has its count alone: {second}");
+                // Alone on the count's line: the hint bar's "SELECT Search" (every shelf) is not the counter's word.
+                let probe = read_probe();
+                let count = probe.iter().find(|(_, s)| s == "2 / 5").unwrap_or_else(|| panic!("{name}: no count on the second shelf: {second}")).0;
+                assert!(!probe.iter().any(|(b, s)| *s == word && b[1] < count[3] && b[3] > count[1]), "{name}: the second shelf has its count alone: {second}");
             }
         }
     }

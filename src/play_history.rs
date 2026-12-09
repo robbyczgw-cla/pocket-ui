@@ -1061,28 +1061,40 @@ pub fn photos_in(album_root: &std::path::Path, period: Period, today: i64, tz_at
     out
 }
 
+/// Whether session `s` counts for `period` by the summary's rule: a counted start in the period, or time played inside
+/// it (a session from the evening before that ran past midnight). Never a session from before the clock was set or after
+/// `today`.
+fn plays_in(s: &crate::play_log::Session, period: Period, today: i64) -> bool {
+    let day = local_day(s.start, s.tz);
+    if s.start < CLOCK_SET || day > today {
+        return false;
+    }
+    if period.contains(day) && counts_as_session(s.secs, s.ended) {
+        return true;
+    }
+    // Time inside it only from a session that began by its last day, as `summarise` counts it (a clock put back during a
+    // session must not bring a period it never began in).
+    let mut inside = false;
+    if s.secs > 0 && day <= period.last() {
+        for (at, secs) in s.stretches() {
+            split(at, s.tz, secs, |d, _| inside |= period.contains(d) && d <= today);
+        }
+    }
+    inside
+}
+
+/// Whether anything was played in `period` (`summarise` would not be empty), without counting it: the newest sessions
+/// first, so the year now (or the one just ended) is usually answered by the first few.
+pub fn has_play(log: &Log, period: Period, today: i64) -> bool {
+    log.sessions.iter().rev().any(|s| plays_in(s, period, today))
+}
+
 /// Every file played in `period` (each version of a merged game on its own): the files whose RetroAchievements tallies
 /// count (`achievements_of`).
 pub fn played_files(log: &Log, period: Period, today: i64) -> Vec<GameTime> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for s in &log.sessions {
-        let day = local_day(s.start, s.tz);
-        if s.start < CLOCK_SET || day > today {
-            continue;
-        }
-        // The summary's rule: a counted start in the period, or time played inside it (a session from the evening before
-        // that ran past midnight).
-        let started = period.contains(day) && counts_as_session(s.secs, s.ended);
-        let mut inside = false;
-        if !started && s.secs > 0 {
-            for (at, secs) in s.stretches() {
-                split(at, s.tz, secs, |d, _| inside |= period.contains(d) && d <= today);
-            }
-        }
-        if !(started || inside) {
-            continue;
-        }
+    for s in log.sessions.iter().filter(|s| plays_in(s, period, today)) {
         if let Some(g) = log.games.get(s.game).filter(|_| seen.insert(s.game)) {
             out.push(GameTime { game: s.game, path: g.path.clone(), name: g.name.clone(), system: g.system.clone(), ..Default::default() });
         }
@@ -1403,6 +1415,41 @@ mod tests {
         assert_eq!(month.secs, 13_230);
         assert_eq!(month.games[0].name, "Zelda");
         assert!(summarise(&log, Period::of(Span::Year, today).prev(), today, &Plain).is_empty());
+    }
+
+    /// `has_play` says what the summary says: a year with something counted in it, never one that only the clock made
+    /// up (before it was set, or ahead of today), and a session over New Year's Eve counts in both years.
+    #[test]
+    fn has_play_agrees_with_the_summary() {
+        let games = vec![game("Tetris", "gb"), game("Doom", "ports")];
+        let jan = build(games.clone(), vec![session(0, at(2027, 1, 2, 20, 0), 1800), session(1, at(2027, 1, 3, 21, 0), 600)], Vec::new(), Vec::new());
+        let dec = build(games.clone(), vec![session(0, at(2026, 12, 10, 20, 0), 1800)], Vec::new(), Vec::new());
+        let unset = build(games.clone(), vec![session(0, 600, 1800)], Vec::new(), Vec::new());
+        let ahead = build(games.clone(), vec![session(0, at(2026, 12, 28, 20, 0), 1800)], Vec::new(), Vec::new());
+        // Begun on 2 January with the clock right, then put back: its one stretch is dated 31 December.
+        let put_back = {
+            let mut s = session(0, at(2027, 1, 2, 20, 0), 1800);
+            s.parts = vec![crate::play_log::Part { at: at(2026, 12, 31, 20, 0), secs: 1800 }];
+            build(games.clone(), vec![s], Vec::new(), Vec::new())
+        };
+        let eve = build(games.clone(), vec![session(1, at(2026, 12, 31, 23, 30), 3600)], Vec::new(), Vec::new());
+        let short = build(games, vec![session(0, at(2026, 12, 12, 20, 0), 20)], Vec::new(), Vec::new());
+        let y = |year: i32| Period::of(Span::Year, day_of(year, 6, 1));
+        let cases = [
+            ("a January newcomer has no 2026", &jan, 2026, day_of(2027, 1, 5), false),
+            ("a January newcomer has 2027", &jan, 2027, day_of(2027, 1, 5), true),
+            ("December", &dec, 2026, day_of(2026, 12, 15), true),
+            ("before the clock was set", &unset, 1970, day_of(1970, 1, 1), false),
+            ("ahead of today, in the same year", &ahead, 2026, day_of(2026, 12, 15), false),
+            ("a clock put back during a session", &put_back, 2026, day_of(2027, 1, 5), false),
+            ("New Year's Eve, the year it started", &eve, 2026, day_of(2027, 1, 2), true),
+            ("New Year's Eve, the year it ran into", &eve, 2027, day_of(2027, 1, 2), true),
+            ("a start too short for a session still has time", &short, 2026, day_of(2026, 12, 15), true),
+        ];
+        for (what, log, year, today, played) in cases {
+            assert_eq!(has_play(log, y(year), today), played, "{what}");
+            assert_eq!(!summarise(log, y(year), today, &Plain).is_empty(), played, "{what}: the summary agrees");
+        }
     }
 
     #[test]

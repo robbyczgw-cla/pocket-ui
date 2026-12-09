@@ -1,0 +1,153 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6990bcb..e0f3c97 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -5,9 +5,13 @@ set(CMAKE_CXX_STANDARD 17)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+ # One cross-toolchain builds the engine and wrapper, including Android.
+-foreach(feature TESTS HEADLESS SDL CHEEVOS NET VULKAN GLES)
++foreach(feature TESTS HEADLESS SDL CHEEVOS NET)
+   set(DSPERATE_${feature} OFF CACHE BOOL "" FORCE)
+ endforeach()
++# The GPU 3D raster for the 3D resolution option: Vulkan, else OpenGL ES (at 1x), both loaded with dlopen at run time
++# (Vulkan headers only at build time). GLES stays on also because its off-stub doesn't build in v4.4.1 (gl_lean_stub.cpp:14).
++set(DSPERATE_VULKAN ON CACHE BOOL "" FORCE)
++set(DSPERATE_GLES ON CACHE BOOL "" FORCE)
+ set(DSPERATE_PGO OFF CACHE STRING "" FORCE)
+ add_compile_options(-fno-semantic-interposition)
+ add_subdirectory(DSperate engine EXCLUDE_FROM_ALL)
+diff --git a/src/libretro.cpp b/src/libretro.cpp
+index 4db03fc..9b02330 100644
+--- a/src/libretro.cpp
++++ b/src/libretro.cpp
+@@ -8,6 +8,7 @@
+ // frontend's here, so DSperate's thread layout stays off and its threads run
+ // at normal priority.
+ #include "libretro.h"
++#include "gpu_scale.h"
+ 
+ #include "core/nds.h"
+ #include "core/host_cores.h"
+@@ -47,7 +48,13 @@ retro_log_printf_t         log_cb;
+ std::unique_ptr<ds::NDS> nds;
+ std::string rom_path;
+ bool jit_on = true;
+-uint32_t frame[W * H * 2];
++// The frame handed to the frontend: two screens at `nx` times the DS's size (pocket-ui's 3D resolution, dsperate_gpu3d_scale).
++// Above 1x the 3D layer is drawn by the GPU raster (Vulkan, Renderer3D::set_gpu) at that scale and merged with the 2D layers
++// on the CPU (Gpu::merge_split3d_scaled, the merge upstream's headless --dump-screens-scaled uses); the frontend gets an
++// ordinary software frame and needs no Vulkan of its own. Without a GPU raster the core draws on the CPU at 1x.
++unsigned nx = 1;
++bool gpu3d_on = false;
++std::vector<uint32_t> frame(W * H * 2), screen_px, screen_1x(W * H);
+ ds::s16 audio[4096 * 2];
+ 
+ // Shared DS actions: right stick moves the stylus, R2 touches, R3 changes layout.
+@@ -69,7 +76,7 @@ std::string layout_setting;
+ 
+ void geometry(retro_game_geometry& g) {
+   const auto& l=layouts[layout_id];
+-  g={l.w,l.h,W*2,H*2,float(l.w)/float(l.h)};
++  g={l.w*nx,l.h*nx,W*2*4,H*2*4,float(l.w)/float(l.h)};
+ }
+ void select_layout(unsigned id) {
+   layout_id=id % (sizeof layouts/sizeof *layouts);
+@@ -119,19 +126,31 @@ void picture() {
+   const Screen screens[]={l.top,l.bottom};
+   for(unsigned i=0;i<2;i++) {
+     const auto& r=screens[i];if(!r.w)continue;
+-    const auto* source=nds->gpu.framebuffer(i);
+-    for(unsigned y=0;y<r.h;y++)std::memcpy(frame+(r.y+y)*l.w+r.x,source+y*W,W*4);
++    if(nx==1){
++      const auto* source=nds->gpu.framebuffer(i);
++      for(unsigned y=0;y<r.h;y++)std::memcpy(frame.data()+(r.y+y)*l.w+r.x,source+y*W,W*4);
++      continue;
++    }
++    const unsigned sw=W*nx,sh=H*nx,fw=l.w*nx;
++    if(!nds->gpu.merge_split3d_scaled(int(i),2*nx,screen_px.data())){
++      // No record at the raster's scale (a frame drawn on the CPU): the 1x picture, each pixel nx times.
++      nds->gpu.merge_split3d(int(i),screen_1x.data());
++      for(unsigned y=0;y<sh;y++)for(unsigned x=0;x<sw;x++)screen_px[y*sw+x]=screen_1x[(y/nx)*W+x/nx];
++    }
++    for(unsigned y=0;y<sh;y++)std::memcpy(frame.data()+(r.y*nx+y)*fw+r.x*nx,screen_px.data()+y*sw,sw*4);
+   }
+   if(cursor_life&&l.bottom.w) {
+     const int x=static_cast<int>(cursor_x),y=static_cast<int>(cursor_y);
+     auto dot=[&](int dx,int dy,uint32_t color){
+       const int u=x+dx,v=y+dy;
+-      if(u>=0&&v>=0&&u<int(W)&&v<int(H))frame[(l.bottom.y+v)*l.w+l.bottom.x+u]=color;
++      if(u>=0&&v>=0&&u<int(W)&&v<int(H))
++        for(unsigned sy=0;sy<nx;sy++)for(unsigned sx=0;sx<nx;sx++)
++          frame[((l.bottom.y+v)*nx+sy)*l.w*nx+(l.bottom.x+u)*nx+sx]=color;
+     };
+     for(int i=-5;i<=5;i++)for(int d=-1;d<=1;d++){dot(i,d,0xff000000);dot(d,i,0xff000000);}
+     for(int i=-4;i<=4;i++){dot(i,0,0xffffffff);dot(0,i,0xffffffff);}
+   }
+-  video_cb(frame,l.w,l.h,l.w*4);
++  video_cb(frame.data(),l.w*nx,l.h*nx,l.w*nx*4);
+ }
+ 
+ size_t state_size;   // fixed for the session: libretro states are a fixed size
+@@ -290,6 +309,7 @@ void declare_options() {
+     {"dsperate_guitar_grip", "Guitar Grip for Guitar Hero (restart); auto|off"},
+     {"dsperate_solar", "GBA solar sensor light (Boktai); 5|0|1|2|3|4|6|7|8|9|10"},
+     {"dsperate_analog", analog_decl.c_str()},
++    {"dsperate_gpu3d_scale", "3D resolution, drawn by the GPU (restart); 1|2|3|4"},
+     {nullptr, nullptr},
+   };
+   env_cb(RETRO_ENVIRONMENT_SET_VARIABLES, const_cast<retro_variable*>(vars));
+@@ -549,10 +569,12 @@ RETRO_API void retro_run(void) {
+   }
+ 
+   if (fs_mode != Skip::Off && nds->gpu.will_skip_frame()) {
+-    const auto& l=layouts[layout_id];video_cb(nullptr,l.w,l.h,l.w*4);   // nothing new drawn: show the last frame again
++    const auto& l=layouts[layout_id];video_cb(nullptr,l.w*nx,l.h*nx,l.w*nx*4);   // nothing new drawn: show the last frame again
+   } else {
+     picture();
+   }
++  // Split frames (above 1x) go back to whole 1x pictures in the framebuffers, for every other reader (captures, states).
++  if (nx > 1) nds->gpu.resolve_split3d();
+   for (size_t n; (n = nds->spu.take(audio, 4096)) != 0;) audio_batch_cb(audio, n);
+ }
+ 
+@@ -649,9 +671,38 @@ RETRO_API bool retro_load_game(const retro_game_info* game) {
+   declare_options();
+   read_options();
+   layout_setting.clear();layout_id=0;layout_held=false;cursor_life=0;cursor_x=W/2;cursor_y=H/2;
++  // 3D resolution: the GPU raster at nx (Vulkan; set_gpu falls back to the CPU at 1x without it). Said in the log either
++  // way, so a measurement can tell a Vulkan Nx frame from the CPU's 1x one.
++  nx = std::clamp(std::atoi(opt("dsperate_gpu3d_scale").c_str()), 1, 4);
++  gpu3d_on = false;
++  if (nx > 1) {
++    setenv("DS_LEAN_FINE", "1", 1);   // the raster's whole record at its scale, read back for the CPU merge
++    nds->gpu.set_split3d_present(true);
++    nds->gpu3d.renderer().set_gpu_scale2(2 * nx);
++    std::string why;
++    auto& r3 = nds->gpu3d.renderer();
++    const bool on = r3.set_gpu(true, &why);
++    const unsigned got = dsperate_effective_scale(nx, on, on ? r3.gpu_scale2() : 2);
++    if (got == nx) {
++      gpu3d_on = true;
++      std::fprintf(stderr, "dsperate: 3D on the GPU (%s) at %ux\n", r3.gpu_api(), nx);
++    } else {
++      // No raster, or one that draws at 1x only (OpenGL ES): the CPU's own 1x picture, said as such, not a 1x one repeated.
++      if (on) std::fprintf(stderr, "dsperate: the GPU raster (%s) draws at 1x only: drawing on the CPU at 1x\n", r3.gpu_api());
++      else std::fprintf(stderr, "dsperate: no GPU 3D (%s): drawing on the CPU at 1x\n", why.c_str());
++      if (on) r3.set_gpu(false);
++      nds->gpu.set_split3d_present(false);
++      nx = 1;
++    }
++  }
++  frame.assign(size_t(W) * H * 2 * nx * nx, 0);
++  screen_px.assign(size_t(W) * H * nx * nx, 0);
+   read_layout();
+   { const std::string f = opt("dsperate_frameskip");
+-    fs_mode = f == "disabled" ? Skip::Off : f == "slotplus" ? Skip::Period : Skip::Frame; }
++    fs_mode = f == "disabled" ? Skip::Off : f == "slotplus" ? Skip::Period : Skip::Frame;
++    // Above 1x the GPU raster keeps up (full speed at 2x and 3x on a Retroid Mini V2), and a skip would hand over the frame's
++    // 1x picture (resolve_split3d) stretched to Nx: no frame skipping there.
++    if (nx > 1) fs_mode = Skip::Off; }
+   fill_slot2();   // before anything runs: a game looks for slot 2 in its first frames
+   setup_analog();
+   rumble_seen = nds->slot2 ? nds->slot2->rumble_events() : 0;

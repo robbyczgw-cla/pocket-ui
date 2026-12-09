@@ -502,11 +502,25 @@ fn dotted(v: &[u32]) -> String {
     v.iter().map(u32::to_string).collect::<Vec<_>>().join(".")
 }
 
-/// Files of ROCKNIX's Steam package, which its H700, RK3566, RK3326 and T618 images don't have and pocket-ui does without there
+/// ROCKNIX after 20261202 draws with KWin instead of sway. pocket-ui puts its menu over a game through sway
+/// (`control.rs`), so such a system is refused with this one sentence, not with the sway files it lacks.
+pub const KWIN_FINDING: &str =
+    "this ROCKNIX uses a new display system (KWin) that pocket-ui doesn't support yet; pocket-ui runs on ROCKNIX 20261202";
+
+/// What a KWin system lacks that `KWIN_FINDING` already says.
+const KWIN_WITHOUT: &[&str] = &["usr/bin/sway", "usr/bin/swaymsg", "usr/bin/grim"];
+
+/// Whether the system draws with KWin in place of sway: no `usr/bin/sway`, `usr/bin/kwin_wayland` there.
+fn is_kwin_system(sys: &dyn System) -> bool {
+    let has = |p: &str| resolve(sys, p).is_some_and(|p| sys.entry(&p).is_some());
+    !has("usr/bin/sway") && has("usr/bin/kwin_wayland")
+}
+
+/// Files of ROCKNIX's Steam package, which its H700, RK3566, RK3326, RK3576 and T618 images don't have and pocket-ui does without there
 /// (docs/DEVICES.md).
 const H700_WITHOUT: &[&str] = &["usr/bin/steamos-polkit-helpers/steamos-set-timezone", "usr/sbin/quantum"];
 
-/// Whether the system is ROCKNIX's H700, RK3566, RK3326 or T618 image (`HW_DEVICE` in its os-release): no Steam package.
+/// Whether the system is ROCKNIX's H700, RK3566, RK3326, RK3576 or T618 image (`HW_DEVICE` in its os-release): no Steam package.
 fn is_h700_system(sys: &dyn System) -> bool {
     let text = resolve(sys, "etc/os-release").and_then(|p| sys.read(&p)).map(|b| String::from_utf8_lossy(&b).into_owned());
     let platform = text.and_then(|t| t.lines().find_map(|l| l.trim().strip_prefix("HW_DEVICE=").map(|v| v.trim_matches('"').to_string())));
@@ -522,6 +536,12 @@ fn is_h700_system(sys: &dyn System) -> bool {
             let model = resolve(sys, "sys/firmware/devicetree/base/model").and_then(|p| sys.read(&p)).unwrap_or_default();
             let compatible = resolve(sys, "sys/firmware/devicetree/base/compatible").and_then(|p| sys.read(&p)).unwrap_or_default();
             crate::device::identify(&String::from_utf8_lossy(&model), &compatible).model.is_some_and(|m| m.is_rk3326())
+        },
+        // The RG Vita Pro on ROCKNIX's RK3576 image (20261101: no steam package in its SYSTEM).
+        Some("RK3576") => {
+            let model = resolve(sys, "sys/firmware/devicetree/base/model").and_then(|p| sys.read(&p)).unwrap_or_default();
+            let compatible = resolve(sys, "sys/firmware/devicetree/base/compatible").and_then(|p| sys.read(&p)).unwrap_or_default();
+            crate::device::identify(&String::from_utf8_lossy(&model), &compatible).model == Some(crate::device::Model::RgVitaPro)
         },
         // The RG Rotate on beebono's ROCKNIX-T618 (`HW_DEVICE="T618"`, beta-20260818: no steam package in its SYSTEM).
         Some("T618") => {
@@ -540,7 +560,14 @@ pub fn check(sys: &dyn System, needs: &Needs) -> Report {
         r.add(Level::Info, n.clone());
     }
     let h700 = is_h700_system(sys);
+    let kwin = is_kwin_system(sys);
+    if kwin {
+        r.add(Level::Blocks, KWIN_FINDING);
+    }
     for f in needs.files {
+        if kwin && f.any_of.iter().any(|p| KWIN_WITHOUT.contains(p)) {
+            continue;
+        }
         if !f.any_of.iter().any(|p| resolve(sys, p).is_some_and(|p| sys.entry(&p).is_some())) {
             // ROCKNIX's H700 image never had these two; pocket-ui does without them there (`system_ctl` stores the
             // time zone itself, `audio::restore_quantum` uses pw-metadata): nothing to warn about.
@@ -1174,6 +1201,16 @@ pub(crate) mod tests {
         r.file("sys/firmware/devicetree/base/compatible", b"gameconsole,r33s\0rockchip,rk3326\0");
         let rep = check(&sd, &needs("GLIBC_2.38", &[]));
         assert_eq!(rep.warnings().len(), 2, "an RK3326 handheld without a profile still warns");
+        // The RG Vita Pro on ROCKNIX's RK3576 image (its 20261101 os-release); another RK3576 board has no profile.
+        r.file("etc/os-release", b"OS_NAME=\"ROCKNIX\"\nHW_DEVICE=\"RK3576\"\nHW_ARCH=\"aarch64\"\n");
+        r.file("sys/firmware/devicetree/base/model", b"Anbernic RG Vita Pro\0");
+        r.file("sys/firmware/devicetree/base/compatible", b"anbernic,rg-vita-pro\0rockchip,rk3576\0");
+        let rep = check(&sd, &needs("GLIBC_2.38", &[]));
+        assert!(rep.warnings().is_empty() && rep.blocking().is_empty(), "{}", rep.text());
+        r.file("sys/firmware/devicetree/base/model", b"Rockchip RK3576 EVB\0");
+        r.file("sys/firmware/devicetree/base/compatible", b"rockchip,rk3576-evb1-v10\0rockchip,rk3576\0");
+        let rep = check(&sd, &needs("GLIBC_2.38", &[]));
+        assert_eq!(rep.warnings().len(), 2, "an RK3576 board without a profile still warns");
         // The RG Rotate on ROCKNIX-T618 (beebono's beta-20260818 os-release); another T618 board has no profile.
         r.file("etc/os-release", b"OS_NAME=\"ROCKNIX\"\nHW_DEVICE=\"T618\"\nHW_ARCH=\"aarch64\"\n");
         r.file("sys/firmware/devicetree/base/model", b"Anbernic RG Rotate\0");
@@ -1190,6 +1227,28 @@ pub(crate) mod tests {
         assert!(rep.text().contains("info   /usr/bin/steamos-polkit-helpers/steamos-set-timezone is missing"));
         // Anything pocket-ui would break on is still refused there.
         std::fs::remove_file(r.0.join("usr/bin/sway")).unwrap();
+        assert!(check(&sd, &needs("GLIBC_2.38", &[])).blocking().iter().any(|t| t.contains("/usr/bin/sway is missing")));
+    }
+
+    /// ROCKNIX after 20261202 (KWin in place of sway): one sentence a player understands, first, so the install and the
+    /// Updates page say it; not "/usr/bin/sway is missing: nothing could draw on the screen".
+    #[test]
+    fn a_kwin_system_is_refused_with_one_clear_sentence() {
+        let r = Root::new("kwin");
+        full_system(&r, "2.44", &[]);
+        let sd = Dir(r.0.to_path_buf());
+        assert!(check(&sd, &needs("GLIBC_2.38", &[])).blocking().is_empty(), "sway's system passes");
+        r.file("usr/bin/kwin_wayland", b"");
+        assert!(check(&sd, &needs("GLIBC_2.38", &[])).blocking().is_empty(), "KWin beside sway: still sway's system");
+        for gone in KWIN_WITHOUT {
+            std::fs::remove_file(r.0.join(gone)).unwrap();
+        }
+        let rep = check(&sd, &needs("GLIBC_2.38", &[]));
+        assert_eq!(rep.blocking(), [KWIN_FINDING], "{}", rep.text());
+        assert!(!rep.text().contains("sway is missing") && !rep.text().contains("grim"), "{}", rep.text());
+        assert!(rep.refusal().unwrap().contains("doesn't support yet") && KWIN_FINDING.contains("20261202"));
+        // Without KWin either, the sway files are what is missing, as before.
+        std::fs::remove_file(r.0.join("usr/bin/kwin_wayland")).unwrap();
         assert!(check(&sd, &needs("GLIBC_2.38", &[])).blocking().iter().any(|t| t.contains("/usr/bin/sway is missing")));
     }
 

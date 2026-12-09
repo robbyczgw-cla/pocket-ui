@@ -32,18 +32,25 @@ impl App {
     /// Other installed games of this system (shown or hidden) sharing `path`'s stem, matching
     /// case-insensitively when `case_insensitive` is true.
     pub(crate) fn same_name_games_with_case(&self, system: &str, path: &Path, case_insensitive: bool) -> Vec<PathBuf> {
+        self.same_name_games_in(system, path, case_insensitive, &std::cell::OnceCell::new())
+    }
+
+    /// `same_name_games_with_case` with the card's ROM sources (`library::read_sources`) read at most once into `sources`,
+    /// shared by every game of a list (Easy's start asks for all of them).
+    pub(crate) fn same_name_games_in(&self, system: &str, path: &Path, case_insensitive: bool, sources: &std::cell::OnceCell<Vec<(String, PathBuf)>>) -> Vec<PathBuf> {
         // On a merged shelf only the games of the same folder's system share its states (`region_pairs`).
         let system = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, system)).map_or(system, |s| s.own_id(path));
         let shown = self.systems.iter().filter(|s| pocket_ui::region_pairs::same_shelf(&s.name, system))
             .flat_map(|s| s.games.iter().filter(move |g| s.own_id(&g.path) == system)).map(|g| g.path.as_path());
         // Asked only for a hidden game of this name; include every ROM source of this system
-        // (configured folder, foreign folders like `Game Boy Advance (GBA)`, secondary cards).
-        let system_dirs: Vec<PathBuf> = pocket_ui::library::read_sources(&self.es_systems)
-            .into_iter()
-            .filter(|(id, _)| id == system)
-            .map(|(_, dir)| dir)
-            .collect();
-        let in_system = |p: &Path| system_dirs.is_empty() || system_dirs.iter().any(|d| p.starts_with(d));
+        // (configured folder, foreign folders like `Game Boy Advance (GBA)`, secondary cards). Read only then: it parses
+        // es_systems.cfg and lists the card's ROM folders, and Easy asks this for every game at its start (on an H700
+        // handheld with 1432 games that took longer than the launcher waits for a first frame).
+        let in_system = |p: &Path| {
+            let all = sources.get_or_init(|| pocket_ui::library::read_sources(&self.es_systems));
+            let mut dirs = all.iter().filter(|(id, _)| id == system).map(|(_, dir)| dir).peekable();
+            dirs.peek().is_none() || dirs.any(|d| p.starts_with(d))
+        };
         frozen::twins_matching(path, shown, self.library.hidden_games(), in_system, case_insensitive)
     }
 
@@ -56,8 +63,25 @@ impl App {
     /// Another game shares this one's states, and the moment on the card can't be shown to be this one's. Only the emulators
     /// that name their states after the file.
     pub(crate) fn shared_moment_not_own(&self, system: &str, path: &Path, emulator: &str) -> bool {
-        let others = self.same_name_games(system, path);
-        if others.is_empty() || !matches!(emulator, "pocket-core" | "retroarch") {
+        self.shared_moment_not_own_with(system, path, emulator, &std::cell::OnceCell::new(), &std::cell::OnceCell::new())
+    }
+
+    /// `shared_moment_not_own` for many games at once: `states_ci` (whether the states folder may fold case, a look at the
+    /// mounts) is found once for all of them, and only for the emulators whose states are named after the file.
+    pub(crate) fn shared_moment_not_own_with(
+        &self,
+        system: &str,
+        path: &Path,
+        emulator: &str,
+        states_ci: &std::cell::OnceCell<bool>,
+        sources: &std::cell::OnceCell<Vec<(String, PathBuf)>>,
+    ) -> bool {
+        if !matches!(emulator, "pocket-core" | "retroarch") {
+            return false;
+        }
+        let ci = *states_ci.get_or_init(|| pocket_ui::save_history::path_may_be_case_insensitive(&pocket_ui::slots::states_dir()));
+        let others = self.same_name_games_in(system, path, ci, sources);
+        if others.is_empty() {
             return false;
         }
         let recent = |p: &Path| self.recents.list.iter().find(|r| r.path == p);

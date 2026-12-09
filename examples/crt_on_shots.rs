@@ -56,7 +56,7 @@ fn main() {
     let (gl, hl) = pocket_ui::headless_gl::context().unwrap_or_else(|e| panic!("no headless GL: {e}"));
     eprintln!("renderer: {}", hl.renderer);
     let mut r = Renderer::new(gl).expect("renderer");
-    r.set_frame_source(if image.is_some() { "gba" } else { "snes" }, Path::new("/nonexistent"));
+    r.set_frame_source(if image.is_some() { "gba" } else { "snes" }, &[]);
     r.upload(&frame);
     let mut overlay = Overlay::new(r.gl()).expect("overlay");
     let settings = VideoSettings::default();

@@ -120,6 +120,8 @@ impl App {
             page.sel = at.and_then(|p| apps.iter().position(|a| a.package == p)).unwrap_or(page.sel).min(apps.len().saturating_sub(1));
             page.apps = Some(apps.clone());
         }
+        // The open All apps follows the same list (`app_android_apps`).
+        self.android_apps_listed(&apps);
         self.android_games.apps = Some(apps);
         self.android_games_write(why);
         if let Some(again) = self.android_games.again.take() {
@@ -150,12 +152,23 @@ impl App {
     }
 
     /// The choices into `launcher.json`, the Mobile view's file: everything else in it stays.
-    fn android_games_save(&self, picks: &Picks) {
+    fn android_games_save(&self, picks: &Picks) -> bool {
         let path = self.phone_prefs_path();
-        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        // A file that is there but can't be read now is left as it is: writing the choices over it would lose the rest of it
+        // (Emulators' choices, the Game Boy core). Missing: a new file.
+        let old = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                eprintln!("android games: launcher.json not read, choices not saved: {e}");
+                return false;
+            }
+        };
         if let Err(e) = pocket_ui::fsutil::write_atomic(&path, picks.json_with(&old).as_bytes()) {
             eprintln!("android games: launcher.json not written: {e}");
+            return false;
         }
+        true
     }
 
     /// The Settings row's value: how many games stand on the shelf.
@@ -175,6 +188,10 @@ impl App {
 
     pub(crate) fn android_games_input(&mut self, b: pocket_ui::pad::Button) -> Option<SettingsPage> {
         let back = Some(SettingsPage::List(super::settings_row(SETTINGS_NAME)));
+        // X: All apps, to open any app (`app_android_apps`); B there comes back here.
+        if b == pocket_ui::pad::Button::North && pocket_ui::device::android_profile() {
+            return self.open_android_apps(Some(SettingsPage::AndroidGames));
+        }
         let Some(page) = self.android_games.page.as_mut() else { return back };
         let mut picks = self.android_games.picks.clone();
         match page.press(b, CONFIRM, CANCEL, &mut picks) {
@@ -192,6 +209,28 @@ impl App {
             }
         }
         Some(SettingsPage::AndroidGames)
+    }
+
+    /// Android's list as last read (None before its first answer), for All apps (`app_android_apps`).
+    pub(crate) fn android_app_list(&self) -> Option<Vec<ag::App>> {
+        self.android_games.apps.clone()
+    }
+
+    /// The player's choices for the Ports & apps shelf, as All apps' Y changes them.
+    pub(crate) fn android_picks(&self) -> Picks {
+        self.android_games.picks.clone()
+    }
+
+    /// All apps' Y put an app on the shelf or took it off: kept in launcher.json, the shelf follows (its case front with the
+    /// list read again, as on this page).
+    /// False when the choices couldn't be kept (launcher.json not read or written): nothing changed then.
+    pub(crate) fn android_set_picks(&mut self, picks: Picks, why: &'static str) -> bool {
+        if !self.android_games_save(&picks) {
+            return false;
+        }
+        self.android_games.picks = picks;
+        self.android_games_refresh(why);
+        true
     }
 
     /// Where the page's selection stands, and the marks: a change is what the menu sounds and haptics answer.
@@ -244,6 +283,7 @@ impl App {
         if let Some(a) = page.a_hint(&picks) {
             hints.push(("A", a));
         }
+        hints.push(("X", super::app_android_apps::TITLE));
         self.nu_hints(c, &hints);
     }
 

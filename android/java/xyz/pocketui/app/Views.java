@@ -4,26 +4,26 @@ import android.content.Context;
 import android.content.Intent;
 import java.io.File;
 
-/** Which of the two views the app opens in: "handheld" (the Linux pages, HandheldActivity, for the built-in pad or a
- *  controller) or "mobile" (PocketActivity, the touch pages, frozen since 19.11.2026). The first start opens Handheld, pad or
- *  not (before: no pad there, Mobile for good, and a phone whose Bluetooth pad was off or asleep at that start never left
- *  it); then only Settings → View in either view changes it. A view chosen before is kept: Mobile users have their games in
- *  a folder they picked there, which the Handheld view doesn't read. One small file in the app's folder, so both views and
- *  the launcher entry read the same answer (scripts/android/test/ViewsTest.java). */
+/** The app's one view: "handheld" (the Linux pages, HandheldActivity, for the built-in pad, a controller or touch). Until
+ *  0.9 there was a second one, "mobile" (the touch pages, PocketActivity), chosen in Settings → View; that view is gone
+ *  and a stored "mobile" now reads as handheld. One small file in the app's folder (`chosen`, `save`), kept so an old
+ *  answer still reads (scripts/android/test/ViewsTest.java). The old launcher entry (".PocketActivity") is an alias of
+ *  HandheldActivity in the manifest, so a home-screen icon, a chosen Home app and a TV's row still open it. */
 final class Views {
     static final String HANDHELD = "handheld", MOBILE = "mobile";
     private Views() {}
 
     private static File file(Context context) { return new File(context.getFilesDir(), "view"); }
 
-    /** The chosen view; at the first start (or with a file that doesn't read) Handheld, and the answer is kept. */
+    /** The view: always Handheld. A first start (or a file that doesn't read) keeps that answer; an old "mobile" reads as
+     *  Handheld (the file is left as it is). */
     static String chosen(Context context) {
         File f = file(context);
         try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
             byte[] b = new byte[16];
             int n = in.read(b);
             String v = n > 0 ? new String(b, 0, n, "UTF-8").trim() : "";
-            if (v.equals(HANDHELD) || v.equals(MOBILE)) return v;
+            if (v.equals(HANDHELD) || v.equals(MOBILE)) return HANDHELD;
         } catch (java.io.IOException ignored) {}
         save(context, HANDHELD);
         android.util.Log.i("PocketMvp", "view: first start chose " + HANDHELD);
@@ -40,9 +40,10 @@ final class Views {
     }
 
     /** The view in front: its task as it was when it is there (a paused game on top stays: starting a singleTask Activity
-     *  would clear it away), else its Activity in a task of its own. */
+     *  would clear it away), else its Activity in a task of its own. `view` is ignored: there is
+     *  one view. */
     static void show(android.app.Activity from, String view) {
-        String target = (view.equals(HANDHELD) ? HandheldActivity.class : PocketActivity.class).getName();
+        String target = HandheldActivity.class.getName();
         android.app.ActivityManager am = (android.app.ActivityManager) from.getSystemService(Context.ACTIVITY_SERVICE);
         try {
             for (android.app.ActivityManager.AppTask task : am.getAppTasks()) {
@@ -60,9 +61,9 @@ final class Views {
         android.os.Process.killProcess(android.os.Process.myPid());
     }
 
-    /** The Activity of a view, brought up in a task of its own; the caller finishes itself. */
+    /** The view's Activity (HandheldActivity), brought up in a task of its own; the caller finishes itself. `view` is
+     *  ignored: there is one view. */
     static Intent open(Context context, String view) {
-        Class<?> target = view.equals(HANDHELD) ? HandheldActivity.class : PocketActivity.class;
-        return new Intent(context, target).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        return new Intent(context, HandheldActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
     }
 }

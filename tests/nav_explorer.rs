@@ -268,6 +268,11 @@ struct Card {
 
 impl Card {
     fn new(profile: &Profile) -> Card {
+        Self::with_games(profile, true)
+    }
+
+    /// The made-up card; `games`: false keeps its console folders and the system list but no game in them (an empty library).
+    fn with_games(profile: &Profile, games: bool) -> Card {
         let dir = tempfile::Builder::new().prefix(&format!("pocketui-nav-{}-", profile.name)).tempdir().unwrap();
         let tmp = dir.path();
         let mut cfg = String::from("<?xml version=\"1.0\"?>\n<systemList>\n");
@@ -278,7 +283,7 @@ impl Card {
         ] {
             let folder = tmp.join("roms").join(id);
             std::fs::create_dir_all(&folder).unwrap();
-            for f in files {
+            for f in files.iter().filter(|_| games) {
                 // Each game its own bytes, as real games have: two files of one checksum are one game (Game check's
                 // Same game twice).
                 std::fs::write(folder.join(f), f.as_bytes()).unwrap();
@@ -527,13 +532,13 @@ impl Drop for Ui {
 
 /// Rows of A that are not pressed: they end what is being explored for reasons that are no page's (the program restarts or
 /// quits, a game starts, the card is written over). Their pages are still opened when they are pages.
-// "View" (Android's handheld view): A ends this view and opens the Mobile one, as Restart pocket-ui ends the app. "Home app":
+// "Pick a folder…" (Android's handheld view): A hands over to Android's folder picker, which the host can't show. "Home app":
 // A hands over to Android's own question (its role dialog), which the host can't show; the row reads Android's answer after. "Run in background" the same (its battery question).
-const NOT_PRESSED: &[&str] = &["Restart pocket-ui", "Power off", "Switch off", "Restart", "Quit", "Save & quit", "Leave", "Start EmulationStation", "Reset", "Erase", "Delete", "Format", "View", "Home app", "Run in background",
+const NOT_PRESSED: &[&str] = &["Restart pocket-ui", "Power off", "Switch off", "Restart", "Quit", "Save & quit", "Leave", "Start EmulationStation", "Reset", "Erase", "Delete", "Format", "Pick a folder…", "Home app", "Run in background",
     // The same rows in Brazilian Portuguese (the explorer's pt profiles).
-    "Reiniciar pocket-ui", "Desligar", "Reiniciar", "Sair", "Salvar e sair", "Redefinir", "Excluir", "Apagar", "Formatar", "Iniciar o EmulationStation", "Exibição", "App de início", "Rodar em segundo plano",
+    "Reiniciar pocket-ui", "Desligar", "Reiniciar", "Sair", "Salvar e sair", "Redefinir", "Excluir", "Apagar", "Formatar", "Iniciar o EmulationStation", "Escolher pasta…", "App de início", "Rodar em segundo plano",
     // And in French.
-    "Redémarrer pocket-ui", "Éteindre", "Redémarrer", "Quitter", "Sauver, quitter", "Réinitialiser", "Supprimer", "Effacer", "Formater", "Lancer EmulationStation", "Interface", "Appli d'accueil", "Fonctionner en arrière-plan",
+    "Redémarrer pocket-ui", "Éteindre", "Redémarrer", "Quitter", "Sauver, quitter", "Réinitialiser", "Supprimer", "Effacer", "Formater", "Lancer EmulationStation", "Choisir un dossier…", "Appli d'accueil", "Fonctionner en arrière-plan",
     // And in Italian.
     "Riavvia pocket-ui", "Spegni", "Riavvia", "Esci", "Salva ed esci", "Elimina", "Apri EmulationStation", "Vista", "App Home", "Esegui in background"];
 
@@ -597,6 +602,8 @@ struct Explorer<'a> {
     replaying: Duration,
     /// The page the explorer was on when its time ran out: the test fails, as a timeout, never as a pass.
     timed_out: Option<String>,
+    /// Every page must say something of its own besides the hint bar and the clock (an empty library: never a blank page).
+    says_something: bool,
 }
 
 /// How a walk ended.
@@ -634,7 +641,7 @@ fn spot(f: &Frame) -> String {
 impl<'a> Explorer<'a> {
     fn new(card: &'a Card, profile: Profile, onboarded: bool, env: Vec<(&'static str, &'static str)>) -> Self {
         let max_depth = if onboarded { MAX_DEPTH } else { FIRST_START_DEPTH };
-        Explorer { card, profile, onboarded, env, ui: None, runs: 0, report: Report::default(), started: Instant::now(), budget: test_clock::timeout(Duration::from_secs(900)), max_depth, replaying: Duration::ZERO, timed_out: None }
+        Explorer { card, profile, onboarded, env, ui: None, runs: 0, report: Report::default(), started: Instant::now(), budget: test_clock::timeout(Duration::from_secs(900)), max_depth, replaying: Duration::ZERO, timed_out: None, says_something: false }
     }
 
     fn fail(&mut self, msg: String) {
@@ -834,6 +841,15 @@ impl<'a> Explorer<'a> {
         if self.report.pages[&entry.at] > 1 {
             // Seen from another row: one walk per page.
             return;
+        }
+        if self.says_something {
+            // What the page says of its own: not the clock, not a key or label of its hint bar, not its title (the top
+            // line, with whatever stands beside it): a page that is only a title over an empty gap says nothing either.
+            let own: Vec<&Rect> = entry.strings.iter().filter(|(_, s)| !clock(s) && !entry.hints.iter().any(|(k, l)| s.trim() == k || s.trim() == l)).map(|(r, _)| r).collect();
+            let title = own.iter().map(|r| r.3).min();
+            if !own.iter().any(|r| title.is_some_and(|t| r.1 >= t)) {
+                self.fail(format!("{}: a blank page, nothing under its title but the hint bar ({})", entry.at, entry.hint_keys().join(" ")));
+            }
         }
         // The rows, as Down reaches them from the entry and then Up from the entry: each focus once.
         let mut reached: BTreeSet<String> = entry.focused().into_iter().collect();
@@ -1288,15 +1304,20 @@ enum Part {
     Overlays,
     /// The first start on a fresh card, every step from the welcome.
     FirstStart,
+    /// A card with its consoles and no game in them: the shelf's empty page and every key it offers, Recent games (SELECT),
+    /// and every page of Settings (Saves, Screenshots, Ports, Game check, Add games on an empty library). Every page says
+    /// something besides its hint bar.
+    EmptyLibrary,
 }
 
 fn run(profile: Profile, part: Part) {
-    let card = Card::new(&profile);
+    let card = Card::with_games(&profile, part != Part::EmptyLibrary);
     let started = Instant::now();
     let mut reports = Vec::new();
     let mut starts = 0;
     let mut explore = |onboarded: bool, env: Vec<(&'static str, &'static str)>, entries: &[&[&str]]| {
         let mut ex = Explorer::new(&card, profile, onboarded, env);
+        ex.says_something = part == Part::EmptyLibrary;
         let home = ex.replay(&[]).expect("pocket-ui starts").at;
         for keys in entries {
             if keys.is_empty() && home.ends_with(" / notice") {
@@ -1323,6 +1344,8 @@ fn run(profile: Profile, part: Part) {
         // landed on other pages (Brick and Smart Pro red, 14.11.). The stage itself: the ROCKNIX first start and the
         // journeys' fresh UTC start.
         Part::FirstStart => explore(false, vec![("POCKETUI_MOCK_ZONE", "America/New_York")], &[&[][..]]),
+        // The shelf as it opens (its empty page: A, B, X, START and the hint bar), Recent games, Settings.
+        Part::EmptyLibrary => explore(true, Vec::new(), &[&[][..], &["select"][..], &["start"][..]]),
     }
     let mut all = Report::default();
     for r in reports {
@@ -1391,7 +1414,7 @@ const R36S: Profile = Profile { name: "r36s-640x480", device: "r36s", text_size:
 const RG28XX: Profile = Profile { name: "rg28xx-640x480", device: "rg28xx", text_size: "normal", extra_env: &[] };
 const ODIN_2_MINI: Profile = Profile { name: "odin2mini", device: "odin2mini", text_size: "normal", extra_env: &[] };
 /// Android's handheld view on the Odin 2 Mini (android/handheld): the rows Android owns are gone (`device::ANDROID_HIDES`),
-/// Settings → View is there, the quick settings have Brightness and Volume only.
+/// the quick settings have Brightness, Volume and All apps (on the shelf).
 const ANDROID_ODIN: Profile = Profile { name: "android-odin2mini", device: "odin2mini", text_size: "normal", extra_env: &[("POCKETUI_ANDROID_PROFILE", "1")] };
 
 /// A row of two lines that start at the same x is named by its top line, whichever first letter's ink starts a pixel
@@ -1542,6 +1565,15 @@ fn quick_settings_power_menu_pause_menu_and_update_card_at_640x480() {
 #[cfg_attr(feature = "brick", ignore = "release check: the ROCKNIX sizes; main's gate runs them, a Brick build runs the Brick's")]
 fn the_first_start_step_by_step() {
     run(MINI_V2, Part::FirstStart);
+}
+
+/// An empty library (escaped class: views that showed a blank gap or nothing to do with no games): the shelf's empty page,
+/// Recent games and every page of Settings, by the pad, each saying something of its own and each left the way its hint bar
+/// says.
+#[test]
+#[cfg_attr(feature = "brick", ignore = "release check: the ROCKNIX sizes; main's gate runs them, a Brick build runs the Brick's")]
+fn every_page_of_an_empty_library_by_the_pad() {
+    run(MINI_V2, Part::EmptyLibrary);
 }
 
 #[test]

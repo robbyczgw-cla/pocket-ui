@@ -45,6 +45,8 @@ struct Job {
     retro: bool,
     lang: &'static str,
     size: (u32, u32),
+    /// The bar must show "SELECT Search" (and X where the page has it).
+    search: bool,
 }
 
 struct Seen {
@@ -81,18 +83,18 @@ fn jobs() -> Vec<Job> {
     for &size in SIZES {
         for look in ["shelf", "split", "cabinet", "big"] {
             for &state in BY_LOOK {
-                jobs.push(Job { state: state.to_string(), text: "normal", look, retro: false, lang: "en", size });
+                jobs.push(Job { state: state.to_string(), text: "normal", look, retro: false, lang: "en", size, search: false });
             }
         }
         for &state in SAME {
-            jobs.push(Job { state: state.to_string(), text: "normal", look: "shelf", retro: false, lang: "en", size });
+            jobs.push(Job { state: state.to_string(), text: "normal", look: "shelf", retro: false, lang: "en", size, search: false });
         }
         // Retro (Departure Mono) and the longer languages: the lengths that squeeze a bar most.
         for look in ["shelf", "cabinet"] {
             for &state in BY_LOOK.iter().chain(SAME) {
-                jobs.push(Job { state: state.to_string(), text: "normal", look, retro: true, lang: "en", size });
+                jobs.push(Job { state: state.to_string(), text: "normal", look, retro: true, lang: "en", size, search: false });
                 for lang in ["de", "es", "pt", "fr", "it"] {
-                    jobs.push(Job { state: state.to_string(), text: "normal", look, retro: false, lang, size });
+                    jobs.push(Job { state: state.to_string(), text: "normal", look, retro: false, lang, size, search: false });
                 }
             }
         }
@@ -141,11 +143,29 @@ fn the_pages_with_most_at_the_bottom_keep_clear_of_the_bar_in_large_german_and_s
     for &size in &[(640, 480), (1024, 768), (1240, 1080)] {
         for state in &states {
             for lang in ["de", "es", "pt", "fr", "it"] {
-                jobs.push(Job { state: state.clone(), text: "large", look: "shelf", retro: false, lang, size });
+                jobs.push(Job { state: state.clone(), text: "large", look: "shelf", retro: false, lang, size, search: false });
             }
         }
     }
     run(jobs, false);
+}
+
+/// SELECT opens the search from every shelf, and its bar says so: "SELECT Search" stays among the four hints a small
+/// bar keeps (after X Details, which a game's box needs), in every look, on the Brick's and the small panels, in Normal
+/// and Large text. Only English: the record names the words as painted.
+#[test]
+fn every_shelf_bar_names_select_search() {
+    let mut jobs = Vec::new();
+    for &size in &[(640, 480), (1024, 768), (1240, 1080)] {
+        for text in ["normal", "large"] {
+            for look in ["shelf", "split", "cabinet", "big"] {
+                for state in ["home", "home:-2", "shelf:gba:shelf", "cabinet:dd"] {
+                    jobs.push(Job { state: state.to_string(), text, look, retro: false, lang: "en", size, search: true });
+                }
+            }
+        }
+    }
+    run(jobs, true);
 }
 
 /// `bar_everywhere`: a page without a bar fails (some of the layout matrix's pages, a message card, have none).
@@ -236,6 +256,15 @@ fn run(jobs: Vec<Job>, bar_everywhere: bool) {
                         if touches && !inside_hint {
                             bad.push(format!("'{s}' runs into the bar"));
                         }
+                    }
+                }
+                if job.search {
+                    let shown: Vec<(&str, &str)> = seen.hints.iter().map(|(_, k, l)| (k.as_str(), l.as_str())).collect();
+                    if !shown.contains(&("SELECT", "Search")) {
+                        bad.push(format!("the bar doesn't name SELECT Search: {shown:?}"));
+                    }
+                    if shown.iter().any(|(_, l)| *l == "Recent games") {
+                        bad.push(format!("SELECT opens the search here, not Recent games: {shown:?}"));
                     }
                 }
                 if seen.faults.lines().any(|l| l.contains("‹hints›")) {

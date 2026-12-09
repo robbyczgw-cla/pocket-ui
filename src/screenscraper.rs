@@ -224,7 +224,8 @@ pub struct RowState {
 }
 
 impl RowState {
-    /// The row in a snapshot (`setup:extras-screenscraper=<state>`, docs/dev/tests.md): `off`, `on`, `running`, `signed`, `quota`.
+    /// The row in a snapshot (`setup:extras-screenscraper=<state>`, docs/dev/tests.md): `off`, `on`, `running`, `signed`, `quota`, `paused` (On;
+    /// the page shows Pictures Off).
     pub fn demo(state: &str) -> RowState {
         let on = state != "off";
         match state {

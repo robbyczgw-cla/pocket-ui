@@ -268,7 +268,7 @@ enum LookRow {
     Appearance,
     /// The first start: Barlow or Retro (Settings › Look › Style).
     Font,
-    /// The first start: the colour set (Retro's own two while it is on; Settings › Look › Colours).
+    /// The first start: the theme (Retro's own five while it is on; Settings › Look › Theme).
     Colours,
 }
 
@@ -729,6 +729,8 @@ pub struct Setup {
     android_apps_taken: Option<Vec<crate::android_first_start::AppOffer>>,
     /// A found games folder A took, once (`take_android_folder`), and every one taken (they leave the rows).
     android_folder: Option<PathBuf>,
+    /// "Pick a folder…" was pressed: the App opens Android's folder picker, once (`take_android_pick`).
+    android_pick: bool,
     android_folders_taken: Vec<PathBuf>,
     /// An app's official page A asked for (`take_android_page`).
     android_page: Option<&'static str>,
@@ -1226,8 +1228,8 @@ impl Setup {
             [] => {
                 text.draw(c, Face::Title, 67, MARGIN, 140 - up, pal().chalk, "Add your games");
                 let d = crate::device::current();
-                let about = if !d.has_wifi() || crate::card_health::games_drive() {
-                    // File sharing isn't the way, or not the only one: the right side says which is.
+                let about = if !d.has_wifi() || crate::card_health::games_drive() || crate::device::android_profile() {
+                    // File sharing isn't the way, or not the only one (Android has none of ours): the right side says which is.
                     "One folder per system in roms."
                 } else {
                     "One folder per system in roms, or copy over Wi-Fi via file sharing."
@@ -1274,12 +1276,16 @@ impl Setup {
             self.paint_tile_details(c, text, grid, MARGIN, top, col_w);
         }
         match ways.get(self.ways_sel).filter(|_| self.ways_focus) {
+            // Android has no file sharing of ours: where the games go there, and the folder picker.
+            _ if crate::device::android_profile() => self.paint_android_way(c, text, MARGIN + col_w + 40, top, col_w),
             _ => self.paint_share(c, text, MARGIN + col_w + 40, top, col_w, dots),
         }
         // The "All systems" tile selected (not while the row of ways has the focus: then A is the way's, and a second
         // A pill pushed "Y From your phone" out of the bar before 0.9): whether its list is open.
         let more = all_systems_hint(self.grid.as_ref().and_then(Grid::selected), self.ways_focus, self.grid.as_ref().is_some_and(|g| g.expanded));
-        let mut bar = games_hints(more, self.sharing, self.ip.is_some());
+        // Android has no file sharing of ours (the panel says where games go there, `paint_android_way`): no X for it.
+        let android = crate::device::android_profile();
+        let mut bar = games_hints(more, self.sharing && !android, self.ip.is_some() && !android);
         // A on the row of ways: what it does to the one selected.
         if let Some(label) = ways.get(self.ways_sel).filter(|_| self.ways_focus).map(|w| self.way_action(*w)) {
             bar.insert(0, ("A", label));
@@ -1319,6 +1325,7 @@ impl Setup {
             Way::Sharing => ("File sharing", "Off".to_string(), false),
             Way::Phone if self.ip.is_none() => ("From your phone", "Connect to Wi-Fi first".to_string(), false),
             Way::Phone => ("From your phone", "Or a computer's browser, same Wi-Fi".to_string(), false),
+            Way::Pick => ("Pick a folder…", PICK_STATE.to_string(), false),
         }
     }
 
@@ -1330,6 +1337,7 @@ impl Setup {
             Way::Sharing => "Turn on file sharing",
             Way::Phone if self.ip.is_none() => "Connect to Wi-Fi",
             Way::Phone => "From your phone",
+            Way::Pick => "Pick a folder",
         }
     }
 
@@ -1481,6 +1489,30 @@ impl Setup {
         }
     }
 
+    /// Under the grid on the right, on Android: where the games go (one folder per system in a ROMs folder) and the way for
+    /// any other folder (Pick a folder…), instead of Linux's file sharing.
+    fn paint_android_way(&self, c: &mut Canvas, text: &mut Text, x: i32, top: i32, w: i32) {
+        let title = text.fit(Face::Title, 37, "Your games", w);
+        text.draw(c, Face::Title, 37, x, top + 50, pal().chalk, &title);
+        // Two paragraphs, 12 apart, as many lines as there is room for above the hint bar; the second only whole.
+        let step = 32;
+        let bottom = crate::kit::hint_bar_top(c.h) - 8;
+        let first = text.wrap_prose(Face::Body, 24, ANDROID_WAY, w);
+        let second = text.wrap_prose(Face::Body, 24, PICK_NOTE, w);
+        let mut y = top + 92;
+        for l in &first {
+            text.draw(c, Face::Body, 24, x, y, pal().dust, l);
+            y += step;
+        }
+        y += 12;
+        if y + (second.len() as i32 - 1) * step <= bottom {
+            for l in &second {
+                text.draw(c, Face::Body, 24, x, y, pal().dust, l);
+                y += step;
+            }
+        }
+    }
+
     /// Under the grid on the right: file sharing, its address and login.
     fn paint_share(&self, c: &mut Canvas, text: &mut Text, x: i32, top: i32, w: i32, dots: &str) {
         let (status, color) = if self.sharing_busy {
@@ -1591,6 +1623,8 @@ const WAY_H: i32 = 84;
 enum Way {
     Sharing,
     Phone,
+    /// Android: Android's folder picker, for a games folder the view doesn't find or can't read itself (`picked`).
+    Pick,
 }
 
 /// The rows of the first start's "Your games" (`Setup::found_rows`).
@@ -1602,6 +1636,8 @@ enum FoundRow {
     BoxArt,
     /// Android: a games folder found where another app keeps them, not read yet (`Setup::android_new_folders`).
     Folder(u8),
+    /// Android: Android's folder picker, for a games folder pocket-ui doesn't find or can't read itself (`picked`).
+    Pick,
     /// Android: the emulator apps found for the systems pocket-ui doesn't play itself, a switch.
     Apps,
     /// Android: a system with games and no app for it: A opens the app's official page (`android_first_start::APP_DOWNLOADS`).
@@ -1710,6 +1746,10 @@ fn no_games_way(image_card: bool, games_card: bool, games_drive: bool, card_in_c
 
 /// Android: the line over a found games folder's row on "Your games".
 const FOLDER_NOTE: &str = "Another app stores games here. Press A to add it to your shelf; your files stay put.";
+/// Android: Add games' way to Android's folder picker, under its name.
+const PICK_STATE: &str = "Choose any folder on this device";
+/// Android: the line over "Pick a folder…" on "Your games".
+const PICK_NOTE: &str = "Your games are somewhere else? Pick their folder with Android's picker. Your files stay put.";
 
 /// "Your handheld" (Android's handheld view): what the page is for, its Home app row's line, and where Android extras are.
 /// The last page's line on Pocket Sync (Settings › Connections › Pocket Sync), which the first start doesn't ask about.
@@ -1922,6 +1962,9 @@ fn extras_sub(online: bool, has_wifi: bool, card_ports: bool) -> &'static str {
 /// (new-user test 2026-10-30).
 fn extras_status(covers: Option<(usize, usize, usize)>, running: bool, pictures: bool, games: usize, dots: &str) -> String {
     match (covers, running) {
+        // The run has started but not counted yet: no "0 of 0".
+        (Some((_, 0, _)), true) if pictures => format!("Looking up pictures{dots}"),
+        (Some((_, 0, _)), true) => format!("Looking up covers{dots}"),
         (Some((d, 1, _)), true) if pictures => format!("Looking up {d} of 1 picture{dots}"),
         (Some((d, t, _)), true) if pictures => format!("Looking up {d} of {t} pictures{dots}"),
         (Some((d, 1, _)), true) => format!("Looking up {d} of 1 cover{dots}"),
@@ -2130,6 +2173,7 @@ impl Setup {
             android_apps: true,
             android_apps_taken: None,
             android_folder: None,
+            android_pick: false,
             android_folders_taken: Vec::new(),
             android_page: None,
             cozy_chosen: None,
@@ -3749,8 +3793,11 @@ impl Setup {
     fn ways(&self) -> Vec<Way> {
         let d = crate::device::current();
         // Android's handheld view: no file sharing or phone page of ours (Android has its own ways in; the games are
-        // read where they are).
-        ways_for(d.has_wifi() && !crate::device::android_profile())
+        // read where they are), and Android's folder picker for a folder it doesn't find or can't read.
+        if crate::device::android_profile() {
+            return vec![Way::Pick];
+        }
+        ways_for(d.has_wifi())
     }
 
     #[cfg(feature = "brick")]
@@ -3808,6 +3855,7 @@ impl Setup {
             }
             Some(Way::Phone) => self.open_phone(),
             Some(Way::Sharing) => self.switch_sharing(),
+            Some(Way::Pick) => self.android_pick = true,
             None => {}
         }
     }
@@ -5122,6 +5170,7 @@ impl Setup {
                             self.android_folder = Some(f.path.clone());
                         }
                     }
+                    (Button::East, Some(FoundRow::Pick)) => self.android_pick = true,
                     (Button::East, Some(FoundRow::More)) => self.step = Step::Games,
                     (Button::East, Some(FoundRow::Continue | FoundRow::Later)) => self.leave_games(),
                     _ => {}
@@ -5443,7 +5492,7 @@ impl Setup {
             // The grid moves and opens All systems; X switches file sharing; Y sends games from a phone.
             Step::Games if self.grid.as_mut().is_some_and(|g| g.press(b)) => {}
             Step::Games => match b {
-                Button::North => self.switch_sharing(),
+                Button::North if !crate::device::android_profile() => self.switch_sharing(),
                 Button::West if crate::phone_upload_page::offered() => self.open_phone(),
                 // The first start: Add more… is a page of "Your games", which counts again.
                 // Back on Add more…, the row it was opened from.
@@ -5981,14 +6030,19 @@ impl Setup {
     /// art switch where pictures can be downloaded (not on a handheld without Wi-Fi).
     fn found_rows(&self) -> Vec<FoundRow> {
         let folders = (0..self.android_new_folders().len() as u8).map(FoundRow::Folder);
+        // Android, no games yet: any other folder, with Android's folder picker (also without All files access). With games
+        // the page keeps its room for what was found (a BIOS line); the picker stays on Add games.
+        let pick = (crate::device::android_profile() && self.games_known() == 0).then_some(FoundRow::Pick);
         let mut rows = if self.games_known() > 0 {
             let mut r = vec![FoundRow::Continue];
             r.extend(folders);
             r.push(FoundRow::More);
+            r.extend(pick);
             r
         } else {
             // No games yet but a folder of them found: taking it is the first row.
             let mut r: Vec<FoundRow> = folders.collect();
+            r.extend(pick);
             r.extend([FoundRow::More, FoundRow::Later]);
             r
         };
@@ -6102,6 +6156,11 @@ impl Setup {
     }
 
     /// The games folder A took on "Your games", once: the app adds it to the folders it reads (Android).
+    /// "Pick a folder…" was pressed since the last look.
+    pub fn take_android_pick(&mut self) -> bool {
+        std::mem::take(&mut self.android_pick)
+    }
+
     pub fn take_android_folder(&mut self) -> Option<PathBuf> {
         self.android_folder.take()
     }
@@ -6143,33 +6202,92 @@ impl Setup {
         } else {
             ("Add your games", "Add your games and see them lined up in their real boxes.")
         };
-        text.draw(c, Face::Title, 67, MARGIN, 140, pal().chalk, title);
-        let mut y = 192;
-        for l in text.wrap_prose_at_most(Face::Body, 28, sub, width, 2) {
-            text.draw(c, Face::Body, 28, MARGIN, y, pal().dust, &l);
-            y += crate::type_scale::line(28, 10);
-        }
-        y += 40;
         let step = crate::type_scale::line(28, 10);
-        // The rows from the bottom up, always above the hints (1024x768: Add more… and Box art ran under them), and the
-        // line about the selected one over them: both come before the consoles, which give way on a short screen.
         let rows = self.found_rows();
-        let row = found_row(c.h);
-        let top = found_rows_top(c.h, rows.len());
         let apps_note = crate::android_first_start::apps_note(&self.android_offers());
-        let note = match rows.get(sel) {
+        let note_of = |r: Option<&FoundRow>| match r {
             Some(FoundRow::BoxArt) => Some(BOX_ART_NOTE),
             Some(FoundRow::ScreenScraper) => Some(SCREENSCRAPER_FIRST_NOTE),
             Some(FoundRow::Apps) => Some(apps_note.as_str()),
             Some(FoundRow::Folder(_)) => Some(FOLDER_NOTE),
+            Some(FoundRow::Pick) => Some(PICK_NOTE),
             Some(FoundRow::Get(_)) => Some(crate::android_first_start::GET_NOTE),
             _ if self.kids_wanted && games > 0 => Some("Kids Mode is next: set a PIN and pick the games to allow."),
             _ if self.kids_wanted => Some("Kids Mode needs a few games first. Set it up later in Settings › System › Kids mode."),
             _ => None,
         };
-        // Three lines at most: the apps found can be a long list (the Mini V2 has five, 18.11.).
-        let note_lines = note.map(|n| text.wrap_prose_at_most(Face::Body, 24, n, width, 3)).unwrap_or_default();
-        let note_top = top - 18 - note_lines.len() as i32 * crate::type_scale::line(24, 8);
+        let note = note_of(rows.get(sel));
+        // Three lines at most: the apps found can be a long list (the Mini V2 has five, 18.11.). Where they don't fit whole
+        // the note steps down before "…" (Large at the Mini V2's millimetres under Android needed four lines at 24 px).
+        let note_size = |text: &mut Text, n: &str| [24, 21, 18].into_iter().find(|px| text.wrap_prose_at_most(Face::Body, *px, n, width, 9).len() <= 3).unwrap_or(18);
+        let note_px = note.map_or(24, |n| note_size(text, n));
+        let note_step = crate::type_scale::line(note_px, 8);
+        let note_lines = note.map(|n| text.wrap_prose_at_most(Face::Body, note_px, n, width, 3)).unwrap_or_default();
+        // The page keeps its layout while the selection moves: it is planned for the tallest row's note.
+        let tallest_note = (0..rows.len()).filter_map(|i| note_of(rows.get(i))).map(|n| {
+            let px = note_size(text, n);
+            text.wrap_prose_at_most(Face::Body, px, n, width, 3).len() as i32 * crate::type_scale::line(px, 8)
+        }).max().unwrap_or(0).max(note_lines.len() as i32 * note_step);
+        // What must stand over the rows: a BIOS a system can't start without, what in roms isn't read, the line about the
+        // selected row. Where the page can't hold them (Android's six rows in Large at the Mini V2's millimetres: the apps
+        // note and the BIOS lines dropped), the rows close up to the short screen's pitch, then the line under the title,
+        // which says it again, gives way. A BIOS line that is only advice stays where there is room.
+        let sub_lines = text.wrap_prose_at_most(Face::Body, 28, sub, width, 2);
+        let line_h = crate::type_scale::line(24, 8);
+        // What in roms isn't read keeps its lines too: the consoles and a BIOS line that is only advice leave them room.
+        // Each as wrapped (two lines at most, as the loop below paints it): one line cut the missing file's name with "…".
+        let unread_h = unread_lines(&self.strays, &self.broken).iter().take(2).map(|l| text.wrap_prose_at_most(Face::Body, 24, l, width, 2).len() as i32).sum::<i32>() * line_h;
+        let required = self.android_bios_lines().iter().filter(|(r, _)| *r).map(|(_, l)| text.wrap_prose_at_most(Face::Body, 24, l, width, 2).len() as i32).sum::<i32>() * line_h
+            + unread_h;
+        // No games: the way to add some, in a paragraph, where the count would stand.
+        let mut way_lines = if games > 0 || looking { Vec::new() } else { text.wrap_prose_at_most(Face::Body, 28, self.found_way(), width, 4) };
+        let counted = |way: usize| if games > 0 || looking { 30 + step + 4 } else { way as i32 * step };
+        // Where the line under the title gives way, what follows stands a line's step under the title.
+        let head = |subs: usize| if subs == 0 { 140 + step } else { 192 + subs as i32 * step };
+        let need = |subs: usize, way: usize, gap: i32| head(subs) + gap + counted(way) + required + 18 + tallest_note + 18;
+        let mut gap = 40;
+        let (mut row, mut top) = (found_row(c.h), found_rows_top(c.h, rows.len()));
+        let mut shown_sub = sub_lines.len();
+        if need(shown_sub, way_lines.len(), gap) > top {
+            row = found_row(c.h.min(899));
+            top = crate::kit::hint_bar_top(c.h) - 12 - rows.len() as i32 * row;
+            if need(shown_sub, way_lines.len(), gap) > top {
+                shown_sub = 0;
+            }
+            // Then the way to add games keeps as many of its lines as leave the rest their room (Add more… says it too), and
+            // last the gap under the title closes: a 1280x720 screen with no games yet and six rows lost the Saturn BIOS line.
+            let mut keep = way_lines.len();
+            while keep > 0 && need(shown_sub, keep, gap) > top {
+                keep -= 1;
+            }
+            if keep < way_lines.len() {
+                way_lines = if keep == 0 { Vec::new() } else { text.wrap_prose_at_most(Face::Body, 28, self.found_way(), width, keep) };
+            }
+            if need(shown_sub, keep, gap) > top {
+                gap = 12;
+            }
+        }
+        // Still too full (six rows in Large on a 720-line screen stood up to the title): the rows scroll in a window under
+        // everything that must stand above them.
+        let mut first = 0;
+        let mut visible = rows.len();
+        let below = crate::kit::hint_bar_top(c.h) - 12;
+        let wanted = need(shown_sub, way_lines.len(), gap);
+        if wanted > top && rows.len() > 3 {
+            // Three at least, the selected one in the middle: a tap reaches the row before and the row after it (Setup's
+            // rows answer taps, not swipes). What can't stand over three rows then gives way as before, the required lines last.
+            visible = (((below - wanted) / row.max(1)).max(3) as usize).min(rows.len());
+            first = sel.saturating_sub(visible / 2).min(rows.len() - visible);
+            top = below - visible as i32 * row;
+        }
+        text.draw(c, Face::Title, 67, MARGIN, 140, pal().chalk, title);
+        for (i, l) in sub_lines.iter().take(shown_sub).enumerate() {
+            text.draw(c, Face::Body, 28, MARGIN, 192 + i as i32 * step, pal().dust, l);
+        }
+        let mut y = head(shown_sub) + gap;
+        // The rows from the bottom up, always above the hints (1024x768: Add more… and Box art ran under them), and the
+        // line about the selected one over them: both come before the consoles, which give way on a short screen.
+        let note_top = top - 18 - note_lines.len() as i32 * note_step;
         if looking {
             text.draw(c, Face::Title, 50, MARGIN, y + 30, pal().chalk, &format!("Looking for your games{dots}"));
             y += 30 + step;
@@ -6179,7 +6297,7 @@ impl Setup {
             y += 30 + step + 4;
             // Android: a BIOS a found system still wants, under the count and before the consoles (they give up their room
             // first: a needed BIOS is never left off for pictures).
-            y = self.paint_android_bios(c, text, y, width, (top - 18, note_top - 18));
+            y = self.paint_android_bios(c, text, y, width, (top - 18, note_top - 18 - unread_h));
             // Which systems, the fullest first: their consoles in a row with the count under each, "+ 4 more" after.
             if let Some(grid) = &self.grid {
                 let mut with: Vec<(&SysInfo, usize)> = grid.all.iter().map(|s| (s, grid.games(&s.id))).filter(|(_, n)| *n > 0).collect();
@@ -6189,7 +6307,7 @@ impl Setup {
                 let name_line = crate::type_scale::line(21, 8);
                 // The line about the selected row stands over the rows: the pictures leave it room, and where even the
                 // smallest would run into it they stay out ("Found 81 games" says it).
-                let art_room = note_top - y - 30 - name_line - step;
+                let art_room = note_top - unread_h - y - 30 - name_line - step;
                 // A tall page (the square, 1080 lines) has room the rows below don't need: the consoles grow with it, up to
                 // an eighth of the screen, and take a second row (proportions audit 05.12.2026: tiny pictures over an
                 // empty band). A short one (the Smart Pro in Large text) keeps them down to 32 px before leaving them out.
@@ -6248,20 +6366,20 @@ impl Setup {
                 }
             }
         } else {
-            for l in text.wrap_prose_at_most(Face::Body, 28, self.found_way(), width, 4) {
-                text.draw(c, Face::Body, 28, MARGIN, y, pal().chalk, &l);
+            for l in &way_lines {
+                text.draw(c, Face::Body, 28, MARGIN, y, pal().chalk, l);
                 y += step;
             }
-            y = self.paint_android_bios(c, text, y, width, (top - 18, note_top - 18));
+            y = self.paint_android_bios(c, text, y, width, (top - 18, note_top - 18 - unread_h));
         }
         let mut room = top - 18;
         // The note only where it stands clear of what is above it.
-        if !note_lines.is_empty() && note_top + crate::type_scale::line(24, 8) >= y {
-            let mut ny = note_top + crate::type_scale::line(24, 8);
+        if !note_lines.is_empty() && note_top + note_step >= y {
+            let mut ny = note_top + note_step;
             room = note_top;
             for l in &note_lines {
-                text.draw(c, Face::Body, 24, MARGIN, ny, pal().dust, l);
-                ny += crate::type_scale::line(24, 8);
+                text.draw(c, Face::Body, note_px, MARGIN, ny, pal().dust, l);
+                ny += note_step;
             }
         }
         // What in roms isn't read, in plain words: specific help instead of a quiet "no games"; as many lines as fit
@@ -6286,13 +6404,14 @@ impl Setup {
         }
         {
             let mut touch = self.stage_touch.borrow_mut();
-            for i in 0..rows.len() {
-                touch.row(crate::touch::Area::new(MARGIN, top + i as i32 * row, width, row - 8), i);
+            for i in first..first + visible {
+                touch.row(crate::touch::Area::new(MARGIN, top + (i - first) as i32 * row, width, row - 8), i);
             }
             touch.list(sel, rows.len(), 0.0, 0.0);
         }
-        for (i, r) in rows.iter().enumerate() {
-            let ry = top + i as i32 * row;
+        crate::kit::scrollbar(c, top, visible as i32 * row - 8, first, visible, rows.len());
+        for (i, r) in rows.iter().enumerate().skip(first).take(visible) {
+            let ry = top + (i - first) as i32 * row;
             let selected = i == sel;
             crate::kit::shelf_row(c, MARGIN, ry, width, row - 8, selected);
             let fg = if selected { pal().ink } else { pal().chalk };
@@ -6307,6 +6426,7 @@ impl Setup {
                 FoundRow::More if games > 0 => "Add more…",
                 FoundRow::More => "Add games…",
                 FoundRow::Later => "I'll add games later",
+                FoundRow::Pick => "Pick a folder…",
                 FoundRow::BoxArt => "Box art",
                 // Named by what it brings (26.11.); "ScreenScraper" whole, never shortened.
                 FoundRow::ScreenScraper => "Real box pictures (ScreenScraper)",
@@ -6334,7 +6454,7 @@ impl Setup {
             Some(FoundRow::BoxArt | FoundRow::Apps | FoundRow::ScreenScraper) => "Switch",
             Some(FoundRow::Folder(_)) => "Add",
             Some(FoundRow::Get(_)) => "Open",
-            Some(FoundRow::More) => "Open",
+            Some(FoundRow::More | FoundRow::Pick) => "Open",
             _ => "Next",
         };
         hints(c, text, &[("A", action), ("B", "Back"), ("START", "Skip the rest")]);
@@ -6480,14 +6600,17 @@ impl Setup {
         let on = if self.screenscraper.on { "On" } else { "Off" };
         // The account, the last run and the day's lookups run on as one paragraph, each sentence in the interface's
         // language: one line each pushed Real manuals off the page at Large text.
-        let mut said = vec![match &self.screenscraper.user {
+        // On while Pictures is Off: ScreenScraper waits for Pictures (`App::auto_screenscraper`), and says so first.
+        let paused = self.screenscraper.on && self.art == Art::Off;
+        let mut said: Vec<String> = paused.then(|| SCREENSCRAPER_PAUSED.to_string()).into_iter().collect();
+        said.push(match &self.screenscraper.user {
             Some(user) => format!("Signed in as {user}."),
             None => SCREENSCRAPER_GUEST.to_string(),
-        }];
+        });
         said.extend(self.screenscraper.line.clone());
-        // The day's count, except when the line already says the day is used up.
+        // The day's count, except when the line already says the day is used up, or nothing runs while Pictures is Off.
         let (used, limit) = self.screenscraper.today;
-        if limit > 0 && !(used >= limit && self.screenscraper.line.is_some()) {
+        if limit > 0 && !paused && !(used >= limit && self.screenscraper.line.is_some()) {
             said.push(format!("Today: {} of {} lookups.", self.screenscraper.today.0, self.screenscraper.today.1));
         }
         let gap = if matches!(crate::i18n::current(), crate::i18n::Lang::Zh | crate::i18n::Lang::Ja) { "" } else { " " };
@@ -6538,15 +6661,19 @@ impl Setup {
         text.draw(c, Face::Title, 67, MARGIN, 124, pal().chalk, "PortMaster games");
         if !self.portmaster_ready() { self.paint_portmaster_offer(c, text); return; }
         // The two lists as tabs: the one on show is paper, like a selected row.
+        // The tabs, the line under them and the list grow with their type (Settings → Text size): at fixed places the
+        // list stayed a size under Settings' rows in Large text.
         let mut x = MARGIN;
+        let tab_h = 44 + crate::type_scale::grow(PORT_TAB);
         for tab in [PortTab::Ready, PortTab::OwnFiles] {
             let label = if self.ports.is_empty() { tab.label().to_string() } else { format!("{}  {}", tab.label(), self.tab_count(tab)) };
-            let w = text.width(Face::Body, 24, &label) + 40;
+            let w = text.width(Face::Body, PORT_TAB, &label) + 40;
             let on = tab == self.port_tab;
-            crate::retro::pill(c, x, 152, w, 44, 22, if on { pal().label } else { pal().spine });
-            text.draw(c, Face::Body, 24, x + 20, 182, if on { pal().ink } else { pal().dust }, &label);
+            crate::retro::pill(c, x, 152, w, tab_h, tab_h / 2, if on { pal().label } else { pal().spine });
+            text.draw(c, Face::Body, PORT_TAB, x + 20, 152 + tab_h / 2 + crate::type_scale::mid(PORT_TAB), if on { pal().ink } else { pal().dust }, &label);
             x += w + 12;
         }
+        let about_y = 152 + tab_h + 44 + crate::type_scale::grow(28);
         let about = match self.port_tab {
             PortTab::Ready => "Ready to play out of the box.",
             PortTab::OwnFiles => "Bring files from your own copy; pocket-ui shows where to drop them.",
@@ -6562,7 +6689,7 @@ impl Setup {
             _ => (about.to_string(), pal().dust),
         };
         let line = text.fit(Face::Body, 28, &line, c.w - 2 * MARGIN);
-        text.draw(c, Face::Body, 28, MARGIN, 240, color, &line);
+        text.draw(c, Face::Body, 28, MARGIN, about_y, color, &line);
         let other = ("< >", self.port_tab.other().label());
         let list = self.tab_ports();
         if list.is_empty() {
@@ -6576,7 +6703,7 @@ impl Setup {
 
         // List on the left, preview and description on the right.
         // The list as much wider on a wide screen's page as its type is (`type_scale::on_wide`).
-        let (top, row, list_w) = (276, 58, crate::type_scale::on_wide(520));
+        let (top, row, list_w) = (about_y + 36, port_row_h(), crate::type_scale::on_wide(520));
         let visible = ((c.h - 130 - top) / row).max(1) as usize;
         let sel = self.port_sel[self.port_tab.index()].min(list.len() - 1);
         let first = sel.saturating_sub(visible / 2).min(list.len().saturating_sub(visible));
@@ -6593,16 +6720,19 @@ impl Setup {
             } else {
                 ports::size_label(port.size)
             };
-            let side_w = text.width(Face::Body, 21, &side);
-            let title = text.fit(Face::Title, 30, &port.title, list_w - side_w - 64);
-            text.draw(c, Face::Title, 30, MARGIN + 20, y + 36, fg, &title);
-            text.draw_right(c, Face::Body, 21, MARGIN + list_w - 20, y + 34, if selected { pal().label_dust } else { pal().dust }, &side);
+            paint_port_row(c, text, (MARGIN, y, list_w, row - 6), &port.title, &side, (fg, if selected { pal().label_dust } else { pal().dust }));
         }
 
         let port = self.ports[list[sel]].clone();
         let (px, pw) = (MARGIN + list_w + 40, c.w - MARGIN - (MARGIN + list_w + 40));
         // Ports that need files keep the picture smaller: the instructions need the room.
         let pic_h = if port.needs_files { pw / 2 } else { pw * 3 / 4 };
+        // The lowest baseline above the hints (`kit::content_bottom`, less the type's descent), and the picture no taller
+        // than leaves the title, the genres and a line of the description above it (a 1280x720 screen in Large text ran
+        // the description into the hint bar under a preview).
+        let step = crate::type_scale::line(24, 8);
+        let bottom = (c.h - 120).min(crate::kit::content_bottom(c.h) - crate::type_scale::px(24) as i32 * 3 / 10);
+        let pic_h = pic_h.min(bottom - top - (40 + 76 + crate::type_scale::grow(24))).max(0);
         let preview = self.previews.entry(port.name.clone()).or_insert_with(|| {
             ports::preview(&port).and_then(|p| image::load_image(&p)).map(|img| {
                 let (w, h) = img.fit(pw, pw * 3 / 4);
@@ -6621,26 +6751,26 @@ impl Setup {
         text.draw(c, Face::Title, 37, px, y, pal().chalk, &title);
         let genres = port.genres.join(", ");
         text.draw(c, Face::Body, 24, px, y + 36, pal().dust, &genres);
-        let bottom = c.h - 120;
-        let desc_lines = if port.needs_files { 3 } else { 5 };
-        let mut ly = y + 76;
+        let mut ly = y + 76 + crate::type_scale::grow(24);
+        // As many lines of the description as fit above the hints.
+        let desc_lines = (if port.needs_files { 3 } else { 5 }).min(((bottom - ly) / step + 1).max(0) as usize);
         let desc = text.wrap_prose(Face::Body, 24, &port.desc, pw);
         for (i, l) in desc.iter().take(desc_lines).enumerate() {
             let l = if i + 1 == desc_lines && desc.len() > desc_lines { text.fit(Face::Body, 24, &format!("{l} …"), pw) } else { l.clone() };
             text.draw(c, Face::Body, 24, px, ly, pal().chalk, &l);
-            ly += 32;
+            ly += step;
         }
-        if port.needs_files {
+        if port.needs_files && ly + 16 <= bottom {
             // What to copy, in PortMaster's words, as far as it fits; X shows all of it.
             ly += 16;
             text.draw(c, Face::Body, 24, px, ly, pal().dust, "Your own game files");
             ly += 36;
             let inst = if port.instructions.is_empty() { "PortMaster gives no instructions for this game." } else { port.instructions.as_str() };
             let lines: Vec<String> = port_files::inst_lines(text, inst, pw).into_iter().filter(|l| !l.is_empty()).collect();
-            let room = ((bottom - ly) / 32 + 1).max(0) as usize;
+            let room = ((bottom - ly) / step + 1).max(0) as usize;
             for (i, l) in lines.iter().take(room).enumerate() {
                 let l = if i + 1 == room && lines.len() > room { text.fit(Face::Body, 24, &format!("{l} …"), pw) } else { l.clone() };
-                text.draw(c, Face::Body, 24, px, ly + i as i32 * 32, pal().chalk, &l);
+                text.draw(c, Face::Body, 24, px, ly + i as i32 * step, pal().chalk, &l);
             }
         }
         let update = self.update_for(&port);
@@ -6706,7 +6836,7 @@ impl Setup {
             hints(c, text, hint);
             return;
         }
-        let (top, row) = (y + 20, 58);
+        let (top, row) = (y + 20, port_row_h());
         let bottom = c.h - 210;
         let visible = ((bottom - top) / row).max(1) as usize;
         let sel = self.card_sel.min(items.len() - 1);
@@ -6716,18 +6846,14 @@ impl Setup {
             let ry = top + (k - first) as i32 * row;
             let selected = k == sel;
             crate::kit::shelf_row(c, MARGIN, ry, w, row - 6, selected);
-            let label = item.label();
-            let side_w = text.width(Face::Body, 21, label);
-            let title = text.fit(Face::Title, 30, &item.title(), w - side_w - 64);
-            text.draw(c, Face::Title, 30, MARGIN + 20, ry + 36, if selected { pal().ink } else { pal().chalk }, &title);
             let side = match (item.ready(), selected) { (false, _) => pal().alert, (true, true) => pal().label_dust, (true, false) => pal().dust };
-            text.draw_right(c, Face::Body, 21, MARGIN + w - 20, ry + 34, side, label);
+            paint_port_row(c, text, (MARGIN, ry, w, row - 6), &item.title(), item.label(), (if selected { pal().ink } else { pal().chalk }, side));
         }
         // The selected file's line right under the rows on show.
-        let mut dy = top + (items.len() - first).min(visible) as i32 * row + 36;
+        let mut dy = top + (items.len() - first).min(visible) as i32 * row + 36 + crate::type_scale::grow(24);
         for l in text.wrap_prose_at_most(Face::Body, 24, &items[sel].detail(), w, 2) {
             text.draw(c, Face::Body, 24, MARGIN, dy, pal().dust, &l);
-            dy += 34;
+            dy += crate::type_scale::line(24, 10);
         }
         if self.card_busy.is_some() {
             hints(c, text, &[back]);
@@ -7195,7 +7321,7 @@ impl Setup {
                 let on = crate::font_style::FontStyle::ALL.iter().position(|f| *f == now).unwrap_or(0);
                 pill_row(c, text, top, "Style", &names, on, now.blurb(), label_w)
             }
-            // Five sets (Retro: its own two) are too many pills for a small screen: the one in use, Left/Right step on.
+            // Eight sets (Retro: its own five) are too many pills for a small screen: the one in use, Left/Right step on.
             LookRow::Colours => {
                 let (name, blurb) = if crate::retro::on() {
                     (crate::retro::colours().label(), crate::retro::colours().blurb())
@@ -7203,7 +7329,7 @@ impl Setup {
                     (crate::palette::colours().label(), crate::palette::colours().blurb())
                 };
                 let shown = format!("‹ {name} ›");
-                pill_row(c, text, top, "Colours", &[shown.as_str()], 0, blurb, label_w)
+                pill_row(c, text, top, "Theme", &[shown.as_str()], 0, blurb, label_w)
             }
         }
     }
@@ -7448,7 +7574,7 @@ impl Setup {
 
     /// The labels of the pill rows line up.
     fn label_w(&self, text: &mut Text) -> i32 {
-        ["Appearance", "Motion", "Animations", "Style", "Colours", "Order"].iter().map(|l| text.width(Face::Body, 24, l)).max().unwrap_or(0)
+        ["Appearance", "Motion", "Animations", "Style", "Theme", "Order"].iter().map(|l| text.width(Face::Body, 24, l)).max().unwrap_or(0)
     }
 
     /// The line under the Wi-Fi page's title and its colour. What is true now outranks an old note: a switch under way
@@ -7955,8 +8081,11 @@ fn pill_row(c: &mut Canvas, text: &mut Text, top: i32, label: &str, names: &[&st
     // is 62 px of its own), the whole note, as the Portuguese language name's pill left too little for one.
     if label_w > 0 && text.width(Face::Body, 20, blurb) > room {
         let lines = text.wrap(Face::Body, 20, blurb, room);
-        if lines.len() == 2 {
-            let step = crate::type_scale::line(20, 4);
+        let step = crate::type_scale::line(20, 4);
+        // In Large two lines only where both stand within the row's pitch (`pill_h` and the 15 px between rows): the note's
+        // type grows faster than the row there, and the second line ran into the next row's note (French, 640x480).
+        let large = crate::type_scale::get() == crate::type_scale::TextSize::Large;
+        if lines.len() == 2 && (!large || 2 * step <= h + 15) {
             for (i, line) in lines.iter().enumerate() {
                 text.draw(c, Face::Body, 20, x + 28, base - step / 2 + 4 + i as i32 * step, pal().dust, line);
             }
@@ -7979,12 +8108,36 @@ fn pill_row(c: &mut Canvas, text: &mut Text, top: i32, label: &str, names: &[&st
 /// are in docs/user/extras.md).
 /// Box art & downloads → ScreenScraper: what it brings, a guest's lot, and where an account comes from.
 const SCREENSCRAPER_GUEST: &str = "No account needed. Signing in (X) raises the daily limit.";
+/// ScreenScraper On while Box art & downloads → Pictures is Off: nothing is downloaded until Pictures is on again.
+const SCREENSCRAPER_PAUSED: &str = "Paused while Pictures is Off.";
 const SCREENSCRAPER_ACCOUNT_NOTE: &str = "A free account from screenscraper.fr. Your password stays on this handheld.";
 const PICTURES_NOTE: &str = "Box art downloads free online: no account, only game titles sent. Off skips auto downloads.";
 
 /// The height of a slim row of pills (the look step's two), 40 px around Body 24.
 fn pill_h() -> i32 {
     crate::type_scale::row(40, 24)
+}
+
+/// PortMaster's lists (the catalogue and the card's files): a game's name in Title 34, about the size of a Settings
+/// row's 36 in Body, its note (size, Installed) at the row's end in Body 24, the tabs over the catalogue in Body 26.
+/// The rows grow with their type (`type_scale::row`). At Title 30 in 58 px with 21 px notes the lists stood a size
+/// under the Settings page they open from, in Large text too.
+const PORT_NAME: u32 = 34;
+const PORT_NOTE: u32 = 24;
+const PORT_TAB: u32 = 26;
+
+fn port_row_h() -> i32 {
+    crate::type_scale::row(62, PORT_NAME)
+}
+
+/// A row of PortMaster's lists at (x, y, w, h): `name` at the left, cut short before `note` at the right end, in
+/// `(name colour, note colour)`; both on the row's middle line.
+fn paint_port_row(c: &mut Canvas, text: &mut Text, (x, y, w, h): (i32, i32, i32, i32), name: &str, note: &str, (fg, dim): (u32, u32)) {
+    let base = y + h / 2 + crate::type_scale::mid(PORT_NAME);
+    let note_w = text.width(Face::Body, PORT_NOTE, note);
+    let name = text.fit(Face::Title, PORT_NAME, name, w - note_w - 64);
+    text.draw(c, Face::Title, PORT_NAME, x + 20, base, fg, &name);
+    text.draw_right(c, Face::Body, PORT_NOTE, x + w - 20, base, dim, note);
 }
 
 /// The hint bar of the setup pages; returns where each pill is, for touch (pills of combined keys are left out).
@@ -8187,6 +8340,25 @@ mod tests {
         assert_eq!(extras_status(Some((2, 6, 0)), true, false, 6, ""), "Looking up 2 of 6 covers");
         assert_eq!(extras_status(Some((0, 1, 0)), true, false, 1, ""), "Looking up 0 of 1 cover");
         assert_eq!(extras_status(Some((0, 1, 0)), true, true, 1, "…"), "Looking up 0 of 1 picture…");
+    }
+
+    /// The moment a run started, before it counted the games, the page said "Looking up 0 of 0 pictures": the run reads as
+    /// broken. It says what it does without a count, in every language and with any number of the busy dots.
+    #[test]
+    fn a_run_that_has_not_counted_yet_shows_no_zero_count() {
+        for (pictures, english) in [(true, "Looking up pictures"), (false, "Looking up covers")] {
+            for games in [0, 6] {
+                // The page paints one to three dots by the clock.
+                for dots in [".", "..", "..."] {
+                    let shown = extras_status(Some((0, 0, 0)), true, pictures, games, dots);
+                    assert_eq!(shown, format!("{english}{dots}"));
+                    for lang in [crate::i18n::Lang::De, crate::i18n::Lang::Es, crate::i18n::Lang::Ja] {
+                        let said = crate::i18n::tr_in(lang, &shown);
+                        assert!(said != shown && !said.contains('0') && said.ends_with(dots), "{lang:?}: {shown:?} -> {said:?}");
+                    }
+                }
+            }
+        }
         assert_eq!(extras_status(Some((6, 6, 4)), false, false, 6, ""), "Found 4 new covers");
         assert_eq!(extras_status(Some((1, 1, 1)), false, false, 1, ""), "Found 1 new cover");
     }
@@ -8905,8 +9077,8 @@ mod tests {
         let mut s = s.with_home_app(Some(false)).with_android_extras(true);
         press(&mut s, &[Button::East]);
         assert_eq!(s.at(), "your games");
-        assert_eq!(s.found_rows()[..2], [FoundRow::More, FoundRow::Later], "no games: Add games… and later");
-        press(&mut s, &[Button::Down, Button::East]);
+        assert_eq!(s.found_rows()[..3], [FoundRow::Pick, FoundRow::More, FoundRow::Later], "no games: Pick a folder…, Add games… and later");
+        press(&mut s, &[Button::Down, Button::Down, Button::East]);
         assert_eq!(s.at(), "your handheld");
         assert_eq!(s.step_of(), Some((2, stage_count())), "the games' stage still: no dot more");
         assert_eq!(stage_count(), 5);
@@ -8931,7 +9103,7 @@ mod tests {
         // Without the Home app row (an app without it, Linux): Continue on your games goes on to the look.
         fresh("android-handheld-none");
         let (mut s, _hw) = setup("android-handheld-none", "UTC", None);
-        press(&mut s, &[Button::East, Button::Down, Button::East]);
+        press(&mut s, &[Button::East, Button::Down, Button::Down, Button::East]);
         assert_eq!(s.at(), "look", "no page without its row");
 
         // Touch alone, no games: the welcome's A key, the Later row (a tap selects, a second does it), Continue, the
@@ -8941,9 +9113,9 @@ mod tests {
         let mut s = s.with_home_app(Some(false));
         assert!(!tap(&mut s, Target::Button(Button::East)));
         assert_eq!(s.at(), "your games");
-        assert!(!tap(&mut s, Target::Row(1)));
-        assert!(matches!(s.step, Step::Found { sel: 1 }), "the tap selects I'll add games later");
-        assert!(!tap(&mut s, Target::Row(1)));
+        assert!(!tap(&mut s, Target::Row(2)));
+        assert!(matches!(s.step, Step::Found { sel: 2 }), "the tap selects I'll add games later (under Pick a folder… and Add games…)");
+        assert!(!tap(&mut s, Target::Row(2)));
         assert_eq!(s.at(), "your handheld");
         assert!(!tap(&mut s, Target::Row(0)));
         assert!(!s.take_home_app_ask(), "the first tap selects the Home app row (the page opens on Next)");

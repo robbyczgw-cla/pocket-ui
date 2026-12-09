@@ -2,6 +2,9 @@
 //! the Pocket talks (curl, and the plain-HTTP client Android uses at home), a resumed download, a game in a folder, the
 //! cover, and the failures a player meets: a token RomM no longer accepts, a wrong pairing code, a server that is gone.
 //! And save sync (`romm_saves`): two Pockets paired with the same RomM, a save going round, two played apart, offline.
+//! And Continue sync (`romm_states`): a Continue going to a Pocket with the same core, left alone by one with another.
+//! And installs sent from RomM's page (`romm_installs`): offered, claimed, downloaded, reported.
+//! And BIOS files (`romm_bios`): a made-up firmware file put on RomM, downloaded both ways, never over a file on the card.
 //!
 //! Needs a RomM with only homebrew and dummy files (never real games), so it is `#[ignore]` and runs by hand:
 //! `POCKETUI_ROMM_URL=http://<host>:18080 POCKETUI_ROMM_LOGIN=<user>:<password> cargo test --test romm_server -- --ignored`.
@@ -319,10 +322,359 @@ fn saves_go_round_two_pockets_through_a_real_romm() {
     }
 }
 
+/// Where a Pocket's core keeps the test game's Continue (a Game Boy Advance game: its maker noted beside it).
+fn moments(dir: &Path, name: &str, core: &str) -> pocket_ui::romm_states::Moments {
+    let rom = dir.join(name).join("roms/gba/Game.gba");
+    std::fs::create_dir_all(rom.parent().unwrap()).unwrap();
+    std::fs::write(&rom, b"the same homebrew cartridge everywhere").unwrap();
+    let base = pocket_ui::frozen_phone::namespace(&dir.join(name).join("states/gba/Game"), core);
+    pocket_ui::romm_states::Moments { base, rom, mark_beside: true }
+}
+
+/// Quit with `core`: the Continue is the moment `raw`, written `ago` seconds before now, its maker beside it.
+fn quit(m: &pocket_ui::romm_states::Moments, core: &str, raw: &[u8], ago: u64) {
+    let auto = m.auto();
+    std::fs::create_dir_all(auto.parent().unwrap()).unwrap();
+    pocket_ui::frozen_phone::write_mark(&m.base, &pocket_ui::frozen::Mark::new("pocket-core", core, &m.rom, None).unwrap());
+    pocket_ui::state_file::write(&auto, raw).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    std::fs::File::options().write(true).open(&auto).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(now - ago)).unwrap();
+}
+
+fn moment(tag: &str) -> Vec<u8> {
+    let mut raw = format!("gpSP moment {tag} ").into_bytes();
+    raw.extend((0..400 * 1024u32).map(|i| (i % 253) as u8));
+    raw
+}
+
+/// Every state of `rom` on RomM, seen as the player: (id, file name, emulator, labels).
+fn states(server: &str, login: &str, rom: u64) -> Vec<(u64, String, String, Vec<String>)> {
+    let (status, body) = as_player(server, login, "GET", &format!("/api/states?rom_id={rom}"), "");
+    assert_eq!(status, 200);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            let labels = s["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect();
+            (s["id"].as_u64().unwrap(), s["file_name"].as_str().unwrap_or_default().to_string(), s["emulator"].as_str().unwrap_or_default().to_string(), labels)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "needs a RomM test server (POCKETUI_ROMM_URL, POCKETUI_ROMM_LOGIN)"]
+fn a_continue_goes_round_with_its_core_through_a_real_romm() {
+    use pocket_ui::romm_saves::Outcome;
+    use pocket_ui::romm_states::{self as st, Down, Skip, Up};
+    let Some((server, login)) = server() else {
+        eprintln!("no POCKETUI_ROMM_URL: skipped");
+        return;
+    };
+    let server = romm::normalize_server(&server).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (curl, plain) = (Curl::new(), Plain::new());
+    // A and C talk through curl (Linux), B through the plain client (Android at home).
+    let pid = std::process::id();
+    let (ta, da) = pair(&curl, &server, &login, &format!("state-a-{pid}"));
+    let (tb, db) = pair(&plain, &server, &login, &format!("state-b-{pid}"));
+    let (tc, dc) = pair(&curl, &server, &login, &format!("state-c-{pid}"));
+    let a = Pocket::new(dir.path(), "a", ta, da.clone().unwrap());
+    let b = Pocket::new(dir.path(), "b", tb, db.clone().unwrap());
+    let c = Pocket::new(dir.path(), "c", tc, dc.clone().unwrap());
+    let systems = pocket_ui::library::all_systems(&es_systems(dir.path())).unwrap();
+    let cat = romm::fetch_catalog(&curl, &server, &a.token, &systems, &AtomicBool::new(false)).unwrap();
+    let rom = cat.games.iter().find(|e| e.system == "gba").expect("a GBA game").id;
+    let saves_before: Vec<u64> = list(&server, &login, rom).iter().map(|s| s.0).collect();
+    let states_before: Vec<u64> = states(&server, &login, rom).iter().map(|s| s.0).collect();
+    let gate = pocket_ui::romm_saves::Gate::default();
+    let ctx = |p: &Pocket, net: &dyn Net, f: &mut dyn FnMut(&pocket_ui::romm_saves::Ctx)| {
+        let ctx = pocket_ui::romm_saves::Ctx { net, server: &server, token: &p.token, device_id: Some(&p.device), data_dir: &p.data, emulator: "pocket-ui", wanted: &|| true, gate: &gate };
+        f(&ctx)
+    };
+    let save_of = |p: &Pocket| st::save_word(Some(&p.save()));
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+
+    // A plays on gpSP and quits: its in-game save goes up, then its Continue.
+    a.play(&save_bytes(&format!("S1-{pid}")), 600);
+    let first = a.sync(&curl, &server, rom);
+    assert!(matches!(first, Outcome::Sent | Outcome::KeptOurs | Outcome::KeptTheirs { .. }), "{first:?}");
+    let am = moments(dir.path(), "a", "gpsp");
+    quit(&am, "gpsp", &moment("A1"), 500);
+    assert!(st::note_session(&a.data, rom, "gpsp", &am, now() - 600), "the session kept a Continue");
+    let mut up = Up::Nothing;
+    ctx(&a, &curl, &mut |x| up = st::send_pending(x, rom, &|k| Some(moments(dir.path(), "a", k)), &save_of(&a), true));
+    assert_eq!(up, Up::Sent);
+    let on_romm = states(&server, &login, rom);
+    let ours = on_romm.iter().find(|s| s.1 == st::file_name("gpsp")).expect("the Continue is on RomM");
+    assert_eq!(ours.2, "gpsp", "RomM keeps its core as the emulator");
+    let a_bytes = std::fs::read(am.auto()).unwrap();
+    assert!(ours.3.contains(&format!("{}{}", st::STATE_MD5, pocket_ui::md5::hex(&a_bytes))), "{:?}", ours.3);
+
+    // B plays the game on gpSP too: its save comes, then the Continue, byte for byte, and B starts in A's moment.
+    assert!(matches!(b.sync(&plain, &server, rom), Outcome::Fetched { .. }));
+    let bm = moments(dir.path(), "b", "gpsp");
+    let mut down = Down::Same;
+    ctx(&b, &plain, &mut |x| down = st::before_start(x, rom, "gpsp", &bm, None, &save_of(&b), &AtomicBool::new(false)));
+    assert_eq!(down, Down::Came);
+    assert_eq!(std::fs::read(bm.auto()).unwrap(), a_bytes, "byte for byte A's Continue");
+    assert_eq!(pocket_ui::state_file::read(&bm.auto()).unwrap(), moment("A1"));
+    assert_eq!(pocket_ui::frozen_phone::read_mark(&bm.base).map(|m| m.core), Some("gpsp".into()), "B's start knows gpSP made it");
+
+    // C plays it on armGBA and has a moment of its own there: gpSP's is left on RomM, C's stays as it is.
+    assert!(matches!(c.sync(&curl, &server, rom), Outcome::Fetched { .. }));
+    let cm = moments(dir.path(), "c", "armgba");
+    quit(&cm, "armgba", &moment("C on armGBA"), 100);
+    let c_before = std::fs::read(cm.auto()).unwrap();
+    ctx(&c, &curl, &mut |x| down = st::before_start(x, rom, "armgba", &cm, None, &save_of(&c), &AtomicBool::new(false)));
+    assert!(matches!(&down, Down::Skipped(Skip::NoneForCore { others }) if others.contains(&"gpsp".to_string())), "{down:?}");
+    assert_eq!(std::fs::read(cm.auto()).unwrap(), c_before, "C's own Continue untouched");
+
+    // B plays on and quits: its save and Continue go up (RomM keeps one Continue per core); A takes both, and A's own
+    // Continue is its Previous quit.
+    b.play(&save_bytes(&format!("S2-{pid}")), 300);
+    assert_eq!(b.sync(&plain, &server, rom), Outcome::Sent);
+    quit(&bm, "gpsp", &moment("B2"), 200);
+    assert!(st::note_session(&b.data, rom, "gpsp", &bm, now() - 300));
+    ctx(&b, &plain, &mut |x| up = st::send_pending(x, rom, &|k| Some(moments(dir.path(), "b", k)), &save_of(&b), true));
+    assert_eq!(up, Up::Sent);
+    assert_eq!(states(&server, &login, rom).iter().filter(|s| s.1 == st::file_name("gpsp")).count(), 1, "one Continue per core");
+    assert!(matches!(a.sync(&curl, &server, rom), Outcome::Fetched { .. }));
+    ctx(&a, &curl, &mut |x| down = st::before_start(x, rom, "gpsp", &am, None, &save_of(&a), &AtomicBool::new(false)));
+    assert_eq!(down, Down::Came);
+    assert_eq!(pocket_ui::state_file::read(&am.auto()).unwrap(), moment("B2"));
+    assert_eq!(pocket_ui::state_file::read(&pocket_ui::slots::prev_path(&am.auto())).unwrap(), moment("A1"), "A's own moment under Load");
+    // And again: nothing new, nothing comes.
+    ctx(&a, &curl, &mut |x| down = st::before_start(x, rom, "gpsp", &am, None, &save_of(&a), &AtomicBool::new(false)));
+    assert_eq!(down, Down::Same);
+
+    // Tidy the server: this run's states and saves go, the test pairings' tokens and devices too.
+    let ids: Vec<u64> = states(&server, &login, rom).into_iter().map(|s| s.0).filter(|id| !states_before.contains(id)).collect();
+    let (status, _) = as_player(&server, &login, "POST", "/api/states/delete", &format!(r#"{{"states":{ids:?}}}"#));
+    assert!(matches!(status, 200 | 204), "states removed: {status}");
+    let ids: Vec<u64> = list(&server, &login, rom).into_iter().map(|s| s.0).filter(|id| !saves_before.contains(id)).collect();
+    let (status, _) = as_player(&server, &login, "POST", "/api/saves/delete", &format!(r#"{{"saves":{ids:?}}}"#));
+    assert!(matches!(status, 200 | 204), "saves removed: {status}");
+    let devices: Vec<String> = [da, db, dc].into_iter().flatten().collect();
+    let (_, tokens) = as_player(&server, &login, "GET", "/api/client-tokens", "");
+    let tokens: serde_json::Value = serde_json::from_str(&tokens).unwrap_or_default();
+    for t in tokens.as_array().into_iter().flatten().filter(|t| t["device_id"].as_str().is_some_and(|d| devices.iter().any(|x| x == d))) {
+        as_player(&server, &login, "DELETE", &format!("/api/client-tokens/{}", t["id"]), "");
+    }
+    for d in devices {
+        as_player(&server, &login, "DELETE", &format!("/api/devices/{d}"), "");
+    }
+}
+
+/// RomM's page sends a game to the Pocket (`romm_installs`): the Pocket offers itself, RomM queues the install, a pass
+/// claims it, downloads it into its system folder and reports it done, through curl and through the plain client. A game
+/// already there is reported as such, and a request RomM can't queue for a device without the flag is refused.
+#[test]
+#[ignore = "needs a RomM test server (POCKETUI_ROMM_URL, POCKETUI_ROMM_LOGIN)"]
+fn a_game_sent_from_a_real_romms_page_lands_and_romm_hears_how_it_went() {
+    use pocket_ui::romm_installs::{self, After, Asker, Now, Step};
+    let Some((server, login)) = server() else {
+        eprintln!("no POCKETUI_ROMM_URL: skipped");
+        return;
+    };
+    let server = romm::normalize_server(&server).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let curl = Curl::new();
+    let plain = Plain::new();
+    let (token, device_id) = pair(&curl, &server, &login, &format!("install-{}", std::process::id()));
+    let device_id = device_id.expect("RomM registered this Pocket");
+    let systems = pocket_ui::library::all_systems(&es_systems(dir.path())).unwrap();
+    let cat = romm::fetch_catalog(&curl, &server, &token, &systems, &AtomicBool::new(false)).unwrap();
+    let gba = cat.games.iter().find(|e| e.system == "gba").expect("a GBA game").clone();
+    let queue = || as_player(&server, &login, "POST", &format!("/api/devices/{device_id}/installs"), &format!(r#"{{"rom_id":{}}}"#, gba.id));
+    let device = || serde_json::from_str::<serde_json::Value>(&as_player(&server, &login, "GET", &format!("/api/devices/{device_id}"), "").1).unwrap();
+
+    // A fresh pairing isn't offered yet: RomM refuses to queue.
+    assert_eq!(queue().0, 400, "a device without the flag");
+    let quiet = Now { paired: true, online: true, ..Now::default() };
+    let tick = |asker: &mut Asker, net: &dyn Net, card: &Path| -> After {
+        let (mut job, progress) = asker.begin(&quiet, &server, &token, &device_id, None).expect("a quiet moment");
+        job.systems = pocket_ui::library::all_systems(&es_systems(card)).unwrap();
+        let pass = romm_installs::pass(net, &job, &progress);
+        assert!(!matches!(pass.step, Step::Off(_) | Step::Wait(_)), "{:?}", pass.step);
+        asker.ended(pass)
+    };
+
+    // The first pass offers the Pocket (the flag kept by RomM) and claims nothing; RomM shows it online.
+    let mut asker = Asker::default();
+    let card_a = dir.path().join("card-a");
+    std::fs::create_dir_all(&card_a).unwrap();
+    assert_eq!(tick(&mut asker, &curl, &card_a), After::default());
+    assert_eq!(device()["capabilities"][romm_installs::CAPABILITY], true);
+    let (_, online) = as_player(&server, &login, "GET", "/api/devices/online", "");
+    assert!(online.contains(&device_id), "a claim shows the Pocket online: {online}");
+
+    // Sent from RomM's page: the next pass installs it and RomM hears it is done. Through curl, then the plain client.
+    let card_b = dir.path().join("card-b");
+    std::fs::create_dir_all(&card_b).unwrap();
+    let mut whole = Vec::new();
+    for (net, card) in [(&curl as &dyn Net, &card_a), (&plain as &dyn Net, &card_b)] {
+        let (status, body) = queue();
+        assert_eq!(status, 201, "{body}");
+        let request = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"].as_str().unwrap().to_string();
+        let after = tick(&mut asker, net, card);
+        let landed = after.landed.expect("the game landed");
+        assert_eq!(landed.path, gba.path_in(&card.join("roms/gba")));
+        let bytes = std::fs::read(&landed.path).unwrap();
+        assert_eq!(bytes.len() as u64, gba.size);
+        assert!(!card.join("roms/gba").join(romm::PARTS_DIR).exists(), "nothing left behind");
+        assert_eq!(after.line.as_deref(), Some(format!("Installed from RomM · {}", gba.name).as_str()));
+        let (_, left) = as_player(&server, &login, "GET", &format!("/api/devices/{device_id}/installs"), "");
+        assert!(!left.contains(&request), "the request ended on RomM: {left}");
+        if whole.is_empty() {
+            whole = bytes;
+        } else {
+            assert!(bytes == whole, "curl and the plain client got the same bytes");
+        }
+    }
+
+    // Sent again: the game is there, RomM hears so, the file stays.
+    assert_eq!(queue().0, 201);
+    let after = tick(&mut asker, &curl, &card_a);
+    assert!(after.landed.is_none() && after.line.is_none(), "{after:?}");
+    assert_eq!(std::fs::read(gba.path_in(&card_a.join("roms/gba"))).unwrap(), whole);
+    let (_, left) = as_player(&server, &login, "GET", &format!("/api/devices/{device_id}/installs"), "");
+    assert_eq!(left.trim(), "[]", "every request ended");
+
+    // Tidy the server: the test pairing's token and device.
+    let (_, tokens) = as_player(&server, &login, "GET", "/api/client-tokens", "");
+    let tokens: serde_json::Value = serde_json::from_str(&tokens).unwrap_or_default();
+    for t in tokens.as_array().into_iter().flatten().filter(|t| t["device_id"].as_str() == Some(device_id.as_str())) {
+        as_player(&server, &login, "DELETE", &format!("/api/client-tokens/{}", t["id"]), "");
+    }
+    let (status, _) = as_player(&server, &login, "DELETE", &format!("/api/devices/{device_id}"), "");
+    assert!(matches!(status, 200 | 204), "device removed: {status}");
+}
+
 /// Every save of `rom` in the slot, as (id, MD5), seen as the player.
 fn list(server: &str, login: &str, rom: u64) -> Vec<(u64, String)> {
     let (status, body) = as_player(server, login, "GET", &format!("/api/saves?rom_id={rom}&slot=autosave"), "");
     assert_eq!(status, 200);
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     v.as_array().unwrap().iter().map(|s| (s["id"].as_u64().unwrap(), s["content_hash"].as_str().unwrap_or_default().to_string())).collect()
+}
+
+/// RomM's firmware upload as the server's owner does it (`POST /api/firmware?platform_id=`, multipart `files`), the login
+/// through curl's stdin.
+fn upload_firmware(server: &str, login: &str, platform: u64, file: &Path) -> (u16, String) {
+    let mut child = Command::new("curl")
+        .args(["-sS", "-w", "\n%{http_code}", "-K", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let cfg = format!(
+        "url = \"{server}/api/firmware?platform_id={platform}\"\nuser = \"{}\"\nform = \"files=@{}\"\n",
+        login.replace('\\', "\\\\").replace('"', "\\\""),
+        file.display()
+    );
+    child.stdin.take().unwrap().write_all(cfg.as_bytes()).unwrap();
+    let out = String::from_utf8_lossy(&child.wait_with_output().unwrap().stdout).into_owned();
+    let (body, code) = out.rsplit_once('\n').unwrap_or(("", &out));
+    (code.trim().parse().unwrap_or(0), body.to_string())
+}
+
+/// Takes the test's firmware, tokens and devices off the server again, also when an assertion failed.
+struct Tidy<'a> {
+    server: &'a str,
+    login: &'a str,
+    firmware: Vec<u64>,
+    devices: Vec<String>,
+}
+
+impl Drop for Tidy<'_> {
+    fn drop(&mut self) {
+        if !self.firmware.is_empty() {
+            let ids = format!("{:?}", self.firmware);
+            as_player(self.server, self.login, "POST", "/api/firmware/delete", &format!(r#"{{"firmware":{ids},"delete_from_fs":{ids}}}"#));
+        }
+        let (_, tokens) = as_player(self.server, self.login, "GET", "/api/client-tokens", "");
+        let tokens: serde_json::Value = serde_json::from_str(&tokens).unwrap_or_default();
+        for t in tokens.as_array().into_iter().flatten().filter(|t| t["device_id"].as_str().is_some_and(|d| self.devices.iter().any(|x| x == d))) {
+            as_player(self.server, self.login, "DELETE", &format!("/api/client-tokens/{}", t["id"]), "");
+        }
+        for d in &self.devices {
+            as_player(self.server, self.login, "DELETE", &format!("/api/devices/{d}"), "");
+        }
+    }
+}
+
+/// BIOS files from a real RomM: a made-up file (never a real BIOS) put on RomM for the Game Boy Advance comes to a Pocket
+/// paired by QR code, through curl and through the plain-HTTP client, with the same bytes; a file of that name on the card
+/// stays as it is; a game's first download asks once per system; a pairing RomM didn't allow `firmware.read` is refused and
+/// told to pair again.
+#[test]
+#[ignore = "needs a RomM test server (POCKETUI_ROMM_URL, POCKETUI_ROMM_LOGIN)"]
+fn bios_files_come_from_a_real_romm() {
+    let Some((server, login)) = server() else {
+        eprintln!("no POCKETUI_ROMM_URL: skipped");
+        return;
+    };
+    use pocket_ui::romm_bios;
+    let dir = tempfile::tempdir().unwrap();
+    let systems = pocket_ui::library::all_systems(&es_systems(dir.path())).unwrap();
+    let (status, body) = as_player(&server, &login, "GET", "/api/platforms", "");
+    assert_eq!(status, 200);
+    let platforms: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let gba = platforms.as_array().unwrap().iter().find(|p| p["slug"] == "gba").and_then(|p| p["id"].as_u64()).expect("a Game Boy Advance platform");
+    let name = format!("pocket-ui-test-{}.bin", std::process::id());
+    let bytes: Vec<u8> = (0..16_384u32).map(|i| (i * 31 % 251) as u8).collect();
+    let file = dir.path().join(&name);
+    std::fs::write(&file, &bytes).unwrap();
+    let mut tidy = Tidy { server: &server, login: &login, firmware: Vec::new(), devices: Vec::new() };
+    let (status, body) = upload_firmware(&server, &login, gba, &file);
+    assert_eq!(status, 200, "{body}");
+    let added: serde_json::Value = serde_json::from_str(&body).unwrap();
+    tidy.firmware.extend(added["firmware"].as_array().into_iter().flatten().filter(|f| f["file_name"] == name.as_str()).filter_map(|f| f["id"].as_u64()));
+    assert_eq!(tidy.firmware.len(), 1, "RomM keeps the file: {body}");
+
+    let (curl, plain) = (Curl::new(), Plain::new());
+    let (token, device_id) = pair(&curl, &server, &login, &format!("bios-{}", std::process::id()));
+    tidy.devices.extend(device_id);
+    for (label, net) in [("curl", &curl as &dyn Net), ("plain", &plain as &dyn Net)] {
+        let (data, bios) = (dir.path().join(format!("data-{label}")), dir.path().join(format!("bios-{label}")));
+        let r = romm_bios::fetch_missing(net, &server, &token, &data, &systems, None, &[bios.clone()], &AtomicBool::new(false), &|_, _| {}).expect("RomM's BIOS files");
+        assert!(r.downloaded.iter().any(|p| p.as_os_str() == name.as_str()), "{label}: {r:?}");
+        assert_eq!(std::fs::read(bios.join(&name)).unwrap(), bytes, "{label}: RomM's bytes");
+        assert!(!bios.join(romm::PARTS_DIR).exists(), "{label}: no part left");
+        // The player's own file of that name stays.
+        std::fs::write(bios.join(&name), b"the player's own").unwrap();
+        let again = romm_bios::fetch_missing(net, &server, &token, &data, &systems, None, &[bios.clone()], &AtomicBool::new(false), &|_, _| {}).unwrap();
+        assert!(again.downloaded.is_empty() && again.already >= 1, "{label}: {again:?}");
+        assert_eq!(std::fs::read(bios.join(&name)).unwrap(), b"the player's own", "{label}: never replaced");
+    }
+    // A game's first download of the Game Boy Advance brings it, once.
+    let (data, bios) = (dir.path().join("data-first"), dir.path().join("bios-first"));
+    let first = romm_bios::after_first_download(&plain, &server, &token, &data, &systems, "gba", &[bios.clone()], &AtomicBool::new(false));
+    assert!(matches!(&first, Some(Ok(r)) if r.downloaded.iter().any(|p| p.as_os_str() == name.as_str())), "{first:?}");
+    assert!(romm_bios::after_first_download(&plain, &server, &token, &data, &systems, "gba", &[bios.clone()], &AtomicBool::new(false)).is_none(), "once per system");
+
+    // A pairing approved without `firmware.read` (as one made before it was asked for): refused, "Pair again".
+    let read_only: Vec<&str> = romm::SCOPES.iter().copied().filter(|s| *s != romm_bios::SCOPE).collect();
+    let p = romm::device_init(&curl, &server, &format!("bios-ro-{}", std::process::id()), "pocket-ui test").unwrap();
+    let (status, _) = as_player(&server, &login, "POST", "/api/auth/device/approve", &format!(r#"{{"user_code":"{}","approved_scopes":{}}}"#, p.user_code, serde_json::to_string(&read_only).unwrap()));
+    assert_eq!(status, 200);
+    let ro_token = loop {
+        match romm::device_poll(&curl, &server, &p.device_code) {
+            Poll::Approved { token, device_id, .. } => {
+                tidy.devices.extend(device_id);
+                break token;
+            }
+            _ => std::thread::sleep(Duration::from_secs(1)),
+        }
+    };
+    let (data, bios) = (dir.path().join("data-ro"), dir.path().join("bios-ro"));
+    let refused = romm_bios::fetch_missing(&plain, &server, &ro_token, &data, &systems, None, &[bios.clone()], &AtomicBool::new(false), &|_, _| {});
+    assert_eq!(refused, Err(Failure::NoAccess));
+    assert_eq!(romm_bios::words(&refused), [romm_bios::REFUSED]);
+    assert!(romm_bios::state(&data).refused && !bios.exists());
+    drop(tidy);
+    let (_, left) = as_player(&server, &login, "GET", "/api/firmware", "");
+    assert!(!left.contains(&name), "the test's firmware is gone again");
 }

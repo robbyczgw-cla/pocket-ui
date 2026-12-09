@@ -243,7 +243,9 @@ impl App {
         let x = left + column + 24;
         if let Some(pad) = test.selected() {
             let map = self.mapping_of(&pad.controller);
+            let was = self.text.set_other_pad(!pad.controller.is_builtin());
             self.paint_pad_art(c, (x, top, right - x, room.max(120)), pad, map);
+            self.text.set_other_pad(was);
         }
         self.paint_last_panel(c, test, &seats, (left, top + room + 16, right - left, panel_h), now);
     }
@@ -340,8 +342,16 @@ impl App {
             }
             return;
         };
+        // A connected controller's own HOME is HOME (`Text::other_pad`); the built-in pad's key is named as printed.
+        let was = self.text.set_other_pad(!last.controller.is_builtin());
         let head = self.text.fit(Face::Title, 40, button_name(last.physical), left_w);
-        self.text.draw(c, Face::Title, 40, px, base(0) + 2, pal().chalk, &head);
+        // Below the panel's top edge (Retro: its frame's inner line), whatever the script's tallest letter: in Large
+        // Korean names in Retro's letters reached into the frame.
+        let edge = y + if pocket_ui::retro::on() { pocket_ui::retro::frame_inset(pocket_ui::retro::U) } else { 0 } + 2;
+        let large = pocket_ui::type_scale::get() == pocket_ui::type_scale::TextSize::Large;
+        let head_base = if large { (base(0) + 2).max(edge + self.text.ink_top(Face::Title, 40, &head)) } else { base(0) + 2 };
+        self.text.draw(c, Face::Title, 40, px, head_base, pal().chalk, &head);
+        self.text.set_other_pad(was);
         let who = {
             let name = players::short_name(&last.controller);
             seats.player_of(&last.controller.key).map_or(name.clone(), |p| format!("Player {} · {name}", p + 1))

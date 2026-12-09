@@ -1,11 +1,11 @@
-//! The touch Pause pill opens the pause menu on the finger's press (`android/src/player.rs`, `Player::touch`). The same
+//! The touch Pause pill opens the pause menu on the finger's press (`android/player/src/player.rs`, `Player::touch`). The same
 //! finger's lift then arrives over the open menu. 0.8.1 let it through: in landscape the pill sits where the Handheld
 //! view's list menu draws Continue and Save, so one tap on Pause saved the game and went straight back to it (Galaxy A06,
 //! Discord 02.12.2026; reproduced in the emulator at 720x1600 landscape, `player state saved` then `paused=false`). Every
 //! press that opens a menu over the finger swallows that finger's lift, whatever the menu draws under it.
 
 fn touch_body() -> String {
-    let player = include_str!("../android/src/player.rs");
+    let player = include_str!("../android/player/src/player.rs");
     let at = player.find("    fn touch(&mut self, id: i32, x: f32, y: f32, phase: i32) -> bool {").expect("Player::touch");
     let body = &player[at..];
     body[..body.find("\n    }\n").expect("its end")].to_string()
@@ -14,7 +14,7 @@ fn touch_body() -> String {
 #[test]
 fn the_finger_that_opens_the_pause_menu_does_not_tap_it_when_it_lifts() {
     let body = touch_body();
-    let player = include_str!("../android/src/player.rs");
+    let player = include_str!("../android/player/src/player.rs");
     // Every press in `touch` that opens the menu.
     let mut opens = 0;
     for (at, _) in body.match_indices("self.pause(true);") {

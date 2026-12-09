@@ -15,6 +15,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.Log;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
@@ -30,6 +31,7 @@ public final class UpdateInstaller {
     private static final String SIGNER = "This APK has a different signing key. Nothing was installed.";
     private static final String CANCELLED = "Cancelled. Nothing was installed.";
     private static final String NETWORK = "Couldn't reach the update server. Check Wi-Fi.";
+    private static final String TAG = "pocket-update";
     private static UpdateInstaller instance;
     private final Context context;
     private volatile String phase = "idle", message = "";
@@ -41,10 +43,26 @@ public final class UpdateInstaller {
     private volatile boolean committed;
     private final File installedNotice;
     private String readyVersion;
+    /** Counts update attempts (guarded by this): a worker of an earlier, cancelled attempt never acts on a newer one. */
+    private int attempt;
 
     private UpdateInstaller(Context context) {
         this.context = context.getApplicationContext();
         installedNotice = new File(context.getCacheDir(), "pocket-update-version");
+        // An APK left by an app that was closed mid-update only takes space; one another view is installing stays.
+        clearDownloads();
+    }
+    /** Downloads nobody installs any more. The views run in their own processes over one cache folder and each names
+     *  its download after its process: this process's own, those of processes that have ended, and the single shared
+     *  name of older versions go; a download of a view that is still running stays. */
+    private void clearDownloads() {
+        File[] files = context.getCacheDir().listFiles();
+        if (files != null) for (File f : files) {
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("pocket-update(?:-(\\d{1,9}))?\\.apk(?:\\.part)?").matcher(f.getName());
+            if (!m.matches()) continue;
+            String pid = m.group(1);
+            if (pid == null || Integer.parseInt(pid) == android.os.Process.myPid() || !new File("/proc/" + pid).exists()) f.delete();
+        }
     }
     static synchronized UpdateInstaller get(Context context) {
         if (instance == null) instance = new UpdateInstaller(context);
@@ -137,13 +155,27 @@ public final class UpdateInstaller {
         finally { if (c != null) c.disconnect(); }
     }
     String status() {
+        settled();
         try { return new JSONObject().put("phase", phase).put("bytes", bytes).put("total", total).put("message", message).put("cancellable", busy() && !committed).toString(); }
         catch (Exception e) { return "{}"; }
+    }
+    /** Android reports an install's end to the app's main process, not to the view that started it (the handheld view
+     *  runs in its own). A view still alive with its committed session gone was not replaced: the install was cancelled
+     *  in Android's confirmation or failed there, so the update ends instead of staying busy. */
+    private synchronized void settled() {
+        if (!committed || !"installing".equals(phase) || sessionId < 0) return;
+        try {
+            if (context.getPackageManager().getPackageInstaller().getSessionInfo(sessionId) != null) return;
+        } catch (Exception e) { return; }
+        // Not fail(): right after a successful install the session is gone too, a moment before Android closes the app,
+        // and the "updated" notice for the next start must stay (it only counts when that version runs).
+        sessionId = -1; phase = "cancelled"; message = CANCELLED;
     }
     boolean busy() { return Arrays.asList("connecting", "downloading", "checking", "permission", "installing").contains(phase); }
     synchronized String start(Activity a, String request) {
         if (busy()) return "";
         cancelled = false; committed = false; bytes = 0; message = ""; phase = "connecting";
+        final int mine = ++attempt;
         new Thread(() -> {
             try {
                 JSONObject r = new JSONObject(request);
@@ -153,8 +185,11 @@ public final class UpdateInstaller {
                 total = size;
                 // A debuggable QA identity can exercise the same no-Wi-Fi failure without disconnecting ADB.
                 Network n = wifi(qa(a) && a.getIntent().getBooleanExtra("updateOffline", false));
+                clearDownloads();
                 if (context.getCacheDir().getUsableSpace() < size * 2 + 32 * 1024 * 1024) throw new IOException("There isn't enough space for this update. Nothing was installed.");
-                File file = new File(context.getCacheDir(), "pocket-update.apk.part");
+                // Per process: the other view's update, if one runs at the same time, keeps its own files.
+                String own = "pocket-update-" + android.os.Process.myPid();
+                File file = new File(context.getCacheDir(), own + ".apk.part"), apk = new File(context.getCacheDir(), own + ".apk");
                 ready = file;
                 Exception failure = null;
                 for (int i = 0; i < urls.length(); i++) {
@@ -164,19 +199,14 @@ public final class UpdateInstaller {
                 }
                 if (failure != null) throw failure;
                 phase = "checking"; check(n, true);
+                // The checked download gets the name of a finished APK before Android reads it.
+                synchronized (this) { if (file.renameTo(apk)) { file = apk; ready = apk; } }
                 validate(file, r.getString("version"));
                 readyVersion = r.getString("version");
                 check(n, true);
-                if (!context.getPackageManager().canRequestPackageInstalls()) {
-                    phase = "permission";
-                    message = "Allow pocket-ui to install updates, then return here.";
-                    a.runOnUiThread(() -> {
-                        if (cancelled) return;
-                        try { a.startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + context.getPackageName())), ALLOW_INSTALL); }
-                        catch (Exception e) { fail("Android couldn't open the update installer. Nothing was installed."); }
-                    });
-                } else install(a);
-            } catch (Exception e) { fail(cancelled ? CANCELLED : reason(e)); }
+                if (!context.getPackageManager().canRequestPackageInstalls()) askPermission(a, mine);
+                else install(a, mine);
+            } catch (Exception e) { failFor(mine, cancelled ? CANCELLED : reason(e)); }
         }, "pocket-update").start();
         return "";
     }
@@ -212,28 +242,83 @@ public final class UpdateInstaller {
     }
     @SuppressWarnings("deprecation") private void validate(File file, String version) throws Exception {
         PackageManager pm = context.getPackageManager();
-        int flags = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+        // GET_SIGNATURES always: Android 9 to 13 read an APK file's certificates only for that flag, and with
+        // GET_SIGNING_CERTIFICATES alone return no signingInfo at all.
+        int flags = PackageManager.GET_SIGNATURES | (Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : 0);
         PackageInfo old = pm.getPackageInfo(context.getPackageName(), flags);
         PackageInfo apk = pm.getPackageArchiveInfo(file.getAbsolutePath(), flags);
-        if (apk == null || !context.getPackageName().equals(apk.packageName) || !version.equals(apk.versionName))
+        // Size and SHA-256 already match the signed offer. When Android can't describe the file, its installer still
+        // checks package, key and version itself, so this never turns into a wrong "different key".
+        if (apk == null) { Log.w(TAG, "the APK's details couldn't be read here; Android's installer checks them"); return; }
+        if (!context.getPackageName().equals(apk.packageName) || !version.equals(apk.versionName))
             throw new IOException("This APK isn't the offered pocket-ui update. Nothing was installed.");
-        Signature[] a = signers(old), b = signers(apk);
-        if (a == null || b == null || a.length == 0 || a.length != b.length || !new HashSet<>(Arrays.asList(a)).equals(new HashSet<>(Arrays.asList(b)))) throw new IOException(SIGNER);
+        Boolean same = sameSigner(old, apk);
+        if (Boolean.FALSE.equals(same)) throw new IOException(SIGNER);
+        if (same == null) Log.w(TAG, "the signing keys couldn't be compared here; Android's installer checks them");
         long current = Build.VERSION.SDK_INT >= 28 ? old.getLongVersionCode() : old.versionCode;
         long candidate = Build.VERSION.SDK_INT >= 28 ? apk.getLongVersionCode() : apk.versionCode;
         if (candidate <= current) throw new IOException("This update is older than the installed app. Nothing was installed.");
     }
-    @SuppressWarnings("deprecation") private static Signature[] signers(PackageInfo p) {
-        return Build.VERSION.SDK_INT >= 28 ? p.signingInfo == null ? null : p.signingInfo.getApkContentsSigners() : p.signatures;
+    /** TRUE: the APK is signed with the installed app's key, or with a newer key whose proof names it (key rotation,
+     *  signature scheme v3); FALSE: another key; null: Android gave no certificates for one side. */
+    @SuppressWarnings("deprecation") static Boolean sameSigner(PackageInfo installed, PackageInfo apk) {
+        if (Build.VERSION.SDK_INT >= 28 && installed.signingInfo != null && apk.signingInfo != null)
+            return sameSigner(digests(installed.signingInfo.getApkContentsSigners()), digests(apk.signingInfo.getApkContentsSigners()),
+                apk.signingInfo.hasMultipleSigners() ? null : digests(apk.signingInfo.getSigningCertificateHistory()));
+        // Both sides from the same older view (a rotated key shows its first certificate there on both sides).
+        return sameSigner(digests(installed.signatures), digests(apk.signatures), null);
+    }
+    static Boolean sameSigner(Set<String> installed, Set<String> apk, Set<String> apkHistory) {
+        if (installed == null || apk == null || installed.isEmpty() || apk.isEmpty()) return null;
+        if (installed.equals(apk)) return true;
+        return installed.size() == 1 && apk.size() == 1 && apkHistory != null && apkHistory.containsAll(installed);
+    }
+    /** SHA-256 of each certificate, as apksigner prints it; null when Android gave none. */
+    static Set<String> digests(Signature[] signers) {
+        if (signers == null) return null;
+        Set<String> out = new HashSet<>();
+        try {
+            for (Signature s : signers) { if (s == null) return null; out.add(hex(MessageDigest.getInstance("SHA-256").digest(s.toByteArray()))); }
+        } catch (java.security.NoSuchAlgorithmException e) { return null; }
+        return out;
+    }
+    /** Android's "install unknown apps" page for this app. A cancel that came while the download was checked wins:
+     *  the page then never opens and the update ends as cancelled. */
+    private void askPermission(Activity a, int mine) throws IOException {
+        synchronized (this) {
+            if (cancelled || mine != attempt) throw new IOException(CANCELLED);
+            phase = "permission";
+            message = "Allow pocket-ui to install updates, then return here.";
+        }
+        a.runOnUiThread(() -> {
+            if (!current(mine)) return;
+            try { a.startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + context.getPackageName())), ALLOW_INSTALL); }
+            catch (Exception e) { failFor(mine, "Android couldn't open the update installer. Nothing was installed."); }
+        });
     }
     void permissionResult(Activity a) {
-        if (!"permission".equals(phase)) return;
-        if (!a.getPackageManager().canRequestPackageInstalls()) { fail("Update permission wasn't granted. Nothing was installed."); return; }
-        new Thread(() -> { try { install(a); } catch (Exception e) { fail(cancelled ? CANCELLED : reason(e)); } }, "pocket-install").start();
-    }
-    private void install(Activity a) throws Exception {
+        final int mine;
         synchronized (this) {
-            if (cancelled || ready == null) throw new IOException(CANCELLED);
+            if (!"permission".equals(phase)) return;
+            if (!a.getPackageManager().canRequestPackageInstalls()) { fail("Update permission wasn't granted. Nothing was installed."); return; }
+            // Busy from here on: a cancel now ends this attempt through its worker, so no retry can start beside it.
+            mine = attempt; phase = "installing";
+        }
+        new Thread(() -> { try { install(a, mine); } catch (Exception e) { failFor(mine, cancelled ? CANCELLED : reason(e)); } }, "pocket-install").start();
+    }
+    /** Android's last word on a session (null: installed) acts only on the update that committed that session: a late
+     *  word on an earlier one, or one for the other view's process, leaves this one alone. */
+    synchronized void ended(int session, String why) {
+        if (sessionId < 0 || sessionId != session) return;
+        if (why != null) { fail(why); return; }
+        phase = "done";
+    }
+    private synchronized boolean current(int mine) { return mine == attempt && !cancelled; }
+    /** fail() for this attempt only: a late worker of an earlier attempt leaves a newer one alone. */
+    private synchronized void failFor(int mine, String why) { if (mine == attempt) fail(why); }
+    private void install(Activity a, int mine) throws Exception {
+        synchronized (this) {
+            if (cancelled || ready == null || mine != attempt) throw new IOException(CANCELLED);
             phase = "installing"; message = "Confirm in Android. pocket-ui closes afterwards; open it again.";
         }
         PackageInstaller installer = context.getPackageManager().getPackageInstaller();
@@ -289,15 +374,20 @@ public final class UpdateInstaller {
             UpdateInstaller u = get(c);
             int requested = intent.getIntExtra("updateSession", -1);
             int actual = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);
-            if (requested < 0 || actual != requested || (u.sessionId >= 0 && u.sessionId != requested)) return;
+            if (requested < 0 || actual != requested) return;
             int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            // This runs in the app's main process for every view's session: the confirmation opens from here.
             if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                 Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
                 try { if (confirm == null) throw new IOException(); confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); c.startActivity(confirm); }
-                catch (Exception e) { u.fail("Android couldn't open the update installer. Nothing was installed."); }
+                catch (Exception e) {
+                    // Gone, so the view that committed it ends its update (settled()), whichever process it runs in.
+                    try { c.getPackageManager().getPackageInstaller().abandonSession(requested); } catch (Exception ignored) {}
+                    u.ended(requested, "Android couldn't open the update installer. Nothing was installed.");
+                }
             } else if (status == PackageInstaller.STATUS_SUCCESS) {
-                u.phase = "done";
-            } else { u.fail(status == PackageInstaller.STATUS_FAILURE_ABORTED ? CANCELLED : "Android couldn't install this update. Nothing was installed."); }
+                u.ended(requested, null);
+            } else { u.ended(requested, status == PackageInstaller.STATUS_FAILURE_ABORTED ? CANCELLED : "Android couldn't install this update. Nothing was installed."); }
         }
     }
 }

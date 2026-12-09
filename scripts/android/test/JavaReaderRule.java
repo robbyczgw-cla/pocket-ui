@@ -68,8 +68,9 @@ public final class JavaReaderRule {
             android.view.InputDevice.fixtureGamepad=source.equals("views-mobile");
             if(bytes!=null)put(new File(c.getFilesDir(),"view"),bytes);
             String got=Views.chosen(c);
-            require(got.equals("handheld")||got.equals("mobile"),"view has no named fallback");
-            if(valid)require(got.equals(source.substring(6)),"valid view was ignored");
+            require(got.equals("handheld"),"the one view is handheld, an old mobile choice included");
+            // A valid stored choice is read and left as it is (a junk or missing one gets "handheld" written).
+            if(valid)require(new String(Files.readAllBytes(new File(c.getFilesDir(),"view").toPath()),"UTF-8").trim().equals(source.substring(6)),"valid view file was overwritten");
         }else if(source.equals("game-stage")||source.equals("game-set-stage")){
             stage(c,input,source,valid,label);
         }else if(source.startsWith("game-copy-")){

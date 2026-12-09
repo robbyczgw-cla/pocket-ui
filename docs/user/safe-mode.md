@@ -46,9 +46,10 @@ that:
 | Choice | What it does |
 |---|---|
 | **Restart normally** | Launches pocket-ui normally. If it crashes again, safe mode returns. |
+| **Start with the standard look** | Appears when your layout is Easy. Switches the layout to Shelf, keeps everything else (settings, favourites, history), and starts normally. You can pick Easy again in Settings › Look › Layout. |
 | **Use previous version** | Appears when a prior working version exists (version number in brackets). Switches back to it and boots normally, keeping your settings and games. |
 | **Reset pocket-ui settings…** | Confirms first, then moves your settings, layout, Curator data, favourites, play history, covers and downloaded extras aside into `/storage/.config/pocket-ui.rescue-<date>`. Nothing is deleted. Games, saves, logs and File sharing / remote passwords stay intact (File sharing turns off). Pick Restart normally afterwards for a clean first-start setup. |
-| **Open EmulationStation…** | Opens ROCKNIX's built-in menu after the warning below. |
+| **Open ROCKNIX's menu…** | Opens ROCKNIX's built-in menu after the warning below. |
 | **Power off** | Shuts down your Pocket. |
 
 Navigate with the D-pad and A, or tap a row; B cancels any confirmation. Safe mode always matches your handheld's printed
@@ -58,6 +59,21 @@ face buttons (A bottom / B right on Odin 2 Mini and Portal, A right / B bottom e
 If safe mode still appears even after resetting settings, grab the files listed under
 [What to send when something crashes](troubleshooting.md#what-to-send-when-something-crashes).
 
+## A ROCKNIX version pocket-ui doesn't support yet
+
+ROCKNIX releases after 20261202 use a new display system (KWin) that pocket-ui doesn't work with yet. If ROCKNIX gets
+updated on a card where you added pocket-ui yourself, pocket-ui shows a short page instead of the shelf: "This ROCKNIX
+version isn't supported yet. Your games and saves are safe."
+
+| Choice | What it does |
+|---|---|
+| **Open ROCKNIX's menu** | Opens ROCKNIX's own menu right away (no warning first), so you can keep playing. The page comes back at the next start. |
+| **Power off** | Shuts down your Pocket. |
+
+pocket-ui runs on ROCKNIX 20261202 and on the pocket-ui OS SD card ([Getting started](getting-started.md)). The pocket-ui
+OS SD card isn't affected: it never installs ROCKNIX's own updates. The installer refuses a ROCKNIX release with KWin and
+says so.
+
 ## Opening ROCKNIX's own menu
 
 ROCKNIX's original menu stays installed as an emergency exit whenever you need it:
@@ -66,7 +82,7 @@ ROCKNIX's original menu stays installed as an emergency exit whenever you need i
   pocket-ui**, **Report a problem** (saves a diagnostic bundle; see [Report a problem](troubleshooting.md#report-a-problem))
   or **Open EmulationStation**.
 - Settings → Help & tools → **About** → **Open EmulationStation…**.
-- Inside safe mode: **Open EmulationStation…**.
+- Inside safe mode: **Open ROCKNIX's menu…**.
 
 Each time, pocket-ui warns you what to avoid there with **Cancel** highlighted by default so an accidental A press won't
 launch it.

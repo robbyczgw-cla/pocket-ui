@@ -345,6 +345,34 @@ fn a_download_lands_whole_in_one_step() {
     assert_eq!(std::fs::read(&dest).unwrap(), b"MINE");
 }
 
+/// Whether a download put RomM's game in place (the save sync before a first start trusts only that): yes after a whole
+/// transfer, no when the game was there already, and no when a file appeared at its place during the transfer (it is never
+/// replaced, and is no proof of RomM's game).
+#[test]
+fn a_download_says_whether_it_put_romms_game_in_place() {
+    struct Appears<'a>(&'a Fake, std::path::PathBuf);
+    impl Net for Appears<'_> {
+        fn call(&self, method: &str, url: &str, token: Option<&str>, json: Option<&str>) -> Answer {
+            self.0.call(method, url, token, json)
+        }
+        fn fetch(&self, url: &str, token: &str, part: &Path, size: u64, stop: &AtomicBool, progress: &(dyn Fn(u64) + Sync)) -> Fetched {
+            std::fs::write(&self.1, b"PATCHED").unwrap();
+            self.0.fetch(url, token, part, size, stop, progress)
+        }
+    }
+    let dir = TestDir::new("romm-installed");
+    let roms = dir.join("roms");
+    let cat = fetch_catalog(&server(), S, "t", &systems(&roms), &AtomicBool::new(false)).unwrap();
+    let e = cat.games.iter().find(|e| e.id == 20).unwrap();
+    let dest = e.path_in(&roms.join("gba"));
+    assert_eq!(download_installed(&server(), S, "t", e, &dest, &Progress::default()), Ok(true));
+    assert_eq!(download_installed(&server(), S, "t", e, &dest, &Progress::default()), Ok(false), "there already");
+    std::fs::remove_file(&dest).unwrap();
+    let fake = server();
+    assert_eq!(download_installed(&Appears(&fake, dest.clone()), S, "t", e, &dest, &Progress::default()), Ok(false), "appeared meanwhile");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"PATCHED", "never replaced");
+}
+
 #[test]
 fn a_broken_off_download_goes_on_from_where_it_stopped() {
     let dir = TestDir::new("romm-resume");

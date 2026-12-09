@@ -1,10 +1,10 @@
 #!/bin/sh
 # Builds the ready-to-flash SD card images of a family that boots ROCKNIX's own way (docs/SD-IMAGE.md, "H700" and
-# "SM8550", "RK3566", "RK3326"), one per model: build/image-<family>/pocket-ui-<version>-<model>.img.xz, the notes (.txt) and SHA256SUMS.
+# "SM8550", "RK3566", "RK3326", "RK3576"), one per model: build/image-<family>/pocket-ui-<version>-<model>.img.xz, the notes (.txt) and SHA256SUMS.
 # A new family is a block of pins in scripts/image/pins.sh, its notes (deploy/image/README-<family>.txt.in,
 # SOURCE-OFFER-<family>.txt.in, firmware-licences-<family>/) and its boot checks in scripts/image/check-h700.sh.
 #
-#   scripts/make-image-family.sh --family H700|SM8550|SM4450|RK3566|RK3326 [--version V] [--bin-dir DIR] [--models "m1 m2"] [--source TEXT]
+#   scripts/make-image-family.sh --family H700|SM8550|SM4450|RK3566|RK3326|RK3576 [--version V] [--bin-dir DIR] [--models "m1 m2"] [--source TEXT]
 #                              [--release-url URL] [--out DIR] [--keep-work] [--no-check] [--authorized-keys FILE]
 #     --family       the block of pins (pins.sh <FAMILY>_*)
 #     --version      pocket-ui version (default: Cargo.toml); the binaries are built with POCKETUI_VERSION=V
@@ -22,7 +22,7 @@
 #     --authorized-keys  public SSH keys (one per line) for the RK3326 device-test card (pins.sh is_devtest); needed for it, refused
 #                    for any other card, never stored in the repository
 #
-# Starts from the family's official ROCKNIX image (20261001; the RK3566's 20261101), downloaded once into
+# Starts from the family's official ROCKNIX image (20261001; the RK3566's and RK3576's 20261101), downloaded once into
 # downloads/rocknix-<tag>-<family>/ of the main checkout, or ROCKNIX_CACHE; sha256 pinned in scripts/image/pins.sh. It only
 # adds files: two initramfs hooks (deploy/image/), the notes, the source offer and the licence texts (pocket-ui-info/),
 # pocket-ui on STORAGE, on the H700 dtb.img (the model's device tree); on the RK3566 extlinux.conf names the model's tree (a
@@ -80,7 +80,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-case $FAMILY in H700 | SM8550 | SM4450 | RK3566 | RK3326) ;; *) echo "--family must be H700, SM8550, SM4450, RK3566 or RK3326, not '$FAMILY'" >&2; exit 2 ;; esac
+case $FAMILY in H700 | SM8550 | SM4450 | RK3566 | RK3326 | RK3576) ;; *) echo "--family must be H700, SM8550, SM4450, RK3566, RK3326 or RK3576, not '$FAMILY'" >&2; exit 2 ;; esac
 if [ -n "$HAKUX_DIR" ] && [ "$FAMILY" != SM8550 ]; then
   echo "--hakux is only for Xbox-capable families (SM8550; not $FAMILY)" >&2; exit 2
 fi

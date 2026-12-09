@@ -100,7 +100,7 @@ All times in milliseconds, lower is better. Each pass measures every number seve
 | `open.card`, `open.card_first`, `close.card` | X on the first `--systems` game until its card/box; the first open per process separately (cold image cache); B until the list |
 | `close.pause_menu` | Continue until pocket-ui commits its frame behind the game. This measures the UI hand-off, not a new core frame or the compositor revealing it |
 | `open.settings` | START on the shelf until the first Settings frame (5 per pass) |
-| `open.switcher` | SELECT on the shelf until the first frame of the game switcher (5 per pass) |
+| `open.switcher` | SELECT held on the shelf until the first frame of the game switcher, counted from the moment the press counts as held (500 ms; a SELECT tap opens the search) (5 per pass) |
 | `open.pause_menu` | HOME in a game until the first frame of the pause menu. Includes pausing pocket-core (pocket-ui waits for its `paused`) and raising pocket-ui's window; for pocket-core the picture of the game comes after this frame (the `step menu: picture in` of `phases`) |
 | `open.pause_menu_again` | The same after Continue and a second of play, in the first game of each cycle: the pause menu as it opens in play, after pocket-ui's window was moved behind the game once (the first menu after a start never was) |
 | `open.switcher_game` | SELECT in the pause menu until the first frame of the switcher |

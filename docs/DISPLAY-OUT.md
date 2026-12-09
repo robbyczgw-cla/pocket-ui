@@ -76,7 +76,8 @@ On plug-in:
 2. **1920x1080 at 60 Hz** (`display_out::choose_mode`). The design is 1080 lines high, so pages are drawn 1:1; a 4K TV
    doubles it exactly (its own scaler); games get whole-number scales to 1080; 60 Hz matches the consoles. 4K is no
    option on two lanes (30 Hz) and would cost four times the painting. Without a 1080p mode: the largest landscape
-   mode up to 1080 lines at ~60 Hz (a 1366x768 monitor), then 50 Hz.
+   mode up to 1080 lines at ~60 Hz (a 1366x768 monitor), then 50 Hz. The small chips ask for 1280x720 instead
+   (`choose_mode_for`, see the H700 section).
 3. **A short note on the shelf**: "Showing on the TV" (and "Back on the built-in screen" on unplug). Not over a game.
 4. **Touch off** while on the TV.
 5. **Sound to the TV**, except: headphones in the jack, Bluetooth headphones connected, or a monitor without speakers
@@ -100,7 +101,8 @@ planned. The status of the TV is better on the TV.
 **16:9 layouts.** The shelf, lists and menus need nothing for 1920x1080 (snapshots). `display_out::ui_fit` says how
 other sizes would fit: 1080 lines and more → the largest whole scale (3840x2160 → 1920x1080 doubled, 2560x1440 → 1:1
 with more room); fewer lines (720p) → the 1080-line design scaled down (canvas 1920x1080 at 2/3). Only the 1:1 case is
-wired: TV mode asks for 1080p, which nearly every TV and monitor takes.
+wired: TV mode asks for 1080p, which nearly every TV and monitor takes (the small chips
+ask for 720p, see the H700 section).
 
 **Sleep.** Today light sleep turns down the panel's backlight, which does nothing to a TV: the paused game stays on
 the TV. Deep sleep suspends with the DP link up, which nobody has tried on SM8250 (PR #3080 saw trouble on the Odin 2).
@@ -127,13 +129,13 @@ theirs is changed by TV mode.
 | Piece | Where | Notes |
 |---|---|---|
 | Outputs, the TV, the panel | `src/display_out.rs` (`parse_outputs`, `Screens`, `is_external`, `is_panel`) | `DP-*`, `HDMI-*`, `DisplayPort-*` are external; Retroid's dual-screen add-on (Lontium bridge) is not a TV |
-| Mode choice | `choose_mode` | 1080p 60 Hz first (60.000 over 59.94), never above 1080 lines unless nothing else is listed |
+| Mode choice | `choose_mode`, `choose_mode_for`, `tv_lines_for` | 1080p 60 Hz first (60.000 over 59.94), never above 1080 lines unless nothing else is listed; 720p 60 Hz on the small chips (`Model::small_chip`) when the TV lists it |
 | The repairs | `plan`, `Action` | Empty unless a TV is or was there: a panel-only Pocket never gets a command (a dark panel from sleep included) |
 | The watcher | `display_out::watch` (thread `display-out`), started after the first frame (`app_display_out.rs`) | One `GET_OUTPUTS` at the start, then asleep on sway's socket (`SUBSCRIBE ["output"]`); a burst of events is one change (`DEBOUNCE` 250 ms); a new TV gets `SETTLE` (2.5 s) for ROCKNIX; reconnects with a growing pause if sway goes away. Nothing on the UI thread but storing `App::tv` |
 | Touch off on the TV | `App::touch_event` (`app_touch.rs`) | |
 | Notes on the shelf | `App::display_changed`, `change_message` | German in `assets/i18n/de.tsv` |
 | Sound decision | `sound_route`, `profile_change` | Tested, **not wired** (phase 2) |
-| Layout for other sizes | `ui_fit` | Tested, only the 1:1 case is in use. On a 1080p TV the Shelf look and search are painted in a 1440 px column in the middle, Settings in a 1800 px one with larger type and rows, as on the Pocket 5 ([DEVICES.md](DEVICES.md#layouts)) |
+| Layout for other sizes | `ui_fit` | Tested, only the 1:1 case is in use. On a 1080p TV the Shelf look fills the whole width (`app_column::shelf_fills_width`), the search is painted in a 1440 px column in the middle, Settings in a 1800 px one with larger type and rows, as on the Pocket 5 ([DEVICES.md](DEVICES.md#layouts)) |
 | Snapshot at TV size | `POCKETUI_SNAPSHOT_SIZE=1920x1080 pocket-ui --snapshot …` | |
 | A TV in a test sway | `POCKETUI_TV_OUTPUT=HEADLESS-2` treats that output as external (with `swaymsg create_output` in a headless sway) | |
 
@@ -222,6 +224,45 @@ does the pad work in pocket-ui and in a game, does USB 3 enumerate (`lsusb -t`)?
 
 **9. After the run:** `scripts/verify-device.sh` as after every deploy, and send the `display:` lines, the `dmesg`
 excerpts and photos of the TV.
+
+## Anbernic H700 handhelds (HDMI)
+
+Every H700 device tree in ROCKNIX 20261001 (RG35XX Plus, H, SP, 2024 and Pro, RG28XX, RG34XX, RG40XX H and V, RG CubeXX)
+includes the RG35XX 2024's `hdmi-connector`, driven by the H616 display pipeline patches (`0002-rg35xx-enable-HDMI-LCD`:
+TCON TV, the HDMI PHY, mixer 1). ROCKNIX's patch `0155-sun4i-set-rgb-connector-as-DSI` names the RGB panel `DSI-1`, so
+`is_panel` and ROCKNIX's `output_monitor` both see it as the panel; the TV is `HDMI-A-1`.
+
+**What ROCKNIX does on plug-in, with pocket-ui running:** `output_monitor` disables `DSI-1`, sets `HDMI-A-1` to
+1920x1080 at 60 Hz and asks for the sound card's "HDMI" profile. The H700 has no such profile, so it restarts
+WirePlumber and waits up to 10 s for one (nothing comes). `hdmi_sense` (udev) looks for a PipeWire sink with `hdmi` in
+its name, finds none and keeps the codec as the default sink. `handle-hdmi-hotplug` (`hdmi-hotplug.path`, enabled only
+on H700) acts only while EmulationStation runs. A TV plugged in at boot: `111-sway-init` writes
+`output DSI-1 disable` and `output HDMI-A-1 mode 1920x1080@60Hz`. There is no `workspace 1 output` rule for
+`HDMI-A-1` (only for `DP-1`); the watcher's `WorkspaceTo` covers that.
+
+**Sound:** the H700's HDMI sound path goes through the H616 audio hub (AHUB), which mainline Linux has no driver for.
+ROCKNIX carried one (`0203-sound-soc-Add-sunxi_v2-for-h616-ahub.patch`, from minimyth2, PR #1584) and
+renamed it to `.disabled` in its Linux 6.19.5 update (`1ef561038`); it is still disabled on `next`. The
+device tree nodes (`0204-dts-Enable-hdmi-sound.patch`) are there, without a driver. So `/proc/asound/cards` lists only
+the codec, and no setting in pocket-ui can send sound to the TV. `display_out::tv_sound` reads that list and the
+shelf's note says the sound stays on the handheld. minimyth2 keeps the driver current (Linux 7.3:
+`2410-sound-soc-sunxi-add-codec-driver-for-h616`, `2411-sound-soc-add-sunxi_v2-for-h616-ahub`,
+`2415-clk-sunxi-ng-ccu-hack-fix-too-slow-hdmi-audio`, `2501-arm64-dtsi-allwinner-h616-Add-hdmi-audio`): bringing HDMI
+sound back is a kernel change for the H700 image. With such a kernel the card is named `HDMI`, `tv_sound` turns true,
+and `hdmi_sense` makes its sink the default on plug and the codec again on unplug.
+
+**Picture:** 1280x720 at 60 Hz (`tv_lines_for`, `choose_mode_for`; the same for the RK3566 and RK3326 handhelds,
+`Model::small_chip`). pocket-ui paints in software and lays a 640x480 panel out at 1280x960 (`scaled_layout`), so
+1280x720 (0.92 Mpx) costs no more than the panel; 1920x1080 would be 2.07 Mpx, 1.7 times as much, on an A53. Games
+scale by whole numbers to it (`video::tests::on_a_720p_tv_…`). A TV without 720p in its list gets `choose_mode`'s
+choice. The watcher asks for 720p after `SETTLE`, so a TV plugged in while running syncs twice (ROCKNIX's 1080p, then
+720p); it asks once per plug-in, so a TV that lists 720p but refuses it stays at 1080p instead of being asked at every
+event. The sound note comes again after that second sync (`change_message`), as the first may have shown on a blank TV.
+
+**The shelf on a TV:** the Shelf look fills the whole 16:9 picture on every handheld while the picture is on a TV
+(`app_column::shelf_fills_width`, `type_scale::external_output`); before, Linux painted it in the 1440 px column of a
+1920 px screen, which on a TV looked like a 4:3 picture with black bars. `POCKETUI_SNAPSHOT_TV=1` (or `speaker`:
+a TV without sound) paints a snapshot as on a TV; `tests/shelf_end.rs` checks the RG40XX V at 720p and 1080p.
 
 ## Risks and open questions
 

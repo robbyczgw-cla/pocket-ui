@@ -125,10 +125,28 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
   git -C "$src" submodule foreach -q --recursive "git reset -q --hard; git clean -fdxq" >/dev/null 2>&1 || true
   git -C "$src" reset -q --hard
   echo "== $id $commit"
+  # DSperate v4.4.1 (the wrapper's submodule still points at 3.3.0, 99618eb): its GPU 3D raster (Vulkan, dlopened, else OpenGL ES
+  # at 1x) behind the wrapper's 3D resolution option (dsperate/vk-nx.patch: the 3D layer at Nx merged with the 2D layers on the CPU,
+  # an ordinary Nx software frame for pocket-core; Options → Picture → Resolution, render_scale). Its states are format 4 like
+  # 3.3.0's, so the players' DSperate moments load (Retroid Mini V2, 07.12.2026).
   if [ "$id" = dsperate ]; then
-    [ "$(git -C "$src/DSperate" rev-parse HEAD)" = 99618eb956c66083618395dbae9bb5cbf0241d16 ] || { echo "DSperate engine pin differs" >&2; exit 1; }
-    git -C "$src" apply "$(cd "$(dirname "$0")" && pwd)/dsperate/portability.patch"
-    git -C "$src" apply "$(cd "$(dirname "$0")" && pwd)/dsperate/libretro.patch"
+    git -C "$src/DSperate" fetch -q --depth 1 https://github.com/beebono/DSperate 286f72107917b5842ee2e8d4da7ed80c0a4fec2b
+    git -C "$src/DSperate" checkout -q --detach FETCH_HEAD
+    [ "$(git -C "$src/DSperate" rev-parse HEAD)" = 286f72107917b5842ee2e8d4da7ed80c0a4fec2b ] || { echo "DSperate engine pin differs" >&2; exit 1; }
+    for p in portability libretro vk-nx; do git -C "$src" apply "$(cd "$(dirname "$0")" && pwd)/dsperate/$p.patch"; done
+    # The factor a start really gets (tested on its own, tests/dsperate_gpu_scale.rs); vk-nx.patch includes it.
+    cp "$(cd "$(dirname "$0")" && pwd)/dsperate/gpu_scale.h" "$src/src/gpu_scale.h"
+    # The Vulkan headers (Apache-2.0/MIT, compile-time only; nothing links against libvulkan), pinned, in the tree with their
+    # licence. Both are added to the index: the corresponding source (brick-core-source.py) takes tracked files only.
+    if [ ! -f "$WORK/vulkan-headers/.done" ]; then
+      rm -rf "$WORK/vulkan-headers"; git init -q "$WORK/vulkan-headers"
+      git -C "$WORK/vulkan-headers" fetch -q --depth 1 https://github.com/KhronosGroup/Vulkan-Headers 6802bb4733b63ed5efd3adb308a6c885ef180ea1   # vulkan-sdk-1.4.363.0
+      git -C "$WORK/vulkan-headers" checkout -q --detach FETCH_HEAD; touch "$WORK/vulkan-headers/.done"
+    fi
+    mkdir -p "$src/third_party/vulkan-headers/include"
+    cp -R "$WORK/vulkan-headers/include/vulkan" "$WORK/vulkan-headers/include/vk_video" "$src/third_party/vulkan-headers/include/"
+    cp -R "$WORK/vulkan-headers/LICENSE.md" "$WORK/vulkan-headers/LICENSES" "$src/third_party/vulkan-headers/"
+    git -C "$src" add -f src/gpu_scale.h third_party/vulkan-headers
   fi
   # The 3D cores: their source is taken here, before the build (cmake edits the tree; ppsspp's ffmpeg is cut to linux/aarch64); the others'
   # after it (brick-core-source.py, with what CMake and ScummVM fetch).
@@ -205,7 +223,7 @@ echo "$CORES" | while IFS='|' read -r id repo commit dir mk so; do
   if [[ "$mk" = cmake-* ]]; then
     CARGS=(); CXX_EXTRA=
     case $id in
-      dsperate) CARGS=("-DCMAKE_C_COMPILER_AR=$BIN/ar" "-DCMAKE_CXX_COMPILER_AR=$BIN/ar" "-DCMAKE_C_COMPILER_RANLIB=$BIN/ranlib" "-DCMAKE_CXX_COMPILER_RANLIB=$BIN/ranlib"); CXX_EXTRA="-D__builtin___clear_cache=brick_clear_cache -include $(cd "$(dirname "$0")" && pwd)/brick-clear-cache.h";;
+      dsperate) CARGS=("-DDSPERATE_VULKAN_INCLUDE=$src/third_party/vulkan-headers/include" "-DCMAKE_C_COMPILER_AR=$BIN/ar" "-DCMAKE_CXX_COMPILER_AR=$BIN/ar" "-DCMAKE_C_COMPILER_RANLIB=$BIN/ranlib" "-DCMAKE_CXX_COMPILER_RANLIB=$BIN/ranlib"); CXX_EXTRA="-D__builtin___clear_cache=brick_clear_cache -include $(cd "$(dirname "$0")" && pwd)/brick-clear-cache.h";;
       # The recompiler on, no SDL app (it would need the Armulators submodule), no test programs (EXCLUDE_FROM_ALL anyway).
       armgba) CARGS=(-DARMGBA_JIT=ON -DARMGBA_SDL=OFF "-DCMAKE_C_COMPILER_AR=$BIN/ar" "-DCMAKE_C_COMPILER_RANLIB=$BIN/ranlib");;
       tic80) CARGS=(-DBUILD_LIBRETRO=ON -DBUILD_SDL=OFF -DBUILD_EDITORS=OFF -DBUILD_PLAYER=OFF -DBUILD_TOOLS=OFF -DBUILD_STATIC=ON);;

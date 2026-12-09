@@ -271,7 +271,7 @@ impl Failed {
 }
 
 /// Android's player and launcher are two processes: at Save & quit the player leaves the game's last picture and where
-/// it stood for the launcher's way back (`android/src/eject.rs`), in `last-picture.json` beside the saves. The picture
+/// it stood for the launcher's way back (the Mobile view, until 0.9), in `last-picture.json` beside the saves. The picture
 /// is the preview the auto state was written with (`slots::preview_path`), nothing is drawn or copied for it.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LastPicture {

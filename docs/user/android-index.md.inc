@@ -9,9 +9,10 @@ This guide is in English; the menus themselves can be German, Spanish, Portugues
 
 ## Your games
 
-- **Where they go:** put your games in a folder called `ROMs` on internal storage or a memory card, with one subfolder per console (such as `ROMs/gba` or `ROMs/psx`). pocket-ui scans every `ROMs` folder it finds and leaves your files untouched. Any card format works (exFAT, FAT32, ext4 or NTFS). If a memory card was set up by another operating system on your handheld (with its own settings folder beside the games), pocket-ui leaves it alone and won't scan it automatically. If a card has no readable games, first-time setup lets you know and offers any games folder it finds on **Your games**.
+- **Where they go:** put your games in a folder called `ROMs` on internal storage or a memory card, with one subfolder per console (such as `ROMs/gba` or `ROMs/psx`). pocket-ui scans every `ROMs` folder it finds and leaves your files untouched. Any card format works (exFAT, FAT32, ext4 or NTFS). If a memory card was set up by another operating system on your handheld (with its own settings folder beside the games), pocket-ui leaves it alone and won't scan it automatically. If a card has no readable games, first-time setup lets you know and offers any games folder it finds on **Your games**, plus **Pick a folder…** for one of your own.
 - **BIOS files:** drop BIOS files into `ROMs/bios`. Dreamcast's `dc_boot.bin` and `dc_flash.bin` also work in `ROMs/bios/dc`, matching common handheld layouts. Game Boy boot-screen files (`gb_bios.bin`, `gbc_bios.bin`, `gba_bios.bin`) go in `ROMs/bios` as well.
-- **File access:** pocket-ui needs Android's "All files access" permission to read your `ROMs` folders. Until granted, a prompt explains why: press **A** to open Android's permission screen, or **X** to switch to Mobile view and pick a single folder instead (you can also tap either button at the bottom). Update prompts wait until this screen closes, and the prompt disappears as soon as access is granted.
+- **File access:** pocket-ui needs Android's "All files access" permission to find your `ROMs` folders by itself. Until granted, a prompt explains why: press **A** to open Android's permission screen, or **X** to open Android's folder picker and pick your games folder instead (you can also tap either button at the bottom). Update prompts wait until this screen closes, and the prompt disappears as soon as access is granted or a folder is picked.
+- **Another folder:** Settings → Games → **Add games**, then **Pick a folder…**, opens Android's folder picker any time for a games folder pocket-ui doesn't find by itself. Its games stay on your shelf after a restart (see Picked folders below).
 - **Missing games?** Open Settings → Games → **Game check** to see which files can't start and why, or check Settings → Games → **Add games** for the exact folder names.
 
 ## The buttons
@@ -24,16 +25,29 @@ This guide is in English; the menus themselves can be German, Spanish, Portugues
 | X | Open the game card (facts, play status and notes). |
 | Y | Star or unstar a game for Favourites. |
 | START | Open Settings. |
-| SELECT | Open Recent games. |
-| HOME | Quick settings on the shelf (brightness and volume), or the pause menu in a game. |
+| SELECT | Search your games. Hold it for Recent games. |
+| HOME | Quick settings on the shelf (brightness, volume and **All apps**, every app on your handheld), or the pause menu in a game. |
 
 A and B follow your handheld's own controller style (for example on Odin, Xbox style places A at the bottom while Odin style places A on the right). Inside games, the right face button always maps to the console's A button.
 
 The volume buttons adjust volume everywhere using pocket-ui's own level bar at the top instead of Android's panel. Hold HOME or START and press a volume button to adjust screen brightness; the shelf remembers the brightness level you set.
 
-## Handheld or Mobile
+## Picked folders
 
-You are using the **Handheld view**, designed for built-in controls. Open Settings → System → **View** to switch to the **Mobile view** with touch-friendly phone pages. Both views share the same games, saves and play time, so your progress carries straight over between them.
+With access to all files allowed, pocket-ui reads a picked `ROMs` folder (one folder per system inside) in place. Without
+that access, or for a folder laid out another way (one system's folder, games loose in a folder), pocket-ui reads the
+folder through Android and sorts each game onto its system's shelf by its folder or file type: the games show up and play the same, but a big game or a disc game is copied into the
+app's own storage the first time you start it (a bar with **Cancel** shows; later starts are quick). **Game check** can't
+check those files, and syncing saves between your handhelds leaves those games out. A folder read through Android stays
+read that way. If Android stops letting pocket-ui read a folder (a memory card taken out, for example), pick it again.
+
+## Coming from the Mobile view
+
+pocket-ui for Android has one view, made for handhelds with a built-in pad or a controller; the hints at the bottom can
+be tapped too. If you used the touch-first Mobile view of earlier versions, the update
+opens here with your games folder, your choices (language, light or dark, look, colours, letters, text size, button
+symbols, motion, Cozy extras), favourites, case stickers, play history, saves and save states, your emulator app choices
+(Settings → Games → **Emulators**) and your Android games. Covers come back by the game's name. There is nothing to do.
 
 ## Pages
 

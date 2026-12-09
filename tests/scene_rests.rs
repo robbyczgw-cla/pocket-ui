@@ -261,7 +261,8 @@ fn every_photo_in_the_album_lies_on_its_case() {
 /// boxes): every case in its box at every selection and through its way up out of it, the shelf's games picked to make
 /// room, and swaps with the first, middle and last game of the shelf and onto a free place, twenty moments each, from three
 /// places of the crate. A case rests on its box's floor or on the shelf's board, a box on the floor; only the case in
-/// the hand on its way, and the selected or picked one lifted, are exempt.
+/// the hand on its way, and the selected or picked one lifted, are exempt. At rest a box is whole on the screen or not in
+/// the picture, never cut by its edge.
 ///
 /// Found by it while the crate was built (18.11.): the case going into a box landed before its neighbours had made room
 /// (inside the next one), and out-of-view boxes stood on no floor.
@@ -284,6 +285,78 @@ fn nothing_in_the_crate_floats_or_stands_inside_another_nor_while_two_games_swap
     }
     drop(stub);
     assert!(wrong.is_empty(), "{} faults:\n{}", wrong.len(), wrong.iter().take(60).cloned().collect::<Vec<_>>().join("\n"));
+}
+
+/// Shelf space's crate on a library of four consoles of seven games each (Game Boy Advance, Super Nintendo,
+/// PlayStation, Mega Drive) beside ten Nintendo 64 games on the shelf, with each of its 28 games selected in turn
+/// (`crate:0:boxes`, the boxes the painter drew): at 1280x720 all four boxes stand whole on the screen; on the other
+/// handheld sizes every box painted at rest is whole but for the last one peeking in from the right end, no two stand
+/// in each other, and with more boxes to the right they cover at least three fifths of the view's floor.
+#[test]
+fn the_crates_boxes_stand_whole_on_the_screen() {
+    let _guard = tempfile::tempdir().unwrap();
+    let tmp = _guard.path().to_path_buf();
+    let stub = wayland(&tmp);
+    let (roms, data) = (tmp.join("crate-lib/roms"), tmp.join("crate-lib/data"));
+    std::fs::create_dir_all(&data).unwrap();
+    let mut cfg = vec!["<systemList>".to_string()];
+    let mut recents = Vec::new();
+    for (id, full, ext, games) in [("gba", "Game Boy Advance", ".gba", 7), ("snes", "Super Nintendo", ".sfc", 7), ("psx", "PlayStation", ".chd", 7), ("megadrive", "Mega Drive", ".md", 7), ("n64", "Nintendo 64", ".z64", 10)] {
+        let d = roms.join(id);
+        std::fs::create_dir_all(&d).unwrap();
+        cfg.push(format!("  <system><name>{id}</name><fullname>{full}</fullname><path>{}</path><extension>{ext}</extension></system>", d.display()));
+        for i in 0..games {
+            let name = format!("{full} Story {i:02} (USA)");
+            let path = d.join(format!("{name}{ext}"));
+            std::fs::write(&path, b"\0").unwrap();
+            if id == "n64" {
+                recents.push(serde_json::json!({"system": id, "name": name, "path": path, "last_played": 1_794_139_200 - 3600 * (2 + i as i64), "play_secs": 3600}));
+            }
+        }
+    }
+    cfg.push("</systemList>".into());
+    let cfg_file = tmp.join("crate-lib/es_systems.cfg");
+    std::fs::write(&cfg_file, cfg.join("\n") + "\n").unwrap();
+    std::fs::write(data.join("recents.json"), serde_json::Value::Array(recents).to_string()).unwrap();
+    std::fs::write(data.join("settings.json"), serde_json::json!({"onboarded": true, "theme": "shelf"}).to_string()).unwrap();
+    let mut wrong = Vec::new();
+    for size in ["1280x720", "1024x768", "640x480", "720x720", "1240x1080"] {
+        let png = tmp.join(format!("crate-boxes-{size}.png"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+        if let Some(s) = &stub {
+            cmd.env("WAYLAND_DISPLAY", &s.1);
+        }
+        let out = cmd
+            .args(["--snapshot", "crate:0:boxes", png.to_str().unwrap()])
+            .env("POCKETUI_MOCK", "1")
+            .env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+            .env("POCKETUI_LANG", "en")
+            .env("POCKETUI_TEXT_SIZE", "normal")
+            .env("POCKETUI_SNAPSHOT_SIZE", size)
+            .env("POCKETUI_SNAPSHOT_SHELF_SPACE", "10")
+            .env("POCKETUI_ES_SYSTEMS", &cfg_file)
+            .env("POCKETUI_DATA", &data)
+            .output()
+            .expect("run pocket-ui");
+        assert!(out.status.success(), "crate at {size}: {}", String::from_utf8_lossy(&out.stderr));
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let lines: Vec<&str> = stdout.lines().filter(|l| l.starts_with("crate boxes ")).collect();
+        assert_eq!(lines.len(), 28, "crate at {size}: one line for each game in the crate:\n{stdout}");
+        for l in lines {
+            let v = |k: &str| l.split_whitespace().find_map(|w| w.strip_prefix(k)?.strip_prefix('=')).and_then(|v| v.parse::<usize>().ok()).unwrap_or_else(|| panic!("crate at {size}: no {k} in \"{l}\""));
+            if v("cut") > 0 || v("overlap") > 0 || v("painted") == 0 {
+                wrong.push(format!("crate at {size}: {l}"));
+            }
+            if v("rest") == 1 && v("more") == 1 && v("cover") < 60 {
+                wrong.push(format!("crate at {size}, more boxes to the right, yet the floor is mostly bare: {l}"));
+            }
+            if size == "1280x720" && (v("painted"), v("of"), v("peek")) != (4, 4, 0) {
+                wrong.push(format!("crate at {size}, not all four boxes whole on the screen: {l}"));
+            }
+        }
+    }
+    drop(stub);
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// Shelf space's crate on Home in the Shelf look stands on the board as a cardboard box, not as one more case among the

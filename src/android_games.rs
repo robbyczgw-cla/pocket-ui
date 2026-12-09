@@ -1,6 +1,6 @@
-//! The Android games: apps the player calls games, on a shelf of their own, in both of Android's views. One list, one file:
-//! `android_games` in the Mobile view's `launcher.json` (package → its name when it was marked). The Mobile view marks them in
-//! its drawer under the shelf (`android/src/apps_page.rs`, its shelf "Android"); the handheld view on Settings › Games › Ports &
+//! The Android games: apps the player calls games, on a shelf of their own, in the handheld view. One list, one file:
+//! `android_games` in `launcher.json` (package → its name when it was marked; the Mobile view before 0.9.1 kept the same list),
+//! marked on Settings › Games › Ports &
 //! apps (`app_android_games.rs`), where they stand as the system `android`, the shelf "Ports & apps": one small file per game
 //! in a folder of the view's own (`write_folder`), named in a gamelist with a case front made from the app's icon or banner
 //! (`case_front`). In the handheld view an app Android files under games (ports, recompilations, store games) stands there by

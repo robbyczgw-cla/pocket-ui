@@ -98,7 +98,7 @@ impl Corner {
     }
 
     /// Where each part starts when the corner ends at `right`, and the corner's left edge (`right` when it is
-    /// empty). `width` measures a text; the Wi-Fi symbol is `wifi_width(PX)` wide.
+    /// empty). `width` measures a text; the Wi-Fi symbol is `wifi_width` of the size `PX` is painted at.
     pub fn layout(&self, right: i32, width: impl FnMut(&str) -> i32) -> (Vec<(Part<'_>, i32)>, i32) {
         self.layout_at(right, PX, width)
     }
@@ -114,7 +114,9 @@ impl Corner {
             }
             x -= match part {
                 Part::Text(s) => width(s),
-                Part::Wifi => wifi_width(px),
+                // The symbol at the size its type is painted at (`type_scale::px`: Large, a screen's density), as the clock
+                // and the battery beside it: at the design's size it stayed small with Large text.
+                Part::Wifi => wifi_width(crate::type_scale::px(px)),
             };
             placed.push((part, x));
         }
@@ -135,7 +137,7 @@ impl Corner {
                 Part::Text(s) => {
                     text.draw(c, Face::Body, px, x, baseline, colour, s);
                 }
-                Part::Wifi => paint_wifi(c, x, baseline, px, colour),
+                Part::Wifi => paint_wifi(c, x, baseline, crate::type_scale::px(px), colour),
             }
         }
         left
@@ -178,7 +180,7 @@ impl Pill {
                 Part::Text(s) => {
                     text.draw(c, Face::Body, px, x, baseline, colour, s);
                 }
-                Part::Wifi => paint_wifi(c, x, baseline, px, colour),
+                Part::Wifi => paint_wifi(c, x, baseline, crate::type_scale::px(px), colour),
             }
         }
         left
@@ -432,9 +434,12 @@ static FORCED_WIFI: AtomicU8 = AtomicU8::new(0);
 pub fn start(notify: impl Fn() + Send + 'static) {
     let net = crate::wifi::net_device();
     let battery = crate::battery::dir();
+    // The sizes the symbol is painted at now (the text size is this thread's, `type_scale`); another size after a change in
+    // Settings is made by the first frame that wants it.
+    let sizes = [crate::type_scale::px(PX), crate::type_scale::px(30)];
     let spawned = std::thread::Builder::new().name("status-corner".into()).spawn(move || {
         // The symbol's pixels for the corner and the pill, before the first frame wants them.
-        prepare_wifi(&[PX, 30]);
+        prepare_wifi(&sizes);
         let mut last = None;
         loop {
             let now = read_with_net(net.as_deref(), &battery);
@@ -582,6 +587,45 @@ mod tests {
 
     /// Android's handheld view showed "100%, lädt" (its label translated "charging" alone, so no table
     /// line matched the whole). The label is English on every platform and reads in the player's language when painted.
+    /// The Wi-Fi symbol stands as large as the clock and the battery beside it, in Large text too: drawn at the design's
+    /// 28 px beside a clock painted at 35 it looked a size too small.
+    #[test]
+    fn the_wifi_symbol_grows_with_the_text_size_as_the_clock_beside_it() {
+        use crate::type_scale::{self, TextSize};
+        let corner = Corner { clock: None, wifi: true, battery: None };
+        let width = |size: TextSize| {
+            type_scale::set(size);
+            let (placed, left) = corner.layout_at(500, PX, widths);
+            assert_eq!(placed, vec![(Part::Wifi, left)]);
+            500 - left
+        };
+        let (normal, large) = (width(TextSize::Normal), width(TextSize::Large));
+        type_scale::set(TextSize::Normal);
+        assert_eq!(normal, wifi_width(PX), "Normal: the design's size");
+        assert_eq!(large, wifi_width(type_scale::grown_in(TextSize::Large, PX)), "Large: the size its type is painted at");
+        assert!(large > normal);
+        // And as painted, in the corner and in the pill: the symbol's ink is as wide as its place.
+        let ink = |size: TextSize, pill: bool| {
+            type_scale::set(size);
+            let (w, h) = (400usize, 160usize);
+            let mut px = vec![0u32; w * h];
+            let mut c = Canvas::new(&mut px, w as u32, h as u32);
+            let mut text = crate::text::Text::builtin();
+            if pill {
+                Pill { right: 380, top: 20, h: 90, px: 30, pad: 20 }.paint(&mut c, &mut text, &corner, 0x000000, 0xffffff);
+            } else {
+                corner.paint(&mut c, &mut text, 380, 120, 0xffffff);
+            }
+            let cols: Vec<usize> = (0..w).filter(|x| (0..h).any(|y| px[y * w + x] & 0xff > 0x80)).collect();
+            cols.last().copied().unwrap_or(0) as i32 - cols.first().copied().unwrap_or(0) as i32
+        };
+        for pill in [false, true] {
+            let (n, l) = (ink(TextSize::Normal, pill), ink(TextSize::Large, pill));
+            assert!(l > n, "pill {pill}: the painted symbol grows with Large ({n} px, Large {l} px)");
+        }
+        type_scale::set(TextSize::Normal);
+    }
+
     #[test]
     fn the_battery_line_reads_in_the_players_language_with_its_space() {
         let label = Battery { percent: 100, charging: true }.label();

@@ -952,71 +952,6 @@ fn settings_paths_on_the_screen_use_the_glossarys_arrow() {
     assert!(bad.is_empty(), "write a Settings path with \"›\":\n{}", bad.join("\n"));
 }
 
-// ---- the Android app's own Settings ---------------------------------------------------------------------------------
-
-/// The rows of the Android app's Settings list: the labels `menu_rows` in android/src/ui.rs gives each `Setting`
-/// (`Setting::PlaysWith => row("Plays with", "")`). Android has one flat list, no categories ("Settings › Plays with"), and a row
-/// can lead to a page of its own ("Settings › Cozy extras › Download now": the part after the row is not checked, as on Linux).
-fn android_settings_rows() -> Vec<String> {
-    let ui = read("android/src/ui.rs");
-    let rows: Vec<String> = ui
-        .lines()
-        .filter_map(|l| {
-            let rest = &l[l.find("=> row(\"")? + 8..];
-            Some(rest[..rest.find('"')?].to_string())
-        })
-        .collect();
-    assert!(rows.len() >= 20 && rows.iter().any(|r| r == "Plays with"), "android/src/ui.rs no longer lists the Settings rows as `=> row(\"…\"`: {rows:?}");
-    rows
-}
-
-/// Everything the Android app's sources spell out, with the string escapes undone: a text of `assets/i18n/*.tsv` whose English
-/// key is in it is an Android text and is checked against [`android_settings_rows`] instead of the Linux categories.
-fn android_source_text() -> String {
-    let mut all = String::new();
-    for e in std::fs::read_dir(root().join("android/src")).unwrap().flatten() {
-        if e.path().extension().is_some_and(|x| x == "rs") {
-            all.push_str(&std::fs::read_to_string(e.path()).unwrap());
-        }
-    }
-    // A line built with concat!(…, pocket_ui::contact_address!(), …) reads as one text on the device (a430e78ab): join it so
-    // the path check finds it as Android's and not as a Linux line.
-    let joined = all.replace("\", pocket_ui::contact_address!(), \"", pocket_ui::CONTACT);
-    joined.replace("\\\"", "\"").replace("\\u{203a}", "\u{203a}")
-}
-
-/// The problems in the Settings paths of one Android line: "Settings › R" (or with an arrow) where R must be a row of Android's
-/// Settings. `rows` are the names in the line's language, `word` is "Settings" or its translation.
-fn android_path_problems(line: &str, word: &str, rows: &[String]) -> Vec<String> {
-    let line = line.replace('\u{2192}', "\u{203a}").replace("**", "");
-    let start = format!("{word} \u{203a} ");
-    let mut out = Vec::new();
-    let mut at = 0;
-    while let Some(i) = line[at..].find(&start) {
-        let rest = &line[at + i + start.len()..];
-        let is_cjk = |c: char| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF);
-        let ok = rows.iter().any(|r| rest.starts_with(r.as_str()) && !rest[r.len()..].chars().next().is_some_and(|c| c.is_alphanumeric() && !is_cjk(c)));
-        if !ok {
-            out.push(format!("{word} \u{203a} {}: not a row of the Android app's Settings (android/src/ui.rs)", rest.chars().take(30).collect::<String>()));
-        }
-        at += i + start.len();
-    }
-    out
-}
-
-/// The check of the Android texts catches a path to a row the Android app does not have, accepts a page below a row, and reads the
-/// rows from the app's own list (so a renamed row turns the Help text red).
-#[test]
-fn an_android_settings_path_names_a_row_of_the_android_list() {
-    let rows = android_settings_rows();
-    assert!(android_path_problems("Settings \u{203a} Plays with: for each system", "Settings", &rows).is_empty());
-    assert!(android_path_problems("PSP is optional. Settings \u{2192} Cozy extras \u{203a} Download now loads it.", "Settings", &rows).is_empty());
-    assert!(android_path_problems("Ajustes \u{203a} Copia de partidas.", "Ajustes", &["Copia de partidas".to_string()]).is_empty());
-    let bad = android_path_problems("Settings \u{203a} Playing \u{203a} Battery, and Settings \u{203a} Save backup", "Settings", &rows);
-    assert_eq!(bad.len(), 1, "Playing is a Linux category, not a row of Android's list: {bad:?}");
-    assert!(android_path_problems("Settings \u{203a} Plays withx", "Settings", &rows).len() == 1, "a row name is matched as whole words");
-}
-
 // ---- every path in Settings names a real category and row ------------------------------------------------------
 
 /// The problems in the Settings paths of one line: "Settings › A › B" (also written with an arrow, with `\u{203a}`
@@ -1220,19 +1155,9 @@ fn every_path_in_settings_names_a_category_and_one_of_its_rows() {
     }
     docs.sort();
     docs.push(root().join("README.md"));
-    let (android_rows, android_text) = (android_settings_rows(), android_source_text());
     for f in docs {
         let text = std::fs::read_to_string(&f).unwrap();
-        let name = rel(&f);
-        scan(&mut bad, name.clone(), &text, "Settings", &en, false);
-        // Any "Mobile view's Settings › …" line inside a fragment still validates against Android's Mobile Settings list.
-        for (n, line) in text.lines().enumerate() {
-            if let Some((_, tail)) = line.split_once("Mobile view's ") {
-                for p in android_path_problems(tail, "Settings", &android_rows) {
-                    bad.push(format!("{name}:{} (Mobile view): {p}", n + 1));
-                }
-            }
-        }
+        scan(&mut bad, rel(&f), &text, "Settings", &en, false);
     }
     for e in std::fs::read_dir(root().join("src/web/page")).unwrap().flatten() {
         let p = e.path();
@@ -1267,19 +1192,8 @@ fn every_path_in_settings_names_a_category_and_one_of_its_rows() {
         brick_map.extend(parse_tsv(&brick_tsv));
         for (file, tsv, map) in [(&base_file, &base_tsv, &base_map), (&brick_file, &brick_tsv, &brick_map)] {
             let names = settings_names(Some(map));
-            let android_names: Vec<String> = android_rows.iter().map(|r| map.get(r).cloned().unwrap_or_else(|| r.clone())).collect();
             for (n, line) in tsv.lines().enumerate().filter(|(_, l)| !l.starts_with('#')) {
                 let (k, v) = line.split_once('\t').unwrap_or((line, ""));
-                // A text of the Android app (its Help page, its download notes): Android has a Settings list of its own.
-                if android_text.contains(k) {
-                    for p in android_path_problems(k, "Settings", &android_rows) {
-                        bad.push(format!("assets/i18n/{file}:{} (English, Android): {p}", n + 1));
-                    }
-                    for p in android_path_problems(v, word, &android_names) {
-                        bad.push(format!("assets/i18n/{file}:{} (translated, Android): {p}", n + 1));
-                    }
-                    continue;
-                }
                 for p in settings_path_problems(k, "", "Settings", &en) {
                     bad.push(format!("assets/i18n/{file}:{} (English): {p}", n + 1));
                 }

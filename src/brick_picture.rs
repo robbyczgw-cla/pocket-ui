@@ -53,7 +53,8 @@ pub struct Request {
     pub aspect: f32,
     /// SET_ROTATION's quarter turns.
     pub turns: u32,
-    pub frames_dir: PathBuf,
+    /// Where frame packs are read from, in order (`bezel::frame_dirs`).
+    pub frames_dirs: Vec<PathBuf>,
     /// The Picture settings by key (`options::GROUPS`), as `VideoSettings::from_values` reads them.
     pub values: BTreeMap<String, String>,
 }
@@ -68,9 +69,11 @@ pub fn unhex(s: &str) -> Option<String> {
 }
 
 impl Request {
-    /// `pocket_picture <system> <aspect> <turns> <frames dir, hex> key=value ...`; a value has no spaces (the test below checks every choice).
+    /// `pocket_picture <system> <aspect> <turns> <frames folders, one per line, hex> key=value ...`; a value has no spaces (the test
+    /// below checks every choice).
     pub fn command(&self) -> String {
-        let mut c = format!("pocket_picture {} {:.5} {} {}", hex(&self.system), self.aspect, self.turns, hex(&self.frames_dir.to_string_lossy()));
+        let dirs: Vec<String> = self.frames_dirs.iter().map(|d| d.to_string_lossy().into_owned()).collect();
+        let mut c = format!("pocket_picture {} {:.5} {} {}", hex(&self.system), self.aspect, self.turns, hex(&dirs.join("\n")));
         for (k, v) in &self.values {
             c.push_str(&format!(" {k}={v}"));
         }
@@ -83,9 +86,9 @@ impl Request {
         let system = unhex(w.next()?)?;
         let aspect: f32 = w.next()?.parse().ok()?;
         let turns: u32 = w.next()?.parse().ok()?;
-        let frames_dir = PathBuf::from(unhex(w.next()?)?);
+        let frames_dirs = unhex(w.next()?)?.split('\n').filter(|d| !d.is_empty()).map(PathBuf::from).collect();
         let values = w.map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), v.to_string()))).collect::<Option<BTreeMap<_, _>>>()?;
-        Some(Request { system, aspect: if aspect.is_finite() { aspect.max(0.0) } else { 0.0 }, turns: turns & 3, frames_dir, values })
+        Some(Request { system, aspect: if aspect.is_finite() { aspect.max(0.0) } else { 0.0 }, turns: turns & 3, frames_dirs, values })
     }
 
     pub fn settings(&self) -> VideoSettings {
@@ -217,8 +220,8 @@ impl Layer {
     /// middle of a frame.
     pub fn set(&mut self, request: Request) {
         let settings = request.settings();
-        if self.request.as_ref().is_none_or(|r| r.system != request.system || r.frames_dir != request.frames_dir) {
-            self.renderer.set_frame_source(&request.system, &request.frames_dir);
+        if self.request.as_ref().is_none_or(|r| r.system != request.system || r.frames_dirs != request.frames_dirs) {
+            self.renderer.set_frame_source(&request.system, &request.frames_dirs);
         }
         self.renderer.set_rotation(request.turns);
         self.renderer.warm(&settings);
@@ -313,10 +316,6 @@ impl Layer {
     pub fn renderer(&mut self) -> &mut Renderer {
         &mut self.renderer
     }
-
-    pub fn frames_dir(&self) -> Option<&Path> {
-        self.request.as_ref().map(|r| r.frames_dir.as_path())
-    }
 }
 
 #[cfg(test)]
@@ -337,7 +336,7 @@ mod tests {
 
     fn request() -> Request {
         let values = [("effect", "crt"), ("sharpness", "crisp"), ("frame", "brick"), ("frame_brick", "clear"), ("scaling", "aspect")].map(|(k, v)| (k.to_string(), v.to_string())).into();
-        Request { system: "gba".into(), aspect: 1.5, turns: 1, frames_dir: PathBuf::from("/mnt/SD CARD/.pocket-ui/frames"), values }
+        Request { system: "gba".into(), aspect: 1.5, turns: 1, frames_dirs: vec![PathBuf::from("/mnt/SD CARD/.pocket-ui/frames"), PathBuf::from("/mnt/SD CARD/Roms/frames")], values }
     }
 
     #[test]

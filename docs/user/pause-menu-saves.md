@@ -58,7 +58,7 @@ touch them:
 
 With Save selected, press **Left/Right** to choose the slot (the number appears next to it, as
 "‹ 3 ›"). With Load selected, **Left/Right** walks through what can be loaded: Where I quit, Previous quit and Before load
-(each only while there is one), then slots 1 to 8, and last **From the start** (pocket-ui's own host, also in pocket-ui for Android's pause menu of a game started from the Handheld view). Load starts on Where I quit
+(each only while there is one), then slots 1 to 8, and last **From the start** (pocket-ui's own host, also in pocket-ui for Android's pause menu). Load starts on Where I quit
 when there is one.
 
 - **Where I quit** ("Where I quit · today 14:02" under the picture): the moment you left the game, which the next start

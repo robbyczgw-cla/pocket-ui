@@ -1,7 +1,7 @@
 #!/bin/sh
-# Compile-check Android launcher and player before tests when the Rust target and NDK are installed.
-# android: `cargo check --target aarch64-linux-android` of android/ (launcher), android/player/ (player) and android/handheld/
-#          (the handheld view: src/main.rs with the Linux modules, its example), each with its own Cargo.lock, and so the
+# Compile-check Android's player and the view before tests when the Rust target and NDK are installed.
+# android: `cargo check --target aarch64-linux-android` of android/player/ (player) and android/handheld/
+#          (the app's view: src/main.rs with the Linux modules, its example), each with its own Cargo.lock, and so the
 #          shared src/ under cfg(target_os = "android"). Needs the Rust target and an NDK
 #          (ANDROID_NDK_HOME, else the newest ndk/ under ANDROID_HOME or /opt/android-sdk); without them it says SKIPPED
 #          and passes. GATE_ANDROID_TARGET_DIR puts its build files elsewhere than CARGO_TARGET_DIR.
@@ -33,11 +33,11 @@ for part in $parts; do
         # The C parts (the log shim) need the NDK's compiler; API 26 as in scripts/android/build-apk.sh.
         export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang" AR_aarch64_linux_android="$bin/llvm-ar"
         export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
-        for m in android/Cargo.toml android/player/Cargo.toml android/handheld/Cargo.toml; do
+        for m in android/player/Cargo.toml android/handheld/Cargo.toml; do
             [ -f "$m" ] || continue
             what=; [ "$m" = android/handheld/Cargo.toml ] && what=--examples
             tdir=${GATE_ANDROID_TARGET_DIR:-${CARGO_TARGET_DIR:-$PWD/target}}
-            # The root crate's build script (launcher and player build the root crate too) and android/handheld's, which
+            # The root crate's build script (the player builds the root crate too) and android/handheld's, which
             # takes the root build.rs in (#[path]): fresh by content, not by file time (27.11.2026: an old one wrote no
             # screenscraper_dev.txt; scripts/build-scripts-fresh.py).
             out=$(CARGO_TARGET_DIR=$tdir \

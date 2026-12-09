@@ -1416,7 +1416,7 @@ impl Timers {
 /// view (26.11.2026). An app can't switch the handheld off (the guard's 2 % would try), its words say "the Pocket switches
 /// off", and Android 15 denies apps `/sys/class/power_supply/battery` anyway (emulator, read as the app: Permission
 /// denied), while a vendor's build may allow it. Android's own warning covers the shelf; a game in the player has the
-/// player's guard (`android/src/player_battery.rs`: 5 % warns, 2 % saves and closes).
+/// player's guard (`android/player/src/player_battery.rs`: 5 % warns, 2 % saves and closes).
 #[cfg_attr(feature = "brick", allow(dead_code))]
 fn shelf_battery_guard_runs(android_handheld: bool) -> bool {
     !android_handheld

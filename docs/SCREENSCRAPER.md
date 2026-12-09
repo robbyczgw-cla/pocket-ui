@@ -247,10 +247,11 @@ the credit line is `screenscraper::CREDIT`: "Data and media: ScreenScraper.fr (C
 Settings → Games → **Box art & downloads** ([docs/user/extras.md](user/extras.md#screenscraper)), the row
 **ScreenScraper** right under Pictures (`setup.rs`: `SCREENSCRAPER_ROW`; the page's other rows keep their numbers through
 `extras_logical` / `extras_at`), only when `shown()`: a build with the id, or `POCKETUI_SCREENSCRAPER_ROW=1` in a made-up run
-(`POCKETUI_MOCK`, snapshots `setup:extras-screenscraper=<off|on|running|signed|quota>`).
+(`POCKETUI_MOCK`, snapshots `setup:extras-screenscraper=<off|on|running|signed|quota|paused>`).
 
 - Value **Off** (default; `settings.json` `screenscraper`) or **On**; A and Left/Right switch it. Pictures **Off** stops
-  it too (nothing downloads by itself).
+  it too (nothing downloads by itself); the row then stays On and its text starts with "Paused while Pictures is Off."
+  instead of the day's lookups (`SCREENSCRAPER_PAUSED`), so the player sees why nothing arrives.
 - **Real spines**, **Real labels**, **Real box backs**, **Real manuals**: four rows right under it (`PICTURE_ROWS`,
   `picture_row`; the page's other rows move down by `screenscraper_rows`), On, On, Off and On unless switched
   (`screenscraper::Show`, `settings.json` `screenscraper_no_spines`, `screenscraper_no_labels`, `screenscraper_backs`,

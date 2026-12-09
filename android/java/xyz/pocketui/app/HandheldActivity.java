@@ -5,10 +5,12 @@ import android.net.Uri;
 
 /** The handheld view (android/handheld): the Linux app's pages in libpocket_handheld, over the same Android I/O as the Mobile
  *  view (PocketBase), in a process of its own (the app ends its process when it ends, as on Linux). It reads the games where
- *  they are, so it asks for All files access once, explained, with the Mobile view (the folder picker) as the other way. */
+ *  they are, so it asks for All files access once, explained, with Android's folder picker as the other way (src/android_handheld/picked.rs). */
 public class HandheldActivity extends PocketBase {
     static { System.loadLibrary("pocket_handheld"); }
     @Override protected boolean ownsBrightness() { return true; }
+    /** No Android dialog over the view: a start that failed is said on the shelf (`watch_document_start`). */
+    @Override protected boolean dialogs() { return false; }
     /** The Linux pages fill their window edge to edge (no safe insets): on a phone with a camera hole the window keeps out
      *  of the hole's edge, so nothing of a page is under it (19.11.2026, 20:9 phones: the hole stood over the pause menu
      *  and the game info). A handheld without one (Retroid Pocket Mini V2) keeps its whole panel. */

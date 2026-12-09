@@ -827,11 +827,25 @@ pub fn stacked_gap(game: Rect, px: f32) -> Option<f32> {
     ((w - 256.0).abs() < 3.0 && (383.5..=510.5).contains(&h)).then(|| (h - 384.0).round().max(0.0))
 }
 
+/// Panel pixels per DS pixel, from `px` per pixel of the picture: DSperate at Options → Picture → Resolution 2x or 3x hands over
+/// a picture of 512 or 768 pixels a screen's width, each DS pixel two or three of them (`render_scale`); 1x and any other width
+/// stay as they are.
+pub(crate) fn ds_pixel(game: Rect, px: f32) -> f32 {
+    if px <= 0.0 {
+        return px;
+    }
+    // Only a stacked picture at k times (both screens one above the other): a side-by-side one at the DS's own size is
+    // 512x192, not a 2x screen.
+    let (w, h) = (game.w as f32 / px, game.h as f32 / px);
+    (2..=4).map(|k| k as f32).find(|k| (w - 256.0 * k).abs() < 3.0 * k && (383.5 * k..=510.5 * k).contains(&h)).map_or(px, |k| px * k)
+}
+
 /// Two bodies, one for each screen of a stacked Nintendo DS picture, with the hinge between them:
 /// exactly in the gap between the screens when there is one (drawn over that strip, which holds no
 /// game picture), beside the picture where they touch. Speaker slits beside the top screen. Other
 /// layouts (side by side, one screen) get the plain lens.
 pub(crate) fn twin(view_w: u32, view_h: u32, game: Rect, px: f32, b: [f32; 4]) -> Option<Bezel> {
+    let px = ds_pixel(game, px);
     let Some(gap) = stacked_gap(game, px) else {
         return classic(Style::Handheld, view_w, view_h, game, px, bands(Style::Handheld, view_w, view_h, game));
     };
@@ -1213,6 +1227,15 @@ mod tests {
         );
         // Side by side (512x192) and one screen (256x192) are not stacked.
         assert_eq!(stacked_gap(Rect { x: 0, y: 307, w: 1240, h: 465 }, 465.0 / 192.0), None);
+        // DSperate at 2x and 3x (512x768 and 768x1152 a picture, stacked): still both screens stacked, the hinge between them.
+        for k in [2.0f32, 3.0] {
+            let game = Rect { x: 260, y: 0, w: 720, h: 1080 };
+            assert_eq!(stacked_gap(game, ds_pixel(game, 1080.0 / (384.0 * k))), Some(0.0), "{k}x");
+        }
+        assert_eq!(ds_pixel(Rect { x: 260, y: 0, w: 720, h: 1080 }, 1080.0 / 384.0), 1080.0 / 384.0, "1x as it is");
+        // Side by side at the DS's own size (512x192): not a 2x screen, the lens keeps its size.
+        let side = Rect { x: 0, y: 270, w: 1240, h: 465 };
+        assert_eq!(ds_pixel(side, 1240.0 / 512.0), 1240.0 / 512.0);
         assert_eq!(stacked_gap(Rect { x: 0, y: 0, w: 1240, h: 930 }, 930.0 / 192.0), None);
     }
 }

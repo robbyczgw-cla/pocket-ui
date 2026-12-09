@@ -2,10 +2,11 @@
 //! own instead of Android's AlertDialog (docs/user/android-index.md.inc "Your games"). The view reads the games where they are
 //! (ROMs/<system>), which Android allows only with All files access (storage read before Android 11).
 //!
-//! While Android doesn't allow it, the sheet stands over whatever page is up (the first start's, the shelf): what the
-//! access is for, what pocket-ui does with it, and the other way. A opens Android's page for the access (that page is
-//! Android's own and can't be ours), X the Mobile view, where a folder is picked instead. Each time the view comes back in
-//! front it looks again (`android_files_check`): access given, the sheet is gone and the folders are read. Every other
+//! While Android doesn't allow it and no folder was picked, the sheet stands over whatever page is up (the first start's,
+//! the shelf): what the access is for, what pocket-ui does with it, and the other way. A opens Android's page for the access
+//! (that page is Android's own and can't be ours), X Android's folder picker: a picked folder is read through Android
+//! without the access (`android_handheld::picked`). Each time the view comes back in front it looks again
+//! (`android_files_check`): access given or a folder picked, the sheet is gone and the folders are read. Every other
 //! button but volume, power and HOME waits behind it, as the dialog did (it couldn't be cancelled either). On a touch
 //! screen the two hint pills are the ways (a tap is that button's press); nothing else of the page can be touched.
 
@@ -19,13 +20,25 @@ use super::{App, CONFIRM, NU_PAD};
 
 pub(crate) const TITLE: &str = "Read your games";
 /// What it is for, what pocket-ui does there, and the way without it (three paragraphs, each a line of the tables).
-pub(crate) const WHAT: &str = "The Handheld view reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.";
-/// The Handheld view itself keeps no copy outside the app (the copy into the Mobile view's folder runs only in that view):
-/// the sheet points at Save backup instead of promising a copy after every game.
+pub(crate) const WHAT: &str = "pocket-ui reads your games straight from the ROMs folder (for example ROMs/gba, ROMs/snes). For that, Android asks for access to all files. pocket-ui only reads games and pictures there.";
+/// The Handheld view itself keeps no copy outside the app (no copy of the saves into a games
+/// folder): the sheet points at Save backup instead of promising a copy after every game.
 pub(crate) const SAVES: &str = "Your saves live in the app's own folder. Settings › System › Save backup puts them into one file you can keep.";
-pub(crate) const WITHOUT: &str = "Without this access, use the Mobile view: there you pick a folder.";
+pub(crate) const WITHOUT: &str = "Prefer not to allow all files? Press X to pick just your games folder.";
 pub(crate) const ALLOW: &str = "Allow access";
-pub(crate) const MOBILE: &str = "Mobile view";
+pub(crate) const PICK: &str = "Pick a folder";
+
+/// Folders picked with Android's folder picker (`android_handheld::picked`), all and those read through Android.
+fn picked() -> (usize, usize) {
+    #[cfg(all(target_os = "android", feature = "handheld"))]
+    {
+        super::app_android::picked_folders()
+    }
+    #[cfg(not(all(target_os = "android", feature = "handheld")))]
+    {
+        (0, 0)
+    }
+}
 
 /// Whether Android lets the view read the files in the games folders now (one quick call into Java).
 fn readable() -> bool {
@@ -46,9 +59,10 @@ pub(crate) fn takes(b: Button) -> bool {
 }
 
 impl App {
-    /// At start and each time the view comes back in front: the sheet is up exactly while Android doesn't allow the access.
+    /// At start and each time the view comes back in front: the sheet is up exactly while Android doesn't allow the access
+    /// and no folder was picked to read through Android instead.
     pub(crate) fn android_files_check(&mut self) {
-        let ask = pocket_ui::device::android_profile() && !super::snapshot_run() && !readable();
+        let ask = pocket_ui::device::android_profile() && !super::snapshot_run() && !readable() && picked().1 == 0;
         if ask != self.android_files_ask {
             println!("files access: {}", if ask { "not allowed, asking" } else { "allowed" });
             self.android_files_ask = ask;
@@ -56,7 +70,7 @@ impl App {
         }
     }
 
-    /// A: Android's page for the access; X: the Mobile view. Every other button the sheet takes waits.
+    /// A: Android's page for the access; X: Android's folder picker. Every other button the sheet takes waits.
     pub(crate) fn android_files_press(&mut self, b: Button) {
         let call = |name: &str, args: &[&str]| {
             #[cfg(all(target_os = "android", feature = "handheld"))]
@@ -71,7 +85,7 @@ impl App {
             call("askFilesAccess", &[]);
         } else if b == Button::North {
             self.play_sound(pocket_ui::ui_sound::Sound::Confirm);
-            call("setView", &["mobile"]);
+            call("chooseFolderAt", &[""]);
         }
     }
 
@@ -105,7 +119,7 @@ impl App {
         }
         // The page's own hints go, as under a dialog (`app_rescue::paint_dialog`): only the sheet's are left to read and tap.
         c.rect(0, pocket_ui::kit::hint_bar_top(c.h) - 12, c.w, c.h - pocket_ui::kit::hint_bar_top(c.h) + 12, pal().void);
-        self.nu_hints(c, &[("A", ALLOW), ("X", MOBILE)]);
+        self.nu_hints(c, &[("A", ALLOW), ("X", PICK)]);
     }
 
     /// `--snapshot android-files` (any page with `:files-ask`): the sheet as Android shows it without the access.
@@ -137,6 +151,24 @@ mod tests {
         assert!(!java.contains("AlertDialog"), "no Android dialog in the Handheld view");
         assert!(java.contains("public String askFilesAccess()"), "A on the sheet asks Android");
         assert!(java.contains("ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION"));
+    }
+
+    /// 0.9.1: the Mobile view is gone; the sheet's other way is Android's folder picker, in every language, and nothing on it
+    /// sends the player to a view that isn't there.
+    #[test]
+    fn the_sheets_other_way_is_the_folder_picker_not_the_gone_mobile_view() {
+        for lang in pocket_ui::i18n::Lang::ALL {
+            for line in [WITHOUT, PICK] {
+                let t = pocket_ui::i18n::tr_in(lang, line);
+                assert!(lang != pocket_ui::i18n::Lang::De || t != line, "German has {line}");
+                for gone in ["Mobile", "Mobil"] {
+                    assert!(!t.contains(gone), "{lang:?}: {t}");
+                }
+            }
+        }
+        let src = include_str!("app_android_files.rs");
+        assert!(!src.contains(&["setView", "\"mobile\""].concat()), "no way into the Mobile view");
+        assert!(src.contains("call(\"chooseFolderAt\""), "X opens Android's folder picker");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [nextui/smartpro]
 Connections | Pocket Sync
-Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
 Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio
 Controls | Buttons | Haptics | Game rumble
 Playing | On start | Continue where I quit | Remind me where I was
@@ -11,7 +11,7 @@ System › Advanced | Screen colour | Controller setup | Test buttons | Console 
 
 [nextui-gpu/smartpro]
 Connections | Pocket Sync
-Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
 Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio
 Controls | Buttons | Haptics | Game rumble
 Playing | On start | Continue where I quit | Remind me where I was | Screen frames
@@ -22,7 +22,7 @@ System › Advanced | Screen colour | Controller setup | Test buttons | Console 
 
 [nextui/brick, nextui/brickpro]
 Connections | Pocket Sync
-Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
 Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio
 Controls | Buttons | Haptics | Game rumble | Lights & buttons
 Playing | On start | Continue where I quit | Remind me where I was
@@ -33,7 +33,7 @@ System › Advanced | Screen colour | Controller setup | Test buttons | Console 
 
 [nextui-gpu/brick, nextui-gpu/brickpro]
 Connections | Pocket Sync
-Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
 Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio
 Controls | Buttons | Haptics | Game rumble | Lights & buttons
 Playing | On start | Continue where I quit | Remind me where I was | Screen frames
@@ -44,7 +44,7 @@ System › Advanced | Screen colour | Controller setup | Test buttons | Console 
 
 [card/smartpro]
 Connections | Wi-Fi | Bluetooth | Pocket Sync
-Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
 Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
 Controls | Buttons | Haptics | Game rumble
 Playing | On start | Continue where I quit | Remind me where I was | RetroAchievements
@@ -55,7 +55,7 @@ System › Advanced | Tailscale | Remote access (SSH) | Sync | Web companion | S
 
 [card-gpu/smartpro]
 Connections | Wi-Fi | Bluetooth | Pocket Sync
-Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
 Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
 Controls | Buttons | Haptics | Game rumble
 Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
@@ -66,7 +66,7 @@ System › Advanced | Tailscale | Remote access (SSH) | Sync | Web companion | S
 
 [card/brick, card/brickpro]
 Connections | Wi-Fi | Bluetooth | Pocket Sync
-Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
 Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
 Controls | Buttons | Haptics | Game rumble | Lights & buttons
 Playing | On start | Continue where I quit | Remind me where I was | RetroAchievements
@@ -77,7 +77,7 @@ System › Advanced | Tailscale | Remote access (SSH) | Sync | Web companion | S
 
 [card-gpu/brick, card-gpu/brickpro]
 Connections | Wi-Fi | Bluetooth | Pocket Sync
-Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
 Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
 Controls | Buttons | Haptics | Game rumble | Lights & buttons
 Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
@@ -88,7 +88,7 @@ System › Advanced | Tailscale | Remote access (SSH) | Sync | Web companion | S
 
 [darkos-no-motor/darkos-a10mini, darkos-no-motor/darkos-g350, darkos-no-motor/darkos-generic, darkos-no-motor/darkos-miniloong, darkos-no-motor/darkos-r36s, darkos-no-motor/darkos-rg351mp, darkos-no-motor/darkos-rg353m, darkos-no-motor/darkos-rg353v, darkos-no-motor/darkos-rk2023]
 Connections | Wi-Fi | Pocket Sync
-Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
 Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
 Controls | Buttons
 Playing | On start | Continue where I quit | Remind me where I was | RetroAchievements
@@ -99,7 +99,7 @@ System › Advanced | Web companion | PC streaming | Screen colour | Controller 
 
 [darkos/darkos-a10mini, darkos/darkos-g350, darkos/darkos-generic, darkos/darkos-miniloong, darkos/darkos-r36s, darkos/darkos-rg351mp, darkos/darkos-rg353m, darkos/darkos-rg353v, darkos/darkos-rk2023]
 Connections | Wi-Fi | Pocket Sync
-Look | Layout | Appearance | Colours | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
 Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
 Controls | Buttons | Haptics | Game rumble
 Playing | On start | Continue where I quit | Remind me where I was | RetroAchievements

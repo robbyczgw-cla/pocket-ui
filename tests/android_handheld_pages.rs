@@ -296,7 +296,8 @@ fn read_your_games_is_a_pocket_ui_sheet_in_the_menus_language() {
     let card = Card::new();
     // The saves line points at Save backup (the copy into "pocket-ui saves" is only the Mobile view's);
     // one word of it, as the line wraps where the screen says.
-    for (lang, want) in [("en", ["Read your games", "Allow access", "Mobile view", "backup"]), ("de", ["Deine Spiele lesen", "Zugriff erlauben", "Mobil-Oberfläche", "sichern"])] {
+    // 0.9.1: X is Android's folder picker (the Mobile view is gone).
+    for (lang, want) in [("en", ["Read your games", "Allow access", "Pick a folder", "backup"]), ("de", ["Deine Spiele lesen", "Zugriff erlauben", "Ordner wählen", "sichern"])] {
         let page = card.paint("android-files", true, lang);
         for w in want {
             assert!(sees(&page, w), "{lang}: {w} is missing: {page}");

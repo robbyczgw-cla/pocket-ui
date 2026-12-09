@@ -1,4 +1,4 @@
-//! Android's first start, the part both views share (Mobile: `android/src/onboarding.rs`; Handheld: `setup.rs`'s "Your
+//! Android's first start, the facts behind the handheld view's (`setup.rs`'s "Your
 //! games"): where games already are, which emulator apps are on the device, and which BIOS a found system still lacks.
 //!
 //! Plain data and a `Disk` to read folders through, so every rule has a test on Linux with a fake disk and a fake list of
@@ -866,7 +866,7 @@ mod tests {
                 lines.push(BiosNeed { system, required: system == "saturn" }.line(in_chosen).to_string());
             }
         }
-        // The words the two views add around them (`setup.rs` "Your games", `android/src/onboarding.rs`).
+        // The words the two views add around them (`setup.rs` "Your games").
         lines.extend(WORDS.iter().map(|w| w.to_string()));
         lines.extend(APP_DOWNLOADS.iter().map(|(s, a, u)| AppToGet { system: s, app: a, url: u }.row()));
         for lang in crate::i18n::Lang::ALL.into_iter().filter(|l| *l != crate::i18n::Lang::En && l.complete()) {

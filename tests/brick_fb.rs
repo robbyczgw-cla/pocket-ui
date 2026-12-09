@@ -1057,7 +1057,7 @@ fn picture_command(pairs: &[(&str, &str)]) -> String {
         system: "gba".into(),
         aspect: 0.0,
         turns: 0,
-        frames_dir: PathBuf::from("/nonexistent/frames"),
+        frames_dirs: vec![PathBuf::from("/nonexistent/frames")],
         values: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
     }
     .command()
@@ -1256,7 +1256,7 @@ fn every_picture_choice_changes_the_game_frame() {
     let command = |changes: &[(&str, &str)], turns: u32| {
         let mut values: BTreeMap<String, String> = base.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         values.extend(changes.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-        pocket_ui::brick_picture::Request { system: "gba".into(), aspect: 1.5, turns, frames_dir: frames.path().to_path_buf(), values }.command()
+        pocket_ui::brick_picture::Request { system: "gba".into(), aspect: 1.5, turns, frames_dirs: vec![frames.path().to_path_buf()], values }.command()
     };
     // The screen once it stopped changing.
     let screen = |bridge: &Bridge| {

@@ -65,11 +65,11 @@ pub fn display_aspect(system: &str, w: u32, h: u32) -> f32 {
 /// in pocket-core with that Picture setting, and a resume preview lands where the game's first frame will, turned
 /// `turns` quarter turns as Screen orientation turns the game (`video::turned_shape`; `w` x `h` are the frame's own).
 /// Anything else (RetroArch, the standalone emulators, a kept frame) is fitted to the screen at its shape.
-pub fn placement(source: &Source, system: &str, w: u32, h: u32, hosted: Option<(Scaling, u32)>, view_w: u32, view_h: u32) -> Rect {
+pub fn placement(source: &Source, system: &str, w: u32, h: u32, hosted: Option<(video::Placing, u32)>, view_w: u32, view_h: u32) -> Rect {
     match (source, hosted) {
-        (Source::Resume(_), Some((scaling, turns))) => {
+        (Source::Resume(_), Some((placing, turns))) => {
             let (dw, dh, aspect) = video::turned_shape(w, h, display_aspect(system, w, h), 0, turns);
-            video::dest_rect(scaling, view_w, view_h, dw, dh, aspect)
+            placing.rect(view_w, view_h, dw, dh, aspect)
         }
         (Source::Resume(_), None) => video::dest_rect(Scaling::Aspect, view_w, view_h, w, h, display_aspect(system, w, h)),
         (Source::Kept(_), _) => video::dest_rect(Scaling::Aspect, view_w, view_h, w, h, 0.0),
@@ -93,11 +93,11 @@ impl std::fmt::Debug for Prepared {
 /// Reads the picture of `rom` and scales it to its place (nearest neighbour, as pocket-core's default Sharp shows
 /// pixels). `hosted`: the game's Picture scaling and Screen orientation's quarter turns when pocket-core plays it. None
 /// when the game has no picture.
-pub fn prepare(data_dir: &Path, system: &str, rom: &Path, hosted: Option<(Scaling, u32)>, view_w: u32, view_h: u32) -> Option<Prepared> {
+pub fn prepare(data_dir: &Path, system: &str, rom: &Path, hosted: Option<(video::Placing, u32)>, view_w: u32, view_h: u32) -> Option<Prepared> {
     prepare_for_core(data_dir, system, rom, "", hosted, view_w, view_h)
 }
 
-pub fn prepare_for_core(data_dir: &Path, system: &str, rom: &Path, core: &str, hosted: Option<(Scaling, u32)>, view_w: u32, view_h: u32) -> Option<Prepared> {
+pub fn prepare_for_core(data_dir: &Path, system: &str, rom: &Path, core: &str, hosted: Option<(video::Placing, u32)>, view_w: u32, view_h: u32) -> Option<Prepared> {
     let src = source_at(&crate::slots::base_for_core_at(system, rom, core), &crate::lastframe::frame_path(data_dir, system, rom))?;
     let file = match &src {
         Source::Resume(p) | Source::Kept(p) => p,
@@ -204,23 +204,23 @@ mod tests {
     fn a_resume_preview_lands_where_pocket_core_draws_the_game() {
         let src = Source::Resume(PathBuf::from("x.png"));
         // Game Boy Color, Native: the largest whole multiple of 144 lines, 7x, centred.
-        let r = placement(&src, "gbc", 160, 144, Some((Scaling::Native, 0)), 1240, 1080);
+        let r = placement(&src, "gbc", 160, 144, Some((Scaling::Native.into(), 0)), 1240, 1080);
         assert_eq!(r, video::dest_rect(Scaling::Native, 1240, 1080, 160, 144, 160.0 / 144.0));
         assert_eq!((r.w, r.h), (1120, 1008));
         // SNES at 4:3 whatever its 256x224 frame says, like the switcher.
-        let r = placement(&src, "snes", 256, 224, Some((Scaling::Aspect, 0)), 1240, 1080);
+        let r = placement(&src, "snes", 256, 224, Some((Scaling::Aspect.into(), 0)), 1240, 1080);
         assert_eq!((r.w, r.h), (1240, 930));
         // Not pocket-core: fitted to the screen.
         let r = placement(&src, "gbc", 160, 144, None, 1240, 1080);
         assert_eq!(r.h, 1080);
         let kept = Source::Kept(PathBuf::from("k.png"));
-        let r = placement(&kept, "ps2", 640, 448, Some((Scaling::Native, 0)), 1240, 1080);
+        let r = placement(&kept, "ps2", 640, 448, Some((Scaling::Native.into(), 0)), 1240, 1080);
         assert_eq!((r.w, r.h), (1240, 868), "a kept frame keeps its own shape");
         // Screen orientation: turned as pocket-core turns the game, a Game Boy picture 6x of its 144x160 turned shape.
-        let r = placement(&src, "gbc", 160, 144, Some((Scaling::Native, 1)), 1240, 1080);
+        let r = placement(&src, "gbc", 160, 144, Some((Scaling::Native.into(), 1)), 1240, 1080);
         assert_eq!(r, video::dest_rect(Scaling::Native, 1240, 1080, 144, 160, 144.0 / 160.0));
         assert_eq!((r.w, r.h), (864, 960));
-        assert_eq!(placement(&kept, "ps2", 640, 448, Some((Scaling::Native, 1)), 1240, 1080).w, 1240, "a kept frame is turned already");
+        assert_eq!(placement(&kept, "ps2", 640, 448, Some((Scaling::Native.into(), 1)), 1240, 1080).w, 1240, "a kept frame is turned already");
     }
 
     #[test]

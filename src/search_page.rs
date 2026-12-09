@@ -3,10 +3,14 @@
 //!
 //! Two halves, one in focus at a time:
 //! - **Keys**: the gamepad keyboard (`Keyboard::for_search`) under the query and the first results. A types, B deletes
-//!   (and closes the search when nothing is typed), START or the keyboard's Done key goes to the results.
+//!   (and closes the search when nothing is typed), START or the keyboard's Done key goes to the results. The query of
+//!   the last time comes back typed and marked (`kept`): the first letter typed replaces it, B clears it at once.
 //! - **Results**: the keyboard steps aside and the list takes the screen. Up/Down and L1/R1 move, A starts the game,
 //!   Y stars it, X opens its card, B (or START) goes back to typing. With nothing typed the list is the recent
 //!   searches; A on one searches it again.
+//!
+//! - **All RomM** (only with a paired RomM whose games the shelf leaves out, Show games: Downloaded): SELECT, in either
+//!   half, searches those games too, and SELECT again only the games on the shelf. A page opens on the shelf's.
 //!
 //! Every change of the query filters the whole library at once (`search::Index::search`), so the list follows each
 //! keystroke. The index is made on a thread after the library loads; until it is there the page says so and lists
@@ -15,7 +19,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::keyboard::{Keyboard, Outcome};
+use crate::keyboard::{Key, Keyboard, Outcome, Special};
 use crate::pad::Button;
 use crate::search::{fold, Hit, Index, Recent};
 
@@ -66,12 +70,21 @@ pub struct SearchPage {
     shown: Vec<bool>,
     /// The query `hits` were found for.
     query: String,
+    /// The index's systems from this one on are a paired RomM's games that aren't on the shelf (`with_off_shelf`).
+    off_shelf_from: Option<usize>,
+    /// Those games are searched too (SELECT).
+    pub all_romm: bool,
+    /// The query is the last time's, marked as a whole: typing replaces it, B clears it. Ends with the first key that
+    /// types or deletes, and when the list takes the buttons.
+    pub kept: bool,
 }
 
 impl SearchPage {
+    /// The search on the keyboard; the query of the last time (`recent.last`) typed again, its games listed.
     pub fn new(recent: Recent, index: Option<Arc<Index>>, shown: Vec<bool>) -> SearchPage {
-        SearchPage {
-            kb: Keyboard::for_search(),
+        let last = recent.last.trim().to_string();
+        let mut page = SearchPage {
+            kb: Keyboard { text: last, ..Keyboard::for_search() },
             focus: Focus::Keys,
             sel: 0,
             hits: Vec::new(),
@@ -82,7 +95,53 @@ impl SearchPage {
             index,
             shown,
             query: String::new(),
+            off_shelf_from: None,
+            all_romm: false,
+            kept: false,
+        };
+        page.kept = !page.kb.text.is_empty();
+        page.refilter();
+        page
+    }
+
+    /// The index's systems from `from` on are RomM games the shelf leaves out: SELECT searches them too, or not.
+    pub fn with_off_shelf(mut self, from: usize) -> SearchPage {
+        self.off_shelf_from = Some(from);
+        self
+    }
+
+    /// A new index's systems (`set_index`): which are shown, and where RomM's games off the shelf begin (None: there are
+    /// none, SELECT does nothing). The list is found again for them.
+    pub fn set_systems(&mut self, shown: Vec<bool>, off_shelf_from: Option<usize>) {
+        self.shown = shown;
+        self.off_shelf_from = off_shelf_from;
+        self.all_romm &= self.can_widen();
+        self.query.clear();
+        self.refilter();
+    }
+
+    /// SELECT switches between the games on the shelf and all of RomM's.
+    pub fn can_widen(&self) -> bool {
+        self.off_shelf_from.is_some_and(|from| self.shown.iter().skip(from).any(|s| *s))
+    }
+
+    /// A RomM game the shelf leaves out (no star for it: Favourites lists the shelf's games).
+    pub fn off_shelf(&self, hit: Hit) -> bool {
+        self.off_shelf_from.is_some_and(|from| hit.system >= from)
+    }
+
+    /// SELECT: the other scope, and the list found again for it.
+    fn widen(&mut self) -> Action {
+        if !self.can_widen() {
+            return Action::Nothing;
         }
+        self.all_romm = !self.all_romm;
+        self.query.clear();
+        self.refilter();
+        if self.focus == Focus::Results && self.len() == 0 {
+            self.focus = Focus::Keys;
+        }
+        Action::Nothing
     }
 
     /// The index is ready (or was made again for a changed library): the results follow.
@@ -113,12 +172,18 @@ impl SearchPage {
         }
     }
 
-    fn len(&self) -> usize {
+    /// The rows the list holds now: the recent searches while nothing is typed, else the games found.
+    pub fn len(&self) -> usize {
         if self.showing_recent() {
             self.recent.list.len()
         } else {
             self.hits.len()
         }
+    }
+
+    /// Nothing to list: START (`open_results`) refuses, and the bar doesn't offer it.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// The game of the selected row, in Results.
@@ -138,7 +203,8 @@ impl SearchPage {
         let Some(index) = self.index.clone() else { return };
         let started = Instant::now();
         let shown = &self.shown;
-        (self.hits, self.closest) = index.search_closest(&query, &|s| shown.get(s).copied().unwrap_or(true));
+        let from = if self.all_romm { None } else { self.off_shelf_from };
+        (self.hits, self.closest) = index.search_closest(&query, &|s| from.is_none_or(|f| s < f) && shown.get(s).copied().unwrap_or(true));
         self.took = started.elapsed();
         self.query = query;
         self.sel = 0;
@@ -156,6 +222,7 @@ impl SearchPage {
         if self.len() == 0 {
             return Action::Refuse;
         }
+        self.kept = false;
         self.remember();
         self.focus = Focus::Results;
         self.sel = 0;
@@ -172,25 +239,57 @@ impl SearchPage {
     fn press_keys(&mut self, b: Button, confirm: Button, cancel: Button) -> Action {
         match b {
             Button::Start => self.open_results(),
+            Button::Select => self.widen(),
             b if b == cancel => {
-                if self.kb.text.pop().is_none() {
+                if std::mem::take(&mut self.kept) {
+                    self.kb.text.clear();
+                } else if self.kb.text.pop().is_none() {
                     return Action::Close;
                 }
                 self.refilter();
                 Action::Nothing
             }
-            b if b == confirm => match self.kb.press(Button::East) {
-                Outcome::Done(_) => self.open_results(),
-                _ => {
+            b if b == confirm => match self.take_kept() {
+                Some(Special::Delete) => {
                     self.refilter();
                     Action::Nothing
                 }
+                _ => match self.kb.press(Button::East) {
+                    Outcome::Done(_) => self.open_results(),
+                    _ => {
+                        self.refilter();
+                        Action::Nothing
+                    }
+                },
             },
             Button::Up | Button::Down | Button::Left | Button::Right => {
                 self.kb.press(b);
                 Action::Nothing
             }
             _ => Action::Nothing,
+        }
+    }
+
+    /// A on a key while the last query is kept: a letter or Space replaces it (cleared here, typed by the keyboard),
+    /// Delete clears it (`Some(Delete)`: nothing more to do), Done keeps it.
+    fn take_kept(&mut self) -> Option<Special> {
+        if !std::mem::take(&mut self.kept) {
+            return None;
+        }
+        match self.kb.rows().get(self.kb.row).and_then(|r| r.get(self.kb.col)).copied() {
+            Some(Key::Char(_)) | Some(Key::Special(Special::Space)) => {
+                self.kb.text.clear();
+                None
+            }
+            Some(Key::Special(Special::Delete)) => {
+                self.kb.text.clear();
+                Some(Special::Delete)
+            }
+            Some(Key::Special(Special::Done)) => {
+                self.kept = true;
+                None
+            }
+            _ => None,
         }
     }
 
@@ -202,6 +301,7 @@ impl SearchPage {
             Button::L1 => self.sel = self.sel.saturating_sub(5),
             Button::R1 => self.sel = (self.sel + 5).min(last),
             Button::Start => self.focus = Focus::Keys,
+            Button::Select => return self.widen(),
             b if b == cancel => self.focus = Focus::Keys,
             b if b == confirm => match self.rows().get(self.sel).copied() {
                 // A recent search: typed again, and its games listed.
@@ -221,7 +321,7 @@ impl SearchPage {
                 None => {}
             },
             // Y (the left face button) stars, X (the top one) opens the card, as on the shelf.
-            Button::West => return self.selected_hit().map_or(Action::Nothing, Action::Star),
+            Button::West => return self.selected_hit().filter(|h| !self.off_shelf(*h)).map_or(Action::Nothing, Action::Star),
             Button::North => {
                 let Some(hit) = self.selected_hit() else { return Action::Nothing };
                 self.remember();
@@ -253,6 +353,7 @@ impl SearchPage {
         if self.focus == Focus::Results && self.sel == i {
             return self.press(confirm, confirm, cancel);
         }
+        self.kept = false;
         self.focus = Focus::Results;
         self.sel = i;
         Action::Nothing
@@ -265,6 +366,7 @@ impl SearchPage {
             return;
         }
         if self.focus == Focus::Keys {
+            self.kept = false;
             self.focus = Focus::Results;
         }
         self.sel = (self.sel as i32 + steps).clamp(0, n as i32 - 1) as usize;
@@ -289,7 +391,7 @@ mod tests {
     }
 
     fn page() -> SearchPage {
-        SearchPage::new(Recent { list: vec!["zelda".into(), "kirby".into()] }, Some(index()), vec![true; 3])
+        SearchPage::new(Recent { list: vec!["zelda".into(), "kirby".into()], ..Default::default() }, Some(index()), vec![true; 3])
     }
 
     /// Types `text` by moving the cursor to each key and pressing A.
@@ -311,6 +413,67 @@ mod tests {
             }
             assert_eq!(p.press(A, A, B), Action::Nothing);
         }
+    }
+
+    fn reopened() -> SearchPage {
+        SearchPage::new(Recent { list: vec!["zelda".into()], last: "mario kart".into() }, Some(index()), vec![true; 3])
+    }
+
+    /// Back from a game, the search shows what was typed and its games at once, on the keyboard.
+    #[test]
+    fn it_opens_with_the_last_query_typed_and_its_games_listed() {
+        let p = reopened();
+        assert_eq!((p.focus, p.kb.text.as_str(), p.kept), (Focus::Keys, "mario kart", true));
+        assert_eq!(p.hits.len(), 3, "the three Mario Kart games");
+        assert!(!p.showing_recent());
+        // No index yet: it fills in when the index comes.
+        let mut later = SearchPage::new(Recent { list: vec![], last: "metroid".into() }, None, vec![true; 3]);
+        assert!(later.hits.is_empty());
+        later.set_index(index());
+        assert_eq!(later.hits.len(), 1);
+    }
+
+    #[test]
+    fn the_first_letter_typed_replaces_the_last_query() {
+        let mut p = reopened();
+        // Moving over the keys keeps it.
+        p.press(Button::Down, A, B);
+        p.press(Button::Up, A, B);
+        assert!(p.kept);
+        type_text(&mut p, "k");
+        assert_eq!((p.kb.text.as_str(), p.kept), ("k", false));
+        type_text(&mut p, "irby");
+        assert_eq!(p.kb.text, "kirby", "after the first letter it types on as usual");
+    }
+
+    #[test]
+    fn b_clears_the_last_query_at_once_and_then_closes() {
+        let mut p = reopened();
+        assert_eq!(p.press(B, A, B), Action::Nothing);
+        assert_eq!((p.kb.text.as_str(), p.kept), ("", false));
+        assert!(p.showing_recent(), "the recent searches again");
+        assert_eq!(p.press(B, A, B), Action::Close);
+    }
+
+    #[test]
+    fn start_goes_to_the_last_query_s_games_and_back_types_on() {
+        let mut p = reopened();
+        assert_eq!(p.press(Button::Start, A, B), Action::Nothing);
+        assert_eq!((p.focus, p.kept), (Focus::Results, false));
+        assert!(p.selected_hit().is_some());
+        p.press(B, A, B);
+        type_text(&mut p, "x");
+        assert_eq!(p.kb.text, "mario kartx", "chosen once, it is an ordinary query");
+    }
+
+    #[test]
+    fn delete_on_the_keyboard_clears_the_last_query_too() {
+        let mut p = reopened();
+        // The specials row: Space, Delete, Done.
+        p.kb.row = 4;
+        p.kb.col = 1;
+        assert_eq!(p.press(A, A, B), Action::Nothing);
+        assert_eq!((p.kb.text.as_str(), p.kept), ("", false));
     }
 
     #[test]
@@ -417,7 +580,7 @@ mod tests {
         assert_eq!(p.recent.list, vec!["kirby", "zelda"], "moved up");
         assert_eq!(p.press(A, A, B), Action::Play(p.hits[0]));
         // A recent search that finds nothing any more goes back to the keyboard.
-        let mut p = SearchPage::new(Recent { list: vec!["gone".into()] }, Some(index()), vec![true; 3]);
+        let mut p = SearchPage::new(Recent { list: vec!["gone".into()], ..Default::default() }, Some(index()), vec![true; 3]);
         p.press(Button::Start, A, B);
         p.press(A, A, B);
         assert_eq!((p.focus, p.kb.text.as_str()), (Focus::Keys, "gone"));
@@ -432,6 +595,72 @@ mod tests {
         type_text(&mut p, "mario kart");
         assert_eq!(p.hits.len(), 2, "Super Mario Kart is on a hidden system");
         assert!(p.hits.iter().all(|h| h.system != 1));
+    }
+
+    /// A paired RomM's games the shelf leaves out (Show games: Downloaded) stand after the shelf's systems in the index.
+    fn romm_page(recent: &[&str]) -> SearchPage {
+        let names = [(0, 0, "Tobu Tobu Girl"), (1, 0, "Pocket CD Demo"), (2, 0, "Tobu Tobu Racer"), (2, 1, "Homebrew Kart")];
+        let index = Arc::new(Index::build(names.iter().copied()));
+        let recent = Recent { list: recent.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        SearchPage::new(recent, Some(index), vec![true; 3]).with_off_shelf(2)
+    }
+
+    #[test]
+    fn select_searches_every_romm_game_and_back_only_the_shelfs() {
+        let mut p = romm_page(&[]);
+        assert!(p.can_widen());
+        type_text(&mut p, "tobu");
+        assert_eq!(p.hits.iter().map(|h| (h.system, h.game)).collect::<Vec<_>>(), vec![(0, 0)], "the shelf's games first");
+        assert_eq!(p.press(Button::Select, A, B), Action::Nothing);
+        assert!(p.all_romm);
+        assert_eq!(p.hits.len(), 2, "Tobu Tobu Racer, not downloaded, is found too");
+        assert!(p.hits.iter().any(|h| p.off_shelf(*h)));
+        // In the results too, and the RomM game opens and plays as any other, without a star.
+        p.press(Button::Start, A, B);
+        let racer = p.hits.iter().position(|h| p.off_shelf(*h)).unwrap();
+        while p.sel < racer {
+            p.press(Button::Down, A, B);
+        }
+        let hit = p.hits[racer];
+        assert_eq!(p.press(Button::North, A, B), Action::Details(hit));
+        assert_eq!(p.press(Button::West, A, B), Action::Nothing, "no star for a game off the shelf");
+        assert_eq!(p.press(A, A, B), Action::Play(hit));
+        assert_eq!(p.press(Button::Select, A, B), Action::Nothing);
+        assert!(!p.all_romm);
+        assert_eq!(p.hits.len(), 1, "back to the shelf's games");
+        // A query only RomM's games match: nothing on the shelf, found once SELECT widens it; the results then fall back
+        // to the keyboard when SELECT narrows it to nothing.
+        for _ in 0..4 {
+            p.press(B, A, B);
+        }
+        p.press(B, A, B);
+        type_text(&mut p, "kart");
+        assert!(p.hits.is_empty());
+        p.press(Button::Select, A, B);
+        assert_eq!(p.hits.len(), 1, "Homebrew Kart");
+        p.press(Button::Start, A, B);
+        assert_eq!(p.focus, Focus::Results);
+        p.press(Button::Select, A, B);
+        assert!(p.hits.is_empty());
+        assert_eq!(p.focus, Focus::Keys, "nothing left to choose: back to typing");
+    }
+
+    #[test]
+    fn without_romm_games_off_the_shelf_select_does_nothing() {
+        // Not paired, or Show games All: no off-shelf systems, the page as it always was.
+        let mut p = page();
+        assert!(!p.can_widen());
+        type_text(&mut p, "mario kart");
+        let before = p.hits.clone();
+        assert_eq!(p.press(Button::Select, A, B), Action::Nothing);
+        assert!(!p.all_romm && p.hits == before);
+        // Off-shelf RomM games only of systems the shelf hides: nothing to widen to either.
+        let index = Arc::new(Index::build([(0, 0, "Tobu Tobu Girl"), (1, 0, "Tobu Tobu Racer")]));
+        let mut p = SearchPage::new(Recent::default(), Some(index), vec![true, false]).with_off_shelf(1);
+        assert!(!p.can_widen());
+        type_text(&mut p, "tobu");
+        p.press(Button::Select, A, B);
+        assert_eq!(p.hits.len(), 1);
     }
 
     #[test]

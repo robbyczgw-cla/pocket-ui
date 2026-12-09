@@ -279,12 +279,7 @@ impl App {
     /// The review row of the Curator list: this year's, last year's in January.
     pub(crate) fn review_year(&self) -> i32 {
         let (_, _, today) = self.history_now();
-        let (y, m, _) = ph::civil(today);
-        if m == 1 {
-            y - 1
-        } else {
-            y
-        }
+        super::app_year::review_year_of(today)
     }
 
     /// History and the Year in review have rows once something was played (Play history on): like Curator's other

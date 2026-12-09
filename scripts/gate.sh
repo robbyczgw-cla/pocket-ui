@@ -616,7 +616,7 @@ BOUNDS
 ) || exit 1
 eval "$shell_bounds"
 if [ "$shell_bounds_ok" -ne 1 ] && [ "$shell_run_rc" -eq 0 ] && [ "$shell_tests" -eq 1 ]; then shell_run_rc=125; fi
-lrc=$(shell_rc l) vrc=$(shell_rc v) crc=$(shell_rc c) prc=$(shell_rc p) qrc=$(shell_rc q) grc=$(shell_rc g) frc=$(shell_rc f)
+lrc=$(shell_rc l) vrc=$(shell_rc v) crc=$(shell_rc c) prc=$(shell_rc p) qrc=$(shell_rc q) grc=$(shell_rc g) frc=$(shell_rc f) brc=$(shell_rc b)
 cache_rc=0
 if [ -f "$RCD/snapshots/stats.jsonl" ]; then
     cp "$RCD/snapshots/stats.jsonl" "/tmp/gate-snapshots-$name.jsonl" || cache_rc=1
@@ -708,6 +708,11 @@ fi
 if [ $frc -ne 0 ]; then
   echo "GATE: FAT install / SD image boot hook tests FAILED ($F)"
   grep FAIL "$F" | head -5
+  fail=1
+fi
+if [ $brc -ne 0 ]; then
+  echo "GATE: Brick card tests FAILED (/tmp/gate-brick-card-$name.log)"
+  grep -E "^FAIL|stopped early" "/tmp/gate-brick-card-$name.log" | head -5
   fail=1
 fi
 # Tests that failed once and passed on the retry (nextest runner): green, but listed, so they get fixed.

@@ -514,10 +514,23 @@ fn pocket_sync_shows_each_pocket_the_last_saves_and_open_questions_without_keys_
     assert_eq!(v["recent"][1]["file"], "Unknown.srm");
     assert_eq!(v["questions"].as_array().unwrap().len(), 1, "only the save with an open question");
     assert!(v["questions"][0]["game"].as_str().is_some_and(|g| g.starts_with("Advance Wars")), "{v}");
-    let text = String::from_utf8_lossy(&a.body);
-    for secret in ["5a5a5a5a", "192.0.2.77", "BRICK1", "4711"] {
-        assert!(!text.contains(secret), "{secret} left the Pocket: {text}");
+    // The key, the address with its port and the Pocket's id stay on the Pocket. Texts are searched, numbers compared
+    // whole: the answer's clock ("now") may hold the port's digits by chance.
+    fn leaks(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::String(s) => out.extend(["5a5a5a5a", "192.0.2.77", "BRICK1", "4711"].iter().filter(|x| s.contains(*x)).map(|x| x.to_string())),
+            serde_json::Value::Number(n) if n.as_u64() == Some(4711) => out.push("4711".into()),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| leaks(x, out)),
+            serde_json::Value::Object(o) => o.iter().for_each(|(k, x)| {
+                leaks(&serde_json::Value::String(k.clone()), out);
+                leaks(x, out)
+            }),
+            _ => {}
+        }
     }
+    let mut found = Vec::new();
+    leaks(&v, &mut found);
+    assert!(found.is_empty(), "{found:?} left the Pocket: {v}");
     // Nothing here pairs: no route takes a code or a Pocket.
     assert_eq!(r.req("POST", "/api/pockets", &[("Cookie", &cookie)], b"{}").status, 403);
 }

@@ -39,6 +39,8 @@ MODELS_H700="Anbernic RG28XX|Anbernic RG35XX 2024|Anbernic RG35XX Plus|Anbernic 
 MODELS_RK3566="Anbernic RG DS Plus|Anbernic RG353M|Anbernic RG353P|Anbernic RG353PS|Anbernic RG353V|Anbernic RG353VS|Anbernic RG503|Powkiddy RGB30|Powkiddy RGB20SX|Powkiddy RK2023|Anbernic RG ARC-D|Anbernic RG ARC-S|Powkiddy RGB10MAX3|Powkiddy RGB20 Pro|MINILOONG Pocket1|Powkiddy x55"
 # The models of ROCKNIX's RK3326 image pocket-ui has a profile for (src/device_model.rs RK3326_BOARDS; the same test).
 MODELS_RK3326="Game Console R36S|BatleXP G350|Generic EE clone|Powkiddy RGB20S|Powkiddy RGB10X"
+# The model of ROCKNIX's RK3576 image (src/device.rs Model::RgVitaPro, its only handheld; the same test).
+MODELS_RK3576="Anbernic RG Vita Pro"
 MODEL_FILE=${POCKETUI_MODEL_FILE:-$R/sys/firmware/devicetree/base/model}
 APP=$R/storage/pocket-ui
 DROPIN_DIR=$R/storage/.config/system.d/essway.service.d
@@ -93,12 +95,12 @@ for f in LICENSE NOTICE.md FONTS-OFL.txt THIRD-PARTY-CRATES.md THIRD-PARTY-LICEN
   [ -s "$LIC/$f" ] || die "licences/$f is missing from the package: unpack the whole package and run install.sh from its folder"
 done
 
-# The system: ROCKNIX SM8250/SM8550/H700/RK3566/RK3326 on aarch64; only the Mini V2 has hardware verification.
+# The system: ROCKNIX SM8250/SM8550/H700/RK3566/RK3326/RK3576 on aarch64; only the Mini V2 has hardware verification.
 OSR=$R/etc/os-release
 [ -f "$OSR" ] || die "no /etc/os-release: this is not ROCKNIX"
 [ "$(field OS_NAME "$OSR")" = ROCKNIX ] || die "this system is $(field OS_NAME "$OSR" || echo unknown), not ROCKNIX"
 dev=$(field HW_DEVICE "$OSR") arch=$(field HW_ARCH "$OSR") ver=$(field OS_VERSION "$OSR")
-{ [ "$dev" = SM4450 ] || [ "$dev" = SM8250 ] || [ "$dev" = SM8550 ] || [ "$dev" = H700 ] || [ "$dev" = RK3566 ] || [ "$dev" = RK3326 ]; } && [ "$arch" = aarch64 ] || die "this is ROCKNIX for $dev/$arch; pocket-ui needs ROCKNIX for SM4450, SM8250, SM8550, H700, RK3566 or RK3326 (aarch64)"
+{ [ "$dev" = SM4450 ] || [ "$dev" = SM8250 ] || [ "$dev" = SM8550 ] || [ "$dev" = H700 ] || [ "$dev" = RK3566 ] || [ "$dev" = RK3326 ] || [ "$dev" = RK3576 ]; } && [ "$arch" = aarch64 ] || die "this is ROCKNIX for $dev/$arch; pocket-ui needs ROCKNIX for SM4450, SM8250, SM8550, H700, RK3566, RK3326 or RK3576 (aarch64)"
 # ROCKNIX versions are dates (20261001). The tested one and any newer one go ahead (the compatibility check below is the
 # real contract and still blocks); an older one is asked to update first.
 case $ver in *[!0-9]* | '') vernum=0 ;; *) vernum=$ver ;; esac
@@ -111,6 +113,11 @@ elif [ $ANY_ROCKNIX = 1 ]; then
   note "ROCKNIX $ver is older than the tested $TESTED_ROCKNIX; allowed by --allow-untested-rocknix"
 else
   die "this ROCKNIX ($ver) is older than the one pocket-ui was tested with ($TESTED_ROCKNIX). Please update ROCKNIX first (its own updater, or a fresh image from rocknix.org), then run this again"
+fi
+# ROCKNIX after 20261202 draws with KWin instead of sway, and pocket-ui needs sway (src/os_compat.rs KWIN_FINDING): said
+# plainly here, before anything is copied.
+if [ ! -e "$R/usr/bin/sway" ] && [ -e "$R/usr/bin/kwin_wayland" ]; then
+  die "This ROCKNIX release ($ver) uses a new display system that pocket-ui doesn't support yet. Please use ROCKNIX 20261202, or flash the pocket-ui OS SD card from https://pocketui.xyz/install."
 fi
 model=$(tr -d '\000' <"$MODEL_FILE" 2>/dev/null)
 experimental=0
@@ -138,6 +145,11 @@ if [ "$dev" = RK3326 ]; then
   # ROCKNIX's RK3326 images start many handhelds; pocket-ui has a profile for these, each on its own tree (the card sets it).
   case "|$MODELS_RK3326|" in *"|$model|"*) [ -n "$model" ] && experimental=1 ;; esac
   [ $experimental = 1 ] || die "this RK3326 handheld is '${model:-unknown}'; pocket-ui knows the R36S, the BatleXP G350, EE clones and the Powkiddy RGB20S and RGB10X on this image (ROCKNIX's device trees for them). Another model has no profile yet, so nothing is installed"
+fi
+if [ "$dev" = RK3576 ]; then
+  experimental=0
+  case "|$MODELS_RK3576|" in *"|$model|"*) [ -n "$model" ] && experimental=1 ;; esac
+  [ $experimental = 1 ] || die "this RK3576 handheld is '${model:-unknown}'; pocket-ui knows the Anbernic RG Vita Pro on this image. Another model has no profile yet, so nothing is installed"
 fi
 if [ "$model" = "$MODEL_WANTED" ]; then
   ok "device: $model"

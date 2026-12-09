@@ -77,6 +77,11 @@ pub fn apply_edits(prefs: &mut Prefs, edits: &[(String, Option<String>)], games:
     }
 }
 
+/// A folder's path as XML text: a games folder named "Games & ROMs" must not break the whole system list.
+fn xml_text(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 /// The systems the APK's player has a core for, from the Brick's es_systems.cfg (the same names as ROCKNIX's), with
 /// their folders under `roms`, and the systems only another app plays (`EXTRA_SYSTEMS`). A folder that isn't there is a
 /// system without games, as on Linux.
@@ -115,7 +120,7 @@ pub fn es_systems(roots: &[std::path::PathBuf]) -> String {
             line = line.replace(&format!("<extension>{types}</extension>"), &format!("<extension>{types}{more}</extension>"));
         }
         for dir in dirs {
-            out.push_str(&line.replace(template_path, &dir.to_string_lossy()));
+            out.push_str(&line.replace(template_path, &xml_text(&dir.to_string_lossy())));
             out.push('\n');
         }
     }
@@ -129,7 +134,7 @@ pub fn es_systems(roots: &[std::path::PathBuf]) -> String {
         for dir in dirs {
             out.push_str(&format!(
                 "  <system><name>{name}</name><fullname>{full}</fullname><path>{}</path><extension>{types}</extension><command>true</command></system>\n",
-                dir.to_string_lossy()
+                xml_text(&dir.to_string_lossy())
             ));
         }
     }
@@ -149,6 +154,20 @@ const EXTRA_SYSTEMS: &[(&str, &str, &str, &[&str])] = &[
 
 #[cfg(test)]
 mod tests {
+    /// A games folder named "Games & ROMs" (a picked or first-start folder) went into the system list as it
+    /// was, and the list no longer read as XML: every system was gone. Its path is written as XML text and reads back whole.
+    #[test]
+    fn a_folder_with_xml_marks_in_its_name_keeps_the_system_list_readable() {
+        let d = crate::testutil::TestDir::new("es-xml-marks");
+        let root = d.join("Games & <ROMs>");
+        std::fs::create_dir_all(root.join("gba")).unwrap();
+        let list = super::es_systems(&[root.clone()]);
+        let doc = roxmltree::Document::parse(&list).expect("the list reads as XML");
+        let gba = doc.descendants().find(|n| n.has_tag_name("name") && n.text() == Some("gba")).and_then(|n| n.parent()).unwrap();
+        let path = gba.children().find(|n| n.has_tag_name("path")).and_then(|n| n.text()).unwrap();
+        assert_eq!(std::path::Path::new(path), root.join("gba"));
+    }
+
     /// Android device check 01.12.2026: Boktai (EU) as a .7z in ROMs/gba was not on the handheld view's shelf, and the
     /// shelf said "Some game files can't be read": the view's systems come from the Brick's es_systems.cfg, where only N64
     /// took .7z, so the GBA folder's .7z counted as N64's type in the wrong folder (`library::misfiled_count`). The player

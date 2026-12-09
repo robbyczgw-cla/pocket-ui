@@ -80,6 +80,8 @@ pub struct Out {
     pub power_cancelled: bool,
     /// "Back to EmulationStation" was chosen (dArkOS): main saves a game and returns directly.
     pub leave: bool,
+    /// "All apps" was chosen (Android, on the shelf): main opens the drawer of every app (`app_android_apps`).
+    pub apps: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -94,16 +96,21 @@ pub enum Row {
     Performance,
     /// Fan outside games on the shelf, Games: fan over a game; not on a device without a fan.
     Fan,
+    /// A paired RomM's games on the shelf: All or Downloaded (Settings → Games → RomM → Show games, `romm_shelf`). Only
+    /// while paired, on the shelf (`Sys::set_romm_games`).
+    RommGames,
     /// Opens the power menu (Sleep, Restart, Power off, Restart pocket-ui, Restart to boot menu), which comes back
     /// here on B.
     Power,
     /// dArkOS only, on the shelf: direct return to EmulationStation (`Out::leave`).
     BackToEs,
+    /// Android only, on the shelf: All apps, the drawer of every app (`Out::apps`, `app_android_apps`).
+    Apps,
 }
 
 impl Row {
     /// Every row in panel order, as on a device with all of them (docs/user/quick-settings.md, "Quick settings").
-    pub const ALL: [Row; 9] = [Row::Brightness, Row::Volume, Row::NightLight, Row::Wifi, Row::Bluetooth, Row::Performance, Row::Fan, Row::Power, Row::BackToEs];
+    pub const ALL: [Row; 11] = [Row::Brightness, Row::Volume, Row::NightLight, Row::Wifi, Row::Bluetooth, Row::Performance, Row::Fan, Row::RommGames, Row::Power, Row::BackToEs, Row::Apps];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -114,8 +121,10 @@ impl Row {
             Row::Bluetooth => "Bluetooth",
             Row::Performance => "Performance",
             Row::Fan => "Fan",
+            Row::RommGames => "RomM games",
             Row::Power => "Power…",
             Row::BackToEs => crate::rescue::BACK_ROW,
+            Row::Apps => "All apps",
         }
     }
 }
@@ -303,6 +312,8 @@ pub struct Sys {
     pub power_key_steps: bool,
     /// "Back to EmulationStation" was chosen, reported once through `Out`.
     leave_asked: bool,
+    /// "All apps" was chosen; main takes it (`Out::apps`).
+    apps_asked: bool,
     /// The UTC offsets of the zones the time page lists, filled by the worker (`load_offsets`); painting only looks.
     pub(crate) offsets: Arc<Mutex<HashMap<String, Option<i32>>>>,
     pub(crate) now_unix: i64,
@@ -325,6 +336,10 @@ pub struct Sys {
     pub(crate) night_prefs: crate::night_light::Prefs,
     /// A change of the Night light row the App has not taken yet (`take_night_change`).
     night_change: Option<crate::night_light::Prefs>,
+    /// RomM's Show games while a server is paired (None: no RomM games row), and a change of the row the App has not
+    /// taken yet (`set_romm_games` / `take_romm_change`).
+    pub(crate) romm_games: Option<crate::romm_shelf::Games>,
+    romm_change: Option<crate::romm_shelf::Games>,
     /// Where a finger can tap on the quick settings (filled while painting them).
     pub hits: HitMap,
 }
@@ -423,6 +438,7 @@ impl Sys {
             power_cancelled: false,
             power_key_steps: !cfg!(target_os = "android"),
             leave_asked: false,
+            apps_asked: false,
             offsets: Arc::new(Mutex::new(HashMap::new())),
             now_unix: unix_now(),
             clock_fake: None,
@@ -432,6 +448,8 @@ impl Sys {
             profile_change: None,
             night_prefs,
             night_change: None,
+            romm_games: None,
+            romm_change: None,
             hits: HitMap::default(),
         };
         // Applied, not saved: nothing changed, and the atomic write (fsync on the card) cost ~35 ms of the first frame.
@@ -1095,6 +1113,7 @@ impl Sys {
             consumed: true,
             power_cancelled: std::mem::take(&mut self.power_cancelled),
             leave: std::mem::take(&mut self.leave_asked),
+            apps: std::mem::take(&mut self.apps_asked),
             ..Out::default()
         }
     }
@@ -1128,7 +1147,20 @@ impl Sys {
         if p.brightness.is_some() {
             self.brightness_stale = false;
         }
+        // The rows follow what was read (a row may come or go): the selection stays on its row, not on its number, so A never
+        // lands on another row (Android's All apps under a Volume that went).
+        let held = match self.screen {
+            Screen::Quick { sel } => self.rows().get(sel).copied(),
+            _ => None,
+        };
         self.view = p;
+        if let Some(row) = held {
+            let rows = self.rows();
+            let now = rows.iter().position(|r| *r == row).unwrap_or(0).min(rows.len().saturating_sub(1));
+            if let Screen::Quick { sel } = &mut self.screen {
+                *sel = now;
+            }
+        }
         true
     }
 
@@ -1175,6 +1207,17 @@ impl Sys {
     /// The Night light choices after a step on Quick settings' Night light row, once: the App saves and fades to them.
     pub fn take_night_change(&mut self) -> Option<crate::night_light::Prefs> {
         self.night_change.take()
+    }
+
+    /// RomM's Show games as the App has it, while a server is paired (None: not paired, or Kids Mode): the RomM games row
+    /// shows it, or isn't there.
+    pub fn set_romm_games(&mut self, games: Option<crate::romm_shelf::Games>) {
+        self.romm_games = games;
+    }
+
+    /// Show games after a press on the RomM games row, once: the App keeps it and reads the shelf again.
+    pub fn take_romm_change(&mut self) -> Option<crate::romm_shelf::Games> {
+        self.romm_change.take()
     }
 
     /// The device's rows, for tests and snapshots (normally `quick_profiles::caps`).
@@ -1224,7 +1267,7 @@ impl Sys {
     }
 
     /// Puts the screen into a state for `pocket-ui --snapshot sys:<name>` (desktop check of the layouts):
-    /// `quick[:row]`, `quick-game[:row]` (opened from a pause menu; the App sets the game, `set_profile_game`),
+    /// `quick[:row]`, `quick-game[:row]` (opened from a pause menu; the App sets the game, `set_profile_game`), `quick-romm` (a paired RomM),
     /// `quick-muted` (Volume selected, the output muted at 5 %),
     /// `quick-headphones`, `quick-bluetooth`, `quick-bluetooth-long`, `quick-unknown` (Volume selected, the sound
     /// going there; the last: PipeWire didn't say),
@@ -1246,6 +1289,12 @@ impl Sys {
             "quick-game" => {
                 self.screen = Screen::Quick { sel: arg };
                 self.over_game = true;
+            }
+            // RomM paired with Show games Downloaded: the RomM games row, selected.
+            "quick-romm" => {
+                self.profiles.game = None;
+                self.romm_games = Some(crate::romm_shelf::Games::Downloaded);
+                self.screen = Screen::Quick { sel: self.sel_of(Row::RommGames) };
             }
             // Extra dim: `quick-dim:<step>` the panel at the lowest backlight and that step below it (the whole picture darker).
             "quick-dim" => {
@@ -1780,6 +1829,20 @@ impl Sys {
         // Android's handheld view: Android owns the radios, the performance profiles and power (`device::ANDROID_HIDES`).
         if crate::device::android_profile() {
             rows = android_rows(rows, unknown, self.view.volume);
+            // Every app, one press away on the shelf (not over a game: its pause menu is there).
+            if !self.over_game {
+                rows.push(Row::Apps);
+            }
+        }
+        self.with_romm_row(rows)
+    }
+
+    /// The RomM games row before the rows that open something (Power…, Back to EmulationStation, All apps): while a
+    /// server is paired, on the shelf only (it reads the shelf again, never under a paused game).
+    fn with_romm_row(&self, mut rows: Vec<Row>) -> Vec<Row> {
+        if self.romm_games.is_some() && !self.over_game {
+            let at = rows.iter().position(|r| matches!(r, Row::Power | Row::BackToEs | Row::Apps)).unwrap_or(rows.len());
+            rows.insert(at, Row::RommGames);
         }
         rows
     }
@@ -1810,7 +1873,7 @@ impl Sys {
         if !{ #[cfg(feature = "brick")] { crate::device::brick() } #[cfg(not(feature = "brick"))] { false } } { rows.push(Row::Power); }
         // dArkOS: the way back to EmulationStation, where a player looks for it (not over a game: the pause menu has its own).
         if crate::darkos::host() && !self.over_game { rows.push(Row::BackToEs); }
-        rows
+        self.with_romm_row(rows)
     }
 
     /// Button inside an open screen (also called for repeats).
@@ -1905,6 +1968,7 @@ impl Sys {
                 self.step_volume(dir, now);
             }
             Row::NightLight => self.step_night_light(dir),
+            Row::RommGames => self.step_romm_games(),
             Row::Performance => self.step_profile(Which::Performance, dir, false, now),
             Row::Fan => self.step_profile(Which::Fan, dir, false, now),
             // Wi-Fi and Bluetooth: Right switches on, Left off (0.5.1: every switch takes Left/Right). A held key repeats
@@ -1936,9 +2000,19 @@ impl Sys {
         self.night_change = Some(self.night_prefs);
     }
 
+    /// Two choices: Left, Right and A each switch to the other one.
+    fn step_romm_games(&mut self) {
+        use crate::romm_shelf::Games;
+        let Some(games) = self.romm_games else { return };
+        let next = if games == Games::All { Games::Downloaded } else { Games::All };
+        self.romm_games = Some(next);
+        self.romm_change = Some(next);
+    }
+
     fn activate(&mut self, row: Row, now: Instant) {
         match row {
             Row::NightLight => self.step_night_light(1),
+            Row::RommGames => self.step_romm_games(),
             Row::Wifi => self.toggle_radio(true),
             Row::Bluetooth => self.toggle_radio(false),
             Row::Performance => self.step_profile(Which::Performance, 1, true, now),
@@ -1947,6 +2021,10 @@ impl Sys {
             Row::Power => self.open_power(now),
             Row::BackToEs => {
                 self.leave_asked = true;
+                self.close();
+            }
+            Row::Apps => {
+                self.apps_asked = true;
                 self.close();
             }
             _ => {}
@@ -3040,6 +3118,38 @@ mod tests {
         assert_eq!(s.take_night_change().map(|p| p.mode), Some(Mode::On));
         tap(&mut s, Button::Left, &SHELF, now);
         assert_eq!(s.take_night_change().map(|p| p.mode), Some(Mode::Off));
+    }
+
+    /// RomM games: only while a RomM server is paired (the App says so), before Power…, never over a paused game; Left,
+    /// Right and A switch Downloaded and All, handed over once each.
+    #[test]
+    fn the_romm_games_row_is_there_only_while_paired_and_switches_show_games() {
+        use crate::romm_shelf::Games;
+        let (mut s, _) = sys();
+        let now = Instant::now();
+        tap(&mut s, Button::Mode, &SHELF, now);
+        assert!(!s.rows().contains(&Row::RommGames), "not paired: no RomM row {:?}", s.rows());
+        s.set_romm_games(Some(Games::Downloaded));
+        let rows = s.rows();
+        let at = rows.iter().position(|r| *r == Row::RommGames).expect("paired: the RomM row");
+        assert_eq!(rows.get(at + 1), Some(&Row::Power), "right before Power…: {rows:?}");
+        go_to(&mut s, Row::RommGames, now);
+        tap(&mut s, Button::Right, &SHELF, now);
+        assert_eq!(s.take_romm_change(), Some(Games::All));
+        assert_eq!(s.take_romm_change(), None, "handed over once");
+        tap(&mut s, Button::Left, &SHELF, now);
+        assert_eq!(s.take_romm_change(), Some(Games::Downloaded));
+        tap(&mut s, Button::East, &SHELF, now);
+        assert_eq!(s.take_romm_change(), Some(Games::All));
+        // The App takes it back (unpaired, Kids Mode): the row goes.
+        s.set_romm_games(None);
+        assert!(!s.rows().contains(&Row::RommGames));
+        s.close();
+        // Over a paused game: never (the shelf is read again when it changes).
+        s.set_romm_games(Some(Games::All));
+        let game = GameView { kind: crate::quick_profiles::Kind::PocketCore, own_performance: None, own_fan: None };
+        s.open_quick_over_game(now, game);
+        assert!(!s.rows().contains(&Row::RommGames), "{:?}", s.rows());
     }
 
     #[test]

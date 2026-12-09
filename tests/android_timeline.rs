@@ -1,6 +1,6 @@
 #[test]
 fn android_uses_the_shared_timeline_for_each_capture_and_load_path() {
-    let p = include_str!("../android/src/player.rs");
+    let p = include_str!("../android/player/src/player.rs");
     assert!(p.contains("timeline: pocket_ui::timeline::Timeline"));
     assert!(!p.contains("android_earlier::Writer"));
     for hook in ["timeline::Row", "timeline::note(", "timeline::chip(", "self.earlier_row.step(1)"] {

@@ -224,7 +224,7 @@ uninstall) and on the Odin 2 Mini on 2026-10-28, launched through ROCKNIX's `run
 (`INSTALLER-TEST-2026-10-28`, ssh, no button pressed: Close was simulated by ending the viewer).
 
 `install.sh` writes nothing until every check has passed: the package's own checksums, ROCKNIX for SM8250 or SM8550 (aarch64) in the
-tested version or a newer one (`TESTED_ROCKNIX`, today 20261001; newer gets a note, older is asked to update ROCKNIX first), the device tree's model "Retroid Pocket Mini V2" (or, noted as
+tested version or a newer one (`TESTED_ROCKNIX`, today 20261001; newer gets a note, older is asked to update ROCKNIX first) that still draws with sway (a system with `usr/bin/kwin_wayland` and no `usr/bin/sway`, every ROCKNIX release after 20261202, is refused with a sentence that says so), the device tree's model "Retroid Pocket Mini V2" (or, noted as
 experimental, a known handheld: "Retroid Pocket 5", "Retroid Pocket Flip2", their "… Visionox" variants, Pocket 6 (including TOP-DPAD), Nova, the AYN Odin 2 family and
 "Retroid Pocket Mini"; [DEVICES.md](DEVICES.md#installing)), essway and
 `start_es.sh`, ROCKNIX's first start done, free space on `/storage`, both programs running and printing the package's

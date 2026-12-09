@@ -118,7 +118,12 @@ fn darkos_inputs<'a>(sys: &'a System, path: Option<&Path>, host_bin: bool, fell_
 pub(crate) fn inputs_for<'a>(sys: &'a System, path: Option<&Path>, host_bin: bool, fell_back: bool) -> Inputs<'a> {
     if sys.name=="nds" {
         return Inputs {
-            pocket_core:host_bin.then(pocket_ui::ds::default_core),
+            // The game's own default: melonDS for a game whose newest moment is melonDS's, where DSperate became the default
+            // (`ds::default_for_game`); the console's otherwise.
+            pocket_core:host_bin.then(|| match path {
+                Some(rom) if !cfg!(target_os = "android") => pocket_ui::ds::default_for_game(pocket_ui::device::current().model, rom),
+                _ => pocket_ui::ds::default_core(),
+            }),
             pocket_cores:pocket_ui::ds::CORES,
             file_ok:true,
             // A two-screen handheld (the RG DS Plus): ROCKNIX's DraStic first, over both screens; pocket-core's DS cores

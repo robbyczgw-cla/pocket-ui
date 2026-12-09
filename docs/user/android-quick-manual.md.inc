@@ -9,7 +9,7 @@ Everything you need to start playing in two minutes in **pocket-ui for Android**
 Put games in one folder per console (`gba`, `snes`, `psx`) and BIOS files in `bios`:
 
 - **Handheld view (internal storage or a memory card; cards set up by another OS on the handheld are left alone):** copy games into `ROMs/<system>` (`ROMs/gba`, `ROMs/snes`, `ROMs/psx`) and BIOS files into `ROMs/bios` (Dreamcast BIOS files also work in `ROMs/bios/dc`), then allow Android's "All files access" when prompted.
-- **Mobile view (folder picker):** switch under Settings → System → **View** to pick a games folder directly through Android, with no all-files access needed.
+- **Any other folder:** Settings → Games → **Add games**, then **Pick a folder…**, opens Android's folder picker. It works without "All files access" too, and the games stay on your shelf.
 - **Empty shelf?** Pick **Get the starter pack** on Home (or under Settings → Games → **Box art & downloads**) for free homebrew games.
 
 ## The shelf and the buttons
@@ -24,13 +24,13 @@ Your last game sits first on Home, followed by Favourites and your consoles. The
 | **X** | **Details**: open a game's card or console page (on a game's box, **X** opens **More**). |
 | **Y** | Star or unstar a game for **Favourites**. |
 | **START** | Open **Settings** on the shelf. |
-| **SELECT** | Open **Recent games** to hop between games. |
+| **SELECT** | **Search** your games by name. Hold it for **Recent games** to hop between games. |
 | **SELECT + START**, held 1 second | On the shelf: asks what to do: **Cancel**, **Restart pocket-ui** or **Report a problem**. |
 | **HOME** | **Quick settings** on the shelf (brightness and volume) and the **pause menu** in a game. |
 | **L1 / R1** | Jump 5 entries (by letter in Cabinet), or change Settings categories. |
 | **L2 / R2** | Jump by starting letter. |
 
-**Buttons and touch:** A and B follow your handheld's controller style (change how button hints look under Settings → Controls → **Buttons**). **HOME** or **Back** opens the pause menu. Volume buttons show pocket-ui's own level bar; hold **START** or **HOME** with a volume button to change brightness on the shelf and in a game. Touch works across menus too, and Settings → System → **View** switches to the touch-first **Mobile view** on phones.
+**Buttons and touch:** A and B follow your handheld's controller style (change how button hints look under Settings → Controls → **Buttons**). **HOME** or **Back** opens the pause menu. Volume buttons show pocket-ui's own level bar; hold **START** or **HOME** with a volume button to change brightness on the shelf and in a game. The hints at the bottom of each page can be tapped too.
 
 ## On a TV
 
@@ -42,7 +42,7 @@ On Android TV and Google TV, pocket-ui opens on your shelf from the TV's apps ro
 - **A controller** works just like on a handheld once paired in your TV's settings. Use a controller to play games; the
   remote is for navigating the shelf and menus.
 - **Picture:** pages keep a safe margin from the TV's edges, and small text scales up slightly for couch viewing. Use your
-  TV's remote for volume. Settings omits View, Home app and Run in background on a TV.
+  TV's remote for volume. Settings omits Home app and Run in background on a TV.
 
 ## Playing, saving and Continue
 

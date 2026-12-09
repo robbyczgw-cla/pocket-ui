@@ -4,8 +4,6 @@
 //! Without one the tests say so and pass; `POCKET_REQUIRE_GL=1` makes that a failure (a build machine without a GPU has llvmpipe).
 #![cfg(target_os = "linux")]
 
-use std::path::Path;
-
 use pocket_ui::libretro::{Frame, PIXEL_XRGB8888};
 use pocket_ui::picture_fx as fx;
 use pocket_ui::video::{Renderer, VideoSettings};
@@ -48,7 +46,7 @@ impl Shot {
 }
 
 fn draw(r: &mut Renderer, system: &str, f: &Frame, aspect: f32, s: &VideoSettings) -> Shot {
-    r.set_frame_source(system, Path::new("/nonexistent"));
+    r.set_frame_source(system, &[]);
     r.upload(f);
     Shot(r.render_offscreen(W, H, aspect, s))
 }
@@ -174,7 +172,7 @@ fn a_3d_core_rendering_at_twice_its_lines_gets_the_consoles_lines() {
     use glow::HasContext;
     // N64 at 640×480 through the hardware path: 240 lines of 3.875 px at Aspect, not 480 of 1.94 (which fade out).
     let rgba: Vec<u8> = (0..640 * 480).flat_map(|_| [128u8, 128, 128, 255]).collect();
-    r.set_frame_source("n64", Path::new("/nonexistent"));
+    r.set_frame_source("n64", &[]);
     unsafe {
         let gl = r.gl();
         let tex = gl.create_texture().unwrap();
@@ -310,3 +308,61 @@ fn soft_glow_lights_the_dark_next_to_bright_and_keeps_far_dark_and_flat_grey() {
     assert!((g.at(600, 500)[1] - p.at(600, 500)[1]).abs() < 2.0 / 255.0, "a dark flat grey is untouched");
 }
 
+
+/// A bezel set made for 640x480 handhelds whose screen sits off the middle: the frame red, the name band 53 rows below the
+/// game (`"bottom":53`), the hole clear. `damaged`: only the PNG's header is kept, the picture is gone.
+fn off_centre_set(damaged: bool) -> tempfile::TempDir {
+    let dir = tempfile::Builder::new().prefix("bezel-offcentre-").tempdir().unwrap();
+    let set = dir.path().join("grids/systems");
+    std::fs::create_dir_all(&set).unwrap();
+    let (w, h) = (640u32, 480u32);
+    let px: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |_| if y < 427 { [0, 0, 0, 0] } else { [255, 0, 0, 255] })).collect();
+    let mut png = Vec::new();
+    let mut enc = png::Encoder::new(&mut png, w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().unwrap().write_image_data(&px).unwrap();
+    if damaged {
+        // The header still says 640x480; the picture itself is gone.
+        png.truncate(40);
+    }
+    std::fs::write(set.join("gba-640x480.png"), png).unwrap();
+    std::fs::write(set.join("gba-640x480.info"), r#"{"width":640,"height":480,"top":0,"left":0,"bottom":53,"right":0}"#).unwrap();
+    dir
+}
+
+/// The GBA picture in a set whose screen sits off the middle, as a player sees it on a 640x480 screen with Aspect: the
+/// game from the top row down, the whole red name band below it, and touch where the game is. A damaged set's picture:
+/// the game centred as without the set, and touch with it.
+#[test]
+fn a_bezel_set_with_its_screen_off_the_middle_shows_the_game_in_its_window() {
+    let Some((mut r, _h)) = renderer() else { return };
+    let (vw, vh) = (640u32, 480u32);
+    let green = frame(240, 160, |_, _| 0x00ff00);
+    let s = settings(&[("frame", "auto"), ("scaling", "aspect")]);
+    let rgb = |shot: &[u8], x: u32, y: u32| {
+        let i = ((y * vw + x) * 4) as usize;
+        (shot[i], shot[i + 1], shot[i + 2])
+    };
+    let set = off_centre_set(false);
+    r.set_frame_source("gba", &[set.path().to_path_buf()]);
+    r.upload(&green);
+    let shot = r.render_offscreen(vw, vh, 1.5, &s);
+    for y in [0, 1, 200, 425] {
+        assert_eq!(rgb(&shot, 320, y), (0, 255, 0), "the game at row {y}");
+    }
+    for y in [428, 453, 479] {
+        let (red, g, _) = rgb(&shot, 320, y);
+        assert!(red > 200 && g < 40, "the band at row {y}: {:?}", rgb(&shot, 320, y));
+    }
+    let p = r.picture(vw, vh, 1.5, &s).unwrap();
+    assert_eq!((p.x, p.y, p.w, p.h), (0.0, 0.0, 640.0, 427.0), "touch where the game is drawn");
+
+    let set = off_centre_set(true);
+    r.set_frame_source("gba", &[set.path().to_path_buf()]);
+    let shot = r.render_offscreen(vw, vh, 1.5, &s);
+    let p = r.picture(vw, vh, 1.5, &s).unwrap();
+    assert_eq!((p.x, p.y, p.w, p.h), (0.0, 26.0, 640.0, 427.0), "centred as without the set");
+    assert_eq!(rgb(&shot, 320, 30), (0, 255, 0));
+    assert_eq!(rgb(&shot, 320, 451), (0, 255, 0), "the game's last rows, not a band");
+}

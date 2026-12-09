@@ -101,6 +101,8 @@ case "$cmd" in
     done
     ssh "$HOST" "cat $W/out.tgz" >"$tmp/out.tgz"
     tar -xzf "$tmp/out.tgz" -C "$OUT"
+    # The run's logs can quote ROCKNIX's configs: no RetroAchievements sign-in stays on this machine (scripts/ra-redact.py).
+    python3 -I "$ROOT/scripts/ra-redact.py" "$OUT" || die "could not blank the RetroAchievements sign-in in $OUT"
     say "run ended with $st; results in $OUT"
     analyze_dir "$OUT" || true
     verify

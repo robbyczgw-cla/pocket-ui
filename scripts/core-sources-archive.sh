@@ -18,7 +18,7 @@ die() { echo "core-sources-archive: $*" >&2; exit 1; }
 EXPECTED_ARCHIVES="
 armgba-a70182a.tar.gz:cd454aa89fbd4b4ae68a2044f23b4376f21324c62ebcbafd7c68290be680b6cb
 bsnes_hd_beta-fc26b25.tar.gz:0e9c21c431fde724b88658ad5a6d93be65ac8599d3c27ef2be08dab806bc2af8
-dsperate-27b9d76.tar.gz:6b389e942b8543e95027e2755a31ee29cf2ece2530bd948b70cb9306ebba66dc
+dsperate-27b9d76.tar.gz:9d253473d6baff5546bae41bf509d7e058f87bb46cf54507d0538a9f7c9b3577
 gpsp-5819380.tar.gz:97c7f7c90a9bbddb690c38bce7b261da888b2e61b4dcf93ef29e18ef38feabc1
 "
 
@@ -121,7 +121,7 @@ add_src bsnes-hd "bsnes-hd (SNES Mode 7 HD)" "GPL-3.0 AND MIT" \
 python3 -I "$ROOT/scripts/dsperate-files.py" --verify "$DS_CORE_DIR" || die "DSperate build check failed: $DS_CORE_DIR"
 add_src dsperate "DSperate (Nintendo DS)" "GPL-3.0-or-later AND MIT AND BSD-2-Clause AND OFL-1.1" \
   "https://github.com/beebono/DSperate and https://github.com/thwonp/dsperate-lr" \
-  "wrapper 27b9d76fb4c900d29f9629806f316527b5da90c2, engine 99618eb956c66083618395dbae9bb5cbf0241d16" \
+  "wrapper 27b9d76fb4c900d29f9629806f316527b5da90c2, engine 286f72107917b5842ee2e8d4da7ed80c0a4fec2b" \
   "$DS_CORE_DIR/sources/dsperate-27b9d76.tar.gz"
 
 cat >"$S/SOURCE-OFFER.txt" <<EOF

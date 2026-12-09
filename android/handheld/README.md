@@ -1,23 +1,21 @@
 # Handheld view on Android
 
-The Linux app (`src/main.rs` with the Linux module set) as a third native library in the APK, `libpocket_handheld.so`,
-shown by `HandheldActivity` in a process of its own (`:handheld`: the app ends its process when it ends, as on Linux). The
-Mobile view (`PocketActivity`, `libpocket_android.so`) and the player (`PlayerActivity`, `libpocket_core_android.so`) stay
-as they are.
+The Linux app (`src/main.rs` with the Linux module set) as a native library in the APK, `libpocket_handheld.so`, shown by
+`HandheldActivity` in a process of its own (`:handheld`: the app ends its process when it ends, as on Linux). It is the
+app's one view; the player (`PlayerActivity`, `libpocket_core_android.so`) is the other library. The touch-first Mobile
+view (`PocketActivity`, `libpocket_android.so`) was removed after 0.9.
 
-- **Which view opens** (`Views.java`): `PocketActivity` stays the launcher and Home entry. Opened from there while Handheld
-  is the chosen view, it starts `HandheldActivity` and ends; the Mobile library returns at once (`routedAway`). The first
-  start opens Handheld, pad or not (19.11.2026; a view chosen before stays). Settings → View in either view switches. An explicit
-  start (`am start -n …/.PocketActivity`, the smoke tests) is always the Mobile view.
+- **Launcher entry**: the manifest's `.PocketActivity` is an alias of `HandheldActivity` with the LAUNCHER,
+  LEANBACK_LAUNCHER and HOME filters, so an icon, a chosen Home app and a TV's row from before keep working.
+  `Views.java` always answers Handheld (an old stored "mobile" too).
 - **Games**: the handheld view reads them where they are, `/storage/emulated/0/ROMs/<system>` (an `es_systems.cfg` made at
-  its start). It asks for All files access (before Android 11: storage read) at its start, explained, with the Mobile view
-  as the other way. The Mobile view keeps the folder picker (SAF).
+  its start). It asks for All files access (before Android 11: storage read) at its start, explained.
 - `Cargo.toml`: its own manifest and lock, like `web/Cargo.toml`; feature `handheld` puts `src/linux_modules.rs` in the
   library on Android (`src/lib.rs`). `main.rs` is an example built as a cdylib.
 - `app_android.rs`: `android_main` (folders, then `main`), the pad's keys, a game in the APK's player by its real path
   (`launchPath`), its end when the Activity comes back, the way back from the player's `last-picture.json`.
-- Java: `PocketBase` has the Activity's Android I/O and loads no library; `PocketActivity` and `HandheldActivity` each load
-  their own and name their own native methods (JNI binds by class name).
+- Java: `PocketBase` (`PocketBase.java`) has the Activity's Android I/O and loads no library; `HandheldActivity` loads
+  its own and names its own native methods (JNI binds by class name).
 - **What the player is handed** (`android_handheld.rs`, plain functions the Linux tests check): the game's moments are the
   player's `states/<key>/<stem>` (`slots::set_resolver`, `StateKeys`: the open case, Continue and the card's slots read
   what the player wrote); its `settings` are the Mobile view's `launcher.json` with this view's own language and look over
@@ -27,10 +25,12 @@ as they are.
   its console as the menu kept it (`keep_pause_menu_picture`; only the changed rows), as pocket-core's pause menu on Linux.
   RetroAchievements: the sign-in file and the tallies folder are the app's (`account::share_in`, `share_account`), the pages
   reach the server through Android's HTTPS (`achievements::http::system`). QA builds only: `--features ra-replay` answers
-  RetroAchievements from the device (`android/src/ra_replay.rs`), as in the player.
+  RetroAchievements from the device (`android/player/src/ra_replay.rs`), as in the player.
 - Linux-only settings pages and quick settings rows are hidden (`device::ANDROID_HIDES`); a category left empty is not
   listed. On Linux, `POCKETUI_ANDROID_PROFILE=1` shows the same profile (tests/nav_explorer.rs walks it).
 - Android owns sleep: the Linux idle timers are off (`sleep::Sleep::build`).
+- Type at the Brick's millimetres, as pocket-ui OS: from the display Android describes (`PocketBase.displayDensity`, read at the
+  start and on every configuration change; `type_scale::set_android_display`, docs/DESIGN.md "Android's handheld view").
 - Pocket Sync (Settings → Connections → Pocket Sync, Pocket-to-Pocket sync): the saves are the player's `saves/<key>/`
   (`pocket_sync_layout`, `pocket_sync::Layout::android`); its service listens only while this view is in front
   (`pocket_sync_background` in `android_suspended`). docs/SYNC-OWN.md "Where the saves are".
@@ -45,6 +45,6 @@ Build: `scripts/android/build-apk.sh` builds it with the others. By hand (NDK 27
 Start it by hand: `adb shell am start -n <package>/xyz.pocketui.app.HandheldActivity` (All files access for a test:
 `adb shell appops set --uid <package> MANAGE_EXTERNAL_STORAGE allow`).
 
-Ways to start a game (`src/play_route.rs`, shared with the Mobile view): our player, a core to download (the Download row on the
+Ways to start a game (`src/play_route.rs`): our player, a core to download (the Download row on the
 game's "Runs on" page), or another emulator app (`launchApp`, `RomProvider`). See docs/ANDROID-MVP.md "Handheld view: Runs on".
 The manifest has `RomProvider` with the authority `<package>.roms` (a QA package renames it with its package).

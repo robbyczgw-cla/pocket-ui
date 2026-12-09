@@ -2016,11 +2016,19 @@ pub mod linux {
         positional_button(name, code)
     }
 
-    fn positional_button(name: &str, code: KeyCode) -> Option<Button> {
-        let home = match crate::device::current().model {
+    /// Which key besides BTN_MODE is HOME on `model` (`rk3566_home_key`).
+    pub(crate) fn home_for(model: Option<crate::device::Model>) -> Option<crate::device::Rk3566Home> {
+        match model {
             Some(crate::device::Model::Rk3566(b)) => Some(crate::device::rk3566_home(b)),
+            // The RG Vita Pro's HOME key is `adc-keys-home` too (BTN_Z, InputPlumber's F1 in `rg_vita_pro_map`), as the
+            // RK3566 boards' F key; its BTN_MODE key comes as Guide and is HOME the usual way.
+            Some(crate::device::Model::RgVitaPro) => Some(crate::device::Rk3566Home::FKey),
             _ => None,
-        };
+        }
+    }
+
+    fn positional_button(name: &str, code: KeyCode) -> Option<Button> {
+        let home = home_for(crate::device::current().model);
         if let Some(b) = rk3566_home_key(home, code) {
             return Some(b);
         }
@@ -2369,6 +2377,19 @@ mod ayn_input_tests {
         for code in [KeyCode::KEY_F1, KeyCode::BTN_BACK, KeyCode::BTN_THUMBR, KeyCode::BTN_SELECT, KeyCode::BTN_MODE] {
             assert_eq!(linux::rk3566_home_key(None, code), None, "{code:?} on another device");
         }
+    }
+
+    /// The RG Vita Pro's HOME key (`adc-keys-home`, InputPlumber's F1) pauses like the RK3566 boards' F key; its other keys
+    /// stay what they are (R3 is R3, F1 on another handheld is Back).
+    #[test]
+    fn the_rg_vita_pro_home_key_is_the_pause_key() {
+        let vita = linux::home_for(Some(crate::device::Model::RgVitaPro));
+        assert_eq!(linux::rk3566_home_key(vita, KeyCode::KEY_F1), Some(Button::Mode));
+        assert_eq!(linux::rk3566_home_key(vita, KeyCode::BTN_THUMBR), None, "R3 stays R3");
+        assert_eq!(linux::button(KeyCode::BTN_MODE), Some(Button::Mode), "its BTN_MODE key is HOME too");
+        let mini = linux::home_for(Some(crate::device::Model::MiniV2));
+        assert_eq!(linux::rk3566_home_key(mini, KeyCode::KEY_F1), None);
+        assert_eq!(linux::button(KeyCode::KEY_F1), Some(Button::Back), "F1 stays Back elsewhere");
     }
 
     /// An RG28XX (2026-10-31): the built-in "H700 Gamepad" sends the printed X as BTN_WEST and the printed Y as

@@ -1,4 +1,4 @@
-//! The era themes' rooms (Settings › Look › Colours: 80s, 90s, 2000s): the wall behind the Cabinet and the Shelf,
+//! The era themes' rooms (Settings › Look › Theme: 80s, 90s, 2000s, in Barlow and in Retro): the wall behind the Cabinet and the Shelf,
 //! painted once into a picture and kept (`Backdrop`), so a frame only copies it where the plain page colour was
 //! filled before. Static on purpose: no light that breathes, no timer (battery handhelds).
 //!
@@ -43,13 +43,13 @@ pub struct WallSpec {
     pub grain: f32,
     /// The rail's height above the board, as a share of the board's distance from the screen's top.
     pub rail_at: f32,
-    /// The rail: its light top edge, its face and its dark underside, and its height in `k` blocks.
+    /// The rail: its light top edge, its face and its dark underside, and its height in `UNIT` steps.
     pub rail: [u32; 3],
     pub rail_h: i32,
     pub lower: Lower,
     /// How much darker the wall gets towards the screen's sides (0 none).
     pub vignette: f32,
-    /// Shadow under the rail and over the board, in `k` blocks, and how dark at its darkest (0..1 of the colour kept).
+    /// Shadow under the rail and over the board, in `UNIT` steps, and how dark at its darkest (0..1 of the colour kept).
     pub shade: (i32, f32),
     /// Below the board, where the cabinet doesn't cover the wall (its sides on wide screens).
     pub floor: u32,
@@ -230,11 +230,16 @@ fn mirrored(w: i32, h: i32, px: &[f32], x: i32, y: i32) -> f32 {
     px[(fy * w + x.rem_euclid(w)) as usize]
 }
 
+/// The canvas pixels of one step of the rail's height and the shadows (`WallSpec::rail_h`, `shade`): the room's
+/// proportions, the same whatever block size the wall is dithered in (`wall`'s `k`: 2, Retro's 4; in 4
+/// pixel steps the rail would double and crowd the Shelf look's facts at 640x480).
+pub const UNIT: i32 = 2;
+
 /// Where the Shelf look's dado rail sits: its top edge clears the lowest baseline in the showcase band (`show_bottom`)
 /// plus `desc` pixels for descenders and a 4 px gap, while its bottom edge stays above the resting spines (`resting_top`)
 /// so the row's uniform-colour tiles (`uniform_from`) never cross the rail.
-pub fn shelf_rail(spec: &WallSpec, show_bottom: i32, resting_top: i32, k: i32, desc: i32) -> i32 {
-    let half = spec.rail_h * k.max(1) / 2;
+pub fn shelf_rail(spec: &WallSpec, show_bottom: i32, resting_top: i32, desc: i32) -> i32 {
+    let half = spec.rail_h * UNIT / 2;
     let want = show_bottom + desc.max(0) + 4 + half;
     let max_y = (resting_top - half).max(show_bottom);
     want.min(max_y)
@@ -252,22 +257,23 @@ pub fn wall(spec: &WallSpec, w: i32, h: i32, board: i32, rail: Option<i32>, unif
     let k = k.max(1);
     let board = board.clamp(1, h);
     let rail_y = rail.unwrap_or((board as f32 * spec.rail_at) as i32).clamp(0, board);
-    let rail_h = spec.rail_h * k;
+    let rail_h = spec.rail_h * UNIT;
     let (r0, r1) = (rail_y - rail_h / 2, rail_y + rail_h / 2);
     let top = [rgb(spec.top[0]), rgb(spec.top[1])];
     let floor = rgb(spec.floor);
     let panel = panel_luma();
     let mut px = vec![0u32; (w * h).max(0) as usize];
-    let blocks = (w + k - 1) / k;
     for y in 0..h {
-        let by = y / k;
         let uniform = uniform_from.is_some_and(|u| y >= u.max(r1) && y < board);
         // Rows without a texture take their slow changes across (vignette, gloss) in steps of 32 blocks, so each step
         // is the dither's 4-block pattern repeated: a frame fills such a row from a few pixels (`paint_rows`; on the
         // Brick a step per 16 blocks still cost 1.3 ms a frame in its many short stretches).
         // Only the wood panels are dithered and copied; grooved panels are plain colour between their seams.
         let textured = y >= r1 && y < board && !uniform && matches!(spec.lower, Lower::Panels { .. });
-        let blocks_here = if uniform { 1 } else { blocks };
+        // The wood's grain in `UNIT` blocks at every `k`: in Retro's 4 pixel blocks the narrow slats came out blotchy.
+        let k = if textured { k.min(UNIT) } else { k };
+        let by = y / k;
+        let blocks_here = if uniform { 1 } else { (w + k - 1) / k };
         for bx in 0..blocks_here {
             let x = if uniform {
                 w / 2
@@ -324,7 +330,7 @@ pub fn wall(spec: &WallSpec, w: i32, h: i32, board: i32, rail: Option<i32>, unif
                 c = [c[0] + add * 0.82, c[1] + add * 0.95, c[2] + add * 1.06];
             }
             // Soft shadows: under the rail and over the board.
-            let sh = spec.shade.0 * k;
+            let sh = spec.shade.0 * UNIT;
             if y >= r1 && y < r1 + sh && y < board {
                 let f = spec.shade.1 + (1.0 - spec.shade.1) * (y - r1) as f32 / sh as f32;
                 c = c.map(|ch| ch * f);
@@ -529,8 +535,9 @@ mod tests {
 
     #[test]
     fn a_wall_painted_by_its_stretches_is_the_wall() {
-        for (spec, light) in [(&EIGHTIES_DARK, false), (&NINETIES_LIGHT, true), (&TWO_THOUSANDS_LIGHT, true)] {
-            let mut p = wall(spec, 333, 240, 180, None, None, 2);
+        // In Barlow's 2 pixel blocks and Retro's 4 (`retro::wall_block`).
+        for (spec, light, k) in [(&EIGHTIES_DARK, false, 2), (&NINETIES_LIGHT, true, 2), (&TWO_THOUSANDS_LIGHT, true, 2), (&EIGHTIES_LIGHT, true, 4), (&NINETIES_DARK, false, 4), (&TWO_THOUSANDS_DARK, false, 4)] {
+            let mut p = wall(spec, 333, 240, 180, None, None, k);
             light_test(&mut p, light);
             let runs = encode_rows(&p.px, 333);
             let mut out = vec![0u32; p.px.len()];
@@ -545,6 +552,23 @@ mod tests {
     fn light_test(p: &mut Pic, light: bool) {
         if light {
             super::light(p, (250.0, 150.0), (40.0, 30.0), 0xffae3d, 0.5, 2, (0, 0, 333, 180), (40, 120, 1.0));
+        }
+    }
+
+    /// Retro's coarser blocks keep the wood's grain as fine as Barlow's: from the rail's underside down to the board, a 4
+    /// pixel wall is the 2 pixel one (the slats came out blotchy in 4 pixel blocks).
+    #[test]
+    fn retros_blocks_keep_the_rail_and_the_woods_grain() {
+        for light in [false, true] {
+            let spec = if light { &EIGHTIES_LIGHT } else { &EIGHTIES_DARK };
+            let (w, h, board) = (320, 240, 200);
+            let (a, b) = (wall(spec, w, h, board, None, None, 2), wall(spec, w, h, board, None, None, 4));
+            let rail = (board as f32 * spec.rail_at) as i32;
+            // The panels from the rail's underside: the 4 pixel wall's rail starts on the same line (it ends where they begin).
+            let from = (rail + spec.rail_h * UNIT / 2) as usize * w as usize;
+            assert_eq!(a.px[from..board as usize * w as usize], b.px[from..board as usize * w as usize], "light={light}");
+            // Above the rail the plaster takes Retro's coarser blocks.
+            assert_ne!(a.px[..w as usize * 40], b.px[..w as usize * 40]);
         }
     }
 
@@ -621,15 +645,14 @@ mod tests {
         for era in [Era::Eighties, Era::Nineties, Era::TwoThousands] {
             for light in [false, true] {
                 let s = spec(era, light).unwrap();
-                let k = 2;
-                let half = s.rail_h * k / 2;
+                let half = s.rail_h * UNIT / 2;
                 // f = 1.5..=3.0 (lift = 16*f, ajar_peek = 8*f; show_bottom to resting_top = 16 + 16*f - ajar).
                 for (f, ajar) in [(1.5f32, 0), (1.5, 12), (2.0, 0), (2.0, 16), (2.5, 0), (2.5, 20), (3.0, 0), (3.0, 24)] {
                     let lift = (16.0 * f).round() as i32;
                     let show_bottom = 390;
                     let resting_top = show_bottom + 16 + lift - ajar;
                     for desc in [7, 9] {
-                        let rail = shelf_rail(s, show_bottom, resting_top, k, desc);
+                        let rail = shelf_rail(s, show_bottom, resting_top, desc);
                         let (r0, r1) = (rail - half, rail + half);
                         assert!(r0 >= show_bottom + desc + 4, "{era:?} light={light} f={f} ajar={ajar} desc={desc}: r0={r0} < {}", show_bottom + desc + 4);
                         assert!(r1 <= resting_top, "{era:?} light={light} f={f} ajar={ajar} desc={desc}: r1={r1} > {resting_top}");

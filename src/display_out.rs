@@ -135,7 +135,7 @@ impl Screens {
     pub fn shown_tv(&self) -> Option<Tv> {
         let tv = self.tv.as_ref().filter(|t| t.active)?;
         let m = tv.current?;
-        Some(Tv { name: tv.name.clone(), w: m.w, h: m.h, mhz: m.mhz })
+        Some(Tv { name: tv.name.clone(), w: m.w, h: m.h, mhz: m.mhz, sound: true })
     }
 }
 
@@ -146,6 +146,9 @@ pub struct Tv {
     pub w: u32,
     pub h: u32,
     pub mhz: u32,
+    /// The handheld can send sound to the TV (`tv_sound`). False on the Anbernic H700 handhelds today: their kernel
+    /// has no driver for the HDMI sound path, so the sound stays on the speaker or the headphones.
+    pub sound: bool,
 }
 
 /// The mode TV mode asks for. 1920x1080 at 60 Hz wherever the screen has it: pocket-ui's design is 1080 lines
@@ -169,6 +172,66 @@ pub fn choose_mode(modes: &[Mode]) -> Option<Mode> {
         .or_else(|| best(modes.iter().filter(fits).filter(|m| m.mhz >= 49_000).collect()))
         .or_else(|| best(modes.iter().filter(fits).collect()))
         .or_else(|| modes.iter().min_by_key(|m| m.w as u64 * m.h as u64).copied())
+}
+
+/// The mode for a TV on a handheld that wants `lines` lines (`tv_lines`): 1280x720 at about 60 Hz where `lines` is 720
+/// and the TV lists it (every HDMI TV does), else `choose_mode`'s.
+pub fn choose_mode_for(modes: &[Mode], lines: u32) -> Option<Mode> {
+    if lines == 720 {
+        let hd = modes
+            .iter()
+            .filter(|m| m.w == 1280 && m.h == 720 && (59_000..=61_000).contains(&m.mhz))
+            .min_by_key(|m| (m.mhz as i64 - 60_000).abs())
+            .copied();
+        if hd.is_some() {
+            return hd;
+        }
+    }
+    choose_mode(modes)
+}
+
+/// The TV's lines on a handheld: 720 on the small chips (`Model::small_chip`: the Anbernic H700s, RK3566 and RK3326
+/// handhelds). pocket-ui paints its pages in software, and 1280x720 is fewer pixels than these handhelds' own
+/// 1280x960 canvas (a 640x480 panel drawn at twice its size), so the shelf on the TV costs no more than on the panel;
+/// 1920x1080 would be 1.7 times as many. Games scale by whole numbers there too: 240-line consoles 3x, the full 720 lines.
+/// 1080 elsewhere (the Mini V2 and the other Snapdragon handhelds).
+pub fn tv_lines_for(model: Option<crate::device::Model>) -> u32 {
+    tv_lines(model.is_some_and(|m| m.small_chip()))
+}
+
+/// `tv_lines_for` from whether the handheld has a small chip.
+pub fn tv_lines(small_chip: bool) -> u32 {
+    if small_chip {
+        720
+    } else {
+        1080
+    }
+}
+
+/// Whether this handheld can send sound to a TV, from `/proc/asound/cards` and `/proc/asound/pcm`: a playback device
+/// with HDMI or DisplayPort in its name (the Mini V2's "DisplayPort Playback"), or one on a card with HDMI in its name
+/// (an H700 kernel with the H616 audio hub driver names its card HDMI). A capture-only device (a USB HDMI grabber)
+/// doesn't count. The Anbernic H700s list only their codec today, so the sound stays on the handheld. The device list
+/// unreadable or empty: not known, taken as yes (no note about something nobody checked).
+pub fn tv_sound(cards: &str, pcm: &str) -> bool {
+    if pcm.trim().is_empty() {
+        return true;
+    }
+    let named = |t: &str| {
+        let t = t.to_ascii_lowercase();
+        t.contains("hdmi") || t.contains("displayport")
+    };
+    // ` 1 [HDMI           ]: HDMI - HDMI`: the card numbers whose name says HDMI.
+    let hdmi_cards: Vec<u32> = cards
+        .lines()
+        .filter(|l| l.contains('[') && named(l))
+        .filter_map(|l| l.split_whitespace().next()?.parse().ok())
+        .collect();
+    // `01-00: name : name : playback 1`: card 1, a device that plays.
+    pcm.lines().filter(|l| l.contains("playback")).any(|l| {
+        let card = l.split('-').next().and_then(|c| c.trim().parse::<u32>().ok());
+        named(l) || card.is_some_and(|c| hdmi_cards.contains(&c))
+    })
 }
 
 /// pocket-ui's design size: the Mini V2's panel turned to landscape.
@@ -303,10 +366,15 @@ pub fn panel_transform(fbcon_rotate: &str) -> u32 {
 /// even a panel someone switched off on purpose, by sleep or by hand). With a TV: its mode when another one fits
 /// better, the workspace onto it, the panel dark. The TV gone (it was there `before`): the panel back on if it is not.
 pub fn plan(before: &Screens, now: &Screens, focused: Option<&str>, transform: Option<u32>) -> Vec<Action> {
+    plan_for(before, now, focused, transform, 1080)
+}
+
+/// `plan` for a handheld whose TV mode has `lines` lines (`tv_lines`, `choose_mode_for`).
+pub fn plan_for(before: &Screens, now: &Screens, focused: Option<&str>, transform: Option<u32>, lines: u32) -> Vec<Action> {
     let mut out = Vec::new();
     match now.tv.as_ref() {
         Some(tv) if tv.active => {
-            if let (Some(want), Some(cur)) = (choose_mode(&tv.modes), tv.current) {
+            if let (Some(want), Some(cur)) = (choose_mode_for(&tv.modes, lines), tv.current) {
                 // The same size within a hertz (59.94 for 60) is no reason for another mode change: each one blanks
                 // the TV for a second or two while it syncs again.
                 if (cur.w, cur.h) != (want.w, want.h) || cur.mhz.abs_diff(want.mhz) > 1000 {
@@ -332,10 +400,17 @@ pub fn plan(before: &Screens, now: &Screens, focused: Option<&str>, transform: O
     out
 }
 
+/// The note for a TV that gets no sound from this handheld.
+pub const QUIET_TV: &str = "Showing on the TV. Sound stays on this handheld.";
+
 /// What the screen-change messages on the shelf say (`App::display_changed`).
 pub fn change_message(before: Option<&Tv>, now: Option<&Tv>) -> Option<&'static str> {
     match (before, now) {
+        (None, Some(tv)) if !tv.sound => Some(QUIET_TV),
         (None, Some(_)) => Some("Showing on the TV"),
+        // The TV took another mode (720p after ROCKNIX's 1080p): it went blank while it synced again, so the note
+        // that the sound stays may have come and gone on a dark screen. Once more, now that there is a picture.
+        (Some(a), Some(b)) if !b.sound && (a.w, a.h) != (b.w, b.h) => Some(QUIET_TV),
         (Some(_), None) => Some("Back on the built-in screen"),
         _ => None,
     }
@@ -374,6 +449,7 @@ mod watch {
         };
         let _ = std::thread::Builder::new().name("display-out".into()).spawn(move || {
             let mut state = State::new(SETTLE);
+            state.lines = tv_lines_for(crate::device::current().model);
             let mut wait = Duration::from_secs(1);
             loop {
                 match listen(&path, &mut state, &send) {
@@ -397,12 +473,25 @@ mod watch {
         settle: Duration,
         /// A TV came: no repairs before this.
         settle_until: Option<Instant>,
+        /// The TV mode's lines (`tv_lines`).
+        pub(super) lines: u32,
+        /// Whether the handheld can send sound to the TV (`tv_sound`), asked each time a TV is shown.
+        pub(super) sound: fn() -> bool,
+        /// The mode already asked of this TV since it came: asked once only, so a TV that lists a mode it then can't
+        /// take (sway falls back and reports the old one) is not asked again at every event.
+        asked: Option<(String, Mode)>,
     }
 
     impl State {
         pub(super) fn new(settle: Duration) -> State {
-            State { screens: Screens::default(), told: None, started: false, settle, settle_until: None }
+            State { screens: Screens::default(), told: None, started: false, settle, settle_until: None, lines: 1080, sound: sound_cards, asked: None }
         }
+    }
+
+    /// `tv_sound` from the kernel's lists of sound cards and devices (two small files, read on this thread).
+    fn sound_cards() -> bool {
+        let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+        tv_sound(&read("/proc/asound/cards"), &read("/proc/asound/pcm"))
     }
 
     enum Next {
@@ -455,16 +544,26 @@ mod watch {
         }
         if !on(&now) {
             state.settle_until = None;
+            state.asked = None;
         }
         let settling = state.settle_until.filter(|at| *at > Instant::now());
         if settling.is_none() {
-            repair(path, &before, &now);
+            repair(path, &before, &now, state.lines, &mut state.asked);
         }
-        let tv = now.shown_tv();
+        let tv = now.shown_tv().map(|t| Tv { sound: (state.sound)(), ..t });
         // The first look tells the UI only about a TV: a panel-only start sends nothing.
         if tv != state.told || (!state.started && tv.is_some()) {
             match (&tv, now.tv.as_ref()) {
-                (Some(t), Some(o)) => println!("display: on {} {}x{} {:.2} Hz ({} {})", t.name, t.w, t.h, t.mhz as f32 / 1000.0, o.make, o.model),
+                (Some(t), Some(o)) => println!(
+                    "display: on {} {}x{} {:.2} Hz ({} {}), sound {}",
+                    t.name,
+                    t.w,
+                    t.h,
+                    t.mhz as f32 / 1000.0,
+                    o.make,
+                    o.model,
+                    if t.sound { "can go to the TV" } else { "stays on the handheld (no HDMI sound device)" }
+                ),
                 _ => println!("display: back on the panel"),
             }
             if !send(tv.clone()) {
@@ -477,13 +576,20 @@ mod watch {
     }
 
     /// `plan`'s commands, sent to sway. A panel-only Pocket is not even asked where its workspace is.
-    fn repair(path: &Path, before: &Screens, now: &Screens) {
+    fn repair(path: &Path, before: &Screens, now: &Screens, lines: u32, asked: &mut Option<(String, Mode)>) {
         if now.tv.is_none() && before.tv.is_none() {
             return;
         }
         let focused = ipc::request_at(path, ipc::GET_WORKSPACES, "", control::SWAY_TIMEOUT).ok().and_then(|j| focused_output(&j));
         let transform = std::fs::read_to_string("/sys/class/graphics/fbcon/rotate").ok().map(|r| panel_transform(&r));
-        for a in plan(before, now, focused.as_deref(), transform) {
+        for a in plan_for(before, now, focused.as_deref(), transform, lines) {
+            if let Action::SetMode { output, mode } = &a {
+                let this = Some((output.clone(), *mode));
+                if *asked == this {
+                    continue;
+                }
+                *asked = this;
+            }
             let cmd = a.sway_command();
             let ok = ipc::request_at(path, ipc::RUN_COMMAND, &cmd, control::SWAY_TIMEOUT).is_ok_and(|r| ipc::all_succeeded(&r));
             println!("display: {cmd} ({})", if ok { "done" } else { "sway said no" });
@@ -588,7 +694,7 @@ mod tests {
     #[test]
     fn a_tv_just_plugged_in_gets_1080p_the_workspace_and_a_dark_panel() {
         let s = screens(TV_JUST_PLUGGED);
-        assert_eq!(s.shown_tv(), Some(Tv { name: "DP-1".into(), w: 3840, h: 2160, mhz: 30000 }));
+        assert_eq!(s.shown_tv(), Some(Tv { name: "DP-1".into(), w: 3840, h: 2160, mhz: 30000, sound: true }));
         let p = plan(&screens(PANEL_ONLY), &s, Some("DSI-1"), Some(90));
         assert_eq!(
             p.iter().map(Action::sway_command).collect::<Vec<_>>(),
@@ -727,6 +833,68 @@ mod tests {
         assert_eq!(profile_change(None, Sound::Device), Some("HiFi"));
     }
 
+    /// An Anbernic H700 (RG40XX V, ROCKNIX 20261001) started with a TV plugged in: ROCKNIX names the 640x480 panel
+    /// `DSI-1` (its sun4i RGB connector patch) and disabled it, and forced the TV to 1920x1080 at 60 Hz.
+    const H700_TV_AT_BOOT: &str = r#"[
+        {"name":"DSI-1","make":"Unknown","model":"Unknown","active":false,"power":false,"transform":"normal",
+         "modes":[{"width":640,"height":480,"refresh":60000}]},
+        {"name":"HDMI-A-1","make":"LG Electronics","model":"LG TV","active":true,"power":true,"transform":"normal",
+         "modes":[{"width":1920,"height":1080,"refresh":60000},{"width":1920,"height":1080,"refresh":59940},
+                  {"width":1280,"height":720,"refresh":60000},{"width":1280,"height":720,"refresh":59940},
+                  {"width":1280,"height":720,"refresh":50000},{"width":720,"height":480,"refresh":59940}],
+         "current_mode":{"width":1920,"height":1080,"refresh":60000}}]"#;
+
+    #[test]
+    fn small_chips_ask_a_tv_for_720p_the_others_for_1080p() {
+        let s = screens(H700_TV_AT_BOOT);
+        let tv = s.tv.as_ref().unwrap();
+        let h700 = crate::device::from_override("rg40xx-v").model;
+        let mini = crate::device::from_override("miniv2").model;
+        assert!(h700.is_some() && mini.is_some());
+        assert_eq!(choose_mode_for(&tv.modes, tv_lines_for(h700)), Some(m(1280, 720, 60.0)), "an RG40XX V: 720p at 60.000 Hz");
+        assert_eq!(choose_mode_for(&tv.modes, tv_lines_for(mini)), Some(m(1920, 1080, 60.0)), "the Mini V2: 1080p");
+        // A screen without 720p (a computer monitor's list): what a 1080-line handheld would get.
+        let monitor = [m(1920, 1080, 60.0), m(1680, 1050, 60.0), m(1024, 768, 60.0)];
+        assert_eq!(choose_mode_for(&monitor, 720), Some(m(1920, 1080, 60.0)));
+        // The H700 already at 720p: nothing more to ask, the workspace is there, the panel dark.
+        let mut at_720 = s.clone();
+        at_720.tv.as_mut().unwrap().current = Some(m(1280, 720, 60.0));
+        assert!(plan_for(&s, &at_720, Some("HDMI-A-1"), Some(0), 720).is_empty());
+        assert_eq!(
+            plan_for(&Screens::default(), &s, Some("HDMI-A-1"), Some(0), 720).iter().map(Action::sway_command).collect::<Vec<_>>(),
+            ["output HDMI-A-1 mode 1280x720@60.000Hz"]
+        );
+    }
+
+    /// What the kernel lists: an H700 today has only its codec (no driver for the HDMI sound path), so the player is told
+    /// the sound stays on the handheld; the Mini V2 has its DisplayPort device, and an H700 kernel with the H616 audio hub
+    /// driver adds a card named HDMI.
+    #[test]
+    fn the_tv_gets_sound_only_where_the_kernel_lists_an_hdmi_or_displayport_device() {
+        let h700_cards = " 0 [Codec          ]: H616_Audio_Cod - H616 Audio Codec\n                      H616 Audio Codec\n";
+        let h700_pcm = "00-00: CDC PCM Codec-0 :  : playback 1 : capture 1\n";
+        assert!(!tv_sound(h700_cards, h700_pcm));
+        let mini_cards = " 0 [RetroidPocket  ]: RetroidPocket - RetroidPocket Mini V2\n";
+        let mini_pcm = "00-00: MultiMedia1 (*) :  : playback 1 : capture 1\n00-03: DisplayPort Playback (*) :  : playback 1\n";
+        assert!(tv_sound(mini_cards, mini_pcm));
+        let h700_hub = format!("{h700_cards} 1 [HDMI           ]: HDMI - HDMI\n");
+        assert!(tv_sound("", ""), "nothing readable: no note");
+        // A USB HDMI grabber records, it doesn't play: no sound path to the TV.
+        let grabber_cards = format!("{h700_cards} 1 [HDMI           ]: USB-Audio - USB3 HDMI Capture\n");
+        assert!(!tv_sound(&grabber_cards, &format!("{h700_pcm}01-00: USB Audio : USB Audio : capture 1\n")));
+        assert!(tv_sound(&h700_hub, &format!("{h700_pcm}01-00: ahub1 i2s-hifi-0 : : playback 1\n")));
+        assert!(tv_sound(mini_cards, ""), "the device list unreadable: no note");
+        let quiet = Tv { name: "HDMI-A-1".into(), w: 1280, h: 720, mhz: 60000, sound: false };
+        // ROCKNIX's 1080p, then the 720p pocket-ui asked for: the TV synced again, the note comes once more.
+        let at_1080 = Tv { w: 1920, h: 1080, ..quiet.clone() };
+        assert_eq!(change_message(Some(&at_1080), Some(&quiet)), Some(QUIET_TV));
+        assert_eq!(change_message(Some(&quiet), Some(&quiet)), None);
+        assert_eq!(change_message(Some(&Tv { sound: true, ..at_1080.clone() }), Some(&Tv { sound: true, ..quiet.clone() })), None);
+        assert_eq!(change_message(None, Some(&quiet)), Some("Showing on the TV. Sound stays on this handheld."));
+        assert_eq!(change_message(Some(&quiet), None), Some("Back on the built-in screen"));
+        assert_eq!(change_message(None, Some(&Tv { sound: true, ..quiet })), Some("Showing on the TV"));
+    }
+
     /// The watcher against a fake sway on a socket: the subscription, the events, the outputs it reads and the
     /// commands it sends.
     #[cfg(target_os = "linux")]
@@ -823,9 +991,16 @@ mod tests {
 
         /// Starts the watcher; its messages come out of the receiver. It stops at the first `None` it sends.
         fn start(path: std::path::PathBuf, settle: Duration) -> (Receiver<Option<Tv>>, std::thread::JoinHandle<std::io::Result<()>>) {
+            start_with(path, settle, 1080, || true)
+        }
+
+        /// `start` on a handheld whose TV mode has `lines` lines and whose sound can (`sound`) go to the TV or not.
+        fn start_with(path: std::path::PathBuf, settle: Duration, lines: u32, sound: fn() -> bool) -> (Receiver<Option<Tv>>, std::thread::JoinHandle<std::io::Result<()>>) {
             let (tx, rx) = channel();
             let h = std::thread::spawn(move || {
                 let mut state = State::new(settle);
+                state.lines = lines;
+                state.sound = sound;
                 listen(&path, &mut state, &move |tv: Option<Tv>| {
                     let go_on = tv.is_some();
                     tx.send(tv).unwrap();
@@ -893,6 +1068,30 @@ mod tests {
             let (_dir, path, _sway) = fake_sway("at-start", TV_SET_UP);
             let (rx, _h) = start(path.clone(), Duration::from_millis(50));
             assert_eq!(rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).unwrap().map(|t| t.name), Some("DP-1".to_string()));
+            let _ = std::fs::remove_file(&path);
+        }
+
+        /// An Anbernic H700 (RG40XX V) started with the TV plugged in, as ROCKNIX sets it up: the panel disabled, the TV
+        /// at the 1920x1080 its `111-sway-init` forces, pocket-ui's workspace on it. pocket-ui asks for 720p (`tv_lines`)
+        /// and nothing else, and the UI hears that the sound stays on the handheld (no HDMI sound device).
+        #[test]
+        fn an_h700_on_a_tv_gets_720p_and_hears_that_the_sound_stays() {
+            let (_dir, path, sway) = fake_sway("h700", H700_TV_AT_BOOT);
+            sway.lock().unwrap().workspaces = r#"[{"focused":true,"output":"HDMI-A-1"}]"#.into();
+            let (rx, _h) = start_with(path.clone(), Duration::from_millis(50), 720, || false);
+            let tv = rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).unwrap().unwrap();
+            assert_eq!((tv.name.as_str(), tv.w, tv.h, tv.sound), ("HDMI-A-1", 1920, 1080, false));
+            assert_eq!(change_message(None, Some(&tv)), Some("Showing on the TV. Sound stays on this handheld."));
+            until("720p asked for", Duration::from_secs(2), || !sway.lock().unwrap().commands.is_empty());
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(sway.lock().unwrap().commands, ["output HDMI-A-1 mode 1280x720@60.000Hz"]);
+            // The TV lists 720p but can't take it: sway stays at 1080p and says something changed. Not asked again.
+            change(&sway, H700_TV_AT_BOOT);
+            until("looked again", Duration::from_secs(2), || sway.lock().unwrap().asked.iter().filter(|k| **k == ipc::GET_OUTPUTS).count() >= 2);
+            std::thread::sleep(Duration::from_millis(150));
+            change(&sway, H700_TV_AT_BOOT);
+            std::thread::sleep(Duration::from_millis(400));
+            assert_eq!(sway.lock().unwrap().commands, ["output HDMI-A-1 mode 1280x720@60.000Hz"], "one request per plug-in");
             let _ = std::fs::remove_file(&path);
         }
     }

@@ -43,20 +43,56 @@ exit/state/reset hotkeys set to `nul` (HOME belongs to pocket-ui); `network_cmd_
 ## Pause menu
 
 HOME opens pocket-ui's menu over the game, which is stopped (SIGSTOP) while it is up, as for ARMSX2 and Dolphin:
-**Continue, Options, Quick settings, Quit.** Options is the standalone page of `emu_settings::XBOX`: Resolution (Original 480p / 2x 960p), Screen scaling (Aspect / Fullscreen / Integer, pocket-core's names) and Performance. Resolution and scaling are per-game system.cfg keys (`xbox["<file>"].pocket_resolution` / `pocket_scaling`; `xbox.<key>` for all Xbox games), written into the core's options and RetroArch's `aspect_ratio_index` / `video_scale_integer` at every start. The core reads its resolution once before the console boots, so both apply **at the next start** (`Live::NextStart`: a restart would lose the game, there are no states). Screen frames for Xbox would need RetroArch overlays: a later idea. While the game runs pocket-ui ignores the pad (no sounds, no shelf
+**Continue, Options, Quick settings, Quit.** Options is the standalone page of `emu_settings::XBOX`: Resolution (Original 480p / 2x 960p), Screen scaling (Aspect / Fullscreen / Integer, pocket-core's names), Save states (Off / On, experimental, below) and Performance. Resolution and scaling are per-game system.cfg keys (`xbox["<file>"].pocket_resolution` / `pocket_scaling`; `xbox.<key>` for all Xbox games), written into the core's options and RetroArch's `aspect_ratio_index` / `video_scale_integer` at every start. The core reads its resolution once before the console boots, so both apply **at the next start** (`Live::NextStart`: a restart would lose the game). Screen frames for Xbox would need RetroArch overlays: a later idea. While the game runs pocket-ui ignores the pad (no sounds, no shelf
 navigation), like every standalone guest.
 
 - **Quit** first brings the game's window to the front (`control::show_game`: while the menu covers it, RetroArch hangs presenting and ignores QUIT and SIGTERM, 18 s until SIGKILL), then sends RetroArch's `QUIT` over the network port, waits 10 s, then SIGTERM to RetroArch, then (8 s later) SIGKILL
   to the whole process group (`standalone::quit_plan(Emu::Hakux)`). The longest it takes is under the 46 s grace; once pocket-ui's own Quit has run to its end (RetroArch closed, or none found), whatever is left of the game gets 10 s more, not the rest of the grace (`quit::Escalation::own_quit_done`).
-- **Save, Load, Earlier are not offered** while the core's `.info` says `savestate = "false"`: the core reports a
-  serialize size of 0. The menu says "No save states for Xbox games yet: save in the game before you quit."
-  (`hakux::NO_STATES`). **The Xbox's own in-game saves work** (they live in the HDD image in `<data>/hakux/save`).
-- **Save states, wired but not testable yet.** Once a newer core's `.info` says `savestate = "true"` (RetroArch reads the same
-  key), `Session::states` returns the 8 slots, Auto and Before load, and the pause menu shows Save and Load, Quit writes the
-  auto state and the next start loads it (`SAVE_STATE_SLOT n` / `LOAD_STATE_SLOT n` over the network port; states in
-  `roms/savestates/xbox/<game>.state1 … .state8`, `.state.auto`, `.state98`). Unit tests cover the gate and the names; no
-  Xbox state has been written on a device, because no core can yet. A new core must be device-tested before its `.info`
-  is shipped (a test fails on purpose when the shipped `.info` says `true`).
+- **Save, Load, Earlier are not offered** while save states are off for the game (the default). The menu says "No save
+  states for Xbox games yet: save in the game before you quit." (`hakux::NO_STATES`). **The Xbox's own in-game saves work**
+  (they live in the console's disk folder `<data>/hakux/save/hdd`, never part of a state).
+- **Save states (experimental, off by default).** hakuX-lr 0.37 and later have save states (a beta, tested upstream on
+  x86-64 only). The Options row "Save states" (`xbox["<file>"].pocket_states` / `xbox.pocket_states` = `on`,
+  `hakux::STATES_KEY`) turns them on for a game; `hakux::prepare` decides it once per start (`hakux::states_for`).
+  - RetroArch refuses every state command of a core whose `.info` says `savestate = "false"`. The shipped `.info` keeps
+    false (the bundle's checksums cover it); a start with states writes a copy that says true into `<data>/hakux/info`
+    (`hakux::info_with_states`) and points `libretro_info_path` there, with RetroArch's core-info cache off.
+  - The core refuses states while the console's network is or was on since the game opened, or with more than 64 MB, so
+    `hakux::core_options` writes `hakux_network = "disabled"` (its default is on: Insignia and system link, which
+    pocket-ui offers no way to set up), `hakux_console_ram = "64"` and `hakux_ram_patch = "disabled"` at every start.
+    The appendconfig turns off RetroArch's state compression (the states carry the cache drive's gzip'd files, 15 to
+    250+ MiB), its state thumbnail (pocket-ui writes the `<file>.png` preview itself) and rewind.
+  - **Transit slot:** RetroArch writes a state in place, so a write cut short (Quit's SIGKILL, power, memory) would lose
+    both the old and the new state. Every Xbox save goes to `.state96` or `.state95` in turn (`hakux::TRANSIT_SLOTS`: a
+    save that ran out of time may still be written later and must never pass for the next one) and is renamed over its
+    name (`.state1` … `.state8`, `.state.auto`) only when the core's own stderr line said it saved
+    (`hakuX-lr: save state: X MiB of Y`, read from pocket-ui's log, `hakux::CoreLog`), RetroArch has closed the file, and
+    `hakux::check_state_file` finds `RASTATE1`, a `MEM ` block with the core's `HXLR` v1 buffer inside, and `END ` right
+    after it. Anything else leaves the old state as it was and keeps the transit file as `.state96.failed-<UTC time>`
+    (never deleted; a leftover that can't be set aside stops the save). The transit file never exists when the save starts, so RetroArch doesn't read the old state into
+    its undo buffer first. On ext4 with `auto_da_alloc` and ordered data (read from `/proc/mounts`, `fsutil::rename_orders_data`)
+    the rename over an existing state needs no fsync of it; a first state of its name and every other file system sync it
+    first, and a sync error keeps the old state.
+    A Quit cut off between the new Continue and Previous quit is finished at the next start (`recover_staged_prev`; a
+    staged name that is still the Continue itself is only dropped). Sync leaves the transit files and the staged
+    `.state97.new` out.
+  - Because a state only ever reaches its name by a rename, the old Continue becomes Previous quit (`.state97`) by a
+    second name, and a Continue that didn't load is kept as `.kept-<time>` by a second name too (`keep_linked`): no copy
+    of a 250 MiB file.
+  - **Times:** an Xbox save gets `XBOX_SAVE_WAIT` (90 s, our own generous limit; the real time is logged as
+    "standalone: xbox state … after …"), a load `XBOX_LOAD_WAIT` (60 s; RetroArch asks for a state's size first, which is
+    a whole capture). The main loop's grace after Quit is `XBOX_STATES_GRACE` for such a game (`standalone::quit_grace`:
+    an action still under way, the Quit's own save, RetroArch's exit and the signals). A Quit that saves brings the game's
+    window in front before it asks for the state, as `Step::RaQuit` does before `QUIT`.
+    Free space: twice the last state plus 1 GB, 600 MB for a first one, else no save.
+  - **Load and Continue** count only with the core's `load state: loaded` line (its step lines on the way, such as
+    `load state: the core stopped in 150 ms`, decide nothing): the core can refuse a state RetroArch has
+    read whole (another disc), and one that fails after its checks starts the game again from its disc. Unconfirmed, the
+    Continue stays and is kept apart as for every big emulator (`NOT_RESUMED`). Without pocket-ui's log to read, no state
+    is saved or loaded. A save or load the core gives no word on in time ends Xbox states for the rest of that session
+    (`XBOX_SILENT_FOR`): RetroArch may still carry it out later, and its late answer must not pass for the next request.
+  - **Left out:** "Before load" (it would cost a whole save before each load) and the save before sleep (the last Quit's
+    Continue stays).
 
 ## Frame pacing
 

@@ -20,7 +20,7 @@ Sync, Web companion and PC streaming) and other power-user options live under Se
 | On the top icon bar | Left / Right (or L1 / R1) switch categories; Down or A enters the rows; B closes Settings. |
 | L1 / R1 | Jump straight to the previous or next category (wraps at ends; tap any icon on touchscreens). |
 | HOME | Return directly to Home from almost any Settings page (lists, Advanced, About, Battery, Lights, Night light, Cozy extras, Sleep & power, Curator, Emulators). Pages mid-operation (updates, downloads, sign-in, pairing, cleanups, remapping) and a Runs on with a choice not saved yet stay open so nothing gets lost; use B there. On Home/shelf, HOME still opens Quick settings. |
-| A | Opens rows ending in **›**; resets Screen colour to Neutral; does nothing on Brightness/Volume; toggles or cycles every inline setting (Appearance, Colours, Style, Text size, Motion, Game start animation, Seasons, Menu sounds, Case sounds, Mono audio, Haptics, Game rumble, On start, Continue where I quit, Console boot screen, Remind me where I was, Screen frames, Over the game, Zoom in the pause menu, Shelf space, Language). |
+| A | Opens rows ending in **›**; resets Screen colour to Neutral; does nothing on Brightness/Volume; toggles or cycles every inline setting (Appearance, Theme, Style, Text size, Motion, Game start animation, Seasons, Menu sounds, Case sounds, Mono audio, Haptics, Game rumble, On start, Continue where I quit, Console boot screen, Remind me where I was, Screen frames, Over the game, Zoom in the pause menu, Shelf space, Language). |
 | D-pad Left / Right | Adjusts inline rows (without **›**, highlighted with **‹ ›**): toggles switches, cycles values, sets Menu sounds/Brightness/Volume level or Screen colour warmth. On the Buttons page, flips Button layout or Button symbols. |
 | B | From a top-level category list, closes Settings straight back to the shelf or game list; from System → Advanced, returns to System on Advanced (B again closes Settings). |
 
@@ -130,7 +130,7 @@ Opened via START on any PortMaster card ([Performance & fan](performance.md#port
 | Time zone (first start) | Up / Down pick Looks right (Keep UTC) or Choose another…; A confirms; X chooses another; B goes back. |
 | Your games | Up / Down pick Continue, Add more… / Add games… / I'll add games later, and Box art (toggle with A or Left/Right); A on Real box pictures opens its page; B goes back. |
 | Real box pictures (first start, New in this version) | Up / Down pick a kind; A ticks or unticks it; START turns ScreenScraper on with the kinds ticked; B (Not now) leaves it off. |
-| How your games stand | Up / Down pick layouts, Style, Colours and Appearance; Left / Right cycle; A finishes straight onto your shelf; B goes back. |
+| How your games stand | Up / Down pick layouts, Style, Theme and Appearance; Left / Right cycle; A finishes straight onto your shelf; B goes back. |
 | Choose a look (Settings) | Up / Down pick layouts, Appearance, Motion and Game start animation; Left / Right cycle; A saves; B cancels. |
 | How you like to play (Settings) | Up / Down pick The shelf, Easy, Enthusiast or Choose for yourself; A applies; B goes back. |
 | Feature cards (Choose for yourself, New in this version) | Up / Down pick On, Off or Later; A applies and advances; L1/R1 or Left/Right flip cards; B steps back or closes; START skips the rest. |

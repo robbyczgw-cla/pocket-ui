@@ -6,6 +6,7 @@ unset POCKETUI_SNAPSHOT_CACHE_DIR
 # scripts/test-release-fast.sh runs only where it exists: the gate's own fixture trees (scripts/test-gate-paths.sh) count the suites they stub.
 L=/tmp/gate-launcher-$name.log V=/tmp/gate-verify-$name.log C=/tmp/gate-licences-$name.log
 P=/tmp/gate-package-$name.log Q=/tmp/gate-grub-$name.log G=/tmp/gate-image-grub-$name.log F=/tmp/gate-fat-hook-$name.log
+B=/tmp/gate-brick-card-$name.log
 date +%s >"$RCD/$lane.start"
 case $lane in
  launcher)
@@ -18,6 +19,14 @@ case $lane in
     sh deploy/test-grub-quiet.sh >"$Q" 2>&1; echo $? >"$RCD/q"
     { sh scripts/image/test-grub-checks.sh && sh scripts/image/test-bios-checks.sh && sh scripts/test-check-release-tree.sh && sh scripts/image/test-rocknix-source.sh && sh scripts/image/test-h700-pins.sh && sh scripts/image/test-storage-budget.sh && python3 -I scripts/image/test-receipts.py; } >"$G" 2>&1; echo $? >"$RCD/g"
     { sh deploy/fat/test-hook.sh && sh deploy/image/test-mount-storage.sh && bash scripts/image/test-first-boot-sim.sh && sh deploy/darkos/test-make-port.sh; } >"$F" 2>&1; echo $? >"$RCD/f"
+    # The Brick card's whole suite (its start and boot scripts: recovery after a power cut, restarts, rollback, power,
+    # licences; about 20 minutes): the nightly run and the release check (GATE_FULL=1). The merge gate runs its slider
+    # part through the Brick stage. Where the tree has no such suite (the gate's own fixture trees) nothing runs.
+    if [ -n "${GATE_FULL:-}" ] && [ -f scripts/test-brick-card.sh ]; then
+        bash scripts/test-brick-card.sh >"$B" 2>&1; echo $? >"$RCD/b"
+    else
+        echo 0 >"$RCD/b"
+    fi
     ;;
  *) echo "gate: unknown shell lane $lane" >&2; exit 2 ;;
 esac

@@ -46,9 +46,6 @@ pub mod big_shelf;
 pub mod frozen_phone;
 pub mod save_transfer;
 pub mod save_copy;
-// A phone's Games page: on Linux only so the gate tests its rules.
-#[cfg(test)]
-pub(crate) mod phone_shelves;
 pub mod recents;
 pub mod text;
 pub mod this_game_page;
@@ -112,8 +109,16 @@ pub mod dir_index;
 pub mod romm;
 pub mod romm_net;
 pub mod romm_page;
+/// Settings → Games → RomM: Show games and Box art for (all, or downloaded games only), and deleting the art of games not on the card.
+pub mod romm_shelf;
 /// RomM save sync: a RomM game's in-game save to RomM after playing and back on every Pocket paired with it.
 pub mod romm_saves;
+/// RomM Continue sync: a RomM game's Continue moment to RomM after playing, and back on every Pocket that plays it with the same core.
+pub mod romm_states;
+/// Install from RomM's web page: RomM sends a game to this Pocket, which downloads it and says how it went.
+pub mod romm_installs;
+/// BIOS files from the player's RomM server into the BIOS folder: after a game's first download and from Settings.
+pub mod romm_bios;
 /// MD5, only to compare a save with RomM's copy (RomM names saves by it).
 pub mod md5;
 /// ScreenScraper.fr: box art and the box's other faces by checksum, only in builds with pocket-ui's developer id (docs/SCREENSCRAPER.md).
@@ -190,6 +195,7 @@ pub mod ambient;
 mod frames;
 mod frames_more;
 mod frames_tv;
+pub mod frames_v2;
 pub mod frame_led;
 pub mod frame_cache;
 pub mod preview;
@@ -460,6 +466,8 @@ pub mod android_handheld;
 pub mod android_licences;
 /// The Android games: apps the player calls games, one list for both views (`launcher.json` `android_games`).
 pub mod android_games;
+/// All apps: the handheld view's drawer of every Android app (`app_android_apps.rs`).
+pub mod android_apps;
 /// Settings → System → Android extras: the ADB grant, Shizuku, root and the pause menu over other emulators (docs/ANDROID-EXTRAS.md).
 pub mod android_extras;
 // "Where was I?": the card over a moment continued after a long break.
@@ -470,6 +478,8 @@ pub mod achievements_page;
 /// Find games fast: the search over the whole library and the letter jump of the lists.
 pub mod search;
 pub mod search_page;
+/// SELECT on the shelf: tap for the search, hold for Recent games.
+pub mod select_key;
 pub mod letters;
 // Latency trace for scripts/latency.sh (POCKETUI_TRACE, off by default).
 // Settings → Tools (ROCKNIX's tools and the Store's, without EmulationStation) and its page state.

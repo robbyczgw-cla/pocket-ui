@@ -492,6 +492,16 @@ pub fn spine(text: &mut Text, m: Medium, k: f32, look: Look, title: &str) -> Pic
     spine_with(text, m, k, look, title, spine_size(m, k))
 }
 
+/// The width and height of the picture `spine` and `photo_spine` make at `k` times the shelf size, worked out the way
+/// they scale the template's picture, without making it.
+pub fn spine_pic_size(m: Medium, k: f32) -> (i32, i32) {
+    let t = m.template();
+    let f = shelf_scale() * k;
+    let (spine, _) = m.pics();
+    let at = f / t.res as f32;
+    ((spine.w as f32 * at).round() as i32, (spine.h as f32 * at).round() as i32)
+}
+
 /// The title size `spine` writes at for `k` times the shelf size (the photo spines write at the same).
 pub fn spine_size(m: Medium, k: f32) -> f32 {
     let (_, _, w, _) = m.template().at(m.template().spine_label, shelf_scale() * k);
@@ -2235,7 +2245,7 @@ pub enum Prop {
     Trophy,
     Hundred,
     Figure(crate::room_deco::Figure),
-    // The 80s room's own pieces (`era_room`; Settings → Look → Colours → 80s): its lamp, a record player, a crate of
+    // The 80s room's own pieces (`era_room`; Settings → Look → Theme → 80s): its lamp, a record player, a crate of
     // records. They stand where the plant, the lamp or the cactus would.
     Era80Lamp,
     Era80Turntable,

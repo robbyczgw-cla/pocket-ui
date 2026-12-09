@@ -351,6 +351,11 @@ pub fn front_of(text: &mut Text, e: &Entry, f: f32) -> Pic {
 
 /// pocket-ui's mark centred on `cx` (`cx` its right end when `right`), its top at `y`: the cartridge and the name, quiet
 /// (the year's posters, `year_shelf::poster`).
+/// How wide `mark_at` paints the mark (the cartridge, a gap and the name).
+pub fn mark_width(text: &mut Text) -> i32 {
+    ui_art::size(Art::Logo, MARK_K).0 + 18 + text.width(Face::Title, 34, "pocket-ui")
+}
+
 pub fn mark_at(c: &mut Canvas, text: &mut Text, cx: i32, y: i32) {
     let (mw, mh) = ui_art::size(Art::Logo, MARK_K);
     let px = 34;

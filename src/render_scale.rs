@@ -1,4 +1,4 @@
-//! Options → Picture → Resolution for the 3D systems pocket-core plays itself (N64, PSP, Dreamcast, PlayStation): how many times the
+//! Options → Picture → Resolution for the 3D systems pocket-core plays itself (N64, PSP, Dreamcast, PlayStation, Nintendo DS): how many times the
 //! console's own resolution the core draws at. The same row, words and "takes effect the next time the game starts" as the
 //! Resolution of PS2, GameCube, Wii and Xbox (`emu_settings`), kept per console with the usual per-game override
 //! (`options::GameSettings`), and read by pocket-core when the game starts (`core_options`, the core's own option).
@@ -6,7 +6,8 @@
 //! Which factors a handheld gets is measured, per chip class (docs/HOST.md, "Resolution of the 3D systems"): the highest
 //! factor that held full speed with headroom is the default, the highest that held full speed at all is the last choice
 //! (PlayStation: Original stays the default, its 2x is a renderer trick that drops pictures in some games).
-//! Chips not measured keep what they had (no row, the core's option untouched): the H700, RK3566 and RK3326 handhelds
+//! Chips not measured keep what they had (no row, the core's option untouched): the H700, RK3566 and RK3326 handhelds, the RG
+//! Vita Pro's RK3576 (Mali-G52 MC3 on Panfrost, not measured yet)
 //! (their N64 and Dreamcast stay on ROCKNIX's emulators anyway, `hostsys::H700_STAYS_ON_ROCKNIX`; PSP plays at the core's own
 //! 480x272 there, by default standalone on the RK3326), the SM4450 Classic,
 //! computers and unknown handhelds.
@@ -66,6 +67,12 @@ pub fn range(class: Class, system: &str) -> Option<Range> {
         // PCSX-ReARMed's Enhanced Resolution (2x, NEON renderer): Crash Bandicoot 2 at full speed (CPU 20 → 40 %), but its
         // pause screen lost the game picture behind it (black). Offered, not the default.
         (Class::Sm8250 | Class::Sm8550, "psx") => r(1, 2),
+        // Nintendo DS with DSperate (the default there, `ds::default_for`): its GPU 3D raster (Vulkan, which the core loads itself)
+        // draws the 3D at the factor and the core merges it with the DS's 2D layers into one picture (`core_option`). Measured on
+        // the Mini V2, 07.12.2026 (docs/HOST.md, "DS 2x"): Mario Kart DS's race at 59.96 fps with 1 late frame at 2x and less CPU
+        // than the software 1x, at 3x 59.89 fps with 7 late frames and 58 °C. Linux only: Android's player has no DSperate build
+        // with the GPU raster. melonDS DS has no row: its OpenGL renderer draws repeated textures as stripes.
+        (Class::Sm8250 | Class::Sm8550, "nds") if DS_GPU => r(2, 3),
         _ => None,
     }
 }
@@ -130,6 +137,9 @@ pub fn here(system: &str) -> Option<Range> {
     here_class().and_then(|c| range(c, system))
 }
 
+/// Whether this build's DSperate has the GPU 3D raster: the Linux handhelds' (scripts/brick-build-cores.sh), not Android's.
+const DS_GPU: bool = !cfg!(target_os = "android");
+
 /// The Picture row's values, by factor (Original, 2x, 3x, 4x).
 pub const VALUES: [&str; 4] = ["1", "2", "3", "4"];
 
@@ -156,6 +166,8 @@ pub fn core_option(core: &str, factor: u8) -> Option<(&'static str, String)> {
         "flycast" => Some((FLYCAST_RESOLUTION, format!("{}x{}", 640 * f, 480 * f))),
         // The PlayStation: Enhanced Resolution draws 3D at twice the console's resolution; it has no other factor.
         "pcsx_rearmed" => Some(("pcsx_rearmed_neon_enhancement_enable", if f >= 2 { "enabled" } else { "disabled" }.to_string())),
+        // The DS's 256x192 a screen times this, both screens; 1 is the core's software renderer as before (scripts/dsperate/vk-nx.patch).
+        "dsperate" => Some((DSPERATE_RESOLUTION, f.to_string())),
         _ => None,
     }
 }
@@ -206,6 +218,7 @@ pub fn row_for_core(core: &str) -> bool {
         "ppsspp" => "psp",
         "flycast" => "dreamcast",
         "pcsx_rearmed" => "psx",
+        "dsperate" => "nds",
         _ => return false,
     };
     here(system).is_some()
@@ -214,8 +227,10 @@ pub fn row_for_core(core: &str) -> bool {
 /// The core option keys the row decides: the Emulator page leaves them out where the row is there (one place for it).
 pub const CORE_KEYS: &[&str] = &[
     "mupen64plus-EnableNativeResFactor", "ppsspp_internal_resolution", FLYCAST_RESOLUTION, REICAST_RESOLUTION,
-    "pcsx_rearmed_neon_enhancement_enable",
+    "pcsx_rearmed_neon_enhancement_enable", DSPERATE_RESOLUTION,
 ];
+
+const DSPERATE_RESOLUTION: &str = "dsperate_gpu3d_scale";
 
 const FLYCAST_RESOLUTION: &str = "flycast_internal_resolution";
 const REICAST_RESOLUTION: &str = "reicast_internal_resolution";
@@ -233,19 +248,21 @@ mod tests {
                 let r = range(c, sys).unwrap_or_else(|| panic!("{m:?} {sys}"));
                 assert!(r.default >= 1 && r.default <= r.max, "{m:?} {sys} {r:?}");
             }
-            for sys in ["gba", "nds", "snes", "ps2", "saturn"] {
+            for sys in ["gba", "snes", "ps2", "saturn"] {
                 assert_eq!(range(c, sys), None, "{m:?} {sys}: no row");
             }
+            // DS (DSperate's GPU raster): Original to 3x, 2x to start with.
+            assert_eq!(range(c, "nds"), DS_GPU.then_some(Range { default: 2, max: 3 }), "{m:?} nds");
         }
         // The RG556's T820 is a class of its own with no numbers yet: no row for any system, no Mode 7 HD.
         assert_eq!(class(Some(Model::Rg556)), Some(Class::T820));
-        for sys in ["n64", "psp", "dreamcast", "psx", "snes", "gba"] {
+        for sys in ["n64", "psp", "dreamcast", "psx", "snes", "gba", "nds"] {
             assert_eq!(range(Class::T820, sys), None, "T820 {sys}: not measured");
         }
         assert_eq!(crate::mode7_hd::offer(Some(Class::T820), (1920, 1080)), None);
         // The RG Rotate's T618 likewise (until measured on the device): the core's own option stays, no Mode 7 HD.
         assert_eq!(class(Some(Model::RgRotate)), Some(Class::T618));
-        for sys in ["n64", "psp", "dreamcast", "psx", "snes", "gba"] {
+        for sys in ["n64", "psp", "dreamcast", "psx", "snes", "gba", "nds"] {
             assert_eq!(range(Class::T618, sys), None, "T618 {sys}: not measured");
         }
         assert_eq!(crate::mode7_hd::offer(Some(Class::T618), (720, 720)), None);
@@ -285,9 +302,13 @@ mod tests {
         assert_eq!(core_option("pcsx_rearmed", 1), Some(("pcsx_rearmed_neon_enhancement_enable", "disabled".into())));
         assert_eq!(core_option("pcsx_rearmed", 2), Some(("pcsx_rearmed_neon_enhancement_enable", "enabled".into())));
         assert_eq!(core_option("swanstation", 2), None, "not the PS1 core pocket-core runs");
-        for (core, _) in [("mupen64plus_next", 0), ("ppsspp", 0), ("flycast", 0), ("pcsx_rearmed", 0)] {
+        assert_eq!(core_option("dsperate", 2), Some(("dsperate_gpu3d_scale", "2".into())));
+        assert_eq!(core_option("dsperate", 1), Some(("dsperate_gpu3d_scale", "1".into())), "Original: the software renderer");
+        assert_eq!(core_option("melondsds", 2), None, "melonDS DS: no row, its OpenGL renderer draws stripes");
+        for (core, _) in [("mupen64plus_next", 0), ("ppsspp", 0), ("flycast", 0), ("pcsx_rearmed", 0), ("dsperate", 0)] {
             assert!(CORE_KEYS.contains(&core_option(core, 1).unwrap().0));
         }
+        assert!(!row_for_core("melondsds"));
     }
 
     #[test]

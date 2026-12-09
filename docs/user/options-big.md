@@ -26,17 +26,19 @@ Nintendo 3DS gets its own options:
 
 ## Xbox (experimental)
 
-Options for Xbox games (running on hakuX in RetroArch). Since save states aren't available yet, changes **take effect
-next time you start the game** (the menu reminds you) rather than restarting mid-session:
+Options for Xbox games (running on hakuX in RetroArch). Changes **take effect next time you start the game** (the menu
+reminds you) rather than restarting mid-session:
 
 | Option | Xbox |
 |---|---|
 | Resolution | Original (native 480p), 2x (960p: sharper, heavier on GPU). Defaults to 2x on AYN Odin 2 and other Snapdragon 8 Gen 2 handhelds; Original elsewhere |
 | Screen scaling | Aspect (4:3 with black bars, default), Fullscreen (fills screen), Integer (exact pixel multiples) |
+| Save states | Off (default), On (experimental). On gives the game Save, Load and Continue where you quit, using the emulator's new save states. A save can take up to a minute. Keep saving in the game too |
 | Performance | Max, Auto, Battery (applies immediately) |
 
-Options set here apply to the current game; to set defaults for all Xbox games, use `xbox.pocket_resolution` and
-`xbox.pocket_scaling` in ROCKNIX's `system.cfg` (matching pocket-core's Options → Picture → Screen scaling names).
+Options set here apply to the current game; to set defaults for all Xbox games, use `xbox.pocket_resolution`,
+`xbox.pocket_scaling` and `xbox.pocket_states` in ROCKNIX's `system.cfg` (matching pocket-core's Options → Picture → Screen
+scaling names; `pocket_states` is `on` or `off`).
 
 ## PSP on PPSSPP
 

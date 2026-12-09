@@ -527,7 +527,7 @@ pub fn last_game(c: &mut Canvas, text: &mut Text) {
 // ---- the menus' feel -------------------------------------------------------------------------------------------
 
 fn look_preview_rows() -> Vec<(&'static str, String)> {
-    [("Layout", "Shelf >"), ("Appearance", "Dark"), ("Colours", "Warm"), ("Style", "Barlow"),
+    [("Layout", "Shelf >"), ("Appearance", "Dark"), ("Theme", "Warm"), ("Style", "Barlow"),
         ("Text size", "Normal"), ("Motion", "Full")]
         .into_iter().map(|(name, value)| (name, value.to_string())).collect()
 }
@@ -548,7 +548,7 @@ pub fn motion(c: &mut Canvas, text: &mut Text) {
 /// The Look rows the Big text card's picture shows: the card switches Text size and Motion together. Zoom in the pause
 /// menu went to Playing in 0.5.1, so the picture no longer differs on Android (it has no such row, `device::ANDROID_HIDES`).
 pub fn easy_to_read_rows() -> Vec<(&'static str, String)> {
-    vec![("Appearance", "Dark".into()), ("Colours", "Warm".into()), ("Style", "Barlow".into()), ("Text size", "Large".into()), ("Motion", "Reduced".into())]
+    vec![("Appearance", "Dark".into()), ("Theme", "Warm".into()), ("Style", "Barlow".into()), ("Text size", "Large".into()), ("Motion", "Reduced".into())]
 }
 
 /// A Settings tab with the same Look controls on each platform.
@@ -586,6 +586,20 @@ pub fn easy_to_read(c: &mut Canvas, text: &mut Text) {
     crate::type_scale::set(before);
 }
 
+/// Settings › Look with the Theme row on 80s: where the era rooms are chosen.
+pub fn era_rooms(c: &mut Canvas, text: &mut Text) {
+    c.clear(pal().void);
+    let rows: Vec<(&str, String)> = vec![
+        ("Layout", "Cabinet >".into()),
+        ("Appearance", "Dark".into()),
+        ("Theme", "‹ 80s ›".into()),
+        ("Style", "Barlow".into()),
+        ("Text size", "Normal".into()),
+    ];
+    list_page(c, text, "Look\u{200b}", &rows, 2, 132);
+    hints(c, text, &[("B", "Back"), ("< >", "Change")]);
+}
+
 pub fn retro_look(c: &mut Canvas, text: &mut Text) {
     // Settings › Look with Retro chosen, painted in Retro (its type, frames, selection bar and the palette kept for it),
     // whatever the style in use is now.
@@ -596,7 +610,7 @@ pub fn retro_look(c: &mut Canvas, text: &mut Text) {
     let rows: Vec<(&str, String)> = vec![
         ("Layout", "Shelf".into()),
         ("Appearance", "Dark".into()),
-        ("Colours", crate::retro::colours().label().into()),
+        ("Theme", crate::retro::colours().label().into()),
         ("Style", "Retro".into()),
         ("Text size", "Normal".into()),
     ];
@@ -1277,6 +1291,7 @@ pub fn seasons(c: &mut Canvas, text: &mut Text) {
         // Large text: the wreath hangs clear of it)
         taken: vec![Rect::new(tv_x - (40.0 * z) as i32, 0, w, show_bottom), Rect::new(0, 0, w, h * 12 / 100), Rect::new(0, 0, w * 45 / 100, h * 26 / 100)],
         soft: Vec::new(),
+        hang: None,
     };
     let l = layout(&room, Season::Christmas, Mode::On, &|p| {
         let pic = crate::season_art::piece_pic(p, 1);

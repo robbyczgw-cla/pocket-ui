@@ -2,6 +2,13 @@
 
 ## Current boundary
 
+pocket-ui for Android has one view: the handheld view (`HandheldActivity`, `android/handheld`, libpocket_handheld.so), the
+Linux app's pages over `PocketBase` (the Activity's Android I/O, called by name from Rust). The touch-first Mobile view
+(`PocketActivity`, `android/src`, libpocket_android.so) was removed after 0.9; the manifest keeps `.PocketActivity` as an
+alias of `HandheldActivity`, so a home-screen icon, a chosen Home app and a TV's apps row still open the app. Sections below
+that name the Mobile view's pages and files (`android/src/…`, marked "removed") record how it worked; the player
+(`android/player`) and the Java bridge they describe are current.
+
 `android/` is a normal consumer of the root `pocket-ui` library. `src/lib.rs` selects the Linux or Android module
 composition. The Android launcher uses shared media/spine/box painters, the interface kit, text/i18n, search,
 Curator facets and metadata. Its navigation is Android's own controller, not the entire ROCKNIX App transplanted.
@@ -77,7 +84,7 @@ Wikipedia text are fetched at runtime, with the box's existing attribution. Larg
 
 The app is `xyz.pocketui.app` (pocketui.xyz) since 2026-11-09, before any public APK: Android treats another name as
 another app, so it can't change later. Manifest, the Java classes (`android/java/xyz/pocketui/app/`), the native function
-names in `android/src/lib.rs` and `player.rs` (`Java_xyz_pocketui_app_…`) and the smoke scripts carry it;
+names in `android/handheld/app_android.rs` and `android/player/src/player.rs` (`Java_xyz_pocketui_app_…`) and the smoke scripts carry it;
 `tests/android_version.rs` fails when one of them is left behind (the app would stop at its first start). The internal
 QA builds up to 0.3.1-android.1 were `dev.pocket.spike`: a different app to Android, which neither updates to this one
 nor shares its saves. Remove it by hand on a test device. Log tag (`PocketMvp`) and APK file name are unchanged.
@@ -99,11 +106,11 @@ closing the running game in Dolphin first is the way, not fixed here. A game sta
 
 ## Help
 
-Settings → Help (`Setting::Help`, `Screen::Help`, `android/src/help_page.rs`; the row before Report a problem). One page of
+Settings → Help (`Setting::Help`, `Screen::Help`, `android/src/help_page.rs` (removed); the row before Report a problem). One page of
 eight topics, each a row; A shows its answer above the rows (the way Licences shows a core), Back or B leaves. The topics
 and answers are the constants `help_page::TOPICS`: games folder, more systems, pause menu, save and keep playing, the copy of
 your saves, Plays with, leaving another emulator app (ARMSX2 Close, Dolphin Exit Emulation, Azahar Close Game and OK, hakuX
-Exit) and Report a problem. Every text has a German and a Spanish line in `assets/i18n`. Tests (`src/android_02_tests.rs`):
+Exit) and Report a problem. Every text has a German and a Spanish line in `assets/i18n`. Tests (`src/android_02_tests.rs` (removed)):
 `android_help_is_reached_with_the_d_pad_alone_…` (D-pad reaches every row, every topic answers, B goes back onto Help's row),
 `android_help_is_in_german_and_spanish_…` (no English left, every Settings row named exists) and
 `android_help_fits_retroid_and_odin_screens_whole_…` (Retroid and Odin formats, two text sizes, three languages, nothing cut).
@@ -111,18 +118,18 @@ When an answer names a button or menu of another app, check it against the app's
 
 ## Report a problem
 
-Settings → Report a problem (`Setting::Report`, `Screen::Report`, `android/src/report_page.rs`; the last row, there is no
+Settings → Report a problem (`Setting::Report`, `Screen::Report`, `android/src/report_page.rs` (removed); the last row, there is no
 Help & tools group on a phone). Linux zips the logs onto the SD card (`src/report.rs`); Android hands one text to the
 share sheet or the clipboard. Three rows (Share, Copy, Back) under the words of `Step::Rest`/`Busy`/`Said`.
 
 - **Who writes what.** `src/report_phone.rs` (compiled and tested on Linux, listed in both module lists) puts the text
-  together from `Facts`: `PocketActivity.deviceReport` (`key=value` lines: time, app version and build, channel, model,
+  together from `Facts`: `PocketBase.deviceReport` (`key=value` lines: time, app version and build, channel, model,
   Android, ABI, screen, density, refresh, text size, controllers by USB id only, battery saver, free space; never the
   phone's name or a pad's name), the host's own facts (look, language, input, games per system with `player_core`, chosen
-  and installed optional cores) and `PocketActivity.recentLog` (logcat `-d -t 6000 -v threadtime`, kept by pid and tag:
+  and installed optional cores) and `PocketBase.recentLog` (logcat `-d -t 6000 -v threadtime`, kept by pid and tag:
   the app and player's `PocketMvp` lines, warnings and errors of the two processes, crash traces naming the package).
   The log is split by process id (`main=<pid> player=<pid>` on its first line) into pocket-ui, player and earlier runs;
-  the sound section is the player's last `player audio:` line (`android/src/player.rs`).
+  the sound section is the player's last `player audio:` line (`android/player/src/player.rs`).
 - **Privacy.** `src/report_redact.rs` is the Linux report's `Redactor` moved out unchanged (`report` re-exports it) with
   `clean_phone` added: `content://` addresses lose everything after the provider, `/storage/emulated/N/…`,
   `/storage/<card>/…` and `/sdcard/…` lose their folders, game names become `[game <system> <code>]`. Tests in
@@ -136,7 +143,7 @@ share sheet or the clipboard. Three rows (Share, Copy, Back) under the words of 
 
 ## Saves out and back
 
-Settings → Save backup (`Setting::Saves`, `Screen::Saves`, `android/src/saves_page.rs`); in the Handheld view Settings →
+Settings → Save backup (`Setting::Saves`, `Screen::Saves`, `android/src/saves_page.rs` (removed)); in the Handheld view Settings →
 System → Save backup (`Opens::SaveBackup`, `src/app_save_backup.rs`, since 0.8.3: Export and Import, no Saved copies; a
 thread asks `savesStatus` every 250 ms while something is on its way and hands it over as `UserEvent::SaveBackup`, the
 same `save_transfer` steps, keys from `android_handheld::game_key`; snapshot `save-backup[:busy|ask|done|nothing]`).
@@ -178,7 +185,7 @@ key's console, file name, title and core namespace, each file's time of writing 
   the start itself resumes and the slots load, seen on an Odin 2 Mini through uninstall, install and import. Carrying
   `played` in the manifest would bring the shelf back at once; not done yet.
 - **Tests.** `save_transfer::tests` (survives uninstall, time order, keep/replace, another phone, the other Game Boy
-  core, wicked names, wrong files); `android_02_tests::android_save_backup_*` (D-pad reach and B, every state in words,
+  core, wicked names, wrong files); `android_02_tests::android_save_backup_*` (removed) (D-pad reach and B, every state in words,
   nothing cut in EN/DE/ES: `Ui::cut` lists what a sheet page had to shorten). The zip mover itself is Java: checked on an
   emulator or a handheld, not in the gate.
 
@@ -192,8 +199,8 @@ without a user grant, so a restore would need SAF anyway).
 
 - **Who decides.** `src/save_copy.rs` (compiled and tested on Linux, a `Store` trait stands for the folder). `SaveCopy.java`
   is that store over `DocumentsContract` (list, read list, put, get; a folder per game; `README.txt` and `.nomedia` in
-  `pocket-ui saves`). `android/src/copy_run.rs` is the worker (`AndroidStore` calls `PocketActivity.copy*`), `lib.rs`
-  `copy_tick`/`copy_done` start and judge it. `PocketActivity.scanLibrary` skips a folder named `pocket-ui saves`.
+  `pocket-ui saves`). `android/src/copy_run.rs` (removed) is the worker (`AndroidStore` calls `PocketBase.copy*`), `lib.rs`
+  `copy_tick`/`copy_done` start and judge it. `PocketBase.scanLibrary` skips a folder named `pocket-ui saves`.
 - **When.** Never while playing. The player, after Save & quit or any game end (`nativeFrame` result 2, after the core is
   gone), leaves a note `files/copy-pending/<key>` (`save_copy::mark_pending`). The launcher copies the noted games in the
   background (`copy_tick`, every 3 s, only with a shelf), and at each start copies the games whose files are not what was
@@ -231,13 +238,13 @@ without a user grant, so a restore would need SAF anyway).
 - **Tests.** `save_copy::tests` (copy, nothing rewritten, restore after reinstall with times, found by console and file,
   conflicts, older never replaces newer, another phone's copy, no access / folder gone with a sentence and no false
   "done", a cut-short copy, a file that fails its hash, names that lead outside, direct documents, the start's look),
-  `android_02_tests::android_saved_copies_row_*` and the words test (EN/DE/ES, nothing cut). The SAF store is Java:
+  `android_02_tests::android_saved_copies_row_*` (removed) and the words test (EN/DE/ES, nothing cut). The SAF store is Java:
   checked on the Odin 2 Mini with a QA package (report `ANDROID-SAVE-COPY.md`).
 
 ## Which way up
 
 Both Activities ask for `fullSensor` in the manifest, and while Android reports a gamepad they ask for `sensorLandscape`
-instead (`PocketActivity.orientFor` at each look at the controls, `PlayerActivity.orientFor` at its start and at each
+instead (`PocketBase.orientFor` at each look at the controls, `PlayerActivity.orientFor` at its start and at each
 controller change). Found on the AYN Odin 2 Mini (Android 13, 2026-11-09): its panel is an upright 1080×1920 one, its
 own pad is "external" to Android like any plugged-in one, and with auto-rotate off `fullSensor` still followed the
 accelerometer, so the app stood upright when the handheld lay on its side. A phone without a pad turns freely as before;
@@ -339,7 +346,7 @@ and a fixed place. Times: [MEASURED.md](MEASURED.md#big-psp-games-on-android-emu
 
 ## Shelves on the Games page
 
-`src/phone_shelves.rs` (Linux runs its tests in the gate) orders the page with the shared `Cabinet::build`: Recent games (the last 12 started,
+`src/phone_shelves.rs` (removed with the Mobile view) ordered the page with the shared `Cabinet::build`: Recent games (the last 12 started,
 newest first), Favourites (grouped by case), then one shelf per system by name; empty ones are left out. A game can stand on several shelves, so
 `Ui::visible` holds it more than once and a position says which shelf is meant; after the favourites or the recent games change, the selection stays
 on its game and on its shelf while it is there (`Ui::reshelve`). Shelf and Cabinet have them; with one shelf (one system, nothing played) the page
@@ -352,7 +359,7 @@ change the shelf (portrait: the case under the selected one; landscape: where th
 
 ## Android apps
 
-The drawer under the shelf (`android/src/apps_page.rs`, `Screen::Apps`; Java `AppDrawer.java`). **Apps** on the Games
+The drawer under the shelf (`android/src/apps_page.rs` (removed), `Screen::Apps`; Java `AppDrawer.java`). **Apps** on the Games
 page's top row (beside Just Play, the only button there in Easy and before any games) or R2 there opens it; B, Android
 Back and the Games tab close it. The selection on the Games page is kept (`positions`, by game key after the shelf changed).
 
@@ -406,7 +413,7 @@ Back and the Games tab close it. The selection on the Games page is kept (`posit
   firmware: [ANDROID-EXTRAS.md](ANDROID-EXTRAS.md).
 - **Continue on the home screen (03.12.2026).** A widget, app shortcuts and a Quick Settings tile for the games Continue
   would start: [ANDROID-CONTINUE-WIDGET.md](ANDROID-CONTINUE-WIDGET.md).
-- **Tests.** `android_02_tests::drawer` (in the gate): listing and suggestion, the mark and its shelf, start from it and
+- **Tests.** `android_02_tests::drawer` (removed) (in the gate): listing and suggestion, the mark and its shelf, start from it and
   after a restart, D-pad and touch reach on the Retroid screens, every empty state, icons, and text fit in EN/DE/ES.
   Java is checked on a handheld (see [Building and evidence](#building-and-evidence)).
 
@@ -421,7 +428,7 @@ Test: `scripts/android/phone-design-smoke.py --parity` clears the app and goes t
 
 ## Phones, touch and gamepads
 
-The launcher has its own touch-first phone layout (`android/src/phone.rs`; the first start in `onboarding.rs`). It paints
+The launcher has its own touch-first phone layout (`android/src/phone.rs` (removed); the first start in `onboarding.rs`). It paints
 at the screen's own pixels and sizes everything in dp (`Ui::dp`, from Android density): Body 16 sp, titles 22-30 sp,
 targets at least 48 dp. A bottom tab bar (icons over labels in portrait, beside them in landscape; Games, Favourites,
 Search, Settings, and Curator before Settings with Settings → Curator tab, `Preferences::curator_tab`, `Ui::has_tab`;
@@ -466,16 +473,16 @@ Left stick and hat navigation feed digital controls; both sticks also feed libre
 ## Plays with (per-system player choice)
 
 Decision of 11.11.2026: our own player stays the default for every system, including N64, PSP, DS, Saturn and
-Dreamcast ("Experimental" for N64, PSP, Saturn and Dreamcast, `play_cards::experimental`; DS left the list on 12.11.2026). Settings → **Plays with** (`android/src/plays_with_page.rs`,
+Dreamcast ("Experimental" for N64, PSP, Saturn and Dreamcast, `play_cards::experimental`; DS left the list on 12.11.2026). Settings → **Plays with** (`android/src/plays_with_page.rs` (removed),
 `Screen::PlaysWith`, a sub-page like Save backup) lists the library's own-player systems that have at least one installed
 app in `EmulatorIntents.apps(profile)`, and A steps own player → app → ... → own player. `Preferences::plays_with` maps the
-system id to the app's package (absent = ours). The host asks the phone (`PocketActivity.installedApps`, a JSON of
+system id to the app's package (absent = ours). The host asks the phone (`PocketBase.installedApps`, a JSON of
 profile → apps with the phone's names) at start, after a scan and on every resume (`App::read_apps`); `Ui::plays_in_app`
 answers only for an app that is installed, so a removed app means our player, and the choice returns with the app.
 `lib.rs::player_core` is None for such a game: it takes the external path (`launchGame(..., preferred)`, the same
 play-time, shelf, start picture and way back; `EmulatorIntents.create` tries the chosen package first), it has no
 Continue row, and the case's Controls page and the "Experimental" word (about our player) are not shown for it.
-Tests: `plays_with_*`, `the_choice_is_saved_*`, `experimental_belongs_to_our_player_*` in `src/android_02_tests.rs`.
+Tests: `plays_with_*`, `the_choice_is_saved_*`, `experimental_belongs_to_our_player_*` in `src/android_02_tests.rs` (removed).
 **Hook for later:** `Ui::plays_suggestion(system)` answers nothing today. With testers' numbers a weak device could
 suggest the app there (heavy systems only, never automatic); nothing is chosen for anyone yet.
 
@@ -661,9 +668,9 @@ the medium's colour, occupied-slot marks and the selected-slot ring. Current Ele
 samples play through AAudio. The first visible in-app game frame has the shared 300 ms CRT-on effect
 and its sound; input dismisses it, rotation and resume do not replay it.
 
-A game's start is the handhelds' (`src/insert_scene.rs`, shared with `app_cabinet`; `android/src/insert.rs`): Cozy + Playful plays the console's rig, every other system the plain animation, from where the case stood (no case on the page, as in Split or Search: no animation). The console stands as on the handhelds (`insert_scene::phone_stage`): as large against the screen as on the handhelds' 1240 x 1080 (the Odin 2 Mini's 1920 x 1080 gets the handhelds' own 2 screen pixels per art pixel), on the handhelds' floor low on the screen, under the case, so the medium comes down into it. `PlayerActivity` is held back until a player's start (`insert::PLAYER_START`, 250 ms) before the fade has run (1.6 s), its process warmed meanwhile (`PlayerWarm`), and comes up on black; a tap or any button skips; Quick, Motion Reduced/Off and frozen games don't hold (`cabinet::starts_cozy`). `scripts/android/insert-smoke.py`, `insert-sync.py` (sound against picture, up to AAudio's presentation time and the frame handed to the screen).
+A game's start is the handhelds' (`src/insert_scene.rs`, shared with `app_cabinet`; `android/src/insert.rs` (removed)): Cozy + Playful plays the console's rig, every other system the plain animation, from where the case stood (no case on the page, as in Split or Search: no animation). The console stands as on the handhelds (`insert_scene::phone_stage`): as large against the screen as on the handhelds' 1240 x 1080 (the Odin 2 Mini's 1920 x 1080 gets the handhelds' own 2 screen pixels per art pixel), on the handhelds' floor low on the screen, under the case, so the medium comes down into it. `PlayerActivity` is held back until a player's start (`insert::PLAYER_START`, 250 ms) before the fade has run (1.6 s), its process warmed meanwhile (`PlayerWarm`), and comes up on black; a tap or any button skips; Quick, Motion Reduced/Off and frozen games don't hold (`cabinet::starts_cozy`). `scripts/android/insert-smoke.py`, `insert-sync.py` (sound against picture, up to AAudio's presentation time and the frame handed to the screen).
 
-The way back after Save & quit is the handhelds' too (`src/eject.rs`, `android/src/eject.rs`): the player writes `last-picture.json` beside the saves (the game's key, the auto state's preview PNG, the game's rectangle in its window, the time); the launcher reads it once when it is back (older than 10 s: ignored), and when the page shows the game's case (Cozy, Motion Full, Shelf or Cabinet look, the game just played selected) the picture switches off where it stood (an old TV's line and dot with Old-TV switch-on, a handheld's display going dark), black lifts off the page and the start's scene runs backwards to the case's place; the game stands open from the first frame back (`Ui::back_from`) and comes a little out of its case at the end (`Ui::ajar`). The page under it is the live shelf: any button or touch ends it and does what it does there (a held button's repeats do neither). `log`: `quit: saved=… at`, `back: resumed at`, `back: first frame at … eject=` (the quit's time, monotonic ms). `src/android_eject_tests.rs`.
+The way back after Save & quit is the handhelds' too (`src/eject.rs`, `android/src/eject.rs` (removed)): the player writes `last-picture.json` beside the saves (the game's key, the auto state's preview PNG, the game's rectangle in its window, the time); the launcher reads it once when it is back (older than 10 s: ignored), and when the page shows the game's case (Cozy, Motion Full, Shelf or Cabinet look, the game just played selected) the picture switches off where it stood (an old TV's line and dot with Old-TV switch-on, a handheld's display going dark), black lifts off the page and the start's scene runs backwards to the case's place; the game stands open from the first frame back (`Ui::back_from`) and comes a little out of its case at the end (`Ui::ajar`). The page under it is the live shelf: any button or touch ends it and does what it does there (a held button's repeats do neither). `log`: `quit: saved=… at`, `back: resumed at`, `back: first frame at … eject=` (the quit's time, monotonic ms). `src/android_eject_tests.rs`.
 
 Remaining parity work: the This-game page (its rows are Linux's `options::GameSettings`, `emu_menu` and `standalone` files; on a phone the pause menu has the picture and the options). The TV uses a downloaded game screenshot, falling back to cover or console art; the
 resume-picture carousel is still to connect. Sharing the remaining Home controller
@@ -749,13 +756,13 @@ line ends with `cpu`, `mhz` (that CPU's clock now), `slow_cpu_calls` (calls whos
 `core_pacing::tests::the_core_s_thread_keeps_off_the_little_cores_of_a_big_little_chip` and the placement tests beside it.
 
 ### Android player picture policy
-`android/src/player_video.rs` retains the picture delivered by the initial timing/geometry run.
+`android/player/src/player_video.rs` retains the picture delivered by the initial timing/geometry run.
 A newer picture after loading a saved moment takes precedence. NULL duplicate frames and runs
 without a video callback keep the last picture, including that initial delivery. The shared
 libretro conversion handles RGB565, 0RGB1555, XRGB8888 and padded source rows before
 `player_graphics.rs` uploads native-size pixels and composites the cached touch overlay.
 
-`android/src/picture.rs` owns density-independent placement. The settings themselves are Linux's: the game's and the
+`android/player/src/picture.rs` owns density-independent placement. The settings themselves are Linux's: the game's and the
 console's files of `game_settings` (`game-settings/<system>.json`, `game-settings/<system>/<rom stem>.json`, Linux's keys and
 values). A game from the Handheld view reads and writes the view's own files (handed their effective values and their place
 in the start JSON: `picture`, `settings_dir`, `settings_rom`), so the view's This game page and Linux's pause menu show the
@@ -778,13 +785,13 @@ the pad upright, between the pad's two sides turned, measured with the pad's own
 turns both into the viewport pixels the picture is drawn on, so the frame's hole is exactly the picture and the room lies inside
 the viewport (the insets stay clear). The frame is drawn on a thread while the game's first frames show without it
 (`Layer::set_async`). Packs, Ambient and the other 14 frames of Linux's list are not offered here; the row stays None / Console /
-CRT TV. `src/android_phones_tests.rs`: every format and console (`screen_frames_fit_phone_formats_with_the_touch_pad`), the
+CRT TV. `src/android_player_tests.rs`: every format and console (`screen_frames_fit_phone_formats_with_the_touch_pad`), the
 real GLES compositor against Linux's composition pixel for pixel, `FRAME_SHEETS=<dir>` contact sheets.
 
 ## 0.1.5-android.6: controller everywhere, pause sheet, touch pad
 
 - Launcher gamepad: winit 0.30.13's Android backend dropped joystick motion (a pad's hat D-pad and stick).
-  `vendor/winit-0.30.13-android` (Android platform only, `[patch.crates-io]` in `android/Cargo.toml`) turns hat and
+  `vendor/winit-0.30.13-android` (Android platform only, `[patch.crates-io]` in `android/handheld/Cargo.toml`) turns hat and
   left-stick motion (`SOURCE_JOYSTICK`) into arrow-key presses with edges. Tested with a virtual USB pad through
   Android's `uinput` tool on the emulator (hat, stick, A/B/L/R/Start, Mode for pause).
 - Player pause: one sheet for touch and controller (`touch_pause`), a focus ring and a hint line for the controller;
@@ -823,7 +830,7 @@ the gate. Settings has the row (`Setting::Extra(FrozenGames)`, on by default). D
   menu's slot picker goes on after slot 8 through the kept moments (`frozen_phone::kept`), which Load loads and Save refuses, and a
   start moves them into a slot that has come free. A note over the game's first 8 seconds says so (`Player::note`, also a semantic node).
 - `Player::automatic` writes the battery save before the state, as pocket-core's exit does.
-- Home while a start is on its way, a copy too (`App::suspended`), moves `launchTurn` on (`PocketActivity.cancelLaunch`): that worker
+- Home while a start is on its way, a copy too (`App::suspended`), moves `launchTurn` on (`PocketBase.cancelLaunch`): that worker
   stops at its next block, starts nothing and says nothing, and each worker has its own `.part`, so the same game can start again
   at once. The shelf comes back after 20 s only when no copy runs any more (`launchOnItsWay`): a slow copy keeps its words on screen.
 - A document that is gone or unreadable: `launchInternal` deletes its partial copy and says so plainly; nothing else is touched.
@@ -834,10 +841,10 @@ the gate. Settings has the row (`Setting::Extra(FrozenGames)`, on by default). D
 Test: `scripts/android/frozen-smoke.py` (phases flow, five, safety, strip, measure, lost; emulator only). Times: [MEASURED.md](MEASURED.md#frozen-games-on-android-emulator).
 ## Game check (parity with Linux's Settings → Games → Game check)
 
-Settings → Game check (`android/src/check_page.rs` over the shared `game_check_page`) runs `src/document_check.rs` on a worker.
+Settings → Game check (`android/src/check_page.rs` (removed) over the shared `game_check_page`) runs `src/document_check.rs` on a worker.
 `game_check.rs` keeps the shared logic; its seam is `Files` (size of a file, a zip's refusal, how a place is shown) and `Words` (the
 sentences that name where games are copied to): `Disk` on Linux, a provider's listing on Android, which gets it from
-`PocketActivity.checkListing` (the scan of every chosen folder, or per folder why not: `lost` when the persisted grant is gone or a
+`PocketBase.checkListing` (the scan of every chosen folder, or per folder why not: `lost` when the persisted grant is gone or a
 `SecurityException` comes, `gone` for any other failure, `big` past 50,000 entries). A zip's directory is read from a detached
 descriptor (`openDocument`, `archive::refusal_in`), a cloud provider's pipe that can't seek is not judged. `document_check.rs`
 compiles on Linux too, so `cargo test` runs it on real listings with typical faults.
@@ -949,7 +956,7 @@ compressed moment; Linux uses the identical format (HOST.md, compressed automati
 
 The [Android preview guide](../android/README.md#android-02-preview) describes the new
 Controls, Zoom, Hold to toggle, font scaling, resume reminder and Android lifecycle behavior.
-`android/src/play_cards.rs` holds the phone's control the continuous frozen-frame
+`android/player/src/play_cards.rs` holds the phone's control the continuous frozen-frame
 crop and shared card presentation; both native libraries use it. The launcher passes old
 history facts before recording this launch. The player shows the reminder only after
 `Core::resume` actually succeeds and a restored frame exists; it runs no further ticks or
@@ -988,7 +995,7 @@ several files included.
 - **Files**: `.cue`/`.bin`, `.chd`, `.pbp` (in a PlayStation folder; elsewhere `.pbp` is PSP's), `.iso`, `.m3u`.
 - **BIOS**: `document_library::ps1_bios` takes the PlayStation BIOS files among the chosen folders by name
   (`is_ps1_bios_name`: `scph…` and `psxonpsp660`, any letters) and size (512 KiB), anywhere in them; the launch passes them to
-  `PocketActivity.copyBios`, which writes them in lower case to `files/bios`, the core's system folder, before the copy. The
+  `PocketBase.copyBios`, which writes them in lower case to `files/bios`, the core's system folder, before the copy. The
   scan's list is kept on `ui::Library::bios`, the Game check's listing refreshes it. Without one the core uses its HLE BIOS; the
   first such start in a run of the app says `document_library::PS1_BIOS_MISSING` as a toast (`bios_hint`), and the Game check
   has the same as a tip. No BIOS is downloaded or bundled.
@@ -1005,9 +1012,9 @@ See [Android 0.3 QA behavior](../android/README.md#android-03-internal-qa). `Pre
 both native processes. Phone title bands and result rows use `title_block`; `layouts::system_ids` and
 `layouts::listed_picture` serve the SAF scan as well as the card conventions. `document_art::Index` resolves artwork
 and exact-stem cheat sidecars from bounded documents; `gamelist::parse` supplies tolerant XML parsing without its
-filesystem scanner. `PocketActivity.readPicture` decodes only a granted document on the existing media worker.
+filesystem scanner. `PocketBase.readPicture` decodes only a granted document on the existing media worker.
 `CheatMenu::from_text`/`try_press` provide per-identity persisted choices without a command FIFO. The player calls
-the shared core cheat API directly. `android/src/moments.rs` checks the undo/rollback transaction; Android's
+the shared core cheat API directly. `android/player/src/moments.rs` checks the undo/rollback transaction; Android's
 `Core::block_saves` also protects the destructor after a failed rollback. The save guard is Android-only; the shared bounded-code handling also protects Nestopia on Linux.
 
 The internal APK version can be overridden by `ANDROID_QA_VERSION` (strict numeric major.minor.patch); normal builds
@@ -1148,7 +1155,7 @@ The APK bundled the small cores through PS1; Saturn was also bundled; PSP, DS, N
 First start had eight steps: **More systems?** follows artwork consent, starts with no selected systems and shows
 archive sizes. Downloads start after Continue, on unmetered Wi-Fi; Extras offers them afterwards and a missing
 core routes Play there before any start animation, game copy, recents or player process is started.
-`android/src/core_downloads.rs` runs one worker; Android's `CoreDownloads`/`ResumableDownload` transport supports
+`android/src/core_downloads.rs` (removed) runs one worker; Android's `CoreDownloads`/`ResumableDownload` transport supports
 bounded HTTPS, same-policy redirects, Wi-Fi loss, Range continuation and cancellation. The signed catalog and
 SHA-256 use `signed_data.rs`, the same functions as Android APK updates. `android_cores.rs` applies the store's
 freshness guard, confines each package to `files/android-cores/<core>`, validates its library/source references and
@@ -1158,23 +1165,23 @@ Catalog addresses remain unset for the local test milestone. See [package setup]
 ## Signed updates in the Android Settings page
 
 **Licences and the download channel (11.11.).** Settings → Licences (`Setting::Licences`, `Screen::Licences`,
-`android/src/licences_page.rs`) reads `assets/licences/CORES.tsv`, which the build writes from the core manifest
+`android/src/licences_page.rs` (removed)) reads `assets/licences/CORES.tsv`, which the build writes from the core manifest
 (`scripts/android/core_licences.py list`): every core including the optional downloads, with licence, upstream commit and
 patches. The same script checks before packing (`check`) that each core has licence texts, a full pinned commit, its
 source archive and its patches, and that each download package carries its licences and `licences/PATCH--*`;
 `build-apk.sh` stops otherwise, `apk_audit.py` repeats the checks on the finished APK. `SOURCE-OFFER.txt`
 (`android/SOURCE-OFFER.txt.in`) is the written offer in the APK and, with the patches, in the release assets.
-Tests: `scripts/android/test-core-licences.py`, `test-release-check.py`, `android_02_tests`. The system download channel is
+Tests: `scripts/android/test-core-licences.py`, `test-release-check.py`, `android_02_tests` (removed). The system download channel is
 `android/core-channel.url` (copied to `assets/core-channel.url`; `ANDROID_CORE_CHANNEL_URL` for one build): empty until it is
 public, and then `Ui::core_channel_open` is false, the extra systems read "Not available here" (first start, Extras, the press on
 a game) and `cores_poll` never starts a download. An address ending in `/catalog.json` switches the offers on, without
 code changes. Not to be confused with the intent extra `coreCatalogUrl`, which overrides it in tests.
 
-The flat Settings → Updates row opens `android/src/updates_page.rs`: installed/offered versions,
+The flat Settings → Updates row opens `android/src/updates_page.rs` (removed): installed/offered versions,
 Check again, Install pocket-ui / Install now / Later, automatic checks and download progress.
 `src/update_page.rs` supplies the actions and offer ordering to Linux and Android;
 `src/update/channel.rs` and `src/signed_data.rs` supply the same signed manifest/trust anchor.
-`android/src/updates.rs` reads the signed channel on a worker and polls the Java install worker.
+`android/src/updates.rs` (removed) reads the signed channel on a worker and polls the Java install worker.
 `update-hint.json` keeps the automatic-check choice; its idle/backoff schedule reuses `update_hint`.
 
 `UpdateInstaller.java` opens its connections on the app's own network when `NetworkRule` allows it (unmetered Wi-Fi or
@@ -1244,15 +1251,15 @@ The same code as pocket-core on Linux: `src/achievements/` (session, offline cop
 (the sign-in page's state), rcheevos (`vendor/rcheevos`) with `src/rc_shim.c`, built into both native libraries
 (`build.rs` no longer skips Android). What is Android's own:
 
-- **Network:** `achievements::http::AndroidHttp` asks the Activity (`raRequest`, `raDownload` in `PocketActivity` and
+- **Network:** `achievements::http::AndroidHttp` asks the Activity (`raRequest`, `raDownload` in `PocketBase` and
   `PlayerActivity`, both over `RaHttp.java`): HTTPS only (also across redirects), 8 s connect and 25 s read timeouts,
   worker threads only, the POST body (the password at sign-in, else the sign-in key) never logged or written to a file,
   and never followed to a second host. The User-Agent names the client, the platform ("Android"), the core and rcheevos.
 - **Account:** `<data>/retroachievements.json` (0600), the token only, as on Linux. Signed in or out in the launcher
-  (`android/src/achievements_ui.rs`, Settings → RetroAchievements, the app's keyboard; the login runs on a worker
+  (`android/src/achievements_ui.rs` (removed), Settings → RetroAchievements, the app's keyboard; the login runs on a worker
   `ra-login`); the `:player` process reads the same file. Without it `player_achievements::Achievements::start` returns
   `None`: no thread, no request, no pause-menu row.
-- **Player** (`android/src/player_achievements.rs`, hooks in `player.rs`): the session starts after the core and its
+- **Player** (`android/player/src/player_achievements.rs`, hooks in `player.rs`): the session starts after the core and its
   resume; `frame()` after each emulated frame, `idle()` while paused, `reset()` after every state load (also Earlier).
   Hashing, sign-in and loading the set run on the session's threads, so the start is not slower. The unlock cards and
   notes are `achievements::cards` (tested on Linux) painted with `unlock_card` (shared with pocket-core's HUD). The
@@ -1272,7 +1279,7 @@ The same code as pocket-core on Linux: `src/achievements/` (session, offline cop
   the shelf is there) sets the golden "100 %" sticker on that game, moves the mark to `mastered-done/` (so a sticker taken
   off stays off) and `room_sync` counts a game with the "100 %" sticker as completed for the trophy.
 - **Tests:** `achievements::hash_tests`, `achievements::cards`, `unlock_card`, the session's mastery test and the offline
-  tests (shared with Linux), and in `android_02_tests.rs` the D-pad reach, the sign-in flow (the password never in a label),
+  tests (shared with Linux), and in `android_02_tests.rs` (removed) the D-pad reach, the sign-in flow (the password never in a label),
   the fit on every Retroid format in English, German and Spanish, and the sticker and trophy.
 
 ## Controllers: A/B, triggers, players
@@ -1378,7 +1385,7 @@ A game started from the Handheld view gets the handhelds' (Linux's) pause menu i
 (the Odin hand test: "the pause menu is completely different on Android"). Since 17.11.2026 every page of it is painted by
 **Linux's own painter**, `src/pause_page.rs` (`paint_main`, `paint_options`, `paint_zoom`, `picture_page`), which
 `main.rs` calls for Linux's menu too; the copy Android had (`pause_list`'s painters) is gone (the Retroid Pocket Mini V2
-hand test: "the menus are still a bit different from Linux, no preview on Picture?"). `android/src/player.rs` (`list_menu`,
+hand test: "the menus are still a bit different from Linux, no preview on Picture?"). `android/player/src/player.rs` (`list_menu`,
 set by `launch_settings`' `"pause_menu": "handheld"`) only gathers each page's rows from its own state, as Linux's menu
 gathers them from pocket-core, and lays the menu out as Linux lays it out on that screen (`scaled_layout::logical_size`: the
 Mini V2's 1240x1080 at 1:1, not the density's layout of the game's touch pad). Running Linux's whole menu in the Handheld

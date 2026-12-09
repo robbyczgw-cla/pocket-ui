@@ -42,7 +42,7 @@ def make_apk(path, *, align=16384, skew=0, extra=None, source=True, core_hash_ok
         cores["cores"][0]["system_assets"] = [{"path": name, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)} for name, data in psp_assets.items()]
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         for name in ["classes.dex", "AndroidManifest.xml", "assets/licences/LICENSE", "assets/licences/NOTICE.md", "assets/licences/ANDROID-CORES.md",
-                     "assets/licences/RUST-LICENSES.txt", "assets/licences/PLAYER-RUST-LICENSES.txt", "assets/licences/SOURCE-OFFER.txt",
+                     "assets/licences/HANDHELD-RUST-LICENSES.txt", "assets/licences/PLAYER-RUST-LICENSES.txt", "assets/licences/SOURCE-OFFER.txt",
                      "assets/core-channel.url", "assets/fonts/FusionPixel12-zh_hans-CJK.otf", "assets/fonts/NotoSansSC-Regular-CJK.otf",
                      "assets/fonts/FusionPixel12-ja-CJK.otf", "assets/fonts/NotoSansJP-Regular-CJK.otf",
                      "assets/fonts/Galmuri11-KSX1001.ttf", "assets/fonts/NotoSansKR-Regular-KSX1001.otf"]:
@@ -52,7 +52,7 @@ def make_apk(path, *, align=16384, skew=0, extra=None, source=True, core_hash_ok
             for n in cores["cores"][0].get("notices", []):
                 z.writestr("assets/licences/" + n["asset"], b"licence")
         z.writestr("assets/cores.json", json.dumps(cores))
-        z.writestr("lib/%s/libpocket_android.so" % abi, elf(align, skew))
+        z.writestr("lib/%s/libpocket_handheld.so" % abi, elf(align, skew))
         z.writestr("lib/%s/libpocket_core_android.so" % abi, elf(align, skew))
         z.writestr("lib/%s/lib%s_libretro.so" % (abi, cid), core)
         for name, data in (psp_assets or {}).items():
@@ -209,9 +209,9 @@ def main():
         make_apk(d / "orphan.apk", extra={"lib/arm64-v8a/libsevenz_rust2-c81096977621ba81.so": elf(16384)})
         rc, out = audit(d / "orphan.apk")
         expect("an orphaned dependency library outside the app and cores is refused", rc == 1 and "libsevenz_rust2" in out)
-        make_apk(d / "nested-app.apk", extra={"lib/arm64-v8a/nested/libpocket_android.so": elf(16384)})
+        make_apk(d / "nested-app.apk", extra={"lib/arm64-v8a/nested/libpocket_handheld.so": elf(16384)})
         rc, out = audit(d / "nested-app.apk")
-        expect("a nested app library path is refused even with an approved basename", rc == 1 and "nested/libpocket_android.so" in out)
+        expect("a nested app library path is refused even with an approved basename", rc == 1 and "nested/libpocket_handheld.so" in out)
         make_apk(d / "nested-core.apk", extra={"lib/arm64-v8a/nested/libmgba_libretro.so": elf(16384)})
         rc, out = audit(d / "nested-core.apk")
         expect("a nested core library path is refused even with an approved basename", rc == 1 and "nested/libmgba_libretro.so" in out)

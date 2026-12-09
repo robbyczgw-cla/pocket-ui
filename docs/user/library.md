@@ -132,7 +132,7 @@ upper screen as soon as it is ready; nothing waits for the lower screen. While y
 battery. DS games use both screens, as on a real DS. Settings → Screen & sound → [Lower screen](settings-sound.md#screen--sound) turns
 the lower screen off; Kids mode keeps it dark too.
 
-When you open a game's card (**X**) or the recent games (**SELECT**), the lower screen shows that game's console. Press
+When you open a game's card (**X**) or the recent games (hold **SELECT**), the lower screen shows that game's console. Press
 **HOME** in a game and the lower screen comes on with your game in its console and a **Continue** button; when you quit,
 the cartridge comes back out onto the table. DS games keep their lower DS screen under the pause menu.
 
@@ -275,7 +275,7 @@ description) are **Delete from the card** and **Hide from the shelf**. The quick
 - **Hide from the shelf:** hides the game everywhere (Home, lists, Favourites, Search, Curator, On start,
   [web companion](web-companion.md)) without deleting a single byte, great for BIOS tests, demos or spare discs. Restore
   anytime under Settings → System → Storage → **Hidden games** ([Play history](curator.md#play-history) keeps past time).
-  On pocket-ui for Android's Handheld view, Storage holds just this list: Android looks after the storage itself.
+  On pocket-ui for Android, Storage holds just this list: Android looks after the storage itself.
 - **Delete from the card:** names the game, previews space freed and filenames ("Frees 2.3 GB: 3 files."), then asks
   twice (A, then A again; B cancels). Removes every file belonging to the game (`.cue` + `.bin`, `.gdi`, `.m3u` discs,
   single-game folders, `.zip` or `.7z`), plus its cover art, screenshots, `gamelist.xml` entry with exclusive scraped

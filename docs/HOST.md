@@ -447,7 +447,7 @@ The Picture page has one row, **Look**, where it had *Screen sharpness* and *Scr
 - **Which file**: unchanged. A game's file replaces the console's whole (`GameSettings::load`), the Look follows the file in use, and nothing falls back key by key. Save for this console still drops the game's file. Console starts (`console_default`: Aspect + Crisp for 3D, disc, DS, ScummVM; Integer + Sharp otherwise) both show Clean; Restore defaults removes both files and keeps those starts.
 - **Custom** is page state (`GameSettings::custom_open`), not a value: turning the Look to Custom writes nothing and sends nothing; it stays open while the page is open even when Sharpness and Effect come to match a Look, so no row folds away under the cursor; `close_custom` (the page is entered again, Use the console's settings, Restore defaults) works the Look out anew. `GameSettings::step` returns the (key, value) pairs that changed: the pause menu sends each as `set <key> <value>` before the one preview request (pocket-core drains the commands before it renders), the This game page saves once and writes no file for Custom. The rows are indented under the Look (`options::indented`).
 - **Explanation per value** (`options::describe`): the Look's line follows the Look (the GBA's LCD grid says "in the GBA screen's colours" only while LCD colours are on), Sharpness and Effect describe their current value; the room under the list is that of the longest (`Group::descs`). Preview rows are `Group::max_rows` (always shown, the frame's colour, Custom's rows and on the GBA LCD colours).
-- **Where it stops**: Android has its own picture settings (`android/src/picture.rs`: numeric indexes) but draws them with this page's shader (`video_program`, Clean/Smooth/Old TV/Scanlines as their Looks' canonical pairs). The Brick's picture bridge (`brick_picture::keys` on `feat/trimui-brick*`) lists `GROUPS` keys: when that branch merges, `look` must stay out of its transport list (the real parameters `sharpness`/`effect` go over as before), and the Look row belongs next to the other Picture rows that the GPU-less path hides; Old TV and Scanlines carry the effects' existing "heavy" mark. On a CPU-only path (no GL renderer) the old plain picture is all that is promised: hide the row there rather than offer a Look that does nothing. RetroArch and standalone emulators have their own shader and filter settings and are not affected.
+- **Where it stops**: Android has its own picture settings (`android/player/src/picture.rs`: numeric indexes) but draws them with this page's shader (`video_program`, Clean/Smooth/Old TV/Scanlines as their Looks' canonical pairs). The Brick's picture bridge (`brick_picture::keys` on `feat/trimui-brick*`) lists `GROUPS` keys: when that branch merges, `look` must stay out of its transport list (the real parameters `sharpness`/`effect` go over as before), and the Look row belongs next to the other Picture rows that the GPU-less path hides; Old TV and Scanlines carry the effects' existing "heavy" mark. On a CPU-only path (no GL renderer) the old plain picture is all that is promised: hide the row there rather than offer a Look that does nothing. RetroArch and standalone emulators have their own shader and filter settings and are not affected.
 
 ## Screen orientation (2026-10-25)
 
@@ -657,7 +657,8 @@ muOS-style timeline saves on pocket-core, the pause menu's **Earlier** row (`src
 - **Caps** (`timeline::enforce`): 100 MB a game, 1 GB over all systems' folders, pictures included, oldest out first,
   never the one just written. Storage's automatic-states clean-up takes them (`storage::auto_state_base`), its Save
   states row shows `Usage::earlier` with the caps; Sync's `pocket-states` `.stignore` leaves out
-  `*.pstate.earlier*` and `*.pstate.started*` (refreshed for folders shared before, after a game).
+  `*.pstate.earlier*`, `*.pstate.started*` and the Xbox transit states `/xbox/*.state95*`, `/xbox/*.state96*` and the staged Previous quit `/xbox/*.state97.new*` (refreshed for folders shared
+  before, after a game).
 - **Default**: On; Off for the big-state systems `timeline::BIG_STATES` (`options::console_default`).
 - **Exit report**: `earlier: N states (… in play, … in a pause), … copied, … failed; serialize … ms (max …), … KB;
   written … in … ms each, … skipped, … removed by the caps`, and a line per state taken.
@@ -1427,8 +1428,79 @@ renderer trick with such holes stays a choice. The row replaces the switch on th
 handhelds the switch stays where it was. SwanStation, which can upscale on the GPU, is installed but not the PS1 core
 pocket-core runs.
 
+**DS 2x** (2026-12-07, Mini V2, pocket-core of the 0.9.0 test build, the same `--bench` recipe; the renderer and the factor as
+saved `opt.*` values: `melonds_render_mode` software for 1x, `opengl` + `melonds_opengl_resolution` 2 for 2x). melonDS DS draws
+in software unless its renderer is OpenGL, and the software renderer is always 1x.
+OpenGL (Classic) asks for a desktop OpenGL 3.2 core context; freedreno gave 4.6 core (`FD650 / 4.6 (Core Profile) Mesa 26.2.2`).
+Scenes: the player's own moments (New Super Mario Bros. world map, Super Mario 64 DS, Pokémon HeartGold overworld) loaded at
+6 s, window 10–22 s; Mario Kart DS from boot (title and attract, window 16–28 s).
+
+| Game | Factor | fps | frame p99 | frames > 25 ms | GPU busy, clock | CPU |
+|---|---|---|---|---|---|---|
+| New Super Mario Bros. | 1x | 59.68 / 58.25 | 16.71 / 16.87 ms | 2 / 2 | 2.9 %, 305 MHz | 104 / 97 % |
+| | 2x | 59.55 / 59.35 | 16.86 / 16.86 ms | 2 / 6 | 14.3 %, 305 | 63 / 62 % |
+| Super Mario 64 DS | 1x | 59.27 | 20.47 ms | 12 | 2.9 %, 305 | 76 % |
+| | 2x | 59.75 | 16.69 ms | 2 | 15.1 %, 305 | 50 % |
+| Pokémon HeartGold | 1x | 59.59 | 16.89 ms | 3 | 2.8 %, 305 | 82 % |
+| | 2x | 59.61 | 16.69 ms | 3 | 9.0 %, 305 | 56 % |
+| Mario Kart DS (title) | 1x | 59.87 | 16.97 ms | 2 | 2.8 %, 305 | 60 % |
+| | 2x | 59.79 | 17.30 ms | 4 | 9.6 %, 305 | 53 % |
+
+2x held full speed everywhere and took a quarter to a third less CPU: the 3D moved from melonDS's software thread to the GPU,
+which stayed at its lowest clock. Super Mario 64 DS's frames came more evenly (12 → 2 late). The second NSMB 2x run switched
+the layout (R3 held: stacked → side by side → one screen, the picture resized each time) and took a moment whose preview
+was the 1024×384 side-by-side picture. Temperatures 50–58 °C, fan off.
+
+**But the 3D textures were wrong at 2x**: Pokémon HeartGold's floor tiles and Super Mario 64 DS's grass and path turned
+into stripes, and New Super Mario Bros.' background smeared. The 2D layers and the bottom screen were right, and 1x
+(software) was right in every game. So melonDS DS has **no Resolution row**, and Options → Emulator no longer offers its
+renderer (docs/DS.md, "Resolution"); the DS's row is DSperate's (below).
+The cause is the core's OpenGL (Classic) renderer (melonDS DS 1.3.1, ROCKNIX 20261001's build), not pocket-core and not the driver:
+the same HeartGold moment drew the same stripes at OpenGL 1x, with llvmpipe (`LIBGL_ALWAYS_SOFTWARE=1`), with Zink on Turnip
+(`MESA_LOADER_DRIVER_OVERRIDE=zink`), with `FD_MESA_DEBUG=noubwc` and `nogmem`, and in RetroArch (glcore, 2x). The stripes look
+like a texture clamped where the DS repeats it (melonDS sets REPEAT/CLAMP per polygon with `glTexParameteri` on shared texture
+arrays); upstream melonDS knows it (melonDS-emu/melonDS#2402: "use the OpenGL Compute renderer instead"). 1.3.1 has no Compute
+renderer, so `compute` fell back to software (256x384, no GL context). An own build of melonDS DS 1.4.0 with Compute drew the
+textures right but missed full speed at 2x (HeartGold 54.9 fps with 135 late frames, Mario Kart DS's race 56.9 fps even with the
+GPU held at its 587 MHz maximum), and 1.4.0 refuses 1.3.1's moments (melonDS's savestate major 12 → 14). Each 2x start had one core frame of about
+110 ms right after the moment loaded (probably melonDS compiling its shaders). Battery power wasn't measurable: the handheld was charging.
+3x (1152 lines) would be more than the 1080-line screen anyway.
+
+**DS 2x with DSperate** (2026-12-07 evening, Mini V2, pocket-ui 0.9.0's pocket-core, the same `--bench` recipe, frameskip off so
+the numbers are the emulation's own; games started from boot, the scenes at the same moment: Mario Kart DS's attract race,
+New Super Mario Bros.' title, Super Mario 64 DS's and HeartGold's intros). DSperate v4.4.1 with `scripts/dsperate/vk-nx.patch`
+against the bundled 3.3.0; GPU always at 305 MHz. Every 2x and 3x run had libvulkan and Turnip (`libvulkan_freedreno.so`) in
+the process, the core's line "gpu lean: 2x with 4x MSAA, D32S8 depth/stencil" and a 512x768 (768x1152) frame; the 1x runs had
+no Vulkan and 256x384.
+
+| Scene | Core, factor | fps | frame p99 | frames > 25 ms | sound underruns | CPU | GPU busy | max °C |
+|---|---|---|---|---|---|---|---|---|
+| Mario Kart DS race | DSperate 3.3.0, 1x | 59.95 | 17.50 ms | 2 | 0 | 115 % | 3 % | 44 |
+| | 4.4.1, 1x | 59.94 | 17.44 ms | 2 | 0 | 108 % | 3 % | 47 |
+| | **4.4.1, 2x** | 59.96 | 16.92 ms | 1 | 0 | 83 % | 16 % | 51 |
+| | 4.4.1, 3x | 59.89 | 19.05 ms | 7 | 0 | 105 % | 23 % | 58 |
+| New Super Mario Bros. title | 3.3.0, 1x | 59.89 | 16.95 ms | 1 | 1 | 91 % | 3 % | 53 |
+| | **4.4.1, 2x** | 59.88 | 17.28 ms | 2 | 0 | 99 % | 12 % | 54 |
+| | 4.4.1, 3x | 59.98 | 17.41 ms | 1 | 0 | 105 % | 15 % | 55 |
+| Super Mario 64 DS intro | 3.3.0, 1x | 59.95 | 16.91 ms | 2 | 0 | 61 % | 3 % | 47 |
+| | **4.4.1, 2x** | 59.90 | 16.90 ms | 3 | 3 | 64 % | 13 % | 50 |
+| | 4.4.1, 3x | 59.90 | 18.69 ms | 3 | 0 | 86 % | 22 % | 57 |
+| HeartGold intro | 3.3.0, 1x | 59.95 | 16.86 ms | 1 | 0 | 31 % | 3 % | 46 |
+| | **4.4.1, 2x** | 59.90 | 16.98 ms | 2 | 0 | 56 % | 3 % | 49 |
+| | 4.4.1, 3x | 59.92 | 17.55 ms | 2 | 0 | 78 % | 3 % | 55 |
+
+Full speed at 2x and 3x everywhere, at 2x with less CPU than the software 1x in the race (the 3D left the CPU). Mario Kart's
+bridge planks and water repeat cleanly at 2x (no stripes), the 3x kart is sharp, NSMB's 2D is the same and Mario finer.
+A moment saved by DSperate 3.3.0 in this session loaded in 4.4.1 at 2x (both write state format 4). DSperate's own standalone
+v4.4.1 (Vulkan raster and present) ran the race at 59.4 fps on average with dips to 45 and 145 % CPU. So: **DS 2x with
+DSperate**, 3x offered (7 late frames and 58 °C in the race), on SM8250/SM8550 (`render_scale::range`), and DSperate the DS
+default there (`ds::default_for`).
+
 Open: one 4x start (the first of the evening, Mario Kart) stopped before its first picture ("stall guard: game stopped
 responding") and the next two starts did the same; the 30 starts after it, 4x included, were fine. Not reproduced.
+The DS run of 2026-12-07 saw the same pattern once: the session's first OpenGL start (New Super Mario Bros. at 2x) stopped
+after its context (`[hw]` line) and the six starts after it, software ones included, stopped before their window; the next
+two sessions (9 starts, 5 of them OpenGL) were fine. No GPU fault in the kernel log, the compositor answered. Not reproduced yet.
 
 ## Mode 7 HD (2026-11-17, `src/mode7_hd.rs`, prototype)
 
@@ -2564,6 +2636,20 @@ pocket-ui reads `Snapshot::hardcore`: no Save, Load, Earlier (`pause_saves::Save
 rewind/state-shortcut rows (`options::HARDCORE_OUT`), Quit without a moment. Leaderboards: rc_client runs and submits them in Hardcore by itself; pocket-ui shows none of their events (not
 built). Tests: `hardcore_rules` (pocket-core, stub core), `session::tests::hardcore_mid_game_…`, `offline`, `api`,
 `hardcore`, `achievements_page`.
+
+**ROCKNIX's own emulators** (`src/achievements/rocknix.rs`, ROCKNIX only). ROCKNIX's start scripts run
+`cheevos_<emulator>.sh`, which copy `global.retroachievements{,.username,.token,.hardcore}` from system.cfg into each
+emulator's files at every start. `before_start` (launch path, before `spawn_game`) writes those keys for pocket-ui's
+account: softcore only, since hardcore refuses Continue's state load, and the custom host is removed. It also writes
+RetroArch's `cheevos_username`/`cheevos_token`, because setsettings.sh passes only a password. The switch is set per
+emulator (`switch_for`): on for those whose script reads the token, off for Gopher64 (its script passes `--ra-password`
+unquoted), unchanged for everything else. Another user's EmulationStation sign-in is left alone (`Plan::Theirs`). The
+UI thread takes ROCKNIX's lock only to write, for 2 s at most. Before the token goes anywhere, its SHA-256 goes into
+`<data>/retroachievements-rocknix.sha256`. Log out runs `forget` on a thread: it switches system.cfg off, blanks every
+marked token in retroarch.cfg and in ROCKNIX's copies (`COPIES`), sets Dolphin to `Enabled = False`, and keeps the
+mark until all of that succeeded. The next start while signed out retries. Files a tool brings from a device to a
+dev machine go through `scripts/ra-redact.py`; the on-device restore copies stay byte for byte. Tests:
+`achievements::rocknix`.
 
 **Testing without an account.** `cargo test --lib achievements` runs rc_client against canned server answers (the
 formats of rcheevos' own tests): login, set, unlock by memory, award, reset after a state load, offline start from the

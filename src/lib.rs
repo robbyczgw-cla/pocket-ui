@@ -16,6 +16,8 @@ pub mod ds;
 pub mod fps_line;
 /// Options → Picture → Resolution, the same on Linux and in Android's player (`render_scale`).
 pub mod render_scale;
+/// Screen scaling's start value per console and screen: Integer, or Aspect where Integer leaves much black (`smart_scale`).
+pub mod smart_scale;
 /// Options → Picture → Mode 7 for the Super Nintendo, the same on Linux and in Android's player (`mode7_hd`).
 pub mod mode7_hd;
 /// Options → Picture → Widescreen for the Dreamcast (Flycast), the same on Linux and in Android's player (`dc_widescreen`).
@@ -36,11 +38,11 @@ pub mod signed_data;
 pub mod update_channel;
 
 pub mod update_page;
-/// Android's media volume steps: the handheld view's row and the player's volume keys (`android_controls`, android/src/player.rs).
+/// Android's media volume steps: the handheld view's row and the player's volume keys (`android_controls`, android/player/src/player.rs).
 pub mod volume_steps;
 /// The screenshots' folder and names: Linux's HOME + A, Android's player and the gallery (`screenshot`, `gallery`).
 pub mod screenshot_name;
-/// Waking an Android handheld in a game: the game goes on, as on Linux (android/src/player.rs).
+/// Waking an Android handheld in a game: the game goes on, as on Linux (android/player/src/player.rs).
 pub mod android_wake;
 #[cfg(any(target_os = "android", test))]
 #[path = "platform/android_pcm.rs"]
@@ -59,7 +61,7 @@ include!("android_modules.rs");
 #[cfg(all(test, target_os = "linux"))]
 extern crate self as pocket_ui;
 #[cfg(all(test, target_os = "linux"))]
-mod android_02_tests;
+mod android_player_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod android_network_rule_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -75,9 +77,6 @@ mod case_knows_rpg_tests;
 
 #[cfg(test)]
 mod case_knows_more_tests;
-
-#[cfg(all(test, target_os = "linux"))]
-mod android_eject_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod pad_axes_tests;

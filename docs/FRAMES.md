@@ -1,8 +1,8 @@
 # Screen frames and the live picture preview
 
 ## Screen frame (Options → Picture → Screen frame)
-- **None / Auto / Ambient / DMG / GB Pocket / GBC / GBA / GBA SP / DS / PSP / CRT / Studio monitor /
-  Portable TV / Woodgrain / Arcade / Glow** (values `none auto ambient brick pocket shell wide clamshell twin
+- **None / Auto / Console / Picture first / Ambient / DMG / GB Pocket / GBC / GBA / GBA SP / DS / PSP / CRT / Studio monitor /
+  Portable TV / Woodgrain / Arcade / Glow** (values `none auto console picture-first ambient brick pocket shell wide clamshell twin
   gloss crt studio portable-tv woodgrain arcade glow`; the values are the old internal names, so saved settings
   stay valid: only the names on screen changed, 2026-11-03). Swan, Watch and Goggles left the list, with their
   finish rows: Auto still draws them (`bezel::style_for`), and a saved `swan`, `watch` or `goggles` reads as
@@ -31,6 +31,46 @@
 - Defaults: None on every console, and no screen effect either, for a clean picture out of the box.
   Settings → Playing → Screen frames (`settings::Frames`: Off, the start setting; Handhelds; Every console) puts Auto below the
   console's and the game's own choice (`GameSettings::load` in `src/options.rs`; `options::HANDHELDS`).
+- Screen scaling's start value (`src/smart_scale.rs`): Integer, or Aspect + Crisp where the Integer picture would be under
+  85 % as tall as the Aspect one on this screen (GBA on 640×480, Master System on 1240×1080). Below every saved choice and below
+  `console_default`; a frame in use keeps Integer, so frames keep their border. Linux only; Android's player keeps its own.
+
+## Console and Picture first (`src/frames_v2.rs`)
+Our own look-alike of the console a game ran on, with the console's name printed in Barlow Condensed (no logos, no
+lettering styles, no exact outlines). Both are offered for every console; the design comes from the system
+(`frames_v2::design`): Game Boy family (`gb`, `gbc`; **Game Boy model**, key `frame_gb`: `auto`, `dmg`, `pocket`,
+`color`, shown under Console and applied to both; `auto` draws the original for `gb` and the Color for `gbc`),
+Game Boy Advance, PSP, DS (two stacked screens; other layouts get the generic handheld), a generic handheld for the
+other handhelds (`frames_v2::HANDHELDS`), and a CRT TV for everything else, named from `frames_v2::HOME` (or the shelf's
+short name for a console that table lacks).
+
+- **Console** fills the whole screen: a close-up of the handheld (shell, lens, D-pad and buttons where the side has
+  room for them at a believable size, speaker, the live power light) on a warm desk, or the TV on a shelf. It places the
+  picture itself (`frames_v2::console_rect`, through `VideoSettings::placing`, which pocket-core, the start picture
+  `launch_picture::placement` and the switcher's card share): `frames_v2::margins` keeps a window per design and screen
+  shape (on screens 1.5 times as wide as tall the handhelds keep room for their controls beside the lens; on 4:3 and
+  square ones only a strip of body), and the picture goes in it at a whole-number scale when that reaches
+  `smart_scale::ENOUGH` (85 %, the threshold of Screen scaling's start value) of the largest picture the window holds, else at that largest size. One whole step more is
+  taken when it only eats into the body round the glass, never into the glass or the name below it
+  (`frames_v2::glass_room`): the glass always shows whole (test `the_console_glass_stays_on_every_screen`). Screen scaling still
+  counts: Aspect is always the largest picture, Integer smaller one whole step below. Unlike the other frames, Console and
+  Picture first don't hold Screen scaling's start value at Integer (`smart_scale::WINDOW_FRAMES`, `frame_keeps_integer`).
+- **Picture first** leaves the picture where Screen scaling puts it and fills the strips around it: the console's body
+  colour with a dark gap and a lit edge round the picture, the name in the largest strip (the short name where the long
+  one would be small, none where even that is under 9 px; dark or light letters, whichever has more contrast with the
+  body), the power light where the strip below has room and a POWER label beside it where that label is at least 12 px,
+  and for home consoles a slot with vents along the top strip (a lid's seam and its button for the disc consoles,
+  `frames_v2::DISC`), two controller ports and two switches along the bottom one, and a column of vents high up in side
+  strips that are wide enough.
+- `frames_v2::plan` gives the labels and the light as numbers, the same the painter uses: tests check on six screens
+  (640x480, 720x720, 1024x768, 1280x720, 1920x1080, 1240x1080) that no label leaves the screen or touches the picture,
+  and that the Console frame covers every pixel but the picture's. The DS's hinge between the screens is an inlay, as
+  in the Twin frame. `timing_frames_v2_draw_time` (ignored, run by hand) prints the drawing time per design and screen.
+- They take longer to draw than the other frames, so pocket-core keeps drawing them on the thread after the start too
+  (`Renderer::set_frame_async` stays on): a game that changes its picture size shows black around the picture for a
+  moment instead of pausing. At a game's start the first frame never waits for them either
+  (`bezel::tests::a_console_frame_never_holds_up_the_first_frame`). The software picture (no GPU) draws no frame but places the picture the same way. Android's
+  player has no choice for them: a saved `console` or `picture-first` draws as Auto there (`option_table::android_reading`).
 
 ## Integer, smaller
 Integer scaling at GBA 5× leaves 20 px left and right; a frame gets 16 of them. **Integer, smaller**
@@ -219,7 +259,10 @@ at six geometries (pixels, hole, light, inlay) and how long each took: run it be
 frame code to show the pictures stayed the same pixel for pixel (the cache and the threads above changed none).
 
 ## Frame packs (for the store)
-A pack is a folder in `/storage/.config/pocket-ui/frames/<pack-id>/`:
+A pack is a folder in `/storage/.config/pocket-ui/frames/<pack-id>/` (pocket-ui creates `frames/` on start,
+`bezel::make_frames_dir`) or in `frames/` beside the games' `bios` folder (`/storage/roms/frames/<pack-id>/`), which a
+computer shows without hidden folders. Both are read in that order (`bezel::frame_dirs`, `find_pack_frame_in`): the
+data folder's frame for a console wins.
 
 ```
 frames/
@@ -260,6 +303,33 @@ frames/
   pack for the loader. `pocket-core --frame-demo <system> <game.png> <out.png> [scaling] [frame] [colour|cabinet]`
   shows a built-in frame around a raw game frame (e.g. a save-state preview) on the desktop, without
   effects (Ambient is GPU only), and prints how long drawing the frame took.
+
+## Batocera-style sets (copied in by the player)
+A folder in `frames/` without a `pack.json` is read as a Batocera-style bezel set (`bezel::info_frame`): in the folder or
+its `systems/`, `<name>-<w>x<h>.png` made for exactly the screen's size (`gba-640x480`, `gba-720x720`), else
+`<name>-<shape>.png` for the shape nearest the screen (`4_3`, `3_2`, `1_1`, `16_9`, `bezel::info_shape`), else
+`<name>.png` (a more exact name in either folder comes before a less exact one),
+each with a `<same name>.info` beside it. `<name>` is our console id, then Batocera's where it differs (`lynx`, `wswan`,
+`pico8`, …, `bezel::info_names`); the file names are built from those ids, never read from the folder. The `.info` is JSON:
+`width`/`height` (the size the bezel was made for) and `top`/`left`/`bottom`/`right` (the screen's distance from each edge);
+the hole is that, scaled to the PNG's own size (both edges rounded, the size their difference). Other keys (`opacity`,
+`messagex`, …) are ignored, and an `.info` over 16 KB is not read. The pack lookup runs for Auto only, once per game and
+screen size (a TV switched on, or another size of the same shape, looks again); a pack picture that can't be decoded falls back to the built-in frame. Such sets are never shipped or offered by the store: the player adds them.
+
+A pack frame whose hole lies off the screen's centre also places the picture (`bezel::pack_rect`, for `pack.json` packs
+too). Many sets made for one handheld put the screen at the top and the console's name in a band below it
+(`gba-640x480.info`: `"bottom":53`, the hole the top 427 rows). The frame is stretched to the screen and its hole with
+it (the *window*); Aspect fills the window in the game's shape (a picture within a pixel of the window is stretched to
+it, so the frame meets the screen's edges), Integer and Integer, smaller take the largest whole step that fits the
+window, and the picture is placed so the frame stands centred on the screen. GBA on 640×480 with Aspect: the game at
+(0, 0, 640, 427) and the frame exactly on the screen, instead of the game centred at y = 26 with half the band below
+the screen. A hole centred to within a pixel (`gbc-640x480.info`: 53 and 54 columns at the sides; a border round all four
+sides) leaves the picture where Screen scaling puts it and never makes it smaller. Only Auto with a frame showing uses
+it (`VideoSettings::draws_packs`; Fullscreen, Screen frame Off and the built-in frames are as before). The window comes
+from the PNG's header (`bezel::pack_window`); a picture that then can't be decoded drops the pack
+(`Layer::pack_window` returns None) and the picture goes back to the centre in the same draw. `video::Renderer::placement`
+(and with it touch, `Renderer::picture`, the pause menu's preview and the Brick's `brick_picture`) and the start picture
+(`VideoSettings::placing_on` in pocket-ui) place it alike. Android's player draws no packs.
 
 No third-party art is included. The built-in frames are generated by our own code (GPL-2.0-or-later, like the rest).
 

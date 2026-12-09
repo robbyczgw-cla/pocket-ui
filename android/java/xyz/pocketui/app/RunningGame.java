@@ -31,7 +31,7 @@ final class RunningGame {
         return false;
     }
 
-    /** The game's line of the note (`PocketActivity.launchApp`, file `last-app-game-<package>`, one per app). */
+    /** The game's line of the note (`PocketBase.launchApp`, file `last-app-game-<package>`, one per app). */
     static String note(String pkg, String path) {
         return pkg + "\n" + path;
     }

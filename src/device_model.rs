@@ -45,6 +45,12 @@ pub enum Model {
     /// Cortex-A35, 1 GB, no fan, our slowest chip. Each card boots its model's tree by name (docs/SD-IMAGE-RK3326.md); one row
     /// per model in `RK3326_BOARDS`.
     Rk3326(&'static H700Board),
+    /// Anbernic RG Vita Pro (Rockchip RK3576: 4x Cortex-A72 + 4x Cortex-A53, Mali-G52 MC3 on Panfrost), the only handheld of
+    /// ROCKNIX's RK3576 image (`rk3576-anbernic-rg-vita-pro.dts`). Its 5.46" panel is portrait-native (1080x1920,
+    /// `rotation = <270>`); sway turns it, so pocket-ui sees 1920x1080. Two sticks with RGB rings (an SPI MCU,
+    /// `anbernic,spi-mcu-joypad`), touch, Wi-Fi on PCIe, two TF slots, no fan node in the tree. Android stays on its eMMC; the
+    /// card starts from the TF slot. A pre-alpha test build, not tried on real hardware yet.
+    RgVitaPro,
     #[cfg(feature = "brick")] Brick(crate::brick_profile::Board),
 }
 
@@ -273,4 +279,10 @@ pub fn small_memory() -> bool {
 #[cfg(all(target_os = "android", not(feature = "handheld")))]
 pub fn no_fan() -> bool {
     true
+}
+
+/// The player's pause key by its printed name (`device::pause_key` on the Linux side): Android's HOME.
+#[cfg(all(target_os = "android", not(feature = "handheld")))]
+pub fn pause_key() -> &'static str {
+    "HOME"
 }

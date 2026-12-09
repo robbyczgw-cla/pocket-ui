@@ -47,6 +47,8 @@ pub const PAGES: &[(&str, &str)] = &[
     ("how-to", include_str!("../docs/user/how-to.md")),
     #[cfg(not(feature = "brick"))]
     ("coming-from", include_str!("../docs/user/coming-from.md")),
+    #[cfg(not(feature = "brick"))]
+    ("bring-your-games", include_str!("../docs/user/bring-your-games.md")),
     ("playing", include_str!("../docs/user/playing.md")),
     ("console-pages", include_str!("../docs/user/console-pages.md")),
     ("easy", include_str!("../docs/user/easy.md")),
@@ -176,9 +178,10 @@ pub const DESKTOP_ONLY: &[&str] = &[
 ];
 
 /// Pages of `docs/user/` the TrimUI Brick's manual leaves out: installing and running ROCKNIX, its other handhelds, the GAMES drive,
-/// coming from EmulationStation, ROCKNIX's systems and emulators, its safe mode and PC streaming (not on the Brick), and the
+/// coming from EmulationStation, a games card from another system (the Brick reads its own `Roms` card), ROCKNIX's systems
+/// and emulators, its safe mode and PC streaming (not on the Brick), and the
 /// Options of PS2, GameCube, Wii and 3DS, which the Brick doesn't play.
-pub const BRICK_SKIPS: &[&str] = &["getting-started", "other-handhelds", "games-drive", "coming-from", "systems", "safe-mode", "pc-streaming", "options-big"];
+pub const BRICK_SKIPS: &[&str] = &["getting-started", "other-handhelds", "games-drive", "coming-from", "bring-your-games", "systems", "safe-mode", "pc-streaming", "options-big"];
 
 /// The text of the page called `name` (a file of `docs/user/` without `.md`).
 pub fn page(name: &str) -> Option<&'static str> {
@@ -906,12 +909,18 @@ fn chip_size(text: &mut Text, px: u32, label: &str) -> (i32, i32) {
 fn tokens(spans: &[Span], st: Style, text: &mut Text) -> Vec<Tok> {
     let mut out = Vec::new();
     let mut pending = false;
+    // A paragraph that compares handhelds ("**HOME** (**MENU** on Brick and H700, **FN** on R36S)") means the HOME key
+    // by HOME: its pieces keep it (`i18n::NAME_MARK`), which the painter would turn into this handheld's key one by one
+    // ("FN or Back on Android" on an R36S).
+    let compares = crate::i18n::names_pause_keys(&spans.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" "));
+    let keep = |t: &str| if compares { keep_home(t) } else { t.to_string() };
     for s in spans {
         if s.kind == Kind::Chip {
-            let (w, _) = chip_size(text, st.px, &s.text);
+            let label = keep(&s.text);
+            let (w, _) = chip_size(text, st.px, &label);
             out.push(Tok {
                 piece: Piece::Chip {
-                    label: s.text.clone(),
+                    label,
                     px: st.px,
                 },
                 w,
@@ -931,10 +940,11 @@ fn tokens(spans: &[Span], st: Style, text: &mut Text) -> Vec<Tok> {
             pending = true;
         }
         for word in s.text.split_whitespace() {
-            let w = text.width(st.face, st.px, word);
+            let word = keep(word);
+            let w = text.width(st.face, st.px, &word);
             out.push(Tok {
                 piece: Piece::Word {
-                    text: word.to_string(),
+                    text: word,
                     face: st.face,
                     px: st.px,
                     color,
@@ -949,6 +959,11 @@ fn tokens(spans: &[Span], st: Style, text: &mut Text) -> Vec<Tok> {
         pending = s.text.ends_with(char::is_whitespace) || (pending && !s.text.is_empty() && s.text.trim().is_empty());
     }
     out
+}
+
+/// `t` with each HOME marked as the HOME key itself (`i18n::NAME_MARK` before it): no handheld's word replaces it.
+fn keep_home(t: &str) -> String {
+    t.replace("HOME", &format!("{}HOME", crate::i18n::NAME_MARK))
 }
 
 fn mix_up(color: u32) -> u32 {
@@ -1956,6 +1971,26 @@ mod tests {
     }
     fn chips(spans: &[Span]) -> Vec<&str> {
         spans.iter().filter(|s| s.kind == Kind::Chip).map(|s| s.text.as_str()).collect()
+    }
+
+    /// A paragraph that compares handhelds keeps its HOME (each piece is painted alone, and the painter turns a lone HOME
+    /// into this handheld's key: "FN or Back on Android" on an R36S); a plain one leaves it to the painter.
+    #[test]
+    fn a_comparison_of_handhelds_keeps_its_home_pieces() {
+        let mut text = Text::new();
+        let st = Style { face: Face::Body, px: SMALL, color: text_color(), strong: bold_color() };
+        let labels = |md: &str, text: &mut Text| -> Vec<String> {
+            tokens(&spans(md), st, text).into_iter().filter_map(|t| match t.piece {
+                Piece::Chip { label, .. } => Some(label),
+                Piece::Word { text, .. } if text.contains("HOME") => Some(text),
+                _ => None,
+            }).collect()
+        };
+        let mark = format!("{}HOME", crate::i18n::NAME_MARK);
+        let compared = labels("Tap **HOME** (**MENU** on Brick and H700, **FN** on R36S, **HOME** or **Back** on Android) to pause:", &mut text);
+        assert!(compared.iter().filter(|l| l.contains("HOME")).all(|l| l.contains(&mark)) && compared.iter().any(|l| l.contains(&mark)), "{compared:?}");
+        let plain = labels("Tap **HOME** on the shelf for quick settings.", &mut text);
+        assert!(plain.iter().any(|l| l == "HOME") && !plain.iter().any(|l| l.contains(crate::i18n::NAME_MARK)), "{plain:?}");
     }
 
     // ---- the parser ----------------------------------------------------------------------------------------

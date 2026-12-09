@@ -19,12 +19,12 @@ Rows ending with **›** open a subpage (**A Open**); rows without **›** switc
 | Category | What is in it |
 |---|---|
 | **Connections** | Wi-Fi, Bluetooth, Pocket Sync. See [Connections](settings-system.md#connections) |
-| **Look** | Layout, Appearance, Colours, Style, Text size, Motion, Game start animation, Cozy extras, Seasons. See [Look](#look) |
+| **Look** | Layout, Appearance, Theme, Style, Text size, Motion, Game start animation, Cozy extras, Seasons. See [Look](#look) |
 | **Screen & sound** | Brightness, Volume, Night light, Lower screen (RG DS Plus only), Menu sounds, Case sounds, Mono audio. See [Screen & sound](settings-sound.md#screen--sound) |
 | **Controls** | Buttons, Haptics, Game rumble, LEDs. See [Controls](settings-sound.md#controls) |
 | **Playing** | On start, Continue where I quit, Remind me where I was, Screen frames, RetroAchievements. See [Playing](settings-playing.md#playing) |
 | **Games** | Add games, Box art & downloads, Game check, Emulators, Systems on the shelf, Curator, Photos of big moments, Screenshots, Ports & apps (Android only). See [Games](settings-playing.md#games) |
-| **System** | Back to EmulationStation (dArkOS only), Updates, Language, View (Android only), Home app (Android only), Sleep & power, Battery, Time, Storage, Save backup (Android only), Backup & reset, Kids mode, Advanced. See [System](settings-system.md#system) |
+| **System** | Back to EmulationStation (dArkOS only), Updates, Language, Home app (Android only), Sleep & power, Battery, Time, Storage, Save backup (Android only), Backup & reset, Kids mode, Advanced. See [System](settings-system.md#system) |
 | **Help & tools** | Shortcuts, Manual, Tour, How you like to play, First-start setup, Report a problem, Last restart (after an unexpected restart), Licences, About. See [Help & tools](settings-system.md#help--tools) |
 
 On pocket-ui beta for dArkOS, some rows stay out of the way: Bluetooth, Remote access (SSH) and Time are configured in
@@ -57,8 +57,8 @@ press **L2** during first start.
 |---|---|
 | **Layout** | Pick Shelf, Easy, Split or Cabinet with a live preview of your own games, and the **Order** of your shelves: **By console** (default) or **By series**. See [Choose a look](#choose-a-look) and [Shelves by series](playing.md#shelves-by-series) |
 | **Appearance** | **Dark** (default), **Light** or **Automatic** (follows time of day). Switch with A or Left/Right. See [Appearance](#appearance) |
-| **Colours** | Colour palette across every screen: Warm, Indigo Cube, Grey Brick, Green X, Blue Station, 80s, 90s or 2000s (the last three with their own room behind the shelves; Cocoa or Pea in Retro style). See [Colours and style](theme.md) |
-| **Style** | Crisp Barlow font, or **Retro** (pixel fonts, frames, icons, palettes and blip sounds; **Retro Pixelify** uses rounder pixel letters). See [Colours and style](theme.md#style) |
+| **Theme** | Colours across every screen: Warm, Indigo Cube, Grey Brick, Green X, Blue Station, 80s, 90s or 2000s (the last three with their own room behind the shelves). In Retro style: Cocoa, Pea, 80s, 90s or 2000s. See [Theme and style](theme.md) |
+| **Style** | Crisp Barlow font, or **Retro** (pixel fonts, frames, icons, palettes and blip sounds; **Retro Pixelify** uses rounder pixel letters). See [Theme and style](theme.md#style) |
 | **Text size** | **Normal** (default) or **Large** for easier reading. See [Text size](#text-size) |
 | **Motion** | **Full** (default), **Reduced** or **Off** to dial back or disable UI movement. See [Motion](#motion) |
 | **Game start animation** | **Cozy**: watch cartridges and discs slide into your console (and back out on Quit) with gentler transitions. **Quick**: launch straight in with minimal animation. Defaults to Cozy in Shelf and Cabinet, Quick elsewhere. See [Game start animation](#game-start-animation) |
@@ -88,19 +88,20 @@ Settings → Look → **Appearance** applies across every layout (switch with A 
 
 The pause menu, power menu and in-game overlays always stay dark so they look right over gameplay.
 
-### Colours
+### Theme
 
-Settings → Look → **Colours** changes palettes live across every page. See [Colours and style](theme.md#colours).
+Settings → Look → **Theme** changes the colours of every page live, or the whole room with 80s, 90s and 2000s. See
+[Theme and style](theme.md#theme).
 
 ### Style
 
 Settings → Look → **Style** switches between Barlow, Retro and Retro Pixelify live. See
-[Colours and style](theme.md#style).
+[Theme and style](theme.md#style).
 
 ### Text size
 
-**Normal** reads the same size on every handheld: pocket-ui knows each screen's size and pixel density, so a small,
-sharp screen gets more pixels per letter and a large one fewer. Switch to **Large** anytime if labels feel small. Changes
+**Normal** reads the same size on every handheld: pocket-ui knows each screen's size and pixel density (on Android, from
+what Android reports about the screen), so a small, sharp screen gets more pixels per letter and a large one fewer. Switch to **Large** anytime if labels feel small. Changes
 apply immediately and persist across reboots and updates:
 
 - **Normal** (default on every handheld): the standard size.
@@ -147,7 +148,7 @@ live right away, so any button press or tap skips straight to action.
 Settings → Look → **Seasons** decorates your room for the time of year. Switch it with A or Left/Right:
 
 - **Off** (default): keeps the normal room without seasonal decor.
-- **On**: adds seasonal winter touches. From 1 to 26 December, a fir garland with red bows and warm lights drapes across the cabinet's top board, a lit wreath hangs on the wall, and an advent wreath with candles sits beside the console. From 27 December to 6 January, a jar of sparklers replaces the advent wreath. From 7 January through the end of February, a quiet winter scene takes over with warm string lights, a pine-cone candle and a snow globe. In the Shelf layout, a string of warm lights runs along the shelf's edge. The decorations keep their places while you move between games and shelves; a game you pick passes in front of them.
+- **On**: adds seasonal winter touches. From 1 to 26 December, a fir garland with red bows and warm lights drapes across the cabinet's top board, a lit wreath hangs on the wall where it has room, and an advent wreath with candles sits beside the console. From 27 December to 6 January, a jar of sparklers replaces the advent wreath. From 7 January through the end of February, a quiet winter scene takes over with warm string lights, a pine-cone candle and a snow globe. In the Shelf layout, a string of warm lights runs along the shelf's edge. The decorations keep their places while you move between games and shelves. A game you pick passes in front of the pieces on the top board, but never covers the wreath.
 - **Lights only**: adds just the string of warm lights along the shelf or cabinet edge, with no other decorations.
 
 Decorations never cover a game box, spine, console, TV or text. They only appear in free wall space so nothing shifts as you scroll. If a shelf is full, any piece that doesn't fit is left out, though the string lights always fit. A highlighted game box always stands in front of the decor. Outside winter months, nothing is shown. All decorations are static, so they never slow down browsing.

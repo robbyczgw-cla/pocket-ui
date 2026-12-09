@@ -17,7 +17,7 @@ use winit::platform::android::EventLoopBuilderExtAndroid;
 
 /// QA only: the RetroAchievements server answered from the device (the player's own, the sign-in page here asks it too).
 #[cfg(feature = "ra-replay")]
-#[path = "../src/ra_replay.rs"]
+#[path = "../player/src/ra_replay.rs"]
 mod ra_replay;
 
 static ANDROID: Mutex<Option<AndroidApp>> = Mutex::new(None);
@@ -38,6 +38,8 @@ static APP_HANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// This window lost the focus (or went) since the last start in another emulator app (`back_from_app`): its next focus can be
 /// the way back. Not yet on a cold start from the Continue widget, whose first focus comes after the hand-over.
 static APP_LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Why a game of a folder read through Android didn't start (`watch_document_start`), for `game_exited`'s notice, once.
+static DOCUMENT_START_FAILED: Mutex<Option<String>> = Mutex::new(None);
 
 fn bridge(name: &str, args: &[&str]) -> String {
     pocket_ui::platform::android::strings(name, args).unwrap_or_default()
@@ -73,6 +75,10 @@ fn android_main(app: AndroidApp) {
     }
     let data = files.join("handheld");
     let _ = std::fs::create_dir_all(&data);
+    // The folders picked with Android's folder picker (`picked`): a folder read through Android for the first time is listed
+    // now, so the first shelf has its games; the others are listed again on a thread once the view is up.
+    pocket_ui::android_handheld::picked::set_data(&data);
+    refresh_picked(&data, Scan::New);
     let cache = app.internal_data_path().unwrap_or_else(|| files.clone()).join("handheld-tmp");
     let _ = std::fs::create_dir_all(&cache);
     let es = data.join("es_systems.cfg");
@@ -88,8 +94,14 @@ fn android_main(app: AndroidApp) {
     if let Err(e) = pocket_ui::android_handheld::files::keep_system_list(&es, &systems) {
         log::error!("es_systems.cfg: {e}");
     }
+    // What the Mobile view kept (its choices, favourites, case stickers), once, onto the same games here (`mobile`).
+    let carried = pocket_ui::android_handheld::mobile::carry(&data, &files, &systems);
+    if carried != Default::default() {
+        log::info!("handheld: from the Mobile view: {carried:?}");
+    }
     // The first start's "Your games": the games folders of other apps, the BIOS there (`android_first_start`), on a thread.
     look_for_games();
+    // The folders read through Android are listed again once the view is in front (`android_read_folders_again`).
     // What was played in the Mobile view: its last start and play time on this view's shelf (Continue, the recent games,
     // "Last played …" instead of "Not played yet").
     // The game this view's last process ended in comes first (`startup_recents`): on this shelf's Continue, saved.
@@ -170,15 +182,10 @@ fn system_list(data: &Path) -> (Vec<PathBuf>, String) {
             log::info!("storage: {line}");
         }
     });
-    let mut roots = pocket_ui::android_handheld::roms_roots(Path::new("/storage"));
+    let mut roots = all_roots(data, true);
     // No ROMs folder yet: the systems are listed under internal storage's, read again when the view comes back.
     if roots.is_empty() {
         roots.push(PathBuf::from("/storage/emulated/0/ROMs"));
-    }
-    for kept in pocket_ui::android_first_start::kept_folders(data) {
-        if !roots.contains(&kept) {
-            roots.push(kept);
-        }
     }
     // The Android games (Ports & apps) are a system of their own, in this view's folder (`app_android_games`).
     let systems = pocket_ui::android_games::with_es_entry(&pocket_ui::play_route_cfg::es_systems(&roots), &data.join(pocket_ui::android_games::FOLDER));
@@ -374,13 +381,107 @@ fn game_key(path: &Path, system: &str, core: &str) -> Option<String> {
 /// first start (`android_first_start::kept_folders`).
 fn games_roots() -> Vec<PathBuf> {
     let data = std::env::var_os("POCKETUI_DATA").map(PathBuf::from).unwrap_or_default();
+    all_roots(&data, true)
+}
+
+/// Every games folder the view reads, in order: the ROMs folders of internal storage and the cards (`roms_roots`), the first
+/// start's folders (`kept_folders`), then the picked ones (`picked::roots`). A ROMs folder inside a picked folder read
+/// through Android is left out (its games stand there already, `picked::covered`). `placeholders`: with the placeholder
+/// folders of those read through Android (not for Pocket Sync, whose files must be the games themselves).
+fn all_roots(data: &Path, placeholders: bool) -> Vec<PathBuf> {
+    use pocket_ui::android_handheld::picked;
+    let index = picked::Index::load(data);
     let mut roots = pocket_ui::android_handheld::roms_roots(Path::new("/storage"));
-    for kept in pocket_ui::android_first_start::kept_folders(&data) {
-        if !roots.contains(&kept) {
-            roots.push(kept);
+    roots.extend(pocket_ui::android_first_start::kept_folders(data));
+    let mut roots = picked::without_covered(roots, &picked::covered(&index));
+    for root in picked::roots(data, &index) {
+        if placeholders || !root.starts_with(data.join(picked::DIR)) {
+            roots.push(root);
         }
     }
+    let mut seen = std::collections::HashSet::new();
+    roots.retain(|r| seen.insert(r.clone()));
     roots
+}
+
+/// Which folders read through Android `refresh_picked` lists again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    /// Only those without placeholders yet (a folder just picked, or the first start after the Mobile view).
+    New,
+    All,
+}
+
+/// The folders picked with Android's folder picker (Android keeps the list, `PocketBase.roots`): each read by path where the
+/// view can read it, else through Android, its placeholders made to match its listing (`picked::sync`; a provider's
+/// listing of a few thousand files takes a moment: never on the UI thread). Folders Android no longer lists are forgotten.
+/// Whether the folders or a placeholder changed.
+fn refresh_picked(data: &Path, scan: Scan) -> bool {
+    use pocket_ui::android_handheld::picked;
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+    // Android's list as it is; a call that fails changes nothing (an empty answer would forget every folder).
+    let trees: Vec<String> = match pocket_ui::platform::android::strings("selectedRoots", &[]).map(|j| serde_json::from_str(&j)) {
+        Ok(Ok(trees)) => trees,
+        Ok(Err(e)) => {
+            log::warn!("picked folders: Android's list not read: {e}");
+            return false;
+        }
+        Err(e) => {
+            log::warn!("picked folders: Android's list not read: {e}");
+            return false;
+        }
+    };
+    let mut index = picked::Index::load(data);
+    let before = index.clone();
+    let mut changed = picked::forget_others(data, &mut index, &trees);
+    let can_read = bridge("filesAccess", &[]) == "true";
+    for tree in &trees {
+        match picked::mode(data, &index, tree, |p| can_read && picked::games_root(p)) {
+            Ok(picked::Mode::Path(path)) => {
+                if index.folder(tree).is_none() {
+                    log::info!("picked folder: {} read where it is", path.display());
+                    changed = true;
+                }
+                picked::keep_by_path(data, &mut index, tree);
+            }
+            Ok(picked::Mode::Documents(_)) if scan == Scan::New && index.folder(tree).is_some() => {}
+            Ok(picked::Mode::Documents(at)) => match pocket_ui::platform::android::strings("scanLibrary", &[tree]) {
+                Ok(json) => match serde_json::from_str::<Vec<pocket_ui::document_library::Document>>(&json) {
+                    Ok(docs) => match picked::sync(data, &mut index, tree, &docs) {
+                        Ok(c) => {
+                            log::info!("picked folder: {} files read through Android ({})", docs.len(), at.display());
+                            changed |= c;
+                        }
+                        Err(e) => log::warn!("picked folder: placeholders not made: {e}"),
+                    },
+                    Err(e) => log::warn!("picked folder: listing not read: {e}"),
+                },
+                // Android took the grant back, the card is out: the placeholders of the last listing stay.
+                Err(e) => log::warn!("picked folder: not listed: {e}"),
+            },
+            Err(why) => log::warn!("picked folder: can't be read ({why:?})"),
+        }
+    }
+    if index != before {
+        if let Err(e) = index.save(data) {
+            log::warn!("picked folders: {e}");
+        }
+    }
+    changed
+}
+
+/// Settings › Games › Pick a folder… (and "Your games", the "Read your games" sheet): Android's folder picker. The view
+/// reads the folder once it is back in front (`android_read_folders_again`).
+pub(crate) fn pick_folder() {
+    bridge("chooseFolderAt", &[""]);
+}
+
+/// How many folders were picked with Android's folder picker, and how many of them are read through Android.
+pub(crate) fn picked_folders() -> (usize, usize) {
+    let data = std::env::var_os("POCKETUI_DATA").map(PathBuf::from).unwrap_or_default();
+    let index = pocket_ui::android_handheld::picked::Index::load(&data);
+    (index.folders.len(), index.folders.iter().filter(|f| f.documents).count())
 }
 
 /// The app's files folder, whose `bios` holds the player's own BIOS copies (`BiosFiles.java`).
@@ -394,9 +495,15 @@ fn bios_roots() -> Vec<PathBuf> {
 /// The BIOS files of `system` in the ROMs folders' `bios` (any case; Dreamcast's in `bios/dc` too), as the Mobile view hands
 /// them over (`android_handheld::bios_files`): `[{"uri", "name"}]` for the player's own BIOS folder.
 fn bios_for(system: &str) -> String {
+    let data = std::env::var_os("POCKETUI_DATA").map(PathBuf::from).unwrap_or_default();
+    let picked = pocket_ui::android_handheld::picked::Index::load(&data);
     let list: Vec<_> = pocket_ui::android_handheld::bios_files(system, &games_roots())
         .into_iter()
-        .map(|(file, name)| serde_json::json!({"uri": format!("file://{}", file.display()), "name": name}))
+        .map(|(file, name)| {
+            // A BIOS of a folder read through Android: its document, not the placeholder.
+            let uri = pocket_ui::android_handheld::picked::document(&data, &picked, &file).map_or_else(|| format!("file://{}", file.display()), |(uri, ..)| uri);
+            serde_json::json!({"uri": uri, "name": name})
+        })
         .collect();
     serde_json::Value::from(list).to_string()
 }
@@ -407,12 +514,8 @@ fn bios_for(system: &str) -> String {
 pub(crate) fn pocket_sync_layout() -> pocket_ui::pocket_sync::Layout {
     let files = pocket_ui::platform::android::data_dir();
     let data = std::env::var_os("POCKETUI_DATA").map(PathBuf::from).unwrap_or_default();
-    let mut roots = pocket_ui::android_handheld::roms_roots(Path::new("/storage"));
-    for kept in pocket_ui::android_first_start::kept_folders(&data) {
-        if !roots.contains(&kept) {
-            roots.push(kept);
-        }
-    }
+    // The games themselves only: a folder read through Android has placeholders, no files to send or compare.
+    let roots = all_roots(&data, false);
     static GAMBATTE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
     let key = std::sync::Arc::new(|path: &Path, system: &str| {
         let gambatte = {
@@ -494,7 +597,22 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
         return spawn_app_game(proxy, run, package, env);
     }
     let core = if run.core.is_empty() { bundled_core(&run.system).unwrap_or_default() } else { run.core.as_str() };
-    let (true, Some(key)) = (!core.is_empty(), game_key(&run.path, &run.system, core)) else {
+    // A game of a folder read through Android goes to the player as its document (`picked`), copied first when the player
+    // needs a file (`PocketBase.launchInternal`, as the Mobile view started it); the start's end is watched. Its key comes
+    // from the document read with its URI (one `picked.json`), never from another read of it.
+    let document = picked_document(&run.path);
+    // A placeholder whose document isn't known yet (its folder's listing is being saved): no empty file to the player.
+    if document.is_none() && pocket_ui::android_handheld::picked::is_placeholder(&run.path) {
+        return failed("a picked folder's game whose document isn't known yet");
+    }
+    let key = match &document {
+        Some((.., id)) => {
+            let setting = core == pocket_ui::armgba::CORE && pocket_ui::play_route::gambatte_from_json(&launcher_json());
+            Some(pocket_ui::android_handheld::document_key(id, &run.system, pocket_ui::android_handheld::gambatte_key(core, setting)))
+        }
+        None => game_key(&run.path, &run.system, core),
+    };
+    let (true, Some(key)) = (!core.is_empty(), key) else {
         return failed(&format!("no core of ours for {} ({})", run.system, run.path.display()));
     };
     let stem = run.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
@@ -529,7 +647,13 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
         bridge("holdLaunch", &[]);
     }
     let path = run.path.to_string_lossy().into_owned();
-    let said = bridge("launchPath", &[&path, &core, &key, &title, &run.system, &settings, &bios_for(&run.system)]);
+    let said = match &document {
+        Some((uri, name, parts, _)) => {
+            let parts: Vec<_> = parts.iter().map(|(uri, name)| serde_json::json!({"uri": uri, "name": name})).collect();
+            bridge("launchInternal", &[uri, name, &core, &key, &title, &run.system, &settings, &serde_json::Value::from(parts).to_string(), &bios_for(&run.system)])
+        }
+        None => bridge("launchPath", &[&path, &core, &key, &title, &run.system, &settings, &bios_for(&run.system)]),
+    };
     if !said.is_empty() {
         bridge("releaseLaunch", &[]);
         return failed(&said);
@@ -543,6 +667,7 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     use std::sync::atomic::Ordering;
     RELEASED.store(hold.is_none(), Ordering::SeqCst);
     let turn = LAUNCH_TURN.fetch_add(1, Ordering::SeqCst) + 1;
+    let watch = document.is_some();
     if let Some(until) = hold {
         let skip = pocket_ui::startup::skip_path();
         std::thread::spawn(move || {
@@ -552,10 +677,47 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
             if LAUNCH_TURN.load(Ordering::SeqCst) == turn {
                 RELEASED.store(true, Ordering::SeqCst);
                 bridge("releaseLaunch", &[]);
+                if watch {
+                    watch_document_start(proxy, turn);
+                }
             }
         });
+    } else if watch {
+        std::thread::spawn(move || watch_document_start(proxy, turn));
     }
     None
+}
+
+/// The document of a game of a folder read through Android: (URI, its path under the folder, a disc sheet's parts, its
+/// document id). None for a game read where it is.
+fn picked_document(path: &Path) -> Option<(String, String, Vec<(String, String)>, String)> {
+    use pocket_ui::android_handheld::picked;
+    if !picked::is_placeholder(path) {
+        return None;
+    }
+    let data = std::env::var_os("POCKETUI_DATA").map(PathBuf::from)?;
+    picked::document(&data, &picked::Index::load(&data), path)
+}
+
+/// A start from a folder read through Android reads (or copies) the document after the start's scene, in the Activity: when
+/// that fails no player comes, so the start ends here and the shelf says why (`take_app_start_error`) instead of waiting.
+fn watch_document_start(proxy: EventLoopProxy<UserEvent>, turn: u64) {
+    use std::sync::atomic::Ordering;
+    let current = || LAUNCH_TURN.load(Ordering::SeqCst) == turn;
+    // A big game's first copy can take minutes (its bar has Cancel): as long as the Activity says it is on its way.
+    while current() && bridge("launchOnItsWay", &[]) == "true" {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if !current() || bridge("launchFailed", &[]) != "true" {
+        return;
+    }
+    let why = bridge("takeLaunchError", &[]);
+    log::warn!("launch: the game of a picked folder didn't start ({why})");
+    *PLAYING.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    let _ = std::fs::remove_file(playing_note());
+    *DOCUMENT_START_FAILED.lock().unwrap_or_else(|p| p.into_inner()) = (!why.is_empty()).then_some(why);
+    // Not a start that failed in the player: no retry in another emulator, the reason is the notice (`document_start_error`).
+    let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: Default::default(), moments: false });
 }
 
 /// A game in another emulator app (PPSSPP, Dolphin, Azahar, ARMSX2, RetroArch ...): the start's scene runs first as for our own
@@ -574,7 +736,13 @@ fn spawn_app_game(proxy: EventLoopProxy<UserEvent>, run: &Run, package: &str, en
     std::thread::spawn(move || extras_action("texts", &texts));
     // Not away yet: the app takes the focus from this window first (`back_from_app`); with a start's scene, from its end on.
     APP_LEFT.store(false, std::sync::atomic::Ordering::SeqCst);
-    let said = bridge("launchApp", &[&path, package, profile]);
+    // A game of a folder read through Android: the app gets its document and its path under the folder, as the Mobile view
+    // handed it (`launchGame`).
+    let said = match picked_document(&run.path) {
+        Some((uri, relative, ..)) => bridge("launchGame", &[&uri, &relative, profile, package]),
+        None if pocket_ui::android_handheld::picked::is_placeholder(&run.path) => "This game's folder is still being read. Try again in a moment.".to_string(),
+        None => bridge("launchApp", &[&path, package, profile]),
+    };
     if !said.is_empty() {
         log::warn!("launch: {said}");
         bridge("releaseLaunch", &[]);
@@ -651,6 +819,11 @@ fn watch_app_start(proxy: EventLoopProxy<UserEvent>, turn: u64) {
     let file = pocket_ui::platform::android::data_dir().join(pocket_ui::android_handheld::APP_START_ERROR);
     let why = std::fs::read_to_string(&file).ok();
     let _ = std::fs::remove_file(&file);
+    // A picked folder's game (`launchGame`) leaves its reason with the Activity, not in the file.
+    let said = bridge("takeLaunchError", &[]);
+    if why.is_none() && !said.is_empty() {
+        *DOCUMENT_START_FAILED.lock().unwrap_or_else(|p| p.into_inner()) = Some(said);
+    }
     log::warn!("launch: the emulator app wasn't opened ({why:?})");
     *PLAYING.lock().unwrap_or_else(|p| p.into_inner()) = None;
     let _ = std::fs::remove_file(playing_note());
@@ -658,10 +831,20 @@ fn watch_app_start(proxy: EventLoopProxy<UserEvent>, turn: u64) {
     let _ = proxy.send_event(UserEvent::GameExited { secs: 0, ok: false, pgid: None, start: Default::default(), moments: false });
 }
 
+/// `game_exited`'s notice for a start of a picked folder's game `watch_document_start` ended, once.
+pub(crate) fn take_document_start_error() -> Option<String> {
+    DOCUMENT_START_FAILED.lock().unwrap_or_else(|p| p.into_inner()).take()
+}
+
 /// `game_exited`'s notice for a start `watch_app_start` ended, once.
 pub(crate) fn take_app_start_error(name: &str) -> Option<String> {
-    let why = APP_START_FAILED.lock().unwrap_or_else(|p| p.into_inner()).take()?;
-    Some(pocket_ui::android_handheld::app_start_failed(name, why.as_deref()))
+    // Both slots taken at once, so neither is left for a later start. A picked folder's game handed to the
+    // app as its document (`launchGame`) has the Activity's own sentence.
+    let why = APP_START_FAILED.lock().unwrap_or_else(|p| p.into_inner()).take();
+    if let Some(line) = DOCUMENT_START_FAILED.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        return Some(line);
+    }
+    Some(pocket_ui::android_handheld::app_start_failed(name, why?.as_deref()))
 }
 
 /// An Android game of the shelf (`android_games`, Ports & apps): the start's scene runs first (its case into the crate), then
@@ -723,6 +906,14 @@ pub(crate) fn launcher_apps() -> String {
     bridge("launcherApps", &[])
 }
 
+/// All apps' A (`app_android_apps`): Android opens the app as a home screen opens it (`AppDrawer.launch`); "" or why not.
+pub(crate) fn launch_app(package: &str) -> String {
+    match pocket_ui::platform::android::strings("launchApp", &[package]) {
+        Ok(said) => said,
+        Err(e) => e,
+    }
+}
+
 /// An Android game's cover at `path` (`AppDrawer.cover`: its banner or icon), drawn again only after the app was updated.
 pub(crate) fn app_cover(package: &str, path: &Path) {
     let said = bridge("appCover", &[package, &path.to_string_lossy()]);
@@ -773,17 +964,6 @@ pub(crate) fn update_cancel() {
 /// Unmetered Wi-Fi is up: the only network the update reader uses.
 pub(crate) fn unmetered_wifi() -> bool {
     bridge("unmeteredWifi", &[]) == "true"
-}
-
-/// Settings › System › View: this view's choices go to the Mobile view first (`carry_setup_to_mobile`), so its first start
-/// doesn't ask for language and look again; then Android opens it.
-pub(crate) fn open_mobile(data_dir: &Path) {
-    let settings = pocket_ui::settings::Settings::load(data_dir);
-    match pocket_ui::android_handheld::files::carry_setup_to_mobile_in(&pocket_ui::platform::android::data_dir(), &settings) {
-        Ok(carried) => log::info!("view: the handheld's choices {}", if carried { "go to the Mobile view" } else { "stay here (the Mobile view is set up)" }),
-        Err(e) => log::warn!("view: the handheld's choices didn't reach the Mobile view: {e}"),
-    }
-    bridge("setView", &["mobile"]);
 }
 
 /// pocket-ui is Android's Home app (Settings → System → Home app), as last read (`refresh_home_app`).
@@ -937,8 +1117,19 @@ pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeEnding(_: *m
     pocket_ui::play_log::settle();
 }
 
+/// The window's insets, density or font scale changed (`PocketBase`'s insets listener): the view may be on another display
+/// now (the AYN Thor's lower screen, an external one) or the maker's density changed. The type's millimetres are read again
+/// (`type_scale::set_android_display`); the next frame's `scaled_layout::set_step` sizes it.
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeConfigurationChanged(_: *mut jni::sys::JNIEnv, _: jni::sys::jobject) {}
+pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeConfigurationChanged(_: *mut jni::sys::JNIEnv, _: jni::sys::jobject) {
+    if pocket_ui::type_scale::refresh_android_display(|| bridge("displayDensity", &[])) {
+        log::info!("type: Android display changed: {:?} px an inch", pocket_ui::type_scale::android_ppi());
+        // A display of the same size and another density brings no resize: the next frame is asked for here.
+        if let Some(proxy) = PROXY.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            let _ = proxy.send_event(UserEvent::DisplayChanged);
+        }
+    }
+}
 
 /// Android's photo picker answered "Choose cover…" (`app_cover_pick`), from the UI thread or the copy's thread.
 #[no_mangle]
@@ -1149,7 +1340,10 @@ impl App {
     /// was open was never read).
     pub(crate) fn android_read_folders_again(&mut self) {
         let proxy = self.proxy.clone();
+        let data = self.data_dir.clone();
         std::thread::spawn(move || {
+            // A folder just picked (Android's picker was in front), or files added to one read through Android.
+            refresh_picked(&data, Scan::All);
             refresh_system_list();
             let _ = proxy.send_event(UserEvent::FoldersRead);
         });
@@ -1214,13 +1408,6 @@ impl App {
             // The zone libc uses here (Android's own, `system_ctl::mock_owns_clock`): Two versions, Pocket Sync's times.
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
             log::info!("resumed (local time {:+} s from UTC)", pocket_ui::timezone::utc_offset_now(now));
-            // The Mobile view may have been in front meanwhile (this process kept): what it played comes in too.
-            let es = pocket_ui::android_handheld::files::system_list(Path::new(&std::env::var_os("POCKETUI_ES_SYSTEMS").unwrap_or_default()));
-            let data = PathBuf::from(std::env::var_os("POCKETUI_DATA").unwrap_or_default());
-            if pocket_ui::android_handheld::take_mobile_history(&mut self.recents, &data, &launcher_json(), &es) > 0 {
-                self.recents.save_soon();
-                self.request_redraw();
-            }
             // A card put in meanwhile (or taken out): the system list names the folders of now before the rescan reads it.
             // It was the start's, so a card's ROMs/ps2 stayed unread until the view started again.
             // Games copied meanwhile, a card put in, All files access given: the folders are read again (on a thread).
@@ -1377,8 +1564,7 @@ fn take_continue() -> Option<PathBuf> {
 }
 
 /// An F-key (F1 to F12) as the pause menu presses it for another emulator (Android extras, `TargetKey.java`): on Android 13
-/// such a press can land in pocket-ui's own window instead (docs/ANDROID-EXTRAS.md), and here it must do nothing at all.
-/// Kept the same in android/src/lib.rs and android/handheld/app_android.rs
+/// such a press can land in pocket-ui's own window instead (docs/ANDROID-EXTRAS.md), and here it must do nothing at all
 /// (`android_extras` tests).
 fn emulator_f_key(key: &PhysicalKey) -> bool {
     matches!(

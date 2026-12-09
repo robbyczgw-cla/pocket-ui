@@ -353,16 +353,16 @@ fn add_games_names_the_cards_roms_folders() {
 
 
 /// The Brick's Normal text is a step above the design (a note's 21 → 25 px, Body 28 → 31, the hint pill's 30 → 32: readable at
-/// arm's length on a 3.2" panel): Home's one hint bar (the same pill as on every page) shows three whole hints, in English,
-/// German and Spanish, and nothing runs into it. A fourth (SELECT, the recent games) does not fit the 1024 px beside them
-/// and goes first (`kit::top_hints`); the manual and the tour name it.
+/// arm's length on a 3.2" panel): Home's one hint bar (the same pill as on every page) shows four whole hints, in English,
+/// German and Spanish, and nothing runs into it: A Open, X Details, SELECT Search and MENU Quick settings. START Settings
+/// gives way on this bar (`kit::lead_ranks`); START still opens Settings, and the manual names it.
 #[test]
 fn the_bricks_larger_type_keeps_homes_whole_hint_bar() {
     let card = Card::new();
     for (lang, labels) in [
-        ("en", ["Open", "Quick settings", "Settings"]),
-        ("de", ["Öffnen", "Schnellmenü", "Einstellungen"]),
-        ("es", ["Abrir", "Ajustes rápidos", "Ajustes"]),
+        ("en", ["Open", "Details", "Search", "Quick settings"]),
+        ("de", ["Öffnen", "Details", "Suchen", "Schnellmenü"]),
+        ("es", ["Abrir", "Detalles", "Buscar", "Ajustes rápidos"]),
     ] {
         let (shown, boxes) = card.shot("home", lang, "normal");
         assert!(labels.iter().all(|label| shown.lines().any(|l| l == *label)), "{lang}: the hint bar lost hints: {shown}");

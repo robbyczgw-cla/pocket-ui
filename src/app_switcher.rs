@@ -243,8 +243,9 @@ impl App {
             .as_ref()
             .filter(|m| m.hosted)
             .and_then(|m| m.settings.as_ref())
-            .map(|s| pocket_ui::video::VideoSettings::from_values(&s.effective()).scaling);
-        Some(self.switcher_entry(&r.system, &r.name, &r.path, meta).now_playing(screen, scaling))
+            .map(|s| pocket_ui::video::VideoSettings::from_values(&s.effective()).placing(&r.system));
+        let game = self.menu.as_ref().filter(|m| m.hosted).and_then(|m| m.game_rect);
+        Some(self.switcher_entry(&r.system, &r.name, &r.path, meta).now_playing(screen, scaling, game))
     }
 
     /// pocket-core's picture of the paused game came after the switcher opened (HOME + SELECT, `app_menu_open`):

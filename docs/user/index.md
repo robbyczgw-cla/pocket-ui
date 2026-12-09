@@ -38,7 +38,8 @@ pages cover what works today and clearly flag anything that is still experimenta
   Wii), Options, quick settings and Quit (with a Settings toggle for saving on quit).
 - On its own player: live-preview picture filters, screen frames, core options, button remapping, fast-forward, rewind,
   run-ahead, cheats and shortcuts.
-- Switches between recent games with SELECT, almost as fast as launching a single game.
+- Finds any game as you type: press SELECT on the shelf.
+- Switches between recent games when you hold SELECT, almost as fast as launching a single game.
 - Organises big libraries with Curator: filters, smart shelves, "more like this" and multi-system versions
   ([Your library](curator.md#curator)).
 - Sets up Wi-Fi (including saved/hidden networks and Wi-Fi country), box art and PortMaster right on the handheld with a
@@ -53,7 +54,7 @@ pages cover what works today and clearly flag anything that is still experimenta
 - Pairs Bluetooth controllers and headphones in one press, remembering per-controller button layouts
   ([Bluetooth](bluetooth.md), [Controller setup](controls-settings.md#controller-setup),
   [Test buttons](settings-sound.md#test-buttons)).
-- Switches every menu to classic pixel art in one toggle: [Retro style](theme.md#style) in Cocoa or Pea.
+- Switches every menu to classic pixel art in one toggle: [Retro style](theme.md#style) in Cocoa, Pea or an 80s, 90s or 2000s room.
 - Walks you through first boot in five quick steps: language, Wi-Fi, games, layout and coziness
   ([First start](getting-started.md#3-first-start)). Re-run it any time under Settings → Help & tools →
   First-start setup.
@@ -79,7 +80,7 @@ pages cover what works today and clearly flag anything that is still experimenta
 
 1. **Setup & adding games:** [Quick manual](quick-manual.md) (games, buttons, saving, box art and updates in two minutes), [Getting started](getting-started.md) (installing, first start, Wi-Fi and adding games), [Other handhelds](other-handhelds.md) (other Retroid models, SM8550, Anbernic H700 and R36S), [The GAMES drive](games-drive.md) (copying games from a computer), [Second card](copy-games.md) (games without Wi-Fi), [Game check](game-check.md) (checking whether your games will start), [Games from your phone](phone-upload.md) (sending files over Wi-Fi), [RomM](romm.md) (downloading games from your RomM server on first launch) and [Kids mode](kids-mode.md) (a big, simple shelf for a child).
 2. [How to](how-to.md): quick guides to updating over Wi-Fi, fixing a game that won't start, pairing a controller, backing up saves and syncing with a second device.
-3. [Coming from ROCKNIX, dArkOS or Android](coming-from.md): what carries over for your saves, states, favourites and settings.
+3. **Switching over:** [Coming from ROCKNIX, dArkOS or Android](coming-from.md) (what carries over for your saves, states, favourites and settings) and [Bringing your games and saves from another setup](bring-your-games.md) (a games card from another system: folders, saves and BIOS files).
 4. **Playing:** [Playing](playing.md) (Home, searching for a game, shelf layouts and Recent games), [Console pages](console-pages.md) (console facts and credits), [Easy](easy.md) (one big game at a time), [Big text, Zoom and Hold to toggle](big-text.md) (larger text, pause-menu magnifier and toggleable buttons) and [Continue](continue.md) (how open cases let you pick up right where you left off).
 5. **Pause menu:** [The pause menu](pause-menu.md) (what each emulator offers, quitting and Pixel Path) and [Saving in the pause menu](pause-menu-saves.md) (save slots, Where I quit, Before load, Earlier and handling save errors).
 6. **In-game options:** [Options](options.md) (picture, screen frames, controls, shortcuts, extras and run-ahead), [Screen frame and Screen orientation](options-screen.md), [Cheats](options-cheats.md) and [Options for big consoles](options-big.md) (PlayStation 2, GameCube, Wii and 3DS).
@@ -87,7 +88,7 @@ pages cover what works today and clearly flag anything that is still experimenta
 8. **Settings:** [Settings](settings.md) (overview and Look), [Playing and Games](settings-playing.md), [Screen & sound and Controls](settings-sound.md), [Connections, System and Help & tools](settings-system.md), [Quick settings, sleep and power](quick-settings.md), [Storage](storage.md) (card space, clean-ups and hidden games) and [Bluetooth](bluetooth.md) (pairing controllers, headphones and speakers).
 9. [Language](language.md): menus in English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese or Japanese, and what stays in English.
 10. [Night light](night-light.md): warmer, lower-blue colours in the evening, on a schedule or all the time.
-11. [Colours and style](theme.md): colour palettes, fonts and the Retro pixel style across every screen.
+11. [Theme and style](theme.md): colours, era rooms, fonts and the Retro pixel style across every screen.
 12. [Performance and fan](performance.md): default game performance, menu fan settings, Smooth fan and the performance readout.
 13. [Features and the Tour](tour.md): every feature explained on a card, first-start presets and what's new in this version.
 14. **Your library:** [Your library](library.md) (game cards, play status, ratings and notes), [Your files, gamelists and discs](library-files.md) and [Curator](curator.md) (Lens, smart shelves, Echoes, Versions and play history).

@@ -44,6 +44,21 @@ const AZAHAR_EXIT_WAIT: Duration = Duration::from_secs(8);
 const KILL_WAIT: Duration = Duration::from_secs(8);
 /// RetroArch's `QUIT` closes the core (the HDD image and caches are flushed) and the window in about a second.
 const RA_EXIT_WAIT: Duration = Duration::from_secs(10);
+/// An Xbox state (hakuX-lr's experimental save states, `hakux::TRANSIT_SLOTS`): the core takes the whole console and the
+/// cache drive's files it refers to (15 to 250+ MiB; 10 s and more on an SM8550), then RetroArch writes it. Our own
+/// limit, generous: the real times are logged ("standalone: xbox state … after …").
+const XBOX_SAVE_WAIT: Duration = Duration::from_secs(90);
+/// An Xbox load: RetroArch asks the core for a state's size first (a whole capture), then the core boots the state's
+/// game again in the process.
+const XBOX_LOAD_WAIT: Duration = Duration::from_secs(60);
+/// The main loop's wait after an Xbox Quit that writes a state: an action still under way first (a Save, or the
+/// Continue's load: the Quit waits for its turn, the longest of them is a save), then the Quit's own save, RetroArch's
+/// exit, the signals, and slack.
+pub const XBOX_STATES_GRACE: Duration = XBOX_SAVE_WAIT
+    .saturating_add(XBOX_SAVE_WAIT)
+    .saturating_add(RA_EXIT_WAIT)
+    .saturating_add(KILL_WAIT)
+    .saturating_add(Duration::from_secs(6));
 /// The longest an ARMSX2 Quit takes when every step runs out its time.
 pub const ARMSX2_QUIT_WORST: Duration = SAVE_WAIT.saturating_add(VM_SHUTDOWN_WAIT).saturating_add(EXIT_WAIT).saturating_add(KILL_WAIT);
 
@@ -264,17 +279,21 @@ fn bound_game_runs() -> bool {
 impl Session {
     /// The states of this game, once the names are known (ARMSX2: once the game runs).
     fn states(&self) -> Option<StateSet> {
-        self.states_with(self.emu == Emu::Hakux && crate::hakux::core_has_states())
+        // The running game keeps what its start decided; a game on the shelf (id 0, `auto_states`) goes by the setting now.
+        let hakux = self.emu == Emu::Hakux
+            && if self.id == 0 { crate::hakux::states_for(&self.rom) } else { crate::hakux::states_this_start(&self.rom) };
+        self.states_with(hakux)
     }
 
-    /// `states`, with whether hakuX's core has save states given (the core's `.info`, `hakux::states_supported`).
+    /// `states`, with whether this Xbox game has save states given (`hakux::states_for`: the core can, and the player turned
+    /// them on).
     fn states_with(&self, hakux_states: bool) -> Option<StateSet> {
         let base = self.base.as_deref()?;
         Some(match self.emu {
             Emu::Armsx2 => StateSet::armsx2(base),
             Emu::Dolphin => StateSet::dolphin(&self.system, base),
             Emu::Azahar => StateSet::azahar(base, self.rom.file_name()?.to_str()?),
-            // Only once the core has save states: until then the menu offers none (`no_states_line`).
+            // Only with save states on: else the menu offers none (`no_states_line`).
             Emu::Hakux if hakux_states => StateSet::hakux(base),
             Emu::Hakux | Emu::OptionsOnly(_) => return None,
         })
@@ -422,7 +441,7 @@ pub fn take_not_resumed() -> Option<&'static str> {
 /// all there is (Xbox while its core has no states, Wii channels). Dolphin's Qt builds have no `Emu`, RetroArch and ports neither.
 pub fn kids_keeps_moment(system: &str, emulator: &str, core: &str, rom: &Path) -> Option<bool> {
     let emu = Emu::detect(system, emulator, core)?;
-    Some(emu.handles(rom) && (emu != Emu::Hakux || crate::hakux::core_has_states()))
+    Some(emu.handles(rom) && (emu != Emu::Hakux || crate::hakux::states_for(rom)))
 }
 
 /// The next starts are a Kids Mode's: the emulators' own shortcuts are taken away from them.
@@ -470,6 +489,9 @@ pub fn launch(system: &str, emulator: &str, core: &str, rom: &Path, data_dir: &P
     // goes back before anything passes through it again.
     if let Some((quick, auto, undo, prev)) = transit_of(&session) {
         azahar::recover_from(&quick, &auto, &[&undo, &prev]);
+    }
+    if emu == Emu::Hakux {
+        recover_staged_prev(&session);
     }
     // "Before load" of a session that didn't end with a Quit is gone with it.
     clear_undo(&session);
@@ -690,8 +712,9 @@ pub fn load(target: Target, frame: Option<Image>, blocked: impl FnOnce(u64) + Se
         let Some(_turn) = turn(&s) else { return };
         action_done();
         if s.states().is_some_and(|st| st.path(target).is_some()) {
-            // Loading "Before load" itself leaves it as it is: it is what the next Load of it brings back.
-            if target != Target::Undo {
+            // Loading "Before load" itself leaves it as it is: it is what the next Load of it brings back. An Xbox game keeps
+            // none: it would cost a whole state's save before each load (`XBOX_SAVE_WAIT`), on top of the load's own.
+            if target != Target::Undo && s.emu != Emu::Hakux {
                 if !save_target(&s, Target::Undo) {
                     blocked(s.id);
                     return;
@@ -785,10 +808,21 @@ fn quit_worst(emu: Emu) -> Duration {
 
 fn quit_worst_of(emu: Emu, save: bool) -> Duration {
     quit_steps(emu, save).fold(Duration::ZERO, |sum, step| match step {
-        Step::SaveResume => sum + SAVE_WAIT,
+        Step::SaveResume => sum + save_wait(emu),
         Step::VmDown(d) | Step::Exit(d) => sum + d,
         Step::CloseWindow | Step::ShowGame | Step::Signal(_) | Step::RaQuit | Step::KillGroup | Step::KillSame => sum,
     })
+}
+
+/// How long a state's save may take: an Xbox state much longer than the others.
+fn save_wait(emu: Emu) -> Duration {
+    if emu == Emu::Hakux { XBOX_SAVE_WAIT } else { SAVE_WAIT }
+}
+
+/// How long the main loop waits after a Quit of the running big emulator before it stops the game (`quit::grace`): an
+/// Xbox game with save states writes one first and gets `XBOX_STATES_GRACE`; every other `QUIT_GRACE`.
+pub fn quit_grace() -> Duration {
+    if current().is_some_and(|s| s.emu == Emu::Hakux && s.states().is_some()) { XBOX_STATES_GRACE } else { QUIT_GRACE }
 }
 
 /// Quit from the pause menu (the game has just been resumed): write the resume state (`save`; "Quit without
@@ -800,8 +834,13 @@ pub fn quit(pgid: Option<i32>, frame: Option<Image>, save: bool) {
         // After a Save or Load still under way, never in the middle of it.
         let Some(_turn) = turn(&s) else { return };
         let started = Instant::now();
-        println!("standalone: quitting {:?}{}, at most {:?}", s.emu, if save { "" } else { " without saving" }, quit_worst_of(s.emu, save));
+        println!("standalone: quitting {:?}{}, at most {:?}", s.emu, if save { "" } else { " without saving" }, quit_worst_of(s.emu, save && s.states().is_some()));
         if quit_steps(s.emu, save).next() == Some(Step::SaveResume) {
+            // RetroArch can hang presenting to a window the menu covers and then never takes the state's request
+            // (`Step::RaQuit`): an Xbox game that saves one comes in front first.
+            if s.emu == Emu::Hakux && s.states().is_some() {
+                crate::control::show_game();
+            }
             match save_resume(&s, frame.as_ref(), Path::new(crate::freeze_guard::ARMSX2_LOG)) {
                 Resumed::Written => {
                     write_preview(&s, Target::Auto, frame);
@@ -852,6 +891,12 @@ fn quit_finished_for(id: Option<u64>) -> Option<PlanEnd> {
 /// stopped with SIGSTOP). Blocks; call it from a worker thread. False when nothing was written.
 pub fn save_resume_state() -> bool {
     let Some(s) = current() else { return false };
+    // An Xbox state takes up to `XBOX_SAVE_WAIT`, too long before the system sleeps: the Continue of the last Quit stays,
+    // and the game's own saves on its hard disk are as the game left them.
+    if s.emu == Emu::Hakux {
+        println!("standalone: no Xbox state before sleep; the last Quit's Continue stays");
+        return false;
+    }
     let Some(_turn) = turn(&s) else { return false };
     // A stuck game keeps the Continue it had: that one is the state the next start resumes from.
     save_resume(&s, None, Path::new(crate::freeze_guard::ARMSX2_LOG)) != Resumed::Failed
@@ -875,13 +920,14 @@ static PREV_KEPT_FOR: Mutex<Option<u64>> = Mutex::new(None);
 /// and the Continue it replaced becomes Previous quit (once per session). `log`: ARMSX2's emulog. Called with the
 /// session's [`Turn`] held.
 fn save_resume(s: &Session, frame: Option<&Image>, log: &Path) -> Resumed {
-    // hakuX: RetroArch writes its states in place, so a second name (`slots::second_name`) would change with it; it keeps
-    // no Previous quit.
-    let places = s.state_path(Target::Auto).zip(s.state_path(Target::Prev)).filter(|_| s.emu != Emu::Hakux);
+    // hakuX's states reach their names by a rename too (`hakux_save`), so the second name keeps the old one.
+    let places = s.state_path(Target::Auto).zip(s.state_path(Target::Prev));
     // A Continue this start never got into the game (`UNLOADED_FOR`) is the player's last real moment: kept apart too.
     let unloaded = s.state_path(Target::Auto).filter(|_| not_resumed(s.id));
     action_done();
-    resume_guarded(s.emu, s.id, frame, log, places, unloaded, keep_dated, || save_target(s, Target::Auto))
+    // An Xbox Continue is never written in place (`hakux_save`): a second name keeps it, no copy of 250 MiB.
+    let keep = if s.emu == Emu::Hakux { keep_linked } else { keep_dated };
+    resume_guarded(s.emu, s.id, frame, log, places, unloaded, keep, || save_target(s, Target::Auto))
 }
 
 /// The session whose unloaded Continue has a dated copy already (`keep_dated`): one per session.
@@ -965,8 +1011,18 @@ fn stuck(emu: Emu, frame: Option<&Image>, log: &Path) -> bool {
 
 /// A copy of `auto` and its picture, `<auto>.kept-<YYYYMMDD-HHMMSS>` (UTC), beside it: pocket-ui never replaces or
 /// deletes it (`storage::auto_state_base` doesn't count it among the automatic states either). A copy, not a second
-/// name: hakuX's RetroArch writes its Continue in place. None when it couldn't be written whole.
+/// name: an emulator may write its Continue in place. None when it couldn't be written whole.
 fn keep_dated(auto: &Path) -> Option<PathBuf> {
+    keep_apart(auto, false)
+}
+
+/// [`keep_dated`] as a second name where the card has them: for a Continue that is only ever replaced by a rename (an
+/// Xbox state, `hakux_save`), which leaves the second name the old file. A copy where it has none (exFAT).
+fn keep_linked(auto: &Path) -> Option<PathBuf> {
+    keep_apart(auto, true)
+}
+
+fn keep_apart(auto: &Path, link: bool) -> Option<PathBuf> {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let (y, m, d) = crate::civil_date::civil((secs / 86_400) as i64);
     let t = secs % 86_400;
@@ -977,17 +1033,20 @@ fn keep_dated(auto: &Path) -> Option<PathBuf> {
         name.push(if n == 1 { format!(".kept-{stamp}") } else { format!(".kept-{stamp}-{n}") });
         PathBuf::from(name)
     }).find(|p| p.symlink_metadata().is_err() && crate::slots::preview_path(p).symlink_metadata().is_err())?;
-    // Copied under a temporary name and renamed when whole: a cut copy never passes for a kept one.
-    let mut part = to.as_os_str().to_owned();
-    part.push(".part");
-    let part = PathBuf::from(part);
-    let whole = std::fs::metadata(auto).map(|m| m.len()).ok();
-    let copied = std::fs::copy(auto, &part).ok().filter(|n| Some(*n) == whole).is_some() && std::fs::rename(&part, &to).is_ok();
-    if !copied {
-        // Only the copy this call began goes.
-        let _ = std::fs::remove_file(&part);
-        println!("standalone: couldn't keep {} apart", auto.display());
-        return None;
+    let linked = link && std::fs::hard_link(auto, &to).is_ok();
+    if !linked {
+        // Copied under a temporary name and renamed when whole: a cut copy never passes for a kept one.
+        let mut part = to.as_os_str().to_owned();
+        part.push(".part");
+        let part = PathBuf::from(part);
+        let whole = std::fs::metadata(auto).map(|m| m.len()).ok();
+        let copied = std::fs::copy(auto, &part).ok().filter(|n| Some(*n) == whole).is_some() && std::fs::rename(&part, &to).is_ok();
+        if !copied {
+            // Only the copy this call began goes.
+            let _ = std::fs::remove_file(&part);
+            println!("standalone: couldn't keep {} apart", auto.display());
+            return None;
+        }
     }
     let _ = std::fs::copy(crate::slots::preview_path(auto), crate::slots::preview_path(&to));
     println!("standalone: the Continue this start didn't load is kept as {}", to.display());
@@ -1056,6 +1115,12 @@ fn hakux_slot(target: Target) -> i32 {
     }
 }
 
+/// A Quit of the running game writes a state first (its emulator has save states here). False for an Xbox game without
+/// them: its Quit only closes RetroArch, and the game's own saves are on its disk already.
+pub fn quit_writes_state() -> bool {
+    current().is_some_and(|s| s.states().is_some())
+}
+
 /// What the pause menu says in place of Save and Load for the running game, if its emulator has none yet.
 pub fn no_states_line() -> Option<&'static str> {
     current().filter(|s| s.emu == Emu::Hakux && s.states().is_none()).map(|_| crate::hakux::NO_STATES)
@@ -1081,7 +1146,7 @@ fn save_target(s: &Session, target: Target) -> bool {
             Some(quick) => azahar::save(&quick, Some(&dest)),
             None => false,
         },
-        (Emu::Hakux, _) => crate::hakux::send(&crate::hakux::save_command(hakux_slot(target))) && wait_written(s.emu, &dest, before),
+        (Emu::Hakux, _) => hakux_save(s, &dest),
         (Emu::OptionsOnly(_), _) => false,
     };
     println!("standalone: save {target:?}: {}", if ok { "written" } else { "failed" });
@@ -1109,7 +1174,7 @@ fn load_target(s: &Session, target: Target) -> Loaded {
             Some(quick) => azahar::load(&quick, Some(path.as_path())),
             None => Loaded::NotSent,
         },
-        (Emu::Hakux, _) => watched(&path, || crate::hakux::send(&crate::hakux::load_command(hakux_slot(target)))),
+        (Emu::Hakux, _) => hakux_load(s.id, hakux_slot(target)),
         (Emu::OptionsOnly(_), _) => Loaded::NotSent,
     };
     println!("standalone: load {target:?}: {loaded:?}");
@@ -1475,6 +1540,239 @@ fn process_name_matches(comm: &str, name: &str) -> bool {
 /// looks, and no longer open in the emulator (`fsutil::wait_new_version`). At most `SAVE_WAIT`.
 fn wait_written(emu: Emu, path: &Path, before: Option<crate::fsutil::Stamp>) -> bool {
     crate::fsutil::wait_new_version(path, before, SAVE_WAIT, Duration::from_millis(300), find_pid(None, emu.process()))
+}
+
+/// An Xbox state (`dest`) through the transit slot: RetroArch writes `.state96`, and only a state the core said it saved and
+/// whose file checks out (`hakux::check_state_file`) is renamed over `dest`. A cut write, a refusal or a timeout leaves
+/// `dest` as it was; the transit file then goes aside as `.state96.failed-<time>` (kept, never deleted). Called with the
+/// session's [`Turn`] held.
+fn hakux_save(s: &Session, dest: &Path) -> bool {
+    let (Some(base), Some(dir)) = (s.base.as_deref(), dest.parent()) else { return false };
+    if let Some(short) = xbox_room_short(dir, dest) {
+        println!("standalone: xbox state: not saved, the card needs {} MB more", short / 1_000_000);
+        return false;
+    }
+    if xbox_silent(s.id) {
+        return false;
+    }
+    let slots = crate::hakux::TRANSIT_SLOTS;
+    let slot = slots[NEXT_TRANSIT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % slots.len()];
+    let send = || crate::hakux::send(&crate::hakux::save_command(slot));
+    let end = hakux_save_in(base, dest, slot, crate::hakux::CoreLog::mark(), send, XBOX_SAVE_WAIT, find_pid(None, Emu::Hakux.process()));
+    if end == XboxEnd::Silent {
+        XBOX_SILENT_FOR.store(s.id, std::sync::atomic::Ordering::Relaxed);
+    }
+    end == XboxEnd::Done
+}
+
+/// How an Xbox save or load ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum XboxEnd {
+    Done,
+    /// Refused, or the file didn't check out: nothing of it stays in use.
+    Failed,
+    /// No word from the core in time: it may still answer later.
+    Silent,
+}
+
+/// The launch whose core gave no word in time on a save or a load. RetroArch may still carry that request out later, and
+/// its late answer would pass for the next one's: the rest of that session asks for no Xbox state (Quit keeps the
+/// Continue it had; the game's own saves are on its disk).
+static XBOX_SILENT_FOR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn xbox_silent(id: u64) -> bool {
+    let silent = XBOX_SILENT_FOR.load(std::sync::atomic::Ordering::Relaxed) == id;
+    if silent {
+        println!("standalone: xbox: the core didn't answer an earlier request; no more states this session");
+    }
+    silent
+}
+
+/// Which of `hakux::TRANSIT_SLOTS` the next Xbox save goes through.
+static NEXT_TRANSIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// [`hakux_save`] through the transit slot `slot`, with the core's log, the request, the time it gets and RetroArch's
+/// process given.
+fn hakux_save_in(base: &str, dest: &Path, slot: i32, mut log: crate::hakux::CoreLog, send: impl FnOnce() -> bool, within: Duration, writer: Option<i32>) -> XboxEnd {
+    let Some(dir) = dest.parent() else { return XboxEnd::Failed };
+    // What an earlier save left in either transit slot goes aside first; one that can't would be written over.
+    let leftovers_aside = crate::hakux::TRANSIT_SLOTS.iter().all(|t| set_aside_failed(&crate::hakux::state_file(dir, base, *t)));
+    if !leftovers_aside {
+        println!("standalone: xbox state: not saved, an earlier unfinished one couldn't be set aside");
+        return XboxEnd::Failed;
+    }
+    if !log.readable() {
+        println!("standalone: xbox state: not saved, pocket-ui's log (the core's answer) can't be read");
+        return XboxEnd::Failed;
+    }
+    let transit = crate::hakux::state_file(dir, base, slot);
+    let started = Instant::now();
+    if !send() {
+        return XboxEnd::Failed;
+    }
+    let said = hakux_saved(&mut log, &transit, started, within, writer);
+    let size = (said == XboxEnd::Done).then(|| crate::hakux::check_state_file(&transit).map_err(|why| println!("standalone: xbox state: {why}")).ok()).flatten();
+    let Some(size) = size else {
+        set_aside_failed(&transit);
+        println!("standalone: xbox state: failed after {:?}; {} is as it was", started.elapsed(), dest.display());
+        return if said == XboxEnd::Silent { XboxEnd::Silent } else { XboxEnd::Failed };
+    };
+    // On ext4 with its ordering on, a rename over a file orders the new file's data before the rename: no wait for
+    // 250 MiB to reach the card. A first state of its name replaces nothing, and elsewhere (a FAT card) nothing orders it:
+    // the data first, and a card that can't write it keeps the old state.
+    if !dest.exists() || !crate::fsutil::rename_orders_data(dir) {
+        if let Err(e) = std::fs::File::open(&transit).and_then(|f| f.sync_all()) {
+            println!("standalone: xbox state: sync: {e}; {} is as it was", dest.display());
+            set_aside_failed(&transit);
+            return XboxEnd::Failed;
+        }
+    }
+    if let Err(e) = std::fs::rename(&transit, dest) {
+        println!("standalone: xbox state: {e}");
+        set_aside_failed(&transit);
+        return XboxEnd::Failed;
+    }
+    crate::fsutil::sync_dir(dir);
+    println!("standalone: xbox state {} ({} MB) after {:?}", dest.display(), size / 1_000_000, started.elapsed());
+    XboxEnd::Done
+}
+
+/// Waits until the core said the save is done and RetroArch has written the file whole: at most `within` from
+/// `started`. `Silent` when the core gave no word in time, or RetroArch didn't finish the file.
+fn hakux_saved(log: &mut crate::hakux::CoreLog, transit: &Path, started: Instant, within: Duration, writer: Option<i32>) -> XboxEnd {
+    let left = || within.saturating_sub(started.elapsed());
+    loop {
+        match log.look(crate::hakux::Act::Save) {
+            Some(crate::hakux::Said::Done) => break,
+            Some(crate::hakux::Said::Failed(why)) => {
+                println!("standalone: xbox state: the core said: {why}");
+                return XboxEnd::Failed;
+            }
+            None if left().is_zero() => {
+                println!("standalone: xbox state: no word from the core in {within:?}");
+                return XboxEnd::Silent;
+            }
+            None => std::thread::sleep(Duration::from_millis(250)),
+        }
+    }
+    if crate::fsutil::wait_new_version(transit, None, left(), Duration::from_millis(300), writer) { XboxEnd::Done } else { XboxEnd::Silent }
+}
+
+/// A transit file left by a save that didn't finish: renamed `<transit>.failed-<UTC time>` (`-2`, `-3`… when that name is
+/// taken), never deleted (it may be the only copy of a moment, and pocket-ui deletes no state it didn't prove its own).
+/// True when nothing is left at `transit`.
+fn set_aside_failed(transit: &Path) -> bool {
+    if transit.symlink_metadata().is_err() {
+        return true;
+    }
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let (y, m, d) = crate::civil_date::civil((secs / 86_400) as i64);
+    let t = secs % 86_400;
+    let stamp = format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", t / 3600, t / 60 % 60, t % 60);
+    for n in 1..100u32 {
+        let mut to = transit.as_os_str().to_owned();
+        to.push(if n == 1 { format!(".failed-{stamp}") } else { format!(".failed-{stamp}-{n}") });
+        match crate::fsutil::rename_no_replace(transit, Path::new(&to)) {
+            Ok(()) => {
+                println!("standalone: xbox state: an unfinished save kept as {}", Path::new(&to).display());
+                return true;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                println!("standalone: xbox state: couldn't set {} aside: {e}", transit.display());
+                return false;
+            }
+        }
+    }
+    false
+}
+
+/// A Quit cut off between its new Continue and Previous quit (power) leaves the Continue it replaced only as Previous
+/// quit's staged name (`stage_prev`): it becomes Previous quit at the next start, before a new Quit stages over it.
+fn recover_staged_prev(s: &Session) {
+    if let Some((prev, auto)) = s.state_path(Target::Prev).zip(s.state_path(Target::Auto)) {
+        recover_staged_prev_at(&prev, &auto);
+    }
+}
+
+fn recover_staged_prev_at(prev: &Path, auto: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let mut staged = prev.as_os_str().to_owned();
+    staged.push(".new");
+    let staged = PathBuf::from(staged);
+    let Ok(m) = std::fs::metadata(&staged) else { return };
+    let picture = crate::slots::preview_path(&staged);
+    // Still the Continue (a second name of it, or a whole copy where the card has no second names): the Quit was cut
+    // before its new state, Previous quit is right as it is.
+    let same_file = std::fs::metadata(auto).is_ok_and(|a| a.dev() == m.dev() && a.ino() == m.ino());
+    if same_file || azahar::same_contents(&staged, auto) {
+        let _ = std::fs::remove_file(&staged);
+        let _ = std::fs::remove_file(&picture);
+        println!("standalone: previous quit: the staged name of the Continue dropped");
+        return;
+    }
+    // A copy cut short (a card without second names) is no state to keep as Previous quit: left as it is, never promoted.
+    if let Err(why) = crate::hakux::check_state_file(&staged) {
+        println!("standalone: previous quit: {} is not whole ({why}); left as it is", staged.display());
+        return;
+    }
+    match std::fs::rename(&staged, prev) {
+        Ok(()) => {
+            if picture.is_file() {
+                let _ = std::fs::rename(&picture, crate::slots::preview_path(prev));
+            } else {
+                let _ = std::fs::remove_file(crate::slots::preview_path(prev));
+            }
+            println!("standalone: previous quit recovered from {}", staged.display());
+        }
+        Err(e) => println!("standalone: previous quit: {e}"),
+    }
+}
+
+/// Room for an Xbox state: twice the last one of this name (the new one beside the old until the rename) plus 1 GB for
+/// everything else; 600 MB for a first one. None when there is room, else how much is missing.
+fn xbox_room_short(dir: &Path, dest: &Path) -> Option<u64> {
+    let last = std::fs::metadata(dest).map_or(600_000_000, |m| m.len());
+    let need = last.saturating_mul(2).saturating_add(1_000_000_000);
+    let (free, _) = crate::storage_space::free_space(dir)?;
+    need.checked_sub(free).filter(|short| *short > 0)
+}
+
+/// An Xbox load: only the core's own word confirms it. RetroArch reads the file whole even when the core then refuses
+/// it (another disc, network on), and a state that fails past its checks starts the game again from its disc; a small
+/// state read from memory may also close too fast for the file watch. The core says how it went within
+/// `XBOX_LOAD_WAIT`; no word in time ends the session's Xbox states (`XBOX_SILENT_FOR`).
+fn hakux_load(id: u64, slot: i32) -> Loaded {
+    if xbox_silent(id) {
+        return Loaded::NotSent;
+    }
+    let mut log = crate::hakux::CoreLog::mark();
+    if !log.readable() {
+        println!("standalone: xbox load: pocket-ui's log (the core's answer) can't be read; not asked");
+        return Loaded::NotSent;
+    }
+    let started = Instant::now();
+    if !crate::hakux::send(&crate::hakux::load_command(slot)) {
+        return Loaded::NotSent;
+    }
+    loop {
+        match log.look(crate::hakux::Act::Load) {
+            Some(crate::hakux::Said::Done) => {
+                println!("standalone: xbox load: the core loaded it after {:?}", started.elapsed());
+                return Loaded::Watched(Opened::Held);
+            }
+            Some(crate::hakux::Said::Failed(why)) => {
+                println!("standalone: xbox load: the core said: {why}");
+                return Loaded::Watched(Opened::Brief);
+            }
+            None if started.elapsed() >= XBOX_LOAD_WAIT => {
+                println!("standalone: xbox load: no word from the core in {XBOX_LOAD_WAIT:?}");
+                XBOX_SILENT_FOR.store(id, std::sync::atomic::Ordering::Relaxed);
+                return Loaded::Watched(Opened::Brief);
+            }
+            None => std::thread::sleep(Duration::from_millis(250)),
+        }
+    }
 }
 
 /// `<state>.png` at half the screen size, like RetroArch's and pocket-core's previews.
@@ -1890,7 +2188,7 @@ mod azahar {
     }
 
     /// Two files with the same bytes (only after a cut session, at the next start).
-    fn same_contents(a: &Path, b: &Path) -> bool {
+    pub(super) fn same_contents(a: &Path, b: &Path) -> bool {
         use std::io::Read;
         let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
         if ma.len() != mb.len() {
@@ -3855,7 +4153,9 @@ mod tests {
         assert!(at(RaQuit) < at(Signal(libc::SIGTERM)), "RetroArch's QUIT before any signal");
         assert_eq!(plan.last(), Some(&KillGroup), "the process group is the last resort");
         assert!(matches!(plan[plan.len() - 2], Exit(_)), "a wait before the group goes");
-        assert!(QUIT_GRACE >= quit_worst(Emu::Hakux) + Duration::from_secs(2), "{:?}", quit_worst(Emu::Hakux));
+        // With save states the main loop waits for the whole Xbox save; without them (no state to write) the usual grace.
+        assert!(XBOX_STATES_GRACE >= quit_worst(Emu::Hakux) + XBOX_SAVE_WAIT + Duration::from_secs(2), "a Save or load ahead, then the Quit's own: {:?}", quit_worst(Emu::Hakux));
+        assert!(QUIT_GRACE >= quit_worst_of(Emu::Hakux, false) + Duration::from_secs(2), "{:?}", quit_worst_of(Emu::Hakux, false));
         assert_eq!(Emu::Hakux.process(), "retroarch");
     }
 
@@ -3863,11 +4163,11 @@ mod tests {
     fn hakux_offers_save_and_load_only_when_the_core_has_states() {
         let s = xbox_session();
         assert_eq!(s.base.as_deref(), Some("Jade Empire (USA)"), "RetroArch names states after the content without its extension");
-        // The core reports serialize_size 0 today: no states, and the menu says why.
+        // Save states off (the default, `hakux::states_for`): no states, and the menu says why.
         assert!(s.states_with(false).is_none());
         let line = Some(crate::hakux::NO_STATES);
         assert_eq!(crate::pause_saves::Saves::of(crate::quit::Saver::Standalone, false, line), crate::pause_saves::Saves::InGame(crate::hakux::NO_STATES));
-        // Once the core's info says it has them, Save, Load and the auto state of Quit appear without another change.
+        // Turned on for a core that has them: Save, Load and the auto state of Quit appear without another change.
         let st = s.states_with(true).expect("states with a core that has them");
         assert_eq!(st.slot_count(), 8);
         assert_eq!(st.target_path(Target::Slot(1)), Some(Path::new("/storage/roms/savestates/xbox/Jade Empire (USA).state1")));
@@ -3875,6 +4175,208 @@ mod tests {
         assert_eq!(st.target_path(Target::Undo), Some(Path::new("/storage/roms/savestates/xbox/Jade Empire (USA).state98")));
         assert_eq!(crate::pause_saves::Saves::of(crate::quit::Saver::Standalone, true, line), crate::pause_saves::Saves::Slots);
         assert_eq!((hakux_slot(Target::Auto), hakux_slot(Target::Undo), hakux_slot(Target::Slot(3))), (-1, 98, 3));
+    }
+
+    /// A fake RetroArch for `hakux_save_in`: after `after`, it appends `line` to the log and writes `bytes` to `transit` in
+    /// two parts with the file held open between them for longer than two of the save's looks (as RetroArch's task
+    /// writing 250 MiB does); `writer` = this process, so only the closed file may pass.
+    fn fake_xbox_save(transit: PathBuf, bytes: Vec<u8>, log: PathBuf, line: &'static str, after: Duration) -> impl FnOnce() -> bool {
+        move || {
+            std::thread::spawn(move || {
+                use std::io::Write;
+                std::thread::sleep(after);
+                let mut l = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+                l.write_all(line.as_bytes()).unwrap();
+                if !bytes.is_empty() {
+                    let mut f = std::fs::File::create(&transit).unwrap();
+                    f.write_all(&bytes[..bytes.len() / 2]).unwrap();
+                    std::thread::sleep(Duration::from_millis(900));
+                    f.write_all(&bytes[bytes.len() / 2..]).unwrap();
+                }
+            });
+            true
+        }
+    }
+
+    fn me() -> Option<i32> {
+        Some(std::process::id() as i32)
+    }
+
+    fn xbox_state(files: u32, mem_len: u32) -> Vec<u8> {
+        let mut v = b"RASTATE\x01MEM ".to_vec();
+        v.extend_from_slice(&mem_len.to_le_bytes());
+        let mut mem = b"HXLR".to_vec();
+        mem.extend_from_slice(&1u32.to_le_bytes());
+        mem.extend_from_slice(&u64::from(mem_len - 16).to_le_bytes());
+        mem.extend_from_slice(&files.to_le_bytes());
+        mem.resize(mem_len as usize, 7);
+        v.extend_from_slice(&mem);
+        v.resize(16 + (mem_len as usize).div_ceil(8) * 8, 0);
+        v.extend_from_slice(b"END \0\0\0\0");
+        v
+    }
+
+    /// An Xbox save reaches its name only by a rename once the core said it saved and the file checks out (RetroArch writes
+    /// in place: a cut write would otherwise destroy the Continue). A save that takes longer than the others' `SAVE_WAIT`
+    /// is kept; a refusal, a cut file or no word in time leave the Continue as it was and keep the transit file aside.
+    #[test]
+    fn an_xbox_state_replaces_the_continue_only_when_whole_and_confirmed() {
+        let d = crate::testutil::TestDir::new("hakux-transit");
+        std::fs::create_dir_all(&*d).unwrap();
+        let log = d.join("pocket-ui.log");
+        std::fs::write(&log, "").unwrap();
+        let base = "Jade Empire (USA)";
+        let slot = crate::hakux::TRANSIT_SLOTS[0];
+        let auto = crate::hakux::state_file(&d, base, crate::hakux::AUTO_SLOT);
+        let transit = crate::hakux::state_file(&d, base, slot);
+        let old = b"the Continue before".to_vec();
+        std::fs::write(&auto, &old).unwrap();
+        let aside = || std::fs::read_dir(&*d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".failed-")).count();
+        const DONE: &str = "hakuX-lr: save state: 1.0 MiB of 1.0, in 9000 ms\n";
+        let mark = || crate::hakux::CoreLog::mark_at(&log);
+
+        // Refused by the core: nothing written, the Continue stays.
+        let refuse = fake_xbox_save(transit.clone(), Vec::new(), log.clone(), "hakuX-lr: Save state: refused, the console's network is or was on for this content\n", Duration::from_millis(100));
+        assert_eq!(hakux_save_in(base, &auto, slot, mark(), refuse, Duration::from_secs(5), me()), XboxEnd::Failed);
+        assert_eq!(std::fs::read(&auto).unwrap(), old);
+
+        // The core said done, but the file is cut short: set aside, never renamed over the Continue.
+        let mut cut = xbox_state(2, 4096);
+        cut.truncate(3000);
+        let cut_save = fake_xbox_save(transit.clone(), cut, log.clone(), DONE, Duration::from_millis(100));
+        assert_eq!(hakux_save_in(base, &auto, slot, mark(), cut_save, Duration::from_secs(5), me()), XboxEnd::Failed);
+        assert_eq!(std::fs::read(&auto).unwrap(), old);
+        assert!(!transit.exists());
+        assert_eq!(aside(), 1, "the unfinished file is kept apart, not deleted");
+
+        // No word from the core in time: the Continue stays.
+        let silent = fake_xbox_save(transit.clone(), Vec::new(), log.clone(), "hakuX-lr-native: busy\n", Duration::from_millis(100));
+        assert_eq!(hakux_save_in(base, &auto, slot, mark(), silent, Duration::from_millis(800), me()), XboxEnd::Silent, "no word: the session asks for no more states");
+        assert_eq!(std::fs::read(&auto).unwrap(), old);
+
+        // A whole state the core confirmed, slower than every other emulator's SAVE_WAIT would allow in a real run (here
+        // scaled down), held open while it is written: renamed over the Continue once closed, no transit left.
+        let whole = xbox_state(3, 8192);
+        let save = fake_xbox_save(transit.clone(), whole.clone(), log.clone(), DONE, Duration::from_millis(300));
+        assert_eq!(hakux_save_in(base, &auto, slot, mark(), save, Duration::from_secs(10), me()), XboxEnd::Done);
+        // Without the log to read, nothing is asked for: only the core's word confirms a state.
+        let never = || -> bool { panic!("asked without a log") };
+        assert_eq!(hakux_save_in(base, &auto, slot, crate::hakux::CoreLog::mark_at(&d.join("none.log")), never, Duration::from_secs(1), me()), XboxEnd::Failed);
+        assert_eq!(std::fs::read(&auto).unwrap(), whole);
+        assert!(!transit.exists());
+        assert!(XBOX_SAVE_WAIT > SAVE_WAIT * 5, "an Xbox state gets far longer than the others");
+    }
+
+    /// A save that ran out of time can still be written by RetroArch later: the next save goes through the other transit
+    /// slot, so that late file never passes for it, and it is set aside (kept) at the save after.
+    #[test]
+    fn a_late_earlier_xbox_save_never_passes_for_the_next_one() {
+        let d = crate::testutil::TestDir::new("hakux-late");
+        std::fs::create_dir_all(&*d).unwrap();
+        let log = d.join("pocket-ui.log");
+        std::fs::write(&log, "").unwrap();
+        let base = "Halo (USA)";
+        let [first, second] = crate::hakux::TRANSIT_SLOTS;
+        assert_ne!(first, second);
+        let slot1 = crate::hakux::state_file(&d, base, 1);
+        std::fs::write(&slot1, b"slot 1 before").unwrap();
+        // The earlier save (first slot) lands late, while the next one (second slot) waits: its own file never comes.
+        let late = fake_xbox_save(crate::hakux::state_file(&d, base, first), xbox_state(2, 2048), log.clone(), "hakuX-lr: save state: 1.0 MiB of 1.0, in 9000 ms\n", Duration::from_millis(100));
+        assert_ne!(hakux_save_in(base, &slot1, second, crate::hakux::CoreLog::mark_at(&log), late, Duration::from_millis(2500), me()), XboxEnd::Done);
+        assert_eq!(std::fs::read(&slot1).unwrap(), b"slot 1 before");
+        // The save after that sets the late file aside first (kept) and works.
+        let next = fake_xbox_save(crate::hakux::state_file(&d, base, first), xbox_state(3, 4096), log.clone(), "hakuX-lr: save state: 2.0 MiB of 2.0, in 9000 ms\n", Duration::from_millis(100));
+        assert_eq!(hakux_save_in(base, &slot1, first, crate::hakux::CoreLog::mark_at(&log), next, Duration::from_secs(10), me()), XboxEnd::Done);
+        assert_eq!(std::fs::read(&slot1).unwrap(), xbox_state(3, 4096));
+        let kept = std::fs::read_dir(&*d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".failed-")).count();
+        assert_eq!(kept, 1, "the late file is kept apart");
+    }
+
+    /// A leftover transit file is never written over: set aside under a name nothing has, also twice in one second.
+    #[test]
+    fn leftover_xbox_transit_files_are_set_aside_never_overwritten() {
+        let d = crate::testutil::TestDir::new("hakux-aside");
+        std::fs::create_dir_all(&*d).unwrap();
+        let t = d.join("Halo (USA).state96");
+        assert!(set_aside_failed(&t), "nothing there");
+        for n in 0..3 {
+            std::fs::write(&t, format!("leftover {n}")).unwrap();
+            assert!(set_aside_failed(&t));
+            assert!(!t.exists());
+        }
+        let mut kept: Vec<String> = std::fs::read_dir(&*d).unwrap().flatten().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
+        kept.sort();
+        assert_eq!(kept, ["leftover 0", "leftover 1", "leftover 2"]);
+    }
+
+    /// Power gone between a Quit's new Continue and its Previous quit: the replaced Continue, left only as the staged name,
+    /// becomes Previous quit at the next start.
+    #[test]
+    fn a_cut_previous_quit_swap_is_finished_at_the_next_start() {
+        let d = crate::testutil::TestDir::new("hakux-prev");
+        std::fs::create_dir_all(&*d).unwrap();
+        let prev = d.join("Halo (USA).state97");
+        let auto = d.join("Halo (USA).state.auto");
+        let staged = d.join("Halo (USA).state97.new");
+        let (older, replaced, new) = (xbox_state(1, 1024), xbox_state(2, 2048), xbox_state(3, 4096));
+        std::fs::write(&prev, &older).unwrap();
+        std::fs::write(crate::slots::preview_path(&prev), b"older picture").unwrap();
+        std::fs::write(&auto, &new).unwrap();
+        // Cut after the new Continue: the staged name holds the Continue it replaced, which becomes Previous quit (with no
+        // picture of its own, the older one's goes).
+        std::fs::write(&staged, &replaced).unwrap();
+        recover_staged_prev_at(&prev, &auto);
+        assert_eq!(std::fs::read(&prev).unwrap(), replaced);
+        assert!(!staged.exists() && !crate::slots::preview_path(&prev).exists());
+        recover_staged_prev_at(&prev, &auto);
+        assert_eq!(std::fs::read(&prev).unwrap(), replaced, "nothing staged: as it is");
+        // Cut before the new Continue: the staged name is still the Continue (a second name, or a whole copy where the
+        // card has none); Previous quit stays as it was.
+        for still_the_continue in [true, false] {
+            if still_the_continue { std::fs::hard_link(&auto, &staged).unwrap() } else { std::fs::copy(&auto, &staged).unwrap(); }
+            recover_staged_prev_at(&prev, &auto);
+            assert_eq!(std::fs::read(&prev).unwrap(), replaced);
+            assert!(!staged.exists());
+            assert_eq!(std::fs::read(&auto).unwrap(), new);
+        }
+        // A copy cut short is never promoted (and never deleted).
+        std::fs::write(&staged, &older[..older.len() / 2]).unwrap();
+        recover_staged_prev_at(&prev, &auto);
+        assert_eq!(std::fs::read(&prev).unwrap(), replaced);
+        assert!(staged.exists());
+    }
+
+    /// The Continue this start didn't load is kept by a second name for Xbox (no 250 MiB copy): a later save renames over
+    /// the Continue and leaves the kept one as it was.
+    #[test]
+    fn an_xbox_continue_is_kept_by_a_second_name_that_a_later_save_leaves_alone() {
+        let d = crate::testutil::TestDir::new("hakux-keep");
+        std::fs::create_dir_all(&*d).unwrap();
+        let auto = d.join("Halo (USA).state.auto");
+        std::fs::write(&auto, b"the unloaded moment").unwrap();
+        let kept = keep_linked(&auto).expect("kept");
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(std::fs::metadata(&kept).unwrap().ino(), std::fs::metadata(&auto).unwrap().ino(), "a second name, not a copy");
+        let transit = d.join("Halo (USA).state96");
+        std::fs::write(&transit, b"a new state").unwrap();
+        std::fs::rename(&transit, &auto).unwrap();
+        assert_eq!(std::fs::read(&kept).unwrap(), b"the unloaded moment");
+        assert_eq!(std::fs::read(&auto).unwrap(), b"a new state");
+    }
+
+    /// No room for an Xbox state (twice the last one plus 1 GB): it isn't started, so a full card never ends with half a
+    /// state; a card with room is fine.
+    #[test]
+    fn an_xbox_state_needs_room_for_itself_beside_the_old_one() {
+        let d = crate::testutil::TestDir::new("hakux-room");
+        std::fs::create_dir_all(&*d).unwrap();
+        let (free, _) = crate::storage_space::free_space(&d).expect("statvfs");
+        let auto = d.join("Halo (USA).state.auto");
+        assert_eq!(xbox_room_short(&d, &auto).is_none(), free >= 1_600_000_000, "a first state: 600 MB + 1 GB");
+        // A last state as big as half the free space: twice that plus 1 GB can't fit.
+        let f = std::fs::File::create(&auto).unwrap();
+        f.set_len(free / 2 + 1).unwrap();
+        assert!(xbox_room_short(&d, &auto).is_some());
     }
 
     #[test]

@@ -16,10 +16,25 @@
 //! | `031-analog_leds` (boot) | `analog_sticks_ledcontrol $analogsticks.led` |
 //! | `sleep.d/pre,post/001-led` | off before suspend, `ledcontrol $sleep.led.color` after |
 //!
+//! **H700** (RG40XX H and V, RG CubeXX; `quirks/platforms/H700`) is different: there `ledcontrol` drives only the
+//! power and status lights (green/red/off/default, `led.color`), and the stick lights sit behind a small controller
+//! on a serial line that only `analog_sticks_ledcontrol` writes (seven numbers as above; the RG40XX V has one ring
+//! and uses the left colour). The boot applies `analogsticks.led` (`030-analog_leds`), and a model with the lights
+//! says so in `/storage/.config/profile.d/010-analog_sticks_led_control` (`DEVICE_ANALOG_STICKS_LED_CONTROL="true"`).
+//! No battery colours. So on H700 a choice is the setting plus `analog_sticks_ledcontrol` right away, and
+//! `ledcontrol` is never called (`Kind::H700`; until 0.9.1 `ledcontrol rgb|off` changed nothing on the sticks and
+//! `off` put out the power light, see `restore_power_light_once`).
+//!
 //! So pocket-ui talks to the same two scripts and the same two system.cfg keys: what the player picks here is what
 //! the next boot applies, and EmulationStation (if it is ever opened) shows the same state. pocket-ui keeps its own
 //! copy of the choice in `<data>/leds.json`; the file existing means "configured", and without it the first start
 //! switches the lights off once (`default_off_if_unset`), like `system_ctl::cap_gpu_if_unset` does for the GPU.
+//!
+//! The Anbernic RG Vita Pro (ROCKNIX's RK3576 image, `quirks/devices/Anbernic RG Vita Pro`, `Kind::Rk3576`) has the
+//! SM8250's two scripts and keys for its two RGB stick rings, which the joypad's microcontroller drives
+//! (`/sys/class/leds/*::joystick-left` and `*::joystick-right`, `multi_intensity` in red green blue): `ledcontrol rgb` and
+//! `off` work as there, and its boot turns the rings on in red when nothing is stored. Its `ledcontrol` has no `battery`
+//! mode (the board's own status LED shows charging), so the page offers Off and Colour there.
 //!
 //! The scripts are the seam: `Leds` runs them below a root (`/`, or a fake tree in the tests).
 
@@ -39,6 +54,58 @@ const SYSTEMCTL: &str = "usr/bin/systemctl";
 const SYSFS_PROBE: &str = "sys/devices/platform/multi-ledl1/leds/rgb:l1/multi_intensity";
 /// The service that keeps the LEDs on the battery colour while `led.color` is `battery`.
 const BATTERY_UNIT: &str = "batteryledstatus.service";
+/// ROCKNIX's platform line (`HW_DEVICE="H700"`).
+const OS_RELEASE: &str = "etc/os-release";
+/// Written at boot by ROCKNIX's device quirk on the H700 models with stick lights.
+const H700_STICKS_FLAG: &str = "storage/.config/profile.d/010-analog_sticks_led_control";
+/// The LED class folder, where the RG Vita Pro's left ring is `<name>::joystick-left`.
+const LED_CLASS: &str = "sys/class/leds";
+const RING_SUFFIX: &str = "::joystick-left";
+/// The seven numbers for dark sticks (brightness 0, both colours black).
+const DARK: [&str; 7] = ["0"; 7];
+/// In pocket-ui's data folder once `restore_power_light_once` has had its turn.
+const POWER_LIGHT_DONE: &str = "leds-power-light.done";
+
+/// How ROCKNIX drives the lights on this image.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// `ledcontrol off|rgb|battery` drives the stick lights (SM8250 and the like; the Brick has its own path).
+    Scripts,
+    /// The H700 image: `ledcontrol` is the power light's; the stick lights (`sticks`: this model has them) only through
+    /// `analog_sticks_ledcontrol`.
+    H700 { sticks: bool },
+    /// The RK3576 image (the RG Vita Pro): `ledcontrol rgb|off` drives the stick rings as on `Scripts`, but it has no
+    /// battery colours.
+    Rk3576,
+}
+
+impl Kind {
+    /// What the image below `root` is.
+    pub fn detect(root: &Path) -> Kind {
+        let os = std::fs::read_to_string(root.join(OS_RELEASE)).unwrap_or_default();
+        let device = |name: &str| os.lines().any(|l| l.starts_with("HW_DEVICE=") && l.contains(name));
+        if device("RK3576") {
+            return Kind::Rk3576;
+        }
+        if !device("H700") {
+            return Kind::Scripts;
+        }
+        let sticks = std::fs::read_to_string(root.join(H700_STICKS_FLAG))
+            .is_ok_and(|s| s.lines().any(|l| l.trim() == r#"DEVICE_ANALOG_STICKS_LED_CONTROL="true""#));
+        Kind::H700 { sticks }
+    }
+
+    /// The modes the page offers: the H700 has no battery colours for its sticks.
+    pub fn modes(self) -> &'static [Mode] {
+        match self {
+            Kind::Scripts => &Mode::ALL,
+            Kind::H700 { .. } | Kind::Rk3576 => &[Mode::Off, Mode::Colour],
+        }
+    }
+}
+
+/// `Kind::detect` of the running system, read once.
+static SYSTEM_KIND: std::sync::OnceLock<Kind> = std::sync::OnceLock::new();
 
 /// A field that falls back to its default when its value doesn't fit (a colour a later version added), instead of
 /// failing the whole file and losing the other choices.
@@ -252,8 +319,22 @@ impl Config {
     }
 
     pub fn step_mode(&mut self, delta: i32) {
+        self.step_mode_in(&Mode::ALL, delta);
+    }
+
+    /// `step_mode` over the modes this machine offers (`Kind::modes`).
+    pub fn step_mode_in(&mut self, modes: &[Mode], delta: i32) {
         let cur = if self.mode == Mode::Custom { Mode::Colour } else { self.mode };
-        self.mode = cycle(&Mode::ALL, cur, delta);
+        self.mode = cycle(modes, cur, delta);
+    }
+
+    /// A mode this machine doesn't offer (Battery saved on an H700 by 0.8) shows and acts as Off. True when it changed.
+    pub fn normalize_for_kind(&mut self, kind: Kind) -> bool {
+        let offered = kind.modes().contains(&if self.mode == Mode::Custom { Mode::Colour } else { self.mode });
+        if !offered {
+            self.mode = Mode::Off;
+        }
+        !offered
     }
 
     #[cfg(feature = "brick")]
@@ -371,6 +452,34 @@ pub fn plan(c: &Config) -> Vec<Step> {
     }
 }
 
+/// What a choice means on this kind of image. The H700: the setting the boot reads, then the stick lights at once; never
+/// `ledcontrol`, which is the power light's there. A model without stick lights has nothing to do.
+pub fn plan_for(kind: Kind, c: &Config) -> Vec<Step> {
+    match kind {
+        Kind::Scripts => plan(c),
+        // A Battery from elsewhere is Off here: the board's `ledcontrol battery` would do nothing.
+        Kind::Rk3576 => plan(&Config { mode: if c.mode == Mode::Battery { Mode::Off } else { c.mode }, ..*c }),
+        Kind::H700 { sticks: false } => Vec::new(),
+        Kind::H700 { sticks: true } => {
+            let args = match c.mode {
+                Mode::Colour | Mode::Custom => c.sticks_args(),
+                Mode::Off | Mode::Battery => DARK.iter().map(|s| s.to_string()).collect(),
+            };
+            vec![
+                Step::Setting {
+                    key: "analogsticks.led",
+                    value: args.join(" "),
+                },
+                Step::Run {
+                    program: STICKS,
+                    args,
+                    needed: true,
+                },
+            ]
+        }
+    }
+}
+
 /// One colour on both sticks right now (brightness step, red green blue), without touching the stored choice: a
 /// game's own colour while it runs (a boot, or waking from sleep, brings the menu colour back).
 pub fn lights_plan(level: usize, rgb: (u8, u8, u8)) -> Vec<Step> {
@@ -425,13 +534,26 @@ impl Leds {
         self
     }
 
+    /// How ROCKNIX drives the lights below this root (read once for the real system).
+    pub fn kind(&self) -> Kind {
+        if self.root == Path::new("/") {
+            *SYSTEM_KIND.get_or_init(|| Kind::detect(Path::new("/")))
+        } else {
+            Kind::detect(&self.root)
+        }
+    }
+
     /// ROCKNIX's script is there (any SM8250 image; the lights themselves may still be missing, see `present`).
     pub fn has_scripts(&self) -> bool {
         #[cfg(feature = "brick")]
         if crate::device::brick() {
             return crate::brick_hw::leds_present(&self.root);
         }
-        self.root.join(LEDCONTROL).exists()
+        match self.kind() {
+            Kind::Scripts | Kind::Rk3576 => self.root.join(LEDCONTROL).exists(),
+            // Nothing to run on a model without stick lights: the first start only saves Off.
+            Kind::H700 { sticks } => !sticks || self.root.join(STICKS).exists(),
+        }
     }
 
     /// The board has the stick lights.
@@ -440,7 +562,12 @@ impl Leds {
         if crate::device::brick() {
             return crate::brick_hw::leds_present(&self.root);
         }
-        self.root.join(SYSFS_PROBE).exists()
+        match self.kind() {
+            Kind::Scripts => self.root.join(SYSFS_PROBE).exists(),
+            Kind::H700 { sticks } => sticks,
+            Kind::Rk3576 => std::fs::read_dir(self.root.join(LED_CLASS))
+                .is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().ends_with(RING_SUFFIX))),
+        }
     }
 
     /// Runs the steps in order and stops at the first failing needed one. True when all needed steps worked.
@@ -467,7 +594,7 @@ impl Leds {
     }
 
     pub fn apply(&self, c: &Config) -> bool {
-        self.run(&plan(c))
+        self.run(&plan_for(self.kind(), c))
     }
 
     fn exec(&self, program: &str, args: &[String]) -> bool {
@@ -505,8 +632,20 @@ pub enum FirstStart {
 /// colours). If the player never chose here, they go dark once, through ROCKNIX's script, which also stores `led.color`
 /// so the next boot starts dark. A saved choice is never touched.
 pub fn default_off_if_unset(leds: &Leds, data_dir: &Path) -> FirstStart {
-    if Config::load(data_dir).is_some() {
-        return FirstStart::Configured;
+    if let Some(mut saved) = Config::load(data_dir) {
+        // A Battery saved elsewhere (a copied leds.json) on the RG Vita Pro, whose `ledcontrol battery` does nothing: the
+        // rings would stay as the boot left them. Switched off through the script and saved as Off, as on a fresh card.
+        if !(leds.kind() == Kind::Rk3576 && saved.normalize_for_kind(Kind::Rk3576)) {
+            return FirstStart::Configured;
+        }
+        if !leds.has_scripts() {
+            return FirstStart::NoScripts;
+        }
+        if !leds.apply(&saved) {
+            return FirstStart::Failed;
+        }
+        saved.save(data_dir);
+        return FirstStart::SwitchedOff;
     }
     if !leds.has_scripts() {
         return FirstStart::NoScripts;
@@ -519,10 +658,95 @@ pub fn default_off_if_unset(leds: &Leds, data_dir: &Path) -> FirstStart {
     FirstStart::SwitchedOff
 }
 
-/// `default_off_if_unset` on the real system, with a line in the log.
+/// What `restore_power_light_once` did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PowerLight {
+    /// Not an H700 image: nothing to repair.
+    NotH700,
+    /// Done on an earlier start.
+    AlreadyDone,
+    /// Not provably pocket-ui's doing: not our SD card (on a ROCKNIX install EmulationStation can turn the power light off
+    /// too), pocket-ui never set the lights here, or `led.color` isn't "off". Marked done.
+    NotOurs,
+    /// `ledcontrol default` ran: the power light is on again and `led.color` is gone, as ROCKNIX ships it.
+    Restored,
+    /// system.cfg unreadable, or the script failed or left `led.color=off`: tried again next start.
+    Failed,
+}
+
+/// `led.color` in the system.cfg below the root (None when the file or the key isn't there); Err when the file is there
+/// but can't be read.
+fn led_color(leds: &Leds) -> std::io::Result<Option<String>> {
+    let text = match std::fs::read_to_string(leds.root.join(crate::system_cfg::PATH.trim_start_matches('/'))) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
+    Ok(crate::system_cfg::value(&text, "led.color").map(|v| v.trim().to_string()))
+}
+
+/// Until 0.9.1 pocket-ui ran `ledcontrol off` on the H700 too (the first start, and every Off): there that script puts
+/// out the power light and stores `led.color=off`, so the power light stayed dark on every boot. Once per card: on
+/// pocket-ui's own SD card (`update::OS_BRAND_FILE`; EmulationStation isn't there to have chosen it), when pocket-ui had
+/// set the lights before (`leds.json` is there, written right after that call) and `led.color` is still "off", ROCKNIX's
+/// own `ledcontrol default` turns it back on. Done only when `led.color` is no longer "off" afterwards (the script exits 0 even
+/// when its `del_setting` failed). Run before `default_off_if_unset`, which writes `leds.json` on a fresh card.
+pub fn restore_power_light_once(leds: &Leds, data_dir: &Path) -> PowerLight {
+    if !matches!(leds.kind(), Kind::H700 { .. }) {
+        return PowerLight::NotH700;
+    }
+    let done = data_dir.join(POWER_LIGHT_DONE);
+    if done.exists() {
+        return PowerLight::AlreadyDone;
+    }
+    let our_card = leds.root.join(crate::update::OS_BRAND_FILE.trim_start_matches('/')).exists();
+    let ours = our_card && data_dir.join(FILE).exists() && match led_color(leds) {
+        Ok(color) => color.as_deref() == Some("off"),
+        Err(e) => {
+            eprintln!("leds: system.cfg: {e}");
+            return PowerLight::Failed;
+        }
+    };
+    let result = if !ours {
+        PowerLight::NotOurs
+    } else if leds.exec(LEDCONTROL, &["default".to_string()]) && led_color(leds).is_ok_and(|c| c.as_deref() != Some("off")) {
+        PowerLight::Restored
+    } else {
+        return PowerLight::Failed;
+    };
+    if let Err(e) = std::fs::write(&done, "") {
+        eprintln!("leds: can't write {POWER_LIGHT_DONE}: {e}");
+    }
+    result
+}
+
+/// On an H700 with stick lights, the saved choice goes to the rings at every start. A card that an older pocket-ui set
+/// up has a stale `analogsticks.led` that the boot applies (its Off never reached the rings), and the page would show a
+/// choice the rings don't. The steps of the choice in `data_dir` as it is when they are planned; nothing elsewhere or
+/// without a saved choice. Run through the worker as `Job::Saved`, so a choice made on the page meanwhile is never undone.
+pub fn saved_plan(kind: Kind, data_dir: &Path) -> Vec<Step> {
+    if kind != (Kind::H700 { sticks: true }) {
+        return Vec::new();
+    }
+    let Some(mut c) = Config::load(data_dir) else { return Vec::new() };
+    c.normalize_for_kind(kind);
+    plan_for(kind, &c)
+}
+
+/// Where `Job::Saved` reads the choice: pocket-ui's data folder, set by `first_start`.
+static SAVED_IN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// `restore_power_light_once`, `default_off_if_unset` and, on an H700 with rings, the saved choice to them (`saved_plan`)
+/// on the real system, with a line in the log.
 pub fn first_start(data_dir: &Path) {
-    let r = default_off_if_unset(&Leds::system(), data_dir);
-    println!("leds: first start: {r:?}");
+    let leds = Leds::system();
+    let p = restore_power_light_once(&leds, data_dir);
+    let r = default_off_if_unset(&leds, data_dir);
+    let rings = r == FirstStart::Configured && leds.kind() == (Kind::H700 { sticks: true });
+    if rings {
+        let _ = SAVED_IN.set(data_dir.to_path_buf());
+        apply_in_background(Job::Saved);
+    }
+    println!("leds: first start: {r:?}, power light: {p:?}, saved choice to the rings: {rings}");
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -535,15 +759,24 @@ pub enum Job {
     Choice(Config),
     /// Colours straight to the sticks, nothing stored: a game's own colour when it starts, the menu colour when it ends.
     Direct(usize, (u8, u8, u8)),
+    /// The choice saved in pocket-ui's data folder as it is when the job runs (`saved_plan`): the start's re-apply on an
+    /// H700. A choice made on the page meanwhile was saved before its own job was queued, so the rings always end on it.
+    Saved,
     /// Same as `Direct`, keeping the Brick's per-LED customisations (`Mode::Custom`).
     #[cfg(feature = "brick")]
     DirectCustom(usize, (u8, u8, u8)),
 }
 
 impl Job {
+    /// The steps on an SM8250-style image (`Kind::Scripts`).
     pub fn steps(self) -> Vec<Step> {
+        self.steps_for(Kind::Scripts)
+    }
+
+    pub fn steps_for(self, kind: Kind) -> Vec<Step> {
         match self {
-            Job::Choice(c) => plan(&c),
+            Job::Choice(c) => plan_for(kind, &c),
+            Job::Saved => SAVED_IN.get().map_or_else(Vec::new, |d| saved_plan(kind, d)),
             Job::Direct(level, rgb) => lights_plan(level, rgb),
             #[cfg(feature = "brick")]
             Job::DirectCustom(level, rgb) => lights_plan_custom(level, rgb),
@@ -587,7 +820,7 @@ pub fn apply_in_background(job: Job) {
     std::thread::spawn(|| {
         let leds = Leds::system();
         while let Some(job) = QUEUE.lock().ok().and_then(|mut q| q.next()) {
-            if !leds.run(&job.steps()) {
+            if !leds.run(&job.steps_for(leds.kind())) {
                 eprintln!("leds: {job:?} failed");
             }
         }
@@ -960,6 +1193,296 @@ mod tests {
         script(&root, LEDCONTROL, "exit 1");
         assert_eq!(default_off_if_unset(&Leds::with_root(&root), &data), FirstStart::Failed);
         assert_eq!(Config::load(&data), None);
+    }
+
+    // --- the H700 (RG40XX H/V, RG CubeXX) ------------------------------------------------------------
+
+    /// ROCKNIX's H700 image below a fake root: `sticks` writes the flag the RG40XX H/V and CubeXX quirks write at boot.
+    #[cfg(unix)]
+    fn fake_h700(name: &str, sticks: bool) -> crate::testutil::TestDir {
+        let root = fake_rocknix(name);
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join(OS_RELEASE), "NAME=\"ROCKNIX\"\nHW_DEVICE=\"H700\"\n").unwrap();
+        if sticks {
+            let flag = root.join(H700_STICKS_FLAG);
+            std::fs::create_dir_all(flag.parent().unwrap()).unwrap();
+            std::fs::write(flag, "DEVICE_ANALOG_STICKS_LED_CONTROL=\"true\"\n").unwrap();
+        }
+        root
+    }
+
+    fn system_cfg(root: &Path) -> String {
+        std::fs::read_to_string(root.join(crate::system_cfg::PATH.trim_start_matches('/'))).unwrap_or_default()
+    }
+
+    /// The bug: on the H700 `ledcontrol` only knows the power light (green/red/off/default), so `ledcontrol rgb` changed
+    /// nothing on the sticks (the old colour stayed until something else wrote them) and `off` put out the power light.
+    /// No test caught it because the fake root had SM8250's scripts only. Every H700 model with stick lights, every mode.
+    #[cfg(unix)]
+    #[test]
+    fn on_an_h700_with_stick_lights_every_choice_reaches_the_sticks_at_once_and_never_the_power_light() {
+        let root = fake_h700("h700-sticks", true);
+        let leds = Leds::with_root(&root);
+        assert_eq!(leds.kind(), Kind::H700 { sticks: true });
+        assert!(leds.present(), "the page must not say no lights were found");
+        assert!(leds.has_scripts());
+
+        assert!(leds.apply(&colour(Hue::Rose, 3)));
+        assert_eq!(calls(&root), ["analog_sticks_ledcontrol 255 255 60 130 255 60 130"], "the colour now, no ledcontrol");
+        assert_eq!(system_cfg(&root).trim(), "analogsticks.led=255 255 60 130 255 60 130", "and what the boot applies");
+
+        for dark in [Config::default(), Config { mode: Mode::Battery, ..Config::default() }] {
+            std::fs::remove_file(root.join("calls.log")).unwrap();
+            assert!(leds.apply(&dark));
+            assert_eq!(calls(&root), ["analog_sticks_ledcontrol 0 0 0 0 0 0 0"], "{:?}: dark sticks", dark.mode);
+            assert_eq!(system_cfg(&root).trim(), "analogsticks.led=0 0 0 0 0 0 0");
+        }
+        // The same through the page's worker, and a game's colour as before.
+        std::fs::remove_file(root.join("calls.log")).unwrap();
+        assert!(leds.run(&Job::Choice(colour(Hue::Blue, 1)).steps_for(leds.kind())));
+        assert!(leds.run(&Job::Direct(2, unpack(0x8a9a3b)).steps_for(leds.kind())));
+        assert_eq!(calls(&root), ["analog_sticks_ledcontrol 127 30 90 255 30 90 255", "analog_sticks_ledcontrol 191 138 154 59 138 154 59"]);
+        assert!(calls(&root).iter().all(|c| !c.starts_with("ledcontrol")));
+
+        // A failing write counts as failed (the page's log says so).
+        script(&root, STICKS, "exit 1");
+        assert!(!leds.apply(&colour(Hue::Teal, 0)));
+    }
+
+    /// An H700 without stick lights (RG35XX Plus, SP, 28XX): no script runs at all, the first start only saves Off.
+    #[cfg(unix)]
+    #[test]
+    fn on_an_h700_without_stick_lights_nothing_runs_and_the_power_light_is_left_alone() {
+        let root = fake_h700("h700-plain", false);
+        let data = dir("h700-plain-data");
+        let leds = Leds::with_root(&root);
+        assert_eq!(leds.kind(), Kind::H700 { sticks: false });
+        assert!(!leds.present());
+        assert_eq!(default_off_if_unset(&leds, &data), FirstStart::SwitchedOff);
+        assert!(leds.apply(&colour(Hue::Green, 2)));
+        assert!(calls(&root).is_empty(), "{:?}", calls(&root));
+        assert_eq!(Config::load(&data), Some(Config::default()));
+        assert!(system_cfg(&root).is_empty(), "led.color untouched");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_h700_first_start_darkens_the_sticks_without_ledcontrol_off() {
+        let root = fake_h700("h700-first", true);
+        let data = dir("h700-first-data");
+        assert_eq!(default_off_if_unset(&Leds::with_root(&root), &data), FirstStart::SwitchedOff);
+        assert_eq!(calls(&root), ["analog_sticks_ledcontrol 0 0 0 0 0 0 0"]);
+    }
+
+    #[test]
+    fn the_h700_page_offers_off_and_colour_and_a_saved_battery_shows_as_off() {
+        let h700 = Kind::H700 { sticks: true };
+        let mut c = Config::default();
+        c.step_mode_in(h700.modes(), 1);
+        assert_eq!(c.mode, Mode::Colour);
+        c.step_mode_in(h700.modes(), 1);
+        assert_eq!(c.mode, Mode::Off, "no Battery between");
+        c.step_mode_in(h700.modes(), -1);
+        assert_eq!(c.mode, Mode::Colour);
+
+        let mut saved = Config { mode: Mode::Battery, ..Config::default() };
+        assert!(saved.normalize_for_kind(h700));
+        assert_eq!(saved.mode, Mode::Off);
+        let mut kept = Config { mode: Mode::Battery, ..Config::default() };
+        assert!(!kept.normalize_for_kind(Kind::Scripts), "SM8250 keeps its battery colours");
+        assert_eq!(kept.mode, Mode::Battery);
+        let mut custom = Config { mode: Mode::Custom, ..Config::default() };
+        assert!(!custom.normalize_for_kind(h700), "Custom counts as Colour");
+    }
+
+    #[test]
+    fn the_kind_comes_from_rocknix_files() {
+        let root = dir("kind");
+        assert_eq!(Kind::detect(&root), Kind::Scripts, "no os-release: as before");
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join(OS_RELEASE), "HW_DEVICE=\"SM8250\"\n").unwrap();
+        assert_eq!(Kind::detect(&root), Kind::Scripts);
+        std::fs::write(root.join(OS_RELEASE), "HW_DEVICE=\"H700\"\n").unwrap();
+        assert_eq!(Kind::detect(&root), Kind::H700 { sticks: false });
+        let flag = root.join(H700_STICKS_FLAG);
+        std::fs::create_dir_all(flag.parent().unwrap()).unwrap();
+        std::fs::write(&flag, "DEVICE_ANALOG_STICKS_LED_CONTROL=\"false\"\n").unwrap();
+        assert_eq!(Kind::detect(&root), Kind::H700 { sticks: false });
+        std::fs::write(&flag, "DEVICE_ANALOG_STICKS_LED_CONTROL=\"true\"\n").unwrap();
+        assert_eq!(Kind::detect(&root), Kind::H700 { sticks: true });
+        std::fs::write(root.join(OS_RELEASE), "HW_DEVICE=\"RK3576\"\n").unwrap();
+        assert_eq!(Kind::detect(&root), Kind::Rk3576);
+    }
+
+    // --- the RG Vita Pro (RK3576) -----------------------------------------------------------------------
+
+    /// ROCKNIX's RK3576 image below a fake root, with the joypad MCU's rings in the LED class when `rings`.
+    #[cfg(unix)]
+    fn fake_rk3576(name: &str, rings: bool) -> crate::testutil::TestDir {
+        let root = fake_rocknix(name);
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(root.join(OS_RELEASE), "NAME=\"ROCKNIX\"\nHW_DEVICE=\"RK3576\"\n").unwrap();
+        std::fs::create_dir_all(root.join("sys/class/leds/green:power")).unwrap();
+        if rings {
+            std::fs::create_dir_all(root.join("sys/class/leds/spi1.0::joystick-left")).unwrap();
+        }
+        root
+    }
+
+    /// The RG Vita Pro: its rings are found in the LED class (a status LED is no stick light), the page offers Off and
+    /// Colour, and a choice runs ROCKNIX's `ledcontrol` as on the SM8250, never `ledcontrol battery`.
+    #[test]
+    #[cfg(unix)]
+    fn the_vita_pro_rings_go_through_rocknix_scripts_without_battery_colours() {
+        let bare = fake_rk3576("vita-bare", false);
+        assert_eq!(Leds::with_root(&bare).kind(), Kind::Rk3576);
+        assert!(!Leds::with_root(&bare).present(), "a status LED is no stick light");
+        let root = fake_rk3576("vita", true);
+        let leds = Leds::with_root(&root);
+        assert!(leds.present() && leds.has_scripts());
+        assert_eq!(Kind::Rk3576.modes(), [Mode::Off, Mode::Colour]);
+        assert!(leds.apply(&colour(Hue::Teal, 3)));
+        assert_eq!(calls(&root).last().map(String::as_str), Some("ledcontrol rgb"));
+        assert!(system_cfg(&root).contains("analogsticks.led="), "the boot applies the same colour");
+        assert!(leds.apply(&Config { mode: Mode::Battery, ..Config::default() }));
+        assert_eq!(calls(&root).last().map(String::as_str), Some("ledcontrol off"), "a Battery from elsewhere is Off here");
+        assert!(!calls(&root).iter().any(|c| c == "ledcontrol battery"), "{:?}", calls(&root));
+    }
+
+    /// A Battery choice in a copied leds.json would leave the rings as the boot set them: the start switches them off
+    /// through the script and saves Off. Elsewhere a saved choice is never touched.
+    #[test]
+    #[cfg(unix)]
+    fn a_saved_battery_choice_on_the_vita_pro_goes_dark_at_start() {
+        let root = fake_rk3576("vita-battery", true);
+        let data = dir("vita-battery-data");
+        Config { mode: Mode::Battery, ..Config::default() }.save(&data);
+        assert_eq!(default_off_if_unset(&Leds::with_root(&root), &data), FirstStart::SwitchedOff);
+        assert_eq!(Config::load(&data).map(|c| c.mode), Some(Mode::Off));
+        assert!(calls(&root).iter().any(|c| c == "ledcontrol off"), "{:?}", calls(&root));
+        let colour_data = dir("vita-colour-data");
+        colour(Hue::Teal, 2).save(&colour_data);
+        let before = calls(&root).len();
+        assert_eq!(default_off_if_unset(&Leds::with_root(&root), &colour_data), FirstStart::Configured);
+        assert_eq!(calls(&root).len(), before, "a supported choice is left alone");
+        let sm8250 = fake_rocknix("sm8250-battery");
+        let data = dir("sm8250-battery-data");
+        Config { mode: Mode::Battery, ..Config::default() }.save(&data);
+        assert_eq!(default_off_if_unset(&Leds::with_root(&sm8250), &data), FirstStart::Configured);
+        assert_eq!(Config::load(&data).map(|c| c.mode), Some(Mode::Battery), "the SM8250 keeps its battery colours");
+    }
+
+    /// pocket-ui's own SD card below a fake root, with ROCKNIX's `ledcontrol default` acting like the real one on
+    /// system.cfg (it removes `led.color`; `clears` false: exits 0 but leaves it, as when its `del_setting` fails).
+    #[cfg(unix)]
+    fn our_h700_card(name: &str, sticks: bool, clears: bool) -> crate::testutil::TestDir {
+        let root = fake_h700(name, sticks);
+        let brand = root.join(crate::update::OS_BRAND_FILE.trim_start_matches('/'));
+        std::fs::create_dir_all(brand.parent().unwrap()).unwrap();
+        std::fs::write(&brand, "NAME=pocket-ui OS\n").unwrap();
+        let cfg = root.join(crate::system_cfg::PATH.trim_start_matches('/'));
+        let clear = if clears { format!("sed -i '/^led.color=/d' '{}'", cfg.display()) } else { "true".into() };
+        script(&root, LEDCONTROL, &format!(r#"echo "ledcontrol $*" >> '{}'; [ "$1" = default ] && {clear}; exit 0"#, root.join("calls.log").display()));
+        root
+    }
+
+    fn set_color(root: &Path, v: &str) {
+        crate::system_cfg::SystemCfg::at(&root.join(crate::system_cfg::PATH.trim_start_matches('/'))).set("led.color", v).unwrap();
+    }
+
+    /// Cards where an older pocket-ui ran `ledcontrol off` on the H700 get the power light back, once, and only there.
+    #[cfg(unix)]
+    #[test]
+    fn the_power_light_comes_back_once_only_where_pocket_ui_put_it_out() {
+        // Ours: our SD card, leds.json from an earlier pocket-ui and led.color=off.
+        let root = our_h700_card("power-ours", false, true);
+        let data = dir("power-ours-data");
+        Config::default().save(&data);
+        set_color(&root, "off");
+        let leds = Leds::with_root(&root);
+        assert_eq!(restore_power_light_once(&leds, &data), PowerLight::Restored);
+        assert_eq!(calls(&root), ["ledcontrol default"]);
+        assert_eq!(led_color(&leds).unwrap(), None, "led.color gone, as ROCKNIX ships it");
+        std::fs::remove_file(root.join("calls.log")).unwrap();
+        assert_eq!(restore_power_light_once(&leds, &data), PowerLight::AlreadyDone, "once");
+        assert!(calls(&root).is_empty());
+
+        // Not ours: a fresh card (no leds.json), a colour someone else chose, or a ROCKNIX install (no pocket-ui OS
+        // brand: EmulationStation may have turned it off). Marked, never asked again.
+        for (name, ours_card, with_json, color) in
+            [("power-fresh", true, false, "off"), ("power-green", true, true, "green"), ("power-unset", true, true, ""), ("power-rocknix", false, true, "off")]
+        {
+            let root = if ours_card { our_h700_card(name, true, true) } else { fake_h700(name, true) };
+            let data = dir(&format!("{name}-data"));
+            if with_json {
+                Config::default().save(&data);
+            }
+            if !color.is_empty() {
+                set_color(&root, color);
+            }
+            assert_eq!(restore_power_light_once(&Leds::with_root(&root), &data), PowerLight::NotOurs, "{name}");
+            assert!(calls(&root).is_empty(), "{name}");
+            assert_eq!(restore_power_light_once(&Leds::with_root(&root), &data), PowerLight::AlreadyDone, "{name}");
+        }
+
+        // SM8250: `ledcontrol off` is the sticks' there, nothing to repair.
+        let sm = fake_rocknix("power-sm8250");
+        let data = dir("power-sm8250-data");
+        Config::default().save(&data);
+        set_color(&sm, "off");
+        assert_eq!(restore_power_light_once(&Leds::with_root(&sm), &data), PowerLight::NotH700);
+        assert!(calls(&sm).is_empty());
+
+        // Not done, tried again next start: the script fails; it exits 0 but led.color is still "off"; system.cfg can't
+        // be read.
+        let failing = our_h700_card("power-fail", false, true);
+        script(&failing, LEDCONTROL, "exit 1");
+        let kept = our_h700_card("power-kept", false, false);
+        for (name, root) in [("power-fail-data", &failing), ("power-kept-data", &kept)] {
+            let data = dir(name);
+            Config::default().save(&data);
+            set_color(root, "off");
+            assert_eq!(restore_power_light_once(&Leds::with_root(root), &data), PowerLight::Failed);
+            assert!(!data.join(POWER_LIGHT_DONE).exists());
+        }
+        let unreadable = our_h700_card("power-unreadable", false, true);
+        let cfg = unreadable.join(crate::system_cfg::PATH.trim_start_matches('/'));
+        let _ = std::fs::remove_file(&cfg);
+        std::fs::create_dir_all(&cfg).unwrap();
+        let data = dir("power-unreadable-data");
+        Config::default().save(&data);
+        assert_eq!(restore_power_light_once(&Leds::with_root(&unreadable), &data), PowerLight::Failed);
+        assert!(!data.join(POWER_LIGHT_DONE).exists());
+        assert!(calls(&unreadable).is_empty());
+    }
+
+    /// A card an older pocket-ui set up: the page says Off (or a colour) but the boot keeps writing a stale
+    /// `analogsticks.led` to the rings. Every start sends the saved choice to the rings on an H700 with them, nowhere else,
+    /// read when the job runs, and a choice made on the page meanwhile overtakes it in the worker's queue.
+    #[cfg(unix)]
+    #[test]
+    fn every_start_sends_the_saved_choice_to_h700_rings() {
+        let root = fake_h700("reapply", true);
+        let data = dir("reapply-data");
+        let (leds, rings) = (Leds::with_root(&root), Kind::H700 { sticks: true });
+        assert!(saved_plan(rings, &data).is_empty(), "nothing saved: the first start's Off covers it");
+        Config { mode: Mode::Battery, ..Config::default() }.save(&data);
+        assert!(leds.run(&saved_plan(rings, &data)));
+        assert_eq!(calls(&root), ["analog_sticks_ledcontrol 0 0 0 0 0 0 0"], "Battery from 0.8 is Off here");
+        // Read when the steps are planned: the newest file counts.
+        std::fs::remove_file(root.join("calls.log")).unwrap();
+        colour(Hue::Teal, 3).save(&data);
+        assert!(leds.run(&saved_plan(rings, &data)));
+        assert_eq!(calls(&root), ["analog_sticks_ledcontrol 255 0 200 170 0 200 170"]);
+        // Nothing on an H700 without rings or on SM8250.
+        assert!(saved_plan(Kind::H700 { sticks: false }, &data).is_empty());
+        assert!(saved_plan(Kind::Scripts, &data).is_empty());
+        // The page's choice, queued after the start's job, replaces it: only the newest job waits.
+        let mut q = Queue::default();
+        assert!(q.push(Job::Saved));
+        assert!(!q.push(Job::Choice(colour(Hue::Rose, 1))));
+        assert_eq!(q.next(), Some(Job::Choice(colour(Hue::Rose, 1))));
+        assert_eq!(q.next(), None);
     }
 
     // --- the queue ---------------------------------------------------------------------------------

@@ -1,13 +1,11 @@
 //! Both hosts must check asynchronous writes and report autosave failures after returning to the shelf.
 #[test]
 fn android_connects_each_save_warning_surface() {
-    let player = include_str!("../android/src/player.rs");
-    let shell = include_str!("../android/src/lib.rs");
+    let player = include_str!("../android/player/src/player.rs");
     let handheld = include_str!("../android/handheld/app_android.rs");
     assert!(player.contains("self.note_save_trouble(self.core.save_trouble())"), "background flush result must be checked");
     assert!(player.contains("save_trouble::report_moment("), "autosave failures must be published");
     assert!(player.contains("trouble.line()"), "the warning must be painted over the game");
-    assert!(shell.contains("save_trouble::take_moment("), "the mobile shelf must consume the failure");
     assert!(handheld.contains("save_trouble::take_moment("), "the handheld shelf must consume the failure");
 }
 
@@ -16,7 +14,7 @@ fn android_connects_each_save_warning_surface() {
 fn every_player_flush_checks_whether_the_save_reached_storage() {
     for (host, source) in [
         ("Linux", include_str!("../src/bin/pocket_core.rs")),
-        ("Android", include_str!("../android/src/player.rs")),
+        ("Android", include_str!("../android/player/src/player.rs")),
     ] {
         for (at, _) in source.match_indices("self.core.write_sram") {
             let after = &source[at.saturating_sub(300)..source.len().min(at + 900)];
@@ -30,8 +28,7 @@ fn every_player_flush_checks_whether_the_save_reached_storage() {
 /// recents and play time are not lost with a process killed after `onPause`.
 #[test]
 fn every_android_way_into_the_background_settles_the_card_writer() {
-    let player = include_str!("../android/src/player.rs");
-    let shell = include_str!("../android/src/lib.rs");
+    let player = include_str!("../android/player/src/player.rs");
     let handheld = include_str!("../android/handheld/app_android.rs");
     let body = |source: &str, start: &str| -> String {
         let at = source.find(start).unwrap_or_else(|| panic!("{start} is gone"));
@@ -43,7 +40,6 @@ fn every_android_way_into_the_background_settles_the_card_writer() {
     for (what, source, start) in [
         ("player suspend", player, "fn Java_xyz_pocketui_app_PlayerActivity_nativeSuspend"),
         ("Handheld view into the background", handheld, "pub(crate) fn android_suspended"),
-        ("Mobile view into the background", shell, "fn suspended(&mut self"),
     ] {
         assert!(body(source, start).contains("fsutil::settle()"), "{what} must wait for the card writer");
     }

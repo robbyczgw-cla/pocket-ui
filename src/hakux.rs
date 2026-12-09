@@ -7,9 +7,11 @@
 //!   HOME away, keeps every file of the game (HDD image, caches, saves, screenshots) under pocket-ui's data folder
 //!   (`<data>/hakux`, never in `roms/xbox`) and opens RetroArch's network commands on a port picked for this session.
 //! - Quit is RetroArch's own `QUIT` command; `standalone` falls back to signals and the process group.
-//! - The core's `.info` says whether it has save states (`savestate = "true"`); today it says false (the core
-//!   reports a serialize size of 0). Save, Load and the auto state of Quit appear by themselves once it says true
-//!   (`states_supported`, `standalone::Session::states`).
+//! - Save states are experimental and off by default: the Options row "Save states" (`STATES_KEY`, `states_for`) turns
+//!   them on for a game whose core has them (hakuX-lr 0.37 and later). The shipped `.info` keeps `savestate = "false"`;
+//!   for such a start `prepare` points RetroArch at a copy that says `true` (`info_with_states`), since RetroArch refuses
+//!   every state command of a core whose `.info` says false. Every Xbox state passes through `TRANSIT_SLOTS` and is only
+//!   renamed into place once the core said it was saved and the file checks out (`CoreLog`, `check_state_file`).
 
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
@@ -189,11 +191,8 @@ pub fn states_supported(info: &str) -> bool {
     })
 }
 
-/// The shipped core says it has save states.
-pub fn core_has_states() -> bool {
-    core_has_states_in(&Path::new(DIR).join(INFO_FILE))
-}
-
+/// An `.info` file on the card says the core has save states (`states_supported`), a missing or damaged one that it hasn't.
+#[cfg(test)]
 fn core_has_states_in(info: &Path) -> bool {
     std::fs::read_to_string(info).is_ok_and(|i| states_supported(&i))
 }
@@ -260,9 +259,14 @@ pub fn data_in(data_dir: &Path) -> PathBuf {
 
 /// The core's options at every start: hakuX's own defaults and the game's resolution (the core reads it once, before the
 /// console boots). RetroArch's menu is off, so nobody changes the others meanwhile.
+///
+/// The console's network cable stays out and its memory at the retail 64 MB: hakuX-lr (0.37 and later) refuses save
+/// states when the network is or was on since the game opened, or with 128/256 MB (`retro_serialize_size` in its
+/// `native/libretro/core.c`). Its own default is network on (Insignia and system link at once), which pocket-ui offers
+/// no way to set up (no dashboard, no RetroArch menu), so nothing a player uses is lost.
 pub fn core_options(p: &Picture) -> String {
     format!(
-        "hakux_render_scale = \"{}\"\nhakux_crop_overscan = \"enabled\"\nhakux_screen_format = \"normal\"\nhakux_language = \"english\"\nhakux_video_region = \"auto\"\n",
+        "hakux_render_scale = \"{}\"\nhakux_crop_overscan = \"enabled\"\nhakux_screen_format = \"normal\"\nhakux_language = \"english\"\nhakux_video_region = \"auto\"\nhakux_network = \"disabled\"\nhakux_console_ram = \"64\"\nhakux_ram_patch = \"disabled\"\n",
         p.render_scale
     )
 }
@@ -319,8 +323,9 @@ const NO_HOTKEYS: &[&str] = &[
 ];
 
 /// The appendconfig: what a hakuX game needs on top of ROCKNIX's `retroarch.cfg`. `data` is `data_in(..)`; `states_dir`
-/// is where RetroArch keeps save states, which only count once the core has them.
-pub fn appendconfig(data: &Path, states_dir: &Path, port: u16, picture: &Picture) -> String {
+/// is where RetroArch keeps save states, which only count once the core has them; `info_dir` holds the core's `.info`
+/// (`DIR`, or the copy with save states that `prepare` writes).
+pub fn appendconfig(data: &Path, states_dir: &Path, info_dir: &Path, port: u16, picture: &Picture) -> String {
     let d = |sub: &str| data.join(sub).display().to_string();
     let mut c = String::from("# Written by pocket-ui at every Xbox start (src/hakux.rs); changes here don't last.\n");
     let mut set = |k: &str, v: &str| c.push_str(&format!("{k} = \"{v}\"\n"));
@@ -360,7 +365,9 @@ pub fn appendconfig(data: &Path, states_dir: &Path, port: u16, picture: &Picture
     set("content_favorites_path", &d("favorites.lpl"));
     set("savestate_directory", &states_dir.display().to_string());
     set("libretro_directory", DIR);
-    set("libretro_info_path", DIR);
+    set("libretro_info_path", &info_dir.display().to_string());
+    // One small `.info` to read: no cache file of RetroArch's beside it that could outlive a change of the copy.
+    set("core_info_cache_enable", "false");
     set("savefiles_in_content_dir", "false");
     set("savestates_in_content_dir", "false");
     set("sort_savefiles_enable", "false");
@@ -379,6 +386,12 @@ pub fn appendconfig(data: &Path, states_dir: &Path, port: u16, picture: &Picture
     set("auto_shaders_enable", "false");
     set("savestate_auto_load", "false");
     set("savestate_auto_save", "false");
+    // hakuX-lr's states carry the game's cache drive (15 to 250+ MiB, its blobs already gzip'd): ROCKNIX's rzip on top
+    // only costs time on one core. pocket-ui writes each state's `<file>.png` preview itself (`slots`), the name
+    // RetroArch's thumbnail would take. Rewind asks for a state every frame; the core refuses that anyway.
+    set("savestate_file_compression", "false");
+    set("savestate_thumbnail_enable", "false");
+    set("rewind_enable", "false");
     set("cheevos_enable", "false");
     // Our pause menu does the pausing; RetroArch's own menu and hotkeys stay out of the way.
     set("menu_pause_libretro", "true");
@@ -407,6 +420,9 @@ fn free_port() -> u16 {
 pub struct Prepared {
     pub port: u16,
     pub config: PathBuf,
+    /// The game this start is for, and whether it has save states (`states_for`), decided once for the whole start.
+    pub rom: PathBuf,
+    pub states: bool,
 }
 
 static PREPARED: Mutex<Option<Prepared>> = Mutex::new(None);
@@ -414,21 +430,48 @@ static PREPARED: Mutex<Option<Prepared>> = Mutex::new(None);
 /// Makes the folders, the core options and the appendconfig for one start (before the process is spawned) and
 /// remembers the port. None when the files can't be written.
 pub fn prepare(data_dir: &Path, rom: &Path) -> Option<Prepared> {
+    // An earlier start's decision and port never stand for this one, also when this one can't be prepared.
+    if let Ok(mut p) = PREPARED.lock() {
+        *p = None;
+    }
     let data = data_in(data_dir);
     for sub in ["save", "system", "cache", "screenshots"] {
         std::fs::create_dir_all(data.join(sub)).ok()?;
     }
-    let picture = picture_at(Path::new(crate::emu_settings::SYSTEM_CFG), rom);
+    let cfg = std::fs::read_to_string(crate::emu_settings::SYSTEM_CFG).unwrap_or_default();
+    let file = rom.file_name().and_then(|f| f.to_str()).unwrap_or_default();
+    let picture = picture_of(&cfg, file);
     crate::fsutil::write_atomic(&data.join("core-options.cfg"), core_options(&picture).as_bytes()).ok()?;
+    // RetroArch ignores a savestate_directory that isn't there ("is not a directory, ignoring", seen on the Mini V2) and
+    // would write next to its own config instead. Not fatal: the game runs without states.
     let states_dir = crate::slots::states_dir().join("xbox");
+    let states_dir_there = std::fs::create_dir_all(&states_dir).is_ok();
+    let shipped = std::fs::read_to_string(Path::new(DIR).join(INFO_FILE)).unwrap_or_default();
+    let states = states_dir_there && states_in(&shipped, &cfg, file);
+    // The shipped `.info` stays as the bundle's checksums have it; a start with states gets a copy that says so.
+    let info_dir = if states && !states_supported(&shipped) {
+        let dir = data.join("info");
+        let written = std::fs::create_dir_all(&dir).is_ok()
+            && crate::fsutil::write_atomic(&dir.join(INFO_FILE), info_with_states(&shipped).as_bytes()).is_ok();
+        if !written {
+            println!("hakux: the core info for save states could not be written; this start has none");
+        }
+        written.then_some(dir)
+    } else {
+        None
+    };
+    let states = states && (info_dir.is_some() || states_supported(&shipped));
     let port = free_port();
     let config = data.join("pocket-ui.cfg");
-    crate::fsutil::write_atomic(&config, appendconfig(&data, &states_dir, port, &picture).as_bytes()).ok()?;
-    let p = Prepared { port, config };
+    let info_path = info_dir.unwrap_or_else(|| PathBuf::from(DIR));
+    crate::fsutil::write_atomic(&config, appendconfig(&data, &states_dir, &info_path, port, &picture).as_bytes()).ok()?;
+    println!("hakux: save states {}", if states { "on (experimental)" } else { "off" });
+    let p = Prepared { port, config, rom: rom.to_path_buf(), states };
     *PREPARED.lock().ok()? = Some(p.clone());
     Some(p)
 }
 
+#[cfg(test)]
 fn picture_at(cfg: &Path, rom: &Path) -> Picture {
     let text = std::fs::read_to_string(cfg).unwrap_or_default();
     picture_of(&text, rom.file_name().and_then(|f| f.to_str()).unwrap_or_default())
@@ -497,6 +540,219 @@ pub fn state_file(dir: &Path, base: &str, slot: i32) -> PathBuf {
         0 => format!("{base}.state"),
         n => format!("{base}.state{n}"),
     })
+}
+
+/// The slots every Xbox state passes through (`.state96`, `.state95`, in turn): RetroArch writes a state in place, and a
+/// 250 MiB write cut short (Quit's last resort, power, memory) would leave neither the old state nor the new one. The state
+/// is written there and renamed over its real name only once it is whole (`standalone::hakux_save`). Two in turn: a save
+/// that ran out of time may still be written by RetroArch later, and must never pass for the next one.
+pub const TRANSIT_SLOTS: [i32; 2] = [96, 95];
+
+/// system.cfg key of the Options row "Save states" (`emu_settings::XBOX`): `on` turns them on for this game
+/// (`xbox["<file>"].pocket_states`) or all Xbox games (`xbox.pocket_states`). Off by default: they are a beta of the core,
+/// tested by its authors on x86-64 only.
+pub const STATES_KEY: &str = "pocket_states";
+
+/// hakuX-lr's first version with save states.
+const STATES_SINCE: (u32, u32, u32) = (0, 37, 0);
+
+/// The player turned save states on for this game (or for all Xbox games).
+pub fn states_chosen(cfg: &str, file: &str) -> bool {
+    crate::emu_settings::es_get(cfg, "xbox", file, STATES_KEY).as_deref() == Some("on")
+}
+
+/// The core's version from its `.info` (`display_version = "0.38.0 (hakuX-lr)"`).
+fn info_version(info: &str) -> Option<(u32, u32, u32)> {
+    let v = info.lines().find_map(|l| {
+        let (k, v) = l.split_once('=')?;
+        (k.trim() == "display_version").then(|| v.trim().trim_matches('"').to_string())
+    })?;
+    let mut n = v.split_whitespace().next()?.split('.').map(|p| p.parse::<u32>().ok());
+    Some((n.next()??, n.next().flatten().unwrap_or(0), n.next().flatten().unwrap_or(0)))
+}
+
+/// The installed core can save states: its `.info` says so, or it is hakuX-lr 0.37 or later (whose states our `.info`
+/// keeps hidden until the player turns them on).
+pub fn core_can_states(info: &str) -> bool {
+    states_supported(info) || info_version(info).is_some_and(|v| v >= STATES_SINCE)
+}
+
+/// Whether a start of `file` has save states: the player turned them on, for a core that has them.
+fn states_in(info: &str, cfg: &str, file: &str) -> bool {
+    core_can_states(info) && states_chosen(cfg, file)
+}
+
+/// Whether the running start of `rom` has save states: what `prepare` decided for it (the whole start keeps it, whatever
+/// the Options page says meanwhile). A start `prepare` couldn't make ready has none.
+pub fn states_this_start(rom: &Path) -> bool {
+    PREPARED.lock().ok().and_then(|p| p.clone()).filter(|p| p.rom == rom).is_some_and(|p| p.states)
+}
+
+/// Whether a start of `rom` would have save states now: the core's `.info` and system.cfg as they are.
+pub fn states_for(rom: &Path) -> bool {
+    let info = std::fs::read_to_string(Path::new(DIR).join(INFO_FILE)).unwrap_or_default();
+    let cfg = std::fs::read_to_string(crate::emu_settings::SYSTEM_CFG).unwrap_or_default();
+    states_in(&info, &cfg, rom.file_name().and_then(|f| f.to_str()).unwrap_or_default())
+}
+
+/// The shipped `.info` with save states on, for RetroArch (it refuses every state command of a core whose `.info` says
+/// false). Only the two state keys change.
+pub fn info_with_states(info: &str) -> String {
+    let mut out = String::new();
+    for line in info.lines() {
+        let key = line.split_once('=').map(|(k, _)| k.trim());
+        match key {
+            Some("savestate") => out.push_str("savestate = \"true\""),
+            Some("savestate_features") => out.push_str("savestate_features = \"basic\""),
+            _ => out.push_str(line),
+        }
+        out.push('\n');
+    }
+    if !info.lines().any(|l| l.split_once('=').is_some_and(|(k, _)| k.trim() == "savestate")) {
+        out.push_str("savestate = \"true\"\nsavestate_features = \"basic\"\n");
+    }
+    out
+}
+
+/// What the core said about a save or a load (its lines on stderr, which RetroArch and pocket-ui share).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// `hakuX-lr: save state: 61.2 MiB of 61.2, … ms` / `hakuX-lr: load state: loaded in … ms`.
+    Done,
+    /// Refused or failed, with the core's words: the state on the card was not touched by it (a refused load leaves the
+    /// running game; a load that failed after its checks starts the game again from its disc).
+    Failed(String),
+}
+
+/// Whether a save or a load is being watched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Save,
+    Load,
+}
+
+/// One line of the core's: what it says about `act`, if anything.
+pub fn said(line: &str, act: Act) -> Option<Said> {
+    let rest = line.trim_end().strip_prefix("hakuX-lr: ")?;
+    match act {
+        Act::Save => {
+            if let Some(r) = rest.strip_prefix("save state: ") {
+                // "taken for its size" is RetroArch's size question, not the save; "not taken for its size" is retried by
+                // the save that follows, which says how it went.
+                if r.contains(" MiB of ") {
+                    return Some(Said::Done);
+                }
+                if r.starts_with("asked for every few frames") {
+                    return Some(Said::Failed(r.to_string()));
+                }
+                return None;
+            }
+            rest.strip_prefix("Save state: ").map(|r| Said::Failed(r.to_string()))
+        }
+        Act::Load => {
+            if let Some(r) = rest.strip_prefix("load state: ") {
+                // The core also reports its steps on the way ("the core stopped in 150 ms", "no watchdog over the stop"):
+                // only "loaded", a load that gave up ("The game starts again.") or a process that ends decide.
+                return if r.starts_with("loaded in ") {
+                    Some(Said::Done)
+                } else if r.contains("The game starts again.") || r.contains("ending the process") {
+                    Some(Said::Failed(r.to_string()))
+                } else {
+                    None
+                };
+            }
+            rest.strip_prefix("Load state: ").map(|r| Said::Failed(r.to_string()))
+        }
+    }
+}
+
+/// Where pocket-ui's stderr goes, and with it RetroArch's and the core's (`deploy/run-pocket-ui.sh`).
+fn log_path() -> PathBuf {
+    std::env::var_os("POCKETUI_LOG").map_or_else(|| PathBuf::from("/var/log/pocket-ui.log"), PathBuf::from)
+}
+
+/// The log from a mark on: reads only what was added since the last look.
+pub struct CoreLog {
+    path: PathBuf,
+    at: u64,
+    partial: Vec<u8>,
+    /// The log was there at the mark: then only the core's words confirm, also while the file can't be read for a moment.
+    there: bool,
+}
+
+impl CoreLog {
+    /// From the end of the log as it is now.
+    pub fn mark() -> CoreLog {
+        CoreLog::mark_at(&log_path())
+    }
+
+    pub fn mark_at(path: &Path) -> CoreLog {
+        // Readable means it opens: metadata alone can be there for a file pocket-ui may not read.
+        let len = std::fs::File::open(path).and_then(|f| f.metadata()).ok().filter(|m| m.is_file()).map(|m| m.len());
+        CoreLog { path: path.to_path_buf(), at: len.unwrap_or(0), partial: Vec::new(), there: len.is_some() }
+    }
+
+    /// The log was a file pocket-ui could read at the mark (on a device it is; a test run without it has none to wait for).
+    pub fn readable(&self) -> bool {
+        self.there
+    }
+
+    /// What the core has said about `act` since the mark (or the last look), if anything. The launcher may start the log
+    /// anew: then it is read from its start.
+    pub fn look(&mut self, act: Act) -> Option<Said> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(&self.path).ok()?;
+        let len = f.metadata().ok()?.len();
+        if len < self.at {
+            self.at = 0;
+            self.partial.clear();
+        }
+        f.seek(SeekFrom::Start(self.at)).ok()?;
+        let mut new = Vec::new();
+        // The core's own traces can be several MB a minute: a look reads at most 8 MiB, the next one the rest.
+        let n = f.take(8 << 20).read_to_end(&mut new).ok()?;
+        self.at += n as u64;
+        self.partial.extend_from_slice(&new);
+        let end = self.partial.iter().rposition(|b| *b == b'\n')?;
+        let lines: Vec<u8> = self.partial.drain(..=end).collect();
+        String::from_utf8_lossy(&lines).lines().find_map(|l| said(l, act))
+    }
+}
+
+/// Checks a state file RetroArch wrote for hakuX without reading it whole: `RASTATE` version 1, a `MEM ` block that
+/// holds a hakuX-lr state (`HXLR` version 1, its own length inside the block, at least one file), the `END ` block right
+/// after it, and nothing missing at the end. Err says what is wrong.
+pub fn check_state_file(path: &Path) -> Result<u64, &'static str> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).map_err(|_| "can't be opened")?;
+    let size = f.metadata().map_err(|_| "can't be read")?.len();
+    let mut head = [0u8; 36];
+    f.read_exact(&mut head).map_err(|_| "too short")?;
+    if &head[..7] != b"RASTATE" || head[7] != 1 {
+        return Err("not a RetroArch state");
+    }
+    if &head[8..12] != b"MEM " {
+        return Err("no core block first");
+    }
+    let mem = u64::from(u32::from_le_bytes([head[12], head[13], head[14], head[15]]));
+    if &head[16..20] != b"HXLR" || u32::from_le_bytes([head[20], head[21], head[22], head[23]]) != 1 {
+        return Err("not a hakuX-lr state");
+    }
+    let inner = u64::from_le_bytes(head[24..32].try_into().map_err(|_| "too short")?);
+    let files = u32::from_le_bytes([head[32], head[33], head[34], head[35]]);
+    if inner < 4 || 16u64.checked_add(inner).is_none_or(|end| end > mem) || files == 0 {
+        return Err("the core's part is cut short");
+    }
+    let end_at = 16 + mem.div_ceil(8) * 8;
+    if size != end_at + 8 {
+        return Err("its length doesn't add up");
+    }
+    let mut end = [0u8; 8];
+    f.seek(SeekFrom::Start(end_at)).and_then(|_| f.read_exact(&mut end)).map_err(|_| "cut short")?;
+    if &end != b"END \0\0\0\0" {
+        return Err("no end block");
+    }
+    Ok(size)
 }
 
 #[cfg(test)]
@@ -613,6 +869,14 @@ mod tests {
             assert!(!picture.render_scale.is_empty());
             if label == "valid" { assert_eq!(picture.render_scale, "3"); assert_eq!(picture.scaling, Scaling::Integer); }
         }
+        // Save states: only a whole `on` turns them on; a damaged or missing system.cfg leaves them off.
+        let shipped = include_str!("../deploy/hakux/hakux_libretro.info");
+        for (label, bytes) in crate::file_faults::faults(b"xbox.pocket_states=on\n") {
+            let _ = std::fs::remove_file(&cfg);
+            if let Some(bytes) = bytes { std::fs::write(&cfg, bytes).unwrap(); }
+            let on = states_in(shipped, &std::fs::read_to_string(&cfg).unwrap_or_default(), "Rule.iso");
+            if label == "valid" { assert!(on); }
+        }
     }
 
     const INFO_NO: &str = "display_name = \"Microsoft - Xbox (hakuX)\"\nsavestate = \"false\"\nsavestate_features = \"null\"\n";
@@ -632,7 +896,7 @@ mod tests {
     #[test]
     fn appendconfig_keeps_the_game_out_of_the_roms_and_off_the_ra_menu() {
         let data = Path::new("/storage/.config/pocket-ui/hakux");
-        let c = appendconfig(data, Path::new("/storage/roms/savestates/xbox"), 41234, &Picture::default());
+        let c = appendconfig(data, Path::new("/storage/roms/savestates/xbox"), Path::new(DIR), 41234, &Picture::default());
         assert!(!c.contains("/storage/roms/xbox"), "nothing is written into the ROM folder");
         for (k, v) in [
             ("video_driver", "vulkan"),
@@ -651,6 +915,9 @@ mod tests {
             ("input_menu_toggle_btn", "nul"),
             ("input_exit_emulator_btn", "nul"),
             ("savestate_auto_save", "false"),
+            ("savestate_file_compression", "false"),
+            ("savestate_thumbnail_enable", "false"),
+            ("rewind_enable", "false"),
         ] {
             assert!(c.lines().any(|l| l == format!("{k} = \"{v}\"")), "{k} = {v} in:\n{c}");
         }
@@ -675,6 +942,160 @@ mod tests {
         assert_eq!(picture_of(&format!("xbox.{RESOLUTION_KEY}=9\nxbox.{SCALING_KEY}=weird\n"), file), Picture::default(), "nonsense is the default");
     }
 
+    /// Save states are the player's choice (the Options row, off by default), for a core that has them: a game nobody set
+    /// has none, `on` for the game or for all Xbox games turns them on, and an older core (before 0.37) never gets them.
+    #[test]
+    fn xbox_save_states_are_off_until_the_player_turns_them_on() {
+        let shipped = include_str!("../deploy/hakux/hakux_libretro.info");
+        let file = "Jade Empire (USA).iso";
+        assert!(core_can_states(shipped), "the shipped core (0.38) has states");
+        assert!(!states_in(shipped, "", file), "off by default");
+        assert!(!states_in(shipped, &format!("xbox.{STATES_KEY}=off\n"), file));
+        assert!(states_in(shipped, &format!("xbox.{STATES_KEY}=on\n"), file), "on for every Xbox game");
+        let one = format!("xbox[\"{file}\"].{STATES_KEY}=on\n");
+        assert!(states_in(shipped, &one, file), "on for this game");
+        assert!(!states_in(shipped, &one, "Halo (USA).iso"), "another game keeps them off");
+        let old = shipped.replace("0.38.0 (hakuX-lr)", "0.36.2 (hakuX-lr)");
+        assert!(!core_can_states(&old) && !states_in(&old, &format!("xbox.{STATES_KEY}=on\n"), file), "a core without states");
+        assert!(core_can_states(&shipped.replace("0.38.0", "1.2.0")), "later cores keep them");
+        // The Options row writes exactly what is read here.
+        let row = crate::emu_settings::XBOX.settings.iter().find(|s| s.name == "Save states").expect("the Xbox row");
+        assert_eq!(row.choices.iter().map(|c| c.stored).collect::<Vec<_>>(), ["off", "on"], "Off first: the default");
+    }
+
+    /// RetroArch refuses every state command for a core whose `.info` says `savestate = "false"`; the copy for a start with
+    /// states says true and changes nothing else.
+    #[test]
+    fn the_info_copy_turns_on_only_the_state_keys() {
+        let shipped = include_str!("../deploy/hakux/hakux_libretro.info");
+        let copy = info_with_states(shipped);
+        assert!(states_supported(&copy) && !states_supported(shipped));
+        let changed: Vec<(&str, &str)> = shipped.lines().zip(copy.lines()).filter(|(a, b)| a != b).collect();
+        assert_eq!(changed, [("savestate = \"false\"", "savestate = \"true\""), ("savestate_features = \"null\"", "savestate_features = \"basic\"")]);
+        assert_eq!(shipped.lines().count(), copy.lines().count());
+        let c = appendconfig(Path::new("/d"), Path::new("/s"), Path::new("/d/info"), 1, &Picture::default());
+        assert!(c.lines().any(|l| l == "libretro_info_path = \"/d/info\""), "{c}");
+        assert!(c.lines().any(|l| l == "core_info_cache_enable = \"false\""), "{c}");
+        assert!(c.lines().any(|l| l == format!("libretro_directory = \"{DIR}\"")), "the core itself stays where it is: {c}");
+    }
+
+    /// The core's own lines decide a save and a load (hakuX-lr 0.38's `native/libretro/core.c`): RetroArch's replies are the
+    /// same whether it worked or not, and its size question is no save.
+    #[test]
+    fn the_cores_lines_decide_a_save_and_a_load() {
+        let save = |l: &str| said(l, Act::Save);
+        let load = |l: &str| said(l, Act::Load);
+        assert_eq!(save("hakuX-lr: save state: taken for its size, 61.2 MiB, in 10123 ms"), None);
+        assert_eq!(save("hakuX-lr: save state: 61.2 MiB of 61.2, taken with its size; handed over in 52 ms"), Some(Said::Done));
+        assert_eq!(save("hakuX-lr: save state: 30.0 MiB of 30.0, in 9800 ms\n"), Some(Said::Done));
+        assert!(matches!(save("hakuX-lr: Save state: refused, the console's network is or was on for this content"), Some(Said::Failed(_))));
+        assert!(matches!(save("hakuX-lr: Save state: save states need the console's standard 64 MiB (the Console Memory option)"), Some(Said::Failed(_))));
+        assert!(matches!(save("hakuX-lr: save state: asked for every few frames (rewind, run-ahead or netplay): refused until that stops"), Some(Said::Failed(_))));
+        assert_eq!(save("hakuX-lr: save state: not taken for its size: its files can't be read"), None, "the save that follows says");
+        assert_eq!(save("hakuX-lr: load state: loaded in 15200 ms"), None, "a load is no save");
+        assert_eq!(load("hakuX-lr: load state: loaded in 15200 ms"), Some(Said::Done));
+        assert!(matches!(load("hakuX-lr: load state: The state did not load. The game starts again."), Some(Said::Failed(_))));
+        assert!(matches!(load("hakuX-lr: Load state: the save state is cut short"), Some(Said::Failed(_))));
+        assert_eq!(load("hakuX-lr-native: ke: console clock 2026-12-05 20:40:54 UTC"), None);
+        assert_eq!(load("standalone: load Auto: Watched(Held)"), None);
+        // A Continue on the Mini V2 (hakuX-lr 0.38): the core's step line comes before "loaded" and decides nothing.
+        assert_eq!(load("hakuX-lr: load state: the core stopped in 150 ms"), None);
+        assert_eq!(load("hakuX-lr: load state: no watchdog over the stop: Resource temporarily unavailable"), None);
+        assert!(matches!(load("hakuX-lr: load state: the core did not stop in 8000 ms (load state): ending the process"), Some(Said::Failed(_))));
+        // After a load that gave up, the core starts the game again; that step's line follows the deciding one.
+        assert_eq!(load("hakuX-lr: load state failed: the core stopped in 90 ms"), None);
+    }
+
+    /// The log is read from the mark on, a line only once it is whole, and from its start again after the launcher began it
+    /// anew.
+    #[test]
+    fn the_core_log_is_read_from_the_mark_line_by_line() {
+        use std::io::Write;
+        let d = crate::testutil::TestDir::new("hakux-corelog");
+        std::fs::create_dir_all(&*d).unwrap();
+        let path = d.join("pocket-ui.log");
+        std::fs::write(&path, "hakuX-lr: save state: 1.0 MiB of 1.0, in 5 ms\n").unwrap();
+        let mut log = CoreLog::mark_at(&path);
+        assert!(log.readable());
+        assert_eq!(log.look(Act::Save), None, "what was there before the mark doesn't count");
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(b"hakuX-lr-native: a trace\nhakuX-lr: save state: 2.0 MiB of 2").unwrap();
+        assert_eq!(log.look(Act::Save), None, "half a line isn't read yet");
+        f.write_all(b".0, in 7 ms\n").unwrap();
+        assert_eq!(log.look(Act::Save), Some(Said::Done));
+        assert_eq!(log.look(Act::Save), None, "read once");
+        std::fs::write(&path, "hakuX-lr: load state: loaded in 3 ms\n").unwrap();
+        assert_eq!(log.look(Act::Load), Some(Said::Done), "a log started anew is read from its start");
+        assert!(!CoreLog::mark_at(&d.join("none.log")).readable());
+        // A whole Continue as the Mini V2 logged it: RetroArch's size question, the core's stop, then "loaded".
+        let mut log = CoreLog::mark_at(&path);
+        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        f.write_all(b"hakuX-lr: save state: taken for its size, 11.9 MiB, in 781 ms\nhakuX-lr: save state: 11.9 MiB of 11.9, taken with its size; handed over in 10 ms\nhakuX-lr: load state: the core stopped in 150 ms\n").unwrap();
+        assert_eq!(log.look(Act::Load), None, "on its way");
+        f.write_all(b"hakuX-lr-native: vm: guest base 0xfffe6bff0000, RAM 64 MiB\nhakuX-lr: load state: loaded in 1380 ms\n").unwrap();
+        assert_eq!(log.look(Act::Load), Some(Said::Done));
+    }
+
+    /// A state file as RetroArch 1.22 writes it for hakuX-lr: `RASTATE1`, `MEM ` + the core's `HXLR` buffer (padded to 8),
+    /// `END `.
+    fn state_bytes(files: u32, inner_len: u64, mem_len: u32) -> Vec<u8> {
+        let mut v = b"RASTATE\x01MEM ".to_vec();
+        v.extend_from_slice(&mem_len.to_le_bytes());
+        let mut mem = b"HXLR".to_vec();
+        mem.extend_from_slice(&1u32.to_le_bytes());
+        mem.extend_from_slice(&inner_len.to_le_bytes());
+        mem.extend_from_slice(&files.to_le_bytes());
+        mem.resize(mem_len as usize, 0x5a);
+        v.extend_from_slice(&mem);
+        v.resize(16 + (mem_len as usize).div_ceil(8) * 8, 0);
+        v.extend_from_slice(b"END \0\0\0\0");
+        v
+    }
+
+    #[test]
+    fn a_state_file_is_checked_without_reading_it_whole() {
+        let d = crate::testutil::TestDir::new("hakux-statefile");
+        std::fs::create_dir_all(&*d).unwrap();
+        let p = d.join("Jade Empire (USA).state96");
+        let good = state_bytes(3, 1000, 1021);
+        std::fs::write(&p, &good).unwrap();
+        assert_eq!(check_state_file(&p), Ok(good.len() as u64));
+        let bad = |bytes: &[u8]| {
+            std::fs::write(&p, bytes).unwrap();
+            check_state_file(&p)
+        };
+        assert!(bad(&good[..good.len() - 8]).is_err(), "cut before its end block");
+        assert!(bad(&good[..good.len() / 2]).is_err(), "cut in half");
+        assert!(bad(&[&good[..], b"x"].concat()).is_err(), "more than it says");
+        assert!(bad(&state_bytes(0, 1000, 1021)).is_err(), "no files");
+        assert!(bad(&state_bytes(3, 2000, 1021)).is_err(), "the core's part longer than its block");
+        assert!(bad(&state_bytes(3, u64::MAX, 1021)).is_err(), "a length that would wrap around");
+        let mut other = good.clone();
+        other[16..20].copy_from_slice(b"XXXX");
+        assert!(bad(&other).is_err(), "another core's state");
+        let mut compressed = good.clone();
+        compressed[..8].copy_from_slice(b"#RZIPv1#");
+        assert!(bad(&compressed).is_err(), "RetroArch's compressed state");
+        assert!(bad(b"").is_err());
+    }
+
+    /// hakuX-lr refuses save states with the network on (its default) or more than 64 MB; a start that forgot either would
+    /// show Save in the menu and fail every time.
+    #[test]
+    fn core_options_meet_the_cores_save_state_rules() {
+        for p in [Picture::default(), Picture { render_scale: "2".into(), scaling: Scaling::Fullscreen }] {
+            let c = core_options(&p);
+            for (k, v) in [("hakux_network", "disabled"), ("hakux_console_ram", "64"), ("hakux_ram_patch", "disabled")] {
+                assert!(c.lines().any(|l| l == format!("{k} = \"{v}\"")), "{k} = {v} in:\n{c}");
+            }
+            let mut keys: Vec<&str> = c.lines().filter_map(|l| l.split(" = ").next()).collect();
+            let n = keys.len();
+            keys.sort();
+            keys.dedup();
+            assert_eq!(keys.len(), n, "every option once:\n{c}");
+        }
+    }
+
     #[test]
     fn resolution_and_scaling_reach_the_core_and_retroarch() {
         let data = Path::new("/d");
@@ -683,11 +1104,11 @@ mod tests {
         let two = Picture { render_scale: "2".into(), scaling: Scaling::Fullscreen };
         assert!(core_options(&two).contains("hakux_render_scale = \"2\""));
         assert!(core_options(&Picture::default()).contains("hakux_render_scale = \"1\""));
-        let full = appendconfig(data, states, 1, &two);
+        let full = appendconfig(data, states, Path::new(DIR), 1, &two);
         assert!(has(&full, "aspect_ratio_index", "24") && has(&full, "video_scale_integer", "false"), "Fullscreen is RetroArch's Full");
-        let aspect = appendconfig(data, states, 1, &Picture::default());
+        let aspect = appendconfig(data, states, Path::new(DIR), 1, &Picture::default());
         assert!(has(&aspect, "aspect_ratio_index", "22") && has(&aspect, "video_scale_integer", "false"), "Aspect is what the core reports");
-        let int = appendconfig(data, states, 1, &Picture { scaling: Scaling::Integer, ..Picture::default() });
+        let int = appendconfig(data, states, Path::new(DIR), 1, &Picture { scaling: Scaling::Integer, ..Picture::default() });
         assert!(has(&int, "aspect_ratio_index", "22") && has(&int, "video_scale_integer", "true"));
     }
 

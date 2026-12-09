@@ -34,6 +34,10 @@ English is the source and the default language. It follows a few rules, so the G
   ab", "Wähl dein Netzwerk".
 - Button names stay as printed on the Pocket: A, B, X, Y, L1, R1, L2, R2, SELECT, START, HOME. The D-pad's
   directions are words: Links/Rechts, Hoch/Runter.
+- Write the pause key as HOME in every language. When the app paints a line, it shows the name printed on the
+  handheld's own key instead (MENU on the Brick and the H700s, FN on the R36S, F or R3 on the RK3566s;
+  `i18n::pause_key_text`, `device::pause_key_for`). A line that already names MENU or FN (one that compares handhelds)
+  is shown as written.
 - Typography: „deutsche Anführungszeichen“, an ellipsis after a space ("Wird geladen …"), a decimal comma only in
   sentences written out (numbers the code formats keep their point).
 
@@ -402,6 +406,7 @@ title belongs to the library's data, not to this table).
 | Motion: Full, Reduced, Off | Mouvement : Complet, Réduit, Désactivé | |
 | Shelf, Easy, Split, Cards, Cabinet (the looks) | Étagère, Easy, Divisé, Fiches, Vitrine | the same name in every string (`i18n_look_names`) |
 | Cocoa, Pea (Retro's colours) | Cacao, Pois | |
+| Theme (Settings → Look → Theme) | Thème | |
 | Language | Langue | |
 | Playing (the category, the game status) | En jeu | one word for both |
 | Button layout | Disposition des boutons | |
@@ -505,6 +510,7 @@ already lists one). Names kept in `keep.txt` come out unchanged.
 | Appearance: Dark, Light, Automatic | Tema: Scuro, Chiaro, Automatico | two different words, as the English has two (Look vs Appearance) |
 | Look & feel | Aspetto e stile | |
 | Style (Retro, Barlow…), Colours, Cocoa, Pea | Stile, Colori, Cacao, Pisello | |
+| Theme (Settings → Look → Theme: colours or a whole era room) | Ambiente | not "Tema", which is Appearance; not "Aspetto" (Look) |
 | Layout | Disposizione | |
 | Shelf, Easy, Split, Cards, Cabinet (the looks) | Scaffale, Easy, Diviso, Schede, Vetrina | the same name in every string (`i18n_look_names`) |
 | Motion: Full, Reduced, Off | Movimento: Completo, Ridotto, Spento | masculine, agreeing with "Movimento" (the battery's "Full in {t}" stays "Piena tra") |

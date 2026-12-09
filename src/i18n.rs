@@ -1147,6 +1147,47 @@ pub fn keep_name(name: &str) -> Cow<'_, str> {
     if name.contains("Pocket") { Cow::Owned(name.replace("Pocket", "\u{200b}Pocket")) } else { Cow::Borrowed(name) }
 }
 
+/// `s` painted exactly as the player typed it, in every language, though its words are the table's too: a shelf the
+/// player named "Racing" stays "Racing" in German. It starts with `NAME_MARK` and every word does, so no table entry,
+/// pattern or device word ("HOME" on the Brick) matches any of it (`is_as_typed`), without teaching the whole interface
+/// that the word is a name (`learn_names` would keep the Lens's own "Racing" English too). Zero-width marks: the line
+/// looks and measures the same.
+pub fn as_typed(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    out.push(NAME_MARK);
+    for (start, c) in word_starts(s) {
+        if start && !out.ends_with(NAME_MARK) {
+            out.push(NAME_MARK);
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A line made by `as_typed`: it starts with `NAME_MARK` and so does every word in it.
+pub fn is_as_typed(s: &str) -> bool {
+    if !s.starts_with(NAME_MARK) {
+        return false;
+    }
+    let mut before = NAME_MARK;
+    word_starts(s).all(|(start, c)| {
+        let marked = !start || before == NAME_MARK;
+        before = c;
+        marked
+    })
+}
+
+/// The letters of `s`, each with whether a word starts with it (a letter or digit after anything but a letter, digit,
+/// mark or apostrophe: "Don't" is one word).
+fn word_starts(s: &str) -> impl Iterator<Item = (bool, char)> + '_ {
+    let mut after_word = false;
+    s.chars().map(move |c| {
+        let start = !after_word && c.is_alphanumeric();
+        after_word = c.is_alphanumeric() || c == NAME_MARK || c == '\'' || c == '’';
+        (start, c)
+    })
+}
+
 /// `s` was learned as a name.
 pub fn is_name(s: &str) -> bool {
     // Also with a name's mark in it (`keep_name`): "Dr. Pocket" stays one value in a RomM line.
@@ -1233,13 +1274,18 @@ pub const SYNC_LINES: &[&str] = &[
 ];
 
 /// Printed button names follow the hardware, after translation and before measuring/wrapping. Names of games
-/// bypass this in the caller; raw manual prose uses it too. Other devices keep their HOME key.
+/// bypass this in the caller; raw manual prose uses it too. HOME becomes the name of this handheld's pause key
+/// (`device::pause_key`: MENU on the H700s, FN on the R36S, F or R3 on the RK3566s; the Brick's own words in `brick_text`).
 pub fn device_text(text: Tr<'_>) -> Tr<'_> {
     device_text_for("", text)
 }
 
 /// `device_text` for the line `s` as the code has it (English): Pocket Sync's lines keep their "Pocket" (`brick_line`).
 pub fn device_text_for<'a>(s: &str, text: Tr<'a>) -> Tr<'a> {
+    // What the player typed keeps its words on every device (`as_typed`).
+    if is_as_typed(s) {
+        return text;
+    }
     #[cfg(feature = "brick")]
     if matches!(crate::device::current().model, Some(crate::device::Model::Brick(_)))
         && (text.contains("HOME") || text.contains("Pocket") || FANLESS_NAMES.iter().any(|(long, _)| text.contains(long)))
@@ -1248,23 +1294,85 @@ pub fn device_text_for<'a>(s: &str, text: Tr<'a>) -> Tr<'a> {
     }
     #[cfg(not(feature = "brick"))]
     let _ = s;
-    if crate::device::no_fan() && FANLESS_NAMES.iter().any(|(long, _)| text.contains(long)) {
-        return Tr::Shared(Arc::from(fanless_text(&text)));
+    let key = pause_key_text(&text, crate::device::pause_key());
+    let fan = crate::device::no_fan() && FANLESS_NAMES.iter().any(|(long, _)| text.contains(long));
+    match (key, fan) {
+        (Some(t), true) => Tr::Shared(Arc::from(fanless_text(&t))),
+        (Some(t), false) => Tr::Shared(Arc::from(t)),
+        (None, true) => Tr::Shared(Arc::from(fanless_text(&text))),
+        (None, false) => text,
     }
-    text
+}
+
+/// `text` with HOME as `key`, the name printed on this handheld's pause key (`device::pause_key`); None where nothing
+/// changes: the key is HOME, the line has no HOME, or it already names another handheld's key (MENU, FN: "MENU on Brick
+/// and H700, FN on R36S"), which reads right as written and wrong with every HOME swapped. Hint bars, the Tour and Options
+/// then name the key the "Your 4 buttons" card names (the H700's bar said "HOME Quick settings" under a card that said MENU).
+pub fn pause_key_text(text: &str, key: &str) -> Option<String> {
+    (key != "HOME" && has_word(text, "HOME") && !names_pause_keys(text)).then(|| replace_word(text, "HOME", key))
+}
+
+/// `text` names another handheld's pause key (MENU, FN): a line that compares handhelds, whose HOME means the HOME key
+/// (`pause_key_text` leaves it; the manual marks such a paragraph's HOME with `NAME_MARK`, as it paints it in pieces).
+pub fn names_pause_keys(text: &str) -> bool {
+    ["MENU", "FN"].iter().any(|w| has_word(text, w))
+}
+
+/// `w` stands in `s` as a word of its own (not inside "HOMEPAGE" or "XFN"), without `NAME_MARK` before it.
+fn has_word(s: &str, w: &str) -> bool {
+    s.match_indices(w).any(|(i, _)| word_at(s, i, w.len()))
+}
+
+/// Whether the `len` bytes at `i` in `s` are a word of their own: no ASCII letter or digit right before or after them
+/// (Korean puts its particle right after the key: "HOME을 누르세요"), and no `NAME_MARK` before them (a HOME that means
+/// the HOME key itself: another controller's, the manual's comparisons).
+fn word_at(s: &str, i: usize, len: usize) -> bool {
+    let before = s[..i].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric() && c != NAME_MARK);
+    let after = s[i + len..].chars().next().is_none_or(|c| !c.is_ascii_alphanumeric());
+    before && after
+}
+
+/// `s` with each `from` that is a word of its own as `to`.
+fn replace_word(s: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut last = 0;
+    for (i, _) in s.match_indices(from) {
+        if word_at(s, i, from.len()) {
+            out.push_str(&s[last..i]);
+            out.push_str(to);
+            last = i + from.len();
+        }
+    }
+    out.push_str(&s[last..]);
+    out
 }
 
 /// What the line `s` (as the code has it, in English) says on the Brick, from its translation: `brick_text`, but Pocket
 /// Sync's lines keep "Pocket" (`sync_line`).
 #[cfg(feature = "brick")]
 pub fn brick_line(s: &str, translated: &str) -> String {
-    if sync_line(s) { fanless_text(&translated.replace("HOME", "MENU")) } else { brick_text(translated) }
+    if sync_line(s) { fanless_text(&menu_for_home(translated)) } else { brick_text(translated) }
 }
 
 /// What a line says on the Brick: MENU for HOME, Brick for the handheld's "Pocket" (`brick_words`), its page names.
 #[cfg(feature = "brick")]
 pub fn brick_text(s: &str) -> String {
-    fanless_text(&brick_words(&s.replace("HOME", "MENU")))
+    fanless_text(&brick_words(&menu_for_home(s)))
+}
+
+/// `s` with the Brick's MENU for HOME, but not in what the player typed (a word `as_typed` marked).
+#[cfg(feature = "brick")]
+fn menu_for_home(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find("HOME") {
+        out.push_str(&rest[..at]);
+        let typed = out.trim_end_matches(|c: char| c.is_alphanumeric() || c == '\'' || c == '’').ends_with(NAME_MARK);
+        out.push_str(if typed { "HOME" } else { "MENU" });
+        rest = &rest[at + "HOME".len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A line on a handheld without a fan of ours (`device::no_fan`): the page and the pause menu's group by their names there.
@@ -1592,8 +1700,75 @@ pub fn note_overflow(english: &str) {
 
 #[cfg(test)]
 mod tests {
+
+    /// What the player typed keeps its words: every word marked, also after a leading quote, and only such lines count
+    /// as typed (a name's "Pocket" mark alone does not keep the rest of its line from the device's words).
+    #[test]
+    fn typed_lines_are_marked_word_by_word() {
+        for s in ["Racing", "HOME", "'Pocket'", "Don't stop", "Racing · Couch co-op", "PS2 or SNES", "日本語 2", "", "  Racing  "] {
+            let typed = as_typed(s);
+            assert_eq!(typed.replace(NAME_MARK, ""), s);
+            assert!(is_as_typed(&typed), "{s:?} → {typed:?}");
+            assert_eq!(as_typed(&typed).replace(NAME_MARK, ""), s, "marking twice changes nothing seen");
+        }
+        assert_eq!(as_typed("Don't stop"), "\u{200b}Don't \u{200b}stop");
+        for s in ["Racing", "Pocket Monsters", "x \u{200b}Racing"] {
+            assert!(!is_as_typed(s), "{s:?}");
+        }
+        assert!(!is_as_typed(&keep_name("Pocket Monsters")));
+    }
+
+    /// On the Brick HOME reads MENU, except in what the player typed, also with our words after it (a smart shelf's
+    /// title with its order: "HOME · last played first").
+    #[cfg(feature = "brick")]
+    #[test]
+    fn the_brick_keeps_a_typed_home() {
+        let typed = format!("{} · last played first", as_typed("HOME"));
+        assert_eq!(brick_text(&typed).replace(NAME_MARK, ""), "HOME · last played first");
+        assert_eq!(brick_text("Hold HOME"), "Hold MENU");
+        let inside = format!("{} · last played first", as_typed("MYHOME"));
+        assert_eq!(brick_text(&inside).replace(NAME_MARK, ""), "MYHOME · last played first");
+        assert_eq!(brick_line("Hold HOME", "HOME gedrückt halten"), "MENU gedrückt halten");
+    }
     use super::*;
     use std::collections::BTreeSet;
+
+    /// Every painted line names this handheld's pause key where it says HOME (an RG35XX's shelf said "HOME Quick settings"
+    /// under a "Your 4 buttons" card that said MENU), in every language, and leaves alone the lines that already name
+    /// several handhelds' keys and HOME inside another word.
+    #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+    #[test]
+    fn home_becomes_the_pause_key_printed_on_the_handheld() {
+        use crate::device::{from_override, pause_key_for};
+        for (device, key) in [("rg35xx-plus", "MENU"), ("rgcubexx", "MENU"), ("r36s", "FN"), ("rg353v", "F"), ("rgb30", "R3")] {
+            let key_here = pause_key_for(from_override(device).model);
+            assert_eq!(key_here, key, "{device}");
+            assert_eq!(pause_key_text("HOME", key_here).as_deref(), Some(key), "{device}: the hint bar's key");
+            assert_eq!(pause_key_text("HOME + R1 saves to the slot chosen in the menu.", key_here), Some(format!("{key} + R1 saves to the slot chosen in the menu.")), "{device}");
+            let de = Lang::De.table().and_then(|t| t.translate("HOME + R1 saves to the slot chosen in the menu.")).map(Cow::into_owned).unwrap();
+            assert_eq!(pause_key_text(&de, key_here), Some(de.replace("HOME", key)), "{device}: German keeps HOME literal, so it follows too");
+            assert_eq!(pause_key_text("Tap HOME alone: this menu. HOMEPAGE stays.", key_here), Some(format!("Tap {key} alone: this menu. HOMEPAGE stays.")));
+            // Lines that compare the handhelds read right as written (the quick manual's device differences).
+            for line in ["Tap **HOME** (**MENU** on Brick and H700, **FN** on R36S, **HOME** or **Back** on Android) to pause:",
+                "Press HOME (MENU on TrimUI) in any running port for the pause menu."] {
+                assert_eq!(pause_key_text(line, key_here), None, "{device}: {line}");
+            }
+        }
+        // HOME where the key is printed HOME: nothing changes (the Retroids, AYN, Android's handheld view).
+        for device in ["miniv2", "rp5", "odin2mini"] {
+            assert_eq!(pause_key_text("HOME Quick settings", pause_key_for(from_override(device).model)), None, "{device}");
+        }
+        assert_eq!(pause_key_text("No key here.", "MENU"), None);
+        // Korean puts its particle right after the key; CJK has no spaces round it.
+        let ko = Lang::Ko.table().and_then(|t| t.translate("In a game, HOME opens the menu: save, load, quit.")).map(Cow::into_owned).unwrap();
+        assert!(ko.contains("HOME을"), "{ko}");
+        assert_eq!(pause_key_text(&ko, "MENU"), Some(ko.replace("HOME", "MENU")), "{ko}");
+        assert_eq!(pause_key_text("HOME을 누르세요.", "FN").as_deref(), Some("FN을 누르세요."));
+        assert_eq!(pause_key_text("按HOME键", "R3").as_deref(), Some("按R3键"));
+        // A HOME marked as the key itself (another controller's, a comparison the manual paints in pieces) stays.
+        assert_eq!(pause_key_text(&format!("{NAME_MARK}HOME"), "MENU"), None);
+        assert_eq!(pause_key_text(&format!("Tap HOME, {NAME_MARK}HOME on a pad."), "FN").as_deref(), Some(format!("Tap FN, {NAME_MARK}HOME on a pad.").as_str()));
+    }
 
     fn table(src: &'static str) -> Table {
         let (t, errors) = Table::parse(src);

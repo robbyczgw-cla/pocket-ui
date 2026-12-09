@@ -114,12 +114,10 @@ game on the shelf and the box's back don't depend on it.
 
 ![Where was I?: last played 3 weeks ago, where you are in the game ("Crono Lv. 24 · game clock 11:38") and your note, over the game](pictures/where-was-i.webp)
 
-## On an Android phone
+## On Android
 
-It works the same way on your phone, out of the box. The last five games you played in pocket-ui's own player stand a little
-open, the line under the name says **Continue**, and the button says **Continue** (with a controller, **A Continue**). One tap and
-you're back in that moment. Games that open in another app, like RetroArch, can't
-continue this way and stand closed.
+It works the same way in pocket-ui for Android, out of the box, for the games you play in pocket-ui's own player: **A** on
+your last game and you're back in that moment. Games that open in another app, like RetroArch, can't continue this way.
 
 - **Home, or switching apps:** your moment is saved on the way out, and the game stands open. Returning to the running player leaves it paused until Continue.
 - **The game was killed while on screen** (a crash, or Force stop): you're back at the last moment that was saved, and the
@@ -127,9 +125,9 @@ continue this way and stand closed.
 - **The file changed, the emulator refuses the moment, or a newer in-game save exists:** the game starts fresh and tells you. The
   moment isn't lost: it moves to a free save slot and the message says which one, so Load gets you there. If all eight are full it's kept aside.
 - **The file is gone, or Android took back access to its folder:** a message says so and nothing is touched. Put the file back
-  or choose the folder again, and the moment is still there.
+  or pick the folder again, and the moment is still there.
 
-With **Remind me where I was** switched on (it is off until you do; the row is in the Android app's own Settings), the internal player shows the **Where was I?** card after more than two weeks on the
+With **Remind me where I was** switched on (it is off until you do: Settings → Playing → **Remind me where I was**), the internal player shows the **Where was I?** card after more than two weeks on the
 restored frame for as long as you need. Any press or touch starts play immediately. Easy leaves
 out the total play time.
 A failed resume shows no reminder. In particular, a short old PSP moment opens **Recovery**

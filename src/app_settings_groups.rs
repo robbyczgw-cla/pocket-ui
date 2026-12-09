@@ -225,7 +225,6 @@ fn device_key(opens: Opens) -> Option<&'static str> {
         Opens::NightLight => "night_light",
         Opens::ScreenColour => "screen_colour",
         Opens::Battery => "battery",
-        Opens::View => "android_view",
         Opens::HomeApp => "android_home",
         Opens::Background => "android_background",
         Opens::BackToEs => "darkos_es",
@@ -323,10 +322,6 @@ pub(crate) fn row_line_in(i: usize, android: bool) -> &'static str {
     #[cfg(feature = "brick")]
     if matches!(SETTINGS[i].1, Opens::Advanced) && pocket_ui::device::brick() && !pocket_ui::brick_profile::standalone() {
         return ADVANCED_NEXTUI_LINE;
-    }
-    // Retro steps through its own two colour sets: the line says where the era rooms are (07.12.2026: looked for under Retro).
-    if matches!(SETTINGS[i].1, Opens::Colours) && pocket_ui::retro::on() {
-        return RETRO_COLOURS_LINE;
     }
     // No fan of ours (`device::no_fan`): the row is Performance, its line names only the processor .
     if matches!(SETTINGS[i].1, Opens::PerfFan) && pocket_ui::device::no_fan() {
@@ -465,7 +460,7 @@ pub(crate) fn groups_input(page: SettingsPage, b: Button) -> Option<SettingsPage
     }
 }
 
-/// Where Settings' switches without a page of their own stand (Look → Appearance, Colours, Font, Motion; Controls &
+/// Where Settings' switches without a page of their own stand (Look → Appearance, Theme, Style, Motion; Controls &
 /// sound → Buttons' two): part of `App::feedback_view`, so that switching one clicks as any other change does.
 /// Each process-wide choice is read where it lives; the App's own two are handed in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -474,6 +469,7 @@ pub(crate) struct Switches {
     layout: pocket_ui::button_layout::ButtonLayout,
     motion: pocket_ui::motion::Motion,
     colours: pocket_ui::palette::Colours,
+    retro_colours: pocket_ui::retro::Colours,
     font: pocket_ui::font_style::FontStyle,
     letters: pocket_ui::font_style::RetroLetters,
     prompts: pocket_ui::button_prompts::PromptStyle,
@@ -486,6 +482,7 @@ impl Switches {
             layout,
             motion: pocket_ui::motion::level(),
             colours: pocket_ui::palette::colours(),
+            retro_colours: pocket_ui::retro::colours(),
             font: pocket_ui::font_style::get(),
             letters: pocket_ui::font_style::retro_letters(),
             prompts: pocket_ui::button_prompts::get(),
@@ -493,11 +490,7 @@ impl Switches {
     }
 }
 
-/// The Colours row's line while the Retro style is on: its two sets, and that the era rooms (`palette::Colours::Eighties` and
-/// on) come with Barlow.
-pub(crate) const RETRO_COLOURS_LINE: &str = "Retro's own colours: Cocoa and Pea. The 80s, 90s and 2000s rooms come with the Barlow style.";
-
-/// The Colours row's value: Retro's palette while it is on (`retro`), else the colours'.
+/// The Theme row's value: Retro's theme while it is on (`retro`), else the colour set's.
 fn colours_label() -> &'static str {
     if pocket_ui::retro::on() {
         pocket_ui::retro::colours().label()
@@ -665,7 +658,6 @@ impl App {
             Opens::ScreenColour if i == sel => format!("‹ {} ›", self.sys.look().warmth_label()),
             Opens::ScreenColour => self.sys.look().warmth_label(),
             Opens::Tour => self.tour_list_value(),
-            Opens::View => page("Handheld"),
             Opens::HomeApp => values::on_off(home_app_held()).to_string(),
             Opens::Background => values::on_off(battery_exempt()).to_string(),
             Opens::Sounds if i == sel && self.sound.on => format!("‹ {} ›", self.sound.label()),
@@ -856,8 +848,11 @@ impl App {
         let at = shown.iter().position(|s| *s == g).unwrap_or(0) as i32;
         let name = SETTINGS_GROUPS[g].0;
         let left = NU_PAD + NU_BTN_PAD;
-        let cap_w = (self.text.width(Face::Body, CAP_PX, "L1") + 28).max(CAP_W);
-        let symbols_w = n * SYM + (n - 1).max(0) * SYM_GAP;
+        // The keys and the symbols grow with the type beside them (Settings → Text size, a screen's density), as the hint
+        // bar's keys do (`kit::hint_key`).
+        let (sym, cap_h) = (sym_size(), cap_height());
+        let cap_w = (self.text.width(Face::Body, CAP_PX, "L1") + 28).max(CAP_W + pocket_ui::type_scale::large_grow(CAP_PX));
+        let symbols_w = n * sym + (n - 1).max(0) * SYM_GAP;
         // The room beside the widest pill (a two-digit hour, Wi-Fi, "100%, charging"), not beside today's, which changes
         // with the battery: the RG28XX's "15:48 24%, charging" squeezed the line that the plain clock left room for.
         let room = self.widest_pill_left(c) - 24 - left;
@@ -877,7 +872,7 @@ impl App {
             let fitted = self.text.fit(Face::Title, 50, name, pill_left - 24 - left);
             self.text.draw(c, Face::Title, 50, left, pocket_ui::kit::header_title(c.h), pal().chalk, &fitted);
             let line_top = pocket_ui::kit::header_bottom(c.h) + 2;
-            (line_top + CAP_H / 2, line_top + CAP_H + 14)
+            (line_top + cap_h / 2, line_top + cap_h + 14)
         };
         let names = |k: i32| SETTINGS_GROUPS[group_after(&shown, g, k)].0.trim_end_matches('\u{200b}');
         let (prev, next) = (names(-1).to_string(), names(1).to_string());
@@ -887,10 +882,10 @@ impl App {
             if key == "R1" {
                 x += 16;
             }
-            let (y, base) = (mid - CAP_H / 2, mid + pocket_ui::type_scale::mid(CAP_PX));
-            pocket_ui::kit::key_cap(c, &mut self.text, (x, y, cap_w, CAP_H), key, CAP_PX, base, (pal().chip, pal().pill));
-            self.hits.button(Area::new(x - 8, y - 10, cap_w + 16, CAP_H + 20), button);
-            pocket_ui::nav_probe::hint(c, (x, y, cap_w, CAP_H), key, label);
+            let (y, base) = (mid - cap_h / 2, mid + pocket_ui::type_scale::mid(CAP_PX));
+            pocket_ui::kit::key_cap(c, &mut self.text, (x, y, cap_w, cap_h), key, CAP_PX, base, (pal().chip, pal().pill));
+            self.hits.button(Area::new(x - 8, y - 10, cap_w + 16, cap_h + 20), button);
+            pocket_ui::nav_probe::hint(c, (x, y, cap_w, cap_h), key, label);
             x += cap_w;
             if key == "L1" {
                 x += 16;
@@ -898,11 +893,11 @@ impl App {
                     let on = i as i32 == at;
                     // On the quiet chip (the focus in the rows) the symbol is the chip's letters' colour, `pill`.
                     let ink = if on && tabs { pal().ink } else if on && !one_line { pal().pill } else if on { pal().chalk } else { pal().dust };
-                    let y = mid - SYM / 2;
+                    let y = mid - sym / 2;
                     if on && (tabs || !one_line) {
                         // The paper round the symbol, and its name beside it on one line: where the focus is, or (the slim
                         // line under the title) which of the symbols the title names.
-                        let paper = if one_line { (x - 14, pocket_ui::kit::header_top(c.h) + 4, SYM + 12 + name_w + 28, pocket_ui::kit::chrome(NU_PILL - 8, c.h)) } else { (x - 8, y - 8, SYM + 16, SYM + 16) };
+                        let paper = if one_line { (x - 14, pocket_ui::kit::header_top(c.h) + 4, sym + 12 + name_w + 28, pocket_ui::kit::chrome(NU_PILL - 8, c.h)) } else { (x - 8, y - 8, sym + 16, sym + 16) };
                         // Orange is the focus, as on a selected row; the slim line's marker of the category named above
                         // is the quiet chip while the focus is in the rows.
                         c.round_rect(paper.0, paper.1, paper.2, paper.3, 12, if tabs { pal().select } else { pal().chip });
@@ -911,25 +906,25 @@ impl App {
                         }
                     }
                     if retro {
-                        pocket_ui::retro::icon(c, RETRO_ICONS[k], x, y, SYM / pocket_ui::retro::ICON);
+                        pocket_ui::retro::icon_sized(c, RETRO_ICONS[k], x, y, sym);
                         if !on {
-                            c.shade_rect(x, y, SYM, SYM, pal().void, 130);
+                            c.shade_rect(x, y, sym, sym, pal().void, 130);
                         }
                     } else {
-                        pocket_ui::ui_art::paint_tinted(c, pocket_ui::ui_art::Art::Icon(ICONS[k]), x, y, SYM / 16, ink);
+                        pocket_ui::ui_art::paint_tinted(c, pocket_ui::ui_art::Art::Icon(ICONS[k]), x, y, sym / ART, ink);
                     }
                     if SETTINGS_GROUPS[k].0 == "System" && self.update_dot() {
-                        Self::paint_update_dot(c, x + SYM, y + 4, 24);
+                        Self::paint_update_dot(c, x + sym, y + 4, 24);
                     }
                     // A tap goes there: as many presses of L1 or R1 as the shorter way round takes.
                     let steps = (i as i32 - at).rem_euclid(n.max(1));
-                    let area = Area::new(x - SYM_GAP / 2, mid - CAP_H / 2 - 10, SYM + SYM_GAP, CAP_H + 20);
+                    let area = Area::new(x - SYM_GAP / 2, mid - cap_h / 2 - 10, sym + SYM_GAP, cap_h + 20);
                     if steps != 0 && steps <= n / 2 {
                         self.hits.presses(area, Button::R1, steps as u8);
                     } else if steps != 0 {
                         self.hits.presses(area, Button::L1, (n - steps) as u8);
                     }
-                    x += SYM;
+                    x += sym;
                     if on && one_line {
                         x += 12;
                         self.text.draw(c, Face::Title, 50, x, pocket_ui::kit::header_title(c.h), if tabs { pal().ink } else { pal().chalk }, tab);
@@ -964,12 +959,26 @@ fn widest_clock(t: &str) -> String {
     if t.find(':') == Some(1) { format!("8{t}") } else { t }
 }
 
-/// The symbols' size on screen, the room between them, and L1's and R1's keys.
+/// The symbols' size on screen in the design (16 px art, `ART`, at twice its pixels), the room between them, and L1's
+/// and R1's keys; the symbols and the keys grow with the text (`sym_size`, `cap_height`).
 const SYM: i32 = 32;
+const ART: i32 = 16;
 const SYM_GAP: i32 = 18;
 const CAP_W: i32 = 64;
 const CAP_H: i32 = 44;
 const CAP_PX: u32 = 28;
+
+/// The category symbols' size at the text size in use: `SYM` grown as the type of the keys beside them, on whole
+/// multiples of the art (`type_scale::symbol`).
+fn sym_size() -> i32 {
+    pocket_ui::type_scale::symbol(SYM, CAP_PX, ART)
+}
+
+/// L1's and R1's keys' height: `CAP_H`, taller by as much as Large makes their letters (Normal keeps every screen's
+/// header as it was, the Brick's and the RG35XX Plus's too).
+fn cap_height() -> i32 {
+    CAP_H + pocket_ui::type_scale::large_grow(CAP_PX)
+}
 
 /// Category `k`'s name on the row of symbols where its whole name is too long there: the part before " & "
 /// ("Screen & sound" → "Screen"), any name alike, so a new or renamed category needs no code here, only that part's
@@ -1348,12 +1357,12 @@ mod tests {
         let tree: Vec<(&str, Vec<&str>)> = SETTINGS_GROUPS.iter().map(|c| (c.0.trim_end_matches('\u{200b}'), c.1.iter().map(|r| r.0).collect())).collect();
         let want: [(&str, &[&str]); 8] = [
             ("Connections", &["Wi-Fi", "Bluetooth", "Pocket Sync"]),
-            ("Look", &["Layout", "Appearance", "Colours", "Style", "Text size", "Motion", "Game start animation", "Cozy extras", "Seasons"]),
+            ("Look", &["Layout", "Appearance", "Theme", "Style", "Text size", "Motion", "Game start animation", "Cozy extras", "Seasons"]),
             ("Screen & sound", &["Brightness", "Volume", "Night light", "Lower screen", "Menu sounds", "Case sounds", "Mono audio"]),
             ("Controls", &["Buttons", "Haptics", "Game rumble", "LEDs"]),
             ("Playing", &["On start", "Continue where I quit", "Remind me where I was", "Screen frames", "RetroAchievements"]),
             ("Games", &["Add games", "Box art & downloads", "Game check", "Emulators", "Systems on the shelf", "Curator", "Photos of big moments", "Screenshots", "Ports & apps"]),
-            ("System", &["Back to EmulationStation", "Updates", "Language", "View", "Home app", "Sleep & power", "Battery", "Time", "Storage", "Save backup", "Backup & reset", "Kids mode", "Advanced"]),
+            ("System", &["Back to EmulationStation", "Updates", "Language", "Home app", "Sleep & power", "Battery", "Time", "Storage", "Save backup", "Backup & reset", "Kids mode", "Advanced"]),
             ("Help & tools", &["Shortcuts", "Manual", "Tour", "How you like to play", "First-start setup", "Report a problem", "Last restart", "Licences", "About"]),
         ];
         let want: Vec<(&str, Vec<&str>)> = want.iter().map(|(c, r)| (*c, r.to_vec())).collect();
@@ -1408,7 +1417,7 @@ mod tests {
     /// page were the only way to some), and each is in one place.
     #[test]
     fn every_choice_has_one_row_of_its_own() {
-        for name in ["Layout", "Appearance", "Colours", "Style", "Text size", "Screen colour", "Systems on the shelf", "Game start animation", "Motion", "Buttons", "Language"] {
+        for name in ["Layout", "Appearance", "Theme", "Style", "Text size", "Screen colour", "Systems on the shelf", "Game start animation", "Motion", "Buttons", "Language"] {
             assert_eq!(SETTINGS.iter().filter(|r| r.0 == name).count(), 1, "{name}: one row");
         }
         let opens: Vec<String> = SETTINGS.iter().map(|r| match r.1 {
@@ -1431,7 +1440,7 @@ mod tests {
         ("Seasons", "the Shelf and the Cabinet, which the handheld view paints too (`app_seasons`)"),
         ("Shelf space", "Home, the systems' rows and the crate (`app_crate`)"),
         ("Appearance", "every page"),
-        ("Colours", "every page; handed to the player"),
+        ("Theme", "every page and the Shelf and Cabinet's room; handed to the player"),
         ("Style", "every page; the font is handed to the player"),
         ("Text size", "every page; handed to the player"),
         ("Game start animation", "the shelf; handed to the player as cozy"),
@@ -1451,13 +1460,12 @@ mod tests {
         ("Game check", "the library"),
         ("Box art & downloads", "box art and the starter pack"),
         ("Curator", "the shelf"),
-        ("Photos of big moments", "the player's camera (`album::Camera` in android/src/player.rs) and the case's album; no Also in play there"),
+        ("Photos of big moments", "the player's camera (`album::Camera` in android/player/src/player.rs) and the case's album; no Also in play there"),
         ("Emulators", "each console's Runs on: the player or the emulator app a game starts with (`app_runs_on_android`, launcher.json, the Mobile view's Plays with)"),
         ("Screenshots", "the player's Screenshot (Options) in the app's folder, which this view's gallery reads (`POCKETUI_SCREENSHOTS`, `screenshot_name`)"),
         ("Ports & apps", "the Ports & apps shelf (app_android_games, launcher.json's choices)"),
         ("RomM", "the shelf's RomM games and their downloads (`app_romm`, `romm_net::AndroidNet`)"),
         ("Language", "every page; handed to the player"),
-        ("View", "Android's own row"),
         ("Home app", "Android's Home role (`app_android::ask_home_app`, `RoleManager`)"),
         ("Android extras", "Android's settings, Shizuku and the pause menu over other emulator apps (`app_android_extras`, Extras.java)"),
         ("Run in background", "Android's battery optimisation (`app_android::ask_battery_exempt`, `PowerManager`)"),
@@ -1541,6 +1549,8 @@ mod tests {
             ("Tour: the basics", true, own(BASICS.iter().map(|b| basic_in(b, true)).flat_map(|b| [b.title, b.text, b.place]).collect())),
             ("Tour and first start: the feature cards", true, own(available_in(true, false, true).flat_map(|(_, f)| [f.title, line_in(f, true), f.place]).collect())),
             ("Quick settings", true, own([pocket_ui::quick::Row::Brightness, pocket_ui::quick::Row::Volume].map(|r| pocket_ui::quick_paint::level_line(r, true)).to_vec())),
+            // 0.9.1: the drawer of every app (Quick settings › All apps, X on Ports & apps).
+            ("All apps", true, own(pocket_ui::android_apps::WORDS.iter().copied().chain([pocket_ui::quick::Row::Apps.label(), pocket_ui::quick_paint::APPS_HELP]).collect())),
             ("Runs on without a download channel", true, vec![
                 pocket_ui::emu_choice_page::closed_line(&[]),
                 pocket_ui::emu_choice_page::closed_line(&[("org.ppsspp.ppsspp".into(), "PPSSPP".into())]),
@@ -1558,7 +1568,7 @@ mod tests {
             // "Read your games", a sheet of ours since 26.11.2026 (before: Java's dialog with its own languages).
             ("Read your games", true, {
                 use crate::app_android_files::*;
-                own(vec![TITLE, WHAT, SAVES, WITHOUT, ALLOW, MOBILE])
+                own(vec![TITLE, WHAT, SAVES, WITHOUT, ALLOW, PICK])
             }),
         ]
     }
@@ -1591,27 +1601,6 @@ mod tests {
         assert!(pocket_ui::manual::PAGES[0].1.contains("ROCKNIX"));
         assert_eq!(pocket_ui::setup::welcome_title(false), "Welcome to your Pocket");
         assert_eq!(pocket_ui::console_page::here_heading(false), "On this Pocket");
-    }
-
-    /// 07.12.2026: under the Retro style the Colours row steps through Cocoa and Pea only, and the 80s, 90s and 2000s rooms
-    /// were nowhere to be found. Its line there says where they are; under Barlow the row keeps its line.
-    #[test]
-    fn retro_s_colours_line_says_where_the_era_rooms_are() {
-        use pocket_ui::font_style::{for_this_thread, FontStyle, RetroLetters};
-        let colours = (0..SETTINGS.len()).find(|i| matches!(SETTINGS[*i].1, Opens::Colours)).unwrap();
-        let barlow = {
-            let _s = for_this_thread(FontStyle::Barlow, RetroLetters::Departure);
-            row_line_in(colours, false)
-        };
-        let _s = for_this_thread(FontStyle::Retro, RetroLetters::Departure);
-        let retro = row_line_in(colours, false);
-        assert_eq!(retro, RETRO_COLOURS_LINE);
-        assert!(["80s", "90s", "2000s", "Barlow", "Cocoa", "Pea"].iter().all(|w| retro.contains(w)), "{retro}");
-        assert!(!barlow.contains("Barlow"), "{barlow}");
-        for lang in pocket_ui::i18n::Lang::ALL.into_iter().filter(|l| *l != pocket_ui::i18n::Lang::En) {
-            let shown = pocket_ui::i18n::tr_in(lang, retro);
-            assert!(shown != retro && shown.contains("Barlow"), "{lang:?}: {shown}");
-        }
     }
 
     /// The emulator app the line names is one the phone has; without one the line says so, and never names an app.
@@ -1669,6 +1658,35 @@ mod tests {
         }
     }
 
+    /// The row is Theme, not Colours (the 80s, 90s and 2000s choices change the whole room), and under
+    /// Retro it offers the rooms too. Its line is the same in both styles and names the rooms; no line sends the player to
+    /// Barlow for them.
+    #[test]
+    fn the_theme_row_names_the_rooms_in_every_style() {
+        use pocket_ui::font_style::{for_this_thread, FontStyle, RetroLetters};
+        let theme = (0..SETTINGS.len()).find(|i| matches!(SETTINGS[*i].1, Opens::Colours)).unwrap();
+        assert_eq!(SETTINGS[theme].0, "Theme");
+        let barlow = {
+            let _s = for_this_thread(FontStyle::Barlow, RetroLetters::Departure);
+            row_line_in(theme, false)
+        };
+        let _s = for_this_thread(FontStyle::Retro, RetroLetters::Departure);
+        let retro = row_line_in(theme, false);
+        assert_eq!(retro, barlow);
+        assert!(["80s", "90s", "2000s"].iter().all(|w| retro.contains(w)) && !retro.contains("Barlow"), "{retro}");
+        // Under Retro the row steps through all five themes, the rooms among them (`retro::colours` is process wide in
+        // the bin's tests: stepped here without setting it).
+        let mut c = pocket_ui::retro::Colours::Cocoa;
+        let mut seen = Vec::new();
+        for _ in 0..pocket_ui::retro::Colours::ALL.len() {
+            seen.push(c.label());
+            c = c.step(true);
+        }
+        assert_eq!(seen, ["Cocoa", "Pea", "80s", "90s", "2000s"]);
+        let shown = colours_label();
+        assert!(pocket_ui::retro::Colours::ALL.iter().any(|c| c.label() == shown), "the row shows a Retro theme under Retro: {shown}");
+    }
+
     #[test]
     fn every_switch_without_a_page_changes_what_the_sounds_compare() {
         let h = std::thread::spawn(|| {
@@ -1677,7 +1695,11 @@ mod tests {
             let base = Switches::now(Appearance::Dark, layout);
             pocket_ui::palette::set_colours(pocket_ui::palette::colours().step(true));
             let coloured = Switches::now(Appearance::Dark, layout);
-            assert_ne!(coloured, base, "Colours");
+            assert_ne!(coloured, base, "Theme");
+            // Retro's own themes too (Cocoa, Pea and the era rooms), which the Theme row steps through under Retro. Retro's
+            // theme is process wide in the bin's tests: compared on a copy, never set here.
+            assert_eq!(coloured.retro_colours, pocket_ui::retro::colours());
+            assert_ne!(Switches { retro_colours: coloured.retro_colours.step(true), ..coloured }, coloured, "Theme under Retro");
             let f = pocket_ui::font_style::get();
             pocket_ui::font_style::set(f.next());
             let font = Switches::now(Appearance::Dark, layout);

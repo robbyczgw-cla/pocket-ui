@@ -78,3 +78,5 @@ save-history:list
 save-history:confirm
 save-history:more
 setup:first-games
+search:romm:mario
+sys:quick-romm

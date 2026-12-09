@@ -172,7 +172,7 @@ mod tests {
     /// load. Not in Hardcore. The player runs only on Android, so its source is checked here.
     #[test]
     fn android_pause_menu_has_from_the_start_on_load() {
-        let p = include_str!("../android/src/player.rs");
+        let p = include_str!("../android/player/src/player.rs");
         assert!(p.contains("pause_list::step_load(self.slot, self.from_start, self.places(), back)"), "Load must step to From the start");
         assert!(p.contains("Item::Load if self.at_start() => row(item, item.label(), Some(pause_list::FROM_START.into())"), "Load's row must show From the start");
         assert!(p.contains("empty: pause_list::FROM_START, note"), "the window must say From the start");

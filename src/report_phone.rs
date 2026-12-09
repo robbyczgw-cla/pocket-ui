@@ -50,7 +50,7 @@ pub struct SystemLine {
 /// What the host knows; the report puts it in order.
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
-    /// Android's side (`PocketActivity.deviceReport`): `key=value` lines, see [`device_value`].
+    /// Android's side (`PocketBase.deviceReport`): `key=value` lines, see [`device_value`].
     pub device: String,
     /// The look, appearance, language, text size: `("Look", "Shelf")`.
     pub settings: Vec<(String, String)>,
@@ -59,7 +59,7 @@ pub struct Facts {
     pub downloads: Vec<(String, bool)>,
     /// The host doesn't know the optional cores (Android's Handheld view): the report says nothing about them.
     pub downloads_unknown: bool,
-    /// Android's side (`PocketActivity.recentLog`): the first line says `main=<pid> player=<pid>`, then logcat lines.
+    /// Android's side (`PocketBase.recentLog`): the first line says `main=<pid> player=<pid>`, then logcat lines.
     pub log: String,
 }
 

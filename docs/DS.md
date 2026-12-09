@@ -1,9 +1,13 @@
 # Nintendo DS
 
-DSperate is the default DS core on TrimUI Brick and Smart Pro, H700, RK3566 and
-RK3326, including the dArkOS port. Android and SM8250/SM8550 retain melonDS until
-a comparison on those devices supports changing it. A game's **Runs on** page
-offers both cores, with a system-wide choice and a game override.
+DSperate is the default DS core on SM8250/SM8550 (Snapdragon 865 and 8 Gen 2), TrimUI Brick and Smart Pro, H700, RK3566
+and RK3326, including the dArkOS port (`ds::default_for_model`; the route asks the same, `hostsys::route_for`). Android and
+the other chips keep melonDS DS. A game's **Runs on** page offers both cores, with a system-wide choice and a game override.
+On SM8250/SM8550 the switch never breaks a Continue: a game whose newest moment is melonDS's (resume state, slot or Earlier)
+keeps melonDS DS until the player picks another emulator in Runs on (`ds::default_for_game`, asked per game by Runs on and the
+start); games without moments, or whose newest moment is DSperate's, get DSperate. The small chips keep DSperate as before, and a
+game with older melonDS moments says where they are when DSperate starts it (`ds::LEGACY_NOTE`). The in-game save is one
+`<game>.sav` beside the game for both cores (the system's save extension, not the core's), so switching keeps it.
 
 The core uses the existing player and pause menu: MENU pauses it; Save, Load
 with previews, Earlier, Save & quit, Options, volume and brightness use the
@@ -21,11 +25,32 @@ still waits for its next refresh. A late heavy core that cannot catch up also
 avoids an extra wait on a refresh rounded into its future. These changes reduce
 missing PCM; they do not make every demanding scene run at full speed on H700.
 
+## Resolution
+
+On SM8250/SM8550 with pocket-ui OS, Options → Picture → **Resolution** has Original, 2x and 3x for the DS, 2x to start with
+(`src/render_scale.rs`). It sets DSperate's `dsperate_gpu3d_scale` at the start (`scripts/dsperate/vk-nx.patch`): above 1x
+DSperate draws its 3D with its GPU raster (Vulkan, which the core loads itself) at that factor, merges it with the DS's 2D layers on the CPU (`Gpu::merge_split3d_scaled`, the merge upstream's headless
+`--dump-screens-scaled` uses) and hands pocket-core an ordinary software frame of both screens at 2x or 3x (512x768,
+768x1152 stacked). pocket-core needs no Vulkan; touch, layouts and Pixel Path count the screens at their scale. Without a GPU
+raster that draws the factor (no Vulkan; the OpenGL ES raster draws at 1x only) the core draws on the CPU at 1x, reports a
+1x picture and logs "drawing on the CPU at 1x" (`scripts/dsperate/gpu_scale.h`, tests/dsperate_gpu_scale.rs), never a 1x
+picture repeated as 2x. Measurements: docs/HOST.md, "DS 2x".
+
+melonDS DS has no row. Its OpenGL (Classic) renderer draws repeated textures as stripes (HeartGold's floors, Super Mario 64
+DS's grass; at 1x, with llvmpipe and in RetroArch too, melonDS-emu/melonDS#2402), and its Compute renderer (1.4.0 only) was
+too slow at 2x on the SM8250. Options → Emulator hides `melonds_render_mode` and `melonds_opengl_resolution`
+(`core_options::curation`): a switch there mid-game would also ask pocket-core for a GL context it makes only while a game
+loads. A value saved there earlier still applies. Android's melonDS DS is built without OpenGL, and its DSperate has no GPU
+raster, so Android has no DS row.
+
 ## Controls
 
 In **Options → Controls**, assign **Stylus mode** and **Screen layout** to any
-button, for the system or a single game. On the Brick the defaults are L2 and
-R2. Stylus mode makes the D-pad move the pointer and the mapped DS A button
+button, for the system or a single game. On handhelds without sticks, like the
+TrimUI Brick, the defaults are L2 and R2. Handhelds with sticks, like the Brick
+Pro, keep L2 and R2 as they are; pick the buttons there. Stepping a button
+through its choices changes only that button; the action it finally takes swaps
+with the button that had it. Stylus mode makes the D-pad move the pointer and the mapped DS A button
 touch; press the mode button again to return to the DS buttons. The right stick
 can also move the pointer. A short press of the layout button swaps the two
 screens of the current arrangement: top and bottom, left and right, or top only
@@ -57,7 +82,8 @@ progress line.
 ## Build and distribution
 
 The engine is [beebono/DSperate](https://github.com/beebono/DSperate),
-commit `99618eb956c66083618395dbae9bb5cbf0241d16` (v3.3.0). The libretro wrapper is
+commit `286f72107917b5842ee2e8d4da7ed80c0a4fec2b` (v4.4.1; until 0.9.1 `99618eb`, v3.3.0: its moments load in v4.4.1, both
+write state format 4). The libretro wrapper is
 [thwonp/dsperate-lr](https://github.com/thwonp/dsperate-lr), commit
 `27b9d76fb4c900d29f9629806f316527b5da90c2`. Both are GPL-3.0-or-later. The libretro
 header is MIT; the FreeBIOS and fonts retain the notices listed in NOTICE.md.

@@ -338,6 +338,20 @@ for SH in $SHELLS; do
   refused "a newer ROCKNIX, but the compatibility check fails" "lacks something pocket-ui needs"
   check "$SH: ... and it names what is missing" 'said "missing  pocket-ui needs glibc 2.38"'
   unset FAKE_COMPAT
+  # ROCKNIX with KWin instead of sway (every release after 20261202): refused in words a player understands, before
+  # anything is copied; sway beside a KWin program is still sway's system.
+  make_root
+  sed -i 's/20261001/20270101/' "$r/etc/os-release"
+  : >"$r/usr/bin/kwin_wayland"
+  refused "a ROCKNIX that draws with KWin" "new display system that pocket-ui doesn't support yet"
+  check "$SH: ... and it says what to do" 'said "use ROCKNIX 20261202" && said "pocketui.xyz/install"'
+  make_root
+  sed -i 's/20261001/20261202/' "$r/etc/os-release"
+  : >"$r/usr/bin/sway"
+  : >"$r/usr/bin/kwin_wayland"
+  inst --check
+  rc=$?
+  check "$SH: sway with a KWin program beside it installs as before" '[ $rc = 0 ] && ! said "new display system"'
   make_root
   inst --check
   rc=$?
@@ -483,9 +497,21 @@ for SH in $SHELLS; do
     refused "an RK3326 card of '$other' (no profile)" "this RK3326 handheld is '$other'; pocket-ui knows the R36S, the BatleXP G350"
     refused "an RK3326 card of '$other', even with --allow-other-device" "has no profile yet" --allow-other-device
   done
+  # ROCKNIX's RK3576 image: the RG Vita Pro passes as experimental; another tree on that image doesn't.
+  make_root
+  sed -i 's/SM8250/RK3576/' "$r/etc/os-release"
+  printf 'Anbernic RG Vita Pro\000' >"$r/sys/firmware/devicetree/base/model"
+  inst --check
+  rc=$?
+  check "$SH: the RG Vita Pro (RK3576 image) passes as experimental, without an option" '[ $rc = 0 ] && said "ROCKNIX 20261001 for RK3576" && said "device: Anbernic RG Vita Pro, experimental"'
+  make_root
+  sed -i 's/SM8250/RK3576/' "$r/etc/os-release"
+  printf 'Rockchip RK3576 EVB\000' >"$r/sys/firmware/devicetree/base/model"
+  refused "an RK3576 card of another board (no profile)" "this RK3576 handheld is 'Rockchip RK3576 EVB'; pocket-ui knows the Anbernic RG Vita Pro"
+  refused "an RK3576 card of another board, even with --allow-other-device" "has no profile yet" --allow-other-device
   make_root
   sed -i 's/SM8250/RK3588/' "$r/etc/os-release"
-  refused "another ROCKNIX platform" "needs ROCKNIX for SM4450, SM8250, SM8550, H700, RK3566 or RK3326"
+  refused "another ROCKNIX platform" "needs ROCKNIX for SM4450, SM8250, SM8550, H700, RK3566, RK3326 or RK3576"
   make_root
   printf 'AYN Thor Lite\000' >"$r/sys/firmware/devicetree/base/model"
   refused "another device" "this device is 'AYN Thor Lite'"

@@ -1,7 +1,7 @@
 //! The status corner on Android: the same time and battery as on the handhelds (`status_corner::Corner`), from what
-//! the Activity reads for it (`PocketActivity.statusCorner`: `DateFormat.is24HourFormat`, the local time, and the
+//! the Activity reads for it (`PocketBase.statusCorner`: `DateFormat.is24HourFormat`, the local time, and the
 //! sticky `ACTION_BATTERY_CHANGED`, no permission). Pure data and fitting, so a host test covers every case: the
-//! launcher paints the result in the header of its pages (`android/src/phone.rs`), never in a game.
+//! handheld view paints the result in its status corner (`status_corner`), never in a game.
 
 use std::time::Duration;
 

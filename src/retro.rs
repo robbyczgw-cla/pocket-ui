@@ -2,8 +2,9 @@
 //! (docs/RETRO-STYLE.md). It is the fourth value of the Style row (`font_style::FontStyle::Retro`, settings.json
 //! `"font": "retro"`); the looks (Shelf, Cabinet, Easy, Kids, …), the box art and Continue stay as they are. What it
 //! changes, all from here:
-//! - the colours: one of two palettes of its own (`Colours`: Cocoa, Pea), dark and light, instead of Settings → Look →
-//!   Colours' (the Colours row steps through these two while Retro is on, settings.json `"retro_colours"`);
+//! - the colours: a theme of its own (`Colours`: Cocoa, Pea and the era rooms 80s, 90s, 2000s), dark and light, instead
+//!   of Settings → Look → Theme's other choice (the Theme row steps through these five while Retro is on, settings.json
+//!   `"retro_colours"`); an era room paints its wall in Retro's chunkier pixels (`wall_block`);
 //! - the type: Pixelify Sans for titles *and* body text (`font_style`);
 //! - the chrome: panels, sheets, pills and the hint bar as chunky pixel windows with notched corners and an inner line
 //!   (`frame`), the selection as a flat bar with a pixel cursor (`bar`), key caps as notched blocks (`cap`);
@@ -25,41 +26,71 @@ pub fn on() -> bool {
     crate::font_style::get() == crate::font_style::FontStyle::Retro
 }
 
-/// The Retro style's palettes. Cocoa is the default.
+/// The Retro style's themes (Settings → Look → Theme while Retro is on): its own two palettes and the three era rooms.
+/// Cocoa is the default.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum Colours {
     /// Warm brown and cream with a tangerine selection, like the shelf's walnut.
     #[default]
     Cocoa,
     /// Four greens of a monochrome LCD.
     Pea,
+    /// The era rooms (`era_room`), as Barlow has them (`palette::Colours::Eighties` and on): their colours and their
+    /// room, the wall in Retro's pixels (before, under Retro the rooms could not be found at all).
+    Eighties,
+    Nineties,
+    TwoThousands,
 }
 
 impl Colours {
-    pub const ALL: [Colours; 2] = [Colours::Cocoa, Colours::Pea];
+    pub const ALL: [Colours; 5] = [Colours::Cocoa, Colours::Pea, Colours::Eighties, Colours::Nineties, Colours::TwoThousands];
 
-    /// The value on the Colours row while Retro is on.
+    /// The same theme in the other styles: an era room's own set, none for Retro's own palettes.
+    fn barlow(self) -> Option<crate::palette::Colours> {
+        match self {
+            Colours::Cocoa | Colours::Pea => None,
+            Colours::Eighties => Some(crate::palette::Colours::Eighties),
+            Colours::Nineties => Some(crate::palette::Colours::Nineties),
+            Colours::TwoThousands => Some(crate::palette::Colours::TwoThousands),
+        }
+    }
+
+    /// The value on the Theme row while Retro is on.
     pub fn label(self) -> &'static str {
         match self {
             Colours::Cocoa => "Cocoa",
             Colours::Pea => "Pea",
+            era => era.barlow().map_or("", crate::palette::Colours::label),
         }
     }
 
-    /// The line under the Colours row while Retro is on.
+    /// The line under the Theme row while Retro is on.
     pub fn blurb(self) -> &'static str {
         match self {
             Colours::Cocoa => "Cocoa: warm brown and cream, a tangerine selection.",
             Colours::Pea => "Pea: the four greens of an old handheld's screen.",
+            era => era.barlow().map_or("", crate::palette::Colours::blurb),
         }
     }
 
-    /// The next (`forward`) or previous palette.
+    /// The era room this theme paints behind the Cabinet and the Shelf, if it is one.
+    pub fn era(self) -> Option<crate::era_room::Era> {
+        self.barlow().and_then(crate::palette::Colours::era)
+    }
+
+    /// The next (`forward`) or previous theme; the Mobile view leaves out the era rooms, as Barlow's row does
+    /// (`palette::Colours::step`).
     pub fn step(self, forward: bool) -> Colours {
-        let i = Colours::ALL.iter().position(|s| *s == self).unwrap_or(0);
-        let n = Colours::ALL.len();
-        Colours::ALL[if forward { (i + 1) % n } else { (i + n - 1) % n }]
+        self.step_on(forward, cfg!(all(target_os = "android", not(feature = "handheld"))))
+    }
+
+    /// `step` among the themes this app offers (`no_room`: no era rooms).
+    pub fn step_on(self, forward: bool, no_room: bool) -> Colours {
+        let offered: Vec<Colours> = Colours::ALL.into_iter().filter(|c| !no_room || c.era().is_none()).collect();
+        let n = offered.len();
+        let Some(i) = offered.iter().position(|c| *c == self) else { return offered[if forward { 0 } else { n - 1 }] };
+        offered[if forward { (i + 1) % n } else { (i + n - 1) % n }]
     }
 
     fn from_u8(v: u8) -> Colours {
@@ -70,19 +101,27 @@ impl Colours {
         match self {
             Colours::Cocoa => &COCOA,
             Colours::Pea => &PEA,
+            Colours::Eighties => &EIGHTIES,
+            Colours::Nineties => &NINETIES,
+            Colours::TwoThousands => &TWO_THOUSANDS,
         }
     }
 }
 
-/// `POCKETUI_RETRO=cocoa|pea` (or `on`): the snapshots turn Retro on with that palette; `off` turns it off.
-/// `Some(None)` is off, `None` no override.
+/// The size of an era room's wall blocks (`era_room::wall`'s `k`) in canvas pixels: 2, and Retro's frame pixel (`U`)
+/// while Retro is on, so the room's dither steps as coarsely as the windows' pixels in front of it.
+pub fn wall_block() -> i32 {
+    if on() { U } else { 2 }
+}
+
+/// `POCKETUI_RETRO=cocoa|pea|eighties|nineties|two-thousands` (or `on`): the snapshots turn Retro on with that theme;
+/// `off` turns it off. `Some(None)` is off, `None` no override.
 pub fn from_env() -> Option<Option<Colours>> {
     let v = std::env::var("POCKETUI_RETRO").ok()?;
     match v.trim().to_ascii_lowercase().as_str() {
         "off" | "0" => Some(None),
-        "1" | "on" | "cocoa" => Some(Some(Colours::Cocoa)),
-        "pea" => Some(Some(Colours::Pea)),
-        _ => None,
+        "1" | "on" => Some(Some(Colours::Cocoa)),
+        other => serde_json::from_str(&format!("\"{other}\"")).ok().map(Some),
     }
 }
 
@@ -392,9 +431,58 @@ pub fn icon(c: &mut Canvas, icon: Icon, x: i32, y: i32, k: i32) {
     }
 }
 
+/// `icon` `size` px square at (x, y): `icon` at a whole multiple of `ICON`, else each of its pixels on the nearest
+/// screen pixels (Settings' category symbols grow with the text size by halves of their art, `type_scale::symbol`).
+pub fn icon_sized(c: &mut Canvas, icon: Icon, x: i32, y: i32, size: i32) {
+    if size % ICON == 0 {
+        return self::icon(c, icon, x, y, size / ICON);
+    }
+    let Some(s) = sprite(icon) else { return };
+    let (sw, sh) = (s.w as i32, s.h as i32);
+    let edge = |i: i32, n: i32| i * size / n.max(1);
+    for sy in 0..sh {
+        let (y0, y1) = (edge(sy, sh), edge(sy + 1, sh));
+        let mut sx = 0;
+        while sx < sw {
+            let p = s.px[(sy * sw + sx) as usize];
+            if p >> 24 < 128 {
+                sx += 1;
+                continue;
+            }
+            let mut end = sx + 1;
+            while end < sw && s.px[(sy * sw + end) as usize] == p {
+                end += 1;
+            }
+            let (x0, x1) = (edge(sx, sw), edge(end, sw));
+            c.rect(x + x0, y + y0, x1 - x0, y1 - y0, shade(p & 0x00ff_ffff));
+            sx = end;
+        }
+    }
+}
+
 use crate::palette::Palette;
 
 /// Cocoa: dark chocolate panels with cream lines, a tangerine selection; in light, cream paper with cocoa lines.
+/// The era rooms in Retro: the colours and room of Barlow's (`palette::EIGHTIES` and on), with a selection bar of the
+/// room's own colour where Barlow's is near-white paper (its dark pages, the 80s light page): Retro's flat bar in that
+/// paper would vanish on the page (`retro_palettes_are_readable_wcag_aa_in_dark_and_light`). 80s: honey amber, as the
+/// lamp; 90s: a banker's-lamp green; 2000s: aqua. The 90s and 2000s light pages keep their own dark bar with white ink.
+pub const EIGHTIES: Scheme = Scheme {
+    dark: Palette { select: 0xe99d44, label_dust: 0x2a1d10, ..crate::palette::EIGHTIES.dark },
+    light: Palette { select: 0xae6d28, ink: 0x0a0603, label_dust: 0x0c0804, ..crate::palette::EIGHTIES.light },
+    ..crate::palette::EIGHTIES
+};
+
+pub const NINETIES: Scheme = Scheme {
+    dark: Palette { select: 0x6fbe96, label_dust: 0x18222e, ..crate::palette::NINETIES.dark },
+    ..crate::palette::NINETIES
+};
+
+pub const TWO_THOUSANDS: Scheme = Scheme {
+    dark: Palette { select: 0x64b4ed, label_dust: 0x16243a, ..crate::palette::TWO_THOUSANDS.dark },
+    ..crate::palette::TWO_THOUSANDS
+};
+
 pub const COCOA: Scheme = Scheme {
     dark: Palette {
         void: 0x1b1411,
@@ -531,13 +619,60 @@ mod tests {
     }
 
     #[test]
+    fn retro_s_theme_row_offers_the_era_rooms() {
+        // Before, under Retro the Theme row stepped through Cocoa and Pea only, and the 80s, 90s and 2000s rooms could
+        // not be found. Its five, round in both directions, each era with its room and its own colours.
+        let mut seen = vec![Colours::Cocoa];
+        let mut c = Colours::Cocoa;
+        for _ in 1..Colours::ALL.len() {
+            c = c.step(true);
+            seen.push(c);
+        }
+        assert_eq!(seen, Colours::ALL.to_vec());
+        assert_eq!(c.step(true), Colours::Cocoa);
+        assert_eq!(Colours::Cocoa.step(false), Colours::TwoThousands);
+        use crate::era_room::Era;
+        let eras: Vec<_> = Colours::ALL.iter().map(|c| c.era()).collect();
+        assert_eq!(eras, [None, None, Some(Era::Eighties), Some(Era::Nineties), Some(Era::TwoThousands)]);
+        for c in Colours::ALL {
+            assert!(!c.label().is_empty() && !c.blurb().is_empty(), "{c:?}");
+        }
+        // The same room as Barlow's: its wood, plates and lamp; only the selection bar and its ink are Retro's.
+        for (r, b) in [(Colours::Eighties, crate::palette::Colours::Eighties), (Colours::Nineties, crate::palette::Colours::Nineties), (Colours::TwoThousands, crate::palette::Colours::TwoThousands)] {
+            let (r, b) = (r.scheme(), b.scheme());
+            assert_eq!((r.wood, r.stain, r.holder, r.card, r.lamp, r.dark.void, r.light.void, r.light.text), (b.wood, b.stain, b.holder, b.card, b.lamp, b.dark.void, b.light.void, b.light.text));
+        }
+        // The Mobile view paints no room: it leaves the era rooms out, also when one was chosen in the handheld view.
+        assert_eq!(Colours::Pea.step_on(true, true), Colours::Cocoa);
+        assert_eq!(Colours::Nineties.step_on(true, true), Colours::Cocoa);
+        // settings.json keeps its "retro_colours" key; the old values read as before.
+        assert_eq!(serde_json::to_string(&Colours::TwoThousands).unwrap(), r#""two-thousands""#);
+        assert_eq!(serde_json::from_str::<Colours>(r#""pea""#).unwrap(), Colours::Pea);
+        // The room follows Retro's choice while Retro is on, the other choice under Barlow.
+        let _s = crate::font_style::for_this_thread(crate::font_style::FontStyle::Retro, crate::font_style::RetroLetters::Departure);
+        crate::palette::set_colours(crate::palette::Colours::Warm);
+        set_colours(Colours::Nineties);
+        assert_eq!(crate::palette::era_now(), Some(Era::Nineties));
+        assert_eq!(wall_block(), U);
+        set_colours(Colours::Pea);
+        crate::palette::set_colours(crate::palette::Colours::Eighties);
+        assert_eq!(crate::palette::era_now(), None);
+        drop(_s);
+        let _b = crate::font_style::for_this_thread(crate::font_style::FontStyle::Barlow, crate::font_style::RetroLetters::Departure);
+        assert_eq!(crate::palette::era_now(), Some(Era::Eighties));
+        assert_eq!(wall_block(), 2);
+        crate::palette::set_colours(crate::palette::Colours::Warm);
+        set_colours(Colours::Cocoa);
+    }
+
+    #[test]
     fn retro_follows_the_style_row_and_keeps_its_palette() {
         for c in Colours::ALL {
             assert_eq!(Colours::from_u8(c as u8), c);
         }
         assert_eq!(Colours::default(), Colours::Cocoa);
         assert_eq!(Colours::Cocoa.step(true), Colours::Pea);
-        assert_eq!(Colours::Cocoa.step(false), Colours::Pea);
+        assert_eq!(Colours::Cocoa.step(false), Colours::TwoThousands);
         assert!(!on());
         crate::font_style::set(crate::font_style::FontStyle::Retro);
         assert!(on());

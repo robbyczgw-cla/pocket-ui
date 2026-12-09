@@ -33,6 +33,10 @@ const FIELD_H: i32 = 84;
 /// Under "No game matches …": a game that isn't on the SD card is the likelier reason before a typo, which the search
 /// mostly forgives (the first-day run, 2026-10-26, searched "mario kart" on a card without it and was told to spell).
 const NO_MATCH: &str = "It may not be in your games folder. Or check the spelling, or type less of the name.";
+/// SELECT's hint in Search while it finds only the shelf's games, and while it finds every RomM game too; the heading then.
+const ALL_ROMM_HINT: &str = "All RomM";
+const DOWNLOADED_HINT: &str = "Downloaded";
+const ALL_ROMM_TITLE: &str = "Search all RomM games";
 /// Where the list starts, and where the keyboard starts while it is shown: its last row ends over the hint bar
 /// (`kit::content_bottom`), so the keyboard stays clear of it on every screen (610 on 1080 lines, 490 on the Mini V1's 960).
 const LIST_TOP: i32 = 208;
@@ -165,6 +169,10 @@ pub(crate) struct FindUi {
     rows: Vec<(Area, usize)>,
     /// Snapshots read covers at once rather than on the thread.
     pub(crate) inline: bool,
+    /// The RomM games the shelf leaves out (Show games: Downloaded) as the index has them: its systems from `shelf_len`
+    /// on are these (`romm_shelf::off_shelf`).
+    pub(crate) off_shelf: Arc<Vec<pocket_ui::library::System>>,
+    shelf_len: usize,
 }
 
 impl FindUi {
@@ -189,8 +197,10 @@ impl App {
                     let index = Arc::new(index);
                     self.find.index = Some(index.clone());
                     self.find.building = None;
+                    let (shown, from) = self.search_systems();
                     if let Some(page) = self.find.page.as_mut() {
                         page.set_index(index);
+                        page.set_systems(shown, from);
                         changed = true;
                     }
                 }
@@ -209,11 +219,19 @@ impl App {
         }
     }
 
-    /// Makes the index of every game on a thread; the search uses it once it is there.
+    /// Makes the index of every game on a thread; the search uses it once it is there. The RomM games the shelf leaves
+    /// out come after the shelf's systems, searched only when the player asks (`SearchPage::with_off_shelf`).
     fn find_build_index(&mut self) {
         self.find.asked = true;
-        let names: Vec<(usize, usize, String)> =
-            self.systems.iter().enumerate().flat_map(|(s, sys)| sys.games.iter().enumerate().map(move |(g, game)| (s, g, game.name.clone()))).collect();
+        self.find.off_shelf = pocket_ui::romm_shelf::off_shelf();
+        self.find.shelf_len = self.systems.len();
+        let names: Vec<(usize, usize, String)> = self
+            .systems
+            .iter()
+            .chain(self.find.off_shelf.iter())
+            .enumerate()
+            .flat_map(|(s, sys)| sys.games.iter().enumerate().map(move |(g, game)| (s, g, game.name.clone())))
+            .collect();
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new().name("search-index".into()).spawn(move || {
             let started = Instant::now();
@@ -235,6 +253,37 @@ impl App {
         self.find_build_index();
         // New names may bring new Japanese letters (`app_library`).
         self.library_prewarm_names();
+    }
+
+    /// A read of the library ended: when it left other RomM games off the shelf than the index has (a pairing, Show games,
+    /// a download), the index is made again.
+    pub(crate) fn find_off_shelf_check(&mut self) {
+        if self.find.asked && !Arc::ptr_eq(&self.find.off_shelf, &pocket_ui::romm_shelf::off_shelf()) {
+            self.find.index = None;
+            self.find.building = None;
+            self.find_build_index();
+        }
+    }
+
+    /// A game Search found off the shelf (a RomM game not downloaded while Show games is Downloaded).
+    pub(crate) fn off_shelf_game(&self, s: usize, g: usize) -> Option<(&pocket_ui::library::System, &pocket_ui::library::Game)> {
+        let sys = self.find.off_shelf.get(s)?;
+        Some((sys, sys.games.get(g)?))
+    }
+
+    /// The system a start of `system`'s game `path` goes by when the shelf has none: the one of the RomM games off it.
+    pub(crate) fn off_shelf_system(&self, system: &str, path: &Path) -> Option<pocket_ui::library::System> {
+        let s = self.find.off_shelf.iter().find(|s| s.name == system && s.games.iter().any(|g| g.path == path))?;
+        // Its facts for the start; its games are Search's.
+        Some(pocket_ui::library::System {
+            name: s.name.clone(),
+            fullname: s.fullname.clone(),
+            emulator: s.emulator.clone(),
+            core: s.core.clone(),
+            emulators: s.emulators.clone(),
+            games: Vec::new(),
+            parts: Vec::new(),
+        })
     }
 
     /// Something moves: the letter of a jump, or an open search waits for its index or covers.
@@ -365,13 +414,44 @@ impl App {
             self.find.reader = Reader::start();
         }
         let recent = self.find.recent.get_or_insert_with(|| Recent::load(&self.data_dir)).clone();
-        let shown = self.systems.iter().map(|s| !self.hidden.contains(&s.name)).collect();
-        self.find.page = Some(SearchPage::new(recent, self.find.index.clone(), shown));
+        let (shown, from) = self.search_systems();
+        let mut page = SearchPage::new(recent, self.find.index.clone(), shown);
+        if let Some(from) = from {
+            page = page.with_off_shelf(from);
+        }
+        self.find.page = Some(page);
+    }
+
+    /// The index's systems the search shows (not the ones hidden from the shelf), and where the RomM games off the shelf
+    /// begin among them while a RomM server is paired.
+    fn search_systems(&self) -> (Vec<bool>, Option<usize>) {
+        let mut shown: Vec<bool> = self.systems.iter().map(|s| !self.hidden.contains(&s.name)).collect();
+        // The RomM games off the shelf, of the systems the shelf shows (the index has them after the shelf's own).
+        let hidden = |id: &str| self.hidden.iter().any(|h| pocket_ui::region_pairs::same_shelf(h, id));
+        shown.resize(self.find.shelf_len, false);
+        shown.extend(self.find.off_shelf.iter().map(|s| !hidden(&s.name)));
+        // `get`: a search opened right after the start waits the moment the read of `<data>/romm/` may still take.
+        let paired = !self.find.off_shelf.is_empty() && self.romm.get().account.is_some();
+        (shown, paired.then_some(self.find.shelf_len))
     }
 
     pub(crate) fn close_search(&mut self) {
+        self.keep_last_query();
         self.find.page = None;
         self.search_covers_changed();
+    }
+
+    /// What is typed now comes back typed when the search opens next (`Recent::last`); saved only when it changed (a
+    /// few hundred bytes), on closing and before a game starts.
+    fn keep_last_query(&mut self) {
+        let Some(page) = self.find.page.as_mut() else { return };
+        let last = page.kb.text.trim().to_string();
+        if page.recent.last == last {
+            return;
+        }
+        page.recent.last = last;
+        page.recent.save(&self.data_dir);
+        self.find.recent = Some(page.recent.clone());
     }
 
     pub(crate) fn search_covers_changed(&mut self) {
@@ -410,6 +490,7 @@ impl App {
             Action::Refuse => pocket_ui::ui_sound::refuse(),
             Action::Close => self.close_search(),
             Action::Play(hit) => {
+                self.keep_last_query();
                 let Some((system, name, path)) = self.hit_game(hit) else { return };
                 self.launch(system, name, path);
             }
@@ -422,16 +503,25 @@ impl App {
             }
             Action::Details(hit) => {
                 let Some((system, name, path)) = self.hit_game(hit) else { return };
+                let item = match hit.system.checked_sub(self.find.shelf_len) {
+                    Some(s) => Item::OffShelf(s, hit.game),
+                    None => Item::Game(hit.system, hit.game),
+                };
                 // The card opens over the search; B on it comes back here.
-                self.show_card(Item::Game(hit.system, hit.game), system, name, path);
+                self.show_card(item, system, name, path);
             }
         }
     }
 
-    /// (system id, name, ROM) of a result.
+    /// (system id, name, ROM) of a result: a game of the shelf, or a RomM game off it.
     fn hit_game(&self, hit: Hit) -> Option<(String, String, PathBuf)> {
-        let sys = self.systems.get(hit.system)?;
-        let game = sys.games.get(hit.game)?;
+        let (sys, game) = match hit.system.checked_sub(self.find.shelf_len) {
+            Some(s) => self.off_shelf_game(s, hit.game)?,
+            None => {
+                let sys = self.systems.get(hit.system)?;
+                (sys, sys.games.get(hit.game)?)
+            }
+        };
         Some((sys.name.clone(), game.name.clone(), game.path.clone()))
     }
 
@@ -510,7 +600,7 @@ impl App {
         self.find.rows.clear();
         let right = c.w - MARGIN;
         let width = c.w - 2 * MARGIN;
-        self.paint_top_line(c, Some("Search"), pal().dust);
+        self.paint_top_line(c, Some(if page.can_widen() && page.all_romm { ALL_ROMM_TITLE } else { "Search" }), pal().dust);
         let typing = page.focus == Focus::Keys;
         let scale = |px| pocket_ui::kit::chrome(px, c.h);
         let (field_y, field_h, list_top) = (scale(FIELD_Y), scale(FIELD_H), scale(LIST_TOP));
@@ -552,11 +642,18 @@ impl App {
             let was = self.text.translating();
             self.text.set_translate(false);
             let shown = tail_fit(&mut self.text, &page.kb.text, room);
+            // The last time's query, marked as a whole the way selected text is (a tint of the ink under the letters, no
+            // caret after it): the first letter typed replaces it, B clears it.
+            let marked = typing && page.kept;
+            if marked {
+                let mw = self.text.width(Face::Title, 50, &shown);
+                c.rect(text_x - 8, field_y + caret_inset, mw + 16, caret_h, mix(field, ink, 56));
+            }
             let w = self.text.draw(c, Face::Title, 50, text_x, query_base, ink, &shown);
             self.text.set_translate(was);
             w
         };
-        if typing {
+        if typing && !page.kept {
             c.rect(text_x + w + 4, field_y + caret_inset, 4, caret_h, ink);
         }
 
@@ -595,14 +692,27 @@ impl App {
             self.paint_search_keys(c, page);
         }
 
-        let hints: Vec<(&str, &str)> = match (page.focus, page.selected_hit()) {
-            (Focus::Keys, _) => vec![("A", "Type"), ("B", if page.kb.text.is_empty() { "Close" } else { "Delete" }), ("START", "Results")],
+        let mut hints: Vec<(&str, &str)> = match (page.focus, page.selected_hit()) {
+            (Focus::Keys, _) => {
+                let mut keys = vec![("A", "Type"), ("B", if page.kb.text.is_empty() { "Close" } else if page.kept { "Clear" } else { "Delete" })];
+                // START opens the list only when it holds something (`SearchPage::open_results` refuses an empty one).
+                if !page.is_empty() {
+                    keys.push(("START", "Results"));
+                }
+                keys
+            }
+            // A RomM game off the shelf has no star (Favourites lists the shelf's games).
+            (Focus::Results, Some(hit)) if page.off_shelf(hit) => vec![("A", "Play"), ("X", "Details"), ("B", "Keyboard")],
             (Focus::Results, Some(hit)) => {
                 let starred = self.hit_game(hit).is_some_and(|(_, _, path)| self.favorites.contains(&path));
                 vec![("A", "Play"), ("Y", if starred { "Unstar" } else { "Star" }), ("X", "Details"), ("B", "Keyboard")]
             }
             (Focus::Results, None) => vec![("A", "Search"), ("B", "Keyboard")],
         };
+        // SELECT, the other scope: last, so a short bar leaves it out before the page's own keys (the heading says which).
+        if page.can_widen() {
+            hints.push(("SELECT", if page.all_romm { DOWNLOADED_HINT } else { ALL_ROMM_HINT }));
+        }
         self.paint_hint_row(c, &hints);
         self.paint_toast(c);
     }
@@ -618,7 +728,13 @@ impl App {
             let (px, hint) = self.text.fit_sizes(Face::Title, &[37, 28], "Type part of a game's name.", width);
             self.text.draw(c, Face::Title, px, MARGIN, top + if up { 44 } else { 60 }, pal().chalk, &hint);
             let games: usize = self.systems.iter().filter(|s| !self.hidden.contains(&s.name)).map(|s| s.games.len()).sum();
-            let line = format!("Every game on the shelf is searched, {games} in all. Small typos are fine.");
+            let line = if page.can_widen() && page.all_romm {
+                let more: usize = self.find.off_shelf.iter().map(|s| s.games.len()).sum();
+                let n = games + more;
+                format!("Every game here and on RomM is searched, {n} in all. Small typos are fine.")
+            } else {
+                format!("Every game on the shelf is searched, {games} in all. Small typos are fine.")
+            };
             let y = top + if up { 82 } else { 106 } + pocket_ui::type_scale::grow(28);
             if top != LIST_TOP {
                 let step = pocket_ui::type_scale::line(28, pocket_ui::kit::chrome(10, c.h));
@@ -815,7 +931,8 @@ impl App {
         }
     }
 
-    /// `--snapshot search:<home|continue>[:<look>]`, `search:<fresh|empty|typing|results|none>[:<text>[:<downs>]]` and
+    /// `--snapshot search:<home|continue>[:<look>]`, `search:<fresh|empty|typing|results|none|romm>[:<text>[:<downs>]]`,
+    /// `search:kept[:<query>]` and
     /// `--snapshot letters:<system>:<R2 presses>[:<look>]`: the search screen, Home's Search row, the letter of a jump.
     pub(crate) fn find_snapshot(&mut self, state: &str) -> bool {
         if let Some(rest) = state.strip_prefix("letters:") {
@@ -840,9 +957,18 @@ impl App {
         }
         let Some(rest) = state.strip_prefix("search:") else { return false };
         let mut parts = rest.split(':');
-        let mode = parts.next().unwrap_or_default();
+        let mut mode = parts.next().unwrap_or_default();
         self.find.inline = true;
-        let index = Index::build(self.systems.iter().enumerate().flat_map(|(s, sys)| sys.games.iter().enumerate().map(move |(g, game)| (s, g, game.name.as_str()))));
+        // "romm": the results with SELECT's All RomM on, a paired RomM's copies of the library's games standing in for
+        // the ones the shelf leaves out.
+        let romm = mode == "romm";
+        if romm {
+            mode = "results";
+            self.find.off_shelf = Arc::new(self.systems.clone());
+        }
+        self.find.shelf_len = self.systems.len();
+        let names = self.systems.iter().chain(self.find.off_shelf.iter()).enumerate();
+        let index = Index::build(names.flat_map(|(s, sys)| sys.games.iter().enumerate().map(move |(g, game)| (s, g, game.name.as_str()))));
         self.find.index = Some(Arc::new(index));
         self.find.asked = true;
         // "home": Home with the Search row selected; "continue": Home as it opens, on Continue under it.
@@ -856,13 +982,20 @@ impl App {
             self.moved_at = Instant::now() - Duration::from_secs(2);
             return true;
         }
+        // "kept:<query>": opened again after a game, the last query typed and marked (`SearchPage::kept`).
+        if mode == "kept" {
+            let last = parts.next().filter(|q| !q.is_empty()).unwrap_or("mario").to_string();
+            self.find.recent = Some(Recent { list: vec!["zelda".into(), "metroid".into()], last });
+            self.open_search();
+            return self.find.page.is_some();
+        }
         let text = parts.next().unwrap_or_default().to_string();
         let downs: usize = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
         // The recent searches the snapshot shows (not the ones saved in POCKETUI_DATA).
         self.find.recent = Some(if mode == "fresh" {
             Recent::default()
         } else {
-            Recent { list: ["zelda", "mario kart", "pokemon crystal", "castlevania", "metroid"].iter().map(|s| s.to_string()).collect() }
+            Recent { list: ["zelda", "mario kart", "pokemon crystal", "castlevania", "metroid"].iter().map(|s| s.to_string()).collect(), ..Default::default() }
         });
         self.open_search();
         let Some(page) = self.find.page.as_mut() else { return false };
@@ -880,6 +1013,11 @@ impl App {
                 page.kb.col = col;
             }
         }
+        if romm {
+            let shown = vec![true; self.find.shelf_len + self.find.off_shelf.len()];
+            page.set_systems(shown, Some(self.find.shelf_len));
+            page.press(Button::Select, CONFIRM, CANCEL);
+        }
         if mode == "results" {
             page.press(Button::Start, CONFIRM, CANCEL);
             for _ in 0..downs {
@@ -889,9 +1027,60 @@ impl App {
         true
     }
 
-    /// Hint for the cabinet's top shelf, where Up opens the search.
-    pub(crate) fn search_hint(&self) -> Option<(&'static str, &'static str)> {
-        (self.theme == Theme::Cabinet && self.cabinet_cursor().is_some_and(|(s, _)| s == 0) && !self.systems.is_empty()).then_some(("UP", "Search"))
+    /// The cabinet's top shelf, where Up opens the search.
+    pub(crate) fn cabinet_top_search(&self) -> bool {
+        self.theme == Theme::Cabinet && self.cabinet_cursor().is_some_and(|(s, _)| s == 0) && !self.systems.is_empty()
+    }
+
+    /// The search has something to find: a game on the card, and not in Kids Mode (whose shelf takes SELECT itself). SELECT
+    /// opens it then, and the bars name SELECT Search; else SELECT keeps opening Recent games.
+    pub(crate) fn search_works(&self) -> bool {
+        !self.kids_live() && self.systems.iter().any(|s| !s.games.is_empty())
+    }
+
+    /// SELECT tapped on the shelf (`select_key`): the search, in every look; Recent games where there is nothing to search.
+    /// Easy has no game switcher.
+    pub(crate) fn select_tap(&mut self) {
+        if self.search_works() {
+            self.open_search();
+        } else if !self.big_on() {
+            self.open_switcher(false, false);
+        }
+    }
+
+    /// SELECT pressed with no other button held: the start of a tap or a hold (`select_key`).
+    pub(crate) fn select_alone_now(&self) -> bool {
+        !pocket_ui::pad::Button::ALL.iter().any(|b| *b != Button::Select && self.pad.is_pressed(*b))
+    }
+
+    /// SELECT held alone on the shelf: Recent games (the game switcher) once it has been down for `select_key::HOLD`,
+    /// while it is still held. Only on the page it went down on; in Easy, which has no switcher, the search.
+    pub(crate) fn select_hold_tick(&mut self) {
+        if self.select_key.wake().is_none() {
+            return;
+        }
+        if self.running.is_some() || !self.on_press_page(Button::Select) {
+            self.select_key.disarm();
+            return;
+        }
+        if self.select_key.due(Instant::now()).is_some() {
+            // The hold's sound, as for a press that opens the same (no input event comes with it).
+            let before = self.feedback_view();
+            self.select_held();
+            self.sound_after(pocket_ui::ui_sound::Input::Release(Button::Select), before);
+            self.request_redraw();
+        }
+    }
+
+    /// What a SELECT hold opens: Recent games; in Easy the search.
+    pub(crate) fn select_held(&mut self) {
+        if self.big_on() {
+            self.select_tap();
+        } else {
+            // For scripts/latency.py: the switcher's time counts from here.
+            pocket_ui::trace::step("shelf: select held");
+            self.open_switcher(false, false);
+        }
     }
 }
 

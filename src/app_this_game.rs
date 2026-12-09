@@ -33,6 +33,7 @@ impl App {
             hosted,
             runs_on: pocket_ui::consoles::runner_text(&runner.emulator, &runner.core).unwrap_or_default(),
             on_pocket_core: runner.emulator == pocket_ui::emu_choice::POCKET_CORE,
+            core: runner.core.clone(),
             // PPSSPP on its own has the Options rows too (`emu_settings::options_emu`).
             emu: pocket_ui::emu_settings::options_emu(&sys.name, &runner.emulator, &runner.core),
         })
@@ -86,7 +87,7 @@ impl App {
         // "Runs on" may have been changed since the page last painted.
         if let Some(open) = self.card.as_ref() {
             if let Some(s) = self.this_game_subject(&open.system, &open.name, &open.path) {
-                page.set_runner(s.runs_on, s.on_pocket_core, s.emu);
+                page.set_runner(s.runs_on, s.on_pocket_core, s.core, s.emu);
             }
         }
         c.clear(pal().void);

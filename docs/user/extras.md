@@ -17,8 +17,9 @@ For fast-forward, rewind, rumble and fan during play, see [Options](options.md#s
 **label**, and for the game's card a **description in your language**, its facts, a title screen and a screenshot.
 It starts **Off**; press A (or Left/Right) to switch it **On**.
 
-Once on, it runs quietly after the box art while you're online and not playing. It fetches spines first, then
-backs and labels, then missing fronts, title screens and screenshots. Games that already have a front cover
+Once on, it runs quietly after the box art while you're online and not playing. While **Pictures** is
+[Off](#pictures), it pauses and its row says so; set Pictures to Box art or Box art and screenshots to let it run.
+It fetches spines first, then backs and labels, then missing fronts, title screens and screenshots. Games that already have a front cover
 can get spines, backs and labels too. For photos of the back, switch **Real box backs** on below **ScreenScraper**.
 A game you start pauses the run and it picks up afterwards. Games identified by the local No-Intro list go first.
 ScreenScraper loads pictures in the background and one after another, as a guest within a daily share. With a large

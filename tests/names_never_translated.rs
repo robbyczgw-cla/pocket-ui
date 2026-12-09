@@ -139,10 +139,12 @@ fn wrapped_names_keep_their_language_at_both_fonts_and_text_sizes() {
 fn our_labels_on_cases_still_translate_while_names_with_the_same_words_do_not() {
     use pocket_ui::shelf::Item;
     let _language = i18n::for_this_thread(Lang::En);
-    for item in [Item::Game(0, 0), Item::Recent(0), Item::System(0), Item::SmartShelf(0), Item::Sticker(1)] {
+    for item in [Item::Game(0, 0), Item::Recent(0), Item::System(0), Item::Sticker(1)] {
         assert!(item.title_is_name());
     }
-    for item in [Item::Favorites, Item::Search, Item::JustPlay, Item::Streaming] {
+    // A smart shelf's case gets its name as the heading does (`curator::lens::shelf_shown_name`): the Lens's own words
+    // translated, under the heading's "Rennspiel" (the case said "Racing"); a typed name comes marked to stay.
+    for item in [Item::Favorites, Item::Search, Item::JustPlay, Item::Streaming, Item::SmartShelf(0)] {
         assert!(!item.title_is_name());
     }
     let look = Look { color: 0x555555, band: 0x777777, plastic: 0xaaaaaa, tape: false };
@@ -164,6 +166,13 @@ fn our_labels_on_cases_still_translate_while_names_with_the_same_words_do_not() 
             assert!(actual.px == expected.px, "rendered UI label in {lang:?}: {source}");
             assert!(text.translating());
         }
+        // A smart shelf the Lens named "Racing": its case and spine read as its heading, in the interface's language.
+        let shelf = Item::SmartShelf(0);
+        let heading = i18n::tr("Racing");
+        assert_ne!(heading, "Racing", "{lang:?} has the word");
+        assert_eq!(media::printed_title("Racing", shelf.title_is_name()), heading, "smart shelf's case in {lang:?}");
+        let typed = i18n::as_typed("Racing");
+        assert_eq!(media::printed_title(&typed, shelf.title_is_name()), typed, "a typed name stays as typed in {lang:?}");
     }
 }
 
@@ -302,4 +311,32 @@ fn printed_card_lines_fit_at_the_uniform_size_returned_to_the_painter() {
         }
     }
     type_scale::set(TextSize::Normal);
+}
+
+/// A name the player typed out of our own words (a smart shelf called "Racing", `curator::lens::shelf_shown_name`) is
+/// painted as typed by the translating painter, in every language: the same width and pixels as the literal name,
+/// though the table has the words.
+#[test]
+fn typed_names_made_of_our_words_paint_as_typed() {
+    let _language = i18n::for_this_thread(Lang::En);
+    for lang in [Lang::De, Lang::Es, Lang::Fr] {
+        i18n::set(lang);
+        lang.table().unwrap();
+        let mut text = Text::builtin();
+        for typed in ["Racing", "All games", "Rated 4 and up", "Racing · Couch co-op", "Shoot 'em up"] {
+            let marked = i18n::as_typed(typed);
+            assert_eq!(marked.replace(i18n::NAME_MARK, ""), typed);
+            if typed == "Racing" {
+                assert_ne!(i18n::tr(typed), typed, "the table has it in {lang:?}: the test means something");
+            }
+            let (w, h) = (560usize, 64usize);
+            let (mut a, mut b) = (vec![0u32; w * h], vec![0u32; w * h]);
+            let painted = text.draw(&mut Canvas::new(&mut a, w as u32, h as u32), Face::Title, 30, 4, 44, 0xffffff, &marked);
+            let literal = text.literal(|t| t.draw(&mut Canvas::new(&mut b, w as u32, h as u32), Face::Title, 30, 4, 44, 0xffffff, typed));
+            assert_eq!(painted, literal, "{typed} in {lang:?}: width");
+            assert!(a == b, "{typed} in {lang:?}: painted as typed");
+            let literal_width = text.literal(|t| t.width(Face::Title, 30, typed));
+            assert_eq!(text.width(Face::Title, 30, &marked), literal_width, "{typed} measures the same in {lang:?}");
+        }
+    }
 }

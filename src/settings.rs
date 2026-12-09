@@ -206,14 +206,14 @@ pub struct Settings {
     /// (`pad::android::GameButtons`); Auto (the pad's identity) when unset.
     #[serde(default, deserialize_with = "lenient")]
     pub game_buttons: crate::pad::android::GameButtons,
-    /// Settings > Look → Colours (`palette::Colours`); Warm when unset.
+    /// Settings > Look → Theme (`palette::Colours`; the row was called Colours until 0.9.1); Warm when unset.
     #[serde(default, deserialize_with = "lenient")]
     pub colours: crate::palette::Colours,
     /// Settings > Look → Style: Barlow or Pixel type, or Retro (`font_style`, `retro`); Barlow when unset, wrong
     /// or from before it.
     #[serde(default, deserialize_with = "lenient")]
     pub font: crate::font_style::FontStyle,
-    /// The Retro style's palette (`retro::Colours`), the Colours row's choice while Style is Retro; Cocoa when unset.
+    /// The Retro style's palette (`retro::Colours`), the Theme row's choice while Style is Retro (also an era room); Cocoa when unset.
     #[serde(default, deserialize_with = "lenient")]
     pub retro_colours: crate::retro::Colours,
     /// The Retro style's letters (`font_style::RetroLetters`), the Style row's "Retro" or "Retro Pixelify"; Departure Mono
@@ -355,7 +355,7 @@ fn is_normal(t: &TextSize) -> bool {
     *t == TextSize::default()
 }
 
-const FILE: &str = "settings.json";
+pub const FILE: &str = "settings.json";
 
 impl Settings {
     /// The player's choice: Quick for one who had turned the launch animation off in an earlier build.

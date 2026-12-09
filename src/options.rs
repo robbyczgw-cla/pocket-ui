@@ -6,8 +6,8 @@
 //! each a flat JSON object of key → value. A game file replaces the console file entirely.
 //!
 //! A value nobody saved comes from, in this order: Settings > Playing > Performance & fan for Performance and Fan
-//! (`perf_fan::game_defaults`, `<data>/performance.json`), the console's own default (`console_default`), the
-//! setting's default here.
+//! (`perf_fan::game_defaults`, `<data>/performance.json`), the console's own default (`console_default`), the start value
+//! for this screen (`smart_scale`: Screen scaling and Sharpness of the 2D consoles), the setting's default here.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -40,6 +40,8 @@ impl Group {
             .iter()
             .filter(|s| without_console(s, values))
             .filter(|s| values.is_none_or(|v| applies(s.key, &v.system) && !(v.hardcore && HARDCORE_OUT.contains(&s.key))))
+            // Resolution only for a running core that has it (a DS game switched to melonDS DS: none).
+            .filter(|s| s.key != crate::render_scale::KEY || values.and_then(|v| v.core.as_deref()).is_none_or(crate::render_scale::row_for_core))
             .filter(|s| match s.shown_when {
                 None => true,
                 Some((key, value)) => {
@@ -150,6 +152,9 @@ pub struct GameSettings {
     /// RetroAchievements' Hardcore holds for the running game (`achievements::hardcore`): the rows it switches off
     /// ([`HARDCORE_OUT`]) aren't shown. Set by the pause menu; not saved.
     pub hardcore: bool,
+    /// The core the running game plays with (`Running::core`, pocket-core's), set by the pause menu like `hardcore`; not saved.
+    /// Resolution is left out where that core has none (a DS game in melonDS DS: only DSperate draws it, `render_scale`).
+    pub core: Option<String>,
 }
 
 /// The rows Hardcore has no use for: state shortcuts, rewind and Earlier (the pause menu leaves them out
@@ -192,7 +197,7 @@ impl GameSettings {
         for v in [values.get_mut(crate::over_game::KEY), globals.get_mut(crate::over_game::KEY)].into_iter().flatten() {
             *v = crate::over_game::Level::parse(v).offered(pixel_path).value().to_string();
         }
-        GameSettings { files, system: system.to_string(), values, level, globals, custom_open: false, pixel_path, hardcore: false }
+        GameSettings { files, system: system.to_string(), values, level, globals, custom_open: false, pixel_path, hardcore: false, core: None }
     }
 
     /// Index of the current choice for `setting`: saved value (this game's, else this console's), else the default
@@ -209,7 +214,14 @@ impl GameSettings {
             .and_then(|v| find(current_value(setting.key, v)))
             .or_else(|| self.globals.get(setting.key).and_then(|v| find(current_value(setting.key, v))))
             .or_else(|| console_default(&self.system, setting.key).and_then(find))
+            .or_else(|| matches!(setting.key, "scaling" | "sharpness").then(|| crate::smart_scale::starting(&self.system, setting.key, self.framed())).flatten().and_then(find))
             .unwrap_or(setting.default)
+    }
+
+    /// A Screen frame drawn in the border is in use (saved, or Settings > Screen frames): Screen scaling then starts at
+    /// Integer, which leaves the frame its border (`smart_scale::frame_keeps_integer`).
+    fn framed(&self) -> bool {
+        crate::smart_scale::frame_keeps_integer(self.value_of("frame"))
     }
 
     /// Current value of every setting, defaults filled in.
@@ -265,6 +277,21 @@ impl GameSettings {
             }
         }
         let value = setting.choices[i as usize].value;
+        // A frame switched on or off can change the start value of Screen scaling and Sharpness (`smart_scale`): the
+        // running game is told those too, without saving them as a choice.
+        let start_before = (self.value_of("scaling"), self.value_of("sharpness"));
+        let mut changed = self.step_to(setting, value);
+        for (key, before) in [("scaling", start_before.0), ("sharpness", start_before.1)] {
+            let now = self.value_of(key);
+            if now != before && !changed.iter().any(|(k, _)| *k == key) {
+                changed.push((key, now.to_string()));
+            }
+        }
+        changed
+    }
+
+    /// Sets `setting` to `value` (a Look to its Sharpness and Effect): the pairs that changed.
+    fn step_to(&mut self, setting: &Setting, value: &'static str) -> Vec<(&'static str, String)> {
         if setting.key == LOOK {
             let Some((sharpness, effect)) = look::Look::from_value(value).and_then(look::Look::canonical) else {
                 self.custom_open = true;
@@ -380,12 +407,14 @@ mod tests {
     use super::*;
     use crate::testutil::TestDir;
 
-    /// What Android's player draws for these values (`android/src/picture.rs`): the scaling it knows, Linux's shader variant,
+    /// What Android's player draws for these values (`android/player/src/picture.rs`): the scaling it knows, Linux's shader variant,
     /// Linux's frame (Auto the console's own, Ambient none).
     fn android_draws(values: &BTreeMap<String, String>, system: &str) -> (crate::video::Scaling, crate::video_program::Variant, Option<crate::bezel::Style>) {
         let mut read = values.clone();
-        if let Some(v) = read.get_mut("scaling") {
-            *v = android_reading("scaling", v).to_string();
+        for key in ["scaling", "frame"] {
+            if let Some(v) = read.get_mut(key) {
+                *v = android_reading(key, v).to_string();
+            }
         }
         let v = crate::video::VideoSettings::from_values(&read);
         let lcd = v.lcd_colour && v.effect == crate::video::Effect::Grid && system == "gba";
@@ -596,6 +625,52 @@ mod tests {
         assert_eq!((frame("snes", "b.sfc").as_str(), frame("snes", "a.sfc").as_str()), ("crt", "auto"));
     }
 
+    /// The start value of Screen scaling on this screen (`smart_scale`), below every saved choice: on the Mini V2's
+    /// 1240x1080 (the test machine's screen when no handheld is set) the Master System at 4x is 768 of the 930 lines that
+    /// fit, so it starts at Aspect and Crisp; the NES (4x, 1170x896) stays Integer. A choice for the console or the game
+    /// and a Screen frame keep Integer; a frame switched on in the pause menu tells the running game the new scaling too.
+    #[test]
+    fn screen_scaling_starts_by_the_screen_and_a_saved_choice_or_a_frame_wins() {
+        if crate::device::current().screen() != (1240, 1080) || crate::device::android_profile() {
+            return;
+        }
+        let dir = TestDir::new("smart-scale-start");
+        let start = |sys: &str, rom: &str| {
+            let e = GameSettings::load(&dir, sys, Path::new(rom)).effective();
+            (e["scaling"].clone(), e["sharpness"].clone())
+        };
+        let (aspect, integer) = (("aspect".to_string(), "crisp".to_string()), ("native".to_string(), "sharp".to_string()));
+        assert_eq!(start("mastersystem", "a.sms"), aspect, "Master System on 1240x1080");
+        assert_eq!(start("nes", "a.nes"), integer, "NES 4x is 94 % of Aspect");
+        assert_eq!(start("gba", "a.gba"), integer, "GBA 5x is 97 % of Aspect");
+        assert_eq!(start("psx", "a.cue"), aspect, "disc systems as before");
+        // The player's choice for the game stays.
+        let mut s = GameSettings::load(&dir, "mastersystem", Path::new("b.sms"));
+        s.values.insert("scaling".into(), "native".into());
+        assert!(s.save_for_game());
+        assert_eq!(start("mastersystem", "b.sms").0, "native", "a saved Integer stays Integer");
+        assert_eq!(start("mastersystem", "a.sms").0, "aspect", "other games keep the start value");
+        // A console choice is the console's file: a game without a file of its own uses it, and Restore defaults in the
+        // open menu brings the start value back at once.
+        let mut c = GameSettings::load(&dir, "mastersystem", Path::new("c.sms"));
+        c.values.insert("scaling".into(), "native".into());
+        assert!(c.save_for_console());
+        assert_eq!(start("mastersystem", "e.sms").0, "native", "the console's Integer");
+        let mut live = GameSettings::load(&dir, "mastersystem", Path::new("e.sms"));
+        live.restore_defaults();
+        assert_eq!((live.value_of("scaling"), live.value_of("sharpness")), ("aspect", "crisp"));
+        assert_eq!(start("mastersystem", "e.sms"), aspect, "Restore defaults: the start value again");
+        // A frame switched on in the pause menu: the game is told Integer and Sharp too, and only the frame is saved.
+        let mut p = GameSettings::load(&dir, "mastersystem", Path::new("e.sms"));
+        let frame = setting("frame").unwrap();
+        let changed = p.step(frame, 1);
+        assert!(changed.contains(&("scaling", "native".to_string())) && changed.contains(&("sharpness", "sharp".to_string())), "{changed:?}");
+        assert!(!p.values.contains_key("scaling"), "the start value is not saved as a choice");
+        // Screen frames on: Integer, which leaves the frame its border.
+        crate::settings::Settings { frames: crate::settings::Frames::Every, ..Default::default() }.save(&dir);
+        assert_eq!(start("mastersystem", "a.sms"), integer);
+    }
+
     #[test]
     fn over_the_game_starts_from_settings_and_a_console_or_game_choice_wins() {
         use crate::over_game::Level;
@@ -669,7 +744,7 @@ mod tests {
         let values: Vec<&str> = frame.choices.iter().map(|c| c.value).collect();
         assert_eq!(
             values,
-            ["none", "auto", "ambient", "brick", "pocket", "shell", "wide", "clamshell", "twin", "gloss", "crt", "studio", "portable-tv", "woodgrain", "arcade", "glow"]
+            ["none", "auto", "console", "picture-first", "ambient", "brick", "pocket", "shell", "wide", "clamshell", "twin", "gloss", "crt", "studio", "portable-tv", "woodgrain", "arcade", "glow"]
         );
         // Every value means a frame to pocket-core, and every finish is one its frame knows.
         for v in &values {

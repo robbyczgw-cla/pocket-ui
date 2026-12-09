@@ -1167,8 +1167,16 @@ impl App {
             let (icon, gap) = (((if big { 80.0 } else { 116.0 }) * u) as i32, (if big { 30.0 } else { 36.0 } * u) as i32);
             // A longer word in another language: smaller, never out of its button.
             let sizes: [f32; 4] = if big { [76.0, 66.0, 58.0, 50.0] } else { [104.0, 88.0, 74.0, 62.0] };
-            let wpx = sizes.into_iter().map(px).find(|p| self.text.width(Face::Title, *p, word) + icon + gap + (40.0 * u) as i32 <= bw).unwrap_or(px(if big { 44.0 } else { 52.0 }));
-            let w = self.text.width(Face::Title, wpx, word);
+            let room = bw - icon - gap - (40.0 * u) as i32;
+            let last = px(if big { 44.0 } else { 52.0 });
+            // Where the type is grown (Large, the Brick's millimetres: `type_scale::in_brick_mm`) the smaller steps grow too,
+            // past the button (German "Mehr: Spielstände, …" in Retro on Android's RG Rotate): then the steps at their size
+            // without the screen's density, and at last the design's own size (`type_scale::unscaled`), never out of it.
+            let steps = sizes.into_iter().map(px).chain([last]);
+            let (wpx, sizing) = steps.clone().map(|p| (p, Sizing::Grown)).chain(steps.clone().map(|p| (p, Sizing::Undense))).chain(steps.map(|p| (p, Sizing::Design)))
+                .find(|(p, how)| how.run(|| self.text.width(Face::Title, *p, word)) <= room)
+                .unwrap_or((last, Sizing::Design));
+            let w = sizing.run(|| self.text.width(Face::Title, wpx, word));
             let tx = x + (bw - w - icon - gap) / 2;
             let cy = y + bh / 2;
             match i {
@@ -1185,7 +1193,7 @@ impl App {
                     }
                 }
             }
-            self.text.draw(c, Face::Title, wpx, tx + icon + gap, cy + wpx as i32 * 34 / 100, fg, word);
+            sizing.run(|| self.text.draw(c, Face::Title, wpx, tx + icon + gap, cy + wpx as i32 * 34 / 100, fg, word));
         }
         let line = match self.big_pause_line() {
             Some(line) => line,
@@ -1859,6 +1867,25 @@ mod tests {
             assert!(line.contains(kids::RESET_FILE) && line.contains("Roms"), "{line}");
             assert!(!line.contains("ROCKNIX"), "{line}");
             assert!(!lines[..index].contains(line), "{line}");
+        }
+    }
+}
+
+/// How an Easy pause row's word is sized when it steps down (`paint` of the big pause menu): as the type is painted, without the
+/// screen's density (`type_scale::undense`), or at the design's own size (`type_scale::unscaled`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Sizing {
+    Grown,
+    Undense,
+    Design,
+}
+
+impl Sizing {
+    fn run<R>(self, f: impl FnOnce() -> R) -> R {
+        match self {
+            Sizing::Grown => f(),
+            Sizing::Undense => pocket_ui::type_scale::undense(f),
+            Sizing::Design => pocket_ui::type_scale::unscaled(f),
         }
     }
 }

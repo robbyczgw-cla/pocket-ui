@@ -43,7 +43,7 @@ Deleting from the SD card asks twice to confirm.
 
 Press **START** on Home or inside any console list to open **Settings** (B returns; see [Settings](settings.md)). Tap
 **HOME** on the shelf for quick settings (brightness, volume, Wi-Fi, Bluetooth, sleep and power; brightness and
-volume only in Android's Handheld view).
+volume only on pocket-ui for Android).
 On Anbernic H700 handhelds, the speaker is louder below 100%. The maximum stays the same. Your saved volume
 percentage carries over, and the speaker gain ramps up when needed.
 
@@ -67,7 +67,9 @@ display a small star beside their name.
 alphabetically with a big letter indicator (numbers and symbols appear first under "#"). Hold to keep jumping. On Home,
 R2 from recent games jumps straight to your first console.
 
-**Search.** Press **Up** from Continue and hit **A** (or Up from the top shelf in Cabinet) to open live search:
+**Search.** Press **SELECT** on any shelf, in every layout, to open live search with the keyboard. (Up from Continue and
+**A** opens it too, and so does Up from the top shelf in Cabinet.) It opens with what you typed last time and its games:
+type a letter to start a new search, or press **B** once to clear it. With a big library this is the fastest way to a game.
 
 - Case and accents don't matter: "pokemon" matches Pokémon.
 - Partial words work: "mar ka" matches Mario Kart.
@@ -76,6 +78,9 @@ R2 from recent games jumps straight to your first console.
 - Region tags ("(USA)", "[!]") and leading list numbers ("0902 - ") are ignored.
 - Prefix matches rank first.
 - Empty searches show your last five queries so you can rerun one with A. Hidden systems stay excluded.
+- With [RomM](romm.md) on **Show games: Downloaded**, search finds the games on this Pocket first. Press **SELECT**
+  (**All RomM**) to search every game on your RomM server too, and **SELECT** again to go back. A starts a RomM game
+  that isn't here yet: it downloads first, just as from a shelf that shows every RomM game.
 
 Press **START** (or **Results**) to jump into the result list: **A** plays, **Y** stars, **X** opens the game card, and
 **B** returns to typing. Touch screens let you tap keys directly and double-tap a result to launch.
@@ -262,7 +267,7 @@ adds a soft click as its UMD door opens or closes.
 
 ## Recent games
 
-**Press SELECT** on the shelf to view your recent games side by side. Each card shows where you left off (your last quit
+**Hold SELECT** on the shelf to view your recent games side by side (a quick press opens [search](#finding-a-game)). Each card shows where you left off (your last quit
 frame, newest save slot, cover art, or a colour-coded title card) along with the title, console and last-played time. Multiple
 versions of the same game display their region or filename just like in console lists.
 
@@ -277,7 +282,7 @@ the current one and jump straight into the next. Switching from Game Boy, GBC, G
 in pocket-ui's [built-in player](systems.md#on-pocket-uis-own-host) starts as soon as the first saves, taking barely longer
 than a normal launch.
 
-The [Easy](easy.md) layout has no switcher; SELECT does nothing there.
+The [Easy](easy.md) layout has no switcher; SELECT opens search there, pressed or held.
 
 ## Screenshots
 
@@ -337,19 +342,25 @@ that filters the gallery to just that title (B returns to the card).
 This section covers connecting pocket-ui OS with a cable. pocket-ui for Android also runs on Android TV and Google TV boxes:
 see [On a TV](device-android.md#on-a-tv).
 
-> **Not tested yet.** TV output has not yet been tested on a Retroid Pocket Mini V2. Save your game before plugging or unplugging a cable.
+> **Still being tested.** TV output is new. Save your game before plugging or unplugging a cable.
 
-You can output video to a TV or monitor through your handheld's USB-C port using a USB-C to HDMI adapter or dock that
-supports DisplayPort Alt Mode (plain charging cables and hubs without video support will show nothing).
+Anbernic handhelds with a mini HDMI port (the RG35XX Plus, H, SP and 2024, the RG40XX H and V, the RG CubeXX and their
+siblings) connect with a plain HDMI cable. The Retroid Pocket Mini V2 has no HDMI port: it needs a USB-C to HDMI adapter
+or dock that supports DisplayPort Alt Mode (plain charging cables and hubs without video support show nothing).
 
-- **Plug it in:** video switches to the TV and your handheld's screen goes dark. Home briefly displays "Showing on the TV",
-  and running games keep playing.
-- **Resolution:** outputs 1920 x 1080 at 60 Hz, even on a 4K TV (your TV upscales it). Games use crisp integer scaling
-  (6x on Game Boy Advance).
-- **Audio:** plays through the TV, even when headphones are plugged into the handheld.
+- **Plug it in:** the picture moves to the TV and your handheld's screen goes dark. Home briefly shows "Showing on the
+  TV", and a running game keeps playing.
+- **The whole TV:** Home and its shelf use the full 16:9 picture, with no black bars at the sides.
+- **Resolution:** Anbernic handhelds ask the TV for 1280 x 720 at 60 Hz (nearly every TV offers it), which keeps menus
+  as quick as on the handheld's own screen. Games get crisp integer scaling: NES and PlayStation fill the full height at
+  3x, SNES at 3x leaves a thin border. The Mini V2 uses 1920 x 1080 at 60 Hz (6x on Game Boy Advance). Your TV upscales
+  either one.
+- **Sound on Anbernic handhelds:** stays on the handheld's speaker or headphones for now, because the system doesn't
+  support HDMI sound on these handhelds yet. Home says so when you plug in: "Sound stays on this handheld."
+- **Sound on the Mini V2:** the system switches it to the TV, but this hasn't been tested on real hardware yet.
 - **Controls:** use your handheld's buttons, a Bluetooth controller, or a USB controller plugged into a dock. The touch
-  screen is inactive while outputting to a TV.
-- **Unplugging:** returns video straight back to your handheld ("Back on the built-in screen"), including running games.
+  screen is inactive while the picture is on the TV.
+- **Unplugging:** brings the picture straight back to your handheld ("Back on the built-in screen"), running games included.
 - **Battery:** an unpowered adapter draws from your handheld's battery. A powered dock charges the handheld, though more
   slowly than its wall charger.
 - **Sleep:** pauses your game while leaving the TV signal active.

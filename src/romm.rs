@@ -39,8 +39,9 @@ const DEVICE_ID_FILE: &str = "device-id";
 /// Hidden folder in a system's folder where downloads grow before they are renamed into place.
 pub const PARTS_DIR: &str = ".pocket-ui-romm";
 /// What the Pocket asks RomM to allow: read the games, their platforms and files, and who it is signed in as; keep its
-/// saves (`assets.write`, with this Pocket named as their device: `devices.read`, `devices.write`; `romm_saves`).
-pub const SCOPES: &[&str] = &["me.read", "roms.read", "platforms.read", "assets.read", "assets.write", "devices.read", "devices.write"];
+/// saves (`assets.write`, with this Pocket named as their device: `devices.read`, `devices.write`; `romm_saves`); read
+/// its BIOS files (`firmware.read`, `romm_bios`).
+pub const SCOPES: &[&str] = &["me.read", "roms.read", "platforms.read", "assets.read", "assets.write", "devices.read", "devices.write", crate::romm_bios::SCOPE];
 /// What saves need of [`SCOPES`]: a pairing RomM gave less is one that only reads.
 pub const SAVE_SCOPES: &[&str] = &["assets.read", "assets.write", "devices.write"];
 /// Space left free on the card after a download: saves, states and screenshots still need room.
@@ -235,6 +236,8 @@ pub fn save_account(data_dir: &Path, account: &Account, token: &str) -> std::io:
     let d = dir(data_dir);
     std::fs::create_dir_all(&d)?;
     crate::secret::write_private(&d.join(TOKEN_FILE), token.as_bytes())?;
+    // What the last pairing was allowed of the BIOS files counts no more.
+    crate::romm_bios::forget(data_dir);
     let json = serde_json::to_vec_pretty(account).map_err(std::io::Error::other)?;
     crate::fsutil::write_atomic(&d.join(ACCOUNT_FILE), &json)
 }
@@ -247,6 +250,7 @@ pub fn forget(data_dir: &Path) {
         let _ = std::fs::remove_file(d.join(f));
     }
     crate::romm_saves::forget(data_dir);
+    crate::romm_bios::forget(data_dir);
     clear_cache();
 }
 
@@ -694,6 +698,19 @@ fn entry_of(r: RomJson, system: &crate::library::SysInfo) -> Option<Entry> {
     Some(Entry { id: r.id, system: system.id.clone(), file: folder, name, size, parts, launch: Some(launch), cover, summary })
 }
 
+/// RomM's MD5 of each file of a game (by file name), as the list keeps them ([`Catalog::md5s`]).
+fn md5s_of(files: &[FileJson]) -> Vec<(String, String)> {
+    files.iter().filter_map(|f| f.md5_hash.clone().filter(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit())).map(|h| (f.file_name.clone(), h.to_ascii_lowercase()))).collect()
+}
+
+/// One game as `GET /api/roms/{id}` answers it, for a game the list doesn't have yet (`romm_installs`): the list entry
+/// for `system` with RomM's MD5s of its files, as [`fetch_catalog`] would keep them. None: this Pocket can't start it.
+pub(crate) fn entry_from_json(body: &[u8], system: &crate::library::SysInfo) -> Option<(Entry, Vec<(String, String)>)> {
+    let r: RomJson = serde_json::from_slice(body).ok()?;
+    let md5s = md5s_of(&r.files);
+    entry_of(r, system).map(|e| (e, md5s))
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -720,7 +737,7 @@ pub fn fetch_catalog(net: &dyn Net, server: &str, token: &str, systems: &[crate:
             let n = page.items.len();
             for r in page.items {
                 // The MD5 of the file that starts the game (the only file, or the start file of a folder).
-                let md5s: Vec<(String, String)> = r.files.iter().filter_map(|f| f.md5_hash.clone().filter(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit())).map(|h| (f.file_name.clone(), h.to_ascii_lowercase()))).collect();
+                let md5s = md5s_of(&r.files);
                 match entry_of(r, sys) {
                     Some(e) if cat.games.len() < MAX_GAMES => {
                         if !md5s.is_empty() {
@@ -787,8 +804,18 @@ pub fn shelf_catalog(data_dir: &Path) -> Option<Arc<Catalog>> {
 }
 
 /// The server's games of `system` (whose folder is `dir`) that aren't among `local` (by file name, any case): each at the
-/// path its download will have. Their names are RomM's.
+/// path its download will have. Their names are RomM's. None while Show games is Downloaded ([`not_on_card`] has them).
 pub fn shelf_games(data_dir: &Path, system: &str, dir: &Path, local: &[crate::library::Game]) -> Vec<crate::library::Game> {
+    // Settings → Games → RomM → Show games: Downloaded only.
+    if crate::romm_shelf::Prefs::load(data_dir).games_downloaded_only() {
+        return Vec::new();
+    }
+    not_on_card(data_dir, system, dir, local)
+}
+
+/// The server's games of `system` that aren't among `local`, whatever Show games says: the shelf's with All, Search's
+/// "All RomM" with Downloaded (`romm_shelf::off_shelf`).
+pub fn not_on_card(data_dir: &Path, system: &str, dir: &Path, local: &[crate::library::Game]) -> Vec<crate::library::Game> {
     // The dArkOS port shows the games folders read only: a RomM game could never download there (`darkos::LEAVES_OUT`).
     if crate::device::darkos_port() {
         return Vec::new();
@@ -852,13 +879,25 @@ pub enum Fetched {
     Stopped,
 }
 
+/// Held while a download writes its parts ([`download_installed`]).
+static DOWNLOADING: Mutex<()> = Mutex::new(());
+
 /// Downloads `entry` to `dest` (its path on the shelf, [`Entry::path_in`]), unless it is there already. The parts grow in
 /// `<system folder>/.pocket-ui-romm/`, and the next try goes on from the bytes a broken-off one left.
 pub fn download(net: &dyn Net, server: &str, token: &str, entry: &Entry, dest: &Path, progress: &Progress) -> Result<(), Failure> {
+    download_installed(net, server, token, entry, dest, progress).map(|_| ())
+}
+
+/// [`download`], saying whether this call put RomM's game in place (true) or found a game there already, before or after
+/// the transfer (false: a file that appeared meanwhile is never replaced, and is no proof of RomM's game).
+pub fn download_installed(net: &dyn Net, server: &str, token: &str, entry: &Entry, dest: &Path, progress: &Progress) -> Result<bool, Failure> {
+    // One download at a time: a start's download and an install from RomM's web page (`romm_installs`) of the same game
+    // would append to the same part. The other one waits until this one ended (a start stops an install first).
+    let _one = DOWNLOADING.lock().unwrap_or_else(|e| e.into_inner());
     // `dest` is the start file; the thing renamed into place is the game's file, or its folder.
     let target = if entry.launch.is_some() { dest.parent().map(Path::to_path_buf).ok_or(Failure::CantWrite)? } else { dest.to_path_buf() };
     if dest.exists() {
-        return Ok(());
+        return Ok(false);
     }
     let system_dir = target.parent().ok_or(Failure::CantWrite)?;
     let parts_dir = system_dir.join(PARTS_DIR).join(entry.id.to_string());
@@ -917,7 +956,7 @@ pub fn download(net: &dyn Net, server: &str, token: &str, entry: &Entry, dest: &
     }
     // All there: into place, never over a file that is there now.
     if target.exists() {
-        return Ok(());
+        return Ok(false);
     }
     if entry.launch.is_none() {
         let part = parts_dir.join(format!("{}.part", entry.file));
@@ -932,7 +971,7 @@ pub fn download(net: &dyn Net, server: &str, token: &str, entry: &Entry, dest: &
     }
     let _ = std::fs::remove_dir(&parts_dir);
     let _ = std::fs::remove_dir(system_dir.join(PARTS_DIR));
-    Ok(())
+    Ok(true)
 }
 
 /// Renames `from` to `to` only when nothing is at `to` (a file that appeared meanwhile is never replaced).

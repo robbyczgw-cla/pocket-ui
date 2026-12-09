@@ -1,4 +1,4 @@
-//! Waking an Android handheld in a game (the Android player, android/src/player.rs): as on pocket-ui OS, a game whose screen
+//! Waking an Android handheld in a game (the Android player, android/player/src/player.rs): as on pocket-ui OS, a game whose screen
 //! went off comes back going on, and a pause menu that was open stays open (docs/SLEEP.md, "Wake"). Android pauses the
 //! player for anything that covers it (Home, the notification shade, another app): those come back paused, as before.
 //! Pure, so a host test covers it; the Activity says whether the screen went off (`PowerManager.isInteractive`).

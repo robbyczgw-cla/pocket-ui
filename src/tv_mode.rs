@@ -64,7 +64,7 @@ impl Drop for ThreadTv {
 
 /// Settings pages and rows a TV has no use for (`device::hides`): Android TV keeps its own Home screen (Google TV lets no
 /// other app be it), a TV has no battery to spare from optimisation, and the Mobile view is made for touch.
-pub const TV_HIDES: &[&str] = &["android_home", "android_background", "android_view"];
+pub const TV_HIDES: &[&str] = &["android_home", "android_background"];
 
 /// The safe area's margin on each edge, in percent of the screen's width and height: Android TV's design guide keeps
 /// everything that matters 5 % in from every edge (48 dp of 960 and 27 dp of 540).

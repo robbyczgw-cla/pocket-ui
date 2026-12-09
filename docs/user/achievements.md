@@ -5,8 +5,9 @@ classic games ("beat the first boss", "collect 100 coins" and thousands more). p
 and syncs unlocks straight to your account.
 
 Achievements work across all systems running in pocket-ui's own player (pocket-core); see
-[On pocket-ui's own host](systems.md#on-pocket-uis-own-host). Games running in RetroArch or standalone emulators don't
-use pocket-ui's achievement tracker. On Android, pocket-ui's built-in player supports them too: see
+[On pocket-ui's own host](systems.md#on-pocket-uis-own-host). On ROCKNIX, PS2 games and games in RetroArch use the
+same sign-in too ([In PS2 games](#in-ps2-games)).
+On Android, pocket-ui's built-in player supports them too: see
 [RetroAchievements on Android](android-mvp.md#retroachievements).
 
 ## Sign in
@@ -35,6 +36,26 @@ your Pocket. Everything you've unlocked stays safely on your RetroAchievements a
 - Save states, rewind, fast-forward and cheats all stay available (what RetroAchievements calls *softcore* mode). Hardcore
   mode isn't offered because RetroAchievements only accepts hardcore unlocks from officially approved emulators. Loading
   a state or rewinding resets achievement triggers to that state, so loading can't accidentally pop an achievement.
+
+## In PS2 games
+
+On ROCKNIX, PS2 games (ARMSX2) and RetroArch games sign in with your pocket-ui account. So do PSP games on handhelds
+that play them in standalone PPSSPP (RK3326). You don't need to sign in again inside the emulator, and your unlocks
+count on your RetroAchievements account just like in pocket-ui's own player. GameCube and Wii games (Dolphin) don't
+show achievements.
+
+- The emulator shows its own pop-up when you unlock something. pocket-ui's card, chime and pause menu page are only in
+  its own player.
+- These games always play in softcore, so Continue and save states keep working.
+- Keep Wi-Fi on while you play. These emulators don't keep unlocks for later like pocket-ui's player does.
+- The game card shows your numbers after you play, as long as pocket-ui can identify the game. It can't identify CHD,
+  RVZ or CSO files, but your unlocks in them still count on the site.
+- Xbox games have no achievements: RetroAchievements doesn't support the original Xbox.
+- Signing out in pocket-ui signs these emulators out too. If you change your RetroAchievements password, sign in again
+  in pocket-ui.
+- Already signed in to a different RetroAchievements account outside pocket-ui? These emulators keep using that
+  account, and pocket-ui leaves it alone.
+- On Android, sign in once inside each emulator app (ARMSX2, Dolphin, PPSSPP). pocket-ui can't reach their settings.
 
 ## The pause menu
 

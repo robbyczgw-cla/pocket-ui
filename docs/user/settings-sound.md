@@ -132,8 +132,12 @@ them **Off** automatically on first boot until you enable them here:
   menus, matching each console's shelf colour while playing).
 - **Brightness** *(when set to Colour)*: 25%, 50%, 75% or 100%.
 
-Adjust with Left/Right or step forward with A. Changes apply immediately, persist across reboots (including at ROCKNIX
-boot) and switch off cleanly during sleep.
+Adjust with Left/Right or step forward with A. Changes apply immediately and persist across reboots (including at
+ROCKNIX boot). On Retroid handhelds they also switch off cleanly during sleep.
+
+On the Anbernic RG40XX H, RG40XX V and RG CubeXX, **Lights** offers Off and Colour. These models have no battery colours
+for their rings. The power light is left alone. If an older pocket-ui turned it off, it comes back on once after the
+update.
 
 On the experimental TrimUI Brick Pro, **Lights & buttons** has **Lights** (Off by default, Colour, or Battery & charging),
 **Colour** and **Brightness** for all its lights together (stick rings, shoulders, top bar, F1 and F2 keys), and the F1/F2

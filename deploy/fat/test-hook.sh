@@ -245,6 +245,16 @@ dt "Game Console R33S" "gameconsole,r33s" rockchip,rk3326
 setup resized
 boot
 check "R33S: refused with a sentence, nothing installed, files stay, ROCKNIX goes on" '[ ! -e "$T/storage/pocket-ui" ] && [ -f "$T/flash/mount-storage.sh" ] && grep -q "has no profile for it" "$T/flash/pocket-ui-install.log" && grep -q "NOT INSTALLED: this RK3326 handheld is .Game Console R33S." "$T/flash/pocket-ui-install.log"'
+echo "== RK3576 card: Anbernic RG Vita Pro"
+dt "Anbernic RG Vita Pro" "anbernic,rg-vita-pro" rockchip,rk3576
+setup resized
+boot
+check "RG Vita Pro: installed, the log names the device" '[ -x "$T/storage/pocket-ui/current/pocket-ui" ] && [ ! -e "$T/flash/mount-storage.sh" ] && grep -q "device: Anbernic RG Vita Pro (RK3576 image, experimental)" "$T/flash/pocket-ui-install.log"'
+echo "== RK3576 card, no profile: another board"
+dt "Rockchip RK3576 EVB" "rockchip,rk3576-evb1-v10" rockchip,rk3576
+setup resized
+boot
+check "RK3576 EVB: refused with a sentence, nothing installed, files stay, ROCKNIX goes on" '[ ! -e "$T/storage/pocket-ui" ] && [ -f "$T/flash/mount-storage.sh" ] && grep -q "has no profile for it" "$T/flash/pocket-ui-install.log" && grep -q "NOT INSTALLED: this RK3576 handheld is .Rockchip RK3576 EVB." "$T/flash/pocket-ui-install.log"'
 echo "== a Snapdragon device is not asked about H700 profiles"
 build_tar $V hakux
 MD5=$(md5sum "$T/seed.tar.gz" | cut -d' ' -f1)
@@ -261,7 +271,7 @@ for cap in "Retroid Pocket Mini V2|retroidpocket,rpminiv2|qcom,sm8250" "AYN Odin
   boot
   check "${rest%%|*} ($soc): keeps hakuX" '[ -x "$T/storage/pocket-ui/current/hakux/hakux_libretro.so" ]'
 done
-for weak in "Anbernic RG35XX Plus|anbernic,rg35xx-plus|allwinner,sun50i-h700" "Anbernic RG DS Plus|anbernic,rg-ds-plus|rockchip,rk3568" "Anbernic RG353M|anbernic,rg353p|rockchip,rk3566" "Game Console R36S|gameconsole,r35s|rockchip,rk3326" "Retroid Pocket Classic Rev Q|retroid,pocket-classic|qcom,sm4450" "AYN Thor|ayn,thor|qcom,qcs8550" "AYN Thor Lite|ayn,thorlite|qcom,sm8250" "MANGMI Pocket Max|mangmi,pocketmax|qcom,sm8250"; do
+for weak in "Anbernic RG35XX Plus|anbernic,rg35xx-plus|allwinner,sun50i-h700" "Anbernic RG DS Plus|anbernic,rg-ds-plus|rockchip,rk3568" "Anbernic RG353M|anbernic,rg353p|rockchip,rk3566" "Game Console R36S|gameconsole,r35s|rockchip,rk3326" "Anbernic RG Vita Pro|anbernic,rg-vita-pro|rockchip,rk3576" "Retroid Pocket Classic Rev Q|retroid,pocket-classic|qcom,sm4450" "AYN Thor|ayn,thor|qcom,qcs8550" "AYN Thor Lite|ayn,thorlite|qcom,sm8250" "MANGMI Pocket Max|mangmi,pocketmax|qcom,sm8250"; do
   soc=${weak##*|}; rest=${weak%|*}
   dt "${rest%%|*}" "${rest##*|}" "$soc"
   setup resized

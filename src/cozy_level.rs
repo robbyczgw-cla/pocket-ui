@@ -231,6 +231,7 @@ pub fn paint(c: &mut Canvas, text: &mut Text, sel: usize, as_now: bool, extra_h:
             text.draw(c, Face::Body, bpx, MARGIN + 28, y + row_h * 90 / 112 + crate::type_scale::grow(24), dim, &blurb);
         }
         hits.choices.push((Area::new(MARGIN, y, full, row_h), i));
+        crate::nav_probe::row(c, (MARGIN, y, full, row_h));
         if selected {
             crate::nav_probe::focus(c, (MARGIN, y, full, row_h));
         }

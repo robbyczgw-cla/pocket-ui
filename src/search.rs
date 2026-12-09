@@ -418,6 +418,9 @@ fn score(e: &Entry, tokens: &[Token], first_free: bool) -> Option<i32> {
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Recent {
     pub list: Vec<String>,
+    /// What was typed when the search last closed: it comes back typed the next time (`SearchPage::new`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last: String,
 }
 
 impl Recent {

@@ -95,7 +95,7 @@ done
 step_end release-text $rc "$t0"
 fi
 
-TEXT_SUITES="text_size long_titles spine_titles spine_names small_screen home_panel_labels info_page portuguese french italian spanish names_never_translated settings_value_text i18n_snapshots where_states no_wifi_walk"
+TEXT_SUITES="text_size long_titles spine_titles spine_names small_screen home_panel_labels info_page portuguese french italian spanish names_never_translated settings_value_text i18n_snapshots where_states no_wifi_walk android_mini_v2_handheld"
 if want text-fit; then
 t0=$(date +%s); : >"$LOGS/text-fit.log"; rc=0; args=()
 for s in $TEXT_SUITES; do [ -f "tests/$s.rs" ] && args+=(--test "$s"); done

@@ -140,6 +140,8 @@ pub struct Text {
     covered: HashMap<char, bool>,
     /// A literal game/system name also bypasses device-specific wording substitutions.
     naming: bool,
+    /// Painting another controller's buttons (`other_pad`): its HOME stays HOME.
+    other_pad: bool,
     /// For the snapshot checks only (`i18n::recording`): the first pieces of words `wrap` broke inside, so that one that
     /// is painted is noted (`i18n::note_broken`); a wrap only measured to try a size is not.
     broken: std::collections::HashSet<String>,
@@ -456,6 +458,7 @@ impl Text {
             folded: HashMap::new(),
             covered: HashMap::new(),
             naming: false,
+            other_pad: false,
             broken: Default::default(),
             kept: Default::default(),
         }
@@ -834,6 +837,22 @@ impl Text {
         self.tr.keep_as_is(line);
     }
 
+    /// Measure and paint what names another controller's buttons (Controller setup, Test buttons for a connected pad): a
+    /// pad's own HOME stays HOME there, where everything else this handheld paints names its pause key
+    /// (`i18n::device_text_for`: MENU on an H700). Translation goes on as before.
+    pub fn other_pad<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let was = self.other_pad;
+        self.other_pad = true;
+        let result = f(self);
+        self.other_pad = was;
+        result
+    }
+
+    /// `other_pad` switched on or off for the paints that follow (a page that is all about one controller); the state before.
+    pub fn set_other_pad(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.other_pad, on)
+    }
+
     /// Measure and paint a game/system name literally, restoring the caller's language mode.
     /// Keep the scope around both operations: measuring must not consume a one-use name exemption.
     pub fn literal<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
@@ -884,7 +903,7 @@ impl Text {
             crate::i18n::Tr::Same(s)
         } else {
             let translated = if self.raw { crate::i18n::Tr::Same(s) } else { self.tr.get(s) };
-            if crate::i18n::is_name(s) || self.kept.contains(s) { translated } else { crate::i18n::device_text_for(s, translated) }
+            if crate::i18n::is_name(s) || self.kept.contains(s) || self.other_pad { translated } else { crate::i18n::device_text_for(s, translated) }
         };
         self.drawable(t)
     }
@@ -1034,6 +1053,12 @@ impl Text {
     fn ink_below(&mut self, face: Face, px: u32, s: &str) -> i32 {
         let px = crate::type_scale::px(px);
         s.chars().filter(|c| !c.is_whitespace()).map(|ch| -self.glyph(face, px, ch).0.ymin).max().unwrap_or(0).max(0)
+    }
+
+    /// How far `s`'s ink reaches above its baseline at `px` (as painted), `s` as given (a fitted or translated line):
+    /// for a line that must stay below an edge.
+    pub fn ink_top(&mut self, face: Face, px: u32, s: &str) -> i32 {
+        self.ink_above(face, px, s)
     }
 
     /// How far `s`'s ink reaches above its baseline at `px` (as painted, `type_scale::px`); `s` as given.

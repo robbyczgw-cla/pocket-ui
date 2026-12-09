@@ -293,6 +293,10 @@ pub trait Files {
     fn inside(&self, _path: &Path) -> Vec<String> {
         Vec::new()
     }
+    /// Whether `inside` can tell what an archive holds; false for one whose bytes can't be read here.
+    fn archive_readable(&self, _path: &Path) -> bool {
+        true
+    }
 }
 
 /// What the check knows of the games beyond their files, for [`twins`]: the names the checksums or serials gave
@@ -411,11 +415,19 @@ struct Disk<'a> {
 
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 impl Files for Disk<'_> {
+    /// A placeholder of a folder read through Android (`android_handheld::picked`) has the size Android listed for its game,
+    /// and no bytes here to read: its own 0 bytes are no empty game.
     fn size(&self, path: &Path) -> Option<u64> {
+        if crate::android_handheld::picked::is_placeholder(path) {
+            return crate::android_handheld::picked::placeholder_size(path);
+        }
         std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len())
     }
 
     fn zip_refusal(&self, zip: &Path, wanted: &[&str], only_cut_off: bool) -> Option<String> {
+        if crate::android_handheld::picked::is_placeholder(zip) {
+            return None;
+        }
         crate::archive::refusal_of(zip, wanted, only_cut_off)
     }
 
@@ -425,7 +437,14 @@ impl Files for Disk<'_> {
         p.strip_prefix(base).unwrap_or(p).to_string_lossy().into_owned()
     }
 
+    fn archive_readable(&self, path: &Path) -> bool {
+        !crate::android_handheld::picked::is_placeholder(path)
+    }
+
     fn open(&self, path: &Path) -> Option<Box<dyn crate::document_check::ReadSeek>> {
+        if crate::android_handheld::picked::is_placeholder(path) {
+            return None;
+        }
         std::fs::File::open(path).ok().map(|f| Box::new(f) as Box<dyn crate::document_check::ReadSeek>)
     }
 
@@ -996,7 +1015,9 @@ fn twins(found: &mut Findings, files: &dyn Files, words: &Words, info: &SysInfo,
     let titles = |i: usize, look_inside: bool| -> Vec<String> {
         let path = sizes[i].0;
         let inner_edition = || files.inside(path).iter().any(|f| version_title(&stem_of(Path::new(f))).is_none());
-        if !by_titles || copy_marked(path) || (look_inside && inner_edition()) {
+        // An archive whose files can't be read may hold a hack or translation: no title joins it to another game.
+        let unknown_inside = matches!(extension(path).as_str(), "zip" | "7z") && !files.archive_readable(path);
+        if !by_titles || copy_marked(path) || unknown_inside || (look_inside && inner_edition()) {
             return Vec::new();
         }
         let mut out: Vec<String> = version_title(&stem_of(path)).into_iter().collect();
@@ -1209,6 +1230,10 @@ fn titles_tell(system: &str) -> bool {
 /// CRC-32 of a file, chunk by chunk. Outer None: stopped; inner None: can't be read.
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 fn crc_of(path: &Path, stop: &AtomicBool) -> Option<Option<u32>> {
+    // A placeholder of a folder read through Android (`android_handheld::picked`) has no game bytes to check.
+    if crate::android_handheld::picked::is_placeholder(path) {
+        return Some(None);
+    }
     let Ok(mut f) = std::fs::File::open(path) else { return Some(None) };
     let mut hasher = crc32fast::Hasher::new();
     let mut buf = vec![0; 64 << 10];

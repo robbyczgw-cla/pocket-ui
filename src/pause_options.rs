@@ -715,6 +715,7 @@ mod tests {
         ("sharpness", "feature missing on Android: the player has no Custom look"),
         ("effect", "feature missing on Android: the player has no Custom look"),
         ("orientation", "feature missing on Android: the player doesn't turn the picture and the D-pad"),
+        ("frame_gb", "feature missing on Android: the player draws neither the Console nor the Picture first frame"),
         // Shortcuts: HOME + a button. Android owns Home; the player's pause menu opens on Back / Mode.
         ("hk_save", "Linux only: no HOME layer, Android owns Home"),
         ("hk_load", "Linux only: no HOME layer, Android owns Home"),
@@ -1162,7 +1163,7 @@ mod tests {
         let settings = options::GameSettings::load(&dir0, "n64", std::path::Path::new("Mario.z64"));
         let mut linux: Vec<String> = crate::emu_menu::EmuMenu::offline("n64", &settings).control_rows().into_iter().map(|r| r.name).collect();
         linux.push("Controller setup".into()); // `main.rs` adds it under the rows
-        let page = crate::controls::ControlsPage { mapping: crate::controls::Mapping::defaults("n64"), targets: Vec::new(), system: "n64".into() };
+        let page = crate::controls::ControlsPage { mapping: crate::controls::Mapping::defaults("n64"), targets: Vec::new(), system: "n64".into(), browse: None };
         let android: Vec<String> = page.rows().into_iter().map(|r| r.0).collect();
         let out: Vec<&str> = CONTROLS_NOT_ON_ANDROID.iter().map(|(k, _)| *k).collect();
         assert_eq!(android, linux.iter().filter(|n| !out.contains(&n.as_str())).cloned().collect::<Vec<_>>());
@@ -1212,7 +1213,7 @@ mod tests {
                 }
                 assert_eq!(top_rows[nav.sel], Entry::Controls, "{}", at("Down reaches Controls"));
                 nav.open(Entry::Controls);
-                let mut page = ControlsPage { mapping: Mapping::defaults("snes"), targets: crate::controls::targets_from(&[]), system: "snes".into() };
+                let mut page = ControlsPage { mapping: Mapping::defaults("snes"), targets: crate::controls::targets_from(&[]), system: "snes".into(), browse: None };
                 let rows = |page: &ControlsPage| page.rows().into_iter().map(|(n, v, d)| OptRow::new(n, v, d)).collect::<Vec<_>>();
                 // Every row reached with Down, on screen and whole while selected.
                 for k in 0..page.count() {

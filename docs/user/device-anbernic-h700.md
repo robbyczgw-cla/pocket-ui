@@ -35,6 +35,7 @@ Anbernic handhelds powered by the H700 chip: **RG35XX** (Plus, SP, H, Pro, 2024)
 - The original RG35XX (2023, without "Plus" or "2024" on the back) is not supported.
 - Skip ROCKNIX's built-in online updates and always update through pocket-ui ([Updates](updates.md)).
 - A few PortMaster games require symlinks, which the exFAT **GAMES** drive does not support.
+- On a TV over HDMI the picture fills the TV at 1280 x 720, but the sound stays on the handheld's speaker or headphones ([Playing on a TV](playing.md#playing-on-a-tv)).
 
 ## More
 
