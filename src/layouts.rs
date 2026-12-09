@@ -126,10 +126,16 @@ pub(crate) const ALIASES: &[(&str, &str)] = &[
     ("nintendowii", "wii"),
     ("wiiu", "wiiu"),
     ("nintendowiiu", "wiiu"),
+    ("cemu", "wiiu"),
     ("3ds", "3ds"),
+    ("n3ds", "3ds"),
     ("nintendo3ds", "3ds"),
+    ("new3ds", "3ds"),
+    ("newnintendo3ds", "3ds"),
     ("xbox", "xbox"),
     ("microsoftxbox", "xbox"),
+    ("ogxbox", "xbox"),
+    ("originalxbox", "xbox"),
     ("sonyplaystation2", "ps2"),
     ("sonypsp", "psp"),
     ("sonyplaystationportable", "psp"),
@@ -453,9 +459,16 @@ mod tests {
         assert_eq!(system_ids("GCN"), ["gamecube"]);
         assert_eq!(system_ids("gcn"), ["gamecube"]);
         assert_eq!(system_ids("Nintendo Wii"), ["wii"]);
+        assert_eq!(system_ids("Wii U"), ["wiiu"]);
+        assert_eq!(system_ids("wii-u"), ["wiiu"]);
         assert_eq!(system_ids("Nintendo Wii U"), ["wiiu"]);
+        assert_eq!(system_ids("Cemu"), ["wiiu"]);
         assert_eq!(system_ids("Nintendo 3DS"), ["3ds"]);
+        assert_eq!(system_ids("n3ds"), ["3ds"]);
+        assert_eq!(system_ids("New Nintendo 3DS"), ["3ds"]);
         assert_eq!(system_ids("Microsoft Xbox"), ["xbox"]);
+        assert_eq!(system_ids("OG Xbox"), ["xbox"]);
+        assert_eq!(system_ids("PlayStation 2"), ["ps2"]);
         assert_eq!(system_ids("Sony PlayStation 2"), ["ps2"]);
         assert_eq!(system_ids("Sony PSP"), ["psp"]);
         assert_eq!(system_ids("Nintendo Game Boy Advance"), ["gba"]);

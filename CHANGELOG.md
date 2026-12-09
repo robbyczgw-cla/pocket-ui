@@ -63,6 +63,7 @@ and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a mi
 - **Seasons: the wreath never hides behind a game:** in the Cabinet the wreath now hangs only where a game you take out of its shelf can never stand in front of it. The 80s, 90s and 2000s rooms have no such spot, so they keep the garland and the advent wreath without it.
 - **Stick lights on the Anbernic RG40XX H, RG40XX V and RG CubeXX:** Off and Colour now change the lights right away, in the colour you picked. Battery is no longer offered there, as these models have no battery colours for their lights. pocket-ui leaves the power light alone, and if an earlier version turned it off, it comes back on once.
 - **Whole boxes in the crate:** with Shelf space on, the crate no longer shows a box cut off at the edge of the screen when the row stands still. The cases get a little smaller so every box fits, and with many consoles the row moves on one box at a time while the next box peeks in from the right. A full box now fits on the RG CubeXX's square screen too.
+- **Android: consoles on an SD card with spaced or full folder names show up:** folders such as Wii U, Nintendo Wii U, PlayStation 2, Nintendo 3DS, Microsoft Xbox, GameCube and Game Boy Advance on an SD card now appear on the shelf and in Add games instead of falling back to an empty folder on internal storage.
 
 ## [0.9.0] - 2026-12-07
 
