@@ -78,8 +78,8 @@ Also included:
 - **Tuned for the hardware.** Smooth N64 performance on the TrimUI Brick, widescreen Dreamcast support, and menus in ten
   languages including Simplified Chinese, Vietnamese and Japanese.
 - **pocket-ui for Android** opens straight to the same shelf experience, wakes right back into your game, shows its own
-  volume bar and can open its pause menu over external emulator apps (Handheld view: Settings → Games → Emulators → Pause
-  menu in emulator apps).
+  volume bar and can open its pause menu over external emulator apps (Settings → Games → Emulators → Pause menu in
+  emulator apps).
 
 Full release history: [CHANGELOG.md](CHANGELOG.md) and the [Releases page](https://github.com/robbyczgw-cla/pocket-ui/releases).
 
@@ -111,9 +111,9 @@ Full release history: [CHANGELOG.md](CHANGELOG.md) and the [Releases page](https
   **Wi-Fi updates**.
 - **Pocket Sync** keeps your saves in sync across all your handhelds over home Wi-Fi or Tailscale. Pair once with a
   six-digit code. No PC, account or cloud is needed, and it never overwrites a save without asking.
-- **Web companion** (Settings → Connections) lets you browse and organize your library from a phone or computer, upload
+- **Web companion** (Settings → System → Advanced → Web companion) lets you browse and organize your library from a phone or computer, upload
   ROMs and BIOS files, and view your play history.
-- **RomM integration** connects your own RomM server straight to the shelf.
+- **RomM integration** connects your own RomM server straight to the shelf, with save and Continue sync, BIOS downloads, and sending games from RomM's web page.
 
 [See the full feature list](https://pocketui.xyz/features). pocket-ui is free and open source, with no account and no
 ads. It only sends an anonymous device count, which you can turn off ([details](https://pocketui.xyz/legal#app-online)).
@@ -146,8 +146,8 @@ games from your phone or computer over Wi-Fi via Settings → Games → Add game
 | **AYN** | Odin 2, Odin 2 Mini, Odin 2 Portal | [SD card image](https://pocketui.xyz/install#odin), after installing ROCKNIX's boot helper once (it replaces the bootloader; your Android apps and data stay). |
 | **TrimUI** | Brick (incl. Brick Hammer); Smart Pro and Brick Pro experimental | [Unzip the TrimUI package onto an empty FAT32 card](https://pocketui.xyz/install#brick). Nothing is flashed. |
 | **Retroid, beta** | Pocket 5 (standard & Visionox), Flip 2 (standard & Visionox), Pocket 6, Pocket Nova, Pocket Classic | [Beta images](https://pocketui.xyz/install#rp5-uefi); see the notes below. Some models need OpenABL once (it replaces the bootloader; your Android apps and data stay). |
-| **R36S, beta** | Genuine R36S and the R36XX (other clones are not covered yet) | [Dedicated card](https://pocketui.xyz/install#r36s) in TF1 while your original card stays in TF2 with your games. No Wi-Fi needed, updates come as a zip, and first boot takes up to 10 minutes. |
-| **Anbernic, pre-alpha** | RG556 (pocket-ui OS beside Android), RG Rotate (on a microSD card, Android stays) | Pre-alpha test builds, at your own risk with no warranty: [RG556](https://pocketui.xyz/install#rg556), [RG Rotate](https://pocketui.xyz/install#rgrotate). Back up first. The RG Rotate requires a modified bootloader (SPL) first; see the install page. |
+| **R36S & RK3326, beta** | Genuine R36S, R36XX, BatleXP G350, Powkiddy RGB20S and RGB10X (other R36S clones are not covered yet) | [Dedicated card](https://pocketui.xyz/install#r36s) in TF1 while your original card stays in TF2 with your games. No Wi-Fi needed, updates come as a zip, and first boot takes up to 10 minutes. |
+| **Anbernic, pre-alpha** | RG Vita Pro (on a microSD card, Android stays), RG556 (pocket-ui OS beside Android), RG Rotate (on a microSD card, Android stays) | Pre-alpha test builds, at your own risk with no warranty: [RG Vita Pro](https://pocketui.xyz/install#rg-vita-pro), [RG556](https://pocketui.xyz/install#rg556), [RG Rotate](https://pocketui.xyz/install#rgrotate). Back up first. The RG Rotate requires a modified bootloader (SPL) first; see the install page. |
 | **RK3566, experimental** | Generic image for RK3566 handhelds (not yet tested on real hardware) | [Image and notes](https://pocketui.xyz/install#rk3566). Read the notes before flashing. |
 | **Already on dArkOS** | 640×480 dArkOS handhelds, including the R36S | [pocket-ui beta for dArkOS](https://pocketui.xyz/install#darkos): unzip into `ports`. Nothing is flashed. |
 | **Already on ROCKNIX** | Any of the supported models above | [Install on top in five minutes, and remove it any time](https://pocketui.xyz/install#way-1). |
@@ -199,7 +199,7 @@ More answers in the [FAQ](https://pocketui.xyz/faq).
 - [Discord](https://discord.gg/sDqUV4M49g): help, ideas and device testing
 
 Run into a bug? Use **Settings → Help & tools → Report a problem** to pack your logs into one zip file. On Android it
-copies or shares the report ([where to find it in each view](docs/user/android-mvp.md#report-a-problem)). Then
+copies or shares the report ([details](docs/user/android-mvp.md#report-a-problem)). Then
 [open an issue](https://github.com/robbyczgw-cla/pocket-ui/issues) or email robby@robbyczesany.com. Real-hardware
 reports are a huge help.
 
