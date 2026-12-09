@@ -5,6 +5,15 @@ and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a mi
 
 ## [Unreleased]
 
+### Added
+
+- **Android: Console and Picture first screen frames:** pause menu › Options › Picture › Screen frame on Android now offers **Console** and **Picture first** (plus **Game Boy model** for Game Boy and Game Boy Color), matching pocket-ui OS during play and in the live Picture preview.
+
+### Fixed
+
+- **Android: sharp pause menu on small screens:** on 720×720 and 640×480 handhelds like the Anbernic RG Rotate, the pause menu and the text over your game are now crisp in Retro and Barlow, at Normal and Large text size. The paused game also dims darker behind Options, so a bright game no longer shines through.
+- **Android: consoles on an SD card with spaced or full folder names show up:** folders such as Wii U, Nintendo Wii U, PlayStation 2, Nintendo 3DS, Microsoft Xbox, GameCube and Game Boy Advance on an SD card now appear on the shelf and in Add games instead of falling back to an empty folder on internal storage.
+
 ## [0.9.1] - 2026-12-08
 
 ### Added
@@ -13,7 +22,6 @@ and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a mi
 - **BIOS files from your RomM server:** when you download a RomM game for a console for the first time, pocket-ui also gets that console's BIOS files from RomM if your handheld doesn't have them yet, before the game starts. Settings › System › Advanced › RomM › **Download BIOS files** gets every missing one at once and says how many came. Files already on your SD card are never replaced, and each new one is checked against RomM's size and checksum. Paired before? Pair again by QR code once so RomM allows it.
 - **RomM: your Continue goes with you:** when you quit a RomM game, the moment you stopped at goes to RomM along with its save. Start the game on another Pocket that plays it with the same emulator core and you land right there ("Continue from RomM"). A Pocket that uses a different core for the game (gpSP and armGBA, melonDS and DSperate) leaves that moment alone and starts from your save as usual. If RomM's moment is newer, your own one stays under Load as Previous quit. Moments up to 48 MB sync, which covers every console. Without Wi-Fi it goes up after your next game.
 - **Two new screen frames, Console and Picture first:** pause menu › Options › Picture › Screen frame has two new choices. **Console** puts the console the game ran on all around the game, with its name printed on it: a close look at a Game Boy, Game Boy Advance, PSP or DS on a warm desk, a dark handheld for other handhelds, and a CRT TV on a shelf for home consoles. It sizes the game to fit inside. **Picture first** keeps the game as big as Screen scaling makes it and dresses the edges in the console's colours, with its name and a power light.
-- **Android: Console and Picture first screen frames:** pause menu › Options › Picture › Screen frame on Android now offers **Console** and **Picture first** (plus **Game Boy model** for Game Boy and Game Boy Color), matching pocket-ui OS during play and in the live Picture preview.
 - **Your own bezels:** with **Screen frame** on **Auto**, a console now uses a bezel from a set you copied into pocket-ui's `frames` folder yourself, the kind with a `.png` and a matching `.info` file per system. pocket-ui picks the file made for your exact screen size (like `gba-640x480`), else the one for your screen's shape, and uses the built-in frame for consoles the set doesn't cover. Bezels with their screen off the middle, like a Game Boy Advance bezel with the name in a band below the game, now get the game placed in their window, so the whole bezel stays on screen instead of half the name being cut off at the bottom.
 - **Achievements in PS2 and RetroArch games on ROCKNIX:** sign in to RetroAchievements once in pocket-ui, and PS2 games (ARMSX2) and games that play in RetroArch use the same account and show the emulator's own pop-up. They play in softcore, so Continue and save states keep working, and signing out in pocket-ui signs them out too.
 - **Xbox save states, experimental:** turn on **Save states** in an Xbox game's Options to get Save, Load and Continue where you quit. They are new in the Xbox emulator, and a save can take up to a minute. A save that doesn't finish keeps your earlier one. Keep saving in the game too. Off by default.
@@ -39,7 +47,6 @@ and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a mi
 
 ### Fixed
 
-- **Android: sharp pause menu text and darker backdrop on small screens:** on 720×720 and 640×480 Android handhelds like the Anbernic RG Rotate, the pause menu now sets the exact 2:1 pixel step, reads Android's display density, paints natively at 2:1, and uses linear filtering whenever an overlay scales down. Retro (Departure Mono) and Barlow text stay crisp with no dropped strokes, and the paused game dims cleanly toward black behind Options.
 - **More of the screen grows with Large text:** the L1 and R1 keys and the symbols at the top of Settings, the Wi-Fi symbol and the power menu's symbols now grow with the letters. Box art & downloads and PortMaster games use the same size as the Settings list they open from; before, they looked a size smaller, most of all on 4-inch 640×480 handhelds like the RG40XX V.
 - **Easy no longer stays black at start with a big library:** with the Easy look and a large game collection (about 1,400 games on an RG35XX Plus), pocket-ui could stay on a black screen at start until it restarted into safe mode. Easy now shows your shelf right away and finds the games with a saved moment just after. Safe mode also has a new choice, **Start with the standard look**, that switches the layout from Easy to Shelf and keeps everything else.
 - **Every hint bar names your handheld's pause key:** the shelf's hints in every look, Easy, Shortcuts, the pause menu's Shortcuts, the Tour and the manual now name the key that opens the pause menu on your handheld, such as MENU on the Anbernic H700 models and FN on the R36S, as the Your 4 buttons page already did.
@@ -63,7 +70,6 @@ and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a mi
 - **Seasons: the wreath never hides behind a game:** in the Cabinet the wreath now hangs only where a game you take out of its shelf can never stand in front of it. The 80s, 90s and 2000s rooms have no such spot, so they keep the garland and the advent wreath without it.
 - **Stick lights on the Anbernic RG40XX H, RG40XX V and RG CubeXX:** Off and Colour now change the lights right away, in the colour you picked. Battery is no longer offered there, as these models have no battery colours for their lights. pocket-ui leaves the power light alone, and if an earlier version turned it off, it comes back on once.
 - **Whole boxes in the crate:** with Shelf space on, the crate no longer shows a box cut off at the edge of the screen when the row stands still. The cases get a little smaller so every box fits, and with many consoles the row moves on one box at a time while the next box peeks in from the right. A full box now fits on the RG CubeXX's square screen too.
-- **Android: consoles on an SD card with spaced or full folder names show up:** folders such as Wii U, Nintendo Wii U, PlayStation 2, Nintendo 3DS, Microsoft Xbox, GameCube and Game Boy Advance on an SD card now appear on the shelf and in Add games instead of falling back to an empty folder on internal storage.
 
 ## [0.9.0] - 2026-12-07
 

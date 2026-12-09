@@ -1,0 +1,3 @@
+• Scharfes Pausemenü und scharfe Texte im Spiel auf kleinen Bildschirmen wie 720x720
+• Bildschirmrahmen Konsole und Bild zuerst im Pausemenü
+• Spieleordner wie Wii U oder PlayStation 2 auf der SD-Karte werden erkannt

@@ -1,0 +1,3 @@
+• Sharp pause menu and in-game text on small screens like 720x720
+• Console and Picture first screen frames in the pause menu
+• Game folders like Wii U or PlayStation 2 on an SD card show up
