@@ -77,9 +77,11 @@ Also included:
   each share one shelf, using the regional name you grew up with.
 - **Tuned for the hardware.** Smooth N64 performance on the TrimUI Brick, widescreen Dreamcast support, and menus in ten
   languages including Simplified Chinese, Vietnamese and Japanese.
-- **pocket-ui for Android** opens straight to the same shelf experience, wakes right back into your game, shows its own
-  volume bar and can open its pause menu over external emulator apps (Settings → Games → Emulators → Pause menu in
-  emulator apps).
+- **pocket-ui for Android** brings its own built-in player, so classic consoles play right inside the app with no
+  emulator or core setup. You get a calm pause menu, Continue, eight save slots with pictures and the Console and Picture
+  first frames, while PS2, GameCube, Wii, 3DS and Xbox games launch straight into the emulator apps you install. It also
+  wakes right back into your game, shows its own volume bar and can open its pause menu over external emulator apps
+  (Settings → Games → Emulators → Pause menu in emulator apps).
 
 Full release history: [CHANGELOG.md](CHANGELOG.md) and the [Releases page](https://github.com/robbyczgw-cla/pocket-ui/releases).
 
@@ -96,11 +98,13 @@ Full release history: [CHANGELOG.md](CHANGELOG.md) and the [Releases page](https
     switch back at any time. On the TrimUI Brick and Smart Pro, just unzip the TrimUI package onto an empty card. Already
     using dArkOS? Launch <b>pocket-ui beta for dArkOS</b> straight from the Ports menu.<br><br>
     <b><a href="https://pocketui.xyz/install">Get the image for your handheld</a></b></td>
-    <td valign="top">Have an Android handheld with built-in controls, such as a Retroid Pocket or AYN Odin 2? Run
-    pocket-ui as a frontend app with no flashing needed. You get the same shelf, real boxes and instant Continue, with
-    classic consoles built in and support for your own emulator apps for PS2, GameCube and more. It also includes an
-    optional pause menu over external emulator apps (HOME or SELECT + START), a Continue widget for your Android
-    launcher, and Android TV / Google TV support. Preview build for Android 8 or newer.<br><br>
+    <td valign="top">One app with its own built-in player: classic consoles play right inside pocket-ui, with no
+    emulator or core setup. Install it on an Android handheld with built-in controls, such as a Retroid Pocket or AYN
+    Odin 2, pick your games folder and play. You get the same shelf, real boxes and instant Continue, plus a calm pause
+    menu with eight save slots and the Console and Picture first frames. PS2, GameCube, Wii, 3DS and Xbox games launch
+    straight into the emulator apps you install. It also includes an optional pause menu over external emulator apps
+    (HOME or SELECT + START), a Continue widget for your Android launcher, and Android TV / Google TV support. Preview
+    build for Android 8 or newer, no flashing needed.<br><br>
     <b><a href="https://pocketui.xyz/install#android">Get the app (APK)</a></b></td>
   </tr>
 </table>
