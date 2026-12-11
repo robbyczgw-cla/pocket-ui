@@ -154,6 +154,7 @@ games from your phone or computer over Wi-Fi via Settings → Games → Add game
 | **Anbernic, pre-alpha** | RG Vita Pro (on a microSD card, Android stays), RG556 (pocket-ui OS beside Android), RG Rotate (on a microSD card, Android stays) | Pre-alpha test builds, at your own risk with no warranty: [RG Vita Pro](https://pocketui.xyz/install#rg-vita-pro), [RG556](https://pocketui.xyz/install#rg556), [RG Rotate](https://pocketui.xyz/install#rgrotate). Back up first. The RG Rotate requires a modified bootloader (SPL) first; see the install page. |
 | **RK3566, experimental** | Generic image for RK3566 handhelds (not yet tested on real hardware) | [Image and notes](https://pocketui.xyz/install#rk3566). Read the notes before flashing. |
 | **Already on dArkOS** | 640×480 dArkOS handhelds, including the R36S | [pocket-ui beta for dArkOS](https://pocketui.xyz/install#darkos): unzip into `ports`. Nothing is flashed. |
+| **Miyoo Mini family, early beta** | Mini Flip, Mini Plus and Mini v4 on Allium; Mini Plus and Mini v4 on OnionOS | [pocket-ui mini](#pocket-ui-mini-miyoo-mini-family), a small app version of the shelf: unzip it onto your SD card and open it from Apps. Nothing is flashed. |
 | **Already on ROCKNIX** | Any of the supported models above | [Install on top in five minutes, and remove it any time](https://pocketui.xyz/install#way-1). |
 
 **Retroid beta images:** These builds have not yet been confirmed to boot on real hardware, so tester reports are very
@@ -173,6 +174,19 @@ for the full steps and how to undo it.
 **Download:** Pick your handheld at [pocketui.xyz/install](https://pocketui.xyz/install) to get the right file in one
 click. Looking for every release file and checksum? Find them on the
 [Releases page](https://github.com/robbyczgw-cla/pocket-ui/releases/latest).
+
+## pocket-ui mini (Miyoo Mini family)
+
+**pocket-ui mini** is a small app version of the shelf for the Miyoo Mini Flip, Mini Plus and Mini v4. It runs on top of
+Allium (Mini Flip, Mini Plus, Mini v4) or OnionOS (Mini Plus, Mini v4), and nothing gets flashed.
+
+1. **Download** `pocket-ui-mini-0.7.5.zip` from the [mini-v0.7.5 release](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/mini-v0.7.5).
+2. **Unzip it into the top folder of your SD card**, the one with `Roms`, then open **pocket-ui mini** from Apps.
+
+On the Mini Flip and Mini Plus with Wi-Fi, it updates itself from its Settings and downloads only the files that changed.
+On the Mini v4, put `pocket-ui-mini-update-<version>.zip` in the card's top folder and start the app. Your ROMs and saves
+stay untouched. This is an early beta: use it at your own risk; it comes with no warranty. Step by step:
+[pocketui.xyz/install](https://pocketui.xyz/install#miyoo-mini).
 
 ## Quick answers
 
