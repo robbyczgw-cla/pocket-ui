@@ -1,7 +1,7 @@
 # Changelog
 
-All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a minor version may change anything).
+This log covers all notable changes and follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor release may change anything.
 
 ## [Unreleased]
 
@@ -9,52 +9,151 @@ and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a mi
 
 ### Added
 
-- **Trinitron CRT look for home consoles:** pause menu › Options › Picture › **Look** now offers **Trinitron** right beside **Old TV** on home consoles, arcade and computers on both pocket-ui OS and Android. Inspired by a bright flat studio CRT monitor, it combines brightness-adaptive scanlines in linear light, luminance compensation that keeps 1080p OLED panels vivid with pure blacks, a fine vertical RGB aperture grille and a subtle horizontal phosphor glow in a single lightweight shader pass.
-- **SimpleTex handheld LCD look:** pause menu › Options › Picture › **Look** now offers **SimpleTex** right beside **LCD grid** on handheld consoles on both pocket-ui OS and Android. It pairs crisp pixel edges at any scale with a fine, non-darkening pixel grid and subtle matte LCD micro-texture, and works together with Game Boy Advance **LCD colours** and every scaling or screen frame choice.
-- **One-button card save importer:** Settings › Games › **Import saves** scans separate save folders (`saves/<system>/`, `Saves/<system>/`, core subfolders and `PSP/SAVEDATA`) on your games card and copies matching in-game saves beside your ROMs in one press, never overwriting existing saves and never touching the originals.
-- **More console colours:** the Game Boy Advance now also comes in Arctic White, the Advance SP in Flame Red, the Game Boy
-  Color in Teal, the Nintendo 64 in Fire Orange, Watermelon Red and Grape Purple, the GameCube in Spice Orange, Platinum and
-  Pearl White, and the Nintendo DS in Red. Press **Left** or **Right** on a console's page to pick one. It shows on the
-  shelf, on the console's page, on the cabinet's TV and when a game goes in.
-- **Android: Console screen frame and Game Boy model:** pause menu › Options › Picture › Screen frame on Android now offers **Console** (plus **Game Boy model** for Game Boy and Game Boy Color), matching pocket-ui OS during play and in the live Picture preview. The old borderless frame choice now migrates to **Auto**.
-- **Android: GBA DS dual-screen core:** Game Boy Advance games can now run on the built-in **GBA DS** core (`gba-ds` v1.9), selectable per system under Settings › Games › Emulators › Game Boy Advance › **Runs on** or per game under **Options › Runs on** while keeping your default GBA core unchanged. On dual-screen handhelds such as the Retroid Pocket Duo, AYN Thor and Anbernic RG DDS, the game plays on the upper display while live maps, inventory, Pokédex and status panels appear on the lower display with pocket-ui's pause menu, save slots, LCD grid looks, Swap screens and shared in-game saves.
-- **Android: two screens on dual-screen handhelds:** on dual-screen Android handhelds such as the Retroid Pocket Duo, AYN Thor and Anbernic RG DDS, pocket-ui now shows its console deck on the lower panel in the same era room as the shelf above, with your game's console, cartridge or disc, box cover, warm lamp, Seasons touches and type sized to the lower panel's own density, while keeping pad focus on the shelf. While you play a one-screen game in pocket-ui's own player, the lower OLED stays calmly black and opens the game's paused deck with a tap-to-resume Continue button when you press BACK. Nintendo DS games in pocket-ui's own player (DSperate and melonDS DS) split across both screens at 60 Hz with full stylus touch on the lower screen and swap screens with the layout button; pressing BACK brings up the paused deck and Continue returns straight to the game. Settings › Screen & sound › **Lower screen** lets you turn the lower panel off at any time, and external dual-screen emulators such as Azahar, DraStic and melonDS forks get both screens cleanly handed over at launch.
-- **Bluetooth headphones: Low latency:** headphones and speakers now play over the quickest codec they have (aptX Low Latency, aptX or SBC) instead of LDAC or AAC, so game sound no longer arrives late. It's on for every audio device. Switch it off per device under its name in Settings › Connections › Bluetooth when you'd rather have the best music quality.
-- **In-game manuals, local guides and personal game notes:** the pause menu now shows **Manual & notes** whenever a game has a manual, a local `.txt`, `.md` or `.pdf` guide beside the ROM or in `guides/<system>/`, or a personal note, and is always reachable under **Options** to write a new note. Turn scanned manual pages with L1 and R1, zoom with A, scroll text guides with word wrap, edit notes on screen, and pick up on the exact page or line next time. When Web companion is on, scan the QR code or open `/table` on your phone while playing to read the manual, type notes and upload guides live.
-- **NEC PC-98:** games in `roms/pc98` now show up as PC-98 with their box art, and a 5.25-inch floppy disk goes in when one starts. Folders named `pc-98` or `nec-pc98` from other cards are read too, and RomM's PC-9800 Series games land on the same shelf. They play in the external Neko Project II Kai core, which wants its BIOS files in `roms/bios/np2kai`.
-- **pocket-ui beta for dArkOS on 720×720 screens:** the Powkiddy RGB30, R36S Plus, R36 Max and R36 Ultra, and other dArkOS handhelds with a square 720×720 screen, now start the beta instead of a "not supported" screen. Menus get the same larger square layout as the RG CubeXX. On the RGB30, R3 opens the pause menu. We haven't tried it on one of these handhelds yet, so please tell us how it runs.
-- **Played games on the cabinet TV:** Settings › Look › Cozy extras › **Played games on TV** lets you choose whether the cabinet TV shows **Where you left off** (your saved screenshot, the default) or **Playing** (the same screenshot and live preview as unplayed games) for games you already played.
-- **RomM: download games without launching, or download a whole shelf:** on the card of a RomM game not yet on this Pocket, choose **Download** (in Details or in the box's More menu) to fetch it into its console folder in the background without starting the emulator. On a console shelf or on **Favourites**, open Quick settings (**HOME** on pocket-ui OS, **BACK** on Android) and choose **Download this shelf** to see the missing game count, total size and free space, then download every missing game sequentially while you keep browsing or stop at any time. A on a queued game's card skips just that game, your handheld stays awake while games download, and starting a game pauses the download until you are back on the shelf. Already downloaded games are skipped, and the first game of a console brings its missing BIOS files from RomM as usual.
-- **RomM: sync saves for one game from its card:** when RomM is paired with save sync enabled, a downloaded RomM game's card now offers **Sync saves** (in Details and in the box's More menu). It syncs only that game's in-game save and Continue state right away and shows a clear status such as "Up to date", "Synced: save sent to RomM", or a plain error when offline.
-- **New DDR3 and v2 handheld cards:** added pocket-ui OS images for the **Anbernic RG35XX SP DDR3**, **RG35XX SP v2 DDR3**, **RG CubeXX DDR3** and **RG40XX V v2** for units whose screen stays dark on the regular card. Start with the regular card and try these only if your screen stays dark.
-- **Android: WatermelonDS for Nintendo DS:** WatermelonDS is now available as an optional external emulator app for Nintendo DS in Settings › Games › **Emulators** and on a game's **Runs on**, while melonDS DS stays the default.
-- **Android: physical BACK + R2 / L2 speed shortcuts:** on Android handhelds, press **BACK + R2** to toggle fast-forward and **hold BACK + L2** to rewind directly on the pad, alongside **HOME + R2 / L2** on controllers that send HOME.
-- **Android: zipped Nintendo DS ROMs on the shelf:** `.zip` files in your Nintendo DS folder now scan directly onto the shelf just like in the folder picker, opening directly in DSperate and unpacking up to 64 MB in melonDS DS (larger zipped DS games ask you to unzip the `.nds` file first).
+#### Manuals, guides & notes on pocket-ui OS
+
+- **Manual & notes** appears in the pause menu for games with a manual, guide or note. **Options → Manual & notes** is always available.
+- **Scanned manuals** · Turn pages with **L1/R1** and zoom with **A**.
+- **Local guides** · Put `.txt`, `.md` or `.pdf` files beside the ROM or in `guides/<system>/`. Text wraps as you scroll.
+- **Reading position** · Reopen a manual or guide on the exact page or line you left.
+- **Notes** · Start or edit a note for each game with the on-screen keyboard.
+- **Web companion** · Enable it, then scan the QR code or open `/table` on your phone. Read the manual, type notes or upload guides while you play.
+
+#### RomM downloads & saves
+
+- **One game** · Open a missing game's card and choose **Download** in Details or More. It goes to its console folder without launching.
+- **A whole shelf** · On a console shelf or Favourites, open Quick settings with **HOME** on pocket-ui OS or **BACK** on Android. Choose **Download this shelf**.
+- **Before downloading**, check the missing game count, total size and free space. Games already on your handheld are skipped.
+- **Background downloads** · Games arrive one at a time as you browse. The first for each console also fetches missing BIOS files from RomM.
+- **Queue controls** · Press **A** on a queued game's card to skip it, or stop the whole download at any time.
+- **During downloads**, your handheld stays awake. Starting a game pauses downloads until you return to the shelf.
+- **Sync saves** · Pair with RomM and enable save sync. On a downloaded game's card, choose **Sync saves** in Details or the box's More menu.
+- **Manual sync** updates only the selected game's in-game save and Continue state, right away.
+- **Status** shows “Up to date”, “Synced: save sent to RomM” or an error if you're offline.
+- **Import saves on pocket-ui OS** · Press **A** in **Settings → Games → Import saves** to copy matching in-game saves beside your ROMs.
+- **Card folders** · The importer checks `saves/<system>/`, `Saves/<system>/`, core subfolders and `PSP/SAVEDATA`. Originals and existing saves stay intact.
+
+#### Android & two screens
+
+- **Two screens** · On the Retroid Pocket Duo, AYN Thor and Anbernic RG DDS, the pad controls the shelf above the new console desk.
+- **The 3D desk** shares the shelf's era and Seasons decorations. A warm lamp lights the console, box cover and cartridge or disc.
+- **Launch and quit** · Cartridges and discs slide into the console at launch and eject onto the desk when you quit.
+- **Lower display** · Text scales to the panel's own pixel density. Turn the desk off under **Settings → Screen & sound → Lower screen**.
+- **Single-screen games** keep the lower OLED black during play in pocket-ui's player. Press **BACK** for **Continue** and the first four save slots.
+- **Nintendo DS** · DSperate and melonDS DS split the game across both displays at 60 Hz. The lower DS screen supports full stylus input.
+- **DS controls** · Press the layout button to swap screens. Press **BACK** to pause and tap **Continue** to resume.
+- **External emulators** such as Azahar, DraStic and melonDS forks get both displays at launch.
+
+#### Android emulators & controls
+
+- **GBA DS** (`gba-ds` v1.9) joins the built-in Game Boy Advance cores. Your default core stays the same.
+- **Choose GBA DS** under **Settings → Games → Emulators → Game Boy Advance → Runs on**. For one game, use **Pause menu → Options → Runs on**.
+- **In supported GBA games**, play on the upper display and see live maps, inventory, the Pokédex or status panels below.
+- **GBA DS controls** include the pause menu, save slots, LCD grid looks and **Swap screens**. In-game saves are shared with your other GBA core.
+- **WatermelonDS** is an optional external Nintendo DS app under **Settings → Games → Emulators** or a game's **Runs on**. The default remains melonDS DS.
+- **Zipped DS games** · The shelf now finds `.zip` files in your Nintendo DS folder just like the folder picker. DSperate opens them directly.
+- **melonDS DS** unpacks games up to 64 MB. For larger games, it asks you to extract the `.nds` file first.
+- **Speed shortcuts** · Press **BACK + R2** on the pad to toggle fast-forward. Enable **Rewind** in Options, then hold **BACK + L2** to rewind.
+- **Controllers that send HOME** still support **HOME + R2** and **HOME + L2** for the same actions.
+- **Android frames** · Choose **Console** under **Pause menu → Options → Picture → Screen frame**. Game Boy and Game Boy Color also get **Game Boy model**.
+- **Frame preview** · The live Picture preview and gameplay match pocket-ui OS. The old borderless setting becomes **Auto**.
+
+#### Looks, colours & sound
+
+- **Screen looks** · Open **Pause menu → Options → Picture → Look** on pocket-ui OS or Android.
+- **SimpleTex** sits beside **LCD grid** for handheld games. Crisp edges, a fine grid and a subtle matte texture keep the picture bright at any scale.
+- **Compatibility** · SimpleTex works with every scaling setting and screen frame, including Game Boy Advance games with **LCD colours**.
+- **Trinitron** sits beside **Old TV** on supported home consoles, arcade games and computers. It recreates the bright, flat look of a studio CRT.
+- **Scanlines** adapt to brightness in linear light. Luminance compensation keeps colours vivid and blacks pure on 1080p OLED panels.
+- **One lightweight shader pass** combines the scanlines with a fine vertical RGB aperture grille and a subtle horizontal phosphor glow.
+- **Ten console colours** · Press **Left** or **Right** on a console's page. You'll see it there, on the shelf, on the cabinet TV and at launch.
+- **Handhelds** gain Arctic White for Game Boy Advance, Flame Red for Advance SP, Teal for Game Boy Color and Red for Nintendo DS.
+- **Nintendo 64** adds Fire Orange, Watermelon Red and Grape Purple.
+- **GameCube** adds Spice Orange, Platinum and Pearl White.
+- **Regional art** · The US Super Nintendo, Famicom and TurboGrafx-16 now have their own pictures.
+- **Cabinet TV** · Open **Settings → Look → Cozy extras → Played games on TV**. The default, **Where you left off**, shows your saved screenshot.
+- **Playing** gives games you've played the same screenshot and live preview as unplayed games.
+- **Bluetooth on pocket-ui OS** · Low latency is on by default for headphones and speakers that support codec selection.
+- **Game audio** · To cut delay, pocket-ui picks the fastest available codec, favouring aptX Low Latency, aptX, SBC or SBC-XQ over LDAC and AAC.
+- **Music quality** · To turn off Low latency for one device, select its name under **Settings → Connections → Bluetooth**.
+
+#### New handhelds & systems
+
+- **NEC PC-98** · Games in `roms/pc98` get a shelf with box art. A 5.25-inch floppy slides in at launch.
+- **Other libraries** · Folders named `pc-98` or `nec-pc98` and RomM's PC-9800 Series games use the same shelf.
+- **PC-98 BIOS** · Put the BIOS files for the external Neko Project II Kai core in `roms/bios/np2kai`.
+- **720×720 screens** · The pocket-ui beta launched from Ports now starts on square handhelds that previously showed “not supported”.
+- **Square layout** · The Powkiddy RGB30, R36S Plus, R36 Max, R36 Ultra and similar models use the roomy RG CubeXX menus.
+- **RGB30** · Press **R3** to pause. We haven't tried the beta on these square handhelds yet and welcome feedback.
+- **Alternate pocket-ui OS cards** · Start with the regular card. Try an alternate image only if the screen stays dark.
+- **Anbernic RG35XX SP** gets two images, **DDR3** for the original screen and **v2 DDR3** for the newer one.
+- **Anbernic RG CubeXX DDR3** and **RG40XX V v2** each get a dedicated image.
 
 ### Changed
 
-- **Network services back in Settings › Connections, and System tidied up:** **Web companion**, **Remote access (SSH)**, **Tailscale**, **Syncthing** and **PC streaming** are back in Settings › **Connections** right below Wi-Fi and Bluetooth on pocket-ui OS. **Pocket Sync** (on both pocket-ui OS and Android) and **Android extras** (on Android) now live directly in Settings › **System**, so Android hides the empty **Connections** tab completely.
-- **Android: BACK opens Quick settings on the shelf:** pressing **BACK** on Home or a console shelf now opens Quick settings (and **BACK** in a game opens the pause menu), with a fix for Android 16 double-back events so Quick settings stay open cleanly.
-- **First-class ROM hacks and fan translations:** soft patches (`.ips`, `.bps` and `.ups`, beside the ROM or in `patches/<Game Name>/`) now keep their own isolated battery saves, save states, Continue moments and save history so your original save and other patches of the same game are never overwritten. Switch between **Original (unpatched)** and any installed patch from the game card, upload patches directly from your phone or browser in the Web companion (with automatic CRC-32 matching for `.bps` and `.ups` files), and enjoy a warm **Fan Edition** collector's band on patched games without a custom cover.
-- **In-game Load remembers your last loaded slot:** opening **Load** in the pause menu now lands on the slot you loaded last (a numbered slot, Where I quit, Previous quit or Before load; and the last Earlier moment on the Earlier row) while that state still exists. If the state is gone or you switch to another game, Load falls back cleanly to Where I quit.
-- **Clearer ScreenScraper status and live progress:** Settings › Games › **Box art & downloads** now shows a highlighted ScreenScraper status card above the list with your sign-in and connection state, daily request count, and live lookup progress with a bar and found count while artwork downloads.
+#### ROM hacks & fan translations
+
+- **Soft patches** · Put `.ips`, `.bps` or `.ups` files beside the ROM or in `patches/<Game Name>/`.
+- **Each patch** keeps its own battery saves, save states, Continue points and history. Your original and other patched saves stay safe.
+- **Game card** · Choose **Original (unpatched)** or any installed patch.
+- **Web companion** · Upload patches from a phone or browser. It matches `.bps` and `.ups` files automatically using CRC-32.
+- **Fan Edition** · A warm collector's band marks patched games without a custom cover.
+
+#### Settings & controls
+
+- **Settings → Connections** on pocket-ui OS puts network services back below Wi-Fi and Bluetooth.
+- **Network services** include Web companion, Remote access (Secure Shell), Tailscale, Syncthing and PC streaming.
+- **Settings → System** now includes **Pocket Sync** on both platforms. Android adds **Android extras** there and hides the empty Connections tab.
+- **BACK on Android** opens Quick settings on Home and console shelves or pauses a game. Android 16 no longer counts one press twice.
+- **Load** remembers the last slot you loaded in the pause menu, including numbered slots, **Where I quit**, **Previous quit** and **Before load**.
+- **Earlier** remembers the last moment you loaded on that row. If a state disappears or you change games, Load returns to **Where I quit**.
+- **ScreenScraper** · A new card tops the list in **Settings → Games → Box art & downloads**. It shows sign-in status, connection and daily requests.
+- **Artwork downloads** · The highlighted card shows a live progress bar and the number of pictures found.
 
 ### Fixed
 
-- **RomM save sync works for zipped ROMs and resolves edge-case sync traps:** zipped games copied to your SD card before pairing, or whose file timestamp changed after a backup, now match RomM by hashing the selected ROM inside the archive instead of only the outer zip file while patched or translated ROMs still keep their own saves. A small clock difference between handhelds no longer rolls back new play when RomM's copy has not changed, uploads never force an overwrite on HTTP 409 conflicts so another device's concurrent save stays protected, manual **Sync saves** now honestly notes when a newer Continue state keeps RomM's save in Older saves or backups instead of showing "Up to date", and removing a device on RomM now prompts you to pair again instead of reporting a missing game.
-- **Android: sharp pause menu text and darker backdrop on small screens:** on 720×720 and 640×480 Android handhelds like the Anbernic RG Rotate, the pause menu now sets the exact 2:1 pixel step, reads Android's display density, paints natively at 2:1, and uses linear filtering whenever an overlay scales down. Retro (Departure Mono) and Barlow text stay crisp with no dropped strokes, and the paused game dims cleanly toward black behind Options.
-- **Native PICO-8 Splore starts cleanly:** with official PICO-8 (`pico8_64`) installed in `roms/pico-8` or `roms/pico-8/aarch64`, launching an empty 0-byte Splore trigger (`Splore.png`, `Splore.p8`, or `zzzsplore.p8`) now opens Splore instead of stopping with "its file is empty (0 bytes)" or showing a broken-file warning on its game card. Without `pico8_64`, Splore stays hidden and explains how to add PICO-8.
-- **Volume and brightness look the same during a game on H700 handhelds:** on the Anbernic H700 handhelds, the volume showed up as a small black box while a game ran, but the brightness used pocket-ui's bar. Now both use the same bar in pocket-ui's own player, in your style and theme, just like on the shelf. In external and standalone emulators, both now show in the same small box, and the brightness no longer goes missing there.
-- **TrimUI Brick: power-button sleep right after waking:** pressing the power button shortly after waking the Brick now puts it back to sleep reliably instead of being ignored or failing with "Sleep failed. Still on.". The wake bounce guard is shorter, quick suspends now read the kernel's debugfs suspend counter, the wake watcher no longer misreads our own wake as an external one, and the suspend helper hands its lock cleanly to its background radio restore.
-- **TrimUI Brick: your time zone stays set across restarts:** picking a time zone in Settings › System › Time & region on the Brick now saves to the SD card and stays active after restarting pocket-ui or rebooting the handheld, instead of falling back to Asia/Shanghai.
-- **NES cartridge door opens on one hinge:** in Cozy's Playful launch animation, the NES front-loader's cartridge door now pivots upward as one rigid piece on its single rear hinge instead of flattening and folding into a second hinge.
-- **Floppy disks enter the right way round and stay still in Game details:** Amiga 3.5-inch disks now turn to slide metal shutter first into the right-side drive instead of sideways, C64 5.25-inch disks enter read window first, and floppy disks and cassette tapes no longer spin like CDs on a game's detail box.
-- **Android: consoles on an SD card with spaced or full folder names show up:** folders such as Wii U, Nintendo Wii U, PlayStation 2, Nintendo 3DS, Microsoft Xbox, GameCube and Game Boy Advance on an SD card now appear on the shelf and in Add games instead of falling back to an empty folder on internal storage.
-- **Android: dual-screen deck insertion clipping:** rear-slot handheld cartridges on the lower console desk no longer clip into the top edge of the panel while sliding in.
-- **Android: dual-screen Options › Picture preview, 1:1 loupe and Zoom:** when playing Nintendo DS or GBA DS split across two screens, the live Picture preview, the 1:1 sharpness loupe and Zoom now frame only the active screen instead of the combined stacked image.
-- **Android: zipped GBA games in GBA DS:** `.zip` and `.7z` Game Boy Advance games now unpack cleanly when launched on the built-in **GBA DS** core and keep the same in-game save as unpacked `.gba` files.
-- **Android: relaunching a game after pressing Home:** pressing Android Home during play and starting the same game again from the shelf now cleanly closes the paused background player session and releases its save lock and memory first, instead of failing with "Your saves for this game are still coming back from your folder."
-- **Nintendo DS and 3DS dual-screen shelf previews:** DS and 3DS game screenshots on the shelf now project each screen into its own tilted quad so both screens stay crisp and properly aligned.
+#### RomM save sync
+
+- **Zipped games** · RomM now matches the selected ROM by hashing it inside the archive. This also works for games copied to the card before pairing.
+- **Backups** · A changed file timestamp no longer breaks the match. Patched games and translations still keep separate saves.
+- **Clock differences** between handhelds no longer undo new progress when the server copy hasn't changed.
+- **Conflicts** · On HTTP 409, uploads never force an overwrite. Saves another device just sent to RomM stay safe.
+- **Sync status** · When a newer Continue takes priority, **Sync saves** reports RomM's copy in Older saves or backups in place of “Up to date”.
+- **Removed devices** · Removing a handheld in RomM now prompts you to pair again. The game is no longer reported missing.
+
+#### Android
+
+- **Pause menu** · Retro (Departure Mono) and Barlow stay sharp without missing strokes at 720×720 and 640×480, including on the Anbernic RG Rotate.
+- **Rendering** · The menu reads Android's pixel density and draws natively at an exact 2:1 step. Overlays use linear filtering when scaled down.
+- **Options** · The paused game fades closer to black behind the menu.
+- **SD cards** · Full names and names with spaces work on the shelf and in **Add games**. Empty internal folders no longer take their place.
+- **Recognised names** include `Wii U`, `Nintendo Wii U`, `PlayStation 2`, `Nintendo 3DS`, `Microsoft Xbox`, `GameCube` and `Game Boy Advance`.
+- **First launch** · After you pick a games folder, the scan panel closes when the scan finishes.
+- **3D resolution** · Dreamcast and other GLES3 cores resize correctly when you change resolution up to 3x.
+- **Console desk** · Rear-slot cartridges stay below the panel's top edge as they slide into handheld consoles.
+- **Split screens** · For Nintendo DS and GBA DS, the live Picture preview, 1:1 sharpness loupe and Zoom frame only the active screen.
+- **GBA DS** · The core now unpacks `.zip` and `.7z` games on launch. They share the in-game save with the unpacked `.gba` file.
+- **After pressing Android Home**, restarting the same game from the shelf closes the paused session first. It frees memory and releases the save lock.
+- **Relaunching** no longer stalls at “Your saves for this game are still coming back from your folder.”
+
+#### Devices & players
+
+- **TrimUI Brick** · Pressing power right after waking puts the Brick back to sleep reliably. The “Sleep failed. Still on.” message is gone.
+- **Quick suspends** · A shorter delay filters out stray presses after waking. The Brick checks the kernel's debugfs suspend counter for short sleeps.
+- **Wake detection** · The watcher recognises local wake events. The suspend helper hands its lock to the background task that restores the radios.
+- **Time zone** · The Brick saves your choice under **Settings → System → Time** to the card. App and device restarts no longer reset it to Asia/Shanghai.
+- **Anbernic H700** · In pocket-ui's player, volume and brightness use the shelf bar in your style and theme. The black volume box is gone.
+- **External and standalone emulators** on H700 show both controls in the same small box. Brightness no longer disappears.
+- **PICO-8 Splore** · With official `pico8_64` in `roms/pico-8` or `roms/pico-8/aarch64`, a zero-byte trigger opens Splore.
+- **Empty triggers** · Use `Splore.png`, `Splore.p8` or `zzzsplore.p8`. The “its file is empty (0 bytes)” error and broken-file warning on the card are gone.
+- **Missing PICO-8** · Without `pico8_64`, Splore stays hidden and pocket-ui explains how to add PICO-8.
+
+#### Shelf & animations
+
+- **Nintendo DS and 3DS** · Shelf previews project each screen onto its own tilted rectangle. Both screenshots stay sharp and aligned.
+- **NES** · In Cozy's Playful animation, the front-loader door swings up as one rigid piece on its rear hinge without folding in the middle.
+- **Amiga** · The 3.5-inch floppy turns and slides into the right-hand drive with the metal shutter first.
+- **Commodore 64** · The 5.25-inch floppy slides in with the read window first.
+- **Game details** · Floppy disks and cassette tapes stay still on the box instead of spinning like CDs.
 
 ## [0.9.1] - 2026-12-08
 
