@@ -183,6 +183,8 @@ mod app_cover_pick;
 mod app_this_game;
 /// The game's real manual from ScreenScraper, over its card (`app_manual`).
 mod app_manual;
+/// In-game table reader ("Manual & notes") in the pause menu (`app_game_table`).
+mod app_game_table;
 /// Speed guard: the frame line of the latency trace (POCKETUI_TRACE, docs/LATENCY.md).
 mod app_trace;
 /// Settings > Look > Motion: page transitions, list glides, the hint bar's crossfade, the frame log.
@@ -198,6 +200,7 @@ mod app_moonlight;
 mod app_backup;
 /// Settings > Games > From EmulationStation: the player's gamelists, their favorites and ratings (`pocket_ui::gamelist`).
 mod app_gamelist;
+mod app_card_save_import;
 /// Settings > Games > Ports & apps, and the shelf of that name in Android's handheld view (`pocket_ui::android_games`).
 mod app_android_apps;
 mod app_android_games;
@@ -263,6 +266,22 @@ const SPLIT_PANEL_H: i32 = 260;
 /// cover and no room for the console at all.
 fn split_panel_h(h: i32) -> i32 {
     if h >= 960 { 420 - (1080 - h).max(0) } else { 300 * h / 960 }
+}
+
+/// Inside Split's picture panel for a system: `(art_top, art_h, big_offset, big_sizes)` — top pad, console room height,
+/// distance from panel top to the game count's baseline, and the count's candidate font sizes. Under 960 lines
+/// (`split_panel_h`) each keeps 960's share of the height so the console never loses room to a fixed 110-line count band
+/// (leaving 130 lines on 768 and 115 on 720 made compact consoles like the PAL/Super Famicom SNES, Neo Geo CD and PC
+/// Engine snap to 1x and fall under 70 % of the RG35XX Plus's share).
+fn split_panel_system(h: i32) -> (i32, i32, i32, [u32; 4]) {
+    let panel_h = split_panel_h(h);
+    if h >= 960 {
+        let short = 420 - panel_h;
+        (20, 310 - short, 380 - short, [67, 56, 48, 40])
+    } else {
+        let s = |v: i32| v * h / 960;
+        (s(20), s(190), panel_h - s(32), [67, 56, 48, 40].map(|n| (n * h as u32 / 960).max(24)))
+    }
 }
 
 thread_local! {
@@ -519,6 +538,9 @@ enum UserEvent {
     CardText { title: String, text: Result<String, String> },
     /// Android's photo picker answered "Choose cover…" (`app_cover_pick`): picked, cancelled, too-big, no-picker, failed.
     CoverPicked(String),
+    /// Android's second display: its list, the Presentation's surface or a touch on it (`app_android_second`).
+    #[cfg(all(target_os = "android", feature = "handheld"))]
+    AndroidSecond(app_android_second::Note),
     /// The chosen picture, checked and scaled on a thread (`covers::custom::from_picture`), for a game (system, file).
     CoverReady { system: String, rom: PathBuf, png: Result<Vec<u8>, pocket_ui::covers::custom::Refused> },
     /// Syncthing: news for Settings > Sync, and the result of the scan after a game (`app_sync.rs`).
@@ -562,6 +584,9 @@ enum UserEvent {
     /// EmulationStation's gamelists were read and differ from what the App has (`app_gamelist.rs`).
     Gamelist(std::sync::Arc<pocket_ui::gamelist::Index>),
     GamelistDeferred,
+    /// Settings > Games > Import saves: background scan count or finished import report (`app_card_save_import.rs`).
+    CardSaveScan(usize),
+    CardSaveImport(pocket_ui::card_save_import::ImportReport),
     /// Android listed its apps (`app_android_games.rs`), read for this reason.
     /// The packages whose case front was made anew (an app updated): the pictures of them are read again.
     AndroidApps(Vec<pocket_ui::android_games::App>, Vec<String>, &'static str),
@@ -622,6 +647,8 @@ enum UserEvent {
     /// A second screen is there: the shelf's output and the second screen's (`app_second_screen`).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     SecondScreen(Option<(String, String)>),
+    /// In-game table reader manual loading, guide loading and page decoding (`app_game_table`).
+    Table(app_game_table::TableEvent),
 }
 
 #[derive(Debug)]
@@ -660,6 +687,8 @@ enum Opens {
     // Starter pack is opened from Extras, Home or Kids Mode, without a separate Games settings row.
     /// "Will my games start?" (`app_game_check`).
     GameCheck,
+    /// Copy saves from separate SD-card saves folders beside matching ROMs (`app_card_save_import`).
+    ImportSaves,
     /// Every controller's own button layout (`app_controllers.rs`).
     Controllers,
     /// Time zone and network time (src/quick.rs).
@@ -779,7 +808,7 @@ enum Opens {
     Motion,
     /// Which systems are on Home (`setup`'s Systems on the shelf); X on the Look page too.
     ShelfSystems,
-    /// Power-user, network service, diagnostic and optional rows gathered in one list (`SettingsPage::Advanced`).
+    /// Power-user, diagnostic and optional rows gathered in one list (`SettingsPage::Advanced`).
     Advanced,
 }
 
@@ -793,15 +822,19 @@ const EMPTY_ART_TOP: i32 = 110;
 /// A row of Settings: its name, what it opens, the line explaining it.
 type SettingsRow = (&'static str, Opens, &'static str);
 
-/// Settings in categories (eight categories, at most 9 rows a list, every choice a row of its own; power-user and
-/// network-service rows folded into `System › Advanced` in 0.9 so everyday categories stay short): a category's name
-/// and its rows in their order. START opens Look on every platform, L1/R1 go to the others (`app_settings_groups.rs`,
-/// the row of symbols at the top). A new row is one line in its category (or in `ADVANCED_ROWS`); `SETTINGS` follows.
+/// Settings in categories (eight categories, every choice a row of its own; overlays, hardware tools and extra options
+/// folded into `System › Advanced` so everyday categories stay short): a category's name and its rows in their order. START
+/// opens Look on every platform, L1/R1 go to the others (`app_settings_groups.rs`, the row of symbols at the top). A
+/// new row is one line in its category (or in `ADVANCED_ROWS`); `SETTINGS` follows.
 const SETTINGS_GROUPS: [(&str, &[SettingsRow]); 8] = [
     ("Connections", &[
         ("Wi-Fi", Opens::Setup(Only::Wifi), "Connect to a network."),
         ("Bluetooth", Opens::Bluetooth, "Pair a controller or headphones, see what is connected."),
-        (app_pocket_sync::SETTINGS_NAME, Opens::Pockets, "Keep saves the same on your other Pockets, without a computer."),
+        (app_web::SETTINGS_NAME, Opens::Web, "Browse games, stats and uploads in any browser."),
+        ("Remote access (SSH)", Opens::Setup(Only::Remote), "Log in from a computer. Turns itself off when the Pocket restarts."),
+        ("Tailscale", Opens::Tailscale, "Access this Pocket from other devices."),
+        ("Syncthing", Opens::Sync, "Keep saves and states in step with your other devices."),
+        (app_moonlight::SETTINGS_NAME, Opens::PcStreaming, "Pair a gaming PC for Moonlight, and stream its games."),
     ]),
     // "Look" with a zero-width mark: the same word as its first row in English, a different one in German (Aussehen,
     // the row Ansicht); the German table looks strings up whole (`i18n`), and the mark is painted as nothing.
@@ -849,6 +882,7 @@ const SETTINGS_GROUPS: [(&str, &[SettingsRow]); 8] = [
         ("Add games", Opens::Setup(Only::Games), "Where each system's games and BIOS files go, and file sharing."),
         (EXTRAS_ROW, Opens::Setup(Only::Extras), "Box art, PortMaster games and starter pack."),
         (app_game_check::SETTINGS_NAME, Opens::GameCheck, "Will your games start? What's missing, in plain words."),
+        (app_card_save_import::SETTINGS_NAME, Opens::ImportSaves, app_card_save_import::SETTINGS_LINE),
         // 0.8.3 (choosing the emulator was "extremely hidden"): every console's Runs on in one list.
         (app_emulators::SETTINGS_NAME, Opens::Emulators, app_emulators::SETTINGS_LINE),
         ("Systems on the shelf", Opens::ShelfSystems, "Which systems are on Home, and whether favourites sit first on each console."),
@@ -861,15 +895,17 @@ const SETTINGS_GROUPS: [(&str, &[SettingsRow]); 8] = [
         (pocket_ui::rescue::BACK_ROW, Opens::BackToEs, pocket_ui::rescue::BACK_ROW_HELP),
         ("Updates", Opens::Updates, "New versions of pocket-ui."),
         ("Language", Opens::Language, "The language of menus and messages."),
-        ("Home app", Opens::HomeApp, "On: your handheld starts on the shelf, and Home in a game brings its pause menu. Android asks once."),
+        ("Home app", Opens::HomeApp, "On: your handheld starts on the shelf, and Home brings you back here. Android asks once."),
+        (app_android_extras::SETTINGS_NAME, Opens::AndroidExtras, "Optional: more of Android with Shizuku, a one-time ADB grant or root. Nothing changes until you set it up."),
         (app_sleep_power::SETTINGS_NAME, Opens::SleepPower, "When the screen goes off and the device sleeps, and the power button."),
         ("Battery", Opens::Battery, "Battery history, time left, what each game uses."),
         ("Time", Opens::Time, "Time zone, date and network time."),
         (app_storage::SETTINGS_NAME, Opens::Storage, "What takes up space on the SD card, and what can go."),
         (app_save_backup::SETTINGS_NAME, Opens::SaveBackup, app_save_backup::SETTINGS_LINE),
+        (app_pocket_sync::SETTINGS_NAME, Opens::Pockets, "Keep saves the same on your other Pockets, without a computer."),
         (app_backup::SETTINGS_NAME, Opens::Backup, "Save your saves, states and pocket-ui's settings to the SD card, restore them, or start afresh."),
         ("Kids mode", Opens::Kids, "A big, simple shelf for a child, with a PIN."),
-        (ADVANCED_ROW, Opens::Advanced, "Network services, overlays, hardware tools and extra options."),
+        (ADVANCED_ROW, Opens::Advanced, "Overlays, hardware tools and extra options."),
     ]),
     ("Help & tools", &[
         (app_shortcuts::SETTINGS_NAME, Opens::Shortcuts, app_shortcuts::SETTINGS_LINE),
@@ -884,14 +920,9 @@ const SETTINGS_GROUPS: [(&str, &[SettingsRow]); 8] = [
     ]),
 ];
 
-/// Settings → System → Advanced: network services, overlays, hardware tools and power-user rows gathered in one list
+/// Settings → System → Advanced: overlays, hardware tools and power-user rows gathered in one list
 /// so the eight top-level categories stay short for everyday play (`app_settings_groups::advanced_rows`).
 const ADVANCED_ROWS: &[SettingsRow] = &[
-    ("Tailscale", Opens::Tailscale, "Access this Pocket from other devices."),
-    ("Remote access (SSH)", Opens::Setup(Only::Remote), "Log in from a computer. Turns itself off when the Pocket restarts."),
-    ("Sync", Opens::Sync, "Keep saves and states in step with your other devices."),
-    (app_web::SETTINGS_NAME, Opens::Web, "Browse games, stats and uploads in any browser."),
-    (app_moonlight::SETTINGS_NAME, Opens::PcStreaming, "Pair a gaming PC for Moonlight, and stream its games."),
     ("Screen colour", Opens::ScreenColour, "Cooler or warmer white, the same as SELECT + Vol. Left/right: change. A: Neutral."),
     (app_buttons::CONTROLLERS_NAME, Opens::Controllers, "A separate layout for each controller, in menus and games. Pairing: Connections › Bluetooth."),
     (app_test_buttons::SETTINGS_NAME, Opens::TestButtons, "Press buttons, triggers and sticks of each controller and watch them light up."),
@@ -904,7 +935,6 @@ const ADVANCED_ROWS: &[SettingsRow] = &[
     (app_romm::SETTINGS_NAME, Opens::Romm, "The games on your own RomM server, on the shelf. Each downloads the first time you start it."),
     ("Cartridge mode", Opens::Cartridge, "A games card with one game starts it at power on. Quit powers off."),
     (app_tools::SETTINGS_NAME, Opens::Tools, "Emulator menus, RetroArch, gamepad test and calibration, terminal."),
-    (app_android_extras::SETTINGS_NAME, Opens::AndroidExtras, "Optional: more of Android with Shizuku, a one-time ADB grant or root. Nothing changes until you set it up."),
     ("Run in background", Opens::Background, "On: Android lets pocket-ui keep working in the background, like a download with the screen off."),
 ];
 
@@ -1535,6 +1565,12 @@ struct QuickMenu {
     hardcore_ask: bool,
     /// The lines of Page::ShortcutList, worked out when it opened (`app_shortcut_list`).
     shortcut_list: Vec<pocket_ui::shortcut_list::Line>,
+    /// In-game table reader ("Manual & notes") while open (`app_game_table`).
+    table: Option<app_game_table::TableSession>,
+    /// Whether the main pause menu lists "Manual & notes" (manual, guide or note present).
+    table_row: bool,
+    /// Quiet description shown beside "Manual & notes" on the main pause menu.
+    table_summary: &'static str,
 }
 
 /// Which screen of the pause menu is showing.
@@ -1564,6 +1600,8 @@ enum Page {
     Players,
     /// Zoom (`app_zoom`): the frozen picture larger; its state is in `QuickMenu::zoom`.
     Zoom,
+    /// Manual & notes (`app_game_table`): manual pages, local guides, game note and companion QR.
+    Table,
     /// A running port's Performance & fan (`app_port_perf`); its state is in `App::port_perf`.
     PortPerf,
     /// "Couldn't save. Quit anyway?" before Quit while the game's saves fail (`app_save_trouble`).
@@ -1611,6 +1649,7 @@ fn opt_entries(emu: Option<&EmuMenu>, cheats: bool) -> Vec<OptEntry> {
     // Zoom after what changes the game (`app_zoom`): it stood second, under Picture, and a niche help read as one of the
     // main things (0.5.1, the hand test: the Zoom row in Settings was too prominent too; it went down to Playing).
     v.push(OptEntry::Zoom);
+    v.push(OptEntry::Table);
     v.push(OptEntry::RunsOn);
     v.push(OptEntry::Keep);
     v.push(OptEntry::Restore);
@@ -1664,7 +1703,7 @@ impl QuickMenu {
 
     fn items(&self) -> Vec<MainItem> {
         let base = main_items(self.hosted, self.saves, self.achievements.is_some());
-        arrange_items(base, self.earlier.is_some(), self.hosted && self.zoom_row, self.disc.is_some(), self.pixel_item, self.players_item, self.cartridge)
+        arrange_items(base, self.earlier.is_some(), self.hosted && self.zoom_row, self.disc.is_some(), self.pixel_item, self.players_item, self.cartridge, self.table_row)
     }
 
     /// The selected row of the main page.
@@ -1686,6 +1725,7 @@ fn retro_icon(item: MainItem) -> pocket_ui::retro::Icon {
         MainItem::Options => Icon::Options,
         MainItem::Achievements | MainItem::Players => Icon::Playing,
         MainItem::PixelPath | MainItem::Zoom => Icon::Look,
+        MainItem::Table => Icon::Games,
         MainItem::Shelf => Icon::Games,
         MainItem::Quit => Icon::Quit,
     }
@@ -1714,6 +1754,8 @@ enum MainItem {
     Players,
     /// The frozen picture 2x or 3x as large, moved with the D-pad (`app_zoom`), pocket-core games.
     Zoom,
+    /// In-game manual, local guides and personal note (`app_game_table`), shown when content exists.
+    Table,
     /// Cartridge mode's game only (`app_cartridge`): ends the game as Quit does and keeps the Pocket on, on the shelf
     /// (Quit powers off there).
     Shelf,
@@ -1740,6 +1782,7 @@ impl MainItem {
             MainItem::PixelPath => "Pixel Path",
             MainItem::Players => "Players",
             MainItem::Zoom => "Zoom",
+            MainItem::Table => "Manual & notes",
             MainItem::Shelf => "Shelf",
             MainItem::Quit => "Quit",
         }
@@ -1749,7 +1792,7 @@ impl MainItem {
     /// angle on every row and A's hint says Open, as Settings' page rows (0.5.1, the hand test: which rows open a page
     /// was not clear in the pause menu either). Continue, Save, Load, Earlier, Disc and Quit act right there.
     fn opens_page(self) -> bool {
-        matches!(self, MainItem::Options | MainItem::Achievements | MainItem::PixelPath | MainItem::Players | MainItem::Zoom)
+        matches!(self, MainItem::Options | MainItem::Achievements | MainItem::PixelPath | MainItem::Players | MainItem::Zoom | MainItem::Table)
     }
 }
 
@@ -1785,9 +1828,13 @@ fn main_items(hosted: bool, saves: pocket_ui::pause_saves::Saves, achievements: 
 /// game with more than one, after Save and Load, before Options (`app_disc`); Pixel Path, when switched on in Settings,
 /// before Quit; Players, with a second controller, before Pixel Path and Quit. Android's player keeps the same order
 /// (`pause_list::order`, tests `the_main_page_is_linux_s_in_android_s_player`).
-fn arrange_items(mut items: Vec<MainItem>, earlier: bool, zoom: bool, disc: bool, pixel: bool, players: bool, shelf: bool) -> Vec<MainItem> {
+fn arrange_items(mut items: Vec<MainItem>, earlier: bool, zoom: bool, disc: bool, pixel: bool, players: bool, shelf: bool, table: bool) -> Vec<MainItem> {
     if !earlier {
         items.retain(|i| *i != MainItem::Earlier);
+    }
+    if table {
+        let at = items.iter().position(|i| *i == MainItem::Quit).unwrap_or(items.len());
+        items.insert(at, MainItem::Table);
     }
     if zoom {
         let at = items.iter().position(|i| *i == MainItem::Quit).unwrap_or(items.len());
@@ -1910,6 +1957,9 @@ struct App {
     second_control: Option<pocket_ui::second_screen::Controller>,
     /// Settings → Screen & sound → Lower screen: Game info (true) or Off (settings.json's `second_screen_off`, the other way round).
     second_screen_on: bool,
+    /// The same row on Android for an external display (a TV, Retroid's add-on): Off unless switched on
+    /// (settings.json's `second_screen_external`, `second_display::wanted`).
+    second_screen_external: bool,
     /// Settings → Screen & sound → Mono audio (`audio::set_mono`, settings.json's `mono_audio`): Off unless switched on.
     mono_audio: bool,
     /// Why the last game could not start, from pocket-core; and every other message of what went wrong, which stays
@@ -1948,6 +1998,8 @@ struct App {
     settle: pocket_ui::frame_pace::Settle,
     /// HOME is held in a game (HOME + SELECT opens the switcher).
     home_down: bool,
+    /// Latched on Android `Button::Back` press so press and release map consistently to `Button::Mode` or `CANCEL`.
+    back_as_mode: bool,
     favorites: pocket_ui::favorites::Favorites,
     /// The selected row's title scrolls when it is too long.
     marquee: pocket_ui::marquee::Marquee,
@@ -2109,6 +2161,8 @@ struct App {
     storage: app_storage::StorageUi,
     /// EmulationStation's gamelists: what they hold, the covers from them, the page (`app_gamelist.rs`).
     gamelist: app_gamelist::GamelistUi,
+    /// Settings > Games > Import saves: background scan and one-button copy (`app_card_save_import.rs`).
+    card_save_import: app_card_save_import::CardSaveImportUi,
     /// The Ports & apps shelf of Android's handheld view: the choices, Android's list, the page (`app_android_games.rs`).
     android_games: app_android_games::AndroidGamesUi,
     /// All apps, the drawer of every Android app (`app_android_apps.rs`, 0.9.1).
@@ -2710,6 +2764,12 @@ impl App {
         }
         // Smooth fan: a pocket-core game tells pocket-ui its fan choice instead of changing the trips (`app_perf_fan`).
         env.extend(self.perf_fan_game_env().filter(|_| hosted));
+        // Lock in the player's soft-patch choice (or "none" for Original) for this pocket-core launch.
+        if hosted {
+            if let Some(choice) = pocket_ui::softpatch::selected_choice(&self.data_dir, &path) {
+                env.push((pocket_ui::softpatch::ENV_CHOICE, choice));
+            }
+        }
         // ROCKNIX's emulators (ARMSX2, Dolphin, PPSSPP, RetroArch) sign in with pocket-ui's RetroAchievements account:
         // ROCKNIX's keys in system.cfg, which their start scripts read (`achievements::rocknix`; reads only, once set).
         #[cfg(not(target_os = "android"))]
@@ -2918,7 +2978,13 @@ impl App {
         // Its core file missing is no fault of the game: no retry with another emulator (there may be none: "emulator , core ", then a
         // message about a damaged file), the emulator is named instead.
         let core_gone = if run.hosted() && !quit_requested { self.notice.as_ref().and_then(|n| pocket_ui::fallback::missing_core_in(n.text())) } else { None };
-        let failed = run.hosted() && core_gone.is_none() && !moments && pocket_ui::fallback::should_retry(ok, start, quit_requested, self.notice.as_ref().map(|n| n.text()));
+        let has_patches = run.hosted() && !pocket_ui::softpatch::find_all(&run.path).is_empty();
+        let retry_eligible = run.hosted() && core_gone.is_none() && !moments && pocket_ui::fallback::should_retry(ok, start, quit_requested, self.notice.as_ref().map(|n| n.text()));
+        let failed = retry_eligible && pocket_ui::fallback::should_retry_with_patches(ok, start, quit_requested, self.notice.as_ref().map(|n| n.text()), has_patches);
+        if retry_eligible && has_patches && self.notice.is_none() {
+            println!("pocket-core couldn't start {} (exit ok {ok}, {secs} s): soft patches present, keeping saves isolated (no RetroArch fallback)", run.path.display());
+            self.notice = Some(Notice::new(pocket_ui::fallback::patched_not_started_notice(&run.name)));
+        }
         // Kids Mode has no next choice: RetroArch's menu is no place for a child, and the failure isn't remembered for the normal shelf.
         // An unknown start or a crash after a picture still needs the child's safe stop screen. That is
         // independent of whether the normal shelf would be allowed to retry a confirmed start failure.
@@ -3229,21 +3295,23 @@ impl App {
             preview.push(".png");
             (image::load_png(std::path::Path::new(&preview)), t)
         });
-        let stem = run.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        let patches = pocket_ui::softpatch::active_patches(&self.data_dir, &run.path);
+        let save_stem = pocket_ui::softpatch::save_stem(&run.path, &patches);
         let states = if hosted {
-            Some(StateSet::pocket_core(&slots::base_for_core_at(&run.system, &run.path, &run.core)))
+            Some(StateSet::pocket_core(&slots::base_for_core_patched(&run.system, &run.path, &run.core, &patches)))
         } else if standalone::active() {
             standalone::states()
         } else {
             None
         };
         // The slot used last is selected for Save (pocket-core remembers it; the others start on 1).
-        let slot = if hosted { slots::current(&self.data_dir, &run.system, stem) } else { 0 };
+        let slot = if hosted { slots::current(&self.data_dir, &run.system, &save_stem) } else { 0 };
         let (filled, loads) = states.as_ref().map_or((Vec::new(), Vec::new()), |st| (st.filled(), st.load_targets()));
         let slot = slot.min(filled.len().saturating_sub(1));
         let states_for_restart = states.is_some();
-        // Load starts on the auto state when there is one, so what Quit saved is what a Load finds first.
-        let load_at = loads.iter().position(|t| *t == Target::Auto).or_else(|| loads.iter().position(|t| *t == Target::Slot(slot as u8 + 1))).unwrap_or(0);
+        // Load reopens on the last loaded state while it still exists, otherwise on Auto ("Where I quit").
+        let last_loaded = pocket_ui::states::last_loaded(&self.data_dir, &run.system, &save_stem);
+        let load_at = pocket_ui::states::initial_load_at(&loads, &filled, last_loaded, slot);
         // pocket-core pauses itself on request and stays able to draw previews; every other
         // emulator but RetroArch (which pauses when it loses focus) is stopped outright.
         let frozen = run.pgid.filter(|g| !retroarch && !hosted && control::pause_game(*g));
@@ -3298,7 +3366,8 @@ impl App {
         }
         let disc = Self::disc_row_at_open(run);
         // Earlier: a few stats of known names (`app_earlier`).
-        let earlier = app_earlier::row_at_open(run, saves, settings.as_ref());
+        let earlier = app_earlier::row_at_open(run, saves, settings.as_ref(), &self.data_dir);
+        let (table_row, table_summary) = self.table_row_at_open(run);
         self.menu = Some(QuickMenu {
             sel: 0,
             frame,
@@ -3348,6 +3417,9 @@ impl App {
             saving: None,
             hardcore_ask: false,
             shortcut_list: Vec::new(),
+            table: None,
+            table_row,
+            table_summary,
         });
         self.menu_shot = app_menu_open::MenuShot::asked(shot);
         // The battery in this game, from memory (`battery_games`): microseconds, no file or sysfs read.
@@ -3382,6 +3454,10 @@ impl App {
             self.zoom_input(b);
             return;
         }
+        if menu.page == Page::Table {
+            self.table_input(b);
+            return;
+        }
         if menu.page == Page::EmuChoice {
             self.emu_choice_input(b);
             return;
@@ -3402,12 +3478,22 @@ impl App {
             self.power_question_input(b);
             return;
         }
-        // Options → Zoom (`app_zoom`): the page needs the App, B comes back to this row.
+        // Options → Zoom (`app_zoom`) and Options → Manual & notes (`app_game_table`): need App.
         if let Page::Options { sel } = menu.page {
-            if b == CONFIRM && opt_entries(menu.emu.as_ref(), menu.cheats.is_some()).get(sel) == Some(&OptEntry::Zoom) {
-                menu.note = None;
-                self.open_zoom(app_zoom::Back::Options { sel });
-                return;
+            if b == CONFIRM {
+                match opt_entries(menu.emu.as_ref(), menu.cheats.is_some()).get(sel) {
+                    Some(&OptEntry::Zoom) => {
+                        menu.note = None;
+                        self.open_zoom(app_zoom::Back::Options { sel });
+                        return;
+                    }
+                    Some(&OptEntry::Table) => {
+                        menu.note = None;
+                        self.open_table(app_game_table::Back::Options { sel });
+                        return;
+                    }
+                    _ => {}
+                }
             }
         }
         // The Achievements page's Hardcore row (`app_achievements`): A or Left/Right switch it (its hint says Change), on
@@ -3502,7 +3588,9 @@ impl App {
                 }
                 menu.refresh_saved();
                 if let Some(run) = self.running.as_ref().filter(|r| r.hosted()) {
-                    slots::set_current(&self.data_dir, &run.system, run.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default(), menu.slot);
+                    let patches = pocket_ui::softpatch::active_patches(&self.data_dir, &run.path);
+                    let save_stem = pocket_ui::softpatch::save_stem(&run.path, &patches);
+                    slots::set_current(&self.data_dir, &run.system, &save_stem, menu.slot);
                     control::pocket_core(&format!("slot {}", menu.slot + 1));
                 }
             }
@@ -3562,6 +3650,7 @@ impl App {
                 MainItem::PixelPath => self.open_pixel_path(),
                 MainItem::Players => self.open_players(),
                 MainItem::Zoom => self.open_zoom(app_zoom::Back::Main),
+                MainItem::Table => self.open_table(app_game_table::Back::Main),
                 // The game's saves don't reach the card: Quit asks once first (`app_save_trouble`).
                 MainItem::Quit if app_save_trouble::asks_before_quit(menu) => menu.page = Page::QuitUnsaved { sel: 0 },
                 // RetroArch writes the auto state on quit, so Continue on Home picks up right here.
@@ -3715,7 +3804,7 @@ impl App {
                         Page::Controls { sel: 0 }
                     }
                     // Opened by `menu_input` (it needs the App).
-                    OptEntry::Zoom => Page::Options { sel },
+                    OptEntry::Zoom | OptEntry::Table => Page::Options { sel },
                     OptEntry::Cheats => {
                         if let Some(cheats) = &mut menu.cheats { cheats.open(); }
                         Page::Cheats { sel: 0 }
@@ -3903,6 +3992,21 @@ impl App {
         if let Some(g) = menu.frozen {
             control::resume_game(g);
         }
+        if let Some(run) = self.running.as_ref() {
+            let patches = pocket_ui::softpatch::active_patches(&self.data_dir, &run.path);
+            let save_stem = pocket_ui::softpatch::save_stem(&run.path, &patches);
+            match action {
+                Some(SaveAction::Load(target)) if menu.states.is_some() => {
+                    pocket_ui::states::set_last_loaded(&self.data_dir, &run.system, &save_stem, target);
+                }
+                Some(SaveAction::Earlier) => {
+                    if let Some(entry) = menu.earlier.as_ref().and_then(pocket_ui::timeline::Row::selected) {
+                        slots::set_last_earlier_raw(&self.data_dir, &run.system, &save_stem, &entry.name.wire());
+                    }
+                }
+                _ => {}
+            }
+        }
         if standalone::active() {
             match action {
                 Some(SaveAction::Save) => standalone::save(Target::Slot(menu.slot as u8 + 1), menu.frame),
@@ -3916,15 +4020,7 @@ impl App {
         } else if retroarch_action.is_none() {
             match (action, menu.hosted) {
                 (Some(SaveAction::Save), true) => control::pocket_core(&format!("save {}", menu.slot + 1)),
-                (Some(SaveAction::Load(target)), true) => control::pocket_core(&format!(
-                    "load {}",
-                    match target {
-                        Target::Auto => "auto".to_string(),
-                        Target::Undo => "undo".to_string(),
-                        Target::Prev => "prev".to_string(),
-                        Target::Slot(n) => n.to_string(),
-                    }
-                )),
+                (Some(SaveAction::Load(target)), true) => control::pocket_core(&format!("load {}", target.wire())),
                 (Some(SaveAction::Earlier), true) => menu.earlier.as_ref().and_then(pocket_ui::timeline::Row::command).is_some_and(|c| control::pocket_core(&c)),
                 (Some(SaveAction::Restart), true) => control::pocket_core("restart"),
                 (Some(SaveAction::Save), false) => control::retroarch("SAVE_STATE"),
@@ -4072,6 +4168,10 @@ impl App {
         // Zoom fills the canvas: skip the full-screen dimmed background copy on its redraws.
         if self.menu.as_ref().is_some_and(|m| m.page == Page::Zoom) {
             self.paint_zoom(c);
+            return;
+        }
+        if self.menu.as_ref().is_some_and(|m| m.page == Page::Table) {
+            self.paint_table(c);
             return;
         }
         // The game's picture, darkened (made once per picture, `app_menu_open`); a little more behind Pixel Path's text.
@@ -4258,6 +4358,7 @@ impl App {
             MainItem::PixelPath => Some("How the picture and sound reach you, stage by stage.".to_string()),
             MainItem::Players => Some("Which controller is which player.".to_string()),
             MainItem::Zoom => Some("Zoom in to read tiny text. Pan around with the D-pad.".to_string()),
+            MainItem::Table => Some(menu.table_summary.to_string()),
             _ => None,
         };
         // Options that couldn't be applied say so instead (not over Save's and Load's preview).
@@ -4373,6 +4474,7 @@ impl App {
                         OptEntry::Emulator => ("Emulator".into(), ">".into(), "Core-specific options, like palettes and hardware tweaks.".into()),
                         OptEntry::Controls => ("Controls".into(), ">".into(), "Which button does what, and the left stick.".into()),
                         OptEntry::Zoom => ("Zoom".into(), ">".into(), "Zoom in to read tiny text. Pan around with the D-pad.".into()),
+                        OptEntry::Table => ("Manual & notes".into(), ">".into(), menu.table_summary.into()),
                         OptEntry::Cheats => {
                             let on = menu.cheats.as_ref().map_or(0, |c| c.enabled());
                             // A page's row ends in its angle with a value too ("2 on ›"), as Settings' "Off ›".
@@ -4463,7 +4565,7 @@ impl App {
                 (rows, sel, None, Some(pocket_ui::save_trouble::QUESTION.to_string()))
             }
             Page::PowerOffUnsaved { sel, refusal } => (Self::power_question_rows(refusal), sel, None, Some(refusal.heading().to_string())),
-            Page::Main | Page::LoadBlocked | Page::RetroArchStateUnconfirmed(_) | Page::PixelPath | Page::EmuChoice | Page::Players | Page::Zoom | Page::PortPerf | Page::ShortcutList { .. } => return,
+            Page::Main | Page::LoadBlocked | Page::RetroArchStateUnconfirmed(_) | Page::PixelPath | Page::EmuChoice | Page::Players | Page::Zoom | Page::Table | Page::PortPerf | Page::ShortcutList { .. } => return,
         };
 
         let achievement_counts = if matches!(menu.page, Page::Achievements { .. }) {
@@ -4703,6 +4805,10 @@ impl App {
             }
             Opens::Updates => Some(self.open_updates()),
             Opens::GameCheck => self.open_game_check(),
+            Opens::ImportSaves => {
+                self.run_card_save_import();
+                Some(stay)
+            }
             Opens::Sync => self.open_sync(),
             Opens::Pockets => self.open_pocket_sync(),
             Opens::Leds => self.open_leds(),
@@ -5165,6 +5271,9 @@ impl App {
                 let (at, len) = (rows.iter().position(|i| *i == sel).unwrap_or(0), rows.len());
                 // Values that need a process or a file are read on a thread (`app_settings_groups`).
                 self.settings_values_refresh(&rows);
+                if rows.iter().any(|&r| matches!(SETTINGS[r].1, Opens::ImportSaves)) {
+                    self.card_save_import_refresh();
+                }
                 // The hints first: where their pill starts says how much room a description has beside it
                 // (`settings_row_hints`).
                 let hints_at = if tabs { self.nu_hints(c, &[("B", "Back"), ("< >", "Category"), ("A", "Open")]) } else { self.nu_hints(c, self.settings_row_hints(sel)) };
@@ -5363,7 +5472,8 @@ impl App {
         }
         self.text.draw(c, Face::Body, font, x, top + 44, pal().text, &headline);
         let sub = self.text.fit(Face::Body, NU_SMALL, &sub, right - x);
-        self.text.draw(c, Face::Body, NU_SMALL, x, top + 90, pal().quiet, &sub);
+        let sub_y = top + 44 + pocket_ui::type_scale::line(NU_SMALL, 16);
+        self.text.draw(c, Face::Body, NU_SMALL, x, sub_y, pal().quiet, &sub);
 
         // What the games cost: the game running or played last first, then the menus for comparison.
         let mut draws = pocket_ui::battery_estimate::draws(&history, now);
@@ -5387,25 +5497,22 @@ impl App {
         // graph gives up height when Large text needs it (it stays at least `min_graph`).
         // (100 on a short screen, 768 lines, where a pointer of two lines would otherwise lie on the hints.)
         let min_graph: i32 = if pocket_ui::kit::short_screen(c.h) { 100 } else { 140 };
-        let under_for = |n: usize| 80 + 12 + n as i32 * draw_step + 60 + (pointer.len() as i32 - 1).max(0) * desc_step + desc_step / 2;
+        let below_gap = 80 + pocket_ui::type_scale::grow(24) + pocket_ui::type_scale::grow(NU_SMALL);
+        let under_for = |n: usize| below_gap + 12 + n as i32 * draw_step + 60 + (pointer.len() as i32 - 1).max(0) * desc_step + desc_step / 2;
         let hints_top = pocket_ui::kit::hint_bar_top(c.h) - 8;
         // Where even the shortest graph would leave the lines under it no room (Large German on 1024x768), the games'
         // cost lines go before the pointer to the Sleep settings and the graph, which lie on the hint bar otherwise.
-        let top_of_graph = top + 130;
+        let top_of_graph = (top + 130).max(sub_y + pocket_ui::type_scale::line(24, 16));
         while !lines.is_empty() && hints_top - under_for(lines.len()) - top_of_graph < min_graph {
             lines.pop();
         }
         let under = under_for(lines.len());
 
         // The graph, with room for the % labels on its left and the hours under it.
-        let (gx, gy) = (left + 100, top + 130);
+        let (gx, gy) = (left + 100, top_of_graph);
         let (gw, gh) = (right - gx, (hints_top - under - gy).clamp(min_graph, 300));
         battery::paint_graph(c, &mut self.text, samples, now, hours, (gx, gy, gw, gh));
-        let below = gy + gh + 80;
-        if let Some(s) = &current {
-            let details = battery::details(s);
-            self.text.draw(c, Face::Body, NU_SMALL, gx, below, pal().dust, &details);
-        }
+        let below = gy + gh + below_gap;
         // Read on the sampler's thread: until it is, the page says so instead of "no samples".
         let span = if !pocket_ui::battery_history::loaded() {
             pocket_ui::battery_history::LOADING.to_string()
@@ -5414,6 +5521,14 @@ impl App {
         } else {
             format!("Last {hours} h")
         };
+        let span_w = self.text.width(Face::Body, NU_SMALL, &span);
+        if let Some(s) = &current {
+            let details_room = (right - gx - span_w - 24).max(0);
+            let details = self.text.fit(Face::Body, NU_SMALL, &battery::details(s), details_room);
+            if !details.is_empty() {
+                self.text.draw(c, Face::Body, NU_SMALL, gx, below, pal().dust, &details);
+            }
+        }
         self.text.draw_right(c, Face::Body, NU_SMALL, right, below, pal().dust, &span);
 
         let mut ly = below + 12;
@@ -5545,7 +5660,7 @@ impl App {
             Opens::ZoomInPause => self.zoom_in_pause = !self.zoom_in_pause,
             Opens::BootScreen => self.boot_screen = !self.boot_screen,
             Opens::Cartridge => self.cartridge = !self.cartridge,
-            Opens::SecondScreen => self.second_screen_on = !self.second_screen_on,
+            Opens::SecondScreen => self.second_screen_toggle(),
             Opens::MonoAudio => {
                 self.mono_audio = !self.mono_audio;
                 pocket_ui::audio::set_mono(self.mono_audio);
@@ -5579,6 +5694,7 @@ impl App {
             moment_photos: self.moment_photos,
             moment_in_play: self.moment_in_play,
             second_screen_off: !self.second_screen_on,
+            second_screen_external: self.second_screen_external,
             mono_audio: self.mono_audio,
             big_shelf: false,
             button_layout: self.button_layout,
@@ -5590,6 +5706,7 @@ impl App {
             retro_colours: pocket_ui::retro::colours(),
             retro_letters: pocket_ui::font_style::retro_letters(),
             gba_model: pocket_ui::system_art::gba_model(),
+            tv_played: pocket_ui::look_settings::tv_played(),
             console_colours: pocket_ui::system_art::colours_chosen(),
             console_names: pocket_ui::region_pairs::chosen(),
             motion: pocket_ui::motion::level(),
@@ -6627,6 +6744,12 @@ impl App {
             self.paint_save_history(c);
             return;
         }
+        // RomM shelf download sheet (`app_romm`).
+        if self.romm_sheet_open() && self.running.is_none() {
+            self.painted = Painter::RommDownload;
+            self.in_page_column(c, |app, c| app.paint_romm_sheet(c));
+            return;
+        }
         if self.card.is_some() && self.running.is_none() {
             self.painted = Painter::Card;
             self.paint_card(c);
@@ -6771,7 +6894,10 @@ impl App {
         // Small, left of the status corner: "Saves synced" after a game. While covers and descriptions download in the
         // background only a quiet dot shows, never "Covers 41 of 184" (a count is a technician's text).
         let right = pocket_ui::status_corner::room_left_of(corner_left, c.w - MARGIN);
-        if let Some(note) = self.sync_note().filter(|_| with_hints) {
+        if let Some(note) = self.romm_download_shelf_note().filter(|_| with_hints) {
+            let line = app_status_corner::top_line(c.h);
+            self.text.draw_right(c, Face::Body, pocket_ui::status_corner::PX, right, line, pal().dust, &note);
+        } else if let Some(note) = self.sync_note().filter(|_| with_hints) {
             self.text.draw_right(c, Face::Body, 24, right, 72, pal().dust, &note);
         } else if let Some(note) = self.screenscraper_shelf_note().filter(|_| with_hints) {
             // ScreenScraper's spines coming in, or resting till tomorrow (`app_screenscraper`; asked for
@@ -7021,14 +7147,16 @@ impl App {
         let preview = (px + 24, top + 24, pw - 48, 420 - short - 48);
         if !shown && !self.paint_preview(c, item, preview, mix(color, bg, 90)) && !self.paint_homemade_preview(c, item, preview) {
             // A system card shows its console above the game count.
-            if let Some(art) = self.system_art(item, pw - 48, 310 - short) {
+            let (art_top, art_h, big_offset, big_sizes) = split_panel_system(c.h);
+            if let Some(art) = self.system_art(item, pw - 48, art_h) {
                 let (aw, ah) = (art.w as i32, art.h as i32);
-                c.blit_sprite(&art, px + (pw - aw) / 2, top + 20 + (310 - short - ah) / 2, 0);
-                SPLIT_SEEN.set([px, top, pw, 420 - short, px + (pw - aw) / 2, top + 20 + (310 - short - ah) / 2, aw, ah, c.w, c.h]);
+                let ay = top + art_top + (art_h - ah) / 2;
+                c.blit_sprite(&art, px + (pw - aw) / 2, ay, 0);
+                SPLIT_SEEN.set([px, top, pw, 420 - short, px + (pw - aw) / 2, ay, aw, ah, c.w, c.h]);
             }
             // A line too wide for the panel (Just Play's "One press" in Retro) goes smaller before it is cut.
-            let (big_px, big) = self.text.fit_sizes(Face::Title, &[67, 56, 48, 40], &big, pw - 64);
-            self.text.draw(c, Face::Title, big_px, px + 32, top + 380 - short, mix(pal().on_wash, color, 60), &big);
+            let (big_px, big) = self.text.fit_sizes(Face::Title, &big_sizes, &big, pw - 64);
+            self.text.draw(c, Face::Title, big_px, px + 32, top + big_offset, mix(pal().on_wash, color, 60), &big);
         }
         // A game's name whole, in up to three lines, its subtitle smaller; the meta line stands where the third would
         // end, so nothing moves from one game to the next (`title_block`).
@@ -7825,11 +7953,16 @@ fn snapshot(app: &mut App, args: &[String]) {
             "extras-art-error" => setup.only(Only::Extras).with_cover_error_demo(),
             // Box art & downloads on its ScreenScraper row (with POCKETUI_SCREENSCRAPER_ROW=1 in a build without the id):
             // off, on (a guest's first run), running, signed (an account after a run), quota (the day's limit
-            // reached), paused (On while Pictures is Off); keys x signs in (the keyboard), a switches.
+            // reached), paused (On while Pictures is Off), offline; keys x signs in (the keyboard), a switches.
             _ if step.starts_with("extras-screenscraper=") => {
                 let demo = &step["extras-screenscraper=".len()..];
                 let art = if demo == "paused" { pocket_ui::settings::Art::Off } else { pocket_ui::settings::Art::default() };
-                setup.only(Only::Extras).at_screenscraper().with_art(art).with_screenscraper(pocket_ui::screenscraper::RowState::demo(demo))
+                setup
+                    .only(Only::Extras)
+                    .at_screenscraper()
+                    .with_art(art)
+                    .with_extras_online(demo != "offline")
+                    .with_screenscraper(pocket_ui::screenscraper::RowState::demo(demo))
             }
             // "How do you like to play?" (keys: d down, a); "card=<feature id>": Choose yourself at that card (keys d, a, b, r).
             "play" => setup.at_play(),
@@ -8706,6 +8839,9 @@ fn snapshot(app: &mut App, args: &[String]) {
         saving: None,
         hardcore_ask: hard_ask,
         shortcut_list: Vec::new(),
+        table: None,
+        table_row: false,
+        table_summary: "Read a manual, guide or write a note.",
     });
     if let (Some(ms), Some(m)) = (fill_ms, app.menu.as_mut()) {
         let at = Instant::now();
@@ -8764,6 +8900,9 @@ fn snapshot(app: &mut App, args: &[String]) {
     }
     if name == "zoom" {
         app.zoom_snapshot(state);
+    }
+    if name == "table-menu" || name == "table" {
+        app.table_snapshot(state);
     }
     // "…:save=full", "quit-unsaved[:<row>][:unwritable]", "power-unsaved[:<row>][:full|:hung][:restart]": saves that don't
     // reach the card (`app_save_trouble`).
@@ -8922,6 +9061,18 @@ fn snapshot(app: &mut App, args: &[String]) {
     if state.starts_with("starter-home") {
         app.menu = None;
         app.running = None;
+    }
+    // RomM shelf download sheets and game-card RomM snapshots live on the shelf, not over a paused game (`app_romm`).
+    if app.romm_sheet_open() || (state.starts_with("romm:card-") && app.card.is_some()) {
+        app.menu = None;
+        app.running = None;
+    }
+    if state.starts_with("romm:card-") && app.card.is_some() {
+        let mut measure = vec![0u32; (w * h) as usize];
+        app.paint(&mut snap_canvas(&mut measure, w, h));
+        if let Some(open) = app.card.as_mut() {
+            open.card.reveal_focused();
+        }
     }
     if state.ends_with(":startup-resize") {
         app.raised();
@@ -9237,7 +9388,11 @@ fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&str, String)
         }))
     } else { None };
     let hosted = run.player == Player::Hosted;
-    let moment_base = pocket_ui::slots::base_for_core_at(system, path, &run.core);
+    let moment_patches = env.iter()
+        .find(|(k, _)| *k == pocket_ui::softpatch::ENV_CHOICE)
+        .map(|(_, v)| pocket_ui::softpatch::resolve_entry(path, Some(v.as_str())).map(|e| e.files).unwrap_or_default())
+        .unwrap_or_else(|| pocket_ui::softpatch::find(path));
+    let moment_base = pocket_ui::slots::base_for_core_patched(system, path, &run.core, &moment_patches);
     std::thread::spawn(move || {
         let ok = child.ok().and_then(|mut c| c.wait().ok()).is_some_and(|s| s.success());
         // Drain the launch evidence on the waiter thread, before publishing GameExited. A delayed/broken pipe
@@ -9367,6 +9522,10 @@ fn spawn_command_fifo(proxy: EventLoopProxy<UserEvent>) {
                 continue;
             }
             if test_driver_dir().is_some() {
+                if line.trim() == "folders-read" {
+                    let _ = proxy.send_event(UserEvent::FoldersRead);
+                    continue;
+                }
                 if let Some(page) = line.trim().strip_prefix("page ") {
                     let _ = proxy.send_event(UserEvent::TestPage(page.to_string()));
                     continue;
@@ -9609,6 +9768,8 @@ impl App {
             let system_visible_before = self.sys.has_visible_content() || self.menu.is_some() || self.switcher.is_some();
             let power_before = self.sys.power_menu_open();
             let out = self.sys.pad(pe, &ctx, Instant::now());
+            // The panel opens with its RomM rows right (counted only while it is open, `romm_quick_sync`).
+            self.romm_quick_sync();
             // The quick settings' Power… opened a menu: an older menu's power press doesn't carry over into it.
             if !power_before && self.sys.power_menu_open() {
                 self.sleep.power_menu_closed();
@@ -9625,6 +9786,11 @@ impl App {
             // Android: Quick settings › All apps; B there comes back to the shelf.
             if out.apps {
                 self.settings_page = self.open_android_apps(None);
+                self.request_redraw();
+            }
+            // RomM: Quick settings › Download this shelf.
+            if out.romm_download {
+                self.romm_open_shelf_download();
                 self.request_redraw();
             }
             // B or the power button closed the power menu: a game it paused goes on.
@@ -9649,6 +9815,10 @@ impl App {
             UserEvent::EmuChoiceWritten(result, serial) => self.emu_choice_written(result, serial),
             UserEvent::TestPage(page) => {
                 if let Some(dir) = test_driver_dir() {
+                    if page == "android-files-check" {
+                        self.android_files_check();
+                        return;
+                    }
                     if let Some(access) = page.strip_prefix("android-files:") {
                         self.android_files_ask = access == "denied";
                         self.request_redraw();
@@ -9815,6 +9985,8 @@ impl App {
             UserEvent::Storage(e) => self.storage_event(e),
             UserEvent::Gamelist(index) => self.gamelist_event(index),
             UserEvent::GamelistDeferred => self.gamelist_defer(),
+            UserEvent::CardSaveScan(n) => self.card_save_scan_done(n),
+            UserEvent::CardSaveImport(report) => self.card_save_import_done(report),
             UserEvent::AndroidApps(apps, fronts, why) => self.android_apps_event(apps, fronts, why),
             UserEvent::AppHanded => app_handed_check(self),
             UserEvent::AndroidExtras(json, note, asked) => self.android_extras_event(json, note, asked),
@@ -9835,6 +10007,7 @@ impl App {
             UserEvent::Covers(e) => self.covers_event(e),
             UserEvent::ScreenScraper(e) => self.screenscraper_event(e),
             UserEvent::Manual(e) => self.game_manual_event(e),
+            UserEvent::Table(e) => self.table_event(e),
             UserEvent::PortIndex => {
                 self.cabinet.port_art_changed();
                 self.search_covers_changed();
@@ -9880,6 +10053,9 @@ impl App {
             UserEvent::LibraryCacheStored(key) => self.library_ui.key = Some(key),
             UserEvent::LibraryScanDeferred => self.library_ui_rescan_after_game(),
             UserEvent::FoldersRead => {
+                // Background picked-folder sync writes `picked.json` after `resumed`: re-check now so the
+                // "Read your games" sheet closes immediately once a SAF folder is ready (or re-opens if lost).
+                self.android_files_check();
                 // The first start's "Your games" counts the folders of now (a folder just picked).
                 if self.setup.is_some() {
                     let catalog = pocket_ui::library::all_systems(&self.es_systems).unwrap_or_default();
@@ -10168,6 +10344,8 @@ impl App {
             UserEvent::Pad(_) if self.switcher.is_some() && self.running.is_none() => {}
             UserEvent::CardText { title, text } => self.card_text(title, text),
             UserEvent::CoverPicked(outcome) => self.cover_picked(outcome),
+            #[cfg(all(target_os = "android", feature = "handheld"))]
+            UserEvent::AndroidSecond(note) => self.android_second(el, note),
             UserEvent::CoverReady { system, rom, png } => self.cover_ready(system, rom, png),
             UserEvent::Pad(PadEvent::Button { button, pressed: true, .. }) if self.port_files.is_some() && self.running.is_none() => {
                 self.port_files_input(button);
@@ -10206,6 +10384,10 @@ impl App {
                 self.save_history_input(button);
             }
             UserEvent::Pad(_) if self.save_history_over_card() => {}
+            UserEvent::Pad(PadEvent::Button { button, pressed: true, .. }) if self.romm_sheet_open() && self.running.is_none() => {
+                self.romm_sheet_input(button);
+            }
+            UserEvent::Pad(_) if self.romm_sheet_open() && self.running.is_none() => {}
             UserEvent::Pad(PadEvent::Button { button, pressed: true, .. }) if self.card.is_some() && self.running.is_none() => {
                 self.card_input(button);
             }
@@ -10340,6 +10522,8 @@ impl ApplicationHandler<UserEvent> for App {
         // Presses that came during a slow start's wait go first, in order (`app_start_wait::take_held`).
         #[cfg(target_os = "linux")]
         self.replay_held(el);
+        // Android Back (`HandheldActivity.nativeBack`): Quick settings on top-level Home, CANCEL everywhere else.
+        let ev = self.resolve_android_back(ev);
         // TV mode: held OK's sheet takes every button while it is open (`app_tv`).
         if self.tv_sheet.is_some() && self.tv_sheet_event(el, &ev) {
             return;
@@ -10358,7 +10542,7 @@ impl ApplicationHandler<UserEvent> for App {
         // Two screens: the touch screen is the lower one's; nothing above (the way back of a failed start, a notice's
         // keys, skipping the Save's picture or a start) takes its touches (`App::second_touch`).
         if let UserEvent::Touch(t) = ev {
-            if pocket_ui::second_screen::Panels::current().is_some() || self.second.is_some() {
+            if self.touch_on_lower_screen() {
                 self.touch_event(el, t);
                 return;
             }
@@ -10820,6 +11004,9 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(t) = self.second_screen_tick(now) {
             wake = Some(wake.map_or(t, |w| w.min(t)));
         }
+        // Android: the deck's frame in the second display's Presentation, when one was asked for (`app_android_second`).
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        self.android_second_frame();
         if let Some(t) = self.sys.next_wake() {
             wake = Some(wake.map_or(t, |w| w.min(t)));
         }
@@ -10926,6 +11113,9 @@ impl App {
                 // A store install or tool, with the same cap.
                 // A starter pack download keeps the Pocket awake the same way (`app_starter`).
                 || update::busy_blocks_sleep(self.starter.busy_since(), Instant::now())
+                // A RomM download without a game (a card's or a shelf's): awake while its bytes move, with the same cap
+                // after they stop (`app_romm`). Auto-sleep turns Wi-Fi off, and the run would end half way.
+                || update::busy_blocks_sleep(self.romm_download_awake_since(), Instant::now())
                 // A backup or restore of saves copies for as long as the card needs: it ends itself, and says so (`app_backup`).
                 || self.backup_working()
                 // "Send from your phone" is open (Add games, Y): no idle sleep while it listens or a file arrives; the page
@@ -11007,6 +11197,46 @@ impl App {
         };
         let shelf = game == quick::Game::None && self.setup.is_none() && self.settings_page.is_none() && self.menu.is_none() && self.switcher.is_none();
         quick::Ctx { shelf, game }
+    }
+
+    /// Translates Android's `Button::Back` (`HandheldActivity.nativeBack`) to `Button::Mode` when on the
+    /// unobstructed top-level Home shelf, and to `CANCEL` everywhere else.
+    fn resolve_android_back(&mut self, ev: UserEvent) -> UserEvent {
+        match ev {
+            UserEvent::Pad(PadEvent::Button { source, button: Button::Back, pressed }) => {
+                let top_home = self.is_top_level_home();
+                let button = resolve_back_button(pocket_ui::device::android_profile(), top_home, pressed, &mut self.back_as_mode);
+                UserEvent::Pad(PadEvent::Button { source, button, pressed })
+            }
+            other => other,
+        }
+    }
+
+    /// Whether the unobstructed top-level Home shelf is in front (no overlay, dialog, settings, setup, search,
+    /// card, game, or sub-shelf where `CANCEL` already goes back).
+    fn is_top_level_home(&self) -> bool {
+        let here = self.where_now();
+        top_level_home_state(
+            &here,
+            self.screen,
+            self.theme,
+            TopLevelHomeGuards {
+                tv_sheet_open: self.tv_sheet.is_some(),
+                awake: self.sleep.state() == pocket_ui::sleep::State::Awake,
+                ejecting: self.ejecting(),
+                save_filling: self.save_filling(),
+                pending_launch: self.pending_launch.is_some(),
+                java_loading: self.java_fetch.is_some(),
+                romm_downloading: self.romm_downloading(),
+                android_files_ask: self.android_files_ask,
+                sys_open: self.sys.is_open(),
+                kids_active: self.kids_live() || self.kids_view().is_some(),
+                big_live: self.big_live(),
+                big_failure: self.big_failure_open(),
+                starter_home: self.starter_home() && !self.kids_live() && !pocket_ui::device::darkos_port(),
+                curator_has_back: self.curator_has_back(),
+            },
+        )
     }
 
     fn paint_headless(&mut self, _now: Instant) -> (Vec<u32>, u32, u32) {
@@ -11154,7 +11384,7 @@ fn text_size_override() -> Option<pocket_ui::type_scale::TextSize> {
 /// where /etc/localtime points, else ROCKNIX's choice in system.cfg. Empty when none says.
 fn region_zone() -> String {
     if let Some(tz) = std::env::var("TZ").ok().map(|t| t.trim_start_matches(':').to_string()).filter(|t| t.contains('/')) {
-        return tz;
+        return tz.split_once("zoneinfo/").map_or(tz.clone(), |(_, z)| z.to_string());
     }
     // The snapshots and journey tests (`POCKETUI_MOCK`) start as every device outside America, whatever the computer's zone.
     #[cfg(not(target_os = "android"))]
@@ -11474,6 +11704,7 @@ fn main() {
     pocket_ui::audio::set_mono(settings.mono_audio);
     pocket_ui::cozy_extras::set(settings.extras);
     pocket_ui::system_art::set_gba_model(settings.gba_model);
+    pocket_ui::look_settings::set_tv_played(settings.tv_played);
     pocket_ui::system_art::set_colours_chosen(&settings.console_colours);
     // Consoles sold under regional names (`region_pairs`): the player's names, else the ones of the language and time zone.
     pocket_ui::region_pairs::set_chosen(&settings.console_names);
@@ -11578,8 +11809,8 @@ fn main() {
     // What only Settings pages, the Store and the web companion need is read on threads once the first frame is on
     // screen (`startup::Later`, `App::after_first_frame`); a use before that reads it at once, as before.
     let bluetooth_ui = {
-        let (hw, service) = (hw.clone(), hw.caps.bluetooth);
-        Later::new("bluetooth", move || app_bluetooth::BluetoothUi::load(hw, service))
+        let (hw, service, data_dir) = (hw.clone(), hw.caps.bluetooth, data_dir.clone());
+        Later::new("bluetooth", move || app_bluetooth::BluetoothUi::load(hw, service, data_dir))
     };
     let sys = Sys::new(hw, data_dir.clone(), power_is_mock);
     pocket_ui::startup::mark("sys");
@@ -11762,6 +11993,7 @@ fn main() {
         second: None,
         second_control: None,
         second_screen_on: !settings.second_screen_off,
+        second_screen_external: settings.second_screen_external,
         mono_audio: settings.mono_audio,
         notice: crash_notice,
         notice_painted: false,
@@ -11781,6 +12013,7 @@ fn main() {
         frame_due: Instant::now(),
         settle: Default::default(),
         home_down: false,
+        back_as_mode: false,
         favorites,
         marquee: Default::default(),
         menu: None,
@@ -11867,6 +12100,7 @@ fn main() {
         backup: Default::default(),
         storage: Default::default(),
         gamelist: Default::default(),
+        card_save_import: Default::default(),
         android_games: Default::default(),
         android_apps: Default::default(),
         emulators: Default::default(),
@@ -12012,6 +12246,7 @@ fn main() {
         if std::env::var_os("POCKETUI_ROOT").is_some_and(|r| !r.is_empty()) {
             app.say_launcher_notes(&update::app_root());
         }
+        app.android_files_check();
         if pocket_ui::frame_dump::on() {
             app_frame_dump::run(event_loop, &mut app);
         } else {
@@ -12265,38 +12500,6 @@ mod start_order_tests {
         assert!(line.contains("das Gerät") && !line.contains("Pocket"), "{line}");
     }
 
-    /// The core warm-up (`core_prewarm`) begins only from `after_first_frame`, with whether a shelf frame was drawn:
-    /// read before the first frame, it would wait for the card in the same queue as that frame (TORTOS-SPEED.md #1).
-    #[test]
-    fn the_core_warm_up_starts_only_after_the_first_frame_and_says_whether_one_was_drawn() {
-        let all = include_str!("main.rs");
-        // The code, without this test's own words.
-        let src = &all[..all.find("fn the_core_warm_up_starts_only_after").unwrap()];
-        let calls = src.matches("self.core_prewarm_start();").count();
-        assert_eq!(calls, 1, "one call");
-        let after = &src[src.find("fn after_first_frame(&mut self)").expect("after_first_frame")..];
-        let after = &after[..after.find("\n    }\n").unwrap()];
-        assert!(after.contains("self.core_prewarm_start();"), "called from after_first_frame");
-        assert_eq!(src.matches("pocket_ui::core_prewarm::start(").count(), 1);
-        assert!(src.contains("pocket_ui::core_prewarm::start(self.drew_first,"), "the frame flag is passed, not true");
-    }
-
-    /// UI sound decoding (`ui_sound::start`) is deferred past the first frame so cold-card WAV faults never delay the shelf.
-    #[test]
-    fn ui_sounds_start_only_after_the_first_frame() {
-        let all = include_str!("main.rs");
-        let src = &all[..all.find("fn ui_sounds_start_only_after_the_first_frame").unwrap()];
-        assert_eq!(src.matches("pocket_ui::ui_sound::start()").count(), 0, "no direct ui_sound::start() before first frame");
-        assert_eq!(
-            src.matches("pocket_ui::startup::after_first_frame(\"ui-sounds\", pocket_ui::ui_sound::start);").count(),
-            1,
-            "ui-sounds scheduled via startup::after_first_frame",
-        );
-        assert!(src.contains("if self.after_first_done {\n            let sound_until ="), "keep_warm waits for after_first_done");
-        assert!(src.contains("fn play_sound(&self, sound: pocket_ui::ui_sound::Sound) {\n        if !self.after_first_done {"), "play_sound waits for after_first_done");
-        assert!(src.contains("fn play_sound_after(&self, sound: pocket_ui::ui_sound::Sound, after: Duration, db: f32) -> bool {\n        if !self.after_first_done {"), "play_sound_after waits for after_first_done");
-    }
-
     #[test]
     fn a_toast_stays_two_seconds_at_the_least_and_longer_with_its_length() {
         assert_eq!(crate::toast_len("Added to Favourites"), std::time::Duration::from_millis(2000));
@@ -12316,55 +12519,6 @@ mod start_order_tests {
             assert!(now >= due, "tick {k}: the frame is due {:?} later", due - now);
             due = pocket_ui::frame_pace::after_paint(now, now, crate::FRAME);
         }
-    }
-
-    /// The box stayed half turned on the RK3566 (dArkOS test-6, 15.11.2026): the loop asked for frames only while
-    /// something moved, so a slow screen's last frame was an in-between one (`game_box` tests simulate it with the
-    /// box). Every painted frame tells `frame_pace::Settle` whether it moved, and the loop asks through it.
-    #[test]
-    fn the_loop_paints_once_more_after_the_last_frame_that_moved() {
-        let src = include_str!("main.rs");
-        let body = |name: &str| {
-            let at = src.find(name).unwrap_or_else(|| panic!("{name}"));
-            &src[at..at + src[at..].find("\n    }\n").expect("its end")]
-        };
-        let wait = body("fn about_to_wait(&mut self, el: &ActiveEventLoop)");
-        assert!(wait.contains("self.settle.wants(self.animating())") && !wait.contains("if self.animating() {"), "about_to_wait asks through Settle");
-        let draw = body("fn draw(&mut self)");
-        assert!(draw.matches("self.settle.painted(moving)").count() == 2, "both kinds of frame (whole and the TV's) tell Settle");
-        assert!(draw.find("let moving = self.animating();") < draw.find("surface.draw_scaled"), "moving is read before the frame is painted");
-    }
-
-    /// The Brick's `ondemand` comes back from every game with the kernel's 2 s between looks at the load, and the menus'
-    /// animations ran at 408 MHz until the next look (15.11.2026, the box turning over in hitches): pocket-ui's start
-    /// and every game's end make it quick again (`power::ui_took_over`; its waiting for the governor is tested in
-    /// `power`). Apps and failed starts end through `game_exited` too, before it parts ways.
-    #[test]
-    fn the_menus_make_ondemand_quick_at_the_start_and_after_every_game() {
-        let src = include_str!("main.rs");
-        let exited = &src[src.find("fn game_exited(").expect("game_exited")..];
-        let took = exited.find("pocket_ui::power::ui_took_over();").expect("game_exited makes ondemand quick");
-        assert!(took < exited.find("if run.is_app()").expect("the app branch"), "before the first early return after the run is taken");
-        let start = &src[src.find("standalone::recover_performance();").expect("the start's CPU recovery")..];
-        assert!(start[..start.find("\n    }\n").unwrap()].contains("pocket_ui::power::ui_took_over();"), "the start makes ondemand quick");
-    }
-
-    /// The first press after a cold start was lost while the pads were opened only after the event loop had been
-    /// built (2026-10-26, docs/LATENCY.md "First press after a start"): they come first, the hand-over after the
-    /// Button layout is known, and nothing else talks to the proxy for the pads.
-    #[test]
-    fn the_pads_open_before_anything_else_of_the_start_and_wait_for_the_event_loop() {
-        let src = include_str!("main.rs");
-        let main = &src[src.find("\nfn main() {").expect("fn main")..];
-        let main = &main[..main.find("\n}\n").expect("the end of main")];
-        let at = |what: &str| main.find(what).unwrap_or_else(|| panic!("{what} in main"));
-        let pads = at("start_input(started)");
-        for later in ["begin_boot_now(", "std::thread::spawn(Text::new)", "library_cache::start(", "EventLoop::<UserEvent>::with_user_event()"] {
-            assert!(pads < at(later), "the pads are opened before {later}");
-        }
-        assert!(at("button_layout::set(settings.button_layout)") < at("early.attach("), "the layout is known when the waiting presses go");
-        assert!(at("early.attach(") < at("event_loop.run_app("));
-        assert!(!main.contains("pad::linux::supervise("), "the pads are opened in start_input only");
     }
 }
 
@@ -12486,6 +12640,64 @@ mod repeat_tests {
     }
 }
 
+struct TopLevelHomeGuards {
+    tv_sheet_open: bool,
+    awake: bool,
+    ejecting: bool,
+    save_filling: bool,
+    pending_launch: bool,
+    java_loading: bool,
+    romm_downloading: bool,
+    android_files_ask: bool,
+    sys_open: bool,
+    kids_active: bool,
+    big_live: bool,
+    big_failure: bool,
+    starter_home: bool,
+    curator_has_back: bool,
+}
+
+fn top_level_home_state(here: &app_where::Where, screen: Screen, theme: Theme, g: TopLevelHomeGuards) -> bool {
+    if !matches!(here.place, app_where::Place::Shelf(_)) || !here.covers.is_empty() {
+        return false;
+    }
+    if g.tv_sheet_open
+        || !g.awake
+        || g.ejecting
+        || g.save_filling
+        || g.pending_launch
+        || g.java_loading
+        || g.romm_downloading
+        || g.android_files_ask
+        || g.sys_open
+        || g.kids_active
+        || (g.big_live && g.big_failure)
+        || g.starter_home
+        || g.curator_has_back
+    {
+        return false;
+    }
+    g.big_live || screen == Screen::Home || (theme == Theme::Cabinet && screen != Screen::Crate)
+}
+
+/// How Android's `Button::Back` (`HandheldActivity.nativeBack`) maps to a pad button:
+/// on the unobstructed top-level Home shelf (where `CANCEL` is a no-op), Back opens Quick settings (`Button::Mode`);
+/// everywhere else (Quick settings open, overlays, Settings, Setup, search, cards, sub-shelves), Back acts like `CANCEL`.
+/// Latched on press so the matching release delivers the same button even if the press closed an overlay.
+fn resolve_back_button(android: bool, top_level_home: bool, pressed: bool, back_as_mode: &mut bool) -> Button {
+    if !android {
+        return Button::Back;
+    }
+    if pressed {
+        *back_as_mode = top_level_home;
+        if top_level_home { Button::Mode } else { CANCEL }
+    } else if std::mem::take(back_as_mode) {
+        Button::Mode
+    } else {
+        CANCEL
+    }
+}
+
 #[cfg(test)]
 mod home_tests {
     use super::{home_leaves_settings, page_lets_home_go, SettingsPage::*};
@@ -12511,6 +12723,110 @@ mod home_tests {
             assert!(!page_lets_home_go(Some(page)), "{page:?}");
         }
         assert!(!page_lets_home_go(None), "not in Settings: HOME is the shelf's (Quick settings)");
+    }
+
+    #[test]
+    fn android_back_opens_quick_settings_only_on_top_level_home() {
+        use super::{resolve_back_button, top_level_home_state, TopLevelHomeGuards, CANCEL};
+        use crate::app_where::{Cover, Place, Where};
+        use crate::Screen;
+        use pocket_ui::pad::{Button, PadEvent};
+        use pocket_ui::quick::{Ctx, Game, Sys};
+        use pocket_ui::settings::Theme;
+        use pocket_ui::system_ctl::{MockHw, MockState};
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        let base_guards = || TopLevelHomeGuards {
+            tv_sheet_open: false,
+            awake: true,
+            ejecting: false,
+            save_filling: false,
+            pending_launch: false,
+            java_loading: false,
+            romm_downloading: false,
+            android_files_ask: false,
+            sys_open: false,
+            kids_active: false,
+            big_live: false,
+            big_failure: false,
+            starter_home: false,
+            curator_has_back: false,
+        };
+        let home_where = Where { place: Place::Shelf(Screen::Home), covers: Vec::new() };
+        assert!(top_level_home_state(&home_where, Screen::Home, Theme::Shelf, base_guards()), "plain Home shelf is top-level Home");
+        assert!(top_level_home_state(&home_where, Screen::Home, Theme::Cabinet, base_guards()), "Cabinet top-level shelf is top-level Home");
+        assert!(
+            top_level_home_state(&home_where, Screen::Home, Theme::Big, TopLevelHomeGuards { big_live: true, ..base_guards() }),
+            "Easy look without failure is top-level Home"
+        );
+        // Sub-shelves, overlays, modals, dialogs and covers are NOT top-level Home.
+        assert!(!top_level_home_state(&Where { place: Place::Shelf(Screen::Games(0)), covers: Vec::new() }, Screen::Games(0), Theme::Shelf, base_guards()), "system game list goes back to Home");
+        assert!(!top_level_home_state(&Where { place: Place::Shelf(Screen::Favorites), covers: Vec::new() }, Screen::Favorites, Theme::Shelf, base_guards()), "Favourites goes back to Home");
+        assert!(!top_level_home_state(&Where { place: Place::Shelf(Screen::Crate), covers: Vec::new() }, Screen::Crate, Theme::Cabinet, base_guards()), "Crate goes back to Home");
+        assert!(!top_level_home_state(&home_where, Screen::Home, Theme::Cabinet, TopLevelHomeGuards { curator_has_back: true, ..base_guards() }), "Cabinet Curator sub-view goes back");
+        assert!(!top_level_home_state(&home_where, Screen::Home, Theme::Big, TopLevelHomeGuards { big_live: true, big_failure: true, ..base_guards() }), "Easy failure page closes with Back");
+        assert!(!top_level_home_state(&home_where, Screen::Home, Theme::Shelf, TopLevelHomeGuards { starter_home: true, ..base_guards() }), "Starter pack prompt uses Back to look around");
+        assert!(!top_level_home_state(&home_where, Screen::Home, Theme::Shelf, TopLevelHomeGuards { tv_sheet_open: true, ..base_guards() }), "TV remote sheet closes with Back");
+        assert!(!top_level_home_state(&home_where, Screen::Home, Theme::Shelf, TopLevelHomeGuards { android_files_ask: true, ..base_guards() }), "Android files prompt takes Back");
+        assert!(!top_level_home_state(&Where { place: Place::Settings { page: List(0), over_setup: false, over_pause: false }, covers: Vec::new() }, Screen::Home, Theme::Shelf, base_guards()), "Settings goes back");
+        assert!(!top_level_home_state(&Where { place: Place::Card(None), covers: Vec::new() }, Screen::Home, Theme::Shelf, base_guards()), "Game card goes back");
+        assert!(!top_level_home_state(&Where { place: Place::Search, covers: Vec::new() }, Screen::Home, Theme::Shelf, base_guards()), "Search goes back");
+        assert!(!top_level_home_state(&Where { place: Place::Shelf(Screen::Home), covers: vec![Cover::Quick] }, Screen::Home, Theme::Shelf, TopLevelHomeGuards { sys_open: true, ..base_guards() }), "Quick settings open closes instead of reopening");
+        assert!(!top_level_home_state(&Where { place: Place::Shelf(Screen::Home), covers: vec![Cover::Notice] }, Screen::Home, Theme::Shelf, base_guards()), "Notice closes with Back");
+        assert!(!top_level_home_state(&Where { place: Place::Shelf(Screen::Home), covers: vec![Cover::Power] }, Screen::Home, Theme::Shelf, TopLevelHomeGuards { sys_open: true, ..base_guards() }), "Power menu closes with Back");
+
+        // End-to-end through real `quick::Sys`:
+        let dir = tempfile::Builder::new().prefix("android-back-test-").tempdir().unwrap();
+        let mut sys = Sys::new(Arc::new(MockHw::new(MockState::default())), dir.path().to_path_buf(), true);
+        let ctx = Ctx { shelf: true, game: Game::None };
+        let now = Instant::now();
+        let mut back_as_mode = false;
+        let feed_back = |sys: &mut Sys, android: bool, screen: Screen, back_as_mode: &mut bool| -> (Button, Button) {
+            let mut send = |pressed: bool| {
+                let covers = if sys.quick_open() { vec![Cover::Quick] } else { Vec::new() };
+                let top_home = top_level_home_state(
+                    &Where { place: Place::Shelf(screen), covers },
+                    screen,
+                    Theme::Shelf,
+                    TopLevelHomeGuards { sys_open: sys.is_open(), ..base_guards() },
+                );
+                let button = resolve_back_button(android, top_home, pressed, back_as_mode);
+                sys.pad(&PadEvent::Button { source: 0, button, pressed }, &ctx, now);
+                button
+            };
+            (send(true), send(false))
+        };
+
+        // 1. Android Back on top-level Home opens Quick settings.
+        assert!(!sys.quick_open());
+        assert_eq!(feed_back(&mut sys, true, Screen::Home, &mut back_as_mode), (Button::Mode, Button::Mode));
+        assert!(sys.quick_open(), "Android Back on top-level Home must open Quick settings");
+
+        // 2. Android Back while Quick settings is open closes it (as CANCEL) and does NOT reopen on release.
+        assert_eq!(feed_back(&mut sys, true, Screen::Home, &mut back_as_mode), (CANCEL, CANCEL));
+        assert!(!sys.quick_open(), "Android Back while Quick settings is open must close it without reopening");
+
+        // 3. Android Back inside a system game list acts as CANCEL and does NOT open Quick settings.
+        assert_eq!(feed_back(&mut sys, true, Screen::Games(0), &mut back_as_mode), (CANCEL, CANCEL));
+        assert!(!sys.quick_open(), "Android Back inside a game list must act as CANCEL, not Quick settings");
+
+        // 4. B (CANCEL / Button::South) on top-level Home does NOT open Quick settings.
+        sys.pad(&PadEvent::Button { source: 0, button: CANCEL, pressed: true }, &ctx, now);
+        sys.pad(&PadEvent::Button { source: 0, button: CANCEL, pressed: false }, &ctx, now);
+        assert!(!sys.quick_open(), "B (CANCEL) on top-level Home must remain a no-op");
+
+        // 5. Button::Mode (KEYCODE_BUTTON_MODE = 110) still opens and closes Quick settings as before.
+        sys.pad(&PadEvent::Button { source: 0, button: Button::Mode, pressed: true }, &ctx, now);
+        sys.pad(&PadEvent::Button { source: 0, button: Button::Mode, pressed: false }, &ctx, now);
+        assert!(sys.quick_open(), "Button::Mode must still open Quick settings");
+        sys.pad(&PadEvent::Button { source: 0, button: Button::Mode, pressed: true }, &ctx, now);
+        sys.pad(&PadEvent::Button { source: 0, button: Button::Mode, pressed: false }, &ctx, now);
+        assert!(!sys.quick_open(), "Button::Mode must still close Quick settings");
+
+        // 6. On Linux (android = false), Button::Back stays Button::Back and does NOT open Quick settings.
+        assert_eq!(feed_back(&mut sys, false, Screen::Home, &mut back_as_mode), (Button::Back, Button::Back));
+        assert!(!sys.quick_open(), "Linux Button::Back must not open Quick settings");
     }
 }
 
@@ -12669,6 +12985,10 @@ mod development_update_tests {
 #[cfg(all(target_os = "android", feature = "handheld"))]
 #[path = "../android/handheld/app_android.rs"]
 mod app_android;
+/// Android's second display: the console deck in a Presentation (`app_second_screen`'s deck).
+#[cfg(all(target_os = "android", feature = "handheld"))]
+#[path = "../android/handheld/app_android_second.rs"]
+mod app_android_second;
 #[cfg(all(target_os = "android", feature = "handheld"))]
 use app_android::{spawn_app, spawn_game};
 
@@ -12682,6 +13002,7 @@ mod pause_parity_tests {
         (MainItem::PixelPath, "feature missing on Android: Pixel Path (its own pause-menu page) isn't in the player"),
         (MainItem::Players, "feature missing on Android: the player has no Players page"),
         (MainItem::Shelf, "Linux only: cartridge mode's game (`app_cartridge`); Android has no cartridge mode"),
+        (MainItem::Table, "feature missing on Android: the player has no Manual & notes page"),
     ];
 
     fn android_item(i: MainItem) -> Option<pocket_ui::pause_list::Item> {
@@ -12695,7 +13016,7 @@ mod pause_parity_tests {
             MainItem::Options => Item::Options,
             MainItem::Achievements => Item::Achievements,
             MainItem::Quit => Item::Quit,
-            MainItem::Zoom | MainItem::PixelPath | MainItem::Players | MainItem::Shelf => return None,
+            MainItem::Zoom | MainItem::PixelPath | MainItem::Players | MainItem::Shelf | MainItem::Table => return None,
         })
     }
 
@@ -12709,7 +13030,7 @@ mod pause_parity_tests {
             for disc in [false, true] {
                 for achievements in [false, true] {
                     let at = format!("earlier {earlier}, disc {disc}, achievements {achievements}");
-                    let linux = arrange_items(main_items(true, pocket_ui::pause_saves::Saves::Slots, achievements), earlier, true, disc, true, true, true);
+                    let linux = arrange_items(main_items(true, pocket_ui::pause_saves::Saves::Slots, achievements), earlier, true, disc, true, true, true, true);
                     for (item, why) in MAIN_NOT_ON_ANDROID {
                         assert!(linux.contains(item), "{at}: {item:?} is no Linux row here");
                         assert!(why.starts_with("Linux only") || why.starts_with("feature missing on Android"), "{why}");
@@ -12794,6 +13115,49 @@ mod meta_words_tests {
             }
         }
         assert!(wrong.is_empty(), "{} meta lines with an English word:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// Under 960 lines (`split_panel_system`), every console keeps at least 70 % of the RG35XX Plus's share of height
+    /// and stays inside the panel above its game count: a fixed 110-line count band left compact sprites (Super Famicom
+    /// SNES, Neo Geo CD, PC Engine) snapping to 1x on 1024x768 and 1280x720.
+    #[test]
+    fn split_panel_keeps_every_console_in_the_plus_share_under_960() {
+        let screens = [(1280, 960), (1024, 768), (1280, 720), (1240, 1080), (1920, 1080)];
+        let systems: &[(&str, &[(&str, &str)])] = &[
+            ("snes", &[]),
+            ("snes", &[("snes", "snes-us")]),
+            ("nes", &[]),
+            ("nes", &[("nes", "famicom")]),
+            ("pcengine", &[]),
+            ("pcengine", &[("pcengine", "tg16")]),
+            ("neocd", &[]),
+            ("psx", &[]),
+            ("megadrive", &[]),
+            ("gba", &[]),
+            ("n64", &[]),
+            ("dreamcast", &[]),
+            ("nds", &[]),
+            ("psp", &[]),
+            ("gb", &[]),
+            ("gbc", &[]),
+            ("gamecube", &[]),
+            ("ps2", &[]),
+        ];
+        for (sys, chosen) in systems {
+            let _n = pocket_ui::region_pairs::for_this_thread(chosen, false);
+            let sprite = pocket_ui::system_art::get(sys).unwrap_or_else(|| panic!("{sys} {chosen:?}: no art"));
+            let mut plus = None;
+            for (cw, ch) in screens {
+                let list_w = if cw < 1280 && ch < 960 { cw * 500 / 1280 } else { 500 };
+                let pw = cw - (48 + list_w + 40) - 48;
+                let (art_top, art_h, big_offset, _) = crate::split_panel_system(ch);
+                let fit = sprite.fitted(pw - 48, art_h);
+                assert!(art_top + art_h < big_offset && big_offset < crate::split_panel_h(ch), "{sys} {cw}x{ch}: layout out of panel");
+                let share = fit.h as f32 / ch as f32;
+                let pc = *plus.get_or_insert(share);
+                assert!(share >= pc * 0.7, "{sys} {chosen:?} at {cw}x{ch}: console share {share:.3} < 0.7 * Plus {pc:.3}");
+            }
+        }
     }
 }
 

@@ -331,6 +331,9 @@ impl App {
         let legend_base = kit::hint_bar_top(c.h) - scale(12);
         let compact_live_base = legend_base - type_scale::line(24, scale(8));
         let full = 104 + type_scale::grow(28);
+        let live_step = type_scale::line(28, 12);
+        // At Normal the Brick's type floor still leaves room for a line under each stage value.
+        let large = if native_brick { type_scale::get() != type_scale::TextSize::Normal } else { type_scale::grow(28) > 0 };
         let row = if native_brick {
             (compact_live_base - type_scale::line(28, scale(6)) - top) / 7
         } else {
@@ -338,12 +341,14 @@ impl App {
             if kit::short_screen(c.h) {
                 let bottom = kit::hint_bar_top(c.h) - 8;
                 row.min((bottom - top - 26 - type_scale::grow(28) - 40 - 12 - type_scale::px(28) as i32 / 3) / 7)
+            } else if large {
+                // Keep room for the last stage's grade word and the live line above the hint bar when Large grows taller.
+                let max_live_base = kit::hint_bar_top(c.h) - 10 - type_scale::px(28) as i32 / 3;
+                row.min((max_live_base - top - 36 - live_step) * 2 / 13)
             } else {
                 row
             }
         };
-        // At Normal the Brick's type floor still leaves room for a line under each stage value.
-        let large = if native_brick { type_scale::get() != type_scale::TextSize::Normal } else { type_scale::grow(28) > 0 };
         let tight = row < full && large;
         let cramped = !native_brick && row < 70;
         let tiny = cramped && row < 54;
@@ -352,13 +357,13 @@ impl App {
         } else if cramped {
             (0, 26i32.min(row - if tiny { 31 } else { 28 }))
         } else if tight {
-            // The line under the value stands a line of its type lower (40 at the design's size; Large at the Brick's
-            // millimetres on the 720x720 square ran the value and its line into each other).
-            (0, type_scale::line(28, 12))
+            // Keep both lines inside the row so the last stage's grade word leaves clean room for the live line below.
+            (((full - row) / 2).min(10), live_step.min(row / 2 + 1))
         } else {
-            ((full - row) / 2, type_scale::line(28, 12) - (full - row) / 2)
+            ((full - row) / 2, live_step - (full - row) / 2)
         };
-        let (dot_x, name_x, value_x) = (pad + 34, pad + 74, pad + 74 + pocket_ui::type_scale::wide(162, 28));
+        let name_w = path.as_ref().map_or(0, |p| p.stages.iter().map(|s| self.text.width(Face::Body, 28, s.kind.name()) + 24).max().unwrap_or(0));
+        let (dot_x, name_x, value_x) = (pad + 34, pad + 74, pad + 74 + pocket_ui::type_scale::wide(162, 28).max(name_w));
         let Some(path) = path else {
             self.text.draw(c, Face::Body, 30, name_x, top + 60, 0x9a978f, "Reading the path…");
             self.nu_hints(c, &[("B", "Back")]);
@@ -413,7 +418,13 @@ impl App {
         let mut live_base = if native_brick {
             compact_live_base
         } else {
-            top + 7 * row + 26 + type_scale::grow(28) + if cramped { 12 + (60 - row).clamp(0, 8) } else { 0 }
+            let base = top + 7 * row + 26 + type_scale::grow(28) + if cramped { 12 + (60 - row).clamp(0, 8) } else { 0 };
+            if large && !cramped {
+                let last_grade = top + 6 * row + (45 - lift) + line_dy;
+                base.max(last_grade + live_step)
+            } else {
+                base
+            }
         };
         if cramped {
             if let Some(s) = path.stages.get(sel).filter(|s| !s.line.is_empty()) {

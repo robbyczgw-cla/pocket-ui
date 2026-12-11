@@ -1,0 +1,42 @@
+Source code for the pocket-ui @VERSION@ SD card image (@MODEL_NAME@)
+===========================================================================
+
+Much of the software on this card is free software under the GNU General Public License (GPL) or the
+GNU Lesser General Public License (LGPL): the Linux kernel, U-Boot, BusyBox, the GNU C library, RetroArch,
+many emulators, pocket-ui itself and more. You may have their complete source code.
+
+
+Where it is
+-----------
+
+Next to this image, on @RELEASE_URL@ :
+
+  pocket-ui-@VERSION@-src.tar.gz
+      pocket-ui, pocket-core and pocket-splash, and the scripts that build this image
+      (scripts/make-image-family.sh --family RK3566A, scripts/image/, deploy/).
+  pocket-ui-@VERSION@-core-sources.tar
+      complete corresponding source archives for pocket-ui's bundled libretro cores
+      (gpSP, DSperate, bsnes-hd, armGBA), with SHA256SUMS and written offer.
+
+The rest of the source is public, at the exact versions on this card:
+  AURKNIX:    https://github.com/AveyondFly/distribution_rocknix/tree/@ROCKNIX_TAG@
+              (a fork of ROCKNIX, https://github.com/ROCKNIX/distribution)
+              tag @ROCKNIX_TAG@, commit @ROCKNIX_COMMIT@. Every package's recipe (where its source
+              comes from), the kernel configuration, all patches, the U-Boot patches, and the scripts
+              that put SYSTEM and KERNEL together ("make docker-RK3566" builds them).
+  pocket-ui:  @POCKET_UI_SOURCE@
+
+There is no source for DraStic (closed source, passed on unchanged as AURKNIX and ROCKNIX do; see the README's Licences section)
+or for Arm's Mali userspace driver libmali (closed source, redistributed unchanged under Arm's LES-PRE-20769 EULA).
+
+
+Written offer
+-------------
+
+For at least three years from the release of this image, and for as long as spare parts or
+customer support are offered for the product model, anyone can get the complete corresponding
+source code of the GPL- and LGPL-licensed software on this card, for no charge beyond the cost of
+physically performing source distribution. To ask, open an issue titled "Source request" at
+@ISSUES_URL@ and name this image:
+pocket-ui @VERSION@, @IMAGE_NAME@.img.xz.
+This offer is valid for anyone who has this information.

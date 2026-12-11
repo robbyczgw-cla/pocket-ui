@@ -187,6 +187,10 @@ pub struct Settings {
     /// Game info: the lower screen shows the selected game. Off: dark outside DS games.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
     pub second_screen_off: bool,
+    /// The same row on Android for an external display (a TV or Retroid's add-on, `second_display`): Off unless switched
+    /// on, so a handheld docked to a TV keeps the shelf where it is. Only On is written.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
+    pub second_screen_external: bool,
     /// Settings > Screen & sound > Mono audio (`audio::set_mono`): mix left and right channels into one mono signal in
     /// pocket-core and the app's own sounds. Off unless switched on; only On is written.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
@@ -223,6 +227,9 @@ pub struct Settings {
     /// Settings → Look → Cozy extras → GBA console. Only the hardware picture changes.
     #[serde(default, deserialize_with = "lenient")]
     pub gba_model: crate::system_art::GbaModel,
+    /// Settings → Look → Cozy extras → Played games on TV (`look_settings::TvPlayed`): saved spot by default; only Playing is written.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "crate::look_settings::TvPlayed::is_saved")]
+    pub tv_played: crate::look_settings::TvPlayed,
     /// The console page's colour per console (Left/Right there): picture id → colour id, e.g. `gba` → `pink`. A console not
     /// in the list, or a colour this version does not know, stays as it was first made.
     #[serde(default, deserialize_with = "lenient")]
@@ -592,6 +599,7 @@ mod tests {
             moment_photos: true,
             moment_in_play: true,
             second_screen_off: true,
+            second_screen_external: true,
             mono_audio: true,
             big_shelf: false,
             button_layout: crate::button_layout::ButtonLayout::Xbox,
@@ -601,6 +609,7 @@ mod tests {
             retro_colours: crate::retro::Colours::Pea,
             retro_letters: crate::font_style::RetroLetters::Pixelify,
             gba_model: crate::system_art::GbaModel::Sp,
+            tv_played: crate::look_settings::TvPlayed::Playing,
             console_colours: [("gba".to_string(), "pink".to_string())].into(),
             console_names: [("megadrive".to_string(), "genesis".to_string())].into(),
             motion: Motion::Reduced,
@@ -721,6 +730,28 @@ mod tests {
         std::fs::write(d.join(FILE), r#"{"gba_model":"future","onboarded":true}"#).unwrap();
         let s = Settings::load(&d);
         assert_eq!(s.gba_model, GbaModel::Advance);
+        assert!(s.onboarded);
+    }
+
+    #[test]
+    fn tv_played_defaults_to_saved_and_round_trips_playing() {
+        use crate::look_settings::TvPlayed;
+        let d = crate::testutil::TestDir::new("tv-played");
+        std::fs::write(d.join(FILE), r#"{"onboarded":true}"#).unwrap();
+        let mut s = Settings::load(&d);
+        assert_eq!(s.tv_played, TvPlayed::Saved);
+        // Default Saved is omitted from settings.json.
+        s.save(&d);
+        assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("tv_played"));
+        // Playing persists across restarts.
+        s.tv_played = TvPlayed::Playing;
+        s.save(&d);
+        assert!(std::fs::read_to_string(d.join(FILE)).unwrap().contains(r#""tv_played": "playing""#));
+        assert_eq!(Settings::load(&d).tv_played, TvPlayed::Playing);
+        // Unknown value falls back to Saved without losing other settings.
+        std::fs::write(d.join(FILE), r#"{"tv_played":"future","onboarded":true}"#).unwrap();
+        let s = Settings::load(&d);
+        assert_eq!(s.tv_played, TvPlayed::Saved);
         assert!(s.onboarded);
     }
 
@@ -1179,6 +1210,12 @@ mod tests {
         assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("second_screen_off"), "Game info is not written");
         Settings { second_screen_off: true, ..chosen() }.save(&d);
         assert!(Settings::load(&d).second_screen_off);
+        // Android's external display (a TV, Retroid's add-on): off unless switched on, only On is written.
+        Settings { second_screen_external: false, ..chosen() }.save(&d);
+        assert!(!Settings::load(&d).second_screen_external, "unset: off");
+        assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("second_screen_external"), "off is not written");
+        Settings { second_screen_external: true, ..chosen() }.save(&d);
+        assert!(Settings::load(&d).second_screen_external);
     }
 
     #[test]

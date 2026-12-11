@@ -585,6 +585,7 @@ Tour	ツアー
 # --- Archives (shown in Store and update messages)
 not a valid zip file	有効な ZIP ファイルではありません
 {s} is too big to unpack	{s} は大きすぎて展開できません
+{s} is too big to unpack. Unzip the .nds file to play it.	{s} は大きすぎて展開できません。.nds ファイルを展開してから遊んでください。
 the zip file is damaged	ZIP ファイルが破損しています
 {s} holds {n} game files. Unpack it on a computer and keep only the one you want.	{s} にはゲームファイルが {n} 個入っています。PC で展開し、必要なファイルだけを残してください。
 {s} is password-protected, and pocket-core can't open it. Unpack it on a computer and copy the game file itself.	{s} はパスワード保護されているため pocket-core で開けません。PC で展開してゲームファイル本体をコピーしてください。
@@ -3528,6 +3529,7 @@ Wi-Fi browsers need a code; your Tailscale devices skip it. Unencrypted on Wi-Fi
 Valid for {s} more, for one browser.	残り {s} 有効（ブラウザ 1 台分）。
 smooth	なめらか
 Tailscale	Tailscale
+Syncthing	Syncthing
 RetroAchievements	RetroAchievements
 FXAA	FXAA
 MSAA	MSAA
@@ -3715,10 +3717,10 @@ Saves changed on two devices before syncing. Pick which version to keep.	同期�
 Save conflict between devices. Pick which to keep.	端末間でセーブが競合しました。残す方を選んでください。
 Keeping…	選んだセーブを保存中
 Kept. The other version is in {s}.	残しました。もう一方は {s} にあります。
-Two save versions: {s} (+{n}). Pick in Settings › System › Advanced › Sync	セーブが 2 つあります：{s}（ほか {n} 件）。「設定 › システム › 詳細設定 › 同期」で選んでください
-Two memory card versions: {s} (+{n}). Pick in Settings › System › Advanced › Sync	メモリーカードが 2 つあります：{s}（ほか {n} 件）。「設定 › システム › 詳細設定 › 同期」で選んでください
-Two save versions: {s}. Pick in Settings › System › Advanced › Sync	セーブが 2 つあります：{s}。「設定 › システム › 詳細設定 › 同期」で選んでください
-Two memory card versions: {s}. Pick in Settings › System › Advanced › Sync	メモリーカードが 2 つあります：{s}。「設定 › システム › 詳細設定 › 同期」で選んでください
+Two save versions: {s} (+{n}). Pick in Settings › Connections › Syncthing	セーブが 2 つあります：{s}（ほか {n} 件）。「設定 › 接続 › Syncthing」で選んでください
+Two memory card versions: {s} (+{n}). Pick in Settings › Connections › Syncthing	メモリーカードが 2 つあります：{s}（ほか {n} 件）。「設定 › 接続 › Syncthing」で選んでください
+Two save versions: {s}. Pick in Settings › Connections › Syncthing	セーブが 2 つあります：{s}。「設定 › 接続 › Syncthing」で選んでください
+Two memory card versions: {s}. Pick in Settings › Connections › Syncthing	メモリーカードが 2 つあります：{s}。「設定 › 接続 › Syncthing」で選んでください
 Two save versions: {s}. Open the game's card to choose	セーブが 2 つあります：{s}。ゲームカードを開いて選んでください
 Two memory card versions: {s}. Open the game's card to choose	メモリーカードが 2 つあります：{s}。ゲームカードを開いて選んでください
 Nothing waiting	待機なし
@@ -5358,6 +5360,13 @@ Dandelion	ダンデライオン
 Ice Blue	アイスブルー
 Jungle Green	ジャングルグリーン
 Jet Black	ジェットブラック
+Arctic White	アークティックホワイト
+Flame Red	フレイムレッド
+Fire Orange	ファイヤーオレンジ
+Watermelon Red	ウォーターメロンレッド
+Grape Purple	グレープパープル
+Spice Orange	スパイスオレンジ
+Pearl White	パールホワイト
 View	表示モード
 Mobile	モバイル
 Handheld	携帯機
@@ -5828,8 +5837,8 @@ Uploading…	アップロード中…
 Not put back ({n}).	戻せませんでした（{n} 件）。
 Put back as {s}. The old one is in the backup.	{s} として戻しました。古いファイルはバックアップにあります。
 Put back as {s}.	{s} として戻しました。
-No other Pocket is paired yet. Pair them on the Pockets themselves: Settings › Connections › Pocket Sync › Pair a Pocket.	ペアリング済みの他の Pocket はまだありません。Pocket 本体でペアリングしてください：設定 › 接続 › Pocket Sync › Pocket をペアリング。
-Pocket Sync is off. It keeps the saves of your Pockets in step. Turn it on at the Pocket: Settings › Connections › Pocket Sync.	Pocket Sync がオフです。複数台の Pocket 間でセーブを同期できます。本体でオンにしてください：設定 › 接続 › Pocket Sync。
+No other Pocket is paired yet. Pair them on the Pockets themselves: Settings › System › Pocket Sync › Pair a Pocket.	ペアリング済みの他の Pocket はまだありません。Pocket 本体でペアリングしてください：設定 › システム › Pocket Sync › Pocket をペアリング。
+Pocket Sync is off. It keeps the saves of your Pockets in step. Turn it on at the Pocket: Settings › System › Pocket Sync.	Pocket Sync がオフです。複数台の Pocket 間でセーブを同期できます。本体でオンにしてください：設定 › システム › Pocket Sync。
 Pocket Sync is off on this Pocket. This is how things stood when it was last on.	この Pocket では Pocket Sync がオフです。最後にオンだった時点の状態を表示しています。
 Played on two Pockets before they synced. Choose the one to keep on the Pocket: open the game there.	同期前に 2 台の Pocket でプレイされました。本体側でこのゲームを開き、残すセーブを選んでください。
 Came from {s}	{s} から受信
@@ -5892,7 +5901,7 @@ A game is running	ゲームを実行中
 The web companion waits until it ends, so the game has the Pocket to itself. This page carries on by itself.	ゲームが Pocket の性能を専有できるよう、Web コンパニオンは終了まで待機します。終了後に自動で再開します。
 Pairing…	ペアリング中…
 Pair this browser	このブラウザをペアリング
-On the Pocket, open Settings › System › Advanced › Web companion › Pair a browser, and type the six digits it shows.	Pocket で設定 › システム › 詳細設定 › Web コンパニオン › ブラウザをペアリングを開き、表示された 6 桁の数字を入力してください。
+On the Pocket, open Settings › Connections › Web companion › Pair a browser, and type the six digits it shows.	Pocket で設定 › 接続 › Web コンパニオン › ブラウザをペアリングを開き、表示された 6 桁の数字を入力してください。
 Your own devices on Tailscale open the companion without a code, unless that is switched off on the Pocket.	Pocket 側でオフにしていない限り、Tailscale 上のご自身の端末からはコードなしで開けます。
 Forget this browser? You will need a new code from the Pocket.	このブラウザの登録を解除しますか？再度接続するには Pocket から新しいコードが必要になります。
 Search all games	すべてのゲームを検索
@@ -6221,9 +6230,9 @@ ADB access is already granted.	ADB へのアクセスは許可済みです。
 Your handheld	あなたの携帯機
 Make pocket-ui part of your handheld.	pocket-ui を携帯機の一部にしましょう。
 Start on the shelf	起動時にシェルフを表示
-pocket-ui becomes your Home app: your handheld starts on the shelf, and Home in a game opens its pause menu. Android asks first.	pocket-ui がホームアプリになります。電源を入れるとシェルフから始まり、ゲーム中に Home を押すと一時停止メニューが開きます。先に Android が確認します。
-More any time in Settings › System › Advanced › Android extras: fewer pop-ups, and a pause menu in other emulator apps.	さらに「設定 › システム › 詳細設定 › Android の追加機能」でいつでも：ポップアップを減らし、他のエミュレーターアプリでも一時停止メニューを使えます。
-Got a second Pocket? Settings › Connections › Pocket Sync keeps your saves the same on both.	Pocket がもう 1 台ありますか？「設定 › 接続 › Pocket Sync」で両方のセーブを同じに保てます。
+pocket-ui becomes your Home app: your handheld starts on the shelf, and Home brings you back here. Android asks first.	pocket-ui がホームアプリになります。電源を入れるとシェルフから始まり、Home を押すとここに戻ります。先に Android が確認します。
+More any time in Settings › System › Android extras: fewer pop-ups, and a pause menu in other emulator apps.	さらに「設定 › システム › Android の追加機能」でいつでも：ポップアップを減らし、他のエミュレーターアプリでも一時停止メニューを使えます。
+Got a second Pocket? Settings › System › Pocket Sync keeps your saves the same on both.	Pocket がもう 1 台ありますか？「設定 › システム › Pocket Sync」で両方のセーブを同じに保てます。
 
 
 
@@ -6311,8 +6320,8 @@ After bursting in as the rival boss of Super Mario Land 2 in 1992, Nintendo's gr
 Designed by Shigefumi Hino for Super Mario World in 1990, Mario's friendly dinosaur buddy quickly stepped into his own series with the puzzle game Yoshi on NES and Game Boy in 1991. Flutter-jumping, swallowing enemies and aiming colourful eggs give his adventures a joyful, tactile rhythm. Super Mario World 2: Yoshi's Island on Super Nintendo in 1995 made Yoshi the true star protecting Baby Mario.	1990年に日野重文が『スーパーマリオワールド』のためにデザインしたマリオの頼れる恐竜の相棒は、1991年にファミコンとゲームボーイのパズルゲーム『ヨッシーのたまご』で早くも自分のシリーズを持った。ふんばりジャンプ、敵の飲み込み、カラフルなタマゴ投げが、冒険に楽しく手触りのいいリズムを生む。1995年のスーパーファミコン『スーパーマリオ ヨッシーアイランド』では、ヨッシーがベビィマリオを守る真の主役となった。
 Nihon Falcom began Ys on Japan's NEC PC-8801 in 1987, charting the spirited travels of eager adventurer Adol Christin across ancient mysteries. Early entries stood out for brisk bump combat, letting players ram foes off-centre with effortless speed instead of mashing buttons. Rousing soundtracks by Yuzo Koshiro, Mieko Ishikawa and Hideya Nagata made music the lasting soul of the series.	日本ファルコムは1987年、日本のNEC PC-8801で『イース』を始動させ、熱意あふれる冒険家アドル・クリスティンが古代の謎をめぐって旅する姿を描いた。初期作品の特徴は軽快な体当たりバトルで、ボタン連打ではなく、敵に中心をずらしてぶつかるだけで、驚くほどスピーディーに倒せた。高揚感あふれる古代祐三、石川三恵子、永田英哉のサウンドトラックが、音楽をシリーズの永遠の魂にした。
 Home app	ホームアプリ
-On: your handheld starts on the shelf, and Home in a game brings its pause menu. Android asks once.	オン：本体がシェルフで起動し、ゲーム中のHomeで一時停止メニューが開きます。Androidが一度だけ確認します。
-pocket-ui on a second device? Settings › Connections › Pocket Sync keeps your saves the same on both.	2 台目のデバイスにも pocket-ui がありますか？「設定 › 接続 › Pocket Sync」で両方のセーブを同じに保てます。
+On: your handheld starts on the shelf, and Home brings you back here. Android asks once.	オン：本体がシェルフで起動し、Homeでここに戻ります。Androidが一度だけ確認します。
+pocket-ui on a second device? Settings › System › Pocket Sync keeps your saves the same on both.	2 台目のデバイスにも pocket-ui がありますか？「設定 › システム › Pocket Sync」で両方のセーブを同じに保てます。
 Up next: your games and your handheld, then pick a look.	次はゲームと携帯機の設定、それから外観を選びます。
 Run in background	バックグラウンドで実行
 On: Android lets pocket-ui keep working in the background, like a download with the screen off.	オン：Android が pocket-ui をバックグラウンドで動かし続けます。画面オフでもダウンロードが続きます。
@@ -6498,6 +6507,7 @@ The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs 
 Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	このゲームの他のステートは {s} 用です。読み込むには「実行コア」で選んでください。ゲーム内セーブは共有されます。
 Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	このゲームの他のステートは別のエミュレーター用です。読み込むには「実行コア」でそのエミュレーターを選んでください。ゲーム内セーブは共有されます。
 pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	armGBA を使う pocket-ui 独自のホストです。前回の続きから再開でき、8 つのスロット、オプション、実績に対応します。ステートは作成したエミュレーター専用で、ゲーム内セーブは共有されます。
+pocket-ui's own player with GBA DS: shows game maps and status on the second screen on dual-screen handhelds. Saved moments stay with the emulator that made them; in-game saves are shared.	GBA DS を使う pocket-ui 独自のプレイヤーです。2 画面携帯機ではマップやステータスを 2 つ目の画面に表示します。ステートは作成したエミュレーター専用で、ゲーム内セーブは共有されます。
 # --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
 armGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	armGBA は pocket-ui のプレイヤーで Game Boy Advance を動かし、Game Boy でも選べます。ステートは各エミュレーター専用ですが、ゲーム内セーブは共有されます。
 # --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
@@ -6733,15 +6743,15 @@ Could not save: is the storage full?	保存できませんでした：ストレ�
 Stays in its folder. Storage brings it back	フォルダに残ります。ストレージから再表示できます
 # --- Settings 0.9: System › Advanced and Quick settings Night light
 Advanced	詳細設定
-Network services, overlays, hardware tools and extra options.	ネットワーク機能、オーバーレイ、ハードウェアツール、その他の設定。
-Boot screens, shelf space, RomM, Android extras and background running.	起動画面、棚のスペース、RomM、Android の追加機能、バックグラウンド動作。
+Overlays, hardware tools and extra options.	オーバーレイ、ハードウェアツール、その他の設定。
+Boot screens, shelf space, RomM and background running.	起動画面、棚のスペース、RomM、バックグラウンド動作。
 Off: normal screen colours. Press A or Left/Right for On or Scheduled.	オフ：通常の画面色。A または左右でオン・スケジュールに切替。
 On: warmer, low-blue tint in menus and games. Strength: Settings › Screen & sound › Night light.	オン：メニューやゲームを暖色・低ブルーライト表示に。強さ：設定 › 画面とサウンド › ナイトライト。
 Scheduled: warmer colours each evening. Hours and strength: Settings › Screen & sound › Night light.	スケジュール：毎晩自動で暖色に。時間と強さ：設定 › 画面とサウンド › ナイトライト。
 Full​	フル
 On: warmer, low-blue tint in menus and pocket-core games. Strength: Settings › Screen & sound › Night light.	オン：メニューや pocket-core ゲームを暖色・低ブルーライト表示に。強さ：設定 › 画面とサウンド › ナイトライト。
 Couldn't save Night light.	ナイトライトを保存できませんでした。
-Boot screens, shelf space, RomM and Android extras.	起動画面、棚のスペース、RomM、Android の追加機能。
+Boot screens, shelf space and RomM.	起動画面、棚のスペース、RomM。
 Screen colour, controllers, boot screens, shelf space and RomM.	画面色調、コントローラー、起動画面、棚のスペース、RomM。
 Sleep is off for testing.	テストのためスリープをオフにしています。
 Your year on pocket-ui	pocket-uiでのあなたの1年
@@ -6775,8 +6785,10 @@ Set each light's colour, effect and brightness on its own under Custom LEDs.	カ
 The essential buttons at a glance, on one page.	よく使う基本ボタンを1ページで確認できます。
 Quick settings on the shelf; pause menu in a game.	棚ではクイック設定、ゲーム中はポーズメニューを開きます。
 Quick settings on the shelf; pause menu in a game (Back too).	棚ではクイック設定、ゲーム中はポーズメニュー（戻るボタンも可）。
+Quick settings on Home; back in menus; pause menu in a game.	ホームではクイック設定、メニューでは戻る、ゲーム中はポーズメニュー。
 Pause a game, or open quick settings on the shelf.	ゲーム中は一時停止し、棚ではクイック設定を開きます。
 Pause a game, or open quick settings on the shelf. Back pauses too.	ゲーム中は一時停止し、棚ではクイック設定を開きます。戻るボタンでも一時停止できます。
+Open quick settings on Home, or pause a game.	ホームではクイック設定を開き、ゲーム中は一時停止します。
 Quick-save (R1) and quick-load (L1) in a game.	ゲーム中のクイックセーブ（R1）とクイックロード（L1）。
 Change brightness on the shelf and in a game.	棚やゲーム中で画面の明るさを調整します。
 Search your games. Hold it for Recent games.	ゲームを検索。長押しで最近のゲーム。
@@ -6844,7 +6856,7 @@ The console the game ran on, all around the game, with its name.	ゲームが動
 The game as big as it gets; the console's colours and name fill the edges.	ゲームをできるだけ大きく表示し、まわりをゲーム機の色と名前で埋めます。
 Frames that look like your console	ゲーム機そっくりのフレーム
 Options › Picture › Screen frame	オプション › 映像 › 画面フレーム
-Pick Console or Picture first under Screen frame.	画面フレームで「ゲーム機」か「画面優先」を選べます。
+Pick Console under Screen frame.	画面フレームで「ゲーム機」を選べます。
 Start with the standard look	標準の見た目で起動
 Switch from Easy to the Shelf look and start. Everything else stays as it is.	かんたんからシェルフの見た目に切り替えて起動します。ほかの設定はそのままです。
 Couldn't change the look: {s}	見た目を変更できませんでした：{s}
@@ -6856,3 +6868,213 @@ SELECT now opens Search	SELECT で検索が開くようになりました
 Press SELECT on any shelf to find a game by name. Hold it for Recent games.	どの棚でも SELECT を押すと、名前でゲームを探せます。長押しで最近のゲーム。
 SELECT on any shelf	どの棚でも SELECT
 Search your games, with a press or a hold.	押しても長押ししてもゲームを検索。
+# --- Bluetooth: Low latency per headphone
+Low latency	低遅延
+On: quicker sound for games. Off: best quality for music.	オン: ゲーム向けに音の遅れを減らします。オフ: 音楽向けの最高音質です。
+{s} now uses {s2}.	{s} は {s2} に切り替わりました。
+{s} already uses its quickest codec ({s2}).	{s} はすでに最速のコーデック（{s2}）を使っています。
+{s} already uses {s2}.	{s} はすでに {s2} を使っています。
+Saved. It takes effect the next time {s} connects.	保存しました。次に {s} を接続したときに反映されます。
+On uses the quickest codec your headphones have: aptX Low Latency, aptX or SBC. Off lets them use their best codec for music, such as LDAC or AAC. Your choice is kept for each device.	オンにすると、ヘッドホンが使える最速のコーデック（aptX Low Latency、aptX、SBC）を使います。オフにすると、LDAC や AAC など音楽向けの最高のコーデックを使います。設定は機器ごとに保存されます。
+The sound did not switch. Disconnect the device, then connect it again.	音声を切り替えられませんでした。機器の接続を切ってから、もう一度接続してください。
+Manual & notes	説明書とメモ
+Notes	メモ
+Guide	攻略ガイド
+Read a manual, guide or write a note.	説明書や攻略ガイドを読んだり、メモを書いたりします。
+Manual, guide and your note.	説明書、攻略ガイド、あなたのメモ。
+Game manual and your note.	ゲームの説明書とあなたのメモ。
+Read the game manual or write a note.	ゲームの説明書を読んだり、メモを書いたりします。
+Game guide and your note.	攻略ガイドとあなたのメモ。
+Read the game guide or write a note.	攻略ガイドを読んだり、メモを書いたりします。
+Read or edit your game note.	ゲームのメモを読んだり編集したりします。
+That file is empty.	このファイルは空です。
+That guide is too large.	この攻略ガイドは大きすぎます。
+That does not look like a text guide.	テキストの攻略ガイドではないようです。
+That file is not a PDF.	このファイルはPDFではありません。
+This PDF cannot be read here.	このPDFはここでは読めません。
+This PDF has no scanned pages that can be shown here.	このPDFには表示できるスキャンページがありません。
+Could not save the guide on the Pocket.	攻略ガイドをPocketに保存できませんでした。
+Game note	ゲームメモ
+Next guide	次のガイド
+No note yet. Press A to write one.	まだメモがありません。Aを押して書いてください。
+Write note	メモを書く
+Edit note	メモを編集
+Open on your phone	スマホで開く
+Scan to read the manual, upload a guide or type notes on your phone.	スキャンするとスマホで説明書の閲覧、ガイドのアップロード、メモ入力ができます。
+Add a guide	攻略ガイドを追加
+Could not load that guide.	攻略ガイドを読み込めませんでした。
+Drop a .txt, .md or scanned .pdf guide here to read it on your Pocket and phone.	.txt・.md・スキャン済み.pdfの攻略ガイドを選ぶとPocketとスマホの両方で読めます。
+Game table	ゲームテーブル
+Guide uploaded	ガイドをアップロードしました
+Last played	最後にプレイ
+Page {n} of {m}	{n} / {m} ページ
+Save note	メモを保存
+Start a game on your Pocket to see its manual, guides and notes here.	Pocketでゲームを起動すると、ここに説明書・攻略ガイド・メモが表示されます。
+Upload guide (.txt, .md, .pdf)	ガイドをアップロード (.txt, .md, .pdf)
+Write a password, boss tip or next goal…	パスワードやボスのコツ、次の目標をメモ…
+Preparing the manual…	説明書を準備中…
+This manual is too large for the Pocket (max 16 MB).	この説明書はPocketには大きすぎます（最大16 MB）。
+This guide is too large for the Pocket (max 1 MB).	このガイドはPocketには大きすぎます（最大1 MB）。
+Could not read this guide.	このガイドを読み込めませんでした。
+Original (unpatched)	オリジナル（パッチなし）
+Separate saves	専用セーブ
+IPS · Separate saves	IPS · 専用セーブ
+BPS · Separate saves	BPS · 専用セーブ
+UPS · Separate saves	UPS · 専用セーブ
+Patch: {s}	パッチ: {s}
+Fan Edition	ファン版
+Use	使う
+Could not save the patch choice.	パッチの選択を保存できませんでした。
+This file is damaged or not a valid patch.	このファイルは破損しているか、有効なパッチではありません。
+Checking patch…	パッチを確認中…
+Choose an .ips, .bps or .ups patch file.	.ips、.bps、または .ups のパッチファイルを選んでください。
+Patch ready for {s}	{s} のパッチを準備しました
+Add a game first before uploading a patch.	パッチを送る前に、まずゲームを追加してください。
+Choose a console	コンソールを選ぶ
+Choose a game	ゲームを選ぶ
+Install patch	パッチを入れる
+Choose another game	別のゲームを選ぶ
+Matched game: {s} ({s2})	一致したゲーム: {s}（{s2}）
+Multiple matching games found. Pick one:	一致するゲームが複数見つかりました。1つ選んでください:
+No matching ROM found by checksum. Pick its console and game below.	チェックサムに一致する ROM が見つかりませんでした。下でコンソールとゲームを選んでください。
+Pick the console and game for this patch.	このパッチを使うコンソールとゲームを選んでください。
+Patches & fan translations	パッチとファン翻訳
+Drop an .ips, .bps or .ups patch. BPS and UPS files match their game automatically by checksum. Each patch keeps its own saves and states.	.ips、.bps、.ups パッチをドロップしてください。BPS と UPS はチェックサムから対応ゲームを自動で見つけます。パッチごとにセーブとステートは分かれます。
+Drop patch files here	パッチファイルをここにドロップ
+{s} didn't start on pocket-core. Games with soft patches stay on pocket-core so your patch saves stay separate. Check the patch or switch to Original on the game card.	{s} は pocket-core で起動できませんでした。ソフトパッチ付きゲームはセーブを分けるため pocket-core のままになります。パッチを確認するか、ゲームカードで「オリジナル」に切り替えてください。
+
+# ScreenScraper status card & Cabinet TV played-game option
+Played games on TV	プレイ済みゲームのテレビ表示
+For games you already played, show where you left off or the same Playing view as unplayed games.	プレイ済みのゲームでは、中断した場面を表示するか、未プレイのゲームと同じプレイ中表示にするかを選べます。
+Where you left off	中断した場面
+ScreenScraper · Offline	ScreenScraper · オフライン
+ScreenScraper · Off	ScreenScraper · オフ
+Switched off.	オフになっています。
+ScreenScraper · Paused	ScreenScraper · 一時停止中
+Guest	ゲスト
+ScreenScraper · Signed in as {s}	ScreenScraper · {s} としてサインイン済み
+ScreenScraper · Guest	ScreenScraper · ゲスト
+Ready to fetch real spines, labels and box art.	実物の背表紙、ラベル、パッケージ画像を取得できます。
+Found {n}	{n}件見つかりました
+Today: {n} of {m}	今日：{n}/{m}
+Copy saves from a separate saves folder next to your games. Originals stay untouched.	別のセーブフォルダからゲームの隣にセーブをコピーします。元のファイルは変更されません。
+Copied 1 save. Originals stayed untouched.	セーブを1件コピーしました。元のファイルはそのままです。
+Copied {n} saves. Originals stayed untouched.	セーブを{n}件コピーしました。元のファイルはそのままです。
+Could not copy saves from the card. Check free space.	カードからセーブをコピーできませんでした。空き容量を確認してください。
+All card saves are already next to your games.	カードのセーブはすべてゲームの隣にあります。
+No extra saves found on the card.	カードに追加のセーブが見つかりませんでした。
+Downloading	ダウンロード中
+Download · {t}	ダウンロード · {t}
+Downloading {t}	{t} をダウンロード中
+Download from RomM · {s}	RomM からダウンロード · {s}
+Download from RomM	RomM からダウンロード
+Syncing with RomM…	RomM と同期中…
+A save is waiting to go to RomM	RomM への送信待ちセーブがあります
+Sync this game's save with RomM	このゲームのセーブを RomM と同期します
+Already on this Pocket · {s}	すでにこの Pocket にあります · {s}
+Downloading from RomM · {s}	RomM からダウンロード中 · {s}
+Save sync isn't available for this game.	このゲームではセーブ同期を利用できません。
+All games on this shelf are already on this Pocket.	この棚のゲームはすべてこの Pocket にあります。
+Free up space on this Pocket, then try again.	この Pocket の空き容量を増やしてからもう一度お試しください。
+Games download into their console folders without starting.	ゲームは起動せずに各コンソールのフォルダへダウンロードされます。
+The download keeps going while you browse and pauses while you play.	棚を見ている間もダウンロードは続き、プレイ中は一時停止します。
+Stops after the current piece. Already downloaded games stay.	現在の区切りの後に停止します。ダウンロード済みのゲームは残ります。
+Downloaded games stay on this Pocket and play offline.	ダウンロードしたゲームはこの Pocket に残り、オフラインで遊べます。
+Download game	ゲームをダウンロード
+Download all games	すべてのゲームをダウンロード
+Keep browsing	閲覧を続ける
+Stop download	ダウンロードを停止
+Download complete	ダウンロード完了
+Download stopped	ダウンロードを停止しました
+Download finished	ダウンロード終了
+Starting download	ダウンロードを開始しています
+This file doesn't match RomM's game.	このファイルは RomM のゲームと一致しません。
+Download this shelf	この棚をダウンロード
+A RomM download is running. Press A to view progress or stop it.	RomM からダウンロード中です。A で進捗の確認や停止ができます。
+Download every RomM game on this shelf without starting them.	この棚の RomM ゲームを起動せずにすべてダウンロードします。
+Stopping download	ダウンロードを停止中
+RomM downloading	RomM ダウンロード中
+RomM {n}%	RomM {n}%
+RomM {n} / {m}	RomM {n} / {m}
+Waiting in download queue. Press A to skip this game	ダウンロード待機中です。A でこのゲームをスキップ
+Asking RomM. Press A to skip this game	RomM に問い合わせ中。A でこのゲームをスキップ
+{s} / {s2} · Press A to skip this game	{s} / {s2} · A でこのゲームをスキップ
+Asking RomM. Press A to stop	RomM に問い合わせ中。A で停止
+{s} / {s2} · Press A to stop	{s} / {s2} · A で停止
+Downloaded from RomM · {s}	RomM からダウンロードしました · {s}
+Download stopped · {s}	ダウンロードを停止しました · {s}
+Download paused for your game. It goes on after the game.	ゲーム中はダウンロードを一時停止します。ゲーム後に再開します。
+RomM download goes on · {s}	RomM のダウンロードを再開 · {s}
+Couldn't download from RomM · {s}	RomM からダウンロードできませんでした · {s}
+Download stopped.	ダウンロードを停止しました。
+Download stopped. 1 game downloaded.	ダウンロードを停止しました。1 本ダウンロード済みです。
+Download stopped. {n} games downloaded.	ダウンロードを停止しました。{n} 本ダウンロード済みです。
+1 game downloaded. {t}	1 本ダウンロードしました。{t}
+{n} games downloaded. {t}	{n} 本ダウンロードしました。{t}
+Downloaded {n} of {m} games. {k} failed.	{m} 本中 {n} 本をダウンロードしました。{k} 本失敗しました。
+No games to download.	ダウンロードするゲームがありません。
+Downloaded 1 game from RomM.	RomM から 1 本ダウンロードしました。
+Downloaded {n} games from RomM.	RomM から {n} 本ダウンロードしました。
+1 game not on this Pocket · {s}	この Pocket にないゲーム 1 本 · {s}
+{n} games not on this Pocket · {s}	この Pocket にないゲーム {n} 本 · {s}
+1 game is already here and will be skipped.	1 本はすでにローカルにあるためスキップします。
+{n} games are already here and will be skipped.	{n} 本はすでにローカルにあるためスキップします。
+Not enough free space: needs {s} more.	空き容量が不足しています：あと {s} 必要です。
+{s} free on this Pocket.	この Pocket の空き容量は {s} です。
+Synced: Continue sent to RomM	同期済み：続きからを RomM に送信しました
+Synced: Continue from RomM	同期済み：RomM から続きからを取得しました
+Synced: save sent to RomM	同期済み：セーブを RomM に送信しました
+Synced: save and Continue sent	同期済み：セーブと続きからを送信しました
+Synced: save from RomM	同期済み：RomM からセーブを取得しました
+Synced: save and Continue from RomM	同期済み：RomM からセーブと続きからを取得しました
+Synced: kept yours, RomM's is in Older saves	同期済み：自分のセーブを残し、RomM のセーブは以前のセーブに保存しました
+Synced: kept yours, RomM's is in the backup folder	同期済み：自分のセーブを残し、RomM のセーブはバックアップフォルダに保存しました
+Synced: took RomM's save, yours is in Older saves	同期済み：RomM のセーブを取り込み、自分のセーブは以前のセーブに保存しました
+Synced: took RomM's save, yours is in the backup folder	同期済み：RomM のセーブを取り込み、自分のセーブはバックアップフォルダに保存しました
+Your Continue is newer. RomM's save is in Older saves.	自分の続きからの方が新しいため、RomM のセーブは以前のセーブに保存しました。
+Your Continue is newer. RomM's save is in the backup folder.	自分の続きからの方が新しいため、RomM のセーブはバックアップフォルダに保存しました。
+Couldn't sync saves. Your save here stays as it is.	セーブを同期できませんでした。この端末のセーブはそのまま残ります。
+Can't sync while a game is running.	ゲームの実行中は同期できません。
+Settings › Connections › Syncthing	設定 › 接続 › Syncthing
+Settings › Look › Cozy extras › Played games on TV	設定 › 外観 › ゆったり演出 › プレイ済みゲームのテレビ表示
+console deck and DS bottom screen below	下画面に本体とカセット、DSの下画面を表示
+Shows your game's console, box and cartridge below the shelf, and both screens in DS games.	棚の下にゲームの本体やパッケージ、カセットを表示し、DSゲームでは上下2画面を使います。
+choose what the cabinet TV shows for played games	プレイ済みゲームでテレビに映す画面を選ぶ
+Choose whether the cabinet TV shows where you left off or a gameplay preview.	プレイ済みゲームで、中断した場面を映すかプレイ画面のプレビューを映すか選べます。
+The lower screen stays dark.	下画面は暗いままになります。
+Shows the game's console and cartridge below, and both DS screens.	下に本体とカセットを表示し、DSでは2画面で遊べます。
+Shows your saved screenshot on the cabinet TV.	保存したスクリーンショットをテレビに映します。
+Shows gameplay previews on the cabinet TV, like unplayed games.	未プレイのゲームと同じように、プレイ画面のプレビューをテレビに映します。
+Game Table	ゲームテーブル
+Read manuals, guides and notes in HOME › Manual & notes.	HOME › 説明書とメモから説明書・攻略ガイド・メモを見られます。
+Pause menu (HOME) › Manual & notes	一時停止メニュー (HOME) › 説明書とメモ
+ROM hacks & patches	ROMハックとパッチ
+Switch .ips, .bps and .ups patches per game, with own saves.	.ips / .bps / .ups パッチをゲームごとに切替え、専用セーブで遊べます。
+Game card › Details › Patch	ゲームカード › 詳細 › パッチ
+RomM shelf downloads & save sync	RomM の棚まとめてダウンロードとセーブ同期
+Download a whole shelf quietly and sync saves per game.	棚ごとバックグラウンドでダウンロードし、ゲームごとにセーブ同期できます。
+Quick settings › Download this shelf, or Game card › Sync saves	クイック設定 › この棚をダウンロード、またはゲームカード › セーブを同期
+Ten new console colours	10色の新しい本体カラー
+New GBA SP, N64 and GameCube colours, plus SNES US art.	GBA SP、N64、GameCube の新色と北米版 SNES などの本体デザイン。
+X on a console › Left / Right	本体で X › 左 / 右
+Import saves from your card	カードからセーブを読み込む
+Copy saves/<system>/ folders next to your games in one press.	saves/<system>/ フォルダのセーブを1回でゲームの隣へコピーします。
+Sharper small screens & polished frames	小型画面のくっきり表示と洗練されたフレーム
+Cleaner Console frames, crisp text on 640x480 and smoother 2000s room walls.	すっきりした本体フレーム、640x480のくっきり文字、なめらかな2000年代の壁。
+12h 40m · 3 saves	12時間40分 · セーブ3件
+CONTROLS & MAP	操作とマップ
+Page 4 / 24	ページ 4 / 24
+Boss is weak to ice.	ボスは氷属性に弱い。
+Hidden key behind the	ステージ3の滝の裏に
+waterfall in stage 3.	隠し鍵がある。
+Read & type	スマホで読む・書く
+on your phone	Webから編集
+Nintendo DS games play in WatermelonDS, which isn't installed. Get it from github.com/SapphireRhodonite/WatermelonDS (Releases), then start the game again.	ニンテンドーDS のゲームは WatermelonDS で動きますが、インストールされていません。github.com/SapphireRhodonite/WatermelonDS（Releases）から入手し、ゲームをもう一度起動してください。
+Bright LCD texture and fine pixel grid, sharp at any scale.	明るい LCD の微細な質感と細いピクセル格子、どの倍率でも鮮明です。
+Bright LCD texture and fine pixel grid, in the GBA screen's colours.	明るい LCD の微細な質感と細いピクセル格子を GBA 画面の色合いで再現します。
+Bright LCD micro-texture with a fine pixel grid, sharp at any scale.	明るい LCD の微細な質感と細いピクセル格子、どの倍率でもくっきり表示します。
+SimpleTex, GBA colours	SimpleTex・GBA カラー
+A bright matte LCD micro-texture with a fine pixel grid that keeps full brightness at any scale. It adds to the picture rather than taking away.	どの倍率でも明るさを保ったまま、明るいマットな LCD の微細な質感と細いピクセル格子を加えます。元の映像を損なわずに質感を添えます。
+Bright Trinitron CRT look with adaptive scanlines, fine RGB grille and crisp glow.	明るさに応じた走査線、微細な RGB アパーチャーグリル、すっきりした発光の明るい Trinitron 風ブラウン管です。
+Bright flat CRT with adaptive scanlines, fine RGB aperture grille and subtle phosphor glow.	明るさに応じた走査線、微細な RGB アパーチャーグリル、控えめな蛍光体発光の明るいフラットブラウン管です。
+A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertical RGB aperture grille and a subtle horizontal phosphor glow, mixed in linear light. It looks like a studio CRT monitor, not like the console's own pixels.	明るさに応じて太さが変わる走査線、微細な縦の RGB アパーチャーグリル、控えめな横方向の蛍光体発光をリニア光で合成するフラットな Sony Trinitron 風ブラウン管表示です。ゲーム機そのままのピクセルではなく、スタジオ用ブラウン管モニターのように見えます。

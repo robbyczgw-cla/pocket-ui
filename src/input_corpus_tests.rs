@@ -27,8 +27,8 @@ impl AxisName {
 }
 struct Path { decoder: Decoder, menu: PadState, roles: Remap, input: Inputs, hotkeys: Hotkeys, layout: ButtonLayout }
 impl Path {
-    fn new(node: &Node, layout: ButtonLayout, legacy_fkeys: bool) -> Self {
-        let decoder=Decoder::with_caps_profile((node.id.bustype,node.id.vendor,node.id.product,node.id.version),&node.name,node.keys.clone(),node.abs.iter().map(|a|(a[0] as u16,a[1],a[2])).collect(),legacy_fkeys);
+    fn new(node: &Node, layout: ButtonLayout, legacy_fkeys: bool, model: Option<crate::device::Model>) -> Self {
+        let decoder=Decoder::with_caps_for_device((node.id.bustype,node.id.vendor,node.id.product,node.id.version),&node.name,node.keys.clone(),node.abs.iter().map(|a|(a[0] as u16,a[1],a[2])).collect(),legacy_fkeys,model);
         let mut menu=PadState::new(vec![]);
         let input=Inputs::new(vec![],None);
         let connected=PadEvent::Connected { source:0,controller:Controller::builtin() };
@@ -75,6 +75,10 @@ fn bits(node: &Node, field: &str) -> Vec<u16> {
     }
 }
 fn check(file:&str) {
+    check_for_model(file, None);
+}
+fn check_for_model(file:&str, device_key: Option<&str>) {
+    let model = device_key.and_then(|k| crate::device::from_override(k).model);
     let bytes=std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/input").join(file)).unwrap();
     let fixture:Fixture=serde_json::from_slice(&bytes).unwrap();
     assert!(!fixture.provenance.is_empty());
@@ -85,7 +89,7 @@ fn check(file:&str) {
         assert_eq!(node.keys,node.expected_keys.iter().map(|k|k.code).collect::<Vec<_>>(),"{} keys missing from the evidence",node.name);
         assert_eq!(node.abs.iter().map(|a|a[0] as u16).collect::<Vec<_>>(),node.expected_axes.iter().map(|a|a.code).collect::<Vec<_>>(),"{} axes missing",node.name);
         for layout in [ButtonLayout::Nintendo,ButtonLayout::Xbox] {
-            let mut path=Path::new(&node,layout,file == "trimui-brick.json");
+            let mut path=Path::new(&node,layout,file == "trimui-brick.json",model);
             for k in &node.expected_keys {
                 for down in [true,false] {
                     path.feed(1,k.code,i32::from(down));
@@ -157,13 +161,32 @@ fn check(file:&str) {
             }
             // MENU + shoulder shortcuts must still work after every physical input has been released.
             // Keyboard-only companion nodes have no shoulders and are covered by their menu-role assertions.
-            if let (Some(home),Some(save))=(node.expected_keys.iter().find(|k|k.physical==Some(Button::Mode)),node.expected_keys.iter().find(|k|k.physical==Some(Button::R1))) {
-                path.feed(1,home.code,1);path.feed(1,save.code,1);path.feed(1,save.code,0);path.feed(1,home.code,0);
-                assert_eq!(path.hotkeys.take(),vec![Action::Save],"{} MENU + R1",node.name);
+            if let Some(save) = node.expected_keys.iter().find(|k| k.physical == Some(Button::R1)) {
+                for home in node.expected_keys.iter().filter(|k| k.physical == Some(Button::Mode)) {
+                    path.feed(1, home.code, 1);
+                    path.feed(1, save.code, 1);
+                    path.feed(1, save.code, 0);
+                    path.feed(1, home.code, 0);
+                    assert_eq!(path.hotkeys.take(), vec![Action::Save], "{} MENU({}) + R1", node.name, home.code);
+                }
             }
         }
     }
 }
+fn timed_event(ms: u64, kind: u16, code: u16, value: i32) -> InputEvent {
+    let d = std::time::Duration::from_millis(1_000_000 + ms);
+    InputEvent::from(libc::input_event {
+        time: libc::timeval { tv_sec: d.as_secs() as _, tv_usec: d.subsec_micros() as _ },
+        type_: kind,
+        code,
+        value,
+    })
+}
+#[derive(Deserialize)]
+struct AndroidFixture { provenance: String, device: String, expected_keys: Vec<AndroidKey> }
+#[derive(Deserialize)]
+struct AndroidKey { keycode: i32, name: String, physical: Option<Button>, menu_nintendo: Option<Button>, menu_xbox: Option<Button>, retro_mask: u16 }
+
 #[test] fn rg35xx_plus(){check("rg35xx-plus.json")}
 #[test] fn retroid_mini_native(){check("retroid-mini-native.json")}
 #[test] fn odin_native(){check("odin-native.json")}
@@ -171,6 +194,116 @@ fn check(file:&str) {
 #[test] fn odin_inputplumber(){check("odin-inputplumber.json")}
 #[test] fn lite2_d(){check("8bitdo-lite2-d.json")}
 #[test] fn lite2_s(){check("8bitdo-lite2-s.json")}
+#[test] fn r36s_rk3326(){check_for_model("r36s-rk3326.json", Some("r36s"))}
+#[test]
+#[cfg(feature="brick")]
+fn r36s_darkos(){check_for_model("r36s-darkos.json", Some("darkos-r36s"))}
+#[test]
+fn rk3566_rgb30() {
+    check_for_model("rk3566-rgb30.json", Some("rgb30"));
+    // InputPlumber on RK3566 echoes BTN_MODE (316) right behind BTN_SELECT (314): the echo filter must drop it
+    // while keeping right-stick click (318) as HOME.
+    let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/input/rk3566-rgb30.json")).unwrap();
+    let fixture: Fixture = serde_json::from_slice(&bytes).unwrap();
+    let pad = fixture.nodes.iter().find(|n| n.name.contains("DualSense")).unwrap();
+    let model = crate::device::from_override("rgb30").model;
+    let mut dec = Decoder::with_caps_for_device(
+        (pad.id.bustype, pad.id.vendor, pad.id.product, pad.id.version),
+        &pad.name,
+        pad.keys.clone(),
+        pad.abs.iter().map(|a| (a[0] as u16, a[1], a[2])).collect(),
+        false,
+        model,
+    );
+    assert!(dec.guide_echo(), "RGB30 InputPlumber pad must enable guide_echo");
+    let got: Vec<_> = [
+        timed_event(0, 1, 314, 1),
+        timed_event(5, 1, 316, 1),
+        timed_event(50, 1, 316, 0),
+        timed_event(55, 1, 314, 0),
+    ]
+    .into_iter()
+    .flat_map(|e| dec.event(0, e))
+    .filter_map(|e| match e { PadEvent::Button { button, pressed, .. } => Some((button, pressed)), _ => None })
+    .collect();
+    assert_eq!(got, [(Button::Select, true), (Button::Select, false)], "echoed BTN_MODE after SELECT is dropped");
+    let r3: Vec<_> = [timed_event(200, 1, 318, 1), timed_event(250, 1, 318, 0)]
+        .into_iter()
+        .flat_map(|e| dec.event(0, e))
+        .filter_map(|e| match e { PadEvent::Button { button, pressed, .. } => Some((button, pressed)), _ => None })
+        .collect();
+    assert_eq!(r3, [(Button::Mode, true), (Button::Mode, false)], "RGB30 right-stick click maps to HOME");
+}
+#[test] fn rg_cubexx(){check_for_model("rg-cubexx.json", Some("rgcubexx"))}
+#[test]
+fn rg_rotate() {
+    check_for_model("rg-rotate.json", Some("rgrotate"));
+    // RG Rotate's d-pad rebound filter must swallow a 10 ms opposite-contact bounce on ABS_HAT0X.
+    let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/input/rg-rotate.json")).unwrap();
+    let fixture: Fixture = serde_json::from_slice(&bytes).unwrap();
+    let pad = fixture.nodes.iter().find(|n| n.name.contains("DualSense")).unwrap();
+    let model = crate::device::from_override("rgrotate").model;
+    let mut dec = Decoder::with_caps_for_device(
+        (pad.id.bustype, pad.id.vendor, pad.id.product, pad.id.version),
+        &pad.name,
+        pad.keys.clone(),
+        pad.abs.iter().map(|a| (a[0] as u16, a[1], a[2])).collect(),
+        false,
+        model,
+    );
+    let got: Vec<_> = [timed_event(0, 3, 16, -1), timed_event(10, 3, 16, 1), timed_event(60, 3, 16, 0)]
+        .into_iter()
+        .flat_map(|e| dec.event(0, e))
+        .filter_map(|e| match e { PadEvent::Button { button, pressed, .. } => Some((button, pressed)), _ => None })
+        .collect();
+    assert_eq!(got, [(Button::Left, true), (Button::Left, false)], "10 ms opposite contact rebound dropped");
+}
+#[test]
+fn android_pad() {
+    let bytes = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/input/android-pad.json")).unwrap();
+    let fixture: AndroidFixture = serde_json::from_slice(&bytes).unwrap();
+    assert!(!fixture.provenance.is_empty() && !fixture.device.is_empty());
+    let decode = |code: i32| match code {
+        110 => Some(Button::Mode),
+        24 => Some(Button::VolUp),
+        25 => Some(Button::VolDown),
+        other => crate::pad::android::button(other),
+    };
+    for layout in [ButtonLayout::Nintendo, ButtonLayout::Xbox] {
+        let mut menu = PadState::new(vec![]);
+        let mut roles = Remap::default();
+        let input = Inputs::new(vec![], None);
+        let mut hotkeys = Hotkeys::new(Enabled::default());
+        let connected = PadEvent::Connected { source: 0, controller: Controller::builtin() };
+        menu.merge(connected.clone());
+        input.feed(connected, |_| {});
+        input.arrange();
+        for k in &fixture.expected_keys {
+            let physical = decode(k.keycode);
+            assert_eq!(physical, k.physical, "Android key {} ({}) physical button", k.keycode, k.name);
+            let Some(button) = physical else { continue };
+            for down in [true, false] {
+                let ev = PadEvent::Button { source: 0, button, pressed: down };
+                input.feed(ev.clone(), |merged| hotkeys.feed(merged));
+                menu.merge(roles.event_with(layout, ev));
+                let role = if layout == ButtonLayout::Nintendo { k.menu_nintendo } else { k.menu_xbox };
+                for b in Button::ALL {
+                    assert_eq!(menu.is_pressed(b), down && role == Some(b), "Android {} ({}) menu {layout:?} {b:?}", k.keycode, k.name);
+                }
+                assert_eq!(input.buttons(0), if down { k.retro_mask } else { 0 }, "Android {} ({}) retro mask", k.keycode, k.name);
+            }
+        }
+        // MODE (110) + R1 (103) quick-save shortcut.
+        for (code, down) in [(110, true), (103, true), (103, false), (110, false)] {
+            let button = decode(code).unwrap();
+            input.feed(PadEvent::Button { source: 0, button, pressed: down }, |merged| hotkeys.feed(merged));
+        }
+        assert_eq!(hotkeys.take(), vec![Action::Save], "Android MODE + R1");
+    }
+}
 #[test]
 #[cfg(feature="brick")]
 fn trimui_brick(){check("trimui-brick.json")}
+#[test]
+#[cfg(feature="brick")]
+fn trimui_smart_pro(){check_for_model("trimui-smart-pro.json", Some("smartpro"))}

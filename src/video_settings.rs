@@ -72,15 +72,13 @@ pub enum FrameMode {
     Woodgrain,
     /// The console the game ran on, filling the screen (`frames_v2.rs`): the frame places the picture in its window.
     Console,
-    /// The picture as Screen scaling places it; the console's colours, name and edges fill what it leaves.
-    PictureFirst,
 }
 
 impl FrameMode {
     pub fn parse(s: &str) -> Self {
         match s {
-            // Swan, Watch and Goggles left the menu: files that name them mean Auto, which draws them for their consoles.
-            "auto" | "swan" | "watch" | "goggles" => Self::Auto,
+            // Legacy values that left the menu map to Auto so saved configs keep working.
+            "auto" | "swan" | "watch" | "goggles" | "picture-first" => Self::Auto,
             "ambient" => Self::Ambient,
             "shell" => Self::Shell,
             "crt" => Self::Crt,
@@ -96,7 +94,6 @@ impl FrameMode {
             "portable-tv" => Self::PortableTv,
             "woodgrain" => Self::Woodgrain,
             "console" => Self::Console,
-            "picture-first" => Self::PictureFirst,
             _ => Self::None,
         }
     }
@@ -142,7 +139,7 @@ pub struct VideoSettings {
     pub frame_brick: crate::bezel::BrickColour,
     pub frame_pocket: crate::bezel::SlimFinish,
     pub frame_clamshell: crate::bezel::ClamFinish,
-    /// The Game Boy model the Console and Picture first frames draw for Game Boy and Game Boy Color games (`frame_gb`).
+    /// The Game Boy model the Console frame draws for Game Boy and Game Boy Color games (`frame_gb`).
     pub frame_gb: crate::frames_v2::GbModel,
     /// LCD grid with the Game Boy Advance screen's colours (`lcd_colour`; offered for the GBA only, see
     /// `options::applies`).
@@ -221,7 +218,6 @@ impl VideoSettings {
             FrameMode::PortableTv => Some(Style::PortableTv),
             FrameMode::Woodgrain => Some(Style::Woodgrain),
             FrameMode::Console => Some(Style::V2(crate::frames_v2::design(crate::frames_v2::Variant::Console, system, self.frame_gb))),
-            FrameMode::PictureFirst => Some(Style::V2(crate::frames_v2::design(crate::frames_v2::Variant::PictureFirst, system, self.frame_gb))),
             FrameMode::None | FrameMode::Auto | FrameMode::Ambient => None,
         }
     }
@@ -261,6 +257,19 @@ impl VideoSettings {
         self.scaling = Scaling::Aspect;
         self.frame = FrameMode::None;
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picture_first_parses_as_auto() {
+        assert_eq!(FrameMode::parse("picture-first"), FrameMode::Auto);
+        assert_eq!(FrameMode::parse("auto"), FrameMode::Auto);
+        assert_eq!(FrameMode::parse("console"), FrameMode::Console);
+        assert_eq!(FrameMode::parse("none"), FrameMode::None);
     }
 }
 

@@ -82,15 +82,95 @@ fn xml_text(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// Lowercase letters and digits of a folder or system name, for matching names written with spaces or dashes.
+fn plain(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Device and inode of a directory, so duplicate roots or links to the same folder are listed once.
+#[cfg(unix)]
+fn dir_identity(path: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+fn dir_identity(_path: &std::path::Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// Which Android system `(id, default_folder, fullname)` a folder named `dir_name` belongs to.
+/// Exact case-insensitive id or default folder wins first, then normalized id/folder or full name,
+/// then the first system id `layouts::system_ids` returns that Android lists.
+fn system_for_dir<'a>(dir_name: &str, systems: &[(&'a str, &'a str, String)]) -> Option<&'a str> {
+    if dir_name.starts_with(['.', '_']) {
+        return None;
+    }
+    if let Some((id, ..)) = systems.iter().find(|(id, folder, _)| dir_name.eq_ignore_ascii_case(folder) || dir_name.eq_ignore_ascii_case(id)) {
+        return Some(id);
+    }
+    let wanted = [plain(dir_name), plain(crate::layouts::split_tag(dir_name).0)];
+    if wanted[0].is_empty() {
+        return None;
+    }
+    for w in &wanted {
+        if let Some((id, ..)) = systems.iter().find(|(id, folder, _)| plain(folder) == *w || plain(id) == *w) {
+            return Some(id);
+        }
+    }
+    for w in &wanted {
+        if let Some((id, ..)) = systems.iter().find(|(_, _, full)| plain(full) == *w) {
+            return Some(id);
+        }
+    }
+    crate::layouts::system_ids(dir_name)
+        .into_iter()
+        .find_map(|cand| systems.iter().find(|(id, ..)| *id == cand).map(|(id, ..)| *id))
+}
+
+/// Matching system folders across every ROMs root, in root order (exact default folder first within each root,
+/// then aliases sorted by name), with no duplicate paths for the same directory.
+fn system_dirs<'a>(roots: &[std::path::PathBuf], systems: &[(&'a str, &'a str, String)]) -> std::collections::HashMap<&'a str, Vec<std::path::PathBuf>> {
+    let mut by_system: std::collections::HashMap<&'a str, Vec<std::path::PathBuf>> = std::collections::HashMap::new();
+    let mut seen_paths: std::collections::HashSet<std::path::PathBuf> = std::collections::HashSet::new();
+    let mut seen_ids: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else { continue };
+        let mut found: Vec<(&'a str, bool, String, std::path::PathBuf)> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && path.is_dir()));
+            if !is_dir {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+            let Some(id) = system_for_dir(&name, systems) else { continue };
+            let exact = systems.iter().find(|(s, ..)| *s == id).is_some_and(|(_, folder, _)| name.eq_ignore_ascii_case(folder));
+            found.push((id, exact, name.to_lowercase(), path));
+        }
+        // Exact default folder first within each root, then other aliases in deterministic name order.
+        found.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.cmp(&b.2)).then_with(|| a.3.cmp(&b.3)));
+        for (id, _, _, path) in found {
+            if !seen_paths.insert(path.clone()) {
+                continue;
+            }
+            if let Some(ident) = dir_identity(&path) {
+                if !seen_ids.insert(ident) {
+                    continue;
+                }
+            }
+            by_system.entry(id).or_default().push(path);
+        }
+    }
+    by_system
+}
+
 /// The systems the APK's player has a core for, from the Brick's es_systems.cfg (the same names as ROCKNIX's), with
 /// their folders under `roms`, and the systems only another app plays (`EXTRA_SYSTEMS`). A folder that isn't there is a
 /// system without games, as on Linux.
 pub fn es_systems(roots: &[std::path::PathBuf]) -> String {
-    use crate::android_handheld::child_ci;
     let template = include_str!("../deploy/brick/es_systems.cfg");
-    let mut out = String::from("<?xml version=\"1.0\"?>\n<systemList>\n");
-    // One entry for each ROMs folder (internal storage, each card) that has the system's folder, with its real name: the
-    // library joins a system's entries into one (`library::load`), and the game's key needs the real name (`android_handheld`).
+    let mut bundled: Vec<(&str, &str, &str, String, &str)> = Vec::new();
     for line in template.lines().filter(|l| l.trim_start().starts_with("<system>")) {
         let name = line.split("<name>").nth(1).and_then(|s| s.split("</name>").next()).unwrap_or_default();
         if crate::play_route::bundled_core(name).is_none() {
@@ -98,24 +178,41 @@ pub fn es_systems(roots: &[std::path::PathBuf]) -> String {
         }
         let template_path = line.split("<path>").nth(1).and_then(|s| s.split("</path>").next()).unwrap_or_default();
         let folder = std::path::Path::new(template_path).file_name().and_then(|n| n.to_str()).unwrap_or(name);
-        // Where no root has it yet, under the first: a folder made later is read when the library is read again.
-        let mut dirs: Vec<std::path::PathBuf> = roots.iter().filter_map(|root| child_ci(root, folder)).collect();
-        if dirs.is_empty() {
-            dirs.extend(roots.first().map(|r| r.join(folder)));
-        }
         // The name never says "(experimental)" (the template's Brick note included): on the shelf and the system menu it read as
         // a warning about the whole system (the Odin hand test, 15.11.). What is still being tested is said once, in the manual's
         // "Which systems play where".
         let (full, note) = (line.split("<fullname>").nth(1).and_then(|s| s.split("</fullname>").next()).unwrap_or_default(), " (experimental)");
         let named = full.strip_suffix(note).unwrap_or(full).to_string();
-        let mut line = line.replace(&format!("<fullname>{full}</fullname>"), &format!("<fullname>{named}</fullname>"));
-        // .7z where the system takes .zip and Android's folder list takes .7z (`document_library::takes`): the player unpacks
-        // either for these cores (the Brick's list takes it too since 01.12.2026; this keeps the two from parting). Without it
-        // a .7z in gba was left off the shelf and counted as "can't be read" (device check, Boktai EU). DS stays: DSperate opens archives
-        // itself (zip only) and a DS game is often larger than the player unpacks into memory.
+        bundled.push((name, folder, template_path, named, line));
+    }
+    let mut known: Vec<(&str, &str, String)> = bundled.iter().map(|(name, folder, _, named, _)| (*name, *folder, named.clone())).collect();
+    known.extend(EXTRA_SYSTEMS.iter().map(|(name, full, _)| (*name, *name, (*full).to_string())));
+    let mut by_system = system_dirs(roots, &known);
+
+    let mut out = String::from("<?xml version=\"1.0\"?>\n<systemList>\n");
+    // One entry for each ROMs folder (internal storage, each card) that has the system's folder, with its real name: the
+    // library joins a system's entries into one (`library::load`), and the game's key needs the real name (`android_handheld`).
+    for (name, folder, template_path, named, raw_line) in bundled {
+        // Where no root has it yet, under the first: a folder made later is read when the library is read again.
+        let mut dirs = by_system.remove(name).unwrap_or_default();
+        if dirs.is_empty() {
+            dirs.extend(roots.first().map(|r| r.join(folder)));
+        }
+        let full = raw_line.split("<fullname>").nth(1).and_then(|s| s.split("</fullname>").next()).unwrap_or_default();
+        let mut line = raw_line.replace(&format!("<fullname>{full}</fullname>"), &format!("<fullname>{named}</fullname>"));
+        // Archive types Android's folder list takes (`document_library::takes`): both direct scan and folder picker
+        // use the same system extension policy (.zip wherever allowed including DS; .7z wherever allowed, excluding DS
+        // because DSperate sets `block_extract = true` and opens only .nds/.zip).
         let types = line.split("<extension>").nth(1).and_then(|s| s.split("</extension>").next()).unwrap_or_default().to_string();
         let has = |t: &str| types.split_whitespace().any(|e| e.eq_ignore_ascii_case(t));
-        let more = if has(".zip") && !has(".7z") && crate::document_library::takes(name).contains(&"7z") { " .7z .7Z" } else { "" };
+        let takes = crate::document_library::takes(name);
+        let mut more = String::new();
+        if !has(".zip") && takes.contains(&"zip") {
+            more.push_str(" .zip .ZIP");
+        }
+        if !has(".7z") && takes.contains(&"7z") {
+            more.push_str(" .7z .7Z");
+        }
         if !more.is_empty() {
             line = line.replace(&format!("<extension>{types}</extension>"), &format!("<extension>{types}{more}</extension>"));
         }
@@ -125,11 +222,11 @@ pub fn es_systems(roots: &[std::path::PathBuf]) -> String {
         }
     }
     // Always listed where its folder is: a folder of PS2 games with no app installed still shows them, and Play says which app is
-    // missing. The folder is the first of its usual names that is there (a library may call GameCube's `gc`).
-    for (name, full, types, folders) in EXTRA_SYSTEMS {
-        let mut dirs: Vec<std::path::PathBuf> = roots.iter().filter_map(|root| folders.iter().find_map(|f| child_ci(root, f))).collect();
+    // missing. Alias folder names (such as "Wii U", "Nintendo 3DS", "gc") are resolved through `layouts::system_ids`.
+    for (name, full, types) in EXTRA_SYSTEMS {
+        let mut dirs = by_system.remove(*name).unwrap_or_default();
         if dirs.is_empty() {
-            dirs.extend(roots.first().map(|r| r.join(folders[0])));
+            dirs.extend(roots.first().map(|r| r.join(name)));
         }
         for dir in dirs {
             out.push_str(&format!(
@@ -142,14 +239,14 @@ pub fn es_systems(roots: &[std::path::PathBuf]) -> String {
     out
 }
 
-/// What no core of ours plays: another app does (`play_route::Phone::way`). ROCKNIX's names, the folders under ROMs.
-const EXTRA_SYSTEMS: &[(&str, &str, &str, &[&str])] = &[
-    ("ps2", "PlayStation 2", ".iso .ISO .chd .CHD .cso .CSO .bin .BIN .m3u .M3U", &["ps2", "playstation2"]),
-    ("gamecube", "GameCube", ".rvz .RVZ .iso .ISO .gcm .GCM .gcz .GCZ .ciso .CISO .wbfs .WBFS", &["gamecube", "gc", "gcn", "ngc"]),
-    ("wii", "Wii", ".rvz .RVZ .iso .ISO .wbfs .WBFS .gcz .GCZ .wad .WAD", &["wii"]),
-    ("3ds", "Nintendo 3DS", ".3ds .3DS .cci .CCI .cxi .CXI .3dsx .3DSX", &["3ds", "n3ds"]),
-    ("xbox", "Xbox", ".iso .ISO .xiso .XISO", &["xbox"]),
-    ("wiiu", "Wii U", ".wua .WUA .wud .WUD .wux .WUX .wuhb .WUHB", &["wiiu"]),
+/// What no core of ours plays: another app does (`play_route::Phone::way`). ROCKNIX's names; folder aliases live in `layouts`.
+const EXTRA_SYSTEMS: &[(&str, &str, &str)] = &[
+    ("ps2", "PlayStation 2", ".iso .ISO .chd .CHD .cso .CSO .bin .BIN .m3u .M3U"),
+    ("gamecube", "GameCube", ".rvz .RVZ .iso .ISO .gcm .GCM .gcz .GCZ .ciso .CISO .wbfs .WBFS"),
+    ("wii", "Wii", ".rvz .RVZ .iso .ISO .wbfs .WBFS .gcz .GCZ .wad .WAD"),
+    ("3ds", "Nintendo 3DS", ".3ds .3DS .cci .CCI .cxi .CXI .3dsx .3DSX"),
+    ("xbox", "Xbox", ".iso .ISO .xiso .XISO"),
+    ("wiiu", "Wii U", ".wua .WUA .wud .WUD .wux .WUX .wuhb .WUHB"),
 ];
 
 #[cfg(test)]
@@ -186,14 +283,83 @@ mod tests {
         let gba = shelf.iter().find(|s| s.name == "gba").expect("gba on the shelf");
         assert!(gba.games.iter().any(|g| g.name.contains("Boktai")), "{:?}", gba.games);
 
-        // The whole class: every system that takes .zip on the handheld view takes .7z too where Android's folder list does.
-        for s in catalog.iter().filter(|s| s.extensions.iter().any(|e| e == "zip")) {
-            if crate::document_library::takes(&s.id).contains(&"7z") {
-                assert!(s.extensions.iter().any(|e| e == "7z"), "{}: the handheld view leaves its .7z games out ({:?})", s.id, s.extensions);
+        // The whole class: every system where Android's folder list takes .zip or .7z takes the exact same archive
+        // extensions in direct scan too (including DS: .nds and .zip, never .7z).
+        for s in &catalog {
+            let takes = crate::document_library::takes(&s.id);
+            if takes.contains(&"zip") {
+                assert!(s.extensions.iter().any(|e| e == "zip"), "{}: direct scan leaves .zip games out ({:?})", s.id, s.extensions);
             }
+            if takes.contains(&"7z") {
+                assert!(s.extensions.iter().any(|e| e == "7z"), "{}: direct scan leaves .7z games out ({:?})", s.id, s.extensions);
+            } else {
+                assert!(!s.extensions.iter().any(|e| e == "7z"), "{}: direct scan admits .7z though takes() excludes it ({:?})", s.id, s.extensions);
+            }
+            assert!(!s.extensions.iter().any(|e| e == "png"), "{}: cover images must never scan as games ({:?})", s.id, s.extensions);
         }
         let nds = catalog.iter().find(|s| s.id == "nds").expect("nds");
+        assert!(nds.extensions.iter().any(|e| e == "zip"), "nds must scan .zip ROMs on Android");
         assert!(!nds.extensions.iter().any(|e| e == "7z"), "DSperate opens archives itself and reads no .7z");
+        assert_eq!(crate::document_library::takes("nds"), &["nds", "zip"]);
+    }
+
+    /// Zipped DS ROMs must appear on the Android shelf in direct scan just like in the folder picker, without
+    /// treating cover images as games or admitting .7z archives that DSperate cannot open.
+    #[test]
+    fn zipped_ds_roms_appear_in_android_direct_scan_like_the_folder_picker() {
+        let roms = crate::testutil::TestDir::new("android-nds-zip-shelf");
+        let nds_dir = roms.join("nds");
+        std::fs::create_dir_all(&nds_dir).unwrap();
+        let files = [
+            "Mario Kart DS.nds",
+            "Chrono Trigger.zip",
+            "New Super Mario Bros.ZIP",
+            "CoverArt.png",
+        ];
+        for f in files {
+            std::fs::write(nds_dir.join(f), b"data").unwrap();
+        }
+        let cfg = roms.join("es_systems.cfg");
+        std::fs::write(&cfg, super::es_systems(&[roms.to_path_buf()])).unwrap();
+
+        let catalog = crate::library::all_systems(&cfg).unwrap();
+        assert_eq!(crate::library::misfiled_count(&catalog), 0, "zipped DS ROMs must never count as unreadable");
+
+        let shelf = crate::library::load(&cfg).unwrap();
+        let nds = shelf.iter().find(|s| s.name == "nds").expect("nds on the shelf");
+        let mut direct_names: Vec<String> = nds.games.iter().map(|g| g.name.clone()).collect();
+        direct_names.sort();
+
+        // Compare against the document-provider scan (`document_library::scan`) for the same files.
+        let docs: Vec<crate::document_library::Document> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| crate::document_library::Document {
+                uri: format!("content://provider/doc/{i}"),
+                id: format!("id-{i}"),
+                authority: "provider".into(),
+                relative: format!("nds/{f}"),
+                root_name: "ROMs".into(),
+                sheet: String::new(),
+                size: 4,
+            })
+            .collect();
+        let mut picker_names: Vec<String> = crate::document_library::scan(docs)
+            .into_iter()
+            .filter(|g| g.system_id == "nds")
+            .map(|g| g.name)
+            .collect();
+        picker_names.sort();
+
+        assert_eq!(direct_names, picker_names, "direct scan and folder picker must list the same .nds and .zip games");
+        assert_eq!(direct_names.len(), 3, "all three .nds/.zip/.ZIP ROMs on shelf, no .png: {direct_names:?}");
+        assert!(!direct_names.iter().any(|n| n.contains("CoverArt")), "cover art must not scan as a game");
+
+        // .7z stays excluded from direct DS scan because DSperate opens .zip natively and does not read .7z.
+        std::fs::write(nds_dir.join("SevenZipOnly.7z"), b"7z").unwrap();
+        let shelf_after = crate::library::load(&cfg).unwrap();
+        let nds_after = shelf_after.iter().find(|s| s.name == "nds").expect("nds on the shelf");
+        assert!(!nds_after.games.iter().any(|g| g.name.contains("SevenZipOnly")), ".7z must stay excluded for DSperate");
     }
     #[test]
     fn ds_runs_on_keeps_the_system_choice_and_a_different_game_choice() {
@@ -216,12 +382,12 @@ mod tests {
         use crate::play_route::{own_core, Phone, PhoneApp, Way};
         for (system, file, profile) in [("gba", "A.gba", "retroarch:mgba"), ("gb", "A.gb", "retroarch:gambatte"), ("gbc", "A.gbc", "retroarch:gambatte")] {
             // mGBA by name where armGBA is the Game Boy Advance default (05.12.2026).
-            let named: &[Option<&str>] = if system == "gba" { &[Some("own:armgba"), Some("own:mgba")] } else { &[Some("own:armgba")] };
+            let named: &[Option<&str>] = if system == "gba" { &[Some("own:armgba"), Some("own:mgba"), Some("own:gba_ds")] } else { &[Some("own:armgba")] };
             for system_choice in [&[None, Some("x.one")][..], named].concat() {
                 for game_choice in [&[None, Some(OWN), Some("x.one")][..], named].concat() {
                     let mut phone = Phone::default();
                     phone.apps.insert(profile.to_string(), vec![PhoneApp { package: "x.one".into(), label: "One".into() }]);
-                    phone.cores.extend([own_core(system, false).unwrap().to_string(), "armgba".to_string(), "mgba".to_string()]);
+                    phone.cores.extend([own_core(system, false).unwrap().to_string(), "armgba".to_string(), "mgba".to_string(), "gba_ds".to_string()]);
                     let key = "qa:primary:ROMs/x/A".to_string();
                     let mut prefs = Prefs::default();
                     if let Some(c) = system_choice {
@@ -233,8 +399,8 @@ mod tests {
                     let games = [GameRef { system: system.into(), file: file.into(), key: key.clone() }];
                     let cfg = cfg_from_prefs(&prefs, &[system], &games);
                     let emulators: Vec<EsEmulator> = phone.apps_for(system).iter().map(|a| EsEmulator { name: a.package.clone(), cores: vec![], default_core: None }).collect();
-                    // As `App::phone_inputs` / `phone_pocket_cores`: mGBA beside armGBA where armGBA is the default.
-                    let pocket_cores: &[&str] = if crate::play_route::armgba_default(system) { &["mgba", "armgba"] } else { crate::armgba::with_armgba(&[]) };
+                    // As `App::phone_inputs` / `phone_pocket_cores`: mGBA, armGBA and GBA DS on GBA.
+                    let pocket_cores: &[&str] = if crate::play_route::armgba_default(system) { &["mgba", "armgba", "gba_ds"] } else { crate::armgba::with_armgba(&[]) };
                     let ctx = Ctx { system, emulators: &emulators, pocket_core: phone.own_core(system), pocket_cores, file_ok: true, fell_back: false, default_override: None, rocknix_first: false };
                     let page = emu_choice::resolve(&ctx, &cfg, Some(file)).runner;
                     let launch = match phone.way(system, game_choice, system_choice) {
@@ -438,8 +604,8 @@ mod tests {
         std::fs::write(&cfg, super::es_systems(&[roms.clone()])).unwrap();
         let catalog = crate::library::all_systems(&cfg).unwrap();
         let mut names: Vec<String> = catalog.iter().filter_map(|s| s.path.file_name().and_then(|n| n.to_str()).map(str::to_string)).collect();
-        for (_, _, _, folders) in super::EXTRA_SYSTEMS {
-            names.extend(folders.iter().map(|f| f.to_string()));
+        for (name, _, _) in super::EXTRA_SYSTEMS {
+            names.push((*name).to_string());
         }
         for (tag, _) in crate::layouts::TAGS {
             names.push(tag.to_string());
@@ -475,5 +641,85 @@ mod tests {
         assert!(seen > 60, "the folder names were read: {seen}");
         apart.sort_unstable();
         assert_eq!(apart, APART, "folders whose unlock from one Android view is no cup or count in the other");
+    }
+
+    /// Community folder names (with spaces, hyphens, full names or aliases) on a second SD card must put every
+    /// EXTRA_SYSTEMS console and bundled console on the shelf and in Add games, never falling back to an empty
+    /// internal-storage folder.
+    #[test]
+    fn every_extra_and_bundled_system_with_community_folder_names_on_sd_card_reaches_the_shelf() {
+        let cases: &[(&str, &[(&str, &str)])] = &[
+            ("wiiu", &[("Wii U", "Kart.wua"), ("wii-u", "World.wud"), ("Nintendo Wii U", "Maker.wux"), ("Cemu", "Home.wuhb")]),
+            ("ps2", &[("PlayStation 2", "Racer.iso"), ("Sony PlayStation 2", "Quest.chd"), ("ps-2", "Arena.iso")]),
+            ("gamecube", &[("GameCube", "Melee.rvz"), ("Nintendo GameCube", "Wind.iso"), ("GCN", "Prime.rvz"), ("gc", "Sunshine.rvz")]),
+            ("wii", &[("Nintendo Wii", "Galaxy.rvz"), ("Wii", "Sports.wbfs")]),
+            ("3ds", &[("Nintendo 3DS", "Link.3ds"), ("n3ds", "Kart7.cci"), ("New Nintendo 3DS", "Homebrew.3dsx")]),
+            ("xbox", &[("Microsoft Xbox", "Halo.iso"), ("OG Xbox", "Jet.xiso")]),
+            ("gba", &[("Game Boy Advance", "Advance.gba"), ("Game Boy Advance (GBA)", "Fusion.gba")]),
+            ("snes", &[("Super Nintendo", "Chrono.sfc")]),
+            ("megadrive", &[("Sega Genesis", "Sonic.md")]),
+            ("nds", &[("Nintendo DS", "KartDS.nds")]),
+        ];
+        // Structural guard: every EXTRA_SYSTEMS entry is covered.
+        for (id, _, _) in super::EXTRA_SYSTEMS {
+            assert!(cases.iter().any(|(c, _)| c == id), "missing multi-system case for EXTRA_SYSTEMS entry {id}");
+        }
+        let base = crate::testutil::TestDir::new("es-community-aliases-sd");
+        for (i, (system, variants)) in cases.iter().enumerate() {
+            for (j, (folder, file)) in variants.iter().enumerate() {
+                let case_dir = base.join(format!("c{i}_{j}"));
+                let internal = case_dir.join("internal/ROMs");
+                let sd = case_dir.join("sdcard/ROMs");
+                std::fs::create_dir_all(&internal).unwrap();
+                let game_dir = sd.join(folder);
+                std::fs::create_dir_all(&game_dir).unwrap();
+                std::fs::write(game_dir.join(file), b"rom").unwrap();
+                let cfg = case_dir.join("es_systems.cfg");
+                std::fs::write(&cfg, es_systems(&[internal.clone(), sd.clone()])).unwrap();
+
+                let catalog = crate::library::all_systems(&cfg).unwrap();
+                let paths: Vec<&std::path::Path> = catalog.iter().filter(|s| s.id == *system).map(|s| s.path.as_path()).collect();
+                assert_eq!(paths, vec![game_dir.as_path()], "{system} with SD folder '{folder}': Add games must point to SD card, not empty internal storage");
+                assert!(!paths.iter().any(|p| p.starts_with(&internal)), "{system} with SD folder '{folder}' fell back to internal storage");
+
+                let shelf = crate::library::load(&cfg).unwrap();
+                let entry = shelf.iter().find(|s| s.name == *system).unwrap_or_else(|| panic!("{system} with SD folder '{folder}' missing from shelf"));
+                assert_eq!(entry.games.len(), 1, "{system} with SD folder '{folder}': {:?}", entry.games);
+            }
+        }
+    }
+
+    /// Duplicate roots or symlinks never emit duplicate paths; two distinct folders for the same system in one root
+    /// keep both folders' games on one shelf; an ambiguous tag like NGPC maps only to its primary system (`ngpc`).
+    #[test]
+    fn duplicate_roots_and_ambiguous_tags_never_double_list_or_misfile_folders() {
+        let dir = crate::testutil::TestDir::new("es-alias-dedup");
+        let internal = dir.join("internal/ROMs");
+        let sd = dir.join("sdcard/ROMs");
+        std::fs::create_dir_all(&internal).unwrap();
+        std::fs::create_dir_all(sd.join("wiiu")).unwrap();
+        std::fs::create_dir_all(sd.join("Wii U")).unwrap();
+        std::fs::create_dir_all(sd.join("NGPC")).unwrap();
+        std::fs::write(sd.join("wiiu/Alpha.wua"), b"a").unwrap();
+        std::fs::write(sd.join("Wii U/Beta.wua"), b"b").unwrap();
+        std::fs::write(sd.join("NGPC/Match.ngc"), b"c").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(sd.join("Wii U"), sd.join("wii-u")).unwrap();
+
+        let cfg = dir.join("es_systems.cfg");
+        std::fs::write(&cfg, es_systems(&[internal.clone(), sd.clone(), sd.clone()])).unwrap();
+        let catalog = crate::library::all_systems(&cfg).unwrap();
+
+        let wiiu_paths: Vec<&std::path::Path> = catalog.iter().filter(|s| s.id == "wiiu").map(|s| s.path.as_path()).collect();
+        assert_eq!(wiiu_paths, vec![sd.join("wiiu").as_path(), sd.join("Wii U").as_path()], "exact folder first, alias second, symlink and duplicate root deduped");
+
+        let ngpc_paths: Vec<&std::path::Path> = catalog.iter().filter(|s| s.id == "ngpc").map(|s| s.path.as_path()).collect();
+        let ngp_paths: Vec<&std::path::Path> = catalog.iter().filter(|s| s.id == "ngp").map(|s| s.path.as_path()).collect();
+        assert_eq!(ngpc_paths, vec![sd.join("NGPC").as_path()]);
+        assert_eq!(ngp_paths, vec![internal.join("ngp").as_path()], "NGPC must not match ngp");
+
+        let shelf = crate::library::load(&cfg).unwrap();
+        let wiiu = shelf.iter().find(|s| s.name == "wiiu").expect("wiiu on shelf");
+        assert_eq!(wiiu.games.len(), 2, "both folders' games merged into one shelf: {:?}", wiiu.games);
     }
 }

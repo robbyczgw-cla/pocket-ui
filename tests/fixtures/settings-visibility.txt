@@ -1,109 +1,108 @@
+[linux/rgdsplus]
+Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Screen & sound | Brightness | Volume | Night light | Lower screen | Menu sounds | Case sounds | Mono audio
+Controls | Buttons | Haptics | Game rumble | LEDs
+Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
+Games | Add games | Box art & downloads | Game check | Import saves | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
+System | Updates | Language | Sleep & power | Battery | Time | Storage | Pocket Sync | Backup & reset | Kids mode | Advanced
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
+System › Advanced | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance | Shelf space | From EmulationStation | RomM | Cartridge mode | Tools
+
+[linux/rp-classic]
+Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Controls | Buttons | Haptics | Game rumble
+Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
+Games | Add games | Box art & downloads | Game check | Import saves | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
+System | Updates | Language | Sleep & power | Battery | Time | Storage | Pocket Sync | Backup & reset | Kids mode | Advanced
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
+System › Advanced | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance & fan | Shelf space | From EmulationStation | RomM | Tools
+
+[linux/rg-arc-d, linux/rg-arc-s, linux/rg-sp, linux/rg34xx, linux/rg35xx-plus, linux/rg35xx-sp]
+Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Controls | Buttons | Haptics | Game rumble
+Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
+Games | Add games | Box art & downloads | Game check | Import saves | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
+System | Updates | Language | Sleep & power | Battery | Time | Storage | Pocket Sync | Backup & reset | Kids mode | Advanced
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
+System › Advanced | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance | Shelf space | From EmulationStation | RomM | Cartridge mode | Tools
+
+[linux/rgrotate]
+Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Controls | Buttons | Haptics | Game rumble
+Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
+Games | Add games | Box art & downloads | Game check | Import saves | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
+System | Updates | Language | Sleep & power | Battery | Time | Storage | Pocket Sync | Backup & reset | Kids mode | Advanced
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
+System › Advanced | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance | Shelf space | From EmulationStation | RomM | Tools
+
+[linux/flip2, linux/flip2-visionox, linux/mini, linux/miniv2, linux/nova, linux/odin2, linux/odin2mini, linux/odin2portal, linux/rp5, linux/rp5-visionox, linux/rp6, linux/unknown]
+Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Controls | Buttons | Haptics | Game rumble | LEDs
+Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
+Games | Add games | Box art & downloads | Game check | Import saves | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
+System | Updates | Language | Sleep & power | Battery | Time | Storage | Pocket Sync | Backup & reset | Kids mode | Advanced
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
+System › Advanced | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance & fan | Shelf space | From EmulationStation | RomM | Tools
+
+[linux/miniloong, linux/rg-vita-pro, linux/rg34xx-sp, linux/rg353m, linux/rg353p, linux/rg353ps, linux/rg353v, linux/rg353vs, linux/rg35xx-h, linux/rg35xx-pro, linux/rg40xx-h, linux/rg40xx-v, linux/rg503, linux/rgb10max3, linux/rgb20-pro, linux/rgb20sx, linux/rgb30, linux/rgcubexx, linux/x55]
+Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Controls | Buttons | Haptics | Game rumble | LEDs
+Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
+Games | Add games | Box art & downloads | Game check | Import saves | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
+System | Updates | Language | Sleep & power | Battery | Time | Storage | Pocket Sync | Backup & reset | Kids mode | Advanced
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
+System › Advanced | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance | Shelf space | From EmulationStation | RomM | Cartridge mode | Tools
+
+[linux/rg556]
+Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Screen & sound | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Controls | Buttons | Haptics | Game rumble | LEDs
+Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
+Games | Add games | Box art & downloads | Game check | Import saves | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
+System | Updates | Language | Sleep & power | Battery | Time | Storage | Pocket Sync | Backup & reset | Kids mode | Advanced
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
+System › Advanced | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance & fan | Shelf space | From EmulationStation | RomM | Tools
+
+[linux/eeclone, linux/g350, linux/r36s, linux/rg28xx, linux/rg35xx-2024, linux/rgb10x, linux/rgb20s]
+Connections | Wi-Fi | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Controls | Buttons | Haptics | Game rumble
+Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
+Games | Add games | Box art & downloads | Game check | Import saves | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
+System | Updates | Language | Sleep & power | Battery | Time | Storage | Pocket Sync | Backup & reset | Kids mode | Advanced
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
+System › Advanced | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance | Shelf space | From EmulationStation | RomM | Cartridge mode | Tools
+
+[linux/rk2023]
+Connections | Wi-Fi | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
+Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Controls | Buttons | Haptics | Game rumble | LEDs
+Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
+Games | Add games | Box art & downloads | Game check | Import saves | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
+System | Updates | Language | Sleep & power | Battery | Time | Storage | Pocket Sync | Backup & reset | Kids mode | Advanced
+Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
+System › Advanced | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance | Shelf space | From EmulationStation | RomM | Tools
+
 [android/flip2, android/mini, android/miniv2, android/nova, android/odin2, android/odin2mini, android/odin2portal, android/rg556, android/rgdsplus, android/rgrotate, android/rp-classic, android/rp5, android/rp6, android/unknown]
-Connections | Pocket Sync
 Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
 Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio
 Controls | Buttons | Game rumble
 Playing | Remind me where I was | Screen frames | RetroAchievements
 Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots | Ports & apps
-System | Updates | Language | Home app | Storage | Save backup | Advanced
+System | Updates | Language | Home app | Android extras | Storage | Save backup | Pocket Sync | Advanced
 Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | Licences | About
-System › Advanced | Console boot screen | Shelf space | RomM | Android extras | Run in background
-
-[linux/rgdsplus]
-Connections | Wi-Fi | Bluetooth | Pocket Sync
-Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Lower screen | Menu sounds | Case sounds | Mono audio
-Controls | Buttons | Haptics | Game rumble | LEDs
-Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
-Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
-System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
-System › Advanced | Tailscale | Remote access (SSH) | Sync | Web companion | PC streaming | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance | Shelf space | From EmulationStation | RomM | Cartridge mode | Tools
-
-[linux/rp-classic]
-Connections | Wi-Fi | Bluetooth | Pocket Sync
-Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
-Controls | Buttons | Haptics | Game rumble
-Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
-Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
-System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
-System › Advanced | Tailscale | Remote access (SSH) | Sync | Web companion | PC streaming | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance & fan | Shelf space | From EmulationStation | RomM | Tools
-
-[linux/rg-arc-d, linux/rg-arc-s, linux/rg-sp, linux/rg34xx, linux/rg35xx-plus, linux/rg35xx-sp]
-Connections | Wi-Fi | Bluetooth | Pocket Sync
-Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
-Controls | Buttons | Haptics | Game rumble
-Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
-Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
-System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
-System › Advanced | Tailscale | Remote access (SSH) | Sync | Web companion | PC streaming | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance | Shelf space | From EmulationStation | RomM | Cartridge mode | Tools
-
-[linux/rgrotate]
-Connections | Wi-Fi | Bluetooth | Pocket Sync
-Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
-Controls | Buttons | Haptics | Game rumble
-Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
-Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
-System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
-System › Advanced | Tailscale | Remote access (SSH) | Sync | Web companion | PC streaming | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance | Shelf space | From EmulationStation | RomM | Tools
-
-[linux/flip2, linux/flip2-visionox, linux/mini, linux/miniv2, linux/nova, linux/odin2, linux/odin2mini, linux/odin2portal, linux/rp5, linux/rp5-visionox, linux/rp6, linux/unknown]
-Connections | Wi-Fi | Bluetooth | Pocket Sync
-Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
-Controls | Buttons | Haptics | Game rumble | LEDs
-Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
-Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
-System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
-System › Advanced | Tailscale | Remote access (SSH) | Sync | Web companion | PC streaming | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance & fan | Shelf space | From EmulationStation | RomM | Tools
-
-[linux/miniloong, linux/rg-vita-pro, linux/rg34xx-sp, linux/rg353m, linux/rg353p, linux/rg353ps, linux/rg353v, linux/rg353vs, linux/rg35xx-h, linux/rg35xx-pro, linux/rg40xx-h, linux/rg40xx-v, linux/rg503, linux/rgb10max3, linux/rgb20-pro, linux/rgb20sx, linux/rgb30, linux/rgcubexx, linux/x55]
-Connections | Wi-Fi | Bluetooth | Pocket Sync
-Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
-Controls | Buttons | Haptics | Game rumble | LEDs
-Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
-Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
-System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
-System › Advanced | Tailscale | Remote access (SSH) | Sync | Web companion | PC streaming | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance | Shelf space | From EmulationStation | RomM | Cartridge mode | Tools
-
-[linux/rg556]
-Connections | Wi-Fi | Bluetooth | Pocket Sync
-Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Volume | Night light | Menu sounds | Case sounds | Mono audio
-Controls | Buttons | Haptics | Game rumble | LEDs
-Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
-Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
-System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
-System › Advanced | Tailscale | Remote access (SSH) | Sync | Web companion | PC streaming | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance & fan | Shelf space | From EmulationStation | RomM | Tools
-
-[linux/eeclone, linux/g350, linux/r36s, linux/rg28xx, linux/rg35xx-2024, linux/rgb10x, linux/rgb20s]
-Connections | Wi-Fi | Pocket Sync
-Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
-Controls | Buttons | Haptics | Game rumble
-Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
-Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
-System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
-System › Advanced | Tailscale | Remote access (SSH) | Sync | Web companion | PC streaming | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance | Shelf space | From EmulationStation | RomM | Cartridge mode | Tools
-
-[linux/rk2023]
-Connections | Wi-Fi | Pocket Sync
-Look | Layout | Appearance | Theme | Style | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
-Controls | Buttons | Haptics | Game rumble | LEDs
-Playing | On start | Continue where I quit | Remind me where I was | Screen frames | RetroAchievements
-Games | Add games | Box art & downloads | Game check | Emulators | Systems on the shelf | Curator | Photos of big moments | Screenshots
-System | Updates | Language | Sleep & power | Battery | Time | Storage | Backup & reset | Kids mode | Advanced
-Help & tools | Shortcuts | Manual | Tour | How you like to play | First-start setup | Report a problem | About
-System › Advanced | Tailscale | Remote access (SSH) | Sync | Web companion | PC streaming | Screen colour | Controller setup | Test buttons | Console boot screen | Over the game | Zoom in the pause menu | Performance | Shelf space | From EmulationStation | RomM | Tools
+System › Advanced | Console boot screen | Shelf space | RomM | Run in background

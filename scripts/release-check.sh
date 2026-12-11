@@ -41,6 +41,7 @@ if [ -n "$TEXT_ONLY" ]; then
     [ -n "$VOLUME_SHA" ] || { echo "RELEASE CHECK: FAILED (the receipt names no verified volume binary)"; exit 1; }
 fi
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
+export POCKETUI_FULL_MATRIX=${POCKETUI_FULL_MATRIX:-1}
 BUDGET_BIN=${POCKET_STORAGE_BIN_DIR:-}
 if [ -z "$BUDGET_BIN" ]; then
     for d in target/aarch64-unknown-linux-gnu*/release; do [ -s "$d/pocket-ui" ] && BUDGET_BIN=$d; done

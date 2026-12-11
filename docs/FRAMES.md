@@ -1,12 +1,12 @@
 # Screen frames and the live picture preview
 
 ## Screen frame (Options → Picture → Screen frame)
-- **None / Auto / Console / Picture first / Ambient / DMG / GB Pocket / GBC / GBA / GBA SP / DS / PSP / CRT / Studio monitor /
-  Portable TV / Woodgrain / Arcade / Glow** (values `none auto console picture-first ambient brick pocket shell wide clamshell twin
+- **None / Auto / Console / Ambient / DMG / GB Pocket / GBC / GBA / GBA SP / DS / PSP / CRT / Studio monitor /
+  Portable TV / Woodgrain / Arcade / Glow** (values `none auto console ambient brick pocket shell wide clamshell twin
   gloss crt studio portable-tv woodgrain arcade glow`; the values are the old internal names, so saved settings
-  stay valid: only the names on screen changed, 2026-11-03). Swan, Watch and Goggles left the list, with their
-  finish rows: Auto still draws them (`bezel::style_for`), and a saved `swan`, `watch` or `goggles` reads as
-  `auto` (`options::current_value`, `FrameMode::parse`). Every frame but None is drawn behind the picture whenever the picture leaves room around
+  stay valid). Swan, Watch, Goggles and Picture first left the list: Auto still draws Swan, Watch and Goggles for
+  their consoles (`bezel::style_for`), and a saved `swan`, `watch`, `goggles` or `picture-first` reads as
+  `auto` (`options::current_value`, `FrameMode::parse`, `option_table::android_reading`). Every frame but None is drawn behind the picture whenever the picture leaves room around
   it: Integer (`native`), Integer smaller (`integer-smaller`) and Aspect scaling. Fullscreen and Aspect
   screen fill the panel and never get a frame, so stretching to the full screen stays one setting away.
 - Sub-choices appear under the frame only while they mean something (`Setting::shown_when`,
@@ -35,11 +35,11 @@
   85 % as tall as the Aspect one on this screen (GBA on 640×480, Master System on 1240×1080). Below every saved choice and below
   `console_default`; a frame in use keeps Integer, so frames keep their border. Linux only; Android's player keeps its own.
 
-## Console and Picture first (`src/frames_v2.rs`)
+## Console (`src/frames_v2.rs`)
 Our own look-alike of the console a game ran on, with the console's name printed in Barlow Condensed (no logos, no
-lettering styles, no exact outlines). Both are offered for every console; the design comes from the system
+lettering styles, no exact outlines). Offered for every console; the design comes from the system
 (`frames_v2::design`): Game Boy family (`gb`, `gbc`; **Game Boy model**, key `frame_gb`: `auto`, `dmg`, `pocket`,
-`color`, shown under Console and applied to both; `auto` draws the original for `gb` and the Color for `gbc`),
+`color`, shown under Console; `auto` draws the original for `gb` and the Color for `gbc`),
 Game Boy Advance, PSP, DS (two stacked screens; other layouts get the generic handheld), a generic handheld for the
 other handhelds (`frames_v2::HANDHELDS`), and a CRT TV for everything else, named from `frames_v2::HOME` (or the shelf's
 short name for a console that table lacks).
@@ -53,24 +53,17 @@ short name for a console that table lacks).
   `smart_scale::ENOUGH` (85 %, the threshold of Screen scaling's start value) of the largest picture the window holds, else at that largest size. One whole step more is
   taken when it only eats into the body round the glass, never into the glass or the name below it
   (`frames_v2::glass_room`): the glass always shows whole (test `the_console_glass_stays_on_every_screen`). Screen scaling still
-  counts: Aspect is always the largest picture, Integer smaller one whole step below. Unlike the other frames, Console and
-  Picture first don't hold Screen scaling's start value at Integer (`smart_scale::WINDOW_FRAMES`, `frame_keeps_integer`).
-- **Picture first** leaves the picture where Screen scaling puts it and fills the strips around it: the console's body
-  colour with a dark gap and a lit edge round the picture, the name in the largest strip (the short name where the long
-  one would be small, none where even that is under 9 px; dark or light letters, whichever has more contrast with the
-  body), the power light where the strip below has room and a POWER label beside it where that label is at least 12 px,
-  and for home consoles a slot with vents along the top strip (a lid's seam and its button for the disc consoles,
-  `frames_v2::DISC`), two controller ports and two switches along the bottom one, and a column of vents high up in side
-  strips that are wide enough.
+  counts: Aspect is always the largest picture, Integer smaller one whole step below. Unlike the other frames, Console
+  doesn't hold Screen scaling's start value at Integer (`smart_scale::WINDOW_FRAMES`, `frame_keeps_integer`).
 - `frames_v2::plan` gives the labels and the light as numbers, the same the painter uses: tests check on six screens
   (640x480, 720x720, 1024x768, 1280x720, 1920x1080, 1240x1080) that no label leaves the screen or touches the picture,
   and that the Console frame covers every pixel but the picture's. The DS's hinge between the screens is an inlay, as
   in the Twin frame. `timing_frames_v2_draw_time` (ignored, run by hand) prints the drawing time per design and screen.
-- They take longer to draw than the other frames, so pocket-core keeps drawing them on the thread after the start too
+- Console takes longer to draw than the other frames, so pocket-core keeps drawing it on the thread after the start too
   (`Renderer::set_frame_async` stays on): a game that changes its picture size shows black around the picture for a
-  moment instead of pausing. At a game's start the first frame never waits for them either
+  moment instead of pausing. At a game's start the first frame never waits for it either
   (`bezel::tests::a_console_frame_never_holds_up_the_first_frame`). The software picture (no GPU) draws no frame but places the picture the same way. Android's
-  player has no choice for them: a saved `console` or `picture-first` draws as Auto there (`option_table::android_reading`).
+  built-in player offers Console and `frame_gb` as well, and maps a legacy saved `picture-first` to `auto` (`option_table::android_reading`).
 
 ## Integer, smaller
 Integer scaling at GBA 5× leaves 20 px left and right; a frame gets 16 of them. **Integer, smaller**

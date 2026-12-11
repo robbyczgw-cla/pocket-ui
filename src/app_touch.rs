@@ -39,7 +39,7 @@ impl App {
 
     /// A touch that did nothing on purpose: one log line for the first of a spell (`touch::IgnoreLog`), so that a report
     /// of "touch didn't work" shows whether the touch screen was read and why the touch was dropped.
-    fn touch_ignored(&mut self, why: touch::Ignored) {
+    pub(crate) fn touch_ignored(&mut self, why: touch::Ignored) {
         self.touch_rec.reset();
         if let Some(line) = self.ignore_log.ignored(why) {
             println!("{line}");
@@ -53,7 +53,7 @@ impl App {
         }
         // Two screens: the touch screen lies on the lower one; a tap there never reaches the shelf, quick settings or a
         // menu above. The console deck takes it (`second_touch`: the card, Continue), as a button would.
-        if pocket_ui::second_screen::Panels::current().is_some() || self.second.is_some() {
+        if self.touch_on_lower_screen() {
             match self.second_touch(el, ev) {
                 Some(why) => self.touch_ignored(why),
                 None => self.ignore_log.accepted(),

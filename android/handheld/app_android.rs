@@ -20,6 +20,7 @@ use winit::platform::android::EventLoopBuilderExtAndroid;
 #[path = "../player/src/ra_replay.rs"]
 mod ra_replay;
 
+static ANDROID_MAIN_GUARD: pocket_ui::android_handheld::MainEntryGuard = pocket_ui::android_handheld::MainEntryGuard::new();
 static ANDROID: Mutex<Option<AndroidApp>> = Mutex::new(None);
 static PROXY: Mutex<Option<EventLoopProxy<UserEvent>>> = Mutex::new(None);
 /// The game the player has: when it started, its file and system. Taken when the Activity comes back.
@@ -48,6 +49,10 @@ fn bridge(name: &str, args: &[&str]) -> String {
 #[no_mangle]
 fn android_main(app: AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_tag("PocketHandheld").with_max_level(log::LevelFilter::Info));
+    if !ANDROID_MAIN_GUARD.try_enter() {
+        log::warn!("android_main: duplicate entry in running :handheld process; returning without starting a second EventLoop");
+        return;
+    }
     stdio_to_log();
     // SAFETY: both pointers come from the live NativeActivity that is calling us.
     if let Err(e) = unsafe { pocket_ui::platform::android::initialize(app.vm_as_ptr().cast(), app.activity_as_ptr().cast()) } {
@@ -475,13 +480,6 @@ fn refresh_picked(data: &Path, scan: Scan) -> bool {
 /// reads the folder once it is back in front (`android_read_folders_again`).
 pub(crate) fn pick_folder() {
     bridge("chooseFolderAt", &[""]);
-}
-
-/// How many folders were picked with Android's folder picker, and how many of them are read through Android.
-pub(crate) fn picked_folders() -> (usize, usize) {
-    let data = std::env::var_os("POCKETUI_DATA").map(PathBuf::from).unwrap_or_default();
-    let index = pocket_ui::android_handheld::picked::Index::load(&data);
-    (index.folders.len(), index.folders.iter().filter(|f| f.documents).count())
 }
 
 /// The app's files folder, whose `bios` holds the player's own BIOS copies (`BiosFiles.java`).
@@ -1095,11 +1093,12 @@ pub(crate) fn paint_took(took: Duration, st: pocket_ui::frame::Stages, painter: 
     }
 }
 
-/// From the Activity's Back (a gesture or a Back key): B, as on the pad.
+/// From the Activity's Back (a gesture or a Back key): Back closes overlays, menus and sub-shelves like B,
+/// and opens Quick settings when already on the top-level Home shelf (`App::resolve_android_back`).
 fn back() -> bool {
     let Some(proxy) = PROXY.lock().unwrap_or_else(|p| p.into_inner()).clone() else { return false };
-    let ok = proxy.send_event(UserEvent::Pad(PadEvent::Button { source: 0, button: CANCEL, pressed: true })).is_ok();
-    ok && proxy.send_event(UserEvent::Pad(PadEvent::Button { source: 0, button: CANCEL, pressed: false })).is_ok()
+    let ok = proxy.send_event(UserEvent::Pad(PadEvent::Button { source: 0, button: Button::Back, pressed: true })).is_ok();
+    ok && proxy.send_event(UserEvent::Pad(PadEvent::Button { source: 0, button: Button::Back, pressed: false })).is_ok()
 }
 
 #[no_mangle]
@@ -1316,6 +1315,7 @@ impl App {
         self.window = None;
         // A button held as the view went (a start, Home): its repeat ends, the next press is a press.
         self.held = None;
+        self.back_as_mode = false;
         // Home or the screen off during the start's scene: no game comes up behind the player's back, and no play time
         // counts while away. The shelf is there again on the way back.
         // Also a start the scene let go that the Activity hasn't handed to Android yet (its runnable still queued): it would
@@ -1365,6 +1365,8 @@ impl App {
             self.request_redraw();
         }
         *PROXY.lock().unwrap_or_else(|p| p.into_inner()) = Some(self.proxy.clone());
+        // The second display's notes reach the loop, and the list Java sent as the Activity started is read now.
+        self.android_second_listen();
         // Back from Home or a dark screen: a look soon when the last is an hour old, and a version found meanwhile is said
         // now that it can be seen (`app_update_hint`).
         self.update_hint_front(std::time::Instant::now());

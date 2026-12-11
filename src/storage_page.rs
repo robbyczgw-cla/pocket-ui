@@ -136,6 +136,8 @@ pub struct StoragePage {
     pub hidden: Vec<HiddenGame>,
     /// What the card check found; None until it is in ("…").
     pub health: Option<Health>,
+    /// Android profile: only Hidden games is shown, so the page opens straight into View::Hidden.
+    android: bool,
     played: Vec<Played>,
     now: u64,
     roots: Roots,
@@ -146,10 +148,14 @@ pub struct StoragePage {
 impl StoragePage {
     /// `played`: the recent games (their states count as played); `now`: Unix seconds.
     pub fn new(roots: Roots, played: Vec<Played>, hidden: Vec<HiddenGame>, now: u64) -> StoragePage {
+        Self::new_for(roots, played, hidden, now, crate::device::android_profile())
+    }
+
+    pub fn new_for(roots: Roots, played: Vec<Played>, hidden: Vec<HiddenGame>, now: u64, android: bool) -> StoragePage {
         StoragePage {
             usage: None,
             measuring: false,
-            view: View::Main,
+            view: if android { View::Hidden } else { View::Main },
             sel: 0,
             sub_sel: 0,
             months: storage::DEFAULT_MONTHS,
@@ -158,6 +164,7 @@ impl StoragePage {
             message: None,
             hidden,
             health: None,
+            android,
             played,
             now,
             roots,
@@ -168,9 +175,8 @@ impl StoragePage {
     /// The rows of the main list.
     pub fn rows(&self) -> &'static [Row] {
         // Android's handheld view: Android owns the storage and its clean-ups; the page keeps what only pocket-ui knows, the
-        // games hidden from the shelf (Hide from the shelf on a card says "Storage brings it back"; until 0.8.3 a hidden game
-        // could never come back there).
-        if crate::device::android_profile() { &ANDROID_ROWS } else { &ROWS }
+        // games hidden from the shelf.
+        if self.android { &ANDROID_ROWS } else { &ROWS }
     }
 
     pub fn row(&self) -> Row {
@@ -292,6 +298,9 @@ impl StoragePage {
         let n = self.sub_len();
         match b {
             b if b == cancel => {
+                if self.android && self.view == View::Hidden {
+                    return Action::Close;
+                }
                 self.view = View::Main;
                 self.message = None;
             }
@@ -817,11 +826,15 @@ mod android_storage_tests {
     /// Android's handheld view offers Hide from the shelf on a game's card ("Storage brings it back"), but hid the Storage
     /// page until 0.8.3: a hidden game could never come back there. The page is shown with Hidden games, and only that.
     #[test]
-    fn android_s_handheld_view_can_bring_hidden_games_back() {
+    fn android_s_handheld_view_opens_hidden_games_directly_and_closes_on_back() {
+        use super::{Action, StoragePage, View};
         assert!(!crate::device::ANDROID_HIDES.contains(&"storage"), "Settings › System › Storage is shown on Android");
         assert_eq!(super::ANDROID_ROWS, [super::Row::Hidden]);
-        let src = include_str!("storage_page.rs");
-        assert!(src.contains("if crate::device::android_profile() { &ANDROID_ROWS } else { &ROWS }"));
+        let roots = crate::storage::Roots { roms: "/r".into(), data: "/d".into(), backups: "/b".into(), history: "/h".into() };
+        let hidden = vec![super::HiddenGame { name: "Demo".into(), system: "GBA".into(), path: "/r/gba/Demo.gba".into(), there: true }];
+        let mut p = StoragePage::new_for(roots, Vec::new(), hidden, crate::storage::now(), true);
+        assert_eq!(p.view, View::Hidden, "Android skips the single-row Storage menu and opens Hidden games directly");
+        assert_eq!(p.press(crate::pad::Button::South, crate::pad::Button::East, crate::pad::Button::South), Action::Close, "Back closes Hidden games directly on Android");
     }
 
     /// Nothing on Android's Storage page names an SD card: Hidden games, its only row, said "Counting…

@@ -66,6 +66,8 @@ impl App {
             shelf_order: self.series.order,
             trophies: pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Trophies),
             seasons: self.seasons.index(),
+            tv_played: pocket_ui::look_settings::tv_played(),
+            lower_screen: self.second_screen_chosen(),
         }
     }
 
@@ -152,6 +154,20 @@ impl App {
         let seasons = pocket_ui::seasons::Mode::from_index(s.seasons);
         if seasons != self.seasons {
             self.set_seasons(seasons);
+        }
+        // As Settings › Look › Cozy extras › Played games on TV does it (`app_cozy_extras`): at once, kept.
+        if s.tv_played != pocket_ui::look_settings::tv_played() {
+            pocket_ui::look_settings::set_tv_played(s.tv_played);
+            self.cabinet.tv.pictures_changed();
+            if s.tv_played == pocket_ui::look_settings::TvPlayed::Saved {
+                self.cabinet.tv.showcase_stop();
+            }
+            settings = true;
+        }
+        // As Settings › Screen & sound › Lower screen does it (`second_screen_toggle`): at once, kept.
+        if s.lower_screen != self.second_screen_chosen() {
+            self.second_screen_toggle();
+            settings = true;
         }
         if settings {
             self.save_settings();

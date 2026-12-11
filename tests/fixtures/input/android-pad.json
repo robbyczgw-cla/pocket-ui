@@ -1,0 +1,174 @@
+{
+  "provenance": "Profile-verified Android KeyEvent keycode table from src/pad.rs (pad::android::button) and android/handheld/app_android.rs (KEYCODE_BUTTON_MODE=110, volume keys 24/25).",
+  "device": "Android Handheld Pad",
+  "expected_keys": [
+    {
+      "keycode": 4,
+      "name": "KEYCODE_BACK",
+      "physical": "SOUTH",
+      "menu_nintendo": "SOUTH",
+      "menu_xbox": "EAST",
+      "retro_mask": 1
+    },
+    {
+      "keycode": 19,
+      "name": "KEYCODE_DPAD_UP",
+      "physical": "UP",
+      "menu_nintendo": "UP",
+      "menu_xbox": "UP",
+      "retro_mask": 16
+    },
+    {
+      "keycode": 20,
+      "name": "KEYCODE_DPAD_DOWN",
+      "physical": "DOWN",
+      "menu_nintendo": "DOWN",
+      "menu_xbox": "DOWN",
+      "retro_mask": 32
+    },
+    {
+      "keycode": 21,
+      "name": "KEYCODE_DPAD_LEFT",
+      "physical": "LEFT",
+      "menu_nintendo": "LEFT",
+      "menu_xbox": "LEFT",
+      "retro_mask": 64
+    },
+    {
+      "keycode": 22,
+      "name": "KEYCODE_DPAD_RIGHT",
+      "physical": "RIGHT",
+      "menu_nintendo": "RIGHT",
+      "menu_xbox": "RIGHT",
+      "retro_mask": 128
+    },
+    {
+      "keycode": 23,
+      "name": "KEYCODE_DPAD_CENTER",
+      "physical": "EAST",
+      "menu_nintendo": "EAST",
+      "menu_xbox": "SOUTH",
+      "retro_mask": 256
+    },
+    {
+      "keycode": 24,
+      "name": "KEYCODE_VOLUME_UP",
+      "physical": "VOL_UP",
+      "menu_nintendo": "VOL_UP",
+      "menu_xbox": "VOL_UP",
+      "retro_mask": 0
+    },
+    {
+      "keycode": 25,
+      "name": "KEYCODE_VOLUME_DOWN",
+      "physical": "VOL_DOWN",
+      "menu_nintendo": "VOL_DOWN",
+      "menu_xbox": "VOL_DOWN",
+      "retro_mask": 0
+    },
+    {
+      "keycode": 96,
+      "name": "KEYCODE_BUTTON_A",
+      "physical": "EAST",
+      "menu_nintendo": "EAST",
+      "menu_xbox": "SOUTH",
+      "retro_mask": 256
+    },
+    {
+      "keycode": 97,
+      "name": "KEYCODE_BUTTON_B",
+      "physical": "SOUTH",
+      "menu_nintendo": "SOUTH",
+      "menu_xbox": "EAST",
+      "retro_mask": 1
+    },
+    {
+      "keycode": 99,
+      "name": "KEYCODE_BUTTON_X",
+      "physical": "NORTH",
+      "menu_nintendo": "NORTH",
+      "menu_xbox": "WEST",
+      "retro_mask": 512
+    },
+    {
+      "keycode": 100,
+      "name": "KEYCODE_BUTTON_Y",
+      "physical": "WEST",
+      "menu_nintendo": "WEST",
+      "menu_xbox": "NORTH",
+      "retro_mask": 2
+    },
+    {
+      "keycode": 102,
+      "name": "KEYCODE_BUTTON_L1",
+      "physical": "L1",
+      "menu_nintendo": "L1",
+      "menu_xbox": "L1",
+      "retro_mask": 1024
+    },
+    {
+      "keycode": 103,
+      "name": "KEYCODE_BUTTON_R1",
+      "physical": "R1",
+      "menu_nintendo": "R1",
+      "menu_xbox": "R1",
+      "retro_mask": 2048
+    },
+    {
+      "keycode": 104,
+      "name": "KEYCODE_BUTTON_L2",
+      "physical": "L2",
+      "menu_nintendo": "L2",
+      "menu_xbox": "L2",
+      "retro_mask": 4096
+    },
+    {
+      "keycode": 105,
+      "name": "KEYCODE_BUTTON_R2",
+      "physical": "R2",
+      "menu_nintendo": "R2",
+      "menu_xbox": "R2",
+      "retro_mask": 8192
+    },
+    {
+      "keycode": 106,
+      "name": "KEYCODE_BUTTON_THUMBL",
+      "physical": "L3",
+      "menu_nintendo": "L3",
+      "menu_xbox": "L3",
+      "retro_mask": 16384
+    },
+    {
+      "keycode": 107,
+      "name": "KEYCODE_BUTTON_THUMBR",
+      "physical": "R3",
+      "menu_nintendo": "R3",
+      "menu_xbox": "R3",
+      "retro_mask": 32768
+    },
+    {
+      "keycode": 108,
+      "name": "KEYCODE_BUTTON_START",
+      "physical": "START",
+      "menu_nintendo": "START",
+      "menu_xbox": "START",
+      "retro_mask": 8
+    },
+    {
+      "keycode": 109,
+      "name": "KEYCODE_BUTTON_SELECT",
+      "physical": "SELECT",
+      "menu_nintendo": "SELECT",
+      "menu_xbox": "SELECT",
+      "retro_mask": 4
+    },
+    {
+      "keycode": 110,
+      "name": "KEYCODE_BUTTON_MODE",
+      "physical": "MODE",
+      "menu_nintendo": "MODE",
+      "menu_xbox": "MODE",
+      "retro_mask": 0
+    }
+  ]
+}

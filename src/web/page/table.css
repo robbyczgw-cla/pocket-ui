@@ -1,0 +1,64 @@
+.table-card {
+  margin-top: 1rem;
+  padding: 1rem;
+  border-radius: var(--r, 10px);
+  background: var(--spine);
+}
+.table-card.table-drop-over {
+  outline: 2px dashed var(--ok);
+  outline-offset: -4px;
+}
+.table-card h2 {
+  margin: 0 0 0.6rem;
+  font-size: 1.25rem;
+}
+.table-note-input {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  padding: 0.65rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--void);
+  color: var(--chalk);
+  resize: vertical;
+}
+.table-manual-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+.table-manual-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  background: #000;
+}
+.table-guide-select {
+  width: 100%;
+  margin-bottom: 0.6rem;
+  padding: 0.45rem;
+  font: inherit;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--void);
+  color: var(--chalk);
+}
+.table-guide-text {
+  margin: 0;
+  padding: 0.75rem;
+  max-height: 60vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88rem;
+  line-height: 1.45;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--void);
+  color: var(--chalk);
+}

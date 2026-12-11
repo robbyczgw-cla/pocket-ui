@@ -133,6 +133,368 @@ fn android_hw_context_teardown_runs_callback_once_before_object_release() {
     hw::reset();
 }
 
+#[test]
+fn android_hw_fbo_resizes_for_3x_resolution_preserving_core_bindings_and_pixels() {
+    use glow::HasContext;
+    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (gl, headless) = match crate::headless_gl::context() {
+        Ok(context) => context,
+        Err(error) if std::env::var_os("POCKET_REQUIRE_GL").is_some() => panic!("no headless GLES: {error}"),
+        Err(error) => { eprintln!("GLES resize test skipped: {error}; POCKET_REQUIRE_GL=1 requires it"); return; }
+    };
+    eprintln!("Android FBO resize through {}", headless.renderer);
+
+    hw::reset();
+    let mut r = Request {
+        kind: 4, reset: None, framebuffer: None, proc_address: None,
+        depth: true, stencil: true, bottom_left: false, major: 3, minor: 0,
+        cache: false, destroy: None, debug: false,
+    };
+    unsafe { assert_eq!(hw::environment(14, (&mut r as *mut Request).cast()), Some(true)); }
+    let fbo_cb = r.framebuffer.expect("framebuffer callback");
+
+    // Start at 2x (1280x960) and grow to 3x Dreamcast (1920x1440).
+    let core = hw::HwContext::create(1280, 960).unwrap().unwrap();
+    let initial_fbo_id = unsafe { fbo_cb() };
+    assert_ne!(initial_fbo_id, 0);
+    assert_eq!(core.size(), (1280, 960));
+
+    // Render an initial 1280x960 frame and keep its Picture across the resize.
+    core.core_current();
+    let fbo = std::num::NonZeroU32::new(initial_fbo_id as u32).map(glow::NativeFramebuffer);
+    unsafe {
+        gl.bind_framebuffer(glow::FRAMEBUFFER, fbo);
+        gl.clear_color(0.0, 0.75, 0.25, 1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
+        assert_eq!(gl.get_error(), glow::NO_ERROR);
+    }
+    assert!(hw::video_refresh(usize::MAX as *const c_void, 1280, 960));
+    let before = core.picture().expect("initial 2x picture");
+    assert_eq!(before.size, (1280, 960));
+    assert_eq!(before.texture_size, (1280, 960));
+    let before_mip = core.picture_for_mipmaps(before).expect("initial mipmap crop");
+    assert_eq!(before_mip.size, (1280, 960));
+
+    // Bind arbitrary core GL state (custom texture, renderbuffer, separate draw/read FBOs, PBO)
+    // to verify resize restores every binding and never trips on a bound PIXEL_UNPACK_BUFFER.
+    let (custom_tex, custom_rb, custom_draw_fbo, custom_read_fbo, custom_pbo) = unsafe {
+        let tex = gl.create_texture().unwrap();
+        let rb = gl.create_renderbuffer().unwrap();
+        let draw_fbo = gl.create_framebuffer().unwrap();
+        let read_fbo = gl.create_framebuffer().unwrap();
+        let pbo = gl.create_buffer().unwrap();
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(rb));
+        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(draw_fbo));
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(read_fbo));
+        gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, Some(pbo));
+        gl.buffer_data_size(glow::PIXEL_UNPACK_BUFFER, 16, glow::STATIC_DRAW);
+        assert_eq!(gl.get_error(), glow::NO_ERROR);
+        (tex, rb, draw_fbo, read_fbo, pbo)
+    };
+
+    // Simulate SET_SYSTEM_AV_INFO growing to 3x (1920x1440) before the next frame renders.
+    core.resize(1920, 1440).expect("resize to 1920x1440");
+    assert_eq!(core.size(), (1920, 1440));
+    assert_eq!(unsafe { fbo_cb() }, initial_fbo_id, "FBO handle stays identical across resize");
+
+    unsafe {
+        assert_eq!(gl.get_error(), glow::NO_ERROR);
+        assert_eq!(gl.get_parameter_i32(glow::TEXTURE_BINDING_2D) as u32, custom_tex.0.get(), "TEXTURE_BINDING_2D preserved");
+        assert_eq!(gl.get_parameter_i32(glow::RENDERBUFFER_BINDING) as u32, custom_rb.0.get(), "RENDERBUFFER_BINDING preserved");
+        assert_eq!(gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING) as u32, custom_draw_fbo.0.get(), "DRAW_FRAMEBUFFER_BINDING preserved");
+        assert_eq!(gl.get_parameter_i32(glow::READ_FRAMEBUFFER_BINDING) as u32, custom_read_fbo.0.get(), "READ_FRAMEBUFFER_BINDING preserved");
+        assert_eq!(gl.get_parameter_i32(glow::PIXEL_UNPACK_BUFFER_BINDING) as u32, custom_pbo.0.get(), "PIXEL_UNPACK_BUFFER_BINDING preserved");
+    }
+
+    // Previously delivered held Picture stays readable until the next frame replaces it.
+    let held_before = core.capture(before);
+    assert_eq!((held_before.width, held_before.height), (1280, 960));
+    let held_rgb = held_before.to_rgb();
+    assert!(held_rgb[0] <= 1 && held_rgb[1].abs_diff(191) <= 1 && held_rgb[2].abs_diff(64) <= 1);
+
+    // Core renders a 1920x1440 frame into the same FBO with a distinct corner pattern past 1280x960.
+    let draw_3x_frame = |corner: [f32; 3]| unsafe {
+        gl.bind_framebuffer(glow::FRAMEBUFFER, fbo);
+        gl.disable(glow::SCISSOR_TEST);
+        gl.clear_color(0.0, 0.0, 0.5, 1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
+        gl.enable(glow::SCISSOR_TEST);
+        gl.scissor(1500, 1100, 420, 340);
+        gl.clear_color(corner[0], corner[1], corner[2], 1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT);
+        gl.disable(glow::SCISSOR_TEST);
+        assert_eq!(gl.get_error(), glow::NO_ERROR);
+    };
+    let pixel_at = |rgb: &[u8], w: usize, x: usize, y: usize| -> [u8; 3] {
+        let i = (y * w + x) * 3;
+        [rgb[i], rgb[i + 1], rgb[i + 2]]
+    };
+
+    // Exercise both shared GPU copy path and CPU capture fallback at 1920x1440.
+    for (shared, corner, expected) in [
+        (true, [1.0, 0.5, 0.25], [255u8, 128u8, 64u8]),
+        (false, [0.25, 1.0, 0.5], [64u8, 255u8, 128u8]),
+    ] {
+        if !shared {
+            core.use_cpu_capture();
+        }
+        draw_3x_frame(corner);
+        // Leave custom PBO/texture/FBO bindings active to verify picture() handles them cleanly too.
+        unsafe {
+            gl.bind_texture(glow::TEXTURE_2D, Some(custom_tex));
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(custom_draw_fbo));
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(custom_read_fbo));
+            gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, Some(custom_pbo));
+        }
+        assert!(hw::video_refresh(usize::MAX as *const c_void, 1920, 1440));
+        let pic = core.picture().expect("3x 1920x1440 picture must be delivered");
+        assert_eq!(pic.size, (1920, 1440));
+        assert_eq!(pic.texture_size, (1920, 1440));
+        if shared {
+            let mip = core.picture_for_mipmaps(pic).expect("3x mipmap crop");
+            assert_eq!(mip.size, (1920, 1440));
+            assert_eq!(mip.texture_size, (1920, 1440));
+        }
+        unsafe {
+            assert_eq!(gl.get_parameter_i32(glow::TEXTURE_BINDING_2D) as u32, custom_tex.0.get());
+            assert_eq!(gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING) as u32, custom_draw_fbo.0.get());
+            assert_eq!(gl.get_parameter_i32(glow::READ_FRAMEBUFFER_BINDING) as u32, custom_read_fbo.0.get());
+            assert_eq!(gl.get_parameter_i32(glow::PIXEL_UNPACK_BUFFER_BINDING) as u32, custom_pbo.0.get());
+            assert_eq!(gl.get_error(), glow::NO_ERROR);
+        }
+        let frame = core.capture(pic);
+        assert_eq!((frame.width, frame.height), (1920, 1440));
+        let rgb = frame.to_rgb();
+        let bg = pixel_at(&rgb, 1920, 16, 16);
+        let far = pixel_at(&rgb, 1920, 1700, 1250);
+        assert!(bg[0] <= 1 && bg[1] <= 1 && bg[2].abs_diff(128) <= 1, "shared={shared}: background pixel {bg:?}");
+        assert!(
+            far[0].abs_diff(expected[0]) <= 1 && far[1].abs_diff(expected[1]) <= 1 && far[2].abs_diff(expected[2]) <= 1,
+            "shared={shared}: corner pixel past 1280x960 got {far:?}, expected {expected:?}"
+        );
+    }
+
+    // Oversize requests past 4096 are cleanly rejected without modifying FBO size or leaking errors.
+    assert!(core.resize(4097, 1440).is_err());
+    assert!(core.resize(1920, 5000).is_err());
+    assert_eq!(core.size(), (1920, 1440));
+    assert!(hw::video_refresh(usize::MAX as *const c_void, 5000, 5000));
+    assert!(core.picture().is_none());
+    assert_eq!(core.size(), (1920, 1440));
+    assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
+
+    unsafe {
+        gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        gl.delete_buffer(custom_pbo);
+        gl.delete_framebuffer(custom_draw_fbo);
+        gl.delete_framebuffer(custom_read_fbo);
+        gl.delete_renderbuffer(custom_rb);
+        gl.delete_texture(custom_tex);
+    }
+    drop(core);
+    hw::reset();
+}
+
+#[test]
+fn android_hw_picture_auto_grows_fbo_when_core_raises_resolution_without_av_info() {
+    use glow::HasContext;
+    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (gl, _headless) = match crate::headless_gl::context() {
+        Ok(context) => context,
+        Err(error) if std::env::var_os("POCKET_REQUIRE_GL").is_some() => panic!("no headless GLES: {error}"),
+        Err(_) => return,
+    };
+
+    hw::reset();
+    let mut r = Request {
+        kind: 4, reset: None, framebuffer: None, proc_address: None,
+        depth: true, stencil: false, bottom_left: false, major: 3, minor: 0,
+        cache: false, destroy: None, debug: false,
+    };
+    unsafe { assert_eq!(hw::environment(14, (&mut r as *mut Request).cast()), Some(true)); }
+    let fbo_id = r.framebuffer.expect("framebuffer callback");
+
+    let core = hw::HwContext::create(640, 480).unwrap().unwrap();
+    let handle = unsafe { fbo_id() };
+    assert_eq!(core.size(), (640, 480));
+
+    // Core suddenly delivers 1920x1440 without prior SET_SYSTEM_AV_INFO:
+    // the oversized transition frame grows the FBO for subsequent frames instead of freezing forever.
+    assert!(hw::video_refresh(usize::MAX as *const c_void, 1920, 1440));
+    assert!(core.picture().is_none(), "transition frame rendered into old FBO is skipped");
+    assert_eq!(core.size(), (1920, 1440), "FBO grew automatically to match incoming frame");
+    assert_eq!(unsafe { fbo_id() }, handle, "FBO handle remains unchanged");
+
+    // Next frame renders into the resized FBO and is delivered with full 1920x1440 pixels.
+    core.core_current();
+    unsafe {
+        let fbo = std::num::NonZeroU32::new(handle as u32).map(glow::NativeFramebuffer);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, fbo);
+        gl.clear_color(0.0, 0.0, 0.0, 1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+        gl.enable(glow::SCISSOR_TEST);
+        gl.scissor(1600, 1200, 200, 200);
+        gl.clear_color(0.5, 0.25, 1.0, 1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT);
+        gl.disable(glow::SCISSOR_TEST);
+        assert_eq!(gl.get_error(), glow::NO_ERROR);
+    }
+    assert!(hw::video_refresh(usize::MAX as *const c_void, 1920, 1440));
+    let pic = core.picture().expect("next 1920x1440 frame arrives after auto-resize");
+    assert_eq!(pic.size, (1920, 1440));
+    assert_eq!(pic.texture_size, (1920, 1440));
+    let frame = core.capture(pic);
+    let rgb = frame.to_rgb();
+    let idx = (1300 * 1920 + 1700) * 3;
+    assert!(
+        rgb[idx].abs_diff(128) <= 1 && rgb[idx + 1].abs_diff(64) <= 1 && rgb[idx + 2] >= 254,
+        "pixel at (1700, 1300) got {:?}",
+        &rgb[idx..idx + 3]
+    );
+    drop(core);
+    hw::reset();
+}
+
+#[test]
+fn android_hw_resize_marks_context_broken_when_rollback_fails() {
+    use glow::HasContext;
+    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let (gl, _headless) = match crate::headless_gl::context() {
+        Ok(context) => context,
+        Err(error) if std::env::var_os("POCKET_REQUIRE_GL").is_some() => panic!("no headless GLES: {error}"),
+        Err(error) => { eprintln!("GLES rollback test skipped: {error}; POCKET_REQUIRE_GL=1 requires it"); return; }
+    };
+
+    hw::reset();
+    let mut r = Request {
+        kind: 4, reset: None, framebuffer: None, proc_address: None,
+        depth: true, stencil: true, bottom_left: false, major: 3, minor: 0,
+        cache: false, destroy: None, debug: false,
+    };
+    unsafe { assert_eq!(hw::environment(14, (&mut r as *mut Request).cast()), Some(true)); }
+    let fbo_cb = r.framebuffer.expect("framebuffer callback");
+
+    let core = hw::HwContext::create(640, 480).unwrap().unwrap();
+    let initial_fbo_id = unsafe { fbo_cb() };
+    assert_ne!(initial_fbo_id, 0);
+    assert!(!core.is_broken());
+    assert!(core.fbo().is_some());
+    assert_eq!(core.size(), (640, 480));
+
+    // 1. Target allocation fails, rollback to 640x480 succeeds: FBO stays usable at previous size.
+    let mut attempts = Vec::new();
+    let res = core.resize_with_allocator(1280, 960, |size| {
+        attempts.push(size);
+        if size == (1280, 960) {
+            // Exercise real GL error rejection in allocate_storage by exceeding driver max dimension by 1.
+            let max_tex = unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) }.max(4096) as u32;
+            let max_rb = unsafe { gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE) }.max(4096) as u32;
+            let too_wide = max_tex.max(max_rb) + 1;
+            let oversized = unsafe { core.allocate_storage_for_test((too_wide, 64)) };
+            assert!(oversized.is_err(), "oversized GL attachment allocation ({too_wide}x64) must fail");
+            oversized
+        } else {
+            unsafe { core.allocate_storage_for_test(size) }
+        }
+    });
+    assert!(res.is_err(), "failed growth must return an error");
+    assert_eq!(attempts, vec![(1280, 960), (640, 480)], "rollback restores previous size");
+    assert!(!core.is_broken(), "successful rollback keeps context valid");
+    assert_eq!(core.size(), (640, 480));
+    assert!(core.fbo().is_some());
+    assert_eq!(unsafe { fbo_cb() }, initial_fbo_id);
+
+    // A frame at the restored 640x480 size still renders and captures cleanly.
+    core.core_current();
+    let fbo = std::num::NonZeroU32::new(initial_fbo_id as u32).map(glow::NativeFramebuffer);
+    unsafe {
+        gl.bind_framebuffer(glow::FRAMEBUFFER, fbo);
+        gl.clear_color(0.5, 0.25, 0.75, 1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT);
+        assert_eq!(gl.get_error(), glow::NO_ERROR);
+    }
+    assert!(hw::video_refresh(usize::MAX as *const c_void, 640, 480));
+    let recovered = core.picture().expect("restored FBO still delivers frames");
+    let frame = core.capture(recovered);
+    let rgb = frame.to_rgb();
+    assert!(rgb[0].abs_diff(128) <= 1 && rgb[1].abs_diff(64) <= 1 && rgb[2].abs_diff(191) <= 1);
+
+    // 2. Target allocation fails AND rollback also fails (incomplete FBO):
+    //    context MUST be marked broken, size cleared to (0, 0), fbo() None, libretro callback 0,
+    //    and subsequent picture() / resize() calls must refuse to use the incomplete FBO.
+    let mut failed_attempts = Vec::new();
+    let err = core
+        .resize_with_allocator(1920, 1440, |size| {
+            failed_attempts.push(size);
+            // Leave the real FBO incomplete by detaching both colour and depth-stencil attachments
+            // (a depth-only FBO is still complete in GLES 3.0), simulating failed attachment recovery.
+            unsafe {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, fbo);
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, None, 0);
+                gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_STENCIL_ATTACHMENT, glow::RENDERBUFFER, None);
+                let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+                assert_ne!(status, glow::FRAMEBUFFER_COMPLETE);
+            }
+            Err(format!("Incomplete resized core framebuffer for {}x{}", size.0, size.1))
+        })
+        .expect_err("failed resize + failed rollback must return Err");
+    assert!(err.contains("rollback"), "error must report failed rollback: {err}");
+    assert_eq!(failed_attempts, vec![(1920, 1440), (640, 480)]);
+    assert!(core.is_broken(), "failed rollback must mark HwContext broken");
+    assert_eq!(core.size(), (0, 0), "broken HwContext must clear size to (0, 0)");
+    assert!(core.fbo().is_none(), "broken HwContext must not expose an incomplete FBO");
+    assert_eq!(unsafe { fbo_cb() }, 0, "libretro framebuffer callback must not return incomplete FBO");
+
+    assert!(hw::video_refresh(usize::MAX as *const c_void, 640, 480));
+    assert!(core.picture().is_none(), "broken HwContext must not deliver pictures from incomplete FBO");
+    assert!(core.resize(640, 480).is_err(), "subsequent resize on broken HwContext must stay rejected");
+    assert!(core.is_broken());
+    assert_eq!(core.size(), (0, 0));
+    assert!(core.fbo().is_none());
+
+    drop(core);
+    assert_eq!(unsafe { gl.get_error() }, glow::NO_ERROR);
+    hw::reset();
+}
+
+#[path = "../android/player/src/player_live.rs"]
+mod player_live;
+
+#[test]
+fn player_live_flag_generation_ignores_late_drop_of_previous_session() {
+    static LIVE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LIVE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(!player_live::is_alive(), "no player active before claim");
+    assert_eq!(player_live::current_generation(), 0);
+
+    let first = player_live::LiveFlag::claim();
+    let gen1 = first.generation();
+    assert!(gen1 > 0, "generation must be non-zero");
+    assert!(player_live::is_alive());
+    assert_eq!(player_live::current_generation(), gen1);
+
+    // Simulate a replacement session claiming a newer generation before the old one finishes dropping.
+    let second = player_live::LiveFlag::claim();
+    let gen2 = second.generation();
+    assert!(gen2 > gen1, "generations must strictly increase");
+    assert!(player_live::is_alive());
+    assert_eq!(player_live::current_generation(), gen2);
+
+    // Late drop of the older session MUST NOT clear the newer session's active generation.
+    drop(first);
+    assert!(player_live::is_alive(), "late drop of old session must not clear PLAYER_ALIVE for new session");
+    assert_eq!(player_live::current_generation(), gen2);
+
+    // Dropping the active session clears PLAYER_ALIVE back to 0.
+    drop(second);
+    assert!(!player_live::is_alive(), "dropping active generation clears PLAYER_ALIVE");
+    assert_eq!(player_live::current_generation(), 0);
+}
+
 #[allow(dead_code)]
 #[path = "../android/player/src/play_cards.rs"]
 mod cards;

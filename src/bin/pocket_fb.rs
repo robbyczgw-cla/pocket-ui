@@ -2338,7 +2338,7 @@ mod tests {
 
     #[test]
     fn a_message_fits_a_640_pixel_screen_and_keeps_its_big_letters_where_it_fits() {
-        let text = "pocket-ui can't start|The RGB30's 720x720 screen is not supported by this test version yet.|Only 640x480 handhelds for now.|(details: ports/pocket-ui/logs/start.log)";
+        let text = "pocket-ui can't start|The RG503's 960x544 screen is not supported by this test version yet.|Only 640x480 and 720x720 handhelds for now.|(details: ports/pocket-ui/logs/start.log)";
         let (scale, lines) = message_layout(text, 640);
         assert_eq!(scale, 2);
         assert!(lines.iter().all(|l| 32 + l.chars().count() * 8 * scale <= 640 - 32), "{lines:?}");

@@ -70,7 +70,14 @@ is different:
 | Cartridge systems and PlayStation | `<game>.srm`, plus `<game>.rtc` for games with a clock (Pokémon Gold, Silver and Crystal) |
 
 If your old card keeps its saves in a folder of their own, sorted by system (like `saves/gba` or `Saves/GBA`) or by
-emulator:
+emulator, pocket-ui can copy them for you right on the handheld:
+
+1. Open Settings → Games → **Import saves**.
+2. Press **A**. pocket-ui matches saves to your games, renames `.sav` to `.srm` where needed (keeping `.sav` and `.dsv`
+   for Nintendo DS, `.rtc` for clock games and `PSP/SAVEDATA` folders for PSP) and copies only saves that are missing.
+   Existing saves beside your games are never overwritten and the originals stay untouched.
+
+Prefer to copy them by hand on a computer?
 
 1. Copy each save into the folder that holds its game.
 2. Rename it to the name of the game file without its ending, then add `.srm` (`.sav` for Nintendo DS).

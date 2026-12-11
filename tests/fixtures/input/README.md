@@ -14,6 +14,13 @@ also runs `cargo test --features brick --lib input_corpus_tests`, so the built-i
 | `retroid-mini-inputplumber.json`, `odin-inputplumber.json` | Live virtual devices, same read-only capture | The actual DualSense-shaped target and keyboard that applications see on ROCKNIX; MENU, BACK, volume, triggers and sticks |
 | `8bitdo-lite2-d.json` | Real Lite 2 D-mode evtest descriptor from the 2026-11-06 hand-test | Nintendo face order, Z/RZ right stick, BRAKE/GAS triggers, hats |
 | `8bitdo-lite2-s.json` | Real Lite 2 S-mode `Pro Controller`, same hand-test | Exact bus/VID/PID/version and capabilities with the matching bundled SDL record |
+| `r36s-rk3326.json` | Profile-verified from ROCKNIX `rk3326-gameconsole-r36s.dts` (`src/device_model.rs`, `docs/DEVICES.md`) | `r36s_Gamepad` with FN (`BTN_MODE` 316), digital triggers, two sticks, power and volume |
+| `r36s-darkos.json` | Profile-verified from dArkOS ODROID-GO3 / R36S (`src/darkos.rs`, `docs/DARKOS.md`) | `GO-Super Gamepad` (`--features brick`): Select/Start/L3/R3 on 704–707, FN on 708, unmapped 709 |
+| `rk3566-rgb30.json` | Profile-verified from ROCKNIX RK3566 InputPlumber DualSense (`src/device_model.rs`, `src/pad_linux_decode.rs`) | Powkiddy RGB30: right-stick click (318) as HOME, SELECT guide-echo filtering, power and volume |
+| `trimui-smart-pro.json` | Profile-verified from TrimUI A133P `TRIMUI Player1` (`src/brick_profile.rs`, `trimui-brick.json`) | Smart Pro (`--features brick`): crossed X/Y, MENU (316), and 317/318 kept as L3/R3 (never F1/F2) |
+| `rg-cubexx.json` | Profile-verified from ROCKNIX H700 `rgcubexx` (`src/device_model.rs`, `rg35xx-plus.json`) | `H700 Gamepad` with crossed X/Y, MENU (316) and dual analog sticks |
+| `rg-rotate.json` | Profile-verified from Anbernic RG Rotate InputPlumber DualSense (`src/pad_linux_decode.rs`, `src/device_model.rs`) | DualSense virtual pad with 20 ms d-pad rebound filter, MENU (316), power and volume |
+| `android-pad.json` | Profile-verified from `src/pad.rs` (`pad::android::button`) and `android/handheld/app_android.rs` | Android `KeyEvent` keycodes including `KEYCODE_BUTTON_MODE` (110), `SELECT` (109), face, shoulders, volume |
 
 Native face positions follow the independent Mini V2 probe in `docs/COMPARE-ROCKNIX.md` and the 2026-11-07 Odin source-to-virtual event check: BTN_NORTH/WEST pass through unchanged. The latter was injected, not a physical hand-test. The virtual Odin advertised trigger keys but emitted only trigger axes in that check; alias tests cover either valid source and both release orders.
 

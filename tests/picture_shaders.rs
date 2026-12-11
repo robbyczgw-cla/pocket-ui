@@ -55,7 +55,7 @@ fn draw(r: &mut Renderer, system: &str, f: &Frame, aspect: f32, s: &VideoSetting
 fn every_variant_compiles_and_links() {
     let Some((mut r, h)) = renderer() else { return };
     let n = r.check_variants().unwrap_or_else(|e| panic!("on {}: {e}", h.renderer));
-    assert_eq!(n, 3 * 6 + 3, "3 sharpnesses × 6 effects, and the LCD grid with GBA colours");
+    assert_eq!(n, 3 * 8 + 3 * 2, "3 sharpnesses × 8 effects, and LCD grid + SimpleTex with GBA colours");
 }
 
 #[test]
@@ -156,6 +156,116 @@ fn the_lcd_grid_darkens_the_start_of_each_pixel_and_keeps_its_middle() {
 }
 
 #[test]
+fn simpletex_matches_reference_keeps_brightness_avoids_moire_and_combines_with_gba_colours() {
+    let Some((mut r, _h)) = renderer() else { return };
+    // 1. GBA 240×160 at 1240×1080 Integer (5×, picture at (20, 140)): GPU matches CPU reference bit-accurately.
+    let colour = 0x80c060u32;
+    let src_rgb = [0x80 as f32 / 255.0, 0xc0 as f32 / 255.0, 0x60 as f32 / 255.0];
+    let f = frame(240, 160, |_, _| colour);
+    let plain = draw(&mut r, "gba", &f, 1.5, &settings(&[("sharpness", "crisp")]));
+    let grid = draw(&mut r, "gba", &f, 1.5, &settings(&[("sharpness", "sharp"), ("effect", "grid")]));
+    let st = draw(&mut r, "gba", &f, 1.5, &settings(&[("sharpness", "crisp"), ("effect", "simpletex")]));
+
+    let (x0, y0) = (20u32, 140u32);
+    let lin_src = src_rgb.map(fx::lin);
+    let mut cell_values = Vec::new();
+    for dy in 0..10u32 {
+        for dx in 0..10u32 {
+            let (px, py) = (50 * 5 + dx, 40 * 5 + dy);
+            let cx = fx::lcd_gap_cover((px as f32 + 0.5) / 5.0, 5.0, fx::SIMPLETEX_GAP);
+            let cy = fx::lcd_gap_cover((py as f32 + 0.5) / 5.0, 5.0, fx::SIMPLETEX_GAP);
+            let want = fx::simpletex_apply(lin_src, cx, cy, 5.0, [px as f32 + 0.5, py as f32 + 0.5]).map(fx::enc);
+            let got = st.at(x0 + px, y0 + py);
+            for ch in 0..3 {
+                assert!((got[ch] - want[ch]).abs() <= 2.0 / 255.0, "pixel ({px},{py}) ch {ch}: GPU {} vs ref {}", got[ch], want[ch]);
+            }
+            if dx % 5 >= 1 && dy % 5 >= 1 {
+                cell_values.push(got[1]);
+            }
+        }
+    }
+    // Procedural micro-texture varies gently inside flat cells (Clean and LCD grid are completely flat inside cells).
+    let cell_hi = cell_values.iter().cloned().fold(0.0f32, f32::max);
+    let cell_lo = cell_values.iter().cloned().fold(9.0f32, f32::min);
+    assert!(cell_hi - cell_lo > 0.015 && cell_hi - cell_lo < 0.12, "subtle interior paper grain expected: {cell_lo}..{cell_hi}");
+
+    // 2. Non-darkening brightness on 1920×1080 Aspect (1620×1080 = 6.75× fractional scale) with zero Moiré beating.
+    let (fw, fh) = (1920u32, 1080u32);
+    let render_1080 = |r: &mut Renderer, system: &str, f: &Frame, s: &VideoSettings| -> Vec<u8> {
+        r.set_frame_source(system, &[]);
+        r.upload(f);
+        r.render_offscreen(fw, fh, 1.5, s)
+    };
+    let at_1080 = |buf: &[u8], x: u32, y: u32| -> [f32; 3] {
+        let i = ((y * fw + x) * 4) as usize;
+        [0, 1, 2].map(|c| buf[i + c] as f32 / 255.0)
+    };
+    let flat_grey = frame(240, 160, |_, _| 0x909090);
+    let clean_1080 = render_1080(&mut r, "gba", &flat_grey, &settings(&[("scaling", "aspect"), ("sharpness", "crisp")]));
+    let grid_1080 = render_1080(&mut r, "gba", &flat_grey, &settings(&[("scaling", "aspect"), ("sharpness", "sharp"), ("effect", "grid")]));
+    let st_1080 = render_1080(&mut r, "gba", &flat_grey, &settings(&[("scaling", "aspect"), ("sharpness", "crisp"), ("effect", "simpletex")]));
+    // Picture at Aspect on 1920×1080 is 1620×1080 at x=150..1770, y=0..1080 (27 output px per 4 game texels).
+    let mean_lin = |buf: &[u8]| -> f32 {
+        let mut s = 0.0f64;
+        let mut n = 0usize;
+        for y in 200..470u32 {
+            for x in 420..690u32 {
+                s += fx::lin(at_1080(buf, x, y)[1]) as f64;
+                n += 1;
+            }
+        }
+        (s / n as f64) as f32
+    };
+    let (l_clean, l_grid, l_st) = (mean_lin(&clean_1080), mean_lin(&grid_1080), mean_lin(&st_1080));
+    assert!((l_st / l_clean - 1.0).abs() < 0.025, "SimpleTex must keep Clean's brightness at 6.75x (clean={l_clean}, simpletex={l_st})");
+    assert!(l_st > l_grid * 1.12, "SimpleTex must stay clearly brighter than LCD grid (simpletex={l_st}, grid={l_grid})");
+    // 27-pixel block means across the fractional 6.75x width must stay uniform (no Moiré bands).
+    let blocks: Vec<f32> = (0..16)
+        .map(|b| {
+            let mut s = 0.0f32;
+            for y in 300..354u32 {
+                for dx in 0..27u32 {
+                    s += fx::lin(at_1080(&st_1080, 300 + b * 27 + dx, y)[1]);
+                }
+            }
+            s / (54.0 * 27.0)
+        })
+        .collect();
+    let spread = blocks.iter().cloned().fold(0.0f32, f32::max) - blocks.iter().cloned().fold(9.0f32, f32::min);
+    assert!(spread / l_st < 0.015, "6.75x fractional SimpleTex blocks beat by {:.2}% (Moiré)", spread / l_st * 100.0);
+
+    // 3. Pure OLED black stays strictly black (no grey grain on black).
+    let black = frame(240, 160, |_, _| 0x000000);
+    let st_black = render_1080(&mut r, "gba", &black, &settings(&[("scaling", "aspect"), ("sharpness", "crisp"), ("effect", "simpletex")]));
+    assert!(st_black.chunks_exact(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0), "black must remain pure OLED black");
+
+    // 4. Combines seamlessly with GBA LCD colours, stays off on other consoles and when core_colour is on.
+    let split = frame(240, 160, |x, _| if x < 120 { 0xffffff } else { 0x808080 });
+    let off = draw(&mut r, "gba", &split, 1.5, &settings(&[("sharpness", "crisp"), ("effect", "simpletex")]));
+    let on = draw(&mut r, "gba", &split, 1.5, &settings(&[("sharpness", "crisp"), ("effect", "simpletex"), ("lcd_colour", "on")]));
+    let (w, m) = ((20 + 10 * 5 + 2, 302), (20 + 200 * 5 + 2, 302));
+    assert!(on.at(w.0, w.1)[1] > 0.90 && on.at(m.0, m.1)[1] < off.at(m.0, m.1)[1] - 0.05, "{:?} {:?}", on.at(w.0, w.1), on.at(m.0, m.1));
+    let gbc = draw(&mut r, "gbc", &split, 1.5, &settings(&[("sharpness", "crisp"), ("effect", "simpletex"), ("lcd_colour", "on")]));
+    let plain_gbc = draw(&mut r, "gbc", &split, 1.5, &settings(&[("sharpness", "crisp"), ("effect", "simpletex")]));
+    assert_eq!(gbc.at(m.0, m.1), plain_gbc.at(m.0, m.1));
+    let mut core = settings(&[("sharpness", "crisp"), ("effect", "simpletex"), ("lcd_colour", "on")]);
+    core.core_colour = true;
+    let stepped_back = draw(&mut r, "gba", &split, 1.5, &core);
+    assert_eq!(stepped_back.at(m.0, m.1), off.at(m.0, m.1));
+
+    // Also verify SimpleTex works with Integer, Fullscreen, and Screen frame without error.
+    for extra in [&[("scaling", "native")][..], &[("scaling", "fullscreen")], &[("scaling", "native"), ("frame", "wide")]] {
+        let mut s = settings(&[("sharpness", "crisp"), ("effect", "simpletex"), ("lcd_colour", "on")]);
+        for (k, v) in extra {
+            assert!(s.set(k, v));
+        }
+        let out = render_1080(&mut r, "gba", &f, &s);
+        assert!(out.chunks_exact(4).any(|p| p[1] > 100), "SimpleTex with {extra:?} must draw visible game pixels");
+    }
+    let _ = (plain, grid);
+}
+
+#[test]
 fn the_crt_mask_alternates_by_column_and_stays_neutral() {
     let Some((mut r, _h)) = renderer() else { return };
     let f = frame(256, 224, |_, _| 0xc0c0c0);
@@ -164,6 +274,139 @@ fn the_crt_mask_alternates_by_column_and_stays_neutral() {
     assert!(a[1] < a[0] && b[1] > b[0], "magenta then green: {a:?} {b:?}");
     let pair = [0, 1, 2].map(|c| (fx::lin(a[c]) + fx::lin(b[c])) / 2.0);
     assert!((pair[0] - pair[1]).abs() < 0.01 && (pair[1] - pair[2]).abs() < 0.01, "a pair is grey: {pair:?}");
+}
+
+#[test]
+fn trinitron_matches_reference_stays_bright_adapts_scanlines_with_rgb_grille_and_halation() {
+    let Some((mut r, _h)) = renderer() else { return };
+
+    // 1. SNES 256×224 at Integer (4× vertical, 4× horizontal at 256:224, picture at (108, 92)):
+    //    GPU output matches CPU reference bit-accurately across rows and 3-column RGB aperture grille columns.
+    let rows = [0x242424u32, 0xb8b8b8, 0x606060, 0xf0f0f0];
+    let f = frame(256, 224, |_, y| rows[(y % 4) as usize]);
+    let shot = draw(&mut r, "snes", &f, 256.0 / 224.0, &settings(&[("sharpness", "crisp"), ("effect", "trinitron")]));
+    let (x0, y0) = (108u32, 92u32);
+    let px = 4.0f32;
+    for y in 40..64u32 {
+        let ly = (y as f32 + 0.5) / px - 0.5;
+        let k0 = ly.floor();
+        let row_lin = |k: f32| {
+            let e = (rows[(k as i32).rem_euclid(4) as usize] & 0xff) as f32 / 255.0;
+            [fx::lin(e); 3]
+        };
+        let (c0, c1) = (row_lin(k0), row_lin(k0 + 1.0));
+        for col in 300..306u32 {
+            let want = fx::trinitron_apply(ly, c0, c1, px, col, px).map(|v| fx::enc(v.clamp(0.0, 1.0)));
+            let got = shot.at(x0 + col, y0 + y);
+            for ch in 0..3 {
+                assert!((got[ch] - want[ch]).abs() <= 2.0 / 255.0, "Trinitron ({col},{y}) ch {ch}: GPU {} vs ref {}", got[ch], want[ch]);
+            }
+        }
+    }
+
+    // 2. 1920×1080 Aspect (4:3 = 1440×1080 at x=240..1680, y=0..1080; 4.5× fractional 320×240):
+    //    bright OLED output, zero Moiré beating, adaptive scanlines, neutral 3-column RGB aperture grille,
+    //    subtle horizontal halation, and pure OLED black.
+    let (fw, fh) = (1920u32, 1080u32);
+    let render_1080 = |r: &mut Renderer, system: &str, f: &Frame, s: &VideoSettings| -> Vec<u8> {
+        r.set_frame_source(system, &[]);
+        r.upload(f);
+        r.render_offscreen(fw, fh, 4.0 / 3.0, s)
+    };
+    let at_1080 = |buf: &[u8], x: u32, y: u32| -> [f32; 3] {
+        let i = ((y * fw + x) * 4) as usize;
+        [0, 1, 2].map(|c| buf[i + c] as f32 / 255.0)
+    };
+    let flat_grey = frame(320, 240, |_, _| 0x808080);
+    let clean_1080 = render_1080(&mut r, "psx", &flat_grey, &settings(&[("scaling", "aspect"), ("sharpness", "crisp")]));
+    let oldtv_1080 = render_1080(&mut r, "psx", &flat_grey, &settings(&[("scaling", "aspect"), ("sharpness", "crisp"), ("effect", "crt")]));
+    let trin_1080 = render_1080(&mut r, "psx", &flat_grey, &settings(&[("scaling", "aspect"), ("sharpness", "crisp"), ("effect", "trinitron")]));
+
+    // Mean linear and perceptual brightness over a multiple of 9 rows (2 lines) × 3 cols (1 RGB triad).
+    let mean_lin_enc = |buf: &[u8]| -> (f32, f32) {
+        let (mut sl, mut se, mut n) = (0.0f64, 0.0f64, 0usize);
+        for y in 270..540u32 {
+            for x in 600..870u32 {
+                let p = at_1080(buf, x, y);
+                let l = (fx::lin(p[0]) + fx::lin(p[1]) + fx::lin(p[2])) / 3.0;
+                let e = (p[0] + p[1] + p[2]) / 3.0;
+                sl += l as f64;
+                se += e as f64;
+                n += 1;
+            }
+        }
+        ((sl / n as f64) as f32, (se / n as f64) as f32)
+    };
+    let ((l_clean, e_clean), (l_old, e_old), (l_trin, e_trin)) = (mean_lin_enc(&clean_1080), mean_lin_enc(&oldtv_1080), mean_lin_enc(&trin_1080));
+    assert!(l_trin > l_old * 1.12, "Trinitron must stay clearly brighter than Old TV in linear light (trin={l_trin}, oldtv={l_old})");
+    assert!(e_trin > e_old * 1.03, "Trinitron must stay perceptually brighter than Old TV (trin={e_trin}, oldtv={e_old})");
+    assert!(e_trin > e_clean * 0.96, "Trinitron must stay bright on 1080p OLED (trin={e_trin}, clean={e_clean})");
+
+    // Fractional 4.5× Moiré check: 9-pixel (2-line) blocks stay uniform within 1%.
+    let blocks: Vec<f32> = (10..90u32)
+        .map(|b| {
+            let mut s = 0.0f32;
+            for dy in 0..9u32 {
+                for dx in 0..3u32 {
+                    s += fx::lin(at_1080(&trin_1080, 600 + dx, b * 9 + dy)[1]);
+                }
+            }
+            s / 27.0
+        })
+        .collect();
+    let spread = blocks.iter().cloned().fold(0.0f32, f32::max) - blocks.iter().cloned().fold(9.0f32, f32::min);
+    assert!(spread / l_trin < 0.01, "4.5x fractional Trinitron blocks beat by {:.2}% (Moiré)", spread / l_trin * 100.0);
+
+    // 3-column vertical RGB Aperture Grille alternates R, G, B and averages exact neutral grey.
+    // Picture left edge is x = 240, so x = 600 is col 360 (360 % 3 == 0 -> Red).
+    let (mr, mg, mb) = (at_1080(&trin_1080, 600, 360), at_1080(&trin_1080, 601, 360), at_1080(&trin_1080, 602, 360));
+    assert!(mr[0] > mr[1] && mg[1] > mg[0] && mb[2] > mb[0], "R, G, B aperture grille columns: {mr:?} {mg:?} {mb:?}");
+    let triad = [0, 1, 2].map(|c| (fx::lin(mr[c]) + fx::lin(mg[c]) + fx::lin(mb[c])) / 3.0);
+    assert!((triad[0] - triad[1]).abs() < 0.01 && (triad[1] - triad[2]).abs() < 0.01, "RGB triad must average neutral grey: {triad:?}");
+
+    // Adaptive beam dynamics: dark region has deep scanline modulation, bright region blooms much wider.
+    let split = frame(320, 240, |_, y| if y < 120 { 0x303030 } else { 0xe8e8e8 });
+    let split_1080 = render_1080(&mut r, "psx", &split, &settings(&[("scaling", "aspect"), ("sharpness", "crisp"), ("effect", "trinitron")]));
+    let col_ratio = |y0: u32, y1: u32| -> f32 {
+        let vals: Vec<f32> = (y0..y1)
+            .map(|y| (0..3u32).map(|dx| fx::lin(at_1080(&split_1080, 600 + dx, y)[1])).sum::<f32>() / 3.0)
+            .collect();
+        let hi = vals.iter().cloned().fold(0.0f32, f32::max);
+        let lo = vals.iter().cloned().fold(9.0f32, f32::min);
+        lo / hi
+    };
+    let (dark_ratio, bright_ratio) = (col_ratio(200, 236), col_ratio(700, 736));
+    assert!(dark_ratio < 0.15, "dark lines must have deep scanline gaps: {dark_ratio}");
+    assert!(bright_ratio > 0.55 && bright_ratio < 0.96, "bright lines must bloom wide yet keep subtle lines: {bright_ratio}");
+    assert!(bright_ratio > dark_ratio * 3.0, "scanlines must adapt strongly to brightness (dark={dark_ratio}, bright={bright_ratio})");
+
+    // Subtle horizontal phosphor halation: a bright vertical bar spills gently onto adjacent dark texels,
+    // while far-away black remains pure #000000 OLED black.
+    let bar = frame(320, 240, |x, _| if (150..170).contains(&x) { 0xffffff } else { 0x000000 });
+    let bar_1080 = render_1080(&mut r, "psx", &bar, &settings(&[("scaling", "aspect"), ("sharpness", "crisp"), ("effect", "trinitron")]));
+    let bar_clean = render_1080(&mut r, "psx", &bar, &settings(&[("scaling", "aspect"), ("sharpness", "crisp")]));
+    // Picture left edge is x=240, 4.5 px/texel -> texel 170 starts at x = 240 + 170*4.5 = 1005; 2 px right (x = 1007)
+    // is outside Clean's crisp edge yet receives Trinitron's subtle hugging horizontal phosphor glow.
+    let halo_px = at_1080(&bar_1080, 1007, 542)[1];
+    let clean_px = at_1080(&bar_clean, 1007, 542)[1];
+    assert!(clean_px < 0.01 && halo_px > 0.04 && halo_px < 0.35, "subtle horizontal phosphor glow beside bright bar: clean={clean_px}, trinitron={halo_px}");
+    // Far from the bar: strictly pure #000000 OLED black.
+    assert_eq!(at_1080(&bar_1080, 300, 542), [0.0, 0.0, 0.0], "far black must remain pure OLED black");
+
+    // All-black frame stays strictly [0, 0, 0] everywhere.
+    let black = frame(320, 240, |_, _| 0x000000);
+    let trin_black = render_1080(&mut r, "psx", &black, &settings(&[("scaling", "aspect"), ("sharpness", "crisp"), ("effect", "trinitron")]));
+    assert!(trin_black.chunks_exact(4).all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0), "black must remain pure OLED black");
+
+    // Works cleanly with Integer, Fullscreen, Screen frame and TATE orientation.
+    for extra in [&[("scaling", "native")][..], &[("scaling", "fullscreen")], &[("scaling", "native"), ("frame", "crt")], &[("orientation", "right")]] {
+        let mut s = settings(&[("sharpness", "crisp"), ("effect", "trinitron")]);
+        for (k, v) in extra {
+            assert!(s.set(k, v));
+        }
+        let out = render_1080(&mut r, "snes", &flat_grey, &s);
+        assert!(out.chunks_exact(4).any(|p| p[1] > 100), "Trinitron with {extra:?} must draw visible game pixels");
+    }
 }
 
 #[test]

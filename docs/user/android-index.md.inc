@@ -26,11 +26,11 @@ This guide is in English; the menus themselves can be German, Spanish, Portugues
 | Y | Star or unstar a game for Favourites. |
 | START | Open Settings. |
 | SELECT | Search your games. Hold it for Recent games. |
-| HOME | Quick settings on the shelf (brightness, volume and **All apps**, every app on your handheld), or the pause menu in a game. |
+| BACK | Quick settings on Home (brightness, volume and **All apps**, every app on your handheld), back in menus, or the pause menu in a game. |
 
 A and B follow your handheld's own controller style (for example on Odin, Xbox style places A at the bottom while Odin style places A on the right). Inside games, the right face button always maps to the console's A button.
 
-The volume buttons adjust volume everywhere using pocket-ui's own level bar at the top instead of Android's panel. Hold HOME or START and press a volume button to adjust screen brightness; the shelf remembers the brightness level you set.
+The volume buttons adjust volume everywhere using pocket-ui's own level bar at the top instead of Android's panel. Hold START (or HOME if your controller sends it) and press a volume button to adjust screen brightness; the shelf remembers the brightness level you set.
 
 ## Picked folders
 

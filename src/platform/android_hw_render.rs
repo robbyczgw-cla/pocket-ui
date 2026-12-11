@@ -170,6 +170,37 @@ struct Crop {
     serial: u64,
 }
 
+const MAX_FRAMEBUFFER_SIZE: u32 = 4096;
+
+unsafe fn query_max_framebuffer_size(gl: &glow::Context, has_depth_or_stencil: bool) -> u32 {
+    let mut limit = MAX_FRAMEBUFFER_SIZE;
+    let max_tex = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE);
+    if max_tex > 0 {
+        limit = limit.min(max_tex as u32);
+    }
+    if has_depth_or_stencil {
+        let max_rb = gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE);
+        if max_rb > 0 {
+            limit = limit.min(max_rb as u32);
+        }
+    }
+    limit.max(1)
+}
+
+unsafe fn clear_gl_errors(gl: &glow::Context) {
+    for _ in 0..16 {
+        match gl.get_error() {
+            glow::NO_ERROR => break,
+            glow::CONTEXT_LOST => stop_lost_player(),
+            _ => {}
+        }
+    }
+}
+
+fn non_zero_gl_id(value: i32) -> Option<std::num::NonZeroU32> {
+    u32::try_from(value).ok().and_then(std::num::NonZeroU32::new)
+}
+
 /// All methods are called on the Activity's EGL thread. The core may retain arbitrary GL state.
 pub struct HwContext {
     display: *mut c_void,
@@ -182,6 +213,7 @@ pub struct HwContext {
     fbo: glow::Framebuffer,
     render_color: glow::Texture,
     held: Option<(glow::Texture, glow::Framebuffer)>,
+    held_size: Cell<(u32, u32)>,
     shared: Cell<bool>,
     cropped: Cell<Option<Crop>>,
     serial: Cell<u64>,
@@ -190,7 +222,10 @@ pub struct HwContext {
     sampled: Cell<Option<glow::Fence>>,
     depth: Option<glow::Renderbuffer>,
     request: Request,
-    size: (u32, u32),
+    size: Cell<(u32, u32)>,
+    broken: Cell<bool>,
+    max_size: u32,
+    oversize_logged: Cell<(u32, u32)>,
     initialized: bool,
 }
 impl HwContext {
@@ -215,8 +250,8 @@ impl HwContext {
             return Ok(None);
         };
         let (width, height) = (width.max(1), height.max(1));
-        if width > 4096 || height > 4096 {
-            return Err("Core framebuffer exceeds 4096 pixels".into());
+        if width > MAX_FRAMEBUFFER_SIZE || height > MAX_FRAMEBUFFER_SIZE {
+            return Err(format!("Core framebuffer exceeds {MAX_FRAMEBUFFER_SIZE} pixels"));
         }
         unsafe {
             let display = eglGetCurrentDisplay();
@@ -244,6 +279,10 @@ impl HwContext {
             let gl = glow::Context::from_loader_function_cstr(|n| eglGetProcAddress(n.as_ptr()));
             // Once the EGL context exists, hold it in an owner before allocating GL objects.
             let allocation = (|| -> Result<_, String> {
+                let max_size = query_max_framebuffer_size(&gl, request.depth || request.stencil);
+                if width > max_size || height > max_size {
+                    return Err(format!("Core framebuffer exceeds {max_size} pixels"));
+                }
                 let fbo = gl.create_framebuffer()?;
                 let allocate_color = || -> Result<glow::Texture, String> {
                     let color = gl.create_texture()?;
@@ -299,9 +338,9 @@ impl HwContext {
                 });
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
                 gl.bind_texture(glow::TEXTURE_2D, Some(render_color));
-                Ok((fbo, render_color, held, depth))
+                Ok((fbo, render_color, held, depth, max_size))
             })();
-            let (fbo, render_color, held, depth) = match allocation {
+            let (fbo, render_color, held, depth, max_size) = match allocation {
                 Ok(v) => v,
                 Err(e) => {
                     eglMakeCurrent(display, draw, read, frontend);
@@ -320,6 +359,7 @@ impl HwContext {
                 fbo,
                 render_color,
                 held,
+                held_size: Cell::new((width, height)),
                 shared: Cell::new(held.is_some()),
                 cropped: Cell::new(None),
                 serial: Cell::new(0),
@@ -328,7 +368,10 @@ impl HwContext {
                 sampled: Cell::new(None),
                 depth,
                 request,
-                size: (width, height),
+                size: Cell::new((width, height)),
+                broken: Cell::new(false),
+                max_size,
+                oversize_logged: Cell::new((0, 0)),
                 initialized: false,
             };
             FBO.store(fbo.0.get(), Ordering::Relaxed);
@@ -402,21 +445,236 @@ impl HwContext {
         self.shared.get()
     }
 
+    pub fn size(&self) -> (u32, u32) {
+        self.size.get()
+    }
+
+    pub fn is_broken(&self) -> bool {
+        self.broken.get()
+    }
+
+    pub fn fbo(&self) -> Option<glow::Framebuffer> {
+        (!self.broken.get()).then_some(self.fbo)
+    }
+
+    fn mark_broken(&self) {
+        self.broken.set(true);
+        self.size.set((0, 0));
+        if let Some(mut crop) = self.cropped.get() {
+            crop.size = (0, 0);
+            crop.serial = 0;
+            self.cropped.set(Some(crop));
+        }
+        FBO.store(0, Ordering::Relaxed);
+    }
+
+    /// Grow the core's framebuffer attachments to hold frames up to `width`x`height`
+    /// while keeping the FBO handle unchanged and preserving the core's GL bindings.
+    pub fn resize(&self, width: u32, height: u32) -> Result<(), String> {
+        self.resize_with(width, height, |size| unsafe { self.allocate_storage(size) })
+    }
+
+    #[cfg(test)]
+    pub fn resize_with_allocator(
+        &self,
+        width: u32,
+        height: u32,
+        allocate: impl FnMut((u32, u32)) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.resize_with(width, height, allocate)
+    }
+
+    fn resize_with(
+        &self,
+        width: u32,
+        height: u32,
+        mut allocate: impl FnMut((u32, u32)) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.broken.get() {
+            return Err("GLES core framebuffer is invalid after failed resize".into());
+        }
+        if width > self.max_size || height > self.max_size {
+            return Err(format!("Core framebuffer {width}x{height} exceeds {} pixels", self.max_size));
+        }
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let current = self.size.get();
+        let target = (current.0.max(width), current.1.max(height));
+        if target == current {
+            return Ok(());
+        }
+        let was_frontend = unsafe { eglGetCurrentContext() == self.frontend };
+        self.core_current();
+        self.complete(&self.produced);
+        self.complete(&self.sampled);
+        let result = allocate(target);
+        match result {
+            Ok(()) => {
+                if let Some(mut crop) = self.cropped.get() {
+                    crop.size = (0, 0);
+                    crop.serial = 0;
+                    self.cropped.set(Some(crop));
+                }
+                self.size.set(target);
+                eprintln!("Android core GLES 3 framebuffer resized: {}x{}", target.0, target.1);
+                if was_frontend {
+                    self.frontend_current();
+                }
+                Ok(())
+            }
+            Err(error) => {
+                let out = match allocate(current) {
+                    Ok(()) => Err(error),
+                    Err(rollback_error) => {
+                        self.mark_broken();
+                        Err(format!(
+                            "{error}; rollback to {}x{} failed: {rollback_error}",
+                            current.0, current.1
+                        ))
+                    }
+                };
+                if was_frontend {
+                    self.frontend_current();
+                }
+                out
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub unsafe fn allocate_storage_for_test(&self, size: (u32, u32)) -> Result<(), String> {
+        self.allocate_storage(size)
+    }
+
+    unsafe fn allocate_storage(&self, (width, height): (u32, u32)) -> Result<(), String> {
+        let gl = &self.gl;
+        let old_tex = gl.get_parameter_i32(glow::TEXTURE_BINDING_2D);
+        let old_pbo = gl.get_parameter_i32(glow::PIXEL_UNPACK_BUFFER_BINDING);
+        let old_rb = self.depth.map(|_| gl.get_parameter_i32(glow::RENDERBUFFER_BINDING));
+        let old_draw_fbo = gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING);
+        let old_read_fbo = gl.get_parameter_i32(glow::READ_FRAMEBUFFER_BINDING);
+
+        clear_gl_errors(gl);
+
+        gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
+        gl.bind_texture(glow::TEXTURE_2D, Some(self.render_color));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D, 0, glow::RGBA8 as i32, width as i32, height as i32, 0,
+            glow::RGBA, glow::UNSIGNED_BYTE, None,
+        );
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
+        gl.framebuffer_texture_2d(
+            glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(self.render_color), 0,
+        );
+        if let Some(d) = self.depth {
+            let (format, attachment) = if self.request.stencil {
+                (glow::DEPTH24_STENCIL8, glow::DEPTH_STENCIL_ATTACHMENT)
+            } else {
+                (glow::DEPTH_COMPONENT24, glow::DEPTH_ATTACHMENT)
+            };
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(d));
+            gl.renderbuffer_storage(glow::RENDERBUFFER, format, width as i32, height as i32);
+            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, attachment, glow::RENDERBUFFER, Some(d));
+        }
+        let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+        let error = gl.get_error();
+
+        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, non_zero_gl_id(old_draw_fbo).map(glow::NativeFramebuffer));
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, non_zero_gl_id(old_read_fbo).map(glow::NativeFramebuffer));
+        if let Some(rb) = old_rb {
+            gl.bind_renderbuffer(glow::RENDERBUFFER, non_zero_gl_id(rb).map(glow::NativeRenderbuffer));
+        }
+        gl.bind_texture(glow::TEXTURE_2D, non_zero_gl_id(old_tex).map(glow::NativeTexture));
+        gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, non_zero_gl_id(old_pbo).map(glow::NativeBuffer));
+
+        if error == glow::CONTEXT_LOST {
+            stop_lost_player();
+        }
+        if error != glow::NO_ERROR {
+            clear_gl_errors(gl);
+            return Err(format!("Cannot resize GLES core framebuffer ({error:#x})"));
+        }
+        if status != glow::FRAMEBUFFER_COMPLETE {
+            return Err(format!("Incomplete resized core framebuffer ({status:#x})"));
+        }
+        Ok(())
+    }
+
+    unsafe fn resize_held(&self, texture: glow::Texture, fbo: glow::Framebuffer, (width, height): (u32, u32)) -> bool {
+        let gl = &self.gl;
+        self.complete(&self.produced);
+        self.complete(&self.sampled);
+        let old_tex = gl.get_parameter_i32(glow::TEXTURE_BINDING_2D);
+        let old_pbo = gl.get_parameter_i32(glow::PIXEL_UNPACK_BUFFER_BINDING);
+        let old_draw_fbo = gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING);
+        let old_read_fbo = gl.get_parameter_i32(glow::READ_FRAMEBUFFER_BINDING);
+
+        clear_gl_errors(gl);
+
+        gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D, 0, glow::RGBA8 as i32, width as i32, height as i32, 0,
+            glow::RGBA, glow::UNSIGNED_BYTE, None,
+        );
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(texture), 0);
+        let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+        let error = gl.get_error();
+
+        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, non_zero_gl_id(old_draw_fbo).map(glow::NativeFramebuffer));
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, non_zero_gl_id(old_read_fbo).map(glow::NativeFramebuffer));
+        gl.bind_texture(glow::TEXTURE_2D, non_zero_gl_id(old_tex).map(glow::NativeTexture));
+        gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, non_zero_gl_id(old_pbo).map(glow::NativeBuffer));
+
+        if error == glow::CONTEXT_LOST {
+            stop_lost_player();
+        }
+        if error != glow::NO_ERROR || status != glow::FRAMEBUFFER_COMPLETE {
+            clear_gl_errors(gl);
+            return false;
+        }
+        self.held_size.set((width, height));
+        true
+    }
+
     /// Consume a new hardware delivery. The GPU copy keeps the last accepted
     /// image intact even when a core writes to its target and then duplicates.
     pub fn picture(&self) -> Option<Picture> {
         let size = FRAME.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        if self.broken.get() {
+            return None;
+        }
         let (width, height) = size;
-        if width == 0 || height == 0 || width > self.size.0 || height > self.size.1 {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let current_size = self.size.get();
+        if width > current_size.0 || height > current_size.1 {
+            if let Err(error) = self.resize(width, height) {
+                if self.oversize_logged.get() != size {
+                    self.oversize_logged.set(size);
+                    eprintln!("Android core GLES 3 frame {width}x{height} rejected: {error}");
+                }
+            }
             return None;
         }
         self.core_current();
         let mut texture = self.render_color;
-        if let Some((held, _)) = self.held.filter(|_| self.shared()) {
-            if self.copy_to(self.fbo, held, size, false) {
+        let mut texture_size = current_size;
+        if let Some((held, held_fbo)) = self.held.filter(|_| self.shared()) {
+            let held_ready = self.held_size.get() == current_size
+                || unsafe { self.resize_held(held, held_fbo, current_size) };
+            if held_ready && self.copy_to(self.fbo, held, size, false) {
                 self.fence(&self.produced);
                 if self.shared() {
                     texture = held;
+                    texture_size = self.held_size.get();
                 }
             } else {
                 self.shared.set(false);
@@ -425,7 +683,7 @@ impl HwContext {
         }
         let serial = self.serial.get() + 1;
         self.serial.set(serial);
-        Some(Picture { texture, size, bottom_left: self.request.bottom_left, texture_size: self.size, serial })
+        Some(Picture { texture, size, bottom_left: self.request.bottom_left, texture_size, serial })
     }
 
     fn copy_to(&self, source: glow::Framebuffer, texture: glow::Texture, size: (u32, u32), allocate: bool) -> bool {
@@ -453,6 +711,9 @@ impl HwContext {
     /// Mipmaps use a separate texture so generating them cannot change the
     /// core's framebuffer storage or sample padding outside the visible area.
     pub fn picture_for_mipmaps(&self, picture: Picture) -> Option<Picture> {
+        if self.broken.get() && self.read_fbo(picture) == self.fbo {
+            return None;
+        }
         let gl = &self.gl;
         let mut crop = match self.cropped.get() {
             Some(crop) if crop.serial == picture.serial => {

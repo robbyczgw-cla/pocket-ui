@@ -223,7 +223,7 @@ fn tile_console_line(text: &mut pocket_ui::text::Text, system: &str, name: &str,
         "colecovision" => "CV", "dreamcast" => "DC", "fds" => "FDS", "gamecube" => "GC", "gamegear" => "GG",
         "gb" => "GB", "gbc" => "GBC", "intellivision" => "INTV", "mastersystem" => "SMS", "megadrive" => "MD",
         "neocd" => "Neo CD", "neogeo" => "Neo Geo", "ngpc" => "NGPC", "pcengine" => "PCE", "pokemini" => "POKEMINI",
-        "pc" => "DOS", "ps2" => "PS2", "ps3" => "PS3", "psvita" => "PS Vita", "saturn" => "Saturn", "segacd" => "Sega CD", "sg-1000" => "SG-1000",
+        "pc" => "DOS", "pc-9800" => "PC-98", "ps2" => "PS2", "ps3" => "PS3", "psvita" => "PS Vita", "saturn" => "Saturn", "segacd" => "Sega CD", "sg-1000" => "SG-1000",
         "supergrafx" => "SGX", "virtualboy" => "VB", "wonderswan" => "WS", "zxspectrum" => "ZX",
         _ => name,
     };

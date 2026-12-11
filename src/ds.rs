@@ -235,7 +235,7 @@ mod tests {
             ("dsperate",old_mark,&new,&b"new earlier"[..]),
             ("melondsds",new_mark,&old,&b"old earlier"[..]),
         ] {
-            let game=crate::frozen::Game {system:"nds".into(),path:rom.clone(),emulator:"pocket-core".into(),core:core.into(),mark:Some(last_mark)};
+            let game=crate::frozen::Game {system:"nds".into(),path:rom.clone(),emulator:"pocket-core".into(),core:core.into(),mark:Some(last_mark),patches:Vec::new()};
             let files=crate::frozen::resume_files(&game);
             assert!(crate::frozen::is_frozen(&game,&files),"Continue with {core}");
             assert_eq!(crate::timeline::entries(base).len(),1);

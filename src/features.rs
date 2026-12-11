@@ -60,6 +60,10 @@ pub struct Switches {
     /// Lights only, 2 On. Off on a new device and after an update until the player chooses (nothing switches on by
     /// itself).
     pub seasons: u8,
+    /// Settings › Look › Cozy extras › Played games on TV (settings.json's `tv_played`): saved spot by default.
+    pub tv_played: crate::look_settings::TvPlayed,
+    /// Settings › Screen & sound › Lower screen: Game info (true) or Off (false).
+    pub lower_screen: bool,
 }
 
 impl Default for Switches {
@@ -82,6 +86,8 @@ impl Default for Switches {
             shelf_order: ShelfOrder::Console,
             trophies: false,
             seasons: 0,
+            tv_played: crate::look_settings::TvPlayed::default(),
+            lower_screen: true,
         }
     }
 }
@@ -384,6 +390,52 @@ pub static FEATURES: &[Feature] = &[
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::seasons,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "lower_screen",
+        title: "Lower screen",
+        plain: "console deck and DS bottom screen below",
+        line: "Shows your game's console, box and cartridge below the shelf, and both screens in DS games.",
+        place: "Settings › Screen & sound › Lower screen",
+        guide: "android-mvp.md#two-screens",
+        since: "0.10.0",
+        switch: None,
+        values: Some(Values {
+            names: &["Off", "Game info"],
+            get: |s| usize::from(s.lower_screen),
+            set: |s, i| s.lower_screen = i == 1,
+        }),
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::lower_screen,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "tv_played",
+        title: "Played games on TV",
+        plain: "choose what the cabinet TV shows for played games",
+        line: "Choose whether the cabinet TV shows where you left off or a gameplay preview.",
+        place: "Settings › Look › Cozy extras › Played games on TV",
+        guide: "settings.md#cozy-extras",
+        since: "0.10.0",
+        switch: None,
+        values: Some(Values {
+            names: &["Where you left off", "Playing"],
+            get: |s| usize::from(s.tv_played == crate::look_settings::TvPlayed::Playing),
+            set: |s, i| {
+                s.tv_played = if i == 1 {
+                    crate::look_settings::TvPlayed::Playing
+                } else {
+                    crate::look_settings::TvPlayed::Saved
+                };
+            },
+        }),
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::tv_played,
         todo: None,
         try_it: None,
     },
@@ -818,10 +870,10 @@ pub static FEATURES: &[Feature] = &[
     },
     Feature {
         id: "sync",
-        title: "Sync",
-        plain: "Sync",
+        title: "Syncthing",
+        plain: "Syncthing",
         line: "Keeps saves and save states synced across your devices via Syncthing.",
-        place: "Settings › System › Advanced › Sync",
+        place: "Settings › Connections › Syncthing",
         guide: "sync.md#turn-it-on",
         since: "0.1.0",
         switch: None,
@@ -837,7 +889,7 @@ pub static FEATURES: &[Feature] = &[
         title: "Tailscale",
         plain: "Tailscale",
         line: "Access this Pocket from your phone or PC, even away from home.",
-        place: "Settings › System › Advanced › Tailscale",
+        place: "Settings › Connections › Tailscale",
         guide: "remote.md#turn-it-on-and-sign-in",
         since: "0.1.0",
         switch: None,
@@ -968,22 +1020,6 @@ pub static FEATURES: &[Feature] = &[
         try_it: None,
     },
     Feature {
-        id: "lamp_soft",
-        title: "A softer lamp light",
-        plain: "A softer lamp light",
-        line: "For the Cabinet look: turn it on in Cozy extras.",
-        place: "Settings › Look › Cozy extras › Soft lamp light",
-        guide: "settings.md#cozy-extras",
-        since: "0.9.0",
-        switch: None,
-        values: None,
-        simple: Pick::Keep,
-        enthusiast: Pick::Keep,
-        preview: pv::search,
-        todo: None,
-        try_it: None,
-    },
-    Feature {
         id: "armgba",
         title: "Game Boy Advance runs lighter",
         plain: "Game Boy Advance runs lighter",
@@ -1018,12 +1054,12 @@ pub static FEATURES: &[Feature] = &[
         try_it: None,
     },
     // ---- 0.9.1 ----
-    // The Console and Picture first screen frames (`frames_v2`): a line on "Also new" for 0.9.1.
+    // The Console screen frame (`frames_v2`): a line on "Also new" for 0.9.1.
     Feature {
         id: "console_frames",
         title: "Frames that look like your console",
         plain: "Frames that look like your console",
-        line: "Pick Console or Picture first under Screen frame.",
+        line: "Pick Console under Screen frame.",
         place: "Options › Picture › Screen frame",
         guide: "options-screen.md#screen-frame",
         since: "0.9.1",
@@ -1050,6 +1086,103 @@ pub static FEATURES: &[Feature] = &[
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::search,
+        todo: None,
+        try_it: None,
+    },
+    // ---- 0.10.0: new, nothing to switch (lines on the update tour's "Also new") ----
+    Feature {
+        id: "game_table",
+        title: "Game Table",
+        plain: "Game Table",
+        line: "Read manuals, guides and notes in HOME › Manual & notes.",
+        place: "Pause menu (HOME) › Manual & notes",
+        guide: "pause-menu.md#the-pause-menu-home",
+        since: "0.10.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::game_table,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "rom_hacks",
+        title: "ROM hacks & patches",
+        plain: "ROM hacks & patches",
+        line: "Switch .ips, .bps and .ups patches per game, with own saves.",
+        place: "Game card › Details › Patch",
+        guide: "patches-msu1.md#way-1-soft-patch-on-your-pocket-recommended",
+        since: "0.10.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::search,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "romm_shelf",
+        title: "RomM shelf downloads & save sync",
+        plain: "RomM shelf downloads & save sync",
+        line: "Download a whole shelf quietly and sync saves per game.",
+        place: "Quick settings › Download this shelf, or Game card › Sync saves",
+        guide: "romm.md#playing-a-romm-game",
+        since: "0.10.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::search,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "console_colours_010",
+        title: "Ten new console colours",
+        plain: "Ten new console colours",
+        line: "New GBA SP, N64 and GameCube colours, plus SNES US art.",
+        place: "X on a console › Left / Right",
+        guide: "settings.md#console-colours",
+        since: "0.10.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::search,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "import_saves",
+        title: "Import saves from your card",
+        plain: "Import saves from your card",
+        line: "Copy saves/<system>/ folders next to your games in one press.",
+        place: "Settings › Games › Import saves",
+        guide: "bring-your-games.md#moving-your-saves",
+        since: "0.10.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::search,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "frames_polish_010",
+        title: "Sharper small screens & polished frames",
+        plain: "Sharper small screens & polished frames",
+        line: "Cleaner Console frames, crisp text on 640x480 and smoother 2000s room walls.",
+        place: "Pause menu › Options › Picture › Screen frame",
+        guide: "options-screen.md#screen-frame",
+        since: "0.10.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::frames,
         todo: None,
         try_it: None,
     },
@@ -1245,6 +1378,9 @@ pub fn in_this_build(f: &Feature) -> bool {
             || (crate::device::android_profile()
                 && crate::play_route::armgba_default("gba")
                 && crate::play_route::phone().is_some_and(|p| p.own_core("gba") == Some(crate::armgba::CORE))),
+        // Two screens arrived on dual-screen Android handhelds in 0.10.0; Linux single-screen devices have no lower
+        // panel and RG DS Plus already had it before 0.10.0.
+        "lower_screen" => crate::device::android_profile() && crate::device::android_second_display(),
         _ => true,
     }
 }
@@ -1314,6 +1450,44 @@ pub fn unseen(seen: Option<&str>, current: &str) -> bool {
     newer(current, seen.unwrap_or(BASELINE))
 }
 
+/// Structural release guard: every minor or major release `X.Y.0` (from `0.9.0` onwards) must ship at least one
+/// visible update-tour entry on both Linux and Android so an upgrade from the previous version never skips the tour.
+pub fn check_release_has_tour(version: &str) -> Result<(), String> {
+    let core = version.split(['-', '+']).next().unwrap_or(version);
+    let parts: Vec<u32> = core.split('.').filter_map(|p| p.parse().ok()).collect();
+    if parts.len() < 3 {
+        return Ok(());
+    }
+    let (major, minor, patch) = (parts[0], parts[1], parts[2]);
+    if patch != 0 || (major == 0 && minor < 9) {
+        return Ok(());
+    }
+    let prev = if minor > 0 {
+        format!("{major}.{}.999", minor - 1)
+    } else {
+        format!("{}.999.999", major.saturating_sub(1))
+    };
+    for (platform, android) in [("Linux", false), ("Android", true)] {
+        let due: Vec<usize> = available_in(true, false, android)
+            .filter(|(_, f)| {
+                newer(f.since, &prev)
+                    && !newer(f.since, version)
+                    // Build/hardware-gated entries that do not appear on every handheld of this platform do not count
+                    // toward the guaranteed minimum.
+                    && (android || f.id != "lower_screen")
+                    && f.id != "armgba"
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if crate::update_tour::pages(&due).is_empty() {
+            return Err(format!(
+                "pocket-ui {version} ({platform}): no update-tour entries in features::FEATURES with since == {version:?}. Add {version} entries (docs/dev/tour.md) before cutting this release."
+            ));
+        }
+    }
+    Ok(())
+}
+
 // ---- the cards ----------------------------------------------------------------------------------------------------
 
 /// Which cards are open, and what B does there.
@@ -1368,12 +1542,12 @@ pub struct Cards {
 }
 
 /// The real examples on the Real box pictures card, one per kind (`screenscraper::PICTURE_NAMES`): shipped with the app,
-/// as the card comes before anything may be fetched. Sources and licence: assets/ss-samples/SOURCES.md.
+/// as the card comes before anything may be fetched. Sources and licence: assets/screenscraper-samples/SOURCES.md.
 const SAMPLES: [&[u8]; 4] = [
-    include_bytes!("../assets/ss-samples/spine.jpg"),
-    include_bytes!("../assets/ss-samples/label.jpg"),
-    include_bytes!("../assets/ss-samples/back.jpg"),
-    include_bytes!("../assets/ss-samples/manual.jpg"),
+    include_bytes!("../assets/screenscraper-samples/spine.jpg"),
+    include_bytes!("../assets/screenscraper-samples/label.jpg"),
+    include_bytes!("../assets/screenscraper-samples/back.jpg"),
+    include_bytes!("../assets/screenscraper-samples/manual.jpg"),
 ];
 /// The game the examples are of (a free game with a real release, `SAMPLES`); painted as it is.
 pub const SAMPLE_GAME: &str = "Tobu Tobu Girl";
@@ -2747,5 +2921,22 @@ mod tests {
         assert!(hits.choices.is_empty(), "nothing to switch");
         let hits = paint_profiles(&mut Canvas::new(&mut px, w, h), &mut text, 1, &Profile::offered(), false, &[]);
         assert_eq!((hits.choices.len(), hits.sel), (5, 1));
+    }
+
+    #[test]
+    fn every_minor_or_major_release_has_update_tour_entries() {
+        // Guards Cargo.toml's current version automatically whenever it is bumped to a minor/major X.Y.0 release.
+        check_release_has_tour(env!("CARGO_PKG_VERSION")).expect("current package version must satisfy release tour guard");
+        // Both shipped/planned minor releases from 0.9.0 onwards have entries on Linux and Android.
+        for v in ["0.9.0", "0.10.0"] {
+            check_release_has_tour(v).unwrap_or_else(|e| panic!("{e}"));
+        }
+        // Patch releases are optional and never fail the minor/major guard.
+        check_release_has_tour("0.9.1").unwrap();
+        // A future minor/major release without FEATURES entries must fail the guard.
+        assert!(
+            check_release_has_tour("99.0.0").is_err(),
+            "release guard must reject a minor/major version with zero FEATURES entries"
+        );
     }
 }

@@ -330,8 +330,10 @@ struct App {
     album_ring: std::collections::VecDeque<(Instant, Kept)>,
     /// Settings → Screen & sound → Photos of big moments → Also in play, read at the start (`album::moment_in_play`): Off by default.
     album_moment: bool,
-    /// `/storage/roms/savestates/<system>/<game>`, the start of every state file (see `slots`).
+    /// `/storage/roms/savestates/<system>/<game>`, the start of every state file (see `slots`), isolated per patch.
     states: PathBuf,
+    /// Active soft-patch files applied to this session (empty for unpatched original).
+    active_patches: Vec<PathBuf>,
     commands: std::sync::mpsc::Receiver<String>,
     /// Picture settings (pause menu), and the console/ROM they are read for.
     video: VideoSettings,
@@ -753,9 +755,9 @@ impl App {
         let ready = gfx.video.has_frame() && !gfx.video.frame_pending();
         self.picture_out(DrawPath::Gl { ready });
         if self.shown_at.is_some_and(|t| t.elapsed() >= pocket_ui::overlay::VEIL) {
-            // Console and Picture first take longer to draw than the other frames: a new picture size during play (a game
+            // The Console frame takes longer to draw than the other frames: a new picture size during play (a game
             // switching its resolution) shows black around the picture for a moment rather than holding up the game.
-            let keep_async = matches!(self.video.frame, pocket_ui::video::FrameMode::Console | pocket_ui::video::FrameMode::PictureFirst);
+            let keep_async = matches!(self.video.frame, pocket_ui::video::FrameMode::Console);
             if let Some(gfx) = self.gfx.as_mut() {
                 gfx.video.set_frame_async(keep_async);
             }
@@ -1704,13 +1706,14 @@ impl App {
         let path = slots::auto_path(&self.states);
         if self.video_src.0=="nds" {
             let core=if self.core.name=="DSperate" {"dsperate"} else {"melondsds"};
-            if let Some(mark)=pocket_ui::frozen::Mark::new("pocket-core",core,&self.video_src.1,None) {
+            if let Some(mark)=pocket_ui::frozen::Mark::new_for_patches("pocket-core",core,&self.video_src.1,&self.active_patches,None) {
                 pocket_ui::frozen_phone::write_mark(&self.states,&mark);
             }
         }
-        // Each Game Boy namespace (armGBA's, the others') knows who made its moment (`frozen`'s `current_mark`).
-        if pocket_ui::armgba::is_system(&self.video_src.0) {
-            if let Some(mark)=pocket_ui::frozen::Mark::new("pocket-core",&running_core_id(),&self.video_src.1,None) {
+        // Each Game Boy namespace (armGBA's, the others') and every patched ROM edition knows who made its moment
+        // (`frozen`'s `current_mark`), so switching between Original and Patch A/B keeps each Continue intact.
+        if pocket_ui::armgba::is_system(&self.video_src.0) || !self.active_patches.is_empty() || !pocket_ui::softpatch::find_all(&self.video_src.1).is_empty() {
+            if let Some(mark)=pocket_ui::frozen::Mark::new_for_patches("pocket-core",&running_core_id(),&self.video_src.1,&self.active_patches,None) {
                 pocket_ui::frozen_phone::write_mark(&self.states,&mark);
             }
         }
@@ -2008,7 +2011,11 @@ impl App {
     }
 
     fn load_slot(&mut self, slot: usize) {
-        self.load_state_file(&slots::state_path(&self.states, slot), &format!("slot {}", slot + 1));
+        if self.load_state_file(&slots::state_path(&self.states, slot), &format!("slot {}", slot + 1)) {
+            if let Ok(n) = u8::try_from(slot + 1) {
+                pocket_ui::states::set_last_loaded(&data_dir(), &self.video_src.0, &self.save_stem(), pocket_ui::states::Target::Slot(n));
+            }
+        }
     }
 
     /// The auto state (or the one this session was resumed from) or "Before load": `load auto`, `load undo`.
@@ -2023,20 +2030,24 @@ impl App {
         let path = set.path(target).map(Path::to_path_buf)
             .or_else(|| (target == pocket_ui::states::Target::Undo && self.undo_mem.is_some()).then(|| slots::undo_path(&self.states)));
         match path {
-            Some(path) => self.load_state_file(&path, label),
+            Some(path) => {
+                if self.load_state_file(&path, label) {
+                    pocket_ui::states::set_last_loaded(&data_dir(), &self.video_src.0, &self.save_stem(), target);
+                }
+            }
             // "There is no auto state": the label without its article.
             None => self.hud.toast(format!("There is no {}", label.trim_start_matches("the "))),
         }
     }
 
     /// Loads a state file, after keeping what is running now as "Before load" (a Load can be undone, whatever it
-    /// brings back; loading "Before load" itself swaps the two, the file being read first).
-    fn load_state_file(&mut self, path: &Path, label: &str) {
+    /// brings back; loading "Before load" itself swaps the two, the file being read first). Returns true on success.
+    fn load_state_file(&mut self, path: &Path, label: &str) -> bool {
         // Another moment: what stood still before says nothing about it (`freeze_guard`).
         self.freeze.forget();
         // Every Load comes here: a slot, Where I quit, Before load, Earlier, the shortcut.
         if self.hardcore_refuses(pocket_ui::achievements::hardcore::NO_LOAD) {
-            return;
+            return false;
         }
         // A slot saved a moment ago may still be on its way to the card: the load reads the new one. When that save
         // failed, the player hears so first ("Couldn't save slot 2") and the older state is not loaded behind it.
@@ -2048,12 +2059,12 @@ impl App {
         let from_memory = path == undo && self.undo_mem.is_some();
         if !from_memory && self.drain_state_writes().iter().any(|p| p == path) {
             self.slot_failed.retain(|(p, _)| p != path);
-            return;
+            return false;
         }
         if let Some(i) = self.slot_failed.iter().position(|(p, _)| p == path) {
             let (_, slot) = self.slot_failed.remove(i);
             self.slot_saved(slot, false);
-            return;
+            return false;
         }
         self.toggled.iter_mut().for_each(controls::HoldToggle::clear);
         // The state to load: Before load's copy here while it is the newest (`undo_mem`), else the file (also in a
@@ -2087,6 +2098,7 @@ impl App {
                 }
             }
         };
+        let mut ok = false;
         let msg = match loaded {
             slots::Loaded::Unreadable => {
                 // "Slot 3 is empty", "The auto state is empty": the label starts the sentence.
@@ -2095,13 +2107,14 @@ impl App {
                     first.make_ascii_uppercase();
                 }
                 self.hud.toast(format!("{what} is empty"));
-                return;
+                return false;
             }
             slots::Loaded::UndoUnavailable => {
                 self.hud.toast(pocket_ui::save_trouble::UNDO_FAILED);
-                return;
+                return false;
             }
             slots::Loaded::Loaded => {
+                ok = true;
                 println!("loaded {}", path.display());
                 self.loaded_with_undo = keeps_undo;
                 // Achievements start again from waiting: the loaded moment itself can't unlock anything.
@@ -2133,6 +2146,7 @@ impl App {
             }
         };
         self.hud.toast(msg);
+        ok
     }
 
     /// The pause menu's Load → From the start: the game begins again, nothing else. Its own saves stay, and so does the
@@ -2242,7 +2256,11 @@ impl App {
     /// Makes `slot` the one for Save, Load and the hotkeys; remembered for the next session.
     fn set_slot(&mut self, slot: usize) {
         self.slot = slot;
-        slots::set_current(&data_dir(), &self.video_src.0, &self.stem(), slot);
+        slots::set_current(&data_dir(), &self.video_src.0, &self.save_stem(), slot);
+    }
+
+    fn save_stem(&self) -> String {
+        pocket_ui::softpatch::save_stem(&self.video_src.1, &self.active_patches)
     }
 
     fn stem(&self) -> String {
@@ -3213,8 +3231,9 @@ fn main() {
         println!("n64 start: process pid={} core={} since_request_ms={since}", std::process::id(),
             core_options::core_id(Path::new(&args[1])));
     }
-    let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or("game").to_string();
-    let states = pocket_ui::slots::base_for_core(&system, &stem, &core_options::core_id(Path::new(&args[1])));
+    let active_patches = pocket_ui::softpatch::active_patches_for_launch(&data_dir(), &rom);
+    let save_stem = pocket_ui::softpatch::save_stem(&rom, &active_patches);
+    let states = pocket_ui::slots::base_for_core_patched(&system, &rom, &core_options::core_id(Path::new(&args[1])), &active_patches);
 
     // Start before retro_load_game and before deferred Continue. A core can stall in any of these, not only in
     // the exit save. Long operations in other cores retain the existing two-minute save allowance.
@@ -3279,6 +3298,17 @@ fn main() {
     // PSP: standalone PPSSPP's memory stick for every game, also in a subfolder or on TF2 (`hostsys::psp_memory_stick`).
     let save_dir = if system == "psp" && !pocket_ui::device::darkos_port() { hostsys::psp_memory_stick(&rom, &bios_dir).unwrap_or(save_dir) } else { save_dir };
     #[cfg(feature = "brick")] let save_dir = std::env::var_os("POCKET_CORE_SAVE_DIR").map(|d| PathBuf::from(d).join(&system)).inspect(|d| { let _ = std::fs::create_dir_all(d); }).unwrap_or(save_dir);
+    // Every start settles the 0.9 hack beside the game first, the Original's too (`softpatch::legacy_stack`).
+    let legacy_patches = pocket_ui::softpatch::legacy_stack(&rom);
+    if !legacy_patches.is_empty() {
+        let migrate_core = core_options::core_id(Path::new(&args[1]));
+        let legacy_states = pocket_ui::slots::base_for_core_at(&system, &rom, &migrate_core);
+        let hack_states = pocket_ui::slots::apply_patch_key(legacy_states.clone(), &legacy_patches);
+        let migrated = pocket_ui::softpatch::migrate_legacy(&data_dir(), &rom, &migrate_core, &legacy_patches, Some(&save_dir), Some((&legacy_states, &hack_states)), None);
+        if migrated.saves_copied > 0 || migrated.states_copied > 0 {
+            println!("softpatch: migrated {} saves and {} state files from pre-0.10 layout", migrated.saves_copied, migrated.states_copied);
+        }
+    }
     let settings = GameSettings::load(&data_dir(), &system, &rom);
     let saved = core_options::saved_from(&settings.values);
     // The user's saved options first (the first match wins), then the ones this system needs.
@@ -3377,7 +3407,7 @@ fn main() {
         #[cfg(feature = "brick")]
         let load_log = watch_load();
         if pocket_ui::startup::n64_start_pending() { pocket_ui::startup::mark("loading core and game"); }
-        let loaded = Core::load(core_so, &content, &system_dir, &save_dir, &options);
+        let loaded = Core::load_with_patches(core_so, &content, &system_dir, &save_dir, &options, &active_patches);
         #[cfg(feature = "brick")]
         load_log.done();
         loaded
@@ -3529,9 +3559,10 @@ fn main() {
         pacing_at: Instant::now(),
         last_frame: None,
         states,
+        active_patches,
         commands,
         video: VideoSettings::load(&data, &system, &rom),
-        slot: slots::current(&data, &system, &stem),
+        slot: slots::current(&data, &system, &save_stem),
         album: pocket_ui::album::Camera::start(&data, &system, &rom, pocket_ui::album::on(&data)),
         album_ring: std::collections::VecDeque::new(),
         album_moment: pocket_ui::album::moment_in_play(&data),

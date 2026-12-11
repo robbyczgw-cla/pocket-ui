@@ -622,6 +622,10 @@ impl RealHw {
         self.battery().is_some()
     }
     pub fn has_time(&self) -> bool {
+        #[cfg(feature = "brick")]
+        if self.brick_root() {
+            return self.root.join("usr/share/zoneinfo").is_dir() && self.root.join("etc/localtime").exists();
+        }
         self.systemd() && (self.root.join(STEAMOS_TIMEZONE).exists() || self.has_rocknix_timezone())
     }
     /// ROCKNIX without the Steam package (the H700 image): the zone goes through `set_setting` and `tz-data.service`,
@@ -1334,8 +1338,17 @@ impl AutoHw {
             // The Brick's card zone, unless a zone was asked for above (the journeys' fresh UTC start).
             #[cfg(feature = "brick")] if std::env::var_os("POCKETUI_MOCK_ZONE").is_none() { if let Some(z) = real.timezone() { mock.with(|s| s.zone = z); } }
             mock = mock.with_clock();
-        } else if let Some(z) = real.timezone() {
-            mock.with(|s| s.zone = z);
+        } else {
+            if let Some(z) = real.timezone() {
+                mock.with(|s| s.zone = z);
+            }
+            // The Brick's card carries its own zoneinfo: always align this process's TZ with the stand-in root's link.
+            #[cfg(feature = "brick")]
+            if caps.time && real.brick_root() {
+                if let Ok(file) = std::fs::canonicalize(real.root.join("etc/localtime")) {
+                    apply_process_zone_file(&file);
+                }
+            }
         }
         // The real volume (seeding the mock with it) is read by `seed_volume`, on a thread: `pactl` is a process and
         // PipeWire may still be starting at boot, and the first frame doesn't need it.

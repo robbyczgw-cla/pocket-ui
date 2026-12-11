@@ -78,8 +78,9 @@ impl App {
         let player = Player::of(&system, &emulator, &core);
         let hosted = player == Player::Hosted;
         let port = system == "ports";
+        let patches = pocket_ui::softpatch::active_patches(&self.data_dir, &path);
         let game = frozen::Game { system: system.clone(), path: path.clone(), emulator: emulator.clone(), core: core.clone(),
-            mark: self.recents.list.iter().find(|r| r.path == path).and_then(|r| r.frozen.clone()) };
+            mark: self.recents.list.iter().find(|r| r.path == path).and_then(|r| r.frozen.clone()), patches };
         // Capture names in memory; hidden twins may need directory/config reads, which belong on the worker too.
         let same_stem = |p: &std::path::Path| p != path && frozen::stem_matches(p, &path, true);
         // Twins share a states folder: on a merged shelf only the games of the same folder's system are.
@@ -125,6 +126,9 @@ impl App {
         // (`insert_scene::STAND_IN`), and Android opens the app when the scene lets it (`app_android::spawn_android_game`).
         let app_game = system == pocket_ui::android_games::SYSTEM_ID && pocket_ui::device::android_profile();
         let animation = if port { None } else if grow { Some(super::app_cabinet_tv::HAND_HOLD) } else { self.launch_animation_held(&path, hosted, hosted || app_game) };
+        // Android with a second display: the display a one-screen game opens on (`app_android_second`).
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        self.android_second_game(&system, &run.core, &path, hosted);
         // A sealed game is unwrapped for good now, in every look (the Cozy launch tore its film off already).
         self.unseal(&path);
         self.launch_at = Some(Instant::now());
@@ -306,6 +310,9 @@ fn prepare(name: &str, game: &frozen::Game, data: &std::path::Path, kids: bool, 
     #[cfg(target_os = "linux")]
     emu_settings::apply_start_defaults_once();
     pocket_ui::trace::step("launch defaults ready");
+    if hosted {
+        pocket_ui::softpatch::migrate_legacy_for_game(data, system, path, core, game.mark.as_ref());
+    }
     let at = if !frozen::available() { frozen::AtLaunch::Normal } else if shared {
         if hosted && frozen::resume_files(game).iter().any(|f| f.exists()) {
             frozen::AtLaunch::Fresh(frozen::SHARED)

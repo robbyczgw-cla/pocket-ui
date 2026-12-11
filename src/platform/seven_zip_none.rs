@@ -23,3 +23,14 @@ pub fn rom_crc_in(_f: &mut (impl Read + Seek), _wanted: &[&str]) -> Option<(u32,
 pub fn refusal_in(_f: &mut (impl Read + Seek), _name: &str, _wanted: &[&str], _only_cut_off: bool) -> Option<String> {
     None
 }
+
+pub fn selected_entry_matches<S>(
+    _path: &Path,
+    _wanted: &[&str],
+    _max_bytes: u64,
+    _make: impl FnMut() -> S,
+    _feed: impl FnMut(&mut S, &[u8]),
+    _done: impl FnMut(S) -> bool,
+) -> bool {
+    false
+}

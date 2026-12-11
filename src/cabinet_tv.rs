@@ -24,13 +24,19 @@ pub use art::*;
 #[cfg(test)]
 use art::GLASS;
 
-/// Which picture the TV shows for a game, best first: the player's newest own picture (the resume state's preview, the
-/// frame kept at Quit: where Continue takes them), the downloaded screenshot, the cover. Reads the disk: the loader's
-/// thread calls it. (04.12.2026, on the RG Rotate: Golden Sun, just started at its options screen, showed the
-/// screenshot's battle; the screenshot came first since 30.10.)
+/// Which picture the TV shows for a game, respecting the current `Played games on TV` setting (`look_settings::tv_played`):
+/// in `Saved` mode (default), the player's newest own picture comes first, then the downloaded screenshot, then the cover;
+/// in `Playing` mode, played games use the same gameplay screenshot / cover priority as unplayed games.
 pub fn source(data_dir: &Path, system: &str, rom: &Path, cover: Option<&Path>) -> Option<PathBuf> {
-    if let Some(p) = own_moment(data_dir, system, rom) {
-        return Some(p);
+    source_for(data_dir, system, rom, cover, crate::look_settings::tv_played())
+}
+
+/// [`source`] with an explicit [`crate::look_settings::TvPlayed`] mode.
+pub fn source_for(data_dir: &Path, system: &str, rom: &Path, cover: Option<&Path>, played: crate::look_settings::TvPlayed) -> Option<PathBuf> {
+    if played == crate::look_settings::TvPlayed::Saved {
+        if let Some(p) = own_moment(data_dir, system, rom) {
+            return Some(p);
+        }
     }
     let snap = crate::game_pictures::path(data_dir, crate::game_pictures::Kind::Snap, system, rom);
     if snap.is_file() {
@@ -42,7 +48,7 @@ pub fn source(data_dir: &Path, system: &str, rom: &Path, cover: Option<&Path>) -
 /// What the screen shows for `w`: its picture through the CRT look (a handheld's display: the LCD look), else on the
 /// TV its console (a handheld's display stays lit without a picture). Reads the disk.
 fn make(dir: &Path, w: &Want) -> Option<Pic> {
-    let img = source(dir, &w.system, &w.rom, w.cover.as_deref()).and_then(|p| crate::image::load_image(&p));
+    let img = source_for(dir, &w.system, &w.rom, w.cover.as_deref(), w.played).and_then(|p| crate::image::load_image(&p));
     if w.lcd {
         return img.map(|img| lcd_for(&img, w.w, w.h, w.quad));
     }
@@ -70,10 +76,12 @@ fn own_moment_in(bases: &[PathBuf], kept: &Path) -> Option<PathBuf> {
         .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
 }
 
-/// A handheld's display picture: laid into its tilted glass (`lcd_in`) where it has one of one piece, else straight.
-pub fn lcd_for(img: &Image, w: i32, h: i32, quad: Option<Quad>) -> Pic {
+/// A handheld's display picture: laid into its tilted glass (`lcd_in` for one screen, `lcd_in_two` for dual-screen
+/// handhelds like the DS and 3DS), else straight.
+pub fn lcd_for(img: &Image, w: i32, h: i32, quad: Option<ScreenQuads>) -> Pic {
     match quad {
-        Some(q) => lcd_in(img, w, h, q),
+        Some(ScreenQuads::One(q)) => lcd_in(img, w, h, q),
+        Some(ScreenQuads::Two(qs)) => lcd_in_two(img, w, h, qs),
         None => lcd(img, w, h),
     }
 }
@@ -101,7 +109,9 @@ pub struct Want {
     /// For a handheld's display (`handheld`): the LCD look instead of the CRT's.
     pub lcd: bool,
     /// The handheld's glass as it stands in its picture (`Body::quad`): the LCD picture is laid into it, tilted with it.
-    pub quad: Option<Quad>,
+    pub quad: Option<ScreenQuads>,
+    /// Played-game mode (`TvPlayed::Saved` vs `TvPlayed::Playing`), part of the cache key so toggling refreshes cleanly.
+    pub played: crate::look_settings::TvPlayed,
 }
 
 /// The `cabinet-tv` thread and the screens it made. `get` never waits: it asks once and answers None until the
@@ -227,7 +237,7 @@ mod tests {
     #[test]
     fn invalidation_reuses_the_worker_and_ignores_old_replies_for_the_same_picture() {
         let dir = crate::testutil::TestDir::new("tv-generation");
-        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 4, h: 4, lcd: false, quad: None };
+        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 4, h: 4, lcd: false, quad: None, played: crate::look_settings::TvPlayed::Saved };
         let mut loader = Loader::new(&dir);
         // Use the worker's real channels, controlling when it answers instead of racing the filesystem decoder.
         let (tx, jobs) = channel();
@@ -501,11 +511,202 @@ mod tests {
     }
 
     #[test]
+    fn played_game_tv_mode_switches_between_saved_moment_and_playing_view() {
+        use crate::look_settings::TvPlayed;
+        let d = crate::testutil::TestDir::new("tv-played-source");
+        let rom = d.join("Super Metroid.sfc");
+        let kept = crate::lastframe::frame_path(&d, "snes", &rom);
+        let snap = crate::game_pictures::path(&d, crate::game_pictures::Kind::Snap, "snes", &rom);
+        let cover = d.join("cover.png");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(snap.parent().unwrap()).unwrap();
+        std::fs::write(&kept, b"saved-spot").unwrap();
+        std::fs::write(&snap, b"gameplay-snap").unwrap();
+        std::fs::write(&cover, b"box-cover").unwrap();
+
+        // Default (Saved): played game shows the player's own saved moment ("Where you left off").
+        assert_eq!(source_for(&d, "snes", &rom, Some(&cover), TvPlayed::Saved), Some(kept.clone()));
+        // Playing mode: played game skips the saved spot and shows the same view as an unplayed game (Snap, else cover).
+        assert_eq!(source_for(&d, "snes", &rom, Some(&cover), TvPlayed::Playing), Some(snap.clone()));
+        std::fs::remove_file(&snap).unwrap();
+        assert_eq!(source_for(&d, "snes", &rom, Some(&cover), TvPlayed::Playing), Some(cover.clone()));
+        assert_eq!(source_for(&d, "snes", &rom, Some(&cover), TvPlayed::Saved), Some(kept));
+    }
+
+    #[test]
     fn a_handhelds_display_shows_the_game_sharp_and_flat() {
         let img = Image { w: 4, h: 4, px: vec![0xff0000; 16] };
         let p = lcd(&img, 10, 8);
         assert_eq!((p.w, p.h), (10, 8));
         // No scanlines, no darker rim: every pixel is the picture's own (a touch dimmer).
         assert!(p.px.iter().all(|&c| c == p.px[0]) && p.px[0] & 0xff0000 > 0xe00000, "{:x}", p.px[0]);
+    }
+
+    fn quad_point(q: &Quad, u: f32, v: f32) -> (i32, i32) {
+        // Bilinear sample inside the quad (close enough to projective for centre and edge probes).
+        let top = (q[0].0 as f32 * (1.0 - u) + q[1].0 as f32 * u, q[0].1 as f32 * (1.0 - u) + q[1].1 as f32 * u);
+        let bot = (q[3].0 as f32 * (1.0 - u) + q[2].0 as f32 * u, q[3].1 as f32 * (1.0 - u) + q[2].1 as f32 * u);
+        ((top.0 * (1.0 - v) + bot.0 * v).round() as i32, (top.1 * (1.0 - v) + bot.1 * v).round() as i32)
+    }
+
+    #[test]
+    fn dual_screen_handhelds_get_two_distinct_tilted_quads_and_warp_map() {
+        for system in ["nds", "3ds"] {
+            let (sprite, d) = handheld(system).unwrap();
+            for (w, h) in [(456, 320), (203, 142)] {
+                let body = handheld_body(sprite, d.at, d.fuzz, d.lit, w, h).unwrap();
+                let Some(ScreenQuads::Two([top, bot])) = body.quad else {
+                    panic!("{system} {w}x{h}: expected two screen quads, got {:?}", body.quad);
+                };
+                let top_cy = (top[0].1 + top[1].1 + top[2].1 + top[3].1) as f32 / 4.0;
+                let bot_cy = (bot[0].1 + bot[1].1 + bot[2].1 + bot[3].1) as f32 / 4.0;
+                assert!(bot_cy > top_cy + 20.0, "{system} {w}x{h}: bottom quad ({bot_cy}) must be well below top ({top_cy})");
+                assert!(top[1].1 > top[0].1 && bot[1].1 > bot[0].1, "{system} {w}x{h}: both quads tilt clockwise with the handheld");
+                let warp = body.warp.as_ref().expect("dual-screen warp map");
+                assert_eq!(warp.len(), (body.glass.2 * body.glass.3) as usize);
+            }
+        }
+        // Single-screen handhelds keep ScreenQuads::One and TVs keep None.
+        for system in ["gba", "gb", "psp"] {
+            let (sprite, d) = handheld(system).unwrap();
+            let body = handheld_body(sprite, d.at, d.fuzz, d.lit, 330, 214).unwrap();
+            assert!(matches!(body.quad, Some(ScreenQuads::One(_))), "{system}: expected single quad, got {:?}", body.quad);
+        }
+        assert!(body(2.5).quad.is_none());
+    }
+
+    #[test]
+    fn dual_screen_stacked_frame_projects_cleanly_into_both_tilted_screens() {
+        // 256x384 stacked test image: top half red with white border, bottom half blue with green centre circle.
+        let (iw, ih) = (256u32, 384u32);
+        let half = ih / 2;
+        let mut px = vec![0u32; (iw * ih) as usize];
+        for y in 0..half {
+            for x in 0..iw {
+                let border = x < 20 || x >= iw - 20 || y < 16 || y >= half - 16;
+                px[(y * iw + x) as usize] = if border { 0xffff_ffff } else { 0xffe0_2020 };
+            }
+        }
+        let (cx, cy, r) = (iw as f32 / 2.0, half as f32 + half as f32 / 2.0, 42.0f32);
+        for y in half..ih {
+            for x in 0..iw {
+                let inside = (x as f32 - cx).hypot(y as f32 - cy) <= r;
+                px[(y * iw + x) as usize] = if inside { 0xff20_e020 } else { 0xff20_40e0 };
+            }
+        }
+        let img = Image { w: iw, h: ih, px };
+        let ch = |c: u32| ((c >> 16 & 0xff) as i32, (c >> 8 & 0xff) as i32, (c & 0xff) as i32);
+
+        for system in ["nds", "3ds"] {
+            let (sprite, d) = handheld(system).unwrap();
+            for (bw, bh) in [(456, 320), (203, 142)] {
+                let body = handheld_body(sprite, d.at, d.fuzz, d.lit, bw, bh).unwrap();
+                let Some(ScreenQuads::Two([top, bot])) = body.quad else {
+                    panic!("{system} {bw}x{bh}: expected two quads");
+                };
+                let (gx, gy, gw, gh) = body.glass;
+                let screen = lcd_for(&img, gw, gh, body.quad);
+                let mut composed = body.pic.clone();
+                show(&mut composed, body.glass, &body.mask, &screen, 255);
+                let at = |x: i32, y: i32| composed.px[((gy + y) * composed.w + gx + x) as usize];
+
+                // Top screen centre is red, and all four inner edges show the white border.
+                let (tcx, tcy) = quad_point(&top, 0.5, 0.5);
+                let (r, g, b) = ch(at(tcx, tcy));
+                assert!(r > 160 && g < 60 && b < 60, "{system} {bw}x{bh}: top centre expected red, got ({r},{g},{b})");
+                for (name, (u, v)) in [("top", (0.5, 0.04)), ("bottom", (0.5, 0.96)), ("left", (0.04, 0.5)), ("right", (0.96, 0.5))] {
+                    let (ex, ey) = quad_point(&top, u, v);
+                    let (er, eg, eb) = ch(at(ex, ey));
+                    assert!(er > 180 && eg > 180 && eb > 180, "{system} {bw}x{bh}: top {name} edge expected white border at ({ex},{ey}), got ({er},{eg},{eb})");
+                }
+
+                // Bottom screen centre is green (centred circle not shifted/chopped), surrounding interior is blue.
+                let (bcx, bcy) = quad_point(&bot, 0.5, 0.5);
+                let (r, g, b) = ch(at(bcx, bcy));
+                assert!(g > 160 && r < 60 && b < 60, "{system} {bw}x{bh}: bottom centre expected green, got ({r},{g},{b})");
+                for (name, (u, v)) in [("left", (0.12, 0.5)), ("right", (0.88, 0.5)), ("top", (0.5, 0.12)), ("bottom", (0.5, 0.88))] {
+                    let (bx, by) = quad_point(&bot, u, v);
+                    let (br, bg, bb) = ch(at(bx, by));
+                    assert!(bb > 160 && br < 60 && bg < 80, "{system} {bw}x{bh}: bottom {name} expected blue at ({bx},{by}), got ({br},{bg},{bb})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dual_screen_handles_side_by_side_gapped_pillarboxed_single_and_live_warp() {
+        let ch = |c: u32| ((c >> 16 & 0xff) as i32, (c >> 8 & 0xff) as i32, (c & 0xff) as i32);
+        let (nds_sp, nds_d) = handheld("nds").unwrap();
+        let nds_body = handheld_body(nds_sp, nds_d.at, nds_d.fuzz, nds_d.lit, 456, 320).unwrap();
+        let Some(ScreenQuads::Two([nds_top, nds_bot])) = nds_body.quad else { panic!("nds two quads") };
+        let (gw, gh) = (nds_body.glass.2, nds_body.glass.3);
+        let probe = |pic: &Pic, q: &Quad, u: f32, v: f32| {
+            let (x, y) = quad_point(q, u, v);
+            ch(pic.px[(y * pic.w + x) as usize])
+        };
+
+        // 1. Side-by-side (512x192): left red -> top quad, right blue -> bottom quad.
+        let mut sbs = Image { w: 512, h: 192, px: vec![0; 512 * 192] };
+        for y in 0..192 {
+            for x in 0..512 {
+                sbs.px[(y * 512 + x) as usize] = if x < 256 { 0xffe0_2020 } else { 0xff20_40e0 };
+            }
+        }
+        let sbs_pic = lcd_for(&sbs, gw, gh, nds_body.quad);
+        let (tr, _, tb) = probe(&sbs_pic, &nds_top, 0.5, 0.5);
+        let (br, _, bb) = probe(&sbs_pic, &nds_bot, 0.5, 0.5);
+        assert!(tr > 160 && tb < 60 && bb > 160 && br < 60, "side-by-side: top=({tr},{tb}) bot=({br},{bb})");
+
+        // 2. Gapped stacked DS frame (256x448): top 192 red, middle 64 black gap, bottom 192 blue.
+        let mut gap = Image { w: 256, h: 448, px: vec![0xff00_0000; 256 * 448] };
+        for y in 0..192 {
+            for x in 0..256 {
+                gap.px[(y * 256 + x) as usize] = 0xffe0_2020;
+                gap.px[((256 + y) * 256 + x) as usize] = 0xff20_40e0;
+            }
+        }
+        let gap_pic = lcd_for(&gap, gw, gh, nds_body.quad);
+        let (tr, _, _) = probe(&gap_pic, &nds_top, 0.5, 0.94);
+        let (_, _, bb) = probe(&gap_pic, &nds_bot, 0.5, 0.06);
+        assert!(tr > 160 && bb > 160, "hinge gap trimmed cleanly: top-bottom-edge r={tr}, bot-top-edge b={bb}");
+
+        // 3. Single-screen landscape capture (256x192): shown on top quad, bottom quad stays dark TUBE.
+        let single = Image { w: 256, h: 192, px: vec![0xff20_e020; 256 * 192] };
+        let single_pic = lcd_for(&single, gw, gh, nds_body.quad);
+        let (_, tg, _) = probe(&single_pic, &nds_top, 0.5, 0.5);
+        let (bx, by) = quad_point(&nds_bot, 0.5, 0.5);
+        assert!(tg > 160, "single landscape shown on top quad: g={tg}");
+        assert_eq!(single_pic.px[(by * gw + bx) as usize] & 0xff_ffff, TUBE, "bottom quad stays dark LCD");
+
+        // 4. 3DS 400x480 stacked with 40px black pillarboxes on the bottom half: trimmed so orange edges fill bottom quad.
+        let (ds3_sp, ds3_d) = handheld("3ds").unwrap();
+        let ds3_body = handheld_body(ds3_sp, ds3_d.at, ds3_d.fuzz, ds3_d.lit, 456, 320).unwrap();
+        let Some(ScreenQuads::Two([_, ds3_bot])) = ds3_body.quad else { panic!("3ds two quads") };
+        let mut ds3 = Image { w: 400, h: 480, px: vec![0xff00_0000; 400 * 480] };
+        for y in 0..240 {
+            for x in 0..400 {
+                ds3.px[(y * 400 + x) as usize] = 0xff00_d0ff;
+            }
+            for x in 40..360 {
+                ds3.px[((240 + y) * 400 + x) as usize] = 0xffff_9000;
+            }
+        }
+        let ds3_pic = lcd_for(&ds3, ds3_body.glass.2, ds3_body.glass.3, ds3_body.quad);
+        let (lr, lg, _) = probe(&ds3_pic, &ds3_bot, 0.04, 0.5);
+        let (rr, rg, _) = probe(&ds3_pic, &ds3_bot, 0.96, 0.5);
+        assert!(lr > 180 && lg > 90 && rr > 180 && rg > 90, "3DS pillarboxes trimmed: left=({lr},{lg}) right=({rr},{rg})");
+
+        // 5. Live warp map routes top half of straight showcase frame to top quad and bottom half to bottom quad.
+        let mut live = Pic::new(gw, gh, 0);
+        for y in 0..gh {
+            let c = if y < gh / 2 { 0xffe0_2020 } else { 0xff20_40e0 };
+            for x in 0..gw {
+                live.px[(y * gw + x) as usize] = c;
+            }
+        }
+        let warped = warp_with(&live, nds_body.warp.as_ref().unwrap());
+        let (tr, _, tb) = probe(&warped, &nds_top, 0.5, 0.5);
+        let (br, _, bb) = probe(&warped, &nds_bot, 0.5, 0.5);
+        assert!(tr > 180 && tb < 60 && bb > 180 && br < 60, "live warp_map_two: top=({tr},{tb}) bot=({br},{bb})");
     }
 }

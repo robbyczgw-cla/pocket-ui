@@ -1,12 +1,9 @@
-//! The Console and Picture first screen frames: our own look-alike of the console a game ran on, with the console's
-//! name printed in pocket-ui's letters. No logos, lettering styles or exact outlines of the real hardware.
+//! The Console screen frame: our own look-alike of the console a game ran on, with the console's name printed in
+//! pocket-ui's letters. No logos, lettering styles or exact outlines of the real hardware.
 //!
 //! - **Console**: a close-up of the console that fills the whole screen (shell, lens, D-pad, buttons, speaker, power
 //!   light) on a warm desk, or a TV on a shelf for home consoles. The frame decides where the picture goes: it keeps a
 //!   window (the lens and room for the name) and the picture is placed in it by [`console_rect`].
-//! - **Picture first**: the picture is placed as Screen scaling says, as big as it gets; the frame only fills the
-//!   strips it leaves, in the console's colours, with the name, a power light and small labels where there is room,
-//!   and for home consoles the edge of the console itself (ports, switches, a slot).
 //!
 //! Like every built-in frame it is drawn on the CPU once per geometry and setting (`bezel::Layer`, `frame_cache`), never
 //! where the picture goes. [`plan`] gives everything placed besides the shapes (the name and labels, the light) as plain
@@ -24,11 +21,10 @@ use crate::video::{Rect, Scaling};
 /// scaling's own threshold for its start value (a whole-number scale only where it gives a big picture).
 pub use crate::smart_scale::ENOUGH;
 
-/// The two frames.
+/// The frame variant.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Variant {
     Console,
-    PictureFirst,
 }
 
 /// The models of the Game Boy design (Options → Picture → Game Boy model).
@@ -64,7 +60,7 @@ pub enum Kind {
     Ds,
     /// Any other handheld: a landscape body with a D-pad and two buttons.
     Handheld,
-    /// A home console: a CRT TV on a shelf (Console), the console's own edges (Picture first).
+    /// A home console: a CRT TV on a shelf.
     Tv,
 }
 
@@ -79,8 +75,6 @@ pub struct Design {
     /// Body colour and a second colour (buttons, switches, a stripe), 0xRRGGBB.
     pub body: u32,
     pub accent: u32,
-    /// A home console that plays discs: Picture first draws a lid's seam on top instead of a cartridge slot.
-    pub disc: bool,
 }
 
 impl Design {
@@ -143,15 +137,11 @@ const HOME: &[(&str, &str, &str, u32, u32)] = &[
     ("xbox", "XBOX", "XBOX", 0x1d1f1d, 0x107c10),
 ];
 
-/// Home consoles that play discs.
-const DISC: &[&str] = &["psx", "ps2", "segacd", "megacd", "saturn", "dreamcast", "gamecube", "gc", "wii", "xbox", "pcenginecd", "3do", "cdi"];
-
 /// The design for `system` in `variant` (`gb`: Options → Picture → Game Boy model).
 pub fn design(variant: Variant, system: &str, gb: GbModel) -> Design {
-    let disc = DISC.contains(&system);
-    let d = |kind, name, short, body, accent| Design { variant, kind, name, short, body, accent, disc };
+    let d = |kind, name, short, body, accent| Design { variant, kind, name, short, body, accent };
     match system {
-        "gba" | "gbah" | "gbav" => d(Kind::Gba, "GAME BOY ADVANCE", "GBA", 0x4b3f9e, 0xa9a5b8),
+        "gba" | "gbah" | "gbav" => d(Kind::Gba, "GAME BOY ADVANCE", "GBA", 0x3d3478, 0xa9a5b8),
         "gb" | "gbh" | "gbc" | "gbch" => {
             let model = match gb {
                 GbModel::Auto if system.starts_with("gbc") => GbModel::Color,
@@ -160,7 +150,7 @@ pub fn design(variant: Variant, system: &str, gb: GbModel) -> Design {
             };
             match model {
                 GbModel::Pocket => d(Kind::GameBoy(model), "Game Boy Pocket", "Pocket", 0xb9bcc1, 0x3a3a40),
-                GbModel::Color => d(Kind::GameBoy(model), "Game Boy Color", "GBC", 0x2e8c9a, 0x2d2d33),
+                GbModel::Color => d(Kind::GameBoy(model), "Game Boy Color", "GBC", 0x247482, 0x2d2d33),
                 _ => d(Kind::GameBoy(GbModel::Dmg), "Game Boy", "Game Boy", 0xc8c4ba, 0x9b2f5d),
             }
         }
@@ -494,36 +484,52 @@ impl Ctx {
     }
 }
 
+/// A recessed shadow well right around the picture inside a glass lens: dark upper wall, softly lit lower lip.
+fn screen_well(gcol: Rgb, x: f32, y: f32, p: Box4, depth: f32) -> Rgb {
+    let dw = sd_round_rect(x, y, (p.0 - depth, p.1 - depth, p.2 + depth, p.3 + depth), (depth * 0.6).max(1.5));
+    let w = cov(dw);
+    if w <= 0.0 {
+        return gcol;
+    }
+    let below = if y > p.3 {
+        1.0
+    } else if y < p.1 {
+        0.0
+    } else {
+        0.5
+    };
+    let wall = 0.032 + 0.042 * below;
+    mix(gcol, [wall, wall, wall * 1.06], w * 0.85)
+}
+
 /// The plan of the frame `d` on a `view_w`×`view_h` screen around the picture `game` (`px` screen pixels per game
 /// pixel): its labels and light. The same numbers the painter uses.
 pub fn plan(d: Design, view_w: u32, view_h: u32, game: Rect, px: f32) -> Plan {
     let c = ctx(d, view_w, view_h, game, px);
-    match (d.variant, d.kind) {
-        (Variant::PictureFirst, _) => first::geo(&c).plan,
-        (_, Kind::Gba | Kind::Handheld) => wide::geo(&c).plan,
-        (_, Kind::Ds) if stacked_gap(game, px).is_some() => ds::geo(&c).plan,
-        (_, Kind::Ds) => wide::geo(&c).plan,
-        (_, Kind::GameBoy(_)) => gb::geo(&c).plan,
-        (_, Kind::Psp) => psp::geo(&c).plan,
-        (_, Kind::Tv) => tv::geo(&c).plan,
+    match d.kind {
+        Kind::Gba | Kind::Handheld => wide::geo(&c).plan,
+        Kind::Ds if stacked_gap(game, px).is_some() => ds::geo(&c).plan,
+        Kind::Ds => wide::geo(&c).plan,
+        Kind::GameBoy(_) => gb::geo(&c).plan,
+        Kind::Psp => psp::geo(&c).plan,
+        Kind::Tv => tv::geo(&c).plan,
     }
 }
 
 /// The Console frame's glass round the picture (the lens, each DS screen's glass, the TV's tube with its sloped bezel),
-/// as the painter draws it; Picture first has none.
+/// as the painter draws it.
 pub fn glass_boxes(d: Design, view_w: u32, view_h: u32, game: Rect, px: f32) -> Vec<Box4> {
     let c = ctx(d, view_w, view_h, game, px);
-    match (d.variant, d.kind) {
-        (Variant::PictureFirst, _) => Vec::new(),
-        (_, Kind::Gba | Kind::Handheld) => vec![wide::geo(&c).geo.lens],
-        (_, Kind::Ds) if stacked_gap(game, px).is_some() => {
+    match d.kind {
+        Kind::Gba | Kind::Handheld => vec![wide::geo(&c).geo.lens],
+        Kind::Ds if stacked_gap(game, px).is_some() => {
             let g = ds::geo(&c).geo;
             vec![g.top_glass, g.bottom_glass]
         }
-        (_, Kind::Ds) => vec![wide::geo(&c).geo.lens],
-        (_, Kind::GameBoy(_)) => vec![gb::geo(&c).geo.lens],
-        (_, Kind::Psp) => vec![psp::geo(&c).geo.lens],
-        (_, Kind::Tv) => vec![grow(tv::geo(&c).geo.tube, [0.018 * c.s; 4])],
+        Kind::Ds => vec![wide::geo(&c).geo.lens],
+        Kind::GameBoy(_) => vec![gb::geo(&c).geo.lens],
+        Kind::Psp => vec![psp::geo(&c).geo.lens],
+        Kind::Tv => vec![grow(tv::geo(&c).geo.tube, [0.018 * c.s; 4])],
     }
 }
 
@@ -539,19 +545,18 @@ pub fn generate(d: Design, view_w: u32, view_h: u32, game: Rect, px: f32) -> Opt
     }
     let c = ctx(d, view_w, view_h, game, px);
     let mut canvas = Canvas::new(view_w, view_h);
-    let plan = match (d.variant, d.kind) {
-        (Variant::PictureFirst, _) => first::paint(&c, &mut canvas),
-        (_, Kind::Gba | Kind::Handheld) => wide::paint(&c, &mut canvas),
-        (_, Kind::Ds) if stacked_gap(game, px).is_some() => ds::paint(&c, &mut canvas),
-        (_, Kind::Ds) => wide::paint(&c, &mut canvas),
-        (_, Kind::GameBoy(_)) => gb::paint(&c, &mut canvas),
-        (_, Kind::Psp) => psp::paint(&c, &mut canvas),
-        (_, Kind::Tv) => tv::paint(&c, &mut canvas),
+    let plan = match d.kind {
+        Kind::Gba | Kind::Handheld => wide::paint(&c, &mut canvas),
+        Kind::Ds if stacked_gap(game, px).is_some() => ds::paint(&c, &mut canvas),
+        Kind::Ds => wide::paint(&c, &mut canvas),
+        Kind::GameBoy(_) => gb::paint(&c, &mut canvas),
+        Kind::Psp => psp::paint(&c, &mut canvas),
+        Kind::Tv => tv::paint(&c, &mut canvas),
     };
     for l in &plan.labels {
         print(&mut canvas, l, game);
     }
-    let inlay = (d.variant == Variant::Console && d.kind == Kind::Ds).then(|| ds::gap_rect(&c)).flatten();
+    let inlay = (d.kind == Kind::Ds).then(|| ds::gap_rect(&c)).flatten();
     if let Some(r) = inlay {
         ds::paint_hinge(&c, &mut canvas, r);
     }
@@ -638,11 +643,13 @@ mod wide {
         let lens = g.lens;
         let lens_sdf = move |x: f32, y: f32| sd_round_rect(x, y, lens, g.lens_r);
         let step = grow(lens, [0.02 * s; 4]);
-        let body = Plastic { sheen: 0.05, ..Plastic::new(hex(c.d.body), 0.03 * s) };
+        let body = Plastic { sheen: 0.03, grain: 0.015, ..Plastic::new(hex(c.d.body), 0.03 * s) };
         let key = Plastic { rim: 0.5, ..Plastic::new(hex(if c.d.kind == Kind::Gba { 0x9d98ad } else { 0x45474d }), 0.01 * s) };
         let btn = Plastic { rim: 0.6, ..Plastic::new(hex(c.d.accent), 0.02 * s) };
-        let shoulder = Plastic::new(hex(0x8f8b9a), 0.01 * s);
+        let shoulder = Plastic::new(hex(0x827e8d), 0.01 * s);
         let slot_col = scale(hex(c.d.body), 0.3);
+        let p = c.pic;
+        let well_d = (0.004 * s).clamp(2.5, 5.0);
         canvas.paint(screen(c), c.game, move |x, y| {
             let mut col = backdrop(x, y, view, true);
             if g.shoulders {
@@ -706,11 +713,12 @@ mod wide {
                     }
                 }
             }
-            // The lens, with a fine contact shadow.
+            // The lens, with a fine contact shadow and a recessed well around the screen.
             col = scale(col, 1.0 - 0.5 * soft(lens_sdf(x, y - 0.002 * s), 0.004 * s));
             let dl = lens_sdf(x, y);
             if dl < 1.0 {
-                col = mix(col, glass(hex(0x16161c), x, y, dl, lens_sdf, view, 0.07, 0.25), cov(dl));
+                let gcol = screen_well(glass(hex(0x14141a), x, y, dl, lens_sdf, view, 0.06, 0.22), x, y, p, well_d);
+                col = mix(col, gcol, cov(dl));
             }
             Some((col, 1.0))
         });
@@ -838,9 +846,8 @@ mod gb {
                         gcol = mix(gcol, hex(lc), cov(dln));
                     }
                 }
-                // A dark well right round the picture.
-                let dw = sd_round_rect(x, y, (p.0 - 3.0, p.1 - 3.0, p.2 + 3.0, p.3 + 3.0), 2.0);
-                gcol = mix(gcol, hex(0x1f2128), cov(dw));
+                // A dark recessed well right round the picture.
+                gcol = screen_well(gcol, x, y, p, (0.004 * s).clamp(2.5, 4.5));
                 col = mix(col, gcol, cov(dl));
             }
             Some((col, 1.0))
@@ -1232,184 +1239,6 @@ mod tv {
     }
 }
 
-// --- Picture first ------------------------------------------------------------------------------------------
-
-mod first {
-    use super::*;
-
-    #[derive(Clone, Copy)]
-    pub(super) struct Geo {
-        /// Ports and switches along the bottom strip (home consoles): their row's centre and size.
-        ports: Option<(f32, f32)>,
-        /// A slot or lid seam along the top strip (home consoles).
-        slot: Option<(f32, f32)>,
-    }
-
-    pub(super) struct Out {
-        pub geo: Geo,
-        pub plan: Plan,
-    }
-
-    /// The strips beside the picture: [left, right, top, bottom] widths.
-    fn strips(c: &Ctx) -> [f32; 4] {
-        let p = c.pic;
-        [p.0, c.w - p.2, p.1, c.h - p.3]
-    }
-
-    pub(super) fn geo(c: &Ctx) -> Out {
-        let s = c.s;
-        let [l, r, t, b] = strips(c);
-        let home = c.d.kind == Kind::Tv;
-        let p = c.pic;
-        let light_r = 0.006 * s;
-        // Dark or light letters, whichever stands out more from the body.
-        let (dark, bright) = ([0.16, 0.17, 0.22], [0.92, 0.92, 0.94]);
-        let body_lum = lum(hex(c.d.body));
-        let colour = if contrast(lum(dark), body_lum) > contrast(lum(bright), body_lum) { dark } else { bright };
-        // The name, as large as its strip allows (the short name where the long one would get small); None where even
-        // that would be too small to read.
-        let name = |cx: f32, cy: f32, room_w: f32, room_h: f32| {
-            let size = (room_h * 0.42).min(0.04 * s);
-            let text = if fitted(c.d.name, size, 0.14, room_w) >= size * 0.8 { c.d.name } else { c.d.short };
-            let size = fitted(text, size, 0.14, room_w);
-            (size >= 9.0 && size >= 0.018 * s).then_some(Label { text, x: cx, y: cy, size, track: 0.14, colour, alpha: 0.9, align: Align::Centre })
-        };
-        let mut labels = Vec::new();
-        let mut light = None;
-        // The name goes where there is most room: the strip below, else the one above, else the wider side.
-        let mid = (p.0 + p.2) / 2.0;
-        let below = (b >= 0.045 * s).then(|| name(mid, p.3 + b * 0.5, (p.2 - p.0) * if home { 0.4 } else { 0.6 }, b)).flatten();
-        if let Some(n) = below {
-            labels.push(n);
-            if b >= 0.05 * s {
-                let (lx, cy) = (p.0 + (p.2 - p.0) * 0.06 + light_r, n.y);
-                let power = Label { text: "POWER", x: lx + light_r * 2.5, y: cy, size: 0.018 * s, track: 0.12, colour, alpha: 0.7, align: Align::Left };
-                // The light and its label only where they stay clear of the name.
-                if lx + light_r * 2.0 < n.bounds().0 {
-                    light = Some((lx, cy, light_r));
-                    // The label only where it is big enough to read; the light alone otherwise.
-                    if power.size >= 12.0 && b >= 0.08 * s && !home && power.bounds().2 + 0.01 * s < n.bounds().0 {
-                        labels.push(power);
-                    }
-                }
-            }
-        } else if let Some(n) = (t >= 0.045 * s).then(|| name(mid, t * 0.5, (p.2 - p.0) * 0.6, t)).flatten() {
-            labels.push(n);
-        } else if l.max(r) >= 0.09 * s {
-            let (cx, room) = if l >= r { (l / 2.0, l * 0.85) } else { (c.w - r / 2.0, r * 0.85) };
-            if let Some(n) = name(cx, c.h * 0.88, room, 0.12 * s) {
-                labels.push(n);
-                light = Some((cx, c.h * 0.8, light_r));
-            }
-        }
-        let ports = (home && b >= 0.06 * s).then_some((p.3 + b * 0.5, (b * 0.5).min(0.07 * s)));
-        let slot = (home && t >= 0.05 * s).then_some((t * 0.5, (t * 0.35).min(0.04 * s)));
-        Out { geo: Geo { ports, slot }, plan: Plan { labels, light } }
-    }
-
-    /// Relative luminance (sRGB to linear).
-    fn lum(c: Rgb) -> f32 {
-        let lin = |v: f32| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-        0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
-    }
-
-    fn contrast(a: f32, b: f32) -> f32 {
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
-
-    pub(super) fn paint(c: &Ctx, canvas: &mut Canvas) -> Plan {
-        let Out { geo: g, plan } = geo(c);
-        let (s, view, p) = (c.s, c.view(), c.pic);
-        let base = hex(c.d.body);
-        let accent = hex(c.d.accent);
-        let home = c.d.kind == Kind::Tv;
-        let body = Plastic { rim: 0.0, sheen: 0.03, grain: 0.025, ..Plastic::new(base, 1.0) };
-        let (w, h) = (c.w, c.h);
-        let opening = move |x: f32, y: f32| -sd_round_rect(x, y, (p.0, p.1, p.2, p.3), 1.0);
-        let ports = g.ports;
-        let slot = g.slot;
-        let disc = c.d.disc;
-        let lit_plate = Plastic { rim: 0.5, ..Plastic::new(scale(base, 0.82), 0.004 * s) };
-        canvas.paint((0.0, 0.0, w, h), c.game, move |x, y| {
-            let mut col = body.at(x, y, -100.0, |_, _| 0.0, view);
-            // The opening round the picture: a dark gap, then a fine lit edge.
-            let away = -opening(x, y);
-            let gap = (0.004 * s).max(2.0);
-            if away < gap + 3.0 {
-                let lit = smoothstep(gap, gap + 1.0, away) * (1.0 - smoothstep(gap + 1.5, gap + 3.0, away));
-                col = scale(col, 1.0 + 0.18 * lit);
-                col = mix(col, scale(base, 0.15), 1.0 - smoothstep(gap - 1.0, gap, away));
-            }
-            if home {
-                if let Some((sy, sh)) = slot.filter(|&(sy, sh)| (y - sy).abs() < sh) {
-                    // A slot (or the seam of a lid) across the top strip, with vents beside it.
-                    let half = (p.2 - p.0) * 0.22;
-                    let cx = (p.0 + p.2) / 2.0;
-                    if disc {
-                        // The lid's seam: a fine dark line with a lit edge under it, and the lid's open button.
-                        let seam = sd_round_rect(x, y, (cx - half * 1.4, sy - 1.0, cx + half * 1.4, sy + 1.0), 1.0);
-                        col = mix(col, scale(base, 0.45), cov(seam));
-                        let lit = sd_round_rect(x, y, (cx - half * 1.4, sy + 1.5, cx + half * 1.4, sy + 2.5), 0.5);
-                        col = mix(col, scale(base, 1.15), cov(lit) * 0.6);
-                        let (bx, br) = (cx + half * 1.6, sh * 0.3);
-                        let db = circle(x, y, bx, sy, br);
-                        if db < 1.0 {
-                            col = mix(col, lit_plate.at(x, y, db, |x, y| circle(x, y, bx, sy, br), view), cov(db));
-                        }
-                    } else {
-                        let sb = (cx - half, sy - sh * 0.35, cx + half, sy + sh * 0.35);
-                        let ds = sd_round_rect(x, y, sb, sh * 0.2);
-                        if ds < 1.0 {
-                            col = mix(col, scale(base, 0.35), cov(ds));
-                        }
-                    }
-                    for side in [-1.0f32, 1.0].into_iter().filter(|_| !disc) {
-                        for i in 0..5 {
-                            let vx = cx + side * (half + 0.03 * s + i as f32 * 0.018 * s);
-                            let vb = (vx - 0.003 * s, sy - sh * 0.4, vx + 0.003 * s, sy + sh * 0.4);
-                            col = mix(col, scale(base, 0.55), cov(sd_round_rect(x, y, vb, 0.003 * s)) * 0.8);
-                        }
-                    }
-                }
-                // Wide side pillars (a 4:3 console on a wide screen): a column of vents high up in each.
-                let side_w = if x < p.0 { p.0 } else if x > p.2 { w - p.2 } else { 0.0 };
-                if side_w >= 0.09 * s && y > h * 0.12 && y < h * 0.5 {
-                    let cx = if x < p.0 { p.0 / 2.0 } else { (p.2 + w) / 2.0 };
-                    let pitch = 0.022 * s;
-                    let row = ((y - h * 0.12) / pitch).floor();
-                    let vy = h * 0.12 + row * pitch + pitch * 0.5;
-                    let vb = (cx - side_w * 0.28, vy - 0.003 * s, cx + side_w * 0.28, vy + 0.003 * s);
-                    col = mix(col, scale(base, 0.55), cov(sd_round_rect(x, y, vb, 0.003 * s)) * 0.8);
-                }
-                if let Some((py, ph)) = ports.filter(|&(py, ph)| (y - py).abs() < ph) {
-                    // Two controller ports on one side, a power and a reset switch on the other.
-                    for i in 0..2 {
-                        let pxc = p.0 + (p.2 - p.0) * (0.72 + i as f32 * 0.12);
-                        let pb = (pxc - ph * 0.55, py - ph * 0.32, pxc + ph * 0.55, py + ph * 0.32);
-                        let dpo = sd_round_rect(x, y, pb, ph * 0.12);
-                        if dpo < 1.0 {
-                            col = mix(col, lit_plate.at(x, y, dpo, |x, y| sd_round_rect(x, y, pb, ph * 0.12), view), cov(dpo));
-                            let pins = sd_round_rect(x, y, grow(pb, [-ph * 0.14; 4]), ph * 0.06);
-                            col = mix(col, scale(base, 0.3), cov(pins));
-                        }
-                    }
-                    for i in 0..2 {
-                        let sx = p.0 + (p.2 - p.0) * (0.2 + i as f32 * 0.07);
-                        let sb = (sx - ph * 0.25, py - ph * 0.22, sx + ph * 0.25, py + ph * 0.22);
-                        let dsw = sd_round_rect(x, y, sb, ph * 0.08);
-                        if dsw < 1.0 {
-                            col = mix(col, lit_plate.at(x, y, dsw, |x, y| sd_round_rect(x, y, sb, ph * 0.08), view), cov(dsw));
-                            let knob = sd_round_rect(x, y, grow(sb, [-ph * 0.06; 4]), ph * 0.05);
-                            col = mix(col, accent, cov(knob));
-                        }
-                    }
-                }
-            }
-            Some((col, 1.0))
-        });
-        plan
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -1443,15 +1272,10 @@ mod tests {
         let mut v = Vec::new();
         for (system, sw, sh, aspect) in GAMES {
             for (w, h) in SCREENS {
-                for variant in [Variant::Console, Variant::PictureFirst] {
-                    for gb in [GbModel::Auto, GbModel::Pocket] {
-                        let d = design(variant, system, gb);
-                        let r = match variant {
-                            Variant::Console => console_rect(d, Scaling::Native, w, h, sw, sh, aspect),
-                            Variant::PictureFirst => crate::video::dest_rect(Scaling::Aspect, w, h, sw, sh, aspect),
-                        };
-                        v.push((d, w, h, r, r.h as f32 / sh as f32));
-                    }
+                for gb in [GbModel::Auto, GbModel::Pocket] {
+                    let d = design(Variant::Console, system, gb);
+                    let r = console_rect(d, Scaling::Native, w, h, sw, sh, aspect);
+                    v.push((d, w, h, r, r.h as f32 / sh as f32));
                 }
             }
         }
@@ -1559,15 +1383,6 @@ mod tests {
     }
 
     #[test]
-    fn picture_first_puts_the_name_beside_a_narrow_picture() {
-        // Too narrow for the name below or above it: it goes in a side strip.
-        let r = Rect { x: 318, y: 40, w: 4, h: 400 };
-        let p = plan(design(Variant::PictureFirst, "snes", GbModel::Auto), 640, 480, r, 4.0);
-        let l = p.labels.first().expect("the name");
-        assert!(l.bounds().2 <= 318.0 || l.bounds().0 >= 322.0, "{:?}", l.bounds());
-    }
-
-    #[test]
     fn designs_by_console() {
         let k = |s: &str| design(Variant::Console, s, GbModel::Auto).kind;
         assert_eq!(k("gba"), Kind::Gba);
@@ -1591,18 +1406,13 @@ mod tests {
     fn timing_frames_v2_draw_time() {
         for (system, sw, sh, aspect) in GAMES {
             for (w, h) in SCREENS {
-                for variant in [Variant::Console, Variant::PictureFirst] {
-                    let d = design(variant, system, GbModel::Auto);
-                    let r = match variant {
-                        Variant::Console => console_rect(d, Scaling::Native, w, h, sw, sh, aspect),
-                        Variant::PictureFirst => crate::video::dest_rect(Scaling::Aspect, w, h, sw, sh, aspect),
-                    };
-                    let t = std::time::Instant::now();
-                    let _ = generate(d, w, h, r, r.h as f32 / sh as f32);
-                    let ms = t.elapsed().as_secs_f32() * 1000.0;
-                    println!("{system} {variant:?} {w}x{h}: {ms:.1} ms");
-                    assert!(ms < 2000.0, "{system} {variant:?} {w}x{h}: {ms:.0} ms");
-                }
+                let d = design(Variant::Console, system, GbModel::Auto);
+                let r = console_rect(d, Scaling::Native, w, h, sw, sh, aspect);
+                let t = std::time::Instant::now();
+                let _ = generate(d, w, h, r, r.h as f32 / sh as f32);
+                let ms = t.elapsed().as_secs_f32() * 1000.0;
+                println!("{system} Console {w}x{h}: {ms:.1} ms");
+                assert!(ms < 2000.0, "{system} Console {w}x{h}: {ms:.0} ms");
             }
         }
     }

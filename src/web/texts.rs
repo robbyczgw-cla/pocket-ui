@@ -21,6 +21,7 @@ pub const SOURCES: &[&str] = &[
     assets::SAVES_JS,
     assets::COVER_DIAGNOSTICS_JS,
     assets::MEDIA_UPDATE_JS,
+    assets::TABLE_JS,
 ];
 
 /// Every text a script hands to `t(…)` as a literal: `t("Saves")`, `t('Slot {n}', …)`. A call with anything but a

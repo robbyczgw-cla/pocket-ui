@@ -122,15 +122,19 @@ impl Decoder {
     /// Fixture readers supply the verified physical profile: the Brick advertises the Pro's unused Xbox capabilities too.
     /// Live readers use `with_caps`, which verifies the firmware identity instead of trusting the caller.
     #[doc(hidden)]
-    pub fn with_caps_profile(id: (u16, u16, u16, u16), name: &str, mut keys: Vec<u16>, mut ranges: Vec<(u16, i32, i32)>, legacy_fkeys: bool) -> Self {
+    pub fn with_caps_profile(id: (u16, u16, u16, u16), name: &str, keys: Vec<u16>, ranges: Vec<(u16, i32, i32)>, legacy_fkeys: bool) -> Self {
+        Self::with_caps_for_device(id, name, keys, ranges, legacy_fkeys, crate::device::current().model)
+    }
+
+    /// Same as `with_caps_profile`, parameterized by the target device model so fixtures and journey tests can exercise
+    /// model-specific decoder rules (RK3566 HOME/guide-echo, RG Rotate rebound) without mutating process-global state.
+    #[doc(hidden)]
+    pub fn with_caps_for_device(id: (u16, u16, u16, u16), name: &str, mut keys: Vec<u16>, mut ranges: Vec<(u16, i32, i32)>, legacy_fkeys: bool, model: Option<crate::device::Model>) -> Self {
         let (bus, vendor, product, version) = id;
-        #[cfg(not(feature = "brick"))]
-        let _ = legacy_fkeys;
         // Same two loops as SDL_sysjoystick.c (BTN_JOYSTICK first, then smaller key codes).
         keys.sort_by_key(|k| (*k < 0x120, *k));
         ranges.sort_by_key(|a| a.0);
         // Virtual or not is read from the device (`Decoder::new`, `is_virtual`); fixtures are taken as InputPlumber's own.
-        let model = crate::device::current().model;
         let guide_echo = guide_echo_for(model.is_some_and(|m| m.is_rk3566()), bus, vendor, product, true);
         let dpad_rebound = dpad_rebound_for(model == Some(crate::device::Model::RgRotate), bus, vendor, product, true);
         let mut out = Self { keys: BTreeMap::new(), axes: BTreeMap::new(), hats: BTreeMap::new(), held: BTreeMap::new(), name: name.into(), backlog: BTreeMap::new(),
@@ -146,10 +150,7 @@ impl Decoder {
         let known_layout = brick || native_mcu || super::linux::is_h700_pad(name);
         let z_stick = !known_layout && !has(Abs::ABS_RX) && !has(Abs::ABS_RY) && has(Abs::ABS_Z) && has(Abs::ABS_RZ);
         for &key in &keys {
-            #[cfg(feature = "brick")]
-            let mapped = super::linux::button_on_with_legacy_fkeys(name, KeyCode(key), legacy_fkeys);
-            #[cfg(not(feature = "brick"))]
-            let mapped = super::linux::button_on(name, KeyCode(key));
+            let mapped = super::linux::button_on_for(model, name, KeyCode(key), legacy_fkeys);
             if let Some(mut b) = mapped {
                 // xpad follows Xbox X/Y codes (BTN_NORTH/BTN_WEST), rather than Sony's positional convention.
                 if vendor == 0x045e && !known_layout { b = match b { Button::North => Button::West, Button::West => Button::North, b => b }; }
@@ -216,6 +217,14 @@ impl Decoder {
                 || matches!(b, Button::L2) && mapped_axes.values().any(|(a, _, _)| *a == Axis::L2)
                 || matches!(b, Button::R2) && mapped_axes.values().any(|(a, _, _)| *a == Axis::R2));
             out.keys.extend(mapped_keys);
+            // Device-specific RK3566 HOME bindings (such as right-stick click on RGB30 and Powkiddy handhelds)
+            // must survive generic SDL records like InputPlumber's DualSense mapping rightstick to R3.
+            let rk_home = super::linux::home_for(model);
+            for &key in &keys {
+                if let Some(b) = super::linux::rk3566_home_key(rk_home, KeyCode(key)) {
+                    out.keys.insert(key, b);
+                }
+            }
             out.axes = mapped_axes;
             out.hats = mapped_hats;
         }

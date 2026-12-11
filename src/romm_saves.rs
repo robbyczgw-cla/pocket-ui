@@ -122,6 +122,31 @@ impl Book {
     pub fn to_retry(&self) -> Vec<u64> {
         self.games.iter().filter(|(_, b)| b.waiting || b.label_due.is_some()).map(|(id, _)| *id).collect()
     }
+
+    /// Whether RomM has another save kept aside under this Pocket's newer Continue state ([`Outcome::KeptAside`]).
+    pub fn has_aside(&self, rom_id: u64) -> bool {
+        self.games.get(&rom_id).is_some_and(|b| b.aside.is_some())
+    }
+
+    /// Whether RomM holds this game's current battery save (`save_word`, or [`crate::romm_states::NO_SAVE`] when the
+    /// game has none): agreed, nothing waiting to go up, and no RomM save kept aside under a newer Continue state.
+    pub fn save_on_romm(&self, rom_id: u64, save_word: &str) -> bool {
+        let entry = self.games.get(&rom_id);
+        if entry.is_some_and(|b| b.aside.is_some()) {
+            return false;
+        }
+        save_word == crate::romm_states::NO_SAVE || entry.is_some_and(|b| b.md5 == save_word && !b.waiting)
+    }
+}
+
+/// Outcome as a manual single-game sync reports it: a save already kept aside under a newer Continue state stays
+/// honest (`Outcome::KeptAside`) instead of claiming "Up to date" (`Outcome::Same`).
+pub fn manual_outcome(o: Outcome, book: &Book, rom_id: u64) -> Outcome {
+    if o == Outcome::Same && book.has_aside(rom_id) {
+        Outcome::KeptAside
+    } else {
+        o
+    }
 }
 
 /// Game files larger than this are not hashed to tell whether they are RomM's (disc images): their size decides.
@@ -142,9 +167,13 @@ pub fn signature(paths: &[&Path]) -> Option<String> {
     Some(out)
 }
 
+/// Cache format version for `Book::files` entries so signatures recorded under older archive matching rules
+/// are invalidated cleanly after an upgrade.
+const IDENTITY_VERSION: &str = "v2";
+
 /// What is remembered of a game found to be RomM's: its files' sizes and times here, and RomM's MD5s of them (a game
 /// RomM replaced under the same name is checked anew).
-fn identity(files: &[GameFile]) -> Option<String> {
+fn identity_base(files: &[GameFile]) -> Option<String> {
     let paths: Vec<&Path> = files.iter().map(|f| f.path.as_path()).collect();
     let mut sig = signature(&paths)?;
     for f in files {
@@ -153,13 +182,55 @@ fn identity(files: &[GameFile]) -> Option<String> {
     Some(sig)
 }
 
-/// Remembers that the game whose files are `files` (start file first) is RomM's game `rom_id` (just downloaded).
-pub fn note_romms_file(data_dir: &Path, rom_id: u64, files: &[GameFile]) {
-    if let Some(sig) = identity(files) {
-        update_book(data_dir, |b| {
-            b.files.insert(rom_id, sig);
-        });
+fn normalized_exts(wanted: &[&str]) -> Vec<String> {
+    let mut exts: Vec<String> = wanted
+        .iter()
+        .map(|e| e.trim_start_matches('.').to_ascii_lowercase())
+        .filter(|e| !e.is_empty() && !matches!(e.as_str(), "zip" | "7z" | "rar"))
+        .collect();
+    exts.sort();
+    exts.dedup();
+    exts
+}
+
+fn identity_downloaded(files: &[GameFile]) -> Option<String> {
+    Some(format!("{IDENTITY_VERSION}:dl:{}", identity_base(files)?))
+}
+
+fn identity_verified(files: &[GameFile], exts: &[String]) -> Option<String> {
+    Some(format!("{IDENTITY_VERSION}:ext={}:{}", exts.join(","), identity_base(files)?))
+}
+
+/// Remembers that the game whose files are `files` (start file first) is RomM's game `rom_id` (just downloaded), once
+/// what landed is what RomM lists: every file RomM gave an MD5 for (up to [`HASH_MAX`]) must have it. An archive is the
+/// exception: RomM's MD5 of a zipped game is of what is inside, so the download it came from is the proof. False (and
+/// nothing noted, so the game keeps its own saves) when a file differs.
+pub fn note_romms_file(data_dir: &Path, rom_id: u64, files: &[GameFile]) -> bool {
+    for f in files {
+        let Some(m) = f.md5.as_deref() else { continue };
+        let Some((len, _)) = size_and_time(&f.path) else { return false };
+        if len > HASH_MAX || is_archive(&f.path) {
+            continue;
+        }
+        if !hash_file(&f.path).is_some_and(|h| h.eq_ignore_ascii_case(m)) {
+            return false;
+        }
     }
+    let Some(sig) = identity_downloaded(files) else { return false };
+    update_book(data_dir, |b| {
+        b.files.insert(rom_id, sig);
+    });
+    true
+}
+
+/// A file RomM hashes by its contents rather than as it is (a zipped game).
+fn is_archive(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["zip", "7z", "rar"].iter().any(|a| e.eq_ignore_ascii_case(a)))
+}
+
+/// RomM's MD5s of a game's files by file name, as [`crate::romm::download_installed`] binds its parts to them.
+pub fn md5s_by_name(files: &[GameFile]) -> Vec<(String, String)> {
+    files.iter().filter_map(|f| Some((f.path.file_name()?.to_str()?.to_string(), f.md5.clone()?))).collect()
 }
 
 /// One file of a game as RomM lists it: where it is here, its size and MD5 there.
@@ -171,28 +242,36 @@ pub struct GameFile {
 
 /// Whether the game on the card is RomM's game `rom_id`: downloaded here (its files noted then), or every
 /// file of it with RomM's size and MD5 (checked once per change of any of its files, then remembered; a file over
-/// [`HASH_MAX`], or a list read before 0.9 without MD5s, goes by its size). Another build with the same names (a
-/// translation, a patched disc) keeps its own save.
-pub fn is_romms_file(data_dir: &Path, rom_id: u64, files: &[GameFile]) -> bool {
+/// [`HASH_MAX`], or a list read before 0.9 without MD5s, goes by its size). For a `.zip` or `.7z`, where RomM's MD5
+/// may be of the ROM inside rather than the outer archive, only the single ROM entry that game launch selects for
+/// `wanted_exts` is streamed and hashed within [`HASH_MAX`].
+/// Another build with the same names (a translation, a patched disc) keeps its own save.
+pub fn is_romms_file(data_dir: &Path, rom_id: u64, files: &[GameFile], wanted_exts: &[&str]) -> bool {
     let Some(start) = files.first() else { return false };
     if !start.path.exists() {
         return true;
     }
-    let Some(sig) = identity(files) else { return false };
-    if Book::load(data_dir).files.get(&rom_id) == Some(&sig) {
+    let exts = normalized_exts(wanted_exts);
+    let Some(dl_sig) = identity_downloaded(files) else { return false };
+    let Some(sig) = identity_verified(files, &exts) else { return false };
+    if Book::load(data_dir).files.get(&rom_id).is_some_and(|c| c == &dl_sig || c == &sig) {
         return true;
     }
+    let ext_refs: Vec<&str> = exts.iter().map(String::as_str).collect();
     let mut hashed = false;
     for f in files {
         let Some((len, _)) = size_and_time(&f.path) else { return false };
-        if f.size.is_some_and(|s| s != len) {
-            return false;
-        }
+        let archive = is_archive(&f.path);
+        let size_ok = f.size.is_none_or(|s| s == len);
         if let Some(m) = f.md5.as_deref().filter(|_| len <= HASH_MAX) {
-            if !hash_file(&f.path).is_some_and(|h| h == m) {
+            let outer_ok = size_ok && hash_file(&f.path).is_some_and(|h| h.eq_ignore_ascii_case(m));
+            let inner_ok = !outer_ok && archive && matches_archive_md5(&f.path, &ext_refs, m);
+            if !outer_ok && !inner_ok {
                 return false;
             }
             hashed = true;
+        } else if !size_ok {
+            return false;
         }
     }
     if hashed {
@@ -206,6 +285,19 @@ pub fn is_romms_file(data_dir: &Path, rom_id: u64, files: &[GameFile]) -> bool {
 /// The MD5 of a file, read in pieces (a disc image is never all in memory).
 fn hash_file(path: &Path) -> Option<String> {
     crate::md5::file_hex(path).ok()
+}
+
+/// Whether the single ROM entry selected for `wanted_exts` inside a `.zip` or `.7z` archive has MD5 `want`
+/// (case-insensitive), streamed in fixed buffers within [`HASH_MAX`].
+fn matches_archive_md5(path: &Path, wanted_exts: &[&str], want: &str) -> bool {
+    crate::archive::selected_entry_matches(
+        path,
+        wanted_exts,
+        HASH_MAX,
+        crate::md5::Md5::default,
+        |m, chunk| m.update(chunk),
+        |m| m.finish_hex().eq_ignore_ascii_case(want),
+    )
 }
 
 /// Where a game that started leaves its mark until the sync after it ran (`<data>/romm/played/<id>`).
@@ -384,6 +476,12 @@ fn api(server: &str, path: &str) -> String {
 
 /// RomM's newest save of game `rom_id` in [`SLOT`] (`GET /api/saves?rom_id&slot`), None when it has none.
 pub fn newest(net: &dyn Net, server: &str, token: &str, rom_id: u64) -> Result<Option<ServerSave>, Failure> {
+    newest_in_slot(net, server, token, rom_id).map(|(s, _)| s)
+}
+
+/// RomM's newest valid save in [`SLOT`] and whether a skipped ghost row (0-byte or `missing_from_fs`) sits on top of it
+/// in the same slot (which causes RomM to reject `overwrite=false` with HTTP 409).
+fn newest_in_slot(net: &dyn Net, server: &str, token: &str, rom_id: u64) -> Result<(Option<ServerSave>, bool), Failure> {
     let a = net.call("GET", &api(server, &format!("/api/saves?rom_id={rom_id}&slot={SLOT}")), Some(token), None);
     if let Some(f) = Failure::of_status(a.status) {
         return Err(f);
@@ -392,19 +490,29 @@ pub fn newest(net: &dyn Net, server: &str, token: &str, rom_id: u64) -> Result<O
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&a.body).map_err(|_| Failure::NotRomm)?;
     let list: Vec<SaveJson> = rows.into_iter().filter_map(|r| serde_json::from_value(r).ok()).collect();
     // A server older than slots answers every save of the game: only the slot's count.
-    Ok(list
-        .into_iter()
-        // An empty save is no save (nothing could come of it); one whose size RomM doesn't say still counts.
-        .filter(|s| s.slot.as_deref() == Some(SLOT) && s.missing_from_fs != Some(true) && s.file_size_bytes != Some(0))
-        .map(|s| ServerSave {
+    let mut valid: Option<ServerSave> = None;
+    let mut skipped: Vec<(u64, u64)> = Vec::new();
+    for s in list.into_iter().filter(|s| s.slot.as_deref() == Some(SLOT)) {
+        let updated = s.updated_at.as_deref().and_then(parse_time).unwrap_or(0);
+        // An empty or missing-from-disk save is no save (nothing could come of it); one whose size RomM doesn't say still counts.
+        if s.missing_from_fs == Some(true) || s.file_size_bytes == Some(0) {
+            skipped.push((updated, s.id));
+            continue;
+        }
+        let cand = ServerSave {
             id: s.id,
             md5: s.content_hash.filter(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit())).map(|h| h.to_ascii_lowercase()),
             size: s.file_size_bytes.unwrap_or(0),
-            updated: s.updated_at.as_deref().and_then(parse_time).unwrap_or(0),
+            updated,
             device: s.origin_device_id.filter(|d| !d.is_empty()),
             played: s.labels.iter().flatten().flatten().find_map(|l| l.strip_prefix(PLAYED)).and_then(parse_time),
-        })
-        .max_by_key(|s| (s.updated, s.id)))
+        };
+        if valid.as_ref().is_none_or(|cur| (cand.updated, cand.id) > (cur.updated, cur.id)) {
+            valid = Some(cand);
+        }
+    }
+    let skipped_on_top = skipped.iter().any(|&(u, id)| valid.as_ref().is_none_or(|v| (u, id) > (v.updated, v.id) || id > v.id));
+    Ok((valid, skipped_on_top))
 }
 
 #[derive(Deserialize)]
@@ -613,6 +721,30 @@ fn work_dir(data_dir: &Path) -> PathBuf {
     crate::romm::dir(data_dir).join(WORK_DIR)
 }
 
+/// Whether a 404 JSON body from RomM explicitly says this Pocket's `device_id` was deleted
+/// (`{"detail":"Device with ID <id> not found"}`). Anything ambiguous falls through to [`device_deleted`].
+fn is_device_not_found(body: &[u8], device_id: &str) -> bool {
+    if device_id.is_empty() {
+        return false;
+    }
+    let Some(detail) = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("detail").and_then(|d| d.as_str()).map(str::to_string))
+    else {
+        return false;
+    };
+    let norm = detail.trim().trim_end_matches('.').to_ascii_lowercase();
+    let id = device_id.to_ascii_lowercase();
+    norm == format!("device with id {id} not found") || norm == format!("device {id} not found")
+}
+
+/// Whether RomM reports this Pocket's registered device record as gone (`GET /api/devices/{id}` -> 404).
+fn device_deleted(ctx: &Ctx) -> bool {
+    let Some(d) = ctx.device_id else { return false };
+    let a = ctx.net.call("GET", &api(ctx.server, &format!("/api/devices/{}", crate::romm::encode_segment(d))), Some(ctx.token), None);
+    a.status == 404
+}
+
 /// The save of version `s` from RomM, whole and as RomM describes it, or why not. Only a version with RomM's MD5 is
 /// taken ([`sync_game`] asks for none without).
 fn download(ctx: &Ctx, s: &ServerSave) -> Result<Vec<u8>, Outcome> {
@@ -639,6 +771,7 @@ fn download(ctx: &Ctx, s: &ServerSave) -> Result<Vec<u8>, Outcome> {
     let _ = std::fs::remove_file(&part);
     match got {
         Fetched::Done => {}
+        Fetched::Status(404) if device_deleted(ctx) => return Err(Outcome::Waiting(Failure::SignedOut)),
         Fetched::Status(code) => return Err(Outcome::Waiting(Failure::of_status(code).unwrap_or(Failure::Server(code)))),
         Fetched::Unreachable => return Err(Outcome::Waiting(Failure::Unreachable)),
         Fetched::NoSpace | Fetched::CantWrite => return Err(Outcome::Failed("the save couldn't be written to the card".into())),
@@ -671,8 +804,9 @@ struct IdJson {
     id: u64,
 }
 
-/// `ready`: asked right before the POST (no game started meanwhile).
-fn upload(ctx: &Ctx, rom_id: u64, name: &str, bytes: &[u8], md5: &str, overwrite: bool, ready: &dyn Fn() -> bool) -> Sent {
+/// `ready`: asked right before the POST (no game started meanwhile). Always sends `overwrite=false` so RomM's server-side
+/// conflict check can never be bypassed across a concurrent upload.
+fn upload(ctx: &Ctx, rom_id: u64, name: &str, bytes: &[u8], md5: &str, ready: &dyn Fn() -> bool) -> Sent {
     let dir = work_dir(ctx.data_dir);
     if std::fs::create_dir_all(&dir).is_err() {
         return Sent::Failed(Failure::CantWrite);
@@ -684,7 +818,7 @@ fn upload(ctx: &Ctx, rom_id: u64, name: &str, bytes: &[u8], md5: &str, overwrite
     }
     let mut url = api(
         ctx.server,
-        &format!("/api/saves?rom_id={rom_id}&slot={SLOT}&emulator={}&content_hash={md5}&overwrite={overwrite}", crate::romm::encode_segment(ctx.emulator)),
+        &format!("/api/saves?rom_id={rom_id}&slot={SLOT}&emulator={}&content_hash={md5}&overwrite=false", crate::romm::encode_segment(ctx.emulator)),
     );
     if let Some(d) = ctx.device_id {
         url.push_str(&format!("&device_id={}", crate::romm::encode_segment(d)));
@@ -697,6 +831,7 @@ fn upload(ctx: &Ctx, rom_id: u64, name: &str, bytes: &[u8], md5: &str, overwrite
     let _ = std::fs::remove_file(&file);
     match a.status {
         409 => Sent::Behind,
+        404 if ctx.device_id.is_some_and(|d| is_device_not_found(&a.body, d) || device_deleted(ctx)) => Sent::Failed(Failure::SignedOut),
         200..=299 => match serde_json::from_slice::<IdJson>(&a.body) {
             Ok(j) => Sent::Kept(j.id),
             Err(_) => Sent::Failed(Failure::NotRomm),
@@ -742,9 +877,10 @@ impl Run<'_> {
     /// Nothing changed on either side: the agreement stands as it was (its time too: play kept in a Continue state since
     /// still counts as not on RomM), and a play time label that didn't go yet goes now.
     fn unchanged_both(&mut self, id: u64) {
-        // The same as agreed on both sides: nothing waits (a save restored back to the agreed one).
-        if let Some(b) = self.book.games.get_mut(&self.rom_id).filter(|b| b.waiting) {
+        // The same as agreed on both sides: nothing waits and nothing is kept aside.
+        if let Some(b) = self.book.games.get_mut(&self.rom_id).filter(|b| b.waiting || b.aside.is_some()) {
             b.waiting = false;
+            b.aside = None;
             self.save_book();
         }
         let Some(due) = self.book.games.get(&self.rom_id).and_then(|b| b.label_due.clone()) else { return };
@@ -877,7 +1013,7 @@ impl Run<'_> {
 
     /// Ours up; RomM's newest is checked to be ours after (a RomM that takes the bytes but leaves another version on
     /// top, as 5.0 does for bytes it had already, would otherwise give that one back next time as "changed there").
-    fn send(&mut self, overwrite: bool) -> Sent {
+    fn send(&mut self) -> Sent {
         if !(self.ctx.wanted)() {
             return Sent::Failed(Failure::Stopped);
         }
@@ -895,7 +1031,7 @@ impl Run<'_> {
             self.save_book();
         }
         let (gate, ticket, wanted) = (self.ctx.gate, self.ticket, self.ctx.wanted);
-        match upload(self.ctx, self.rom_id, &self.place.name(), &bytes, &md5, overwrite, &|| wanted() && gate.ticket() == Some(ticket)) {
+        match upload(self.ctx, self.rom_id, &self.place.name(), &bytes, &md5, &|| wanted() && gate.ticket() == Some(ticket)) {
             Sent::Kept(id) => match newest(self.ctx.net, self.ctx.server, self.ctx.token, self.rom_id) {
                 Ok(Some(n)) if n.md5.as_deref() == Some(md5.as_str()) => Sent::Kept(n.id.max(id)),
                 Ok(_) => Sent::NotOnTop,
@@ -954,17 +1090,8 @@ impl Run<'_> {
             Ok(Ok(())) => {}
         }
         // Without `overwrite`: the download just now told RomM this Pocket has its version, so only a save that came
-        // meanwhile makes it refuse (409), and that one is never passed over (the next sync sees it).
-        match self.send(false) {
-            Sent::Kept(id) => {
-                self.agreed(md5, id);
-                Outcome::KeptOurs
-            }
-            Sent::Behind => self.wait(Outcome::Waiting(Failure::Server(409))),
-            Sent::Late => Outcome::Late,
-            Sent::NotOnTop => self.not_on_top(),
-            Sent::Failed(f) => self.wait(Outcome::Waiting(f)),
-        }
+        // meanwhile (or a skipped 0-byte / missing-from-disk ghost entry on top of it) makes it refuse (409).
+        self.send_after_seen(md5, Outcome::KeptOurs)
     }
 }
 
@@ -1021,11 +1148,12 @@ pub fn sync_game(ctx: &Ctx, rom_id: u64, place: &dyn Place) -> Outcome {
             }
             Outcome::Same
         }
-        // Nothing anywhere (a first save that waited, removed since): nothing waits any more.
+        // Nothing anywhere (a first save that waited, removed since): nothing waits or is kept aside any more.
         (Step::Nothing, None) => {
-            if let Some(b) = run.book.games.get_mut(&rom_id).filter(|b| b.waiting || b.label_due.is_some()) {
+            if let Some(b) = run.book.games.get_mut(&rom_id).filter(|b| b.waiting || b.label_due.is_some() || b.aside.is_some()) {
                 b.waiting = false;
                 b.label_due = None;
+                b.aside = None;
                 run.save_book();
             }
             Outcome::Same
@@ -1038,30 +1166,37 @@ pub fn sync_game(ctx: &Ctx, rom_id: u64, place: &dyn Place) -> Outcome {
                 Err(o) => o,
             }
         }
-        // A save here played before RomM's current one (another core's older save, put back by hand) is never sent over
-        // it: two played apart, the newer stays and the other is kept. A clock that was never set can't say: it sends.
-        (Step::Send, Some(s)) if run.local.as_ref().is_some_and(|(_, t, _, _)| *t >= CLOCK_SET && *t < s.time()) && s.time() <= now_secs() + 86_400 => run.apart(&s),
         (Step::Send, s) => match s.as_ref().filter(|s| base.as_ref().is_some_and(|b| s.md5.as_deref() == Some(b.md5.as_str()))).map(|s| run.keep_theirs(s)) {
             Some(Err(o @ Outcome::Waiting(_))) => run.wait(o),
             Some(Err(o)) => o,
-            _ => match run.send(false) {
+            _ => match run.send() {
             Sent::Kept(id) => {
                 run.agreed(local_md5.unwrap_or_default(), id);
                 Outcome::Sent
             }
             // RomM has a version this Pocket hasn't registered there. Its newest is the one we agreed on (RomM only
-            // doesn't know we have it), or there is none it counts: nothing of anyone's is passed over, ours goes on top.
-            // Someone else saved meanwhile: played apart after all.
-            Sent::Behind => match newest(ctx.net, ctx.server, ctx.token, rom_id) {
+            // doesn't know we have it): fetch it to register this device and retry without `overwrite=true`.
+            // Someone else saved meanwhile: played apart after all. If only a 0-byte or `missing_from_fs` ghost row
+            // blocks the slot, never send `overwrite=true`: treat 409 as a conflict and keep the local save waiting.
+            Sent::Behind => match newest_in_slot(ctx.net, ctx.server, ctx.token, rom_id) {
                 // Someone sent the very same bytes meanwhile: nothing to do.
-                Ok(Some(s)) if s.md5.is_some() && s.md5 == local_md5 => {
+                Ok((Some(s), _)) if s.md5.is_some() && s.md5 == local_md5 => {
                     run.agreed(local_md5.clone().unwrap_or_default(), s.id);
                     Outcome::Same
                 }
-                Ok(Some(s)) if base.as_ref().is_some_and(|b| s.md5.as_deref() == Some(b.md5.as_str())) => run.resend(Some(&s)),
-                Ok(None) => run.resend(None),
-                Ok(Some(s)) if s.md5.is_some() => run.apart(&s),
-                Ok(Some(_)) => Outcome::Failed("RomM gives no checksum for this save".into()),
+                Ok((Some(s), _)) if base.as_ref().is_some_and(|b| s.md5.as_deref() == Some(b.md5.as_str())) => run.resend(&s),
+                Ok((None, skipped_on_top)) => {
+                    if skipped_on_top {
+                        println!(
+                            "romm: save upload for game {rom_id} skipped after HTTP 409 (unusable empty or missing_from_fs entry on top of slot; refusing overwrite=true)"
+                        );
+                    } else {
+                        println!("romm: save upload for game {rom_id} skipped after HTTP 409 conflict; waiting for next sync");
+                    }
+                    run.wait(Outcome::Waiting(Failure::Server(409)))
+                }
+                Ok((Some(s), _)) if s.md5.is_some() => run.apart(&s),
+                Ok((Some(_), _)) => Outcome::Failed("RomM gives no checksum for this save".into()),
                 Err(f) => run.wait(Outcome::Waiting(f)),
             },
             Sent::Late => Outcome::Late,
@@ -1077,28 +1212,41 @@ pub fn sync_game(ctx: &Ctx, rom_id: u64, place: &dyn Place) -> Outcome {
 }
 
 impl Run<'_> {
-    /// Ours over a version RomM has that this Pocket already has too.
-    fn resend(&mut self, s: Option<&ServerSave>) -> Outcome {
-        let md5 = self.local.as_ref().map(|(_, _, m, _)| m.clone()).unwrap_or_default();
-        // Fetching RomM's version tells RomM this Pocket has it: then ours goes without `overwrite`, and a save that
-        // arrives meanwhile still makes RomM refuse instead of being passed over.
-        let overwrite = match s {
-            Some(s) => match download(self.ctx, s) {
-                Ok(_) => false,
-                Err(o @ Outcome::Waiting(_)) => return self.wait(o),
-                Err(o) => return o,
-            },
-            None => true,
-        };
-        match self.send(overwrite) {
+    /// Uploads with `overwrite=false` after `download(s)` already told RomM this Pocket has `s`.
+    /// Never retries with `overwrite=true`: if a concurrent save or a skipped 0-byte / `missing_from_fs` ghost row
+    /// still produces HTTP 409, the upload is skipped as a conflict rather than risking another device's save.
+    fn send_after_seen(&mut self, md5: String, ok: Outcome) -> Outcome {
+        match self.send() {
             Sent::Kept(id) => {
                 self.agreed(md5, id);
-                Outcome::Sent
+                ok
             }
-            Sent::Behind => self.wait(Outcome::Waiting(Failure::Server(409))),
+            Sent::Behind => {
+                if matches!(newest_in_slot(self.ctx.net, self.ctx.server, self.ctx.token, self.rom_id), Ok((_, true))) {
+                    println!(
+                        "romm: save upload for game {} skipped after HTTP 409 (unusable empty or missing_from_fs entry on top of slot; refusing overwrite=true)",
+                        self.rom_id
+                    );
+                } else {
+                    println!("romm: save upload for game {} skipped after HTTP 409 conflict; waiting for next sync", self.rom_id);
+                }
+                self.wait(Outcome::Waiting(Failure::Server(409)))
+            }
             Sent::Late => Outcome::Late,
             Sent::NotOnTop => self.not_on_top(),
             Sent::Failed(f) => self.wait(Outcome::Waiting(f)),
+        }
+    }
+
+    /// Ours over a version RomM has that this Pocket already has too.
+    /// Fetching RomM's version tells RomM this Pocket has it; then ours goes with `overwrite=false` so a save that
+    /// arrives meanwhile still makes RomM refuse instead of being overwritten.
+    fn resend(&mut self, s: &ServerSave) -> Outcome {
+        let md5 = self.local.as_ref().map(|(_, _, m, _)| m.clone()).unwrap_or_default();
+        match download(self.ctx, s) {
+            Ok(_) => self.send_after_seen(md5, Outcome::Sent),
+            Err(o @ Outcome::Waiting(_)) => self.wait(o),
+            Err(o) => o,
         }
     }
 }
@@ -1147,7 +1295,7 @@ impl HistoryPlace {
     fn refused(&self) -> Option<String> {
         use crate::save_history as h;
         if h::has_open_conflict(&self.sram_path) {
-            return Some("two versions of this save wait for a choice (Settings › System › Advanced › Sync)".into());
+            return Some("two versions of this save wait for a choice (Settings › Connections › Syncthing)".into());
         }
         match h::pending_restore_paths(&self.history_root) {
             Ok(None) => None,

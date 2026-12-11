@@ -56,14 +56,9 @@ check "automount without the fallback (Pocket 1 test1): 0 folders is a FAIL that
 
 cp -a "$T/aurknix" "$T/fixed"; rm -rf "$T/fixed/work"
 d=$T/fixed/storage/.pocket-seed/.config/system.d/rocknix-automount.service.d
-printf '[Service]\nExecStartPost=-/storage/pocket-ui/roms-internal.sh\n' >"$d/30-pocket-roms.conf"
-cat >"$T/fixed/storage/pocket-ui/roms-internal.sh" <<'EOF'
-#!/bin/sh
-grep -q " /storage/roms " /proc/mounts && exit 0
-mkdir -p /storage/games-internal/roms && mount --bind /storage/games-internal/roms /storage/roms
-[ -e /usr/config/system-dirs.conf ] && systemd-tmpfiles --create /usr/config/system-dirs.conf >/dev/null 2>&1
-exit 0
-EOF
+cp "$ROOT/deploy/image/mount-storage-rk3566a.sh" "$T/fixed/flash/mount-storage.sh"
+cp "$ROOT/deploy/image/rocknix-automount-roms.conf" "$d/30-pocket-roms.conf"
+cp "$ROOT/deploy/image/roms-internal.sh" "$T/fixed/storage/pocket-ui/roms-internal.sh"
 chmod 755 "$T/fixed/storage/pocket-ui/roms-internal.sh"
 run fixed
 check "the same automount with a drop-in that does ROCKNIX's step (Pocket 1 test2): passes" 'rc 0 && has "shows all 5 system folders" && has "one mount"'

@@ -127,6 +127,13 @@ fn right_and_left_on_the_console_page_choose_the_colour_and_every_view_shows_it(
     for ((view, was), now) in VIEWS.iter().zip(&milky).zip(&pink) {
         assert!(changed(was, now) > minimum(view), "{view}: Pink is not Milky Blue ({} bytes changed)", changed(was, now));
     }
+    // Right again: the third, Arctic White.
+    shot(tmp.path(), &lib, &data, &stub, "console:gba:keys=r", "en");
+    assert_eq!(saved(&data), serde_json::json!({"gba": "arctic"}));
+    let arctic = views(tmp.path(), &lib, &data, &stub);
+    for ((view, was), now) in VIEWS.iter().zip(&pink).zip(&arctic) {
+        assert!(changed(was, now) > minimum(view), "{view}: Arctic White is not Pink ({} bytes changed)", changed(was, now));
+    }
     // Right once more: round to the original, which is saved as nothing and looks as it did.
     shot(tmp.path(), &lib, &data, &stub, "console:gba:keys=r", "en");
     assert!(saved(&data).as_object().is_none_or(|m| !m.contains_key("gba")), "the original is not written down: {}", saved(&data));
@@ -135,11 +142,11 @@ fn right_and_left_on_the_console_page_choose_the_colour_and_every_view_shows_it(
     }
     // Left from the original goes the other way round: to the last colour.
     shot(tmp.path(), &lib, &data, &stub, "console:gba:keys=l", "en");
-    assert_eq!(saved(&data), serde_json::json!({"gba": "pink"}));
+    assert_eq!(saved(&data), serde_json::json!({"gba": "arctic"}));
 }
 
 #[test]
-fn colours_are_per_console_and_a_console_with_one_colour_goes_to_it_and_back() {
+fn colours_are_per_console_and_the_game_boy_color_goes_round_its_colours() {
     let tmp = tempfile::tempdir().unwrap();
     let stub = wayland(tmp.path());
     let lib = library(tmp.path());
@@ -151,7 +158,9 @@ fn colours_are_per_console_and_a_console_with_one_colour_goes_to_it_and_back() {
     assert!(changed(&gbc, &shot(tmp.path(), &lib, &data, &stub, "shelf:gbc:shelf", "en")) > 300, "the Game Boy Color is yellow now");
     assert_eq!(changed(&gba, &shot(tmp.path(), &lib, &data, &stub, "shelf:gba:shelf", "en")), 0, "the Advance is not touched");
     shot(tmp.path(), &lib, &data, &stub, "console:gbc:keys=r", "en");
-    assert!(saved(&data).as_object().is_none_or(|m| m.is_empty()), "Right again is the original: {}", saved(&data));
+    assert_eq!(saved(&data), serde_json::json!({"gbc": "teal"}), "Right again: Teal");
+    shot(tmp.path(), &lib, &data, &stub, "console:gbc:keys=r", "en");
+    assert!(saved(&data).as_object().is_none_or(|m| m.is_empty()), "Right once more is the original: {}", saved(&data));
 }
 
 #[test]
@@ -188,16 +197,29 @@ fn a_saved_colour_this_version_does_not_know_shows_the_original() {
 /// Every colour a console has, one after the other with Right: each is saved, shows in all four places that show the console,
 /// differs from the colour before it, and the round ends on the original, which looks as it did and is not written down.
 fn walk_the_colours(system: &str, colours: &[&str]) {
+    walk_the_colours_of(system, system, colours, &serde_json::json!({}));
+}
+
+/// As `walk_the_colours` for the console `key` names in `console_colours` (its picture), shown for `system`'s games, with
+/// `settings` written first (the Advance SP is a choice in Settings).
+fn walk_the_colours_of(system: &str, key: &str, colours: &[&str], settings: &serde_json::Value) {
     let tmp = tempfile::tempdir().unwrap();
     let stub = wayland(tmp.path());
     let lib = library(tmp.path());
     let data = lib.join("data");
+    let path = data.join("settings.json");
+    let mut json: serde_json::Value = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| serde_json::json!({}));
+    for (k, v) in settings.as_object().unwrap() {
+        json[k] = v.clone();
+    }
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(&path, json.to_string()).unwrap();
     let of = views_of(system);
     let original = views_in(tmp.path(), &lib, &data, &stub, &of);
     let mut before = original.clone();
     for colour in colours {
         shot(tmp.path(), &lib, &data, &stub, &format!("console:{system}:keys=r"), "en");
-        assert_eq!(saved(&data), serde_json::json!({ system: colour }), "{system}: Right chose {colour}");
+        assert_eq!(saved(&data), serde_json::json!({ key: colour }), "{key}: Right chose {colour}");
         let now = views_in(tmp.path(), &lib, &data, &stub, &of);
         for ((view, was), now) in of.iter().zip(&before).zip(&now) {
             assert!(changed(was, now) > minimum(view), "{view}: {colour} replaces what was there ({} bytes changed)", changed(was, now));
@@ -205,21 +227,32 @@ fn walk_the_colours(system: &str, colours: &[&str]) {
         before = now;
     }
     shot(tmp.path(), &lib, &data, &stub, &format!("console:{system}:keys=r"), "en");
-    assert!(saved(&data).as_object().is_none_or(|m| !m.contains_key(system)), "{system}: the original is not written down: {}", saved(&data));
+    assert!(saved(&data).as_object().is_none_or(|m| !m.contains_key(key)), "{key}: the original is not written down: {}", saved(&data));
     for ((view, was), now) in of.iter().zip(&original).zip(views_in(tmp.path(), &lib, &data, &stub, &of)) {
         assert!(changed(was, &now) <= minimum(view) / 10, "{system} {view}: back to the original ({} bytes differ)", changed(was, &now));
     }
     // Left from the original goes to the last colour.
     shot(tmp.path(), &lib, &data, &stub, &format!("console:{system}:keys=l"), "en");
-    assert_eq!(saved(&data), serde_json::json!({ system: colours.last().unwrap() }), "{system}: Left from the original");
+    assert_eq!(saved(&data), serde_json::json!({ key: colours.last().unwrap() }), "{key}: Left from the original");
 }
 
 #[test]
-fn the_nintendo_64_comes_in_ice_blue_and_jungle_green_in_every_view() {
-    walk_the_colours("n64", &["iceblue", "jungle"]);
+fn the_nintendo_64_comes_in_all_its_colours_in_every_view() {
+    walk_the_colours("n64", &["iceblue", "jungle", "fireorange", "watermelon", "grape"]);
 }
 
 #[test]
-fn the_gamecube_comes_in_jet_black_in_every_view() {
-    walk_the_colours("gamecube", &["jetblack"]);
+fn the_gamecube_comes_in_all_its_colours_in_every_view() {
+    walk_the_colours("gamecube", &["jetblack", "spice", "platinum", "pearl"]);
+}
+
+#[test]
+fn the_nintendo_ds_comes_in_red_in_every_view() {
+    walk_the_colours("nds", &["red"]);
+}
+
+#[test]
+fn the_advance_sp_comes_in_flame_red_in_every_view_and_the_advance_keeps_its_own() {
+    // Its own list under its own picture: the SP's colour is saved as "gba-sp", the Advance's choice stays apart.
+    walk_the_colours_of("gba", "gba-sp", &["flame"], &serde_json::json!({"gba_model": "sp"}));
 }

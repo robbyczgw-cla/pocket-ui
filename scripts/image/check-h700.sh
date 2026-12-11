@@ -1,5 +1,5 @@
 #!/bin/sh
-# Offline checks of a pocket-ui SD image of a family that boots ROCKNIX's own way: FAMILY=H700, SM8550, RK3566, RK3326 or RK3576 (the other half
+# Offline checks of a pocket-ui SD image of a family that boots ROCKNIX's own way: FAMILY=H700, SM8550, RK3566, RK3566A, RK3326 or RK3576 (the other half
 # of scripts/image/check.sh). Runs in the pocket-image-tools container (scripts/check-image-family.sh starts it), with the
 # repository at /repo. Only reads the image: the FAT partition through mtools, STORAGE as a copy.
 #   FAMILY=H700 check-h700.sh IMG VERSION WORKDIR MODEL
@@ -84,7 +84,8 @@ echo "== partition table"
 sfdisk -d "$IMG" >"$W/lists/sfdisk" 2>/dev/null
 part() { grep "^$IMG$1 " "$W/lists/sfdisk" | sed 's/^[^:]*: *//; s/, uuid=[^,]*//' | tr -s ' '; }
 check "exactly two partitions" '[ "$(grep -c "^$IMG[0-9]" "$W/lists/sfdisk")" = 2 ]'
-if [ "$FAMILY" = H700 ] || [ "$FAMILY" = RK3326 ]; then
+# An MBR on the H700, RK3326 and RK3566A (pins-rk3566a.sh RK3566A_TABLE=dos).
+if [ "$FAMILY" = H700 ] || [ "$FAMILY" = RK3326 ] || [ "${FAM_TABLE:-gpt}" = dos ]; then
 check "MBR (dos), as ROCKNIX's $FAMILY image" 'grep -qx "label: dos" "$W/lists/sfdisk"'
 check "p1 FAT32 (LBA), bootable, as in ROCKNIX $ROCKNIX_TAG" \
   '[ "$(part 1)" = "start= $P1_START, size= $P1_SIZE, type=c, bootable" ]'
@@ -118,6 +119,9 @@ if [ "$FAMILY" = RK3566 ] && [ $GENERIC = 0 ]; then
 elif [ $GENERIC = 1 ]; then
   check "the Generic image's idbloader, U-Boot (anbernic-rgxx3) and GPT (the card's first 16 MiB) unchanged, but for p2's size" \
     '[ "$(loader_md5 "$IMG")" = "$RK3566_GENERIC_LOADER_MD5" ]'
+elif [ "$FAMILY" = RK3566A ]; then
+  check "AURKNIX's idbloader, U-Boot and MBR (the card's first 16 MiB) unchanged, but for p2's size" \
+    '[ "$(loader_md5 "$IMG")" = "$RK3566A_LOADER_MD5" ]'
 fi
 
 # RK3576: ROCKNIX's idbloader, U-Boot and GPT, as on the RK3566.
@@ -136,7 +140,9 @@ elif [ $IMAGEB = 1 ]; then
 fi
 
 echo "== FAT partition (/flash)"
-check "label ROCKNIX (boot=LABEL=ROCKNIX)" 'mlabel -i "$FAT" -s :: 2>/dev/null | grep -q "Volume label is ROCKNIX"'
+# The base image's label (ROCKNIX; AURKNIX on RK3566A, which boots by UUID: RK3566A_APPEND below).
+FAT_LABEL=${FAM_BOOT_LABEL:-ROCKNIX}
+check "label $FAT_LABEL (the base image's)" 'mlabel -i "$FAT" -s :: 2>/dev/null | grep -q "Volume label is $FAT_LABEL"'
 # Bare recursive listing: one path per line, directories with a trailing slash.
 mdir -/ -b -i "$FAT" ::/ 2>/dev/null | sed 's#^::/##' | sort >"$W/lists/fat"
 # The early picture's files (scripts/image/early-splash.sh): exactly the card's, byte for byte as in the repository.
@@ -178,10 +184,12 @@ if [ $EFI = 1 ]; then
     boot/pocket/ boot/pocket/Image boot/pocket/KERNEL.source.md5 "boot/pocket/$EFI_DTB_FILE" loader/ loader/entries/ \
     loader/entries/pocket-ui.conf >>"$W/lists/fat.expected"
 fi
-# RK3566: extlinux.conf names the model's tree in device_trees/ (no dtb.img); ROCKNIX's three undervolt overlays.
-if [ "$FAMILY" = RK3566 ]; then
+# RK3566 / RK3566A: extlinux.conf names the model's tree in device_trees/ (no dtb.img); three undervolt overlays.
+if [ "$FAMILY" = RK3566 ] || [ "$FAMILY" = RK3566A ]; then
   grep -Ev '^(dtb\.img|overlays/sun50i-)' "$W/lists/fat.expected" >"$W/lists/fat.expected.new"
   printf 'overlays/rk3566-undervolt-cpu-l%s.dtbo\n' 1 2 3 >>"$W/lists/fat.expected.new"
+  # Extra FAT files the base image keeps (pins-rk3566a.sh RK3566A_FAT_KEEP); its FAT_DROP ones must be gone.
+  for f in ${FAM_FAT_KEEP:-}; do echo "$f" >>"$W/lists/fat.expected.new"; done
   mv "$W/lists/fat.expected.new" "$W/lists/fat.expected"
 fi
 # RK3576: extlinux.conf names the one tree in device_trees/ (no dtb.img), no overlays.
@@ -204,7 +212,8 @@ if [ "$FAMILY" = RK3326 ]; then
 fi
 # The firmware's terms, as in the repository.
 echo "pocket-ui-info/firmware-licences/" >>"$W/lists/fat.expected"
-for f in $(ls "/repo/deploy/image/firmware-licences-$FAM") $FAM_FW_SHARED; do echo "pocket-ui-info/firmware-licences/$f" >>"$W/lists/fat.expected"; done
+FWL=firmware-licences-$FAM
+for f in $(ls "/repo/deploy/image/$FWL") $FAM_FW_SHARED; do echo "pocket-ui-info/firmware-licences/$f" >>"$W/lists/fat.expected"; done
 # pocket-ui's LICENSE and NOTICE.md belong on the card as soon as the repository has them.
 for f in LICENSE NOTICE.md; do [ ! -f "/repo/$f" ] || echo "pocket-ui-info/$f" >>"$W/lists/fat.expected"; done
 # The crates' licence texts and the fonts' OFL (scripts/licence-files.sh); mdir lists the directory too.
@@ -258,7 +267,7 @@ for k in ssh.enabled samba.enabled syncthing.enabled; do
 done
 check "no SSH keys or host keys in SYSTEM (usr/config/ssh/authorized_keys, ssh_host_*)" \
   '! grep -Eq "(^usr/config/ssh/authorized_keys|ssh_host_.*key)" "$W/lists/system"'
-if [ "$FAMILY" = H700 ] || [ "$FAMILY" = RK3566 ] || [ "$FAMILY" = RK3326 ] || [ "$FAMILY" = RK3576 ]; then
+if [ "$FAMILY" = H700 ] || [ "$FAMILY" = RK3566 ] || [ "$FAMILY" = RK3566A ] || [ "$FAMILY" = RK3326 ] || [ "$FAMILY" = RK3576 ]; then
 [ "$FAMILY" != H700 ] || check "the kernel command line does not turn SSH on (no ssh word)" '! grep -Eq "^ *APPEND .* ssh( |$)" "$W/fat/extlinux/extlinux.conf"'
 check "the only BIOS files in SYSTEM are DraStic's open replacement pair (BSD, drastic_bios_arm7/arm9.bin)" \
   '[ "$(grep -i "bios.*\\.bin$" "$W/lists/system" | sort | tr "\n" " ")" = "usr/config/drastic/system/drastic_bios_arm7.bin usr/config/drastic/system/drastic_bios_arm9.bin " ]'
@@ -277,10 +286,14 @@ check "DraStic is there unchanged with its permission texts (usr/config/drastic:
   'grep -qx "usr/config/drastic/drastic" "$W/lists/system" && grep -qx "usr/config/drastic/LICENSE.pdf" "$W/lists/system"'
 check "ROCKNIX's licenses/DRASTIC.pdf is on the card" '[ -n "$(mdir -b -i "$FAT" ::/pocket-ui-info/rocknix-licenses/licenses 2>/dev/null | grep DRASTIC.pdf)" ]'
 fi
+if [ "$FAMILY" = RK3566A ]; then
+check "libmali EULA (LES-PRE-20769) is in SYSTEM and on the card" \
+  'grep -qx "usr/share/licenses/libmali/END_USER_LICENCE_AGREEMENT.txt" "$W/lists/system" && [ -n "$(mdir -b -i "$FAT" ::/pocket-ui-info/rocknix-licenses/licenses 2>/dev/null | grep LicenseRef-ARM-Mali-EULA.txt)" ]'
+fi
 FW=usr/lib/kernel-overlays/base/lib/firmware
 unsquashfs -lln "$W/SYSTEM" "$FW" 2>/dev/null | grep '^-' | sed -n "s#^.* squashfs-root/$FW/##p" | sort >"$W/lists/firmware"
-check "every firmware file in SYSTEM ($(wc -l <"$W/lists/firmware")) is listed with its terms in firmware-licences-$FAM/README.txt" \
-  '( while read -r f; do grep -q " $f\\( \\|\$\\)" /repo/deploy/image/firmware-licences-$FAM/README.txt || { echo "     not listed: $f"; exit 1; }; done <"$W/lists/firmware" )'
+check "every firmware file in SYSTEM ($(wc -l <"$W/lists/firmware")) is listed with its terms in $FWL/README.txt" \
+  '( while read -r f; do grep -q " $f\\( \\|\$\\)" /repo/deploy/image/$FWL/README.txt || { echo "     not listed: $f"; exit 1; }; done <"$W/lists/firmware" )'
 if [ $GAMES = 1 ]; then
   # The GAMES drive's first start (deploy/image/games-first-start.sh) replaces this file for one boot and goes back to it.
   check "SYSTEM has ROCKNIX's fs-resize, its service, and what the first start and the drive's mount run" \
@@ -373,16 +386,22 @@ $RK3566_GENERIC_TREES
 TREES
 return
 fi
-# ROCKNIX's U-Boot reads extlinux/extlinux.conf. Ours is ROCKNIX's with one line changed: the FDT names this model's tree;
+# ROCKNIX/AURKNIX U-Boot reads extlinux/extlinux.conf. Ours has one line changed: the FDT names this model's tree;
 # on the X55's card (pins.sh is_default_fdt) ROCKNIX's as it is, since that line already names the X55's tree.
-check "extlinux.conf: LINUX /KERNEL, FDT /device_trees/$DTB_NAME.dtb, boot=LABEL=ROCKNIX disk=LABEL=STORAGE" \
-  'grep -qx "  LINUX /KERNEL" "$X" && grep -qx "  FDT /device_trees/$DTB_NAME.dtb" "$X" && grep -Eq "^  APPEND boot=LABEL=ROCKNIX disk=LABEL=STORAGE " "$X"'
-if is_default_fdt RK3566 "$MODEL"; then
-check "extlinux.conf is ROCKNIX's, unchanged (md5 $RK3566_EXTLINUX_MD5, FDT $RK3566_DEFAULT_FDT)" \
-  '[ "$(md5 "$X")" = "$RK3566_EXTLINUX_MD5" ] && [ "/device_trees/$DTB_NAME.dtb" = "$RK3566_DEFAULT_FDT" ]'
+# RK3566A (AURKNIX) boots by the FAT's serial and STORAGE's UUID (pins-rk3566a.sh RK3566A_APPEND), both kept by the build.
+APPEND=${FAM_APPEND:-boot=LABEL=ROCKNIX disk=LABEL=STORAGE}
+check "extlinux.conf: LINUX /KERNEL, FDT /device_trees/$DTB_NAME.dtb, $APPEND" \
+  'grep -qx "  LINUX /KERNEL" "$X" && grep -qx "  FDT /device_trees/$DTB_NAME.dtb" "$X" && grep -Eq "^  APPEND $APPEND " "$X"'
+if [ -n "${FAM_APPEND:-}" ]; then
+  check "the FAT's serial is the one extlinux.conf boots (boot=UUID=)" \
+    '[ "$(mlabel -i "$FAT" -s :: >/dev/null 2>&1; minfo -i "$FAT" :: 2>/dev/null | sed -n "s/^ *serial number: *//p" | tr a-f A-F | sed "s/^\(....\)\(....\)$/\1-\2/")" = "$(echo "$FAM_APPEND" | sed -n "s/.*boot=UUID=\([^ ]*\).*/\1/p" | tr a-f A-F)" ]'
+fi
+if is_default_fdt "$FAMILY" "$MODEL"; then
+check "extlinux.conf is the base's, unchanged (md5 $FAM_EXTLINUX_MD5, FDT $FAM_DEFAULT_FDT)" \
+  '[ "$(md5 "$X")" = "$FAM_EXTLINUX_MD5" ] && [ "/device_trees/$DTB_NAME.dtb" = "$FAM_DEFAULT_FDT" ]'
 else
-check "extlinux.conf is ROCKNIX's with only that line changed (back from $RK3566_DEFAULT_FDT)" \
-  '[ "$(sed "s#^  FDT /device_trees/$DTB_NAME.dtb\$#  FDT $RK3566_DEFAULT_FDT#" "$X" | md5sum | cut -d" " -f1)" = "$RK3566_EXTLINUX_MD5" ]'
+check "extlinux.conf is the base's with only that line changed (back from $FAM_DEFAULT_FDT)" \
+  '[ "$(sed "s#^  FDT /device_trees/$DTB_NAME.dtb\$#  FDT $FAM_DEFAULT_FDT#" "$X" | md5sum | cut -d" " -f1)" = "$FAM_EXTLINUX_MD5" ]'
 fi
 check "the kernel command line does not turn SSH on (no ssh word)" '! grep -Eq "^ *APPEND .* ssh( |$)" "$X"'
 check "no GRUB, no EFI folder, no boot/ folder, no dtb.img (ROCKNIX's U-Boot boots it)" '! grep -Eq "^(EFI|boot)/|^dtb\.img$" "$W/lists/fat"'
@@ -496,9 +515,13 @@ boot_sm8550_efi() {
   check "GRUB version recorded: $(cat "$W/fat/boot/grub/grub-efi-arm64-bin.version" 2>/dev/null)" 'grep -qx "grub-efi-arm64-bin $GRUB_DEB_VERSION (source grub2 $GRUB_DEB_VERSION)" "$W/fat/boot/grub/grub-efi-arm64-bin.version"'
   rm -f "$W/lists/efi.img"* "$W/lists/efi-back.dtb"
 }
-case $FAMILY in H700) boot_h700 ;; SM8550) boot_sm8550 ;; SM4450) boot_sm4450 ;; RK3566) boot_rk3566 ;; RK3326) boot_rk3326 ;; RK3576) boot_rk3576 ;; esac
+case $FAMILY in H700) boot_h700 ;; SM8550) boot_sm8550 ;; SM4450) boot_sm4450 ;; RK3566 | RK3566A) boot_rk3566 ;; RK3326) boot_rk3326 ;; RK3576) boot_rk3576 ;; esac
 check "KERNEL.md5 is KERNEL's" '[ "$(cut -d" " -f1 "$W/fat/KERNEL.md5")" = "$(md5 "$W/fat/KERNEL")" ]'
-check "initramfs hook mount-storage.sh is deploy/image/mount-storage.sh" 'same "$W/fat/mount-storage.sh" /repo/deploy/image/mount-storage.sh'
+if [ "$FAMILY" = RK3566A ]; then
+  check "initramfs hook mount-storage.sh is deploy/image/mount-storage-rk3566a.sh" 'same "$W/fat/mount-storage.sh" /repo/deploy/image/mount-storage-rk3566a.sh'
+else
+  check "initramfs hook mount-storage.sh is deploy/image/mount-storage.sh" 'same "$W/fat/mount-storage.sh" /repo/deploy/image/mount-storage.sh'
+fi
 check "initramfs hook post-flash.sh is deploy/image/post-flash.sh" 'same "$W/fat/post-flash.sh" /repo/deploy/image/post-flash.sh'
 check "early picture: a line in cards.txt for this card ($(early_splash_key "$FAMILY" "$ES_MODEL" 2>/dev/null))" '[ -s "$W/lists/early" ]'
 check "early picture: its files are the repository's (the pinned program, the card's art)" 'early_same'
@@ -538,6 +561,13 @@ check "says it is a pre-alpha test build not tried on real hardware, at your own
 check "says Android stays on the internal memory and the card never writes there" 'grep -q "Android" "$R" && grep -q "never writes to the internal memory" "$R"'
 check "says HOME opens the pause menu" 'grep -q "HOME" "$R"'
 check "says the firmware not traced and the Mali driver's terms are open" 'grep -q "not traced" "$R" && grep -q "Mali" "$R"'
+elif [ "$FAMILY" = RK3566A ]; then
+check "names the model: $DT_MODEL, and that extlinux.conf names its tree device_trees/$DTB_NAME.dtb" 'grep -q "for the $DT_MODEL: SD card image" "$R" && grep -q "device_trees/$DTB_NAME.dtb" "$R"'
+check "clearly labels the card Experimental or a test image" 'image_test_warning "$R"'
+check "explains expected eMMC isolation, rk817 patch, and charging under the own system first" 'grep -q "rk817-not-save-power-en" "$R" && grep -q "does not flash" "$R" && grep -q "Charge it fully under its own" "$R" && ! grep -q "3539" "$R"'
+check "says Wi-Fi is set up in AURKNIX's built-in menu and pocket-ui uses that connection" 'grep -q "Wi-Fi on this card is set up in AURKNIX'\''s built-in menu" "$R"'
+for f in ${FAM_FAT_DROP:-}; do check "the base image's $f is not on the card" '! grep -qx "$f" "$W/lists/fat"'; done
+check "states the audited firmware set (281 kept, 2 rtl8723ds open) and Mali LES-PRE-20769 EULA" 'grep -q "281 files" "$R" && grep -q "linux-firmware 20260110" "$R" && grep -q "not yet verified" "$R" && grep -q "LES-PRE-20769" "$R" && grep -q "LicenseRef-ARM-Mali-EULA.txt" "$R"'
 elif [ "$FAMILY" = RK3326 ]; then
 check "names the model: $DT_MODEL, and that extlinux.conf names its tree $DTB_NAME.dtb" 'grep -q "for the $DT_MODEL: SD card image" "$R" && grep -q "$DTB_NAME.dtb" "$R"'
 check "says it is a beta and where to report" 'grep -q "This card is a beta" "$R" && grep -q "report" "$R"'
@@ -594,7 +624,10 @@ fi
 [ "$FAMILY" = SM4450 ] || check "DraStic: closed source, unchanged like ROCKNIX, 2017 statement, not a formal licence, credit Exophase, removed on request" 'grep -q "DraStic by Exophase" "$R" && grep -q "closed-source" "$R" && grep -q "not a formal licence" "$R" && grep -q "on request" "$R"'
 check "names version $VERSION" 'grep -q "pocket-ui $VERSION" "$R"'
 check "names no other model of the $FAMILY family (card-texts.sh)" 'card_names_no_other "$R" "$FAMILY" "$MODEL"'
-check "$POCKET_OS_NAME, built on ROCKNIX, not made or endorsed by its team, with link" 'grep -q "$POCKET_OS_NAME $VERSION" "$R" && grep -q "built on ROCKNIX" "$R" && grep -q "not made or" "$R" && grep -q "https://github.com/ROCKNIX/distribution" "$R"'
+# The base's name: ROCKNIX, or AURKNIX on its RK3566A card (pins RK3566A_REPO), with both links there.
+BASE_NAME=ROCKNIX
+[ "$ROCKNIX_REPO" = ROCKNIX/distribution ] || BASE_NAME=AURKNIX
+check "$POCKET_OS_NAME, built on $BASE_NAME, not made or endorsed by its team, with link" 'grep -q "$POCKET_OS_NAME $VERSION" "$R" && grep -q "built on $BASE_NAME" "$R" && grep -q "not made or" "$R" && grep -q "https://github.com/$ROCKNIX_REPO" "$R" && grep -q "https://github.com/ROCKNIX/distribution" "$R"'
 check "source offer: ROCKNIX tag $ROCKNIX_TAG and commit" 'grep -q "tag $ROCKNIX_TAG" "$R" && grep -q "$ROCKNIX_COMMIT" "$R"'
 check "artwork under CC BY-NC-SA 4.0" 'grep -q "CC BY-NC-SA 4.0" "$R"'
 check "free, non-commercial distribution only" 'grep -qi "non-commercial" "$R"'
@@ -607,7 +640,12 @@ else
 fi
 check "no #if lines of the notes' template left" '! grep -Eq "^#(if|else|endif)" "$R"'
 [ "$FAMILY" != H700 ] || check "going back: the original card, into the first slot (TF1)" 'grep -q "original card back" "$R"'
-[ "$FAMILY" != RK3566 ] || check "going back: the original card" 'grep -q "original card back" "$R"'
+if [ "$FAMILY" = RK3566A ]; then
+  # RK3566A (Pocket 1 on AURKNIX): the handheld's own system is on its eMMC, not on a card.
+  check "going back: take this card out, LoongOS is expected to start from internal memory" 'grep -q "LoongOS is expected to start from internal memory" "$R"'
+else
+  [ "$FAMILY" != RK3566 ] || check "going back: the original card" 'grep -q "original card back" "$R"'
+fi
 [ "$FAMILY" != RK3326 ] || check "going back: the original card" 'grep -q "original card back" "$R"'
 [ "$FAMILY" != RK3576 ] || check "going back: take the card out, Android starts" 'grep -q "take the card out" "$R"'
 if [ $DEVTEST = 0 ]; then
@@ -627,7 +665,7 @@ for f in README.txt $FAM_FW_SHARED; do
   mcopy -n -i "$FAT" "::/pocket-ui-info/firmware-licences/$f" "$W/fat/pocket-ui-info/firmware-licences/$f" 2>/dev/null
 done
 check "firmware-licences/: the family's list and the licence texts it names" \
-  '( same "$W/fat/pocket-ui-info/firmware-licences/README.txt" /repo/deploy/image/firmware-licences-$FAM/README.txt && for f in $FAM_FW_SHARED; do same "$W/fat/pocket-ui-info/firmware-licences/$f" "/repo/deploy/image/firmware-licences/$f" || exit 1; done )'
+  '( same "$W/fat/pocket-ui-info/firmware-licences/README.txt" /repo/deploy/image/$FWL/README.txt && for f in $FAM_FW_SHARED; do same "$W/fat/pocket-ui-info/firmware-licences/$f" "/repo/deploy/image/firmware-licences/$f" || exit 1; done )'
 check "pocket-ui licensed GPL-2.0-or-later, credits in NOTICE.md" \
   'grep -q "GNU GPL version 2 or later (pocket-ui-info/LICENSE)" "$R" && grep -q "pocket-ui-info/NOTICE.md" "$R"'
 for f in LICENSE NOTICE.md; do
@@ -649,6 +687,9 @@ check "pocket-ui-info/licences/FONTS-OFL.txt is assets/fonts/OFL.txt" 'same "$W/
 echo "== STORAGE partition"
 dd if="$IMG" of="$W/p2.ext4" bs=512 skip="$P2_START" count="$P2_SIZE" status=none
 check "label STORAGE (disk=LABEL=STORAGE)" '[ "$(e2label "$W/p2.ext4")" = STORAGE ]'
+# RK3566A (AURKNIX) mounts STORAGE by its UUID (pins-rk3566a.sh RK3566A_APPEND): resize2fs kept it.
+[ -z "${FAM_APPEND:-}" ] || check "STORAGE's UUID is the one extlinux.conf mounts (disk=UUID=)" \
+  '[ "$(dumpe2fs -h "$W/p2.ext4" 2>/dev/null | sed -n "s/^Filesystem UUID: *//p")" = "$(echo "$FAM_APPEND" | sed -n "s/.*disk=UUID=\([^ ]*\).*/\1/p")" ]'
 check "file system clean (e2fsck -fn)" 'e2fsck -fn "$W/p2.ext4" >"$W/lists/e2fsck" 2>&1'
 check "STORAGE survives the first boot's resize on any card, 8 GB to 2 TB (grow-check.sh)" 'P2_START=$P2_START sh /repo/scripts/image/grow-check.sh "$W/p2.ext4"'
 # Dumped inside the container, not to the bind mount, so owners and modes are the ones in the image.
@@ -703,6 +744,12 @@ if [ $GAMES = 1 ]; then
 755 0:0 f ./pocket-ui/games-mount.sh
 GAMESFILES
 fi
+if [ "$FAMILY" = RK3566A ]; then
+  sort -o "$W/lists/storage.expected" - "$W/lists/storage.expected" <<ROMSFILES
+644 0:0 f ./.pocket-seed/.config/system.d/rocknix-automount.service.d/30-pocket-roms.conf
+755 0:0 f ./pocket-ui/roms-internal.sh
+ROMSFILES
+fi
 if [ $R36S = 1 ]; then
   echo "755 0:0 f ./.pocket-seed/.config/autostart/pocket-ui-r36s-panel" >>"$W/lists/storage.expected"
   sort -u -o "$W/lists/storage.expected" "$W/lists/storage.expected"
@@ -739,7 +786,7 @@ if [ -f "$S/pocket-ui/releases/$V/cores/armgba_libretro.so" ] || LC_ALL=C grep -
   sh /repo/scripts/armgba-files.sh --expected "$V" "$S/pocket-ui/releases/$V/cores" >>"$W/lists/storage.expected"
   sort -u -o "$W/lists/storage.expected" "$W/lists/storage.expected"
 fi
-# hakuX (Xbox): SM8550 is Xbox-capable and must carry it; H700/RK3566/RK3326/RK3576/SM4450 must never carry it.
+# hakuX (Xbox): SM8550 is Xbox-capable and must carry it; H700/RK3566/RK3566A/RK3326/RK3576/SM4450 must never carry it.
 if [ "$FAMILY" = SM8550 ]; then
   if [ -d "$S/pocket-ui/releases/$V/hakux" ] || LC_ALL=C grep -a -q 'hakux_libretro.so' "$S/pocket-ui/releases/$V/pocket-ui"; then
     check "hakuX Xbox core is intact on SM8550 card (scripts/hakux-files.sh --check)" \
@@ -773,6 +820,8 @@ check "boot screen unit waiting in .pocket-seed is deploy/pocket-splash.service"
   'same "$S/.pocket-seed/.config/system.d/pocket-splash.service" /repo/deploy/pocket-splash.service'
 check "an ArkOS card in the second slot: deploy/image/games-card.sh, started by the seed's automount drop-in" \
   'same "$S/pocket-ui/games-card.sh" /repo/deploy/image/games-card.sh && same "$S/.pocket-seed/.config/system.d/rocknix-automount.service.d/20-pocket-games-card.conf" /repo/deploy/image/rocknix-automount-games-card.conf'
+[ "$FAMILY" != RK3566A ] || check "the system folders when AURKNIX's automount finds no games partition: deploy/image/roms-internal.sh, started by the seed's automount drop-in" \
+  'same "$S/pocket-ui/roms-internal.sh" /repo/deploy/image/roms-internal.sh && same "$S/.pocket-seed/.config/system.d/rocknix-automount.service.d/30-pocket-roms.conf" /repo/deploy/image/rocknix-automount-roms.conf'
 [ $GAMES = 0 ] || check "the GAMES drive's mount is deploy/image/games-mount.sh, started by the seed's automount drop-in" \
   'same "$S/pocket-ui/games-mount.sh" /repo/deploy/image/games-mount.sh && same "$S/.pocket-seed/.config/system.d/rocknix-automount.service.d/10-pocket-games.conf" /repo/deploy/image/rocknix-automount-games.conf'
 # deploy/image/image-defaults.sh with the model's hostname on its NAME line (image_hostname, pins.sh), a valid name that is not

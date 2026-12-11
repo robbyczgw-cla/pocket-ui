@@ -78,7 +78,7 @@ pub fn files_of(roots: &Roots, system: &str, game: &Path, pictures: bool) -> Vec
     // A game that is a folder (DOS, ScummVM) keeps its saves in its own way.
     if !game.is_dir() {
         if let (Some(dir), Some(file)) = (save_dir(roots, game), game.file_name()) {
-            out.extend(game_files::saves_of(&dir.join(file)).into_iter().filter_map(|p| file_of(Kind::Save, p)));
+            out.extend(game_files::saves_of_game(&dir.join(file), game).into_iter().filter_map(|p| file_of(Kind::Save, p)));
         }
     }
     let states = game_files::states_of(system, game, &roots.states).into_iter();
@@ -99,11 +99,38 @@ fn save_kind(name: &str) -> &'static str {
     }
 }
 
-/// The ending after the game's name (`.pstate2`, `.state.auto`, `.s01`) of one of its states.
+/// Splits an optional `.patch-<8hex>` isolation suffix off the start of `rest`, returning `(patch_key, tail)`.
+fn split_patch_key<'a>(rest: &'a str) -> (Option<&'a str>, &'a str) {
+    if let Some(after) = rest.strip_prefix(".patch-") {
+        if after.len() >= 8 && after.as_bytes()[..8].iter().all(|b| b.is_ascii_hexdigit()) {
+            return (Some(&rest[1..15]), &after[8..]);
+        }
+    }
+    (None, rest)
+}
+
+/// The ending after the game's name (`.pstate2`, `.state.auto`, `.s01`) of one of its states, with any
+/// `.patch-<8hex>` key peeled off so [`slot`] classifies patched states properly.
 fn ending<'a>(name: &'a str, game: &Path) -> &'a str {
     let (stem, file) = (game.file_stem().and_then(|s| s.to_str()).unwrap_or(""), game.file_name().and_then(|s| s.to_str()).unwrap_or(""));
     // The longer base first: "Game.iso.s01" is Dolphin's state of "Game.iso", not one of "Game".
-    [file, stem].into_iter().find(|b| !b.is_empty() && game_files::is_state_of(name, b)).map_or(name, |b| &name[b.len()..])
+    let raw = [file, stem].into_iter().find(|b| !b.is_empty() && game_files::is_state_of(name, b)).map_or(name, |b| &name[b.len()..]);
+    split_patch_key(raw).1
+}
+
+/// Extracts the `patch-<8hex>` key from a save or state filename belonging to `game`, if present.
+fn patch_key_in<'a>(name: &'a str, game: &Path) -> Option<&'a str> {
+    let stem = game.file_stem().and_then(|s| s.to_str())?;
+    let rest = name.strip_prefix(stem)?;
+    split_patch_key(rest).0
+}
+
+/// Maps `patch-<8hex>` keys of `game` to their human-readable patch labels (`PatchEntry::label`).
+fn patch_labels(game: &Path) -> std::collections::HashMap<String, String> {
+    crate::softpatch::find_all(game)
+        .into_iter()
+        .filter_map(|e| crate::softpatch::patch_key(&e.files).map(|k| (k, e.label)))
+        .collect()
 }
 
 /// A state's slot as the pause menu names it: ("slot", n) for Slot n, ("continue", 0) for Continue, ("undo", 0) for
@@ -147,14 +174,27 @@ pub fn list(ctx: &Ctx, req: &Request) -> Result<Response, Response> {
     let (system, game, _) = game_of(ctx, req.query("id"))?;
     let files = files_of(&ctx.roots, &system, &game, true);
     let has_picture = |f: &File| files.iter().any(|p| p.name == format!("{}.png", f.name));
+    let patches = patch_labels(&game);
+    let patch_of = |name: &str| patch_key_in(name, &game).map(|k| patches.get(k).cloned().unwrap_or_else(|| k.to_string()));
     let mut saves = Vec::new();
     let mut states = Vec::new();
     for f in files.iter().filter(|f| !is_picture(&f.path)) {
+        let patch = patch_of(&f.name);
         match f.kind {
-            Kind::Save => saves.push(json!({ "name": f.name, "bytes": f.bytes, "modified": f.modified, "kind": save_kind(&f.name) })),
+            Kind::Save => {
+                let mut item = json!({ "name": f.name, "bytes": f.bytes, "modified": f.modified, "kind": save_kind(&f.name) });
+                if let Some(p) = patch {
+                    item["patch"] = json!(p);
+                }
+                saves.push(item);
+            }
             Kind::State => {
                 let (label, n) = slot(ending(&f.name, &game));
-                states.push(json!({ "name": f.name, "bytes": f.bytes, "modified": f.modified, "slot": label, "n": n, "picture": has_picture(f) }));
+                let mut item = json!({ "name": f.name, "bytes": f.bytes, "modified": f.modified, "slot": label, "n": n, "picture": has_picture(f) });
+                if let Some(p) = patch {
+                    item["patch"] = json!(p);
+                }
+                states.push(item);
             }
         }
     }
@@ -366,7 +406,11 @@ pub fn target(roots: &Roots, system: &str, game: &Path, raw: &str) -> Result<(Ki
         let dir = save_dir(roots, game).ok_or_else(|| Refused::NotAllowed("This game has no place for saves.".into()))?;
         let file = game.file_name().map(|f| dir.join(f)).unwrap_or_default();
         // The save of that type that is there keeps its name ("Game.SRM").
-        let there = game_files::saves_of(&file).into_iter().find(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(&ext)));
+        // Only the game's own save (`Game.srm`), never a patch edition's (`Game.patch-0123abcd.srm`).
+        let there = game_files::saves_of_game(&file, game)
+            .into_iter()
+            .filter(|p| p.file_stem().and_then(|s| s.to_str()) == Some(stem))
+            .find(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(&ext)));
         let file = there.and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string)).unwrap_or_else(|| format!("{stem}.{ext}"));
         (Kind::Save, dir, file)
     } else {
@@ -653,4 +697,30 @@ fn put_in_place(ctx: &Ctx, staged: &Path, target: &Path, replace: bool, stop: &d
             Ok(backup)
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::TestDir;
+
+    #[test]
+    fn patched_states_and_saves_resolve_slot_and_patch_label() {
+        let d = TestDir::new("saves-patch-label");
+        let rom = d.join("Chrono.sfc");
+        let pdir = d.join("patches/Chrono");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(&rom, b"ROM").unwrap();
+        let p = pdir.join("German.bps");
+        std::fs::write(&p, b"x").unwrap();
+        let key = crate::softpatch::patch_key(&[p]).unwrap();
+        let state_name = format!("Chrono.{key}.pstate1");
+        let auto_name = format!("Chrono.{key}.pstate.auto.z");
+        let save_name = format!("Chrono.{key}.srm");
+        assert_eq!(slot(ending(&state_name, &rom)), ("slot", 2));
+        assert_eq!(slot(ending(&auto_name, &rom)), ("continue", 0));
+        let labels = patch_labels(&rom);
+        assert_eq!(patch_key_in(&state_name, &rom).and_then(|k| labels.get(k)).map(String::as_str), Some("German"));
+        assert_eq!(patch_key_in(&save_name, &rom).and_then(|k| labels.get(k)).map(String::as_str), Some("German"));
+    }
 }

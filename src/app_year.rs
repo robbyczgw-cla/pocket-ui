@@ -247,7 +247,7 @@ impl App {
         let (body, dark) = self.year.tv_body.as_ref().map(|(_, b, d)| (b.clone(), d.clone()))?;
         let (gw, gh) = (body.glass.2, body.glass.3);
         let cover = self.cover_file(system, std::path::Path::new(rom));
-        let want = Want { system: system.to_string(), rom: PathBuf::from(rom), cover, w: gw, h: gh, lcd: false, quad: None };
+        let want = Want { system: system.to_string(), rom: PathBuf::from(rom), cover, w: gw, h: gh, lcd: false, quad: None, played: pocket_ui::look_settings::tv_played() };
         let data_dir = self.data_dir.clone();
         let inline = self.curator.history.here;
         let loader = self.year.tv_loader.get_or_insert_with(|| cabinet_tv::Loader::new(&data_dir));

@@ -158,12 +158,19 @@ test "$(cat '{root}/brightness')" = 0 || exit 5
         self.assertIn('radios back', (root / 'suspend.log').read_text())
 
     def test_a_second_sleep_waits_for_the_radios_of_the_last_wake(self):
-        root, env, run = self.fixture(['dash'])
-        Path(env['BRICK_WPA_INIT']).write_text(f"#!/bin/sh\nsleep 1\necho \"wpa $*\" >>'{root}/calls'\n")
-        subprocess.run(['dash', str(HELPERS / 'systemctl'), 'suspend'], env=env, capture_output=True, timeout=10)
-        self.assertEqual(run().returncode, 0)
-        calls = (root / 'calls').read_text()
-        self.assertLess(calls.index('wpa start'), calls.rindex('ubus call service delete'), 'one transition at a time')
+        for shell in [['dash']] + ([['busybox', 'ash']] if shutil.which('busybox') else []):
+            with self.subTest(shell=shell):
+                root, env, run = self.fixture(shell)
+                Path(env['BRICK_WPA_INIT']).write_text(f"#!/bin/sh\nsleep 1\necho \"wpa $*\" >>'{root}/calls'\n")
+                first = subprocess.run([*shell, str(HELPERS / 'systemctl'), 'suspend'], env=env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(first.returncode, 0, first.stderr)
+                # Lock owner must already point to the live background worker as soon as the first suspend returns.
+                owner = (root / 'tmp/brick-suspend.lock/pid').read_text().strip()
+                self.assertTrue(owner.isdigit(), f'expected live worker pid, got {owner!r}')
+                os.kill(int(owner), 0)
+                self.assertEqual(run().returncode, 0)
+                calls = (root / 'calls').read_text()
+                self.assertLess(calls.index('wpa start'), calls.rindex('ubus call service delete'), 'one transition at a time')
 
     def test_a_lock_left_by_a_killed_helper_is_taken_over(self):
         root, env, run = self.fixture(['dash'])

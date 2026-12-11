@@ -100,6 +100,7 @@ and `bench` / `ra` next to it (see the header of `scripts/syscheck.sh`), then se
   - Base ratio includes the core/display rate skew (59.73 → 60 Hz); ±0.5 % smoothed dynamic rate control follows it.
   - Queue/PCM targets are 24/10 ms at quantum 256 and 48/32 ms for a larger cycle or Bluetooth. H700 uses
     quantum 1024 with a 64 ms PCM ring and 48 ms queue, reducing graph wakeups and allowing more scheduling margin.
+    On Bluetooth H700 forces no quantum: PipeWire derives 512 from the ring's period ("Bluetooth audio" below).
   - Downsampling uses a prepared polyphase table with rate-control headroom; ARM64 uses NEON. Late frames consume
     all available stereo samples and pad only the missing tail. See Audio path for measurements.
 - **Input**: evdev (InputPlumber's virtual pad), Nintendo layout. The Mini V2's buttons are numbered like the
@@ -2067,7 +2068,25 @@ What changes is the quantum (`src/audio_route.rs`):
   timer; "the quantum and packet size aren't correlated", and its reported delay is "(packet delay) + (codec internal
   delay) + (transport delay) + (latency offset) and doesn't depend on the quantum". A 256 quantum takes nothing off
   that and makes the graph wake four times as often, with crackles when a cycle is late. PipeWire's own default
-  quantum is 1024 (`default.clock.quantum`, pipewire.conf(5)), which is also what ROCKNIX forces.
+  quantum is 1024 (`default.clock.quantum`, pipewire.conf(5)), which is also what ROCKNIX forces where it ships
+  `/usr/sbin/quantum` (SM8250 only).
+- **H700 runs at 512 on Bluetooth, not 1024.** H700 has no `/usr/sbin/quantum`, so `restore_quantum` sets
+  `clock.force-quantum 0` and PipeWire takes the quantum from the nodes' `node.latency`. Its ALSA plugin derives that
+  from pocket-core's period (`pcm_pipewire.c`: `min_avail / rate`, 768 frames of the 64 ms ring), and PipeWire 1.6
+  rounds it down to a power of two (`context.c`, `clock_power_of_two_quantum`): 512 frames, 10.7 ms. The 64 ms ring
+  holds more than two of those cycles, so this is only more headroom than at 1024.
+- **The codec, and Low latency** (`src/bt_latency.rs`). ROCKNIX builds bluez5 with LDAC, aptX and AAC and sets no
+  `bluez5.codecs`, so PipeWire picks LC3 > LDAC > aptX HD > aptX > AAC > ... > SBC (`codec-loader.c`). Many headphones
+  buffer LDAC and AAC for a long time, which makes a game's sound clearly late. Low latency (on for every audio device
+  unless switched off per device on the Bluetooth page) moves the headphones' card to the quickest A2DP profile they
+  offer, aptX Low Latency > aptX > SBC > SBC-XQ, with `pactl set-card-profile bluez_card.<address> a2dp-sink-<codec>`.
+  PipeWire gives the plain name `a2dp-sink` to its highest codec and `a2dp-sink-<codec>` to the others
+  (`bluez5-device.c`); the plain name's codec is read from its description ("codec LDAC"). Only a quicker profile is
+  set (aptX and SBC stay as they are, SBC and SBC-XQ count the same), never a headset (HFP/HSP) profile, and a card on
+  a headset profile or "off" is left alone. A watcher thread looks at `/sys/class/bluetooth` every 3 s and asks
+  `pactl -f json list cards` for 20 s after a link came or went, so headphones get their profile again after sleep.
+  Off is kept in `<data>/bluetooth-audio.json` and puts PipeWire's own choice back. The report's `system.txt` lists
+  each Bluetooth sink's codec, profile and latency under `[bluetooth_audio]`, without its address or name.
 - **How the sink is found.** `pw-metadata -n default 0 default.audio.sink` (about 11 ms on the device under load);
   `default_sink_name` parses its `update: id:0 key:'default.audio.sink' value:'{"name":"…"}'` line, and a name
   starting `bluez_output.` is Bluetooth. Only asked when the kernel has a Bluetooth link (`/sys/class/bluetooth/hci0:<handle>`,
@@ -2139,8 +2158,8 @@ pw-top's ERR the same on the recorder as on pocket-core's stream, pocket-core's 
 for 10 minutes: ERR 0, none (the row above).
 
 To check on the device with real headphones: the sound moves to them in the menu and a game, and back to the speaker
-when they are switched off mid-game; `pw-metadata -n settings 0 clock.force-quantum` reads 1024 (ROCKNIX's) while a game
-plays on them and 256 on the speaker, and changes within about 5 s of connecting or disconnecting; `ls
+when they are switched off mid-game; `pw-metadata -n settings 0 clock.force-quantum` reads 1024 (ROCKNIX's; 0 on H700,
+which then runs at 512) while a game plays on them and 256 on the speaker, and changes within about 5 s of connecting or disconnecting; `ls
 /sys/class/bluetooth` shows an `hci0:<n>` entry while they are connected; no crackles and no underruns in Pixel Path
 over a minute of play; after sleep and wake the sound comes back on them. `pw-top` shows pocket-core's stream
 (`alsa_playback.pocket-core`) at QUANT 384 on headphones (the 32 ms buffer's period) and 120 on the speaker, and the

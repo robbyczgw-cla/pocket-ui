@@ -37,17 +37,15 @@ n=0
 until mkdir "$WORK" 2>/dev/null; do
  owner=$(cat "$WORK/pid" 2>/dev/null)
  if number "$owner" && ! kill -0 "$owner" 2>/dev/null; then
-  rm -f "$WORK/pid" "$WORK/brightness"; rmdir "$WORK" 2>/dev/null; continue
+  rm -f "$WORK/pid" "$WORK/pid.next" "$WORK/handoff" "$WORK/brightness"; rmdir "$WORK" 2>/dev/null; continue
  fi
- [ "$n" -lt 20 ] || { say 'another transition is active'; exit 1; }
+ [ "$n" -lt 35 ] || { say 'another transition is active'; exit 1; }
  sleep 1; n=$((n+1))
 done
 echo $$ >"$WORK/pid"
 wifi=0; bt=0; input=0; result=1
 # After the wake, in the background (its own log), so the caller returns as soon as the kernel is back.
 radios_back() {
- # This background shell owns the lock now (its PID: the parent of a child shell).
- sh -c 'echo $PPID' >"$WORK/pid"
  if [ "$wifi" = 1 ]; then
   "$IFCONFIG" wlan0 up || echo 'wlan0 did not come up'
   "$WPA" start >/dev/null 2>&1 || echo 'wpa_supplicant did not start'
@@ -58,7 +56,9 @@ radios_back() {
  # Bluetooth on in Settings: our service again (it reconnects the headphones it had).
  [ "$bt" = 0 ] || "$BT" start >/dev/null 2>&1 || echo 'Bluetooth did not start'
  echo "radios back at $(cut -d' ' -f1 /proc/uptime 2>/dev/null) s uptime"
- rm -f "$WORK/pid"
+ # Wait for the parent's atomic PID handoff before removing the lock directory.
+ h=0; while [ -e "$WORK/handoff" ] && [ "$h" -lt 40 ]; do sleep 0.05; h=$((h+1)); done
+ rm -f "$WORK/pid" "$WORK/pid.next" "$WORK/handoff"
  rmdir "$WORK"
 }
 restore() {
@@ -70,8 +70,12 @@ restore() {
  mkdir -p "$(dirname "$LOG")" 2>/dev/null
  # Not the caller's pipes: pocket-ui reads them to the end and would wait for the radios.
  # (`exec` in the subshell: a redirected function call keeps copies of the old ones in dash.) The signals as they were:
- # a service started with TERM ignored can never trap it, and its stop (or the next sleep) could not end it (08.11.).
+ # a service started with TERM ignored can never trap it, and its stop (or the next sleep) could not end it.
+ # Hand over the lock PID before exiting so an immediate second suspend never mistakes the exiting parent for a stale lock.
+ : >"$WORK/handoff"
  ( trap - HUP INT TERM; exec </dev/null >"$LOG" 2>&1; radios_back ) &
+ echo "$!" >"$WORK/pid.next" && mv -f "$WORK/pid.next" "$WORK/pid"
+ rm -f "$WORK/handoff"
  exit "$result"
 }
 trap restore EXIT

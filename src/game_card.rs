@@ -77,8 +77,8 @@ thread_local! {
 /// column at 28 (a wrap breaks such a word in the middle). The words are measured plain: the value is painted whole,
 /// and a word measured with `width` would count as a string of its own on the page (the translation checks).
 fn value_px(text: &mut Text, value: &str, room: i32) -> u32 {
-    // A word, or one hanzi or kana: where `wrap` may break (`text::line_units`).
-    [28, 24, 21].into_iter().find(|&px| crate::text::line_units(value).iter().all(|(_, w)| text.width_plain(Face::Body, px, w) <= room)).unwrap_or(21)
+    // A word, or one hanzi or kana: where `wrap` may break (`text::line_units`), measured in the active language.
+    [28, 24, 21].into_iter().find(|&px| text.words_fit(Face::Body, px, value, room)).unwrap_or(21)
 }
 
 fn body_bottom_gap(h: i32) -> i32 {
@@ -153,6 +153,20 @@ pub enum Mode {
     /// X on the game's case: a short list of what else there is to do with the game, Delete among them
     /// ("Delete game" was only at the end of the full page).
     More { sel: usize, rows: Vec<MoreRow> },
+    /// Soft-patch picker: choose between the unmodified original and any discovered patch (`softpatch`).
+    Patch { sel: usize, rows: Vec<PatchRow> },
+}
+
+/// One row of the soft-patch picker (`Mode::Patch`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatchRow {
+    /// Choice id written to `softpatches.json` (`"none"` for original, or `PatchEntry::id`).
+    pub id: String,
+    pub title: String,
+    pub meta: String,
+    pub current: bool,
+    /// True for the "Original (unpatched)" row so its title is translated; patch file names stay literal.
+    pub translate_title: bool,
 }
 
 /// A row of the case's More sheet (X), top to bottom.
@@ -162,6 +176,12 @@ pub enum MoreRow {
     Details,
     /// The note's keyboard, as X on the page.
     Note,
+    /// Soft-patch picker (when patches exist for this ROM).
+    Patch,
+    /// Download this RomM game without starting it.
+    RommDownload,
+    /// Sync this RomM game's save and Continue state now.
+    RommSyncSaves,
     /// "Older saves": automatic older versions of the game's in-game save, where hosted.
     OlderSaves,
     /// "Hide from the shelf", where the page has it.
@@ -179,6 +199,9 @@ impl MoreRow {
         match self {
             MoreRow::Details => "Details",
             MoreRow::Note => "Note",
+            MoreRow::Patch => "Patch",
+            MoreRow::RommDownload => "Download",
+            MoreRow::RommSyncSaves => "Sync saves",
             MoreRow::OlderSaves => "Older saves",
             MoreRow::Hide => "Hide from the shelf",
             MoreRow::Delete => "Delete from the card",
@@ -279,6 +302,8 @@ pub enum Out {
     /// (`rom_id::forget`, `app_identify`).
     LookUpAgain,
     SetChoice(crate::gamedb::Choice),
+    /// Selected a soft patch edition (`"none"` for original, or `PatchEntry::id`).
+    SetPatch(String),
     /// A on a Curator row.
     Row(RowKind),
     /// START: the "This game" page (`this_game_page`), with "Runs on" (`emu_choice_page`) in it.
@@ -412,6 +437,13 @@ impl Card {
         }
     }
 
+    /// Scrolls the focused row into view after a paint has measured the rows.
+    pub fn reveal_focused(&mut self) {
+        if let Some(i) = self.focus {
+            self.reveal(i);
+        }
+    }
+
     /// The view's top edge stands exactly on a row's top (or the pictures' top): nothing is cut there, so it doesn't fade.
     fn top_on_a_row(&self) -> bool {
         self.row_at.borrow().iter().any(|&(t, _)| t == self.scroll) || self.pictures_at.get().is_some_and(|(t, _)| t == self.scroll)
@@ -482,6 +514,7 @@ impl Card {
             Mode::Choose { sel, rows } => (3, *sel, rows.len(), 0),
             Mode::Delete(d) => (5, d.sel, d.with_saves as usize * 2 + d.armed as usize, d.info.is_some() as usize),
             Mode::More { sel, rows } => (6, *sel, rows.len(), 0),
+            Mode::Patch { sel, rows } => (7, *sel, rows.len(), 0),
         }
     }
 
@@ -506,6 +539,12 @@ impl Card {
     pub fn open_chooser(&mut self, rows: Vec<ChoiceRow>) {
         let sel = rows.iter().position(|r| r.current).unwrap_or(0);
         self.mode = Mode::Choose { sel, rows };
+    }
+
+    /// Shows the soft-patch picker (Original + every discovered patch), highlighting the active choice.
+    pub fn open_patch_picker(&mut self, rows: Vec<PatchRow>) {
+        let sel = rows.iter().position(|r| r.current).unwrap_or(0);
+        self.mode = Mode::Patch { sel, rows };
     }
 
     pub fn scrollable(&self) -> bool {
@@ -819,6 +858,26 @@ impl Card {
                 }
                 Out::None
             }
+            Mode::Patch { sel, rows } => match b {
+                Button::Up | Button::Left => {
+                    *sel = sel.saturating_sub(1);
+                    Out::None
+                }
+                Button::Down | Button::Right => {
+                    *sel = (*sel + 1).min(rows.len().saturating_sub(1));
+                    Out::None
+                }
+                Button::East => {
+                    let pick = rows.get(*sel).map(|r| r.id.clone());
+                    self.mode = Mode::View;
+                    pick.map_or(Out::None, Out::SetPatch)
+                }
+                Button::South => {
+                    self.mode = Mode::View;
+                    Out::None
+                }
+                _ => Out::None,
+            },
             Mode::Note(kb) => {
                 let outcome = kb.press(b);
                 if kb.text.chars().count() > NOTE_MAX {
@@ -888,6 +947,9 @@ impl Card {
             rows.push(MoreRow::Console);
         }
         for (kind, row) in [
+            (RowKind::Patch, MoreRow::Patch),
+            (RowKind::RommDownload, MoreRow::RommDownload),
+            (RowKind::RommSyncSaves, MoreRow::RommSyncSaves),
             (RowKind::OlderSaves, MoreRow::OlderSaves),
             (RowKind::Hide, MoreRow::Hide),
             (RowKind::Delete, MoreRow::Delete),
@@ -911,6 +973,9 @@ impl Card {
                 self.mode = Mode::Note(Box::new(Keyboard { text: self.data.note.clone(), ..Default::default() }));
                 Out::None
             }
+            MoreRow::Patch => Out::Row(RowKind::Patch),
+            MoreRow::RommDownload => Out::Row(RowKind::RommDownload),
+            MoreRow::RommSyncSaves => Out::Row(RowKind::RommSyncSaves),
             MoreRow::OlderSaves => Out::Row(RowKind::OlderSaves),
             MoreRow::Console => Out::Console,
             MoreRow::ThisGame => Out::Emulator,
@@ -1058,6 +1123,7 @@ impl Card {
             Mode::Delete(DeleteSheet { info: Some(Ok(_)), .. }) => vec![("A", "Delete"), ("B", "Cancel")],
             Mode::Delete(_) => vec![("B", "Cancel")],
             Mode::More { .. } => vec![("A", "Choose"), ("B", "Back")],
+            Mode::Patch { .. } => vec![("A", "Use"), ("B", "Cancel")],
         }
     }
 
@@ -1144,6 +1210,7 @@ impl Card {
             Mode::Choose { sel, rows } => self.paint_chooser(c, text, *sel, rows),
             Mode::Delete(d) => self.paint_delete(c, text, d),
             Mode::More { sel, rows } => self.paint_more(c, text, *sel, rows),
+            Mode::Patch { sel, rows } => self.paint_patch_picker(c, text, *sel, rows),
             _ => {}
         }
     }
@@ -1169,6 +1236,7 @@ impl Card {
             Mode::Choose { sel, rows } => self.paint_chooser(c, text, *sel, rows),
             Mode::Delete(d) => self.paint_delete(c, text, d),
             Mode::More { sel, rows } => self.paint_more(c, text, *sel, rows),
+            Mode::Patch { sel, rows } => self.paint_patch_picker(c, text, *sel, rows),
             _ => {}
         }
     }
@@ -1210,6 +1278,7 @@ impl Card {
             Mode::Choose { sel, rows } => self.paint_chooser(c, text, *sel, rows),
             Mode::Delete(d) => self.paint_delete(c, text, d),
             Mode::More { sel, rows } => self.paint_more(c, text, *sel, rows),
+            Mode::Patch { sel, rows } => self.paint_patch_picker(c, text, *sel, rows),
             _ => {}
         }
     }
@@ -1226,8 +1295,16 @@ impl Card {
             let (iw, ih) = (img.w as i32, img.h as i32);
             let room = label - 24;
             let (cw, ch) = if ih > room && ih > 0 { (iw * room / ih, room) } else { (iw, ih) };
-            c.blit_scaled(img, x + w - 12 - cw, y + (label - ch) / 2, cw, ch);
+            let (cx, cy) = (x + w - 12 - cw, y + (label - ch) / 2);
+            c.blit_scaled(img, cx, cy, cw, ch);
+            if d.fan_edition {
+                crate::fan_edition::on_card_cover(c, text, (cx, cy, cw, ch));
+            }
             text_w -= cw + 12;
+        } else if d.fan_edition {
+            let (pw, _) = crate::fan_edition::badge_pill_size(text, text_w / 2);
+            crate::fan_edition::paint_badge_pill(c, text, x + w - 24 - pw, y + 20, pw);
+            text_w -= pw + 24;
         }
         let tx = x + STRIPE + 36;
         // Keep the paper label's cover, metadata and foot fixed while the same main/subtitle
@@ -1350,9 +1427,10 @@ impl Card {
             .iter()
             .map(|k| text.width(Face::Body, 28, k) + 24)
             .fold(type_scale::wide(150, 28), i32::max)
-            .min(rw / 2);
+            .min(rw * 3 / 5);
         text.draw(c, Face::Body, 28, rx, ry, pal().dust, "Status");
-        text.draw(c, Face::Body, 28, rx + rkey, ry, pal().chalk, d.status.label());
+        let (spx, status) = text.fit_sizes(Face::Body, &[28, 24], d.status.label(), rw - rkey);
+        text.draw(c, Face::Body, spx, rx + rkey, ry, pal().chalk, &status);
         ry += row();
         if let Some(s) = d.suggestion {
             let hint = text.fit(Face::Body, 28, &format!("{}? Press Y", s.label()), rw - rkey);
@@ -1371,7 +1449,8 @@ impl Card {
         // The player's rating: five small stars, the given ones in the text colour; none yet says how to give one.
         text.draw(c, Face::Body, 28, rx, ry, pal().dust, "Rating");
         if d.rating == 0 {
-            text.draw(c, Face::Body, 28, rx + rkey, ry, pal().dust, crate::game_card_model::no_rating());
+            let (rpx, none) = text.fit_sizes(Face::Body, &[28, 24], crate::game_card_model::no_rating(), rw - rkey);
+            text.draw(c, Face::Body, rpx, rx + rkey, ry, pal().dust, &none);
         } else {
             // As large as the text beside them: 13 px stars at Body 28, more with Settings → Text size.
             let r = type_scale::wide(13, 28);
@@ -1392,7 +1471,8 @@ impl Card {
         ry += row();
         if let Some((last, _)) = d.played {
             text.draw(c, Face::Body, 28, rx, ry, pal().dust, "Last");
-            text.draw(c, Face::Body, 28, rx + rkey, ry, pal().chalk, &crate::recents::ago(last));
+            let (lpx, ago) = text.fit_sizes(Face::Body, &[28, 24], &crate::recents::ago(last), rw - rkey);
+            text.draw(c, Face::Body, lpx, rx + rkey, ry, pal().chalk, &ago);
             ry += row();
         }
         if let Some(b) = &d.battery {
@@ -1495,7 +1575,8 @@ impl Card {
         }
         text.draw(c, Face::Body, 28, rx, ry, pal().dust, "Note");
         if d.note.is_empty() {
-            text.draw(c, Face::Body, 28, rx + rkey, ry, pal().dust, "None. Press X");
+            let (npx, none) = text.fit_sizes(Face::Body, &[28, 24], "None. Press X", rw - rkey);
+            text.draw(c, Face::Body, npx, rx + rkey, ry, pal().dust, &none);
             ry += row();
         } else {
             for line in text.wrap(Face::Body, 28, &format!("“{}”", d.note), rw - rkey).iter().take(3) {
@@ -1885,6 +1966,65 @@ impl Card {
         c.rect(0, crate::kit::content_bottom(c.h), c.w, c.h - crate::kit::content_bottom(c.h), pal().void);
         self.paint_hints(c, text);
     }
+
+    /// Soft-patch picker modal: Original + every discovered patch for this ROM, keeping the selection in view.
+    fn paint_patch_picker(&self, c: &mut Canvas, text: &mut Text, sel: usize, rows: &[PatchRow]) {
+        c.shade_rect(0, 0, c.w, c.h, pal().void, 225);
+        let (w, mut row, gap) = (type_scale::wide(760, 37).min(c.w - 2 * MARGIN - 96), type_scale::row(90, 37), 8);
+        let room = crate::kit::content_bottom(c.h) - 170;
+        let max_vis = ((room + gap) / (row + gap)).max(1) as usize;
+        let visible = rows.len().min(max_vis).max(1);
+        if visible as i32 * (row + gap) - gap > room {
+            row = ((room + gap) / visible as i32 - gap).max(type_scale::row(60, 37));
+        }
+        let start = if rows.len() <= visible {
+            0
+        } else {
+            sel.saturating_sub(visible / 2).min(rows.len() - visible)
+        };
+        let shown = &rows[start..start + visible.min(rows.len())];
+        let x = (c.w - w) / 2;
+        let total = shown.len() as i32 * (row + gap) - gap;
+        let top = ((crate::kit::content_bottom(c.h) - total) / 2 + 50).max(120);
+        sheet(c, x - 48, top - 110, w + 96, total + 158);
+        text.draw(c, Face::Title, 50, x, top - 32, pal().chalk, "Patch");
+        for (i, r) in shown.iter().enumerate() {
+            let y = top + i as i32 * (row + gap);
+            let selected = start + i == sel;
+            crate::kit::shelf_row(c, x, y, w, row, selected);
+            c.rect(x, y, STRIPE, row, if selected { self.data.stripe } else { mix(self.data.stripe, pal().spine, 150) });
+            let (fg, dim) = if selected { (pal().ink, pal().label_dust) } else { (pal().chalk, pal().dust) };
+            let side = if r.current { "now" } else { "" };
+            let side_w = if side.is_empty() { 0 } else { text.width(Face::Body, 28, side) + 32 };
+            let tw = w - STRIPE - 56 - side_w;
+            if r.meta.is_empty() {
+                if r.translate_title {
+                    let title = text.fit(Face::Title, 37, &r.title, tw);
+                    text.draw(c, Face::Title, 37, x + STRIPE + 28, y + row / 2 + type_scale::base(13, 37), fg, &title);
+                } else {
+                    let title = text.fit_name(Face::Title, 37, &r.title, tw);
+                    text.draw_name(c, Face::Title, 37, x + STRIPE + 28, y + row / 2 + type_scale::base(13, 37), fg, &title);
+                }
+            } else {
+                let ty = y + (row / 2 - type_scale::px(26) as i32 / 2).max(34);
+                if r.translate_title {
+                    let title = text.fit(Face::Title, 37, &r.title, tw);
+                    text.draw(c, Face::Title, 37, x + STRIPE + 28, ty, fg, &title);
+                } else {
+                    let title = text.fit_name(Face::Title, 37, &r.title, tw);
+                    text.draw_name(c, Face::Title, 37, x + STRIPE + 28, ty, fg, &title);
+                }
+                let my = (ty + type_scale::line(26, 8)).min(y + row - 10);
+                let meta = text.fit(Face::Body, 26, &r.meta, tw);
+                text.draw(c, Face::Body, 26, x + STRIPE + 28, my, dim, &meta);
+            }
+            if !side.is_empty() {
+                text.draw_right(c, Face::Body, 28, x + w - 28, y + row / 2 + type_scale::base(10, 28), dim, side);
+            }
+        }
+        c.rect(0, crate::kit::content_bottom(c.h), c.w, c.h - crate::kit::content_bottom(c.h), pal().void);
+        self.paint_hints(c, text);
+    }
 }
 
 /// Where the card puts the box art: fit the cover into this.
@@ -2142,6 +2282,7 @@ mod tests {
             from_gamelist: false,
             from_screenscraper: false,
             patch: None,
+            fan_edition: false,
             broken: None,
             favorite: false,
             saves: None,
@@ -2387,6 +2528,7 @@ mod tests {
         let mut text = Text::new();
         let inputs = crate::game_box::Inputs {
             medium: crate::media::Medium::Keep,
+            kind: crate::media::Medium::Keep.game(),
             look: crate::cabinet_art::Look { color: 0x777777, band: 0x555555, plastic: 0x333333, tape: false },
             front: None, game: None, cover: None, console: None, back: None, back_zoom: None, moving: &[],
         };
@@ -2562,6 +2704,43 @@ mod tests {
         card.press(Button::Down);
         card.press(Button::Down);
         assert_eq!(card.press(Button::East), Out::Row(RowKind::OlderSaves));
+    }
+
+    #[test]
+    fn more_includes_romm_download_and_sync_saves_without_launching() {
+        let mut d = data();
+        d.rows = vec![
+            CuratorRow { kind: RowKind::RommDownload, title: "Download".into(), line: "Download from RomM · 8 MB".into() },
+            hide_row(),
+        ];
+        let mut card = Card::new(d);
+        card.boxed = Some(crate::game_box::BoxView::new());
+        card.press(Button::North);
+        assert!(matches!(
+            &card.mode,
+            Mode::More { sel: 0, rows } if rows == &[MoreRow::Details, MoreRow::Note, MoreRow::RommDownload, MoreRow::Hide]
+        ));
+        card.press(Button::Down);
+        card.press(Button::Down);
+        let out = card.press(Button::East);
+        assert_eq!(out, Out::Row(RowKind::RommDownload));
+        assert_ne!(out, Out::Play, "Download must never launch the emulator");
+
+        let mut d2 = data();
+        d2.rows = vec![
+            CuratorRow { kind: RowKind::RommSyncSaves, title: "Sync saves".into(), line: "Sync this game's save with RomM".into() },
+            hide_row(),
+        ];
+        let mut card2 = Card::new(d2);
+        card2.boxed = Some(crate::game_box::BoxView::new());
+        card2.press(Button::North);
+        assert!(matches!(
+            &card2.mode,
+            Mode::More { sel: 0, rows } if rows == &[MoreRow::Details, MoreRow::Note, MoreRow::RommSyncSaves, MoreRow::Hide]
+        ));
+        card2.press(Button::Down);
+        card2.press(Button::Down);
+        assert_eq!(card2.press(Button::East), Out::Row(RowKind::RommSyncSaves));
     }
 
     #[test]
@@ -3208,5 +3387,174 @@ mod tests {
         };
         assert_eq!(sentence(&info).as_deref(), Some("An action role-playing game."));
         assert_eq!(sentence(&Default::default()), None);
+    }
+
+    #[test]
+    fn patch_picker_switches_between_original_and_patches_from_card_and_more_menu() {
+        let mut d = data();
+        d.patch = Some("Kaizo Mario (+1)".into());
+        d.fan_edition = true;
+        d.rows = vec![CuratorRow { kind: RowKind::Patch, title: "Patch".into(), line: "Kaizo Mario (+1)".into() }];
+        let mut card = Card::new(d);
+        // Boxed mode -> X opens More sheet containing Patch row.
+        card.boxed = Some(crate::game_box::BoxView::new());
+        assert_eq!(card.press(Button::North), Out::None);
+        assert!(matches!(&card.mode, Mode::More { rows, .. } if rows.contains(&MoreRow::Patch)));
+        // Navigate to Patch row in More sheet and press A -> requests RowKind::Patch.
+        while !matches!(&card.mode, Mode::More { sel, rows } if rows[*sel] == MoreRow::Patch) {
+            card.press(Button::Down);
+        }
+        assert_eq!(card.press(Button::East), Out::Row(RowKind::Patch));
+        // App opens the picker with Original + 2 patches (Kaizo active).
+        card.open_patch_picker(vec![
+            PatchRow { id: "none".into(), title: "Original (unpatched)".into(), meta: "Separate saves".into(), current: false, translate_title: true },
+            PatchRow { id: "patches/SMW/Kaizo.bps".into(), title: "Kaizo Mario".into(), meta: "BPS · Separate saves".into(), current: true, translate_title: false },
+            PatchRow { id: "patches/SMW/German.ips".into(), title: "German Translation".into(), meta: "IPS · Separate saves".into(), current: false, translate_title: false },
+        ]);
+        assert!(matches!(card.mode, Mode::Patch { sel: 1, .. }), "highlights currently active patch");
+        // Paint the patch picker in both Normal and Large text without panic.
+        let mut text = Text::new();
+        for sz in [crate::type_scale::TextSize::Normal, crate::type_scale::TextSize::Large] {
+            crate::type_scale::set(sz);
+            let mut px = vec![0u32; 1240 * 1080];
+            card.paint(&mut Canvas::new(&mut px, 1240, 1080), &mut text, None, None);
+        }
+        crate::type_scale::set(crate::type_scale::TextSize::Normal);
+        // Move down to German Translation and press A -> emits Out::SetPatch.
+        assert_eq!(card.press(Button::Down), Out::None);
+        assert_eq!(card.press(Button::East), Out::SetPatch("patches/SMW/German.ips".into()));
+        assert!(matches!(card.mode, Mode::View));
+    }
+
+    /// Renders real PNG screenshots of the Game Box and Game Card with the "Fan Edition" collector's
+    /// banderole across Dark/Light themes, Normal/Large text sizes, and Barlow/Retro styles when
+    /// `POCKETUI_DUMP_FAN_EDITION_DIR` is set. Always verifies visual pixel output in-memory.
+    #[test]
+    fn fan_edition_box_and_card_render_cleanly_in_dark_light_normal_large() {
+        use crate::cabinet_art::{Look, Pic};
+        use crate::media::{self, Medium};
+        let dump_dir = std::env::var_os("POCKETUI_DUMP_FAN_EDITION_DIR").map(std::path::PathBuf::from);
+        if let Some(dir) = &dump_dir {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // Synthetic colourful cover image (warm SNES-like gradient with a bold emblem).
+        let (cw, ch) = (260u32, 185u32);
+        let mut cov_px = vec![0u32; (cw * ch) as usize];
+        for y in 0..ch {
+            for x in 0..cw {
+                let r = 36 + (x * 120 / cw);
+                let g = 62 + (y * 90 / ch);
+                let b = 148 - (y * 70 / ch);
+                cov_px[(y * cw + x) as usize] = (r << 16) | (g << 8) | b;
+            }
+        }
+        let cover = std::rc::Rc::new(crate::image::Image { w: cw, h: ch, px: cov_px });
+        let mut text = Text::new();
+        let save_png = |dir: &std::path::Path, name: &str, w: u32, h: u32, px: &[u32]| {
+            let rgb: Vec<u8> = px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+            let mut f = std::fs::File::create(dir.join(name)).unwrap();
+            let mut enc = png::Encoder::new(&mut f, w, h);
+            enc.set_color(png::ColorType::Rgb);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&rgb).unwrap();
+        };
+
+        for (tname, blend) in [("dark", 0u8), ("light", 255u8)] {
+            crate::palette::set_blend(blend);
+            for (sname, scale) in [("normal", crate::type_scale::TextSize::Normal), ("large", crate::type_scale::TextSize::Large)] {
+                crate::type_scale::set(scale);
+                let (w, h) = (1280u32, 720u32);
+                // 1. Game Card (with cover + obi banderole + Patch row).
+                let mut d = data();
+                d.title = "Super Mario World".into();
+                d.system = "Super Nintendo".into();
+                d.stripe = 0x5c5aa8;
+                d.patch = Some("Kaizo Mario (+1)".into());
+                d.fan_edition = true;
+                d.rows = vec![CuratorRow { kind: RowKind::Patch, title: "Patch".into(), line: "Kaizo Mario (+1)".into() }];
+                let mut card_with = Card::new(d.clone());
+                let mut buf = vec![0u32; (w * h) as usize];
+                card_with.paint(&mut Canvas::new(&mut buf, w, h), &mut text, Some(&cover), None);
+                // Verify gold trim pixel appears on the rendered card.
+                assert!(buf.iter().any(|&p| {
+                    let (r, g, b) = ((p >> 16) & 0xff, (p >> 8) & 0xff, p & 0xff);
+                    r > 190 && g > 140 && b < 110
+                }), "Fan Edition gold trim missing on card ({tname}/{sname})");
+                if let Some(dir) = &dump_dir {
+                    save_png(dir, &format!("card-{tname}-{sname}.png"), w, h, &buf);
+                }
+
+                // 2. Game Card without cover (collector's pill badge).
+                let mut card_nocov = Card::new(d.clone());
+                let mut buf2 = vec![0u32; (w * h) as usize];
+                card_nocov.paint(&mut Canvas::new(&mut buf2, w, h), &mut text, None, None);
+                if let Some(dir) = &dump_dir {
+                    save_png(dir, &format!("card-nocover-{tname}-{sname}.png"), w, h, &buf2);
+                }
+
+                // 3. Game Box front with real media::front + Fan Edition obi banderole.
+                let m = Medium::Snes;
+                let look = Look { color: 0x3b3d6b, plastic: 0x22232c, band: 0x5c5aa8, tape: false };
+                let case_h = crate::game_box::case_height(w as i32, h as i32, m);
+                let k = case_h as f32 / m.size().front_h.max(1) as f32;
+                let mut front: Pic = media::front(&mut text, m, k, look, "Super Mario World", Some(&cover), None, "SNES");
+                crate::fan_edition::on_front(&mut text, &mut front, media::label_rect(m, k));
+                let mut card_box = Card::new(d);
+                let mut bx = crate::game_box::BoxView::new();
+                bx.snapshot_settle();
+                card_box.boxed = Some(bx);
+                let mut buf3 = vec![0u32; (w * h) as usize];
+                let inputs = crate::game_box::Inputs {
+                    medium: m, kind: m.game(), look, front: Some(&front), game: None, cover: Some(&cover),
+                    console: None, back: None, back_zoom: None, moving: &[],
+                };
+                card_box.paint_box(&mut Canvas::new(&mut buf3, w, h), &mut text, &inputs, None);
+                if let Some(dir) = &dump_dir {
+                    save_png(dir, &format!("box-{tname}-{sname}.png"), w, h, &buf3);
+                }
+            }
+        }
+        // Also render Retro style (Dark Normal + Light Large) to verify Retro typography readability.
+        crate::font_style::set(crate::font_style::FontStyle::Retro);
+        for (tag, blend, scale) in [("dark-normal-retro", 0u8, crate::type_scale::TextSize::Normal), ("light-large-retro", 255u8, crate::type_scale::TextSize::Large)] {
+            crate::palette::set_blend(blend);
+            crate::type_scale::set(scale);
+            let (w, h) = (1280u32, 720u32);
+            let mut d = data();
+            d.title = "Super Mario World".into();
+            d.system = "Super Nintendo".into();
+            d.stripe = 0x5c5aa8;
+            d.patch = Some("Kaizo Mario (+1)".into());
+            d.fan_edition = true;
+            d.rows = vec![CuratorRow { kind: RowKind::Patch, title: "Patch".into(), line: "Kaizo Mario (+1)".into() }];
+            let m = Medium::Snes;
+            let look = Look { color: 0x3b3d6b, plastic: 0x22232c, band: 0x5c5aa8, tape: false };
+            let case_h = crate::game_box::case_height(w as i32, h as i32, m);
+            let k = case_h as f32 / m.size().front_h.max(1) as f32;
+            let mut front: Pic = media::front(&mut text, m, k, look, "Super Mario World", Some(&cover), None, "SNES");
+            crate::fan_edition::on_front(&mut text, &mut front, media::label_rect(m, k));
+            let mut card_box = Card::new(d.clone());
+            let mut bx = crate::game_box::BoxView::new();
+            bx.snapshot_settle();
+            card_box.boxed = Some(bx);
+            let mut buf_b = vec![0u32; (w * h) as usize];
+            let inputs = crate::game_box::Inputs {
+                medium: m, kind: m.game(), look, front: Some(&front), game: None, cover: Some(&cover),
+                console: None, back: None, back_zoom: None, moving: &[],
+            };
+            card_box.paint_box(&mut Canvas::new(&mut buf_b, w, h), &mut text, &inputs, None);
+            if let Some(dir) = &dump_dir {
+                save_png(dir, &format!("box-{tag}.png"), w, h, &buf_b);
+            }
+            let mut card_c = Card::new(d);
+            let mut buf_c = vec![0u32; (w * h) as usize];
+            card_c.paint(&mut Canvas::new(&mut buf_c, w, h), &mut text, Some(&cover), None);
+            if let Some(dir) = &dump_dir {
+                save_png(dir, &format!("card-{tag}.png"), w, h, &buf_c);
+            }
+        }
+        crate::font_style::set(crate::font_style::FontStyle::Barlow);
+        crate::palette::set_blend(0);
+        crate::type_scale::set(crate::type_scale::TextSize::Normal);
     }
 }

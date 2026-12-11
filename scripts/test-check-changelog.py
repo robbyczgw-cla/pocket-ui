@@ -161,6 +161,22 @@ class CheckChangelog(unittest.TestCase):
         rc, out = self.tree(text).run("--no-vetoed")
         self.assertEqual(rc, 0, out)
 
+    def test_a_release_the_record_missed_is_red(self):
+        # 09.12.2026: the record stayed on an older tag after two releases, and a damaged published section went unseen.
+        newer = "## [0.6.0] - 2026-11-20\n\n- **Newer.** Shipped in 0.6.0.\n\n"
+        later = "## [0.7.0] - 2026-11-24\n\n- **Latest.** Being cut.\n\n"
+        text = with_unreleased(PUBLISHED_TEXT, UNRELEASED + later + newer)
+        rc, findings = self.tree(text).check()
+        self.assertEqual((rc, findings), (1, [["record", "CHANGELOG.md:19"]]))
+        # The newest released section alone may wait for its tag (a cut not yet published).
+        rc, findings = self.tree(with_unreleased(PUBLISHED_TEXT, UNRELEASED + later)).check()
+        self.assertEqual((rc, findings), (0, []))
+        # The real record covers every released section of the real CHANGELOG.md but its newest.
+        root = HERE.parent
+        sums, _ = cc.read_published(root / "scripts" / "changelog-published.txt")
+        real = cc.check((root / "CHANGELOG.md").read_bytes(), sums, ())
+        self.assertEqual([f for f in real if f[0] == "record"], [])
+
     def test_restore_puts_the_tag_section_back_byte_for_byte(self):
         good = with_unreleased(PUBLISHED_TEXT)
         broken = good.replace("- **Old fix.**", "- **New fix.** Only on main.\n- **Old fix.**")

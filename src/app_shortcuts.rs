@@ -23,8 +23,8 @@ pub(crate) struct Entry {
 /// The core shortcuts for the active platform (six on handhelds; five on Android TV where the TV owns brightness), with the
 /// pause key by the name printed on the handheld (`device::pause_key`: MENU on the Brick and the H700s, FN on the R36S…).
 pub(crate) fn entries_for(android: bool, pause_key: &'static str, brightness: bool) -> Vec<Entry> {
-    let home = if android {
-        Entry { key: "HOME", what: "Quick settings on the shelf; pause menu in a game (Back too)." }
+    let home = if android && pause_key == "BACK" {
+        Entry { key: "BACK", what: "Quick settings on Home; back in menus; pause menu in a game." }
     } else {
         Entry { key: pause_key, what: "Quick settings on the shelf; pause menu in a game." }
     };
@@ -37,7 +37,7 @@ pub(crate) fn entries_for(android: bool, pause_key: &'static str, brightness: bo
     ];
     if android {
         if brightness {
-            out.push(Entry { key: "HOME + Vol", what: "Change brightness on the shelf and in a game." });
+            out.push(Entry { key: "START + Vol", what: "Change brightness on the shelf and in a game." });
         }
     } else {
         out.push(Entry { key: save_chord(pause_key), what: "Quick-save (R1) and quick-load (L1) in a game." });
@@ -76,7 +76,7 @@ const EASY_SELECT: &str = "Search your games, with a press or a hold.";
 #[cfg(test)]
 pub(crate) fn android_lines() -> Vec<&'static str> {
     let mut out = vec![SETTINGS_NAME, SETTINGS_LINE];
-    out.extend(entries_for(true, "HOME", true).into_iter().map(|e| e.what));
+    out.extend(entries_for(true, "BACK", true).into_iter().map(|e| e.what));
     out.push(EASY_SELECT);
     out
 }
@@ -205,17 +205,19 @@ mod tests {
             assert_eq!((rows[0].key, rows[5].key), (key, chord), "{device}");
         }
 
-        let android = entries_for(true, "HOME", true);
+        let android = entries_for(true, "BACK", true);
         assert_eq!(android.len(), 6);
-        assert_eq!(android[0].key, "HOME");
-        assert_eq!(android[5].key, "HOME + Vol");
+        assert_eq!(android[0].key, "BACK");
+        assert!(android[0].what.contains("Quick settings") && android[0].what.contains("pause menu"), "{}", android[0].what);
+        assert_eq!(android[5].key, "START + Vol");
 
-        // On Android TV, brightness is owned by the TV so HOME + Vol is omitted.
+        // On Android TV, brightness is owned by the TV so START + Vol is omitted and HOME stays for the Guide key.
         let _tv = pocket_ui::tv_mode::for_this_thread(true);
         assert!(!pocket_ui::system_ctl::brightness_available());
         let android_tv = entries_for(true, "HOME", pocket_ui::system_ctl::brightness_available());
         assert_eq!(android_tv.len(), 5);
-        assert!(!android_tv.iter().any(|e| e.key == "HOME + Vol"));
+        assert_eq!(android_tv[0].key, "HOME");
+        assert!(!android_tv.iter().any(|e| e.key == "START + Vol"));
     }
 
     /// SELECT is the search; a hold is Recent games, but Easy has none: its line says the hold searches too.

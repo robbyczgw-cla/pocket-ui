@@ -331,3 +331,106 @@ fn save_and_quit_promises_no_moment_while_saves_fail() {
         }
     }
 }
+
+/// ScreenScraper's status card (running & offline), Played games on TV in Cozy extras, and Load on a numbered slot
+/// fit cleanly in Normal and Large across 640x480, 720x720, 1024x768, 1240x1080 and 1280x720 with zero text-box faults.
+#[test]
+fn ux_010_screens_fit_normal_and_large_without_faults() {
+    five_screens(|scene, resolution, device, lang, size| {
+        let l = Lang::from_locale(lang);
+        let mut bad = Vec::new();
+        for (state, must_show) in [
+            ("setup:extras-screenscraper=running", i18n::tr_in(l, "Found 7")),
+            ("setup:extras-screenscraper=offline", i18n::tr_in(l, "ScreenScraper · Offline")),
+            ("cozy:24", i18n::tr_in(l, "Played games on TV")),
+            ("slot-load:snes", i18n::tr_in(l, "Load")),
+        ] {
+            let (shown, boxes, _) = scene.shot_env(state, device, resolution, lang, "barlow", size, &[("POCKETUI_SCREENSCRAPER_ROW", "1")]);
+            bad.extend(faults(&boxes).into_iter().map(|f| format!("{state}: {f}")));
+            if !shown.lines().any(|line| line.contains(&must_show)) {
+                bad.push(format!("{state}: missing {must_show:?} in {shown}"));
+            }
+        }
+        bad
+    });
+}
+
+/// The ScreenScraper status card sits above the list on Box art & downloads. On the small screens (640x480, 720x720) in
+/// Normal and Large, Barlow and Retro, English and German, the ScreenScraper row and the four picture rows under it stay
+/// whole on the page in every state of the card, with no text cut or running into other text (the card must never
+/// push Real manuals off the page).
+#[test]
+fn screenscraper_card_keeps_the_five_rows_on_small_screens() {
+    let scene = Scene::new();
+    let mut bad = Vec::new();
+    for (resolution, device) in [("640x480", "rg35xx-plus"), ("720x720", "rgcubexx")] {
+        for size in ["normal", "large"] {
+            for font in ["barlow", "retro"] {
+                for lang in ["en", "de"] {
+                    let l = Lang::from_locale(lang);
+                    for demo in ["running", "quota", "offline", "paused", "signed", "off"] {
+                        let state = format!("setup:extras-screenscraper={demo}");
+                        let (shown, boxes, _) = scene.shot_env(&state, device, resolution, lang, font, size, &[("POCKETUI_SCREENSCRAPER_ROW", "1")]);
+                        let at = format!("{resolution}/{size}/{font}/{lang} {demo}");
+                        bad.extend(faults(&boxes).into_iter().map(|f| format!("{at}: {f}")));
+                        for row in ["ScreenScraper", "Real spines", "Real labels", "Real box backs", "Real manuals"] {
+                            let want = i18n::tr_in(l, row);
+                            if !shown.lines().any(|line| squeeze(line) == squeeze(&want)) {
+                                bad.push(format!("{at}: row {want:?} not on the page"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// RomM single-game download, shelf batch download (confirm, low space, progress, done), and single-game save sync
+/// fit cleanly with zero overlap/clipping in Normal and Large text across screens and languages.
+#[test]
+fn romm_download_and_single_game_sync_fit_normal_and_large() {
+    let scene = Scene::new();
+    let saves_dir = scene.dir.path().join("saves");
+    fs::create_dir_all(&saves_dir).unwrap();
+    let saves_env = saves_dir.to_string_lossy().to_string();
+    let mut bad = Vec::new();
+    for (resolution, device) in [("1280x720", "smartpro"), ("1024x768", "brick")] {
+        for lang in ["en", "de"] {
+            for size in ["normal", "large"] {
+                for state in [
+                    "romm:batch-confirm",
+                    "romm:batch-nospace",
+                    "romm:batch-progress",
+                    "romm:batch-done",
+                    "romm:card-download",
+                    "romm:card-sync",
+                    "romm:card-sync-done",
+                ] {
+                    let (shown, boxes, _) = scene.shot_env(state, device, resolution, lang, "barlow", size, &[("POCKET_CORE_SAVE_DIR", &saves_env)]);
+                    for f in faults(&boxes) {
+                        bad.push(format!("{state} {device}/{resolution}/{lang}/{size}: {f}"));
+                    }
+                    let l = Lang::from_locale(lang);
+                    let must = match state {
+                        "romm:batch-confirm" => "Download all games",
+                        "romm:batch-nospace" => "Free up space on this Pocket, then try again.",
+                        "romm:batch-progress" => "Stop download",
+                        "romm:batch-done" => "Download complete",
+                        "romm:card-download" => "Download",
+                        "romm:card-sync" => "Sync saves",
+                        "romm:card-sync-done" => "Synced: save sent to RomM",
+                        _ => unreachable!(),
+                    };
+                    let want = squeeze(&i18n::tr_in(l, must));
+                    let all = squeeze(&shown.replace('\n', " "));
+                    if !all.contains(&want) {
+                        bad.push(format!("{state} {device}/{resolution}/{lang}/{size}: missing {want:?} in {shown:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}

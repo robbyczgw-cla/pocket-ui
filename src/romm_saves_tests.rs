@@ -520,8 +520,19 @@ fn an_empty_save_on_romm_is_no_save() {
     let romm = Romm::default();
     romm.add(ROM, b"", Some("dev-b"));
     let a = Pocket::new("dev-a");
+    assert_eq!(a.sync(&romm), Outcome::Same, "a 0-byte save on RomM is never downloaded");
+    assert_eq!(a.save(), None);
+
+    // When another device holds that 0-byte row and RomM returns 409 on overwrite=false,
+    // pocket-ui refuses to force overwrite=true and keeps the local save waiting safely.
     a.play(b"mine", NOW);
-    assert_eq!(a.sync(&romm), Outcome::Sent, "ours goes up instead of a download that can never be whole");
+    assert_eq!(a.sync(&romm), Outcome::Waiting(Failure::Server(409)));
+    assert_eq!(a.save().as_deref(), Some(&b"mine"[..]));
+
+    // When the device itself has seen the slot head (no 409), its save goes up cleanly with overwrite=false.
+    let b = Pocket::new("dev-b");
+    b.play(b"mine", NOW);
+    assert_eq!(b.sync(&romm), Outcome::Sent, "ours goes up cleanly without overwrite=true");
 }
 
 #[test]
@@ -685,19 +696,32 @@ fn only_romms_own_file_gets_romms_save() {
     std::fs::write(&game, b"stock rom").unwrap();
     let stock = crate::md5::hex(b"stock rom");
     let one = |size: u64, md5: Option<&str>| vec![GameFile { path: game.clone(), size: Some(size), md5: md5.map(str::to_string) }];
-    assert!(is_romms_file(&data, 7, &one(9, Some(&stock))), "RomM's bytes");
+    assert!(is_romms_file(&data, 7, &one(9, Some(&stock)), &["gba"]), "RomM's bytes");
     assert_eq!(Book::load(&data).files.len(), 1, "remembered: not hashed again");
     // A translation of the same size copied over it by hand: another game.
     std::fs::write(&game, b"hacked rm").unwrap();
     let f = std::fs::File::options().write(true).open(&game).unwrap();
     f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(NOW + 99)).unwrap();
-    assert!(!is_romms_file(&data, 7, &one(9, Some(&stock))), "same size, other bytes");
-    assert!(!is_romms_file(&data, 7, &one(10, None)), "other size");
-    // Downloaded by this Pocket: RomM's, as long as RomM's list stays the same.
-    let listed = one(1, Some("00000000000000000000000000000000"));
-    note_romms_file(&data, 8, &listed);
-    assert!(is_romms_file(&data, 8, &listed));
-    assert!(!is_romms_file(&data, 8, &one(9, Some(&stock))), "RomM replaced its file: checked anew (these are other bytes)");
+    assert!(!is_romms_file(&data, 7, &one(9, Some(&stock)), &["gba"]), "same size, other bytes");
+    assert!(!is_romms_file(&data, 7, &one(10, None), &["gba"]), "other size");
+    // Downloaded by this Pocket, but not the bytes RomM lists (a transfer that joined two revisions): never noted as
+    // RomM's, so it keeps its own saves.
+    let listed = one(9, Some("00000000000000000000000000000000"));
+    assert!(!note_romms_file(&data, 8, &listed));
+    assert!(!is_romms_file(&data, 8, &listed, &["gba"]));
+    // A zipped game: RomM's MD5 is of what is inside, so the download is the proof, as long as RomM's list stays the same.
+    let zip = d.path().join("gba/Zipped.zip");
+    std::fs::write(&zip, b"PK zipped").unwrap();
+    let zipped = vec![GameFile { path: zip.clone(), size: Some(9), md5: Some("00000000000000000000000000000000".into()) }];
+    assert!(note_romms_file(&data, 8, &zipped));
+    assert!(is_romms_file(&data, 8, &zipped, &["gba"]));
+    // Downloaded and RomM's bytes: noted.
+    std::fs::write(&game, b"stock rom").unwrap();
+    assert!(note_romms_file(&data, 8, &one(9, Some(&stock))));
+    std::fs::write(&game, b"hacked rm").unwrap();
+    let f = std::fs::File::options().write(true).open(&game).unwrap();
+    f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(NOW + 199)).unwrap();
+    assert!(!is_romms_file(&data, 8, &one(9, Some(&stock)), &["gba"]), "RomM replaced its file: checked anew (these are other bytes)");
     // A disc: the sheet is RomM's, a track patched (same size): another game.
     let cue = d.path().join("psx/Disc/Disc.cue");
     let bin = d.path().join("psx/Disc/Disc.bin");
@@ -708,7 +732,7 @@ fn only_romms_own_file_gets_romms_save() {
         GameFile { path: cue.clone(), size: Some(13), md5: Some(crate::md5::hex(b"FILE Disc.bin")) },
         GameFile { path: bin.clone(), size: Some(8), md5: Some(crate::md5::hex(b"original")) },
     ];
-    assert!(!is_romms_file(&data, 9, &disc), "every file of a game counts, not only its start file");
+    assert!(!is_romms_file(&data, 9, &disc, &["cue", "bin"]), "every file of a game counts, not only its start file");
 }
 
 #[test]
@@ -1099,17 +1123,35 @@ fn android_backups_never_keep_the_same_bytes_twice_a_day() {
 }
 
 #[test]
-fn an_older_save_put_back_here_is_never_sent_over_romms_newer() {
-    // Another core's older save (Android keeps one folder per Game Boy core) shows up as "changed here".
+fn clock_skew_on_send_never_rolls_back_new_play_when_romm_is_unchanged() {
+    // Pocket B's clock is ahead of Pocket A's: A fetches B's save, plays on, and saves with a local timestamp earlier
+    // than RomM's timestamp. Because RomM has not changed since they agreed (Step::Send), A's new play goes up and is
+    // never rolled back; RomM's copy is still kept in backups. Only when both sides changed (Step::Apart) does the
+    // clock decide.
     let romm = Romm::default();
-    let a = Pocket::new("dev-a");
-    a.play(b"mGBA progress", NOW + 3600);
-    a.sync(&romm);
-    a.play(b"old Gambatte save", NOW);
-    assert!(matches!(a.sync(&romm), Outcome::KeptTheirs { .. }));
-    assert_eq!(a.save().as_deref(), Some(&b"mGBA progress"[..]));
-    assert!(a.kept().contains(&b"old Gambatte save".to_vec()));
-    assert_eq!(romm.newest(ROM).unwrap().bytes, b"mGBA progress");
+    let (a, b) = (Pocket::new("dev-a"), Pocket::new("dev-b"));
+    b.play(b"B progress", NOW + 3600);
+    assert_eq!(b.sync(&romm), Outcome::Sent);
+    assert!(matches!(a.sync(&romm), Outcome::Fetched { .. }));
+    // A plays on while its own clock is 5 seconds (or 1 hour) behind B's clock.
+    a.play(b"A new play 5s behind", NOW + 3595);
+    assert_eq!(a.sync(&romm), Outcome::Sent, "small clock skew on Step::Send must upload, never roll back");
+    assert_eq!(a.save().as_deref(), Some(&b"A new play 5s behind"[..]));
+    assert_eq!(romm.newest(ROM).unwrap().bytes, b"A new play 5s behind");
+    assert!(a.kept().contains(&b"B progress".to_vec()), "agreed version still kept in backups before upload");
+
+    a.play(b"A new play 1h behind", NOW);
+    assert_eq!(a.sync(&romm), Outcome::Sent, "larger clock skew on Step::Send still uploads when RomM is unchanged");
+    assert_eq!(a.save().as_deref(), Some(&b"A new play 1h behind"[..]));
+    assert_eq!(romm.newest(ROM).unwrap().bytes, b"A new play 1h behind");
+
+    // When both sides changed since the agreement (Step::Apart), timestamps still decide.
+    b.play(b"B newer play", NOW + 7200);
+    assert!(matches!(b.sync(&romm), Outcome::KeptOurs));
+    a.play(b"A older offline play", NOW + 4000);
+    assert!(matches!(a.sync(&romm), Outcome::KeptTheirs { .. }), "both sides changed: RomM's newer save wins");
+    assert_eq!(a.save().as_deref(), Some(&b"B newer play"[..]));
+    assert!(a.kept().contains(&b"A older offline play".to_vec()));
 }
 
 #[test]
@@ -1240,4 +1282,695 @@ fn a_game_that_started_keeps_its_mark_until_its_sync_after_ran() {
     assert_eq!({ let mut v = played_marks(d.path()); v.sort(); v }, vec![7, 9]);
     clear_played(d.path(), 7);
     assert_eq!(played_marks(d.path()), vec![9], "powered off from game 9: it syncs at the next chance");
+}
+
+/// Manual single-game save sync from a game's card syncs only that one game and reports calm outcomes
+/// ("Synced: save sent to RomM", "Up to date", "Synced: save from RomM", and clear offline error).
+#[test]
+fn single_game_manual_sync_updates_only_that_game_and_reports_calm_outcome() {
+    use crate::romm_page::manual_sync_line;
+    use crate::romm_states::Up;
+
+    let romm = Romm::default();
+    let a = Pocket::new("dev-a");
+    let b = Pocket::new("dev-b");
+    let other_rom = ROM + 1;
+
+    // Pocket A has saves for ROM and OTHER_ROM; syncing ROM must only touch ROM.
+    a.play(b"game1-progress", NOW);
+    let other_place = BackupPlace {
+        sram_path: a._dir.path().join("roms/gba/Other.srm"),
+        backups: a._dir.path().join("backups"),
+        states: None,
+    };
+    std::fs::write(&other_place.sram_path, b"other-game-untouched").unwrap();
+
+    let o1 = a.sync(&romm);
+    assert_eq!(o1, Outcome::Sent);
+    assert_eq!(manual_sync_line(&o1, &Up::Nothing, None, true), ("Synced: save sent to RomM".into(), false));
+    assert!(romm.newest(ROM).is_some(), "target game synced");
+    assert!(romm.newest(other_rom).is_none(), "other game was not synced");
+
+    // Second manual sync with no changes reports Up to date.
+    let o2 = a.sync(&romm);
+    assert_eq!(o2, Outcome::Same);
+    assert_eq!(manual_sync_line(&o2, &Up::Nothing, None, true), ("Up to date".into(), false));
+
+    // Pocket B pulls ROM's save cleanly via single-game sync.
+    let o3 = b.sync(&romm);
+    assert!(matches!(o3, Outcome::Fetched { .. }));
+    assert_eq!(manual_sync_line(&o3, &Up::Nothing, None, true), ("Synced: save from RomM".into(), false));
+    assert_eq!(b.save().as_deref(), Some(&b"game1-progress"[..]));
+
+    // Offline single-game sync reports clear unreachable error and keeps local save intact.
+    b.play(b"offline-progress", NOW + 120);
+    romm.offline.store(true, Ordering::Relaxed);
+    let o4 = b.sync(&romm);
+    let (line, is_err) = manual_sync_line(&o4, &Up::Nothing, None, true);
+    assert!(is_err);
+    assert_eq!(line, Failure::Unreachable.words());
+    assert_eq!(b.save().as_deref(), Some(&b"offline-progress"[..]));
+}
+
+/// Builds a minimal ZIP archive from `(name, method, raw_payload, declared_size, crc)` entries for testing.
+fn make_zip(entries: &[(&str, u16, &[u8], u32, u32)]) -> Vec<u8> {
+    let (mut out, mut central) = (Vec::new(), Vec::new());
+    for &(name, method, payload, usize_decl, crc) in entries {
+        let off = out.len() as u32;
+        out.extend_from_slice(b"PK\x03\x04\x14\0\0\0");
+        out.extend_from_slice(&method.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&usize_decl.to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(payload);
+
+        central.extend_from_slice(b"PK\x01\x02\x14\0\x14\0\0\0");
+        central.extend_from_slice(&method.to_le_bytes());
+        central.extend_from_slice(&[0; 4]);
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        central.extend_from_slice(&usize_decl.to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&[0; 12]);
+        central.extend_from_slice(&off.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+    let cd_off = out.len() as u32;
+    let cd_len = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_len.to_le_bytes());
+    out.extend_from_slice(&cd_off.to_le_bytes());
+    out.extend_from_slice(&[0, 0]);
+    out
+}
+
+fn deflated_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let owned: Vec<(&str, Vec<u8>, u32, u32)> = files
+        .iter()
+        .map(|&(name, data)| (name, miniz_oxide::deflate::compress_to_vec(data, 6), data.len() as u32, crc32fast::hash(data)))
+        .collect();
+    let specs: Vec<(&str, u16, &[u8], u32, u32)> = owned.iter().map(|(n, c, l, crc)| (*n, 8, c.as_slice(), *l, *crc)).collect();
+    make_zip(&specs)
+}
+
+#[test]
+fn zipped_rom_already_on_card_matches_inner_md5_and_updates_book_on_mtime_change() {
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path().join("data");
+    // Larger than STREAM_BUF (64 KiB) with mixed compressible and pseudo-random bytes so streaming crosses multiple chunks.
+    let rom: Vec<u8> = (0..200_000u32).map(|i| if i % 5 == 0 { 0 } else { (i.wrapping_mul(2654435761) >> 24) as u8 }).collect();
+    let inner_md5 = crate::md5::hex(&rom);
+    let zip_bytes = deflated_zip(&[("readme.txt", b"info"), ("Super Demo (USA).sfc", &rom)]);
+    let zip_path = d.path().join("snes/Super Demo (USA).zip");
+    std::fs::create_dir_all(zip_path.parent().unwrap()).unwrap();
+    std::fs::write(&zip_path, &zip_bytes).unwrap();
+    assert_ne!(crate::md5::hex(&zip_bytes), inner_md5, "outer zip MD5 differs from inner ROM MD5");
+
+    // Pre-existing zip on the card (never downloaded by pocket-ui): RomM reports fs_size_bytes = zip size and inner ROM MD5.
+    let files = vec![GameFile { path: zip_path.clone(), size: Some(zip_bytes.len() as u64), md5: Some(inner_md5.clone()) }];
+    assert!(is_romms_file(&data, 42, &files, &["sfc", "smc"]), "deflated zipped ROM matches RomM's inner MD5");
+    let first_sig = Book::load(&data).files.get(&42).cloned().expect("remembered in book after matching");
+
+    // Pure mtime change (e.g. copied from backup): re-checked via inner MD5 and refreshed in the book.
+    let f = std::fs::File::options().write(true).open(&zip_path).unwrap();
+    f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(NOW + 500)).unwrap();
+    assert!(is_romms_file(&data, 42, &files, &["sfc", "smc"]), "re-verified after mtime change");
+    let second_sig = Book::load(&data).files.get(&42).cloned().expect("book refreshed");
+    assert_ne!(first_sig, second_sig, "new mtime stored in book so later starts hit the fast path");
+
+    // Stored (method 0) zip with a different compression ratio / zip size still matches the exact inner ROM MD5.
+    let stored_zip = crate::archive::tests::zip_of(&[("Super Demo (USA).sfc", &rom)]);
+    assert_ne!(stored_zip.len(), zip_bytes.len());
+    std::fs::write(&zip_path, &stored_zip).unwrap();
+    let files_different_zip_size = vec![GameFile { path: zip_path.clone(), size: Some(zip_bytes.len() as u64), md5: Some(inner_md5) }];
+    assert!(is_romms_file(&data, 43, &files_different_zip_size, &["sfc", "smc"]), "same inner ROM repacked at another compression level still matches");
+
+    // A .7z ROM already on the card matches RomM's inner ROM MD5 too.
+    let sevenz_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/7z/game.7z");
+    let sevenz_path = d.path().join("gba/Pocket Demo.7z");
+    std::fs::create_dir_all(sevenz_path.parent().unwrap()).unwrap();
+    std::fs::copy(&sevenz_src, &sevenz_path).unwrap();
+    let sevenz_len = std::fs::metadata(&sevenz_path).unwrap().len();
+    let sevenz_rom: Vec<u8> = (0..4096u32).map(|i| ((i * 31 + i / 7) & 255) as u8).collect();
+    let sevenz_files = vec![GameFile { path: sevenz_path, size: Some(sevenz_len), md5: Some(crate::md5::hex(&sevenz_rom)) }];
+    assert!(is_romms_file(&data, 44, &sevenz_files, &["gba"]), ".7z ROM matches RomM's inner MD5");
+}
+
+#[test]
+fn zipped_rom_hack_with_same_name_and_size_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path().join("data");
+    let stock_rom = b"SNES-STOCK-ROM-BYTES-1234567890";
+    let hacked_rom = b"SNES-HACKD-ROM-BYTES-1234567890";
+    assert_eq!(stock_rom.len(), hacked_rom.len());
+    let stock_zip = crate::archive::tests::zip_of(&[("Game.sfc", stock_rom)]);
+    let hacked_zip = crate::archive::tests::zip_of(&[("Game.sfc", hacked_rom)]);
+    assert_eq!(stock_zip.len(), hacked_zip.len(), "exact same zip length as stock");
+
+    let zip_path = d.path().join("snes/Game.zip");
+    std::fs::create_dir_all(zip_path.parent().unwrap()).unwrap();
+    std::fs::write(&zip_path, &hacked_zip).unwrap();
+
+    let files = vec![GameFile { path: zip_path, size: Some(stock_zip.len() as u64), md5: Some(crate::md5::hex(stock_rom)) }];
+    assert!(!is_romms_file(&data, 50, &files, &["sfc", "smc"]), "patched ROM inside zip must never share RomM's save");
+    assert!(!Book::load(&data).files.contains_key(&50), "rejected zip is never recorded in the book");
+}
+
+#[test]
+fn zip_bomb_entries_over_limit_are_rejected_safely() {
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path().join("data");
+
+    // 1. Central directory declares an uncompressed entry larger than HASH_MAX (1 GiB + 1): skipped without inflating.
+    let small_payload = miniz_oxide::deflate::compress_to_vec(b"tiny", 6);
+    let declared_huge = make_zip(&[("Bomb.gba", 8, &small_payload, (HASH_MAX as u32) + 1, crc32fast::hash(b"tiny"))]);
+    let huge_path = d.path().join("gba/HugeDeclared.zip");
+    std::fs::create_dir_all(huge_path.parent().unwrap()).unwrap();
+    std::fs::write(&huge_path, &declared_huge).unwrap();
+    let files = vec![GameFile { path: huge_path, size: Some(declared_huge.len() as u64), md5: Some(crate::md5::hex(b"tiny")) }];
+    assert!(!is_romms_file(&data, 60, &files, &["gba"]), "entry declaring > HASH_MAX is rejected");
+
+    // 2. Dishonest zip bomb: central directory claims 64 bytes while the deflate stream actually expands to 4 MiB of zeros.
+    let four_mb = vec![0u8; 4 << 20];
+    let compressed_zeros = miniz_oxide::deflate::compress_to_vec(&four_mb, 9);
+    let dishonest = make_zip(&[("Bomb.gba", 8, &compressed_zeros, 64, crc32fast::hash(&four_mb))]);
+    let bomb_path = d.path().join("gba/DishonestBomb.zip");
+    std::fs::write(&bomb_path, &dishonest).unwrap();
+    let bomb_files = vec![GameFile { path: bomb_path.clone(), size: Some(dishonest.len() as u64), md5: Some(crate::md5::hex(&four_mb)) }];
+    assert!(!is_romms_file(&data, 61, &bomb_files, &["gba"]), "deflate stream expanding past its declared size is aborted");
+
+    // 3. Direct streaming cap check: an honest 4 MiB entry is rejected when max_bytes is smaller than its size.
+    let honest_big = deflated_zip(&[("FourMB.gba", &four_mb)]);
+    let honest_path = d.path().join("gba/FourMB.zip");
+    std::fs::write(&honest_path, &honest_big).unwrap();
+    let want = crate::md5::hex(&four_mb);
+    assert!(
+        !crate::archive::selected_entry_matches(
+            &honest_path,
+            &["gba"],
+            1 << 20,
+            crate::md5::Md5::default,
+            |m, c| m.update(c),
+            |m| m.finish_hex() == want,
+        ),
+        "entries larger than max_bytes are rejected before streaming"
+    );
+}
+
+#[test]
+fn md5_comparison_is_case_insensitive_for_loose_and_zipped_roms() {
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path().join("data");
+
+    // Loose ROM with uppercase MD5 from server.
+    let loose_bytes = b"case test gba rom";
+    let loose_path = d.path().join("gba/Case.gba");
+    std::fs::create_dir_all(loose_path.parent().unwrap()).unwrap();
+    std::fs::write(&loose_path, loose_bytes).unwrap();
+    let upper = crate::md5::hex(loose_bytes).to_ascii_uppercase();
+    assert!(upper.chars().any(|c| c.is_ascii_uppercase()), "digest contains hex letters: {upper}");
+    let loose_files = vec![GameFile { path: loose_path, size: Some(loose_bytes.len() as u64), md5: Some(upper.clone()) }];
+    assert!(is_romms_file(&data, 70, &loose_files, &["gba"]), "loose ROM matches uppercase MD5");
+
+    // Zipped ROM with uppercase inner MD5 from server.
+    let zip_bytes = deflated_zip(&[("Case.gba", loose_bytes)]);
+    let zip_path = d.path().join("gba/Case.zip");
+    std::fs::write(&zip_path, &zip_bytes).unwrap();
+    let zip_files = vec![GameFile { path: zip_path, size: Some(zip_bytes.len() as u64), md5: Some(upper) }];
+    assert!(is_romms_file(&data, 71, &zip_files, &["gba"]), "zipped ROM matches uppercase inner MD5");
+}
+
+#[test]
+fn multi_file_archive_matches_only_selected_entry_and_invalidates_unversioned_cache() {
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path().join("data");
+
+    let rom_a_hack = b"SNES-HACKED-SELECTED-ROM";
+    let rom_b_stock = b"SNES-STOCK-UNSELECTED-ROM";
+    let stock_md5 = crate::md5::hex(rom_b_stock);
+
+    // 1. Multi-file ZIP where core selects Game.sfc (different hash) while Bonus.bin holds RomM's MD5.
+    let zip_bytes = deflated_zip(&[("Game.sfc", rom_a_hack), ("Bonus.bin", rom_b_stock)]);
+    let zip_path = d.path().join("snes/Multi.zip");
+    std::fs::create_dir_all(zip_path.parent().unwrap()).unwrap();
+    std::fs::write(&zip_path, &zip_bytes).unwrap();
+    assert_eq!(crate::archive::extract_rom(&zip_path, &["sfc", "smc"]).unwrap().0, "Game.sfc");
+    let files = vec![GameFile { path: zip_path.clone(), size: Some(zip_bytes.len() as u64), md5: Some(stock_md5.clone()) }];
+    assert!(
+        !is_romms_file(&data, 80, &files, &["sfc", "smc"]),
+        "sync must never match an unselected entry inside a multi-file zip",
+    );
+
+    // 2. Old unversioned cache entry (pre-v2 format) must NOT bypass re-verification.
+    let legacy_sig = identity_base(&files).unwrap();
+    update_book(&data, |b| {
+        b.files.insert(80, legacy_sig);
+    });
+    assert!(
+        !is_romms_file(&data, 80, &files, &["sfc", "smc"]),
+        "legacy unversioned Book::files entry must be ignored and re-checked",
+    );
+
+    // 3. Multi-file ZIP with two candidate ROMs of the same extension is refused by launch and sync alike.
+    let two_roms_zip = deflated_zip(&[("A.sfc", rom_a_hack), ("B.sfc", rom_b_stock)]);
+    let two_path = d.path().join("snes/Two.zip");
+    std::fs::write(&two_path, &two_roms_zip).unwrap();
+    assert!(crate::archive::extract_rom(&two_path, &["sfc", "smc"]).is_err());
+    let two_files = vec![GameFile { path: two_path, size: Some(two_roms_zip.len() as u64), md5: Some(stock_md5.clone()) }];
+    assert!(!is_romms_file(&data, 81, &two_files, &["sfc", "smc"]));
+
+    // 4. Multi-file ZIP where readme.txt holds RomM's MD5 while Game.sfc does not.
+    let readme_zip = deflated_zip(&[("Game.sfc", rom_a_hack), ("readme.txt", rom_b_stock)]);
+    let readme_path = d.path().join("snes/ReadmeMatch.zip");
+    std::fs::write(&readme_path, &readme_zip).unwrap();
+    let readme_files = vec![GameFile { path: readme_path, size: Some(readme_zip.len() as u64), md5: Some(stock_md5.clone()) }];
+    assert!(!is_romms_file(&data, 82, &readme_files, &["sfc", "smc"]));
+
+    // 5. Multi-file 7z where core selects Hack.gba (wrong hash) while Stock.bin holds RomM's MD5.
+    let sevenz_multi = crate::seven_zip::tests::copy_7z(&[("Hack.gba", rom_a_hack), ("Stock.bin", rom_b_stock)], true);
+    let sevenz_multi_path = d.path().join("gba/Multi.7z");
+    std::fs::create_dir_all(sevenz_multi_path.parent().unwrap()).unwrap();
+    std::fs::write(&sevenz_multi_path, &sevenz_multi).unwrap();
+    assert_eq!(crate::archive::extract_rom(&sevenz_multi_path, &["gba"]).unwrap().0, "Hack.gba");
+    let sevenz_multi_files = vec![GameFile { path: sevenz_multi_path, size: Some(sevenz_multi.len() as u64), md5: Some(stock_md5) }];
+    assert!(
+        !is_romms_file(&data, 83, &sevenz_multi_files, &["gba"]),
+        "sync must never match an unselected entry inside a multi-file 7z",
+    );
+
+    // 6. Real 7z fixtures: matching About.txt in game.7z or either ROM in two.7z must both return false.
+    let about_md5 = crate::md5::hex(b"Pocket Demo\nA test file, no game.\n");
+    let game7z = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/7z/game.7z");
+    let game7z_len = std::fs::metadata(&game7z).unwrap().len();
+    assert!(!is_romms_file(
+        &data,
+        84,
+        &[GameFile { path: game7z, size: Some(game7z_len), md5: Some(about_md5) }],
+        &["gba"],
+    ));
+    let two7z = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/7z/two.7z");
+    let two7z_len = std::fs::metadata(&two7z).unwrap().len();
+    let fixture_rom: Vec<u8> = (0..4096u32).map(|i| ((i * 31 + i / 7) & 255) as u8).collect();
+    assert!(!is_romms_file(
+        &data,
+        85,
+        &[GameFile { path: two7z, size: Some(two7z_len), md5: Some(crate::md5::hex(&fixture_rom)) }],
+        &["gba"],
+    ));
+}
+
+#[test]
+fn empty_or_missing_top_save_never_forces_overwrite_on_409() {
+    // A 0-byte or missing_from_fs ghost row on top of the slot must never trigger an automatic overwrite=true upload:
+    // both resend and apart paths treat HTTP 409 as a conflict and leave the slot and local save intact.
+    struct ForbidOverwrite<'a>(&'a Romm);
+    impl Net for ForbidOverwrite<'_> {
+        fn call(&self, m: &str, u: &str, t: Option<&str>, j: Option<&str>) -> Answer {
+            self.0.call(m, u, t, j)
+        }
+        fn fetch(&self, u: &str, t: &str, p: &Path, s: u64, st: &AtomicBool, pr: &(dyn Fn(u64) + Sync)) -> Fetched {
+            self.0.fetch(u, t, p, s, st, pr)
+        }
+        fn upload(&self, u: &str, t: &str, f: &str, n: &str, file: &Path) -> Answer {
+            assert_eq!(query(u, "overwrite"), Some("false"), "automatic sync must never send overwrite=true: {u}");
+            self.0.upload(u, t, f, n, file)
+        }
+    }
+
+    let romm = Romm::default();
+    let a = Pocket::new("dev-a");
+    a.play(b"v1", NOW);
+    assert_eq!(a.sync(&romm), Outcome::Sent);
+
+    // Another client uploads a 0-byte row on top of v1; RomM's slot head is now that empty row.
+    romm.add(ROM, b"", Some("dev-b"));
+    a.play(b"v2", NOW + 100);
+    let net = ForbidOverwrite(&romm);
+    let open = Gate::default();
+    let ctx = Ctx { net: &net, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &a.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx, ROM, &a.place), Outcome::Waiting(Failure::Server(409)));
+    assert_eq!(a.save().as_deref(), Some(&b"v2"[..]));
+    assert_eq!(Book::load(&a.data).waiting(), vec![ROM]);
+
+    // Same on Step::Apart (KeptOurs) with a missing_from_fs ghost row on top of a valid save.
+    struct MissingTop<'a> {
+        romm: &'a Romm,
+        ghost_id: u64,
+    }
+    impl Net for MissingTop<'_> {
+        fn call(&self, m: &str, u: &str, t: Option<&str>, j: Option<&str>) -> Answer {
+            let mut a = self.romm.call(m, u, t, j);
+            if m == "GET" && u.contains("/api/saves?") {
+                let mut rows: Vec<serde_json::Value> = serde_json::from_slice(&a.body).unwrap();
+                rows.push(serde_json::json!({
+                    "id": self.ghost_id, "rom_id": ROM, "file_name": "ghost.srm", "file_size_bytes": 128,
+                    "updated_at": iso(NOW + 900_000), "content_hash": crate::md5::hex(b"ghost"), "slot": "autosave",
+                    "origin_device_id": "dev-b", "missing_from_fs": true, "labels": [],
+                }));
+                a.body = serde_json::to_vec(&rows).unwrap();
+            }
+            a
+        }
+        fn fetch(&self, u: &str, t: &str, p: &Path, s: u64, st: &AtomicBool, pr: &(dyn Fn(u64) + Sync)) -> Fetched {
+            self.romm.fetch(u, t, p, s, st, pr)
+        }
+        fn upload(&self, u: &str, _t: &str, _f: &str, _n: &str, _file: &Path) -> Answer {
+            assert_eq!(query(u, "overwrite"), Some("false"), "apart path must never send overwrite=true: {u}");
+            Answer { status: 409, body: br#"{"detail":"Slot has a newer save since your last sync"}"#.to_vec() }
+        }
+    }
+    romm.add(ROM, b"v3_from_b", Some("dev-b"));
+    a.play(b"v4_newer_a", NOW + 50_000);
+    let missing_net = MissingTop { romm: &romm, ghost_id: 500 };
+    let ctx_apart = Ctx { net: &missing_net, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &a.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_apart, ROM, &a.place), Outcome::Waiting(Failure::Server(409)));
+    assert_eq!(romm.newest(ROM).unwrap().bytes, b"v3_from_b");
+}
+
+#[test]
+fn toctou_upload_between_slot_check_and_post_never_overwrites_concurrent_save() {
+    // Models a RomM server with 1-version slot retention: an overwrite=true POST evicts any valid save uploaded
+    // by Device B right between A's last GET /api/saves slot check and A's POST /api/saves.
+    // Verifies across resend, apart (KeptOurs), and empty-ghost-only paths that A never sends overwrite=true
+    // and Device B's concurrent save remains 100% intact.
+    struct OneVersionToctou<'a> {
+        romm: &'a Romm,
+        inject_after_get: AtomicU64,
+        gets: AtomicU64,
+        injected_bytes: &'static [u8],
+        injected: AtomicBool,
+        ghost_id: Option<u64>,
+    }
+    impl Net for OneVersionToctou<'_> {
+        fn call(&self, m: &str, u: &str, t: Option<&str>, j: Option<&str>) -> Answer {
+            let mut a = self.romm.call(m, u, t, j);
+            if m == "GET" && u.contains("/api/saves?") {
+                if let Some(gid) = self.ghost_id {
+                    let mut rows: Vec<serde_json::Value> = serde_json::from_slice(&a.body).unwrap();
+                    rows.push(serde_json::json!({
+                        "id": gid, "rom_id": ROM, "file_name": "ghost.srm", "file_size_bytes": 64,
+                        "updated_at": iso(NOW + 900_000), "content_hash": crate::md5::hex(b"ghost"), "slot": "autosave",
+                        "origin_device_id": "dev-b", "missing_from_fs": true, "labels": [],
+                    }));
+                    a.body = serde_json::to_vec(&rows).unwrap();
+                }
+                let n = self.gets.fetch_add(1, Ordering::Relaxed) + 1;
+                if n == self.inject_after_get.load(Ordering::Relaxed) && !self.injected.swap(true, Ordering::Relaxed) {
+                    // Device B uploads a real save right after A's slot-check GET and before A's POST.
+                    let mut versions = self.romm.versions.lock().unwrap();
+                    versions.retain(|v| v.rom != ROM);
+                    drop(versions);
+                    self.romm.add(ROM, self.injected_bytes, Some("dev-b"));
+                }
+            }
+            a
+        }
+        fn fetch(&self, u: &str, t: &str, p: &Path, s: u64, st: &AtomicBool, pr: &(dyn Fn(u64) + Sync)) -> Fetched {
+            self.romm.fetch(u, t, p, s, st, pr)
+        }
+        fn upload(&self, u: &str, t: &str, f: &str, n: &str, file: &Path) -> Answer {
+            assert_ne!(query(u, "overwrite"), Some("true"), "must never send overwrite=true: {u}");
+            // Simulate 1-version retention on accepted uploads (and 409 on overwrite=false when behind or blocked by ghost).
+            if self.ghost_id.is_some() && query(u, "overwrite") != Some("true") {
+                return Answer { status: 409, body: br#"{"detail":"Slot has a newer save since your last sync"}"#.to_vec() };
+            }
+            let ans = self.romm.upload(u, t, f, n, file);
+            if (200..300).contains(&ans.status) {
+                let mut versions = self.romm.versions.lock().unwrap();
+                if let Some(last) = versions.iter().filter(|v| v.rom == ROM).max_by_key(|v| (v.updated, v.id)).cloned() {
+                    versions.retain(|v| v.rom != ROM || v.id == last.id);
+                }
+            }
+            ans
+        }
+    }
+
+    let open = Gate::default();
+
+    // 1. resend + ghost path: GET #1 (initial newest) -> POST #1 (409) -> GET #2 (newest_in_slot) ->
+    //    fetch(v1) -> POST #2 (409) -> GET #3 (slot check where old code sent overwrite=true after!).
+    let romm1 = Romm::default();
+    let a1 = Pocket::new("dev-a");
+    a1.play(b"v1", NOW);
+    assert_eq!(a1.sync(&romm1), Outcome::Sent);
+    romm1.add(ROM, b"", Some("dev-b"));
+    a1.play(b"v2_from_a", NOW + 100);
+    let net1 = OneVersionToctou {
+        romm: &romm1,
+        inject_after_get: AtomicU64::new(3),
+        gets: AtomicU64::new(0),
+        injected_bytes: b"B_concurrent_save_resend",
+        injected: AtomicBool::new(false),
+        ghost_id: None,
+    };
+    let ctx1 = Ctx { net: &net1, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &a1.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx1, ROM, &a1.place), Outcome::Waiting(Failure::Server(409)));
+    assert!(net1.injected.load(Ordering::Relaxed), "B's save was injected right after the final GET");
+    assert_eq!(romm1.newest(ROM).unwrap().bytes, b"B_concurrent_save_resend", "B's concurrent save stays untouched");
+
+    // 2. apart (KeptOurs) + missing_from_fs ghost path: GET #1 (initial) -> fetch(v2) -> POST #1 (409) ->
+    //    GET #2 (slot check where old code sent overwrite=true after!).
+    let romm2 = Romm::default();
+    let a2 = Pocket::new("dev-a");
+    a2.play(b"v1", NOW);
+    assert_eq!(a2.sync(&romm2), Outcome::Sent);
+    romm2.add(ROM, b"v2_from_b", Some("dev-b"));
+    a2.play(b"v3_newer_a", NOW + 50_000);
+    let net2 = OneVersionToctou {
+        romm: &romm2,
+        inject_after_get: AtomicU64::new(2),
+        gets: AtomicU64::new(0),
+        injected_bytes: b"B_concurrent_save_apart",
+        injected: AtomicBool::new(false),
+        ghost_id: Some(700),
+    };
+    let ctx2 = Ctx { net: &net2, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &a2.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx2, ROM, &a2.place), Outcome::Waiting(Failure::Server(409)));
+    assert!(net2.injected.load(Ordering::Relaxed));
+    assert_eq!(romm2.newest(ROM).unwrap().bytes, b"B_concurrent_save_apart", "B's concurrent save stays untouched on apart path");
+
+    // 3. resend(None) ghost-only slot path: GET #1 (None) -> POST #1 (409) -> GET #2 (None, where old code sent overwrite=true!).
+    let romm3 = Romm::default();
+    romm3.add(ROM, b"", Some("dev-b"));
+    let a3 = Pocket::new("dev-a");
+    a3.play(b"a_first", NOW + 100);
+    let net3 = OneVersionToctou {
+        romm: &romm3,
+        inject_after_get: AtomicU64::new(2),
+        gets: AtomicU64::new(0),
+        injected_bytes: b"B_concurrent_save_empty_slot",
+        injected: AtomicBool::new(false),
+        ghost_id: None,
+    };
+    let ctx3 = Ctx { net: &net3, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &a3.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx3, ROM, &a3.place), Outcome::Waiting(Failure::Server(409)));
+    assert!(net3.injected.load(Ordering::Relaxed));
+    assert_eq!(romm3.newest(ROM).unwrap().bytes, b"B_concurrent_save_empty_slot", "B's concurrent save stays untouched on ghost-only path");
+}
+
+#[test]
+fn real_concurrent_save_behind_409_is_never_overwritten_even_with_empty_ghost() {
+    // Safety guard for Bug #1: if another device uploads a real valid save between our download(s) and our send(false),
+    // we must NOT pass overwrite=true even if a 0-byte ghost row is also present.
+    struct RaceRealSave<'a> {
+        romm: &'a Romm,
+        fetches: AtomicU64,
+    }
+    impl Net for RaceRealSave<'_> {
+        fn call(&self, m: &str, u: &str, t: Option<&str>, j: Option<&str>) -> Answer {
+            self.romm.call(m, u, t, j)
+        }
+        fn fetch(&self, u: &str, t: &str, p: &Path, s: u64, st: &AtomicBool, pr: &(dyn Fn(u64) + Sync)) -> Fetched {
+            let r = self.romm.fetch(u, t, p, s, st, pr);
+            // 1st fetch is keep_theirs(v1); 2nd fetch is resend's download(v1). Inject a real concurrent save
+            // right after resend downloads v1 so it has never been backed up or seen by this Pocket.
+            if self.fetches.fetch_add(1, Ordering::Relaxed) == 1 {
+                self.romm.add(ROM, b"v_race_real", Some("dev-b"));
+                self.romm.add(ROM, b"", Some("dev-b"));
+            }
+            r
+        }
+        fn upload(&self, u: &str, t: &str, f: &str, n: &str, file: &Path) -> Answer {
+            assert_ne!(query(u, "overwrite"), Some("true"), "must never overwrite a real concurrent save");
+            self.romm.upload(u, t, f, n, file)
+        }
+    }
+    let romm = Romm::default();
+    let a = Pocket::new("dev-a");
+    a.play(b"v1", NOW);
+    assert_eq!(a.sync(&romm), Outcome::Sent);
+    romm.add(ROM, b"", Some("dev-b")); // initial 0-byte triggers resend
+    a.play(b"v2", NOW + 100);
+    let net = RaceRealSave { romm: &romm, fetches: AtomicU64::new(0) };
+    let open = Gate::default();
+    let ctx = Ctx { net: &net, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &a.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx, ROM, &a.place), Outcome::Waiting(Failure::Server(409)));
+    assert_eq!(
+        newest(&romm, "http://romm", "tok", ROM).unwrap().unwrap().md5.as_deref(),
+        Some(crate::md5::hex(b"v_race_real").as_str()),
+        "real concurrent save stays untouched",
+    );
+}
+
+#[test]
+fn kept_aside_blocks_continue_upload_and_manual_sync_stays_honest() {
+    use crate::romm_page::manual_sync_line;
+    use crate::romm_states::{Up, NO_SAVE};
+
+    let romm = Romm::default();
+    let (a, b) = (Pocket::new("dev-a"), Pocket::new("dev-b"));
+    a.play(b"v1", NOW);
+    a.sync(&romm);
+    b.sync(&romm);
+    b.play(b"v2", NOW + 3600);
+    b.sync(&romm);
+
+    let later = now_secs() + 7200;
+    let open = Gate::default();
+    let ctx = Ctx { net: &romm, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &a.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    let place = WithContinue(&a.place, later);
+    let v1_md5 = crate::md5::hex(b"v1");
+
+    // 1st sync: KeptAside.
+    assert_eq!(sync_game(&ctx, ROM, &place), Outcome::KeptAside);
+    let book = Book::load(&a.data);
+    assert!(book.has_aside(ROM));
+    assert!(!book.save_on_romm(ROM, &v1_md5), "old v1 must not count as on_romm while v2 is kept aside");
+    assert!(!book.save_on_romm(ROM, NO_SAVE), "NO_SAVE must not count as on_romm while RomM's save is kept aside");
+
+    // 2nd sync: automatic sync returns Same (quiet), but manual Sync saves stays honest instead of saying "Up to date".
+    let second = sync_game(&ctx, ROM, &place);
+    assert_eq!(second, Outcome::Same, "automatic sync stays quiet");
+    let reported = manual_outcome(second, &Book::load(&a.data), ROM);
+    assert_eq!(reported, Outcome::KeptAside);
+    assert_eq!(
+        manual_sync_line(&reported, &Up::Nothing, None, true),
+        ("Your Continue is newer. RomM's save is in Older saves.".into(), false),
+    );
+    assert_eq!(
+        manual_sync_line(&reported, &Up::Nothing, None, false),
+        ("Your Continue is newer. RomM's save is in the backup folder.".into(), false),
+    );
+
+    // Once A saves new in-game progress (v3) and syncs it, aside clears and manual Sync saves reports "Up to date".
+    a.play(b"v3", later + 60);
+    assert_eq!(a.sync(&romm), Outcome::KeptOurs);
+    let book_after = Book::load(&a.data);
+    assert!(!book_after.has_aside(ROM));
+    assert!(book_after.save_on_romm(ROM, &crate::md5::hex(b"v3")));
+    assert_eq!(manual_outcome(Outcome::Same, &book_after, ROM), Outcome::Same);
+}
+
+#[test]
+fn deleted_device_404_reports_signed_out_on_upload_and_download() {
+    use crate::romm_page::{manual_sync_line, saves_line, When};
+    use crate::romm_states::Up;
+
+    struct DeletedDevice<'a>(&'a Romm);
+    impl Net for DeletedDevice<'_> {
+        fn call(&self, m: &str, u: &str, t: Option<&str>, j: Option<&str>) -> Answer {
+            if m == "GET" && u.ends_with("/api/devices/dev-deleted") {
+                return Answer { status: 404, body: br#"{"detail":"Device with ID dev-deleted not found"}"#.to_vec() };
+            }
+            self.0.call(m, u, t, j)
+        }
+        fn fetch(&self, u: &str, _t: &str, _p: &Path, _s: u64, _st: &AtomicBool, _pr: &(dyn Fn(u64) + Sync)) -> Fetched {
+            if query(u, "device_id") == Some("dev-deleted") {
+                return Fetched::Status(404);
+            }
+            Fetched::Status(404)
+        }
+        fn upload(&self, u: &str, _t: &str, _f: &str, _n: &str, _file: &Path) -> Answer {
+            if query(u, "device_id") == Some("dev-deleted") {
+                return Answer { status: 404, body: br#"{"detail":"Device with ID dev-deleted not found"}"#.to_vec() };
+            }
+            Answer { status: 404, body: br#"{"detail":"Rom 7 not found"}"#.to_vec() }
+        }
+    }
+
+    let romm = Romm::default();
+    let net = DeletedDevice(&romm);
+    let open = Gate::default();
+
+    // Upload with a deleted device -> Waiting(SignedOut), never Gone ("missing game").
+    let up_pocket = Pocket::new("dev-deleted");
+    up_pocket.play(b"mine", NOW);
+    let ctx_up = Ctx { net: &net, server: "http://romm", token: "tok", device_id: Some("dev-deleted"), data_dir: &up_pocket.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    let o_up = sync_game(&ctx_up, ROM, &up_pocket.place);
+    assert_eq!(o_up, Outcome::Waiting(Failure::SignedOut));
+    assert_eq!(manual_sync_line(&o_up, &Up::Nothing, None, true), (Failure::SignedOut.words(), true));
+    assert_eq!(saves_line(&o_up, "Game", When::AfterGame, false, true, true).as_deref(), Some(Failure::SignedOut.words().as_str()));
+
+    // Download with a deleted device -> NotFetched(SignedOut), prompting re-pair on both shelf and card.
+    romm.add(ROM, b"from other", Some("dev-b"));
+    let down_pocket = Pocket::new("dev-deleted");
+    let ctx_down = Ctx { net: &net, server: "http://romm", token: "tok", device_id: Some("dev-deleted"), data_dir: &down_pocket.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    let o_down = sync_game(&ctx_down, ROM, &down_pocket.place);
+    assert_eq!(o_down, Outcome::NotFetched(Failure::SignedOut));
+    assert_eq!(manual_sync_line(&o_down, &Up::Nothing, None, true), (Failure::SignedOut.words(), true));
+    assert_eq!(saves_line(&o_down, "Game", When::Start, false, false, true).as_deref(), Some(Failure::SignedOut.words().as_str()));
+
+    // Control: a genuine missing-ROM 404 while the device still exists (GET /api/devices/dev-a -> 200) stays Failure::Gone.
+    let romm_empty = Romm::default();
+    let net_gone = DeletedDevice(&romm_empty);
+    let ok_pocket = Pocket::new("dev-a");
+    ok_pocket.play(b"mine", NOW);
+    let ctx_gone = Ctx { net: &net_gone, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &ok_pocket.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_gone, ROM, &ok_pocket.place), Outcome::Waiting(Failure::Gone));
+}
+
+#[test]
+fn ordinary_404_with_device_in_text_never_triggers_signed_out() {
+    struct Body404<'a> {
+        romm: &'a Romm,
+        body: &'static [u8],
+    }
+    impl Net for Body404<'_> {
+        fn call(&self, m: &str, u: &str, t: Option<&str>, j: Option<&str>) -> Answer {
+            self.romm.call(m, u, t, j)
+        }
+        fn fetch(&self, u: &str, t: &str, p: &Path, s: u64, st: &AtomicBool, pr: &(dyn Fn(u64) + Sync)) -> Fetched {
+            self.romm.fetch(u, t, p, s, st, pr)
+        }
+        fn upload(&self, _u: &str, _t: &str, _f: &str, _n: &str, _file: &Path) -> Answer {
+            Answer { status: 404, body: self.body.to_vec() }
+        }
+    }
+
+    let romm = Romm::default();
+    let open = Gate::default();
+
+    // Every one of these 404 bodies mentions "device" (game title, path, another device id, raw text) while
+    // GET /api/devices/dev-a still answers 200: none of them may falsely report SignedOut.
+    for body in [
+        &br#"{"detail":"Rom 'Device Manager (USA).gba' not found"}"#[..],
+        &br#"{"detail":"File /roms/gba/my-device/game.gba not found"}"#[..],
+        &br#"{"detail":"Device with ID other-dev not found"}"#[..],
+        &b"404 Not Found: /api/roms/device-demo"[..],
+    ] {
+        let p = Pocket::new("dev-a");
+        p.play(b"mine", NOW);
+        let net = Body404 { romm: &romm, body };
+        let ctx = Ctx { net: &net, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &p.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+        assert_eq!(
+            sync_game(&ctx, ROM, &p.place),
+            Outcome::Waiting(Failure::Gone),
+            "404 with body {:?} must stay Failure::Gone when device exists",
+            String::from_utf8_lossy(body),
+        );
+    }
+
+    // Conversely, when GET /api/devices/{id} actually returns 404, even a generic 404 body maps to SignedOut.
+    let gone_dev = Pocket::new("dev-deleted");
+    gone_dev.play(b"mine", NOW);
+    let net_del = Body404 { romm: &romm, body: br#"{"detail":"Not found"}"# };
+    let ctx_del = Ctx { net: &net_del, server: "http://romm", token: "tok", device_id: Some("dev-deleted"), data_dir: &gone_dev.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_del, ROM, &gone_dev.place), Outcome::Waiting(Failure::SignedOut));
 }

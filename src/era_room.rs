@@ -265,10 +265,8 @@ pub fn wall(spec: &WallSpec, w: i32, h: i32, board: i32, rail: Option<i32>, unif
     let mut px = vec![0u32; (w * h).max(0) as usize];
     for y in 0..h {
         let uniform = uniform_from.is_some_and(|u| y >= u.max(r1) && y < board);
-        // Rows without a texture take their slow changes across (vignette, gloss) in steps of 32 blocks, so each step
-        // is the dither's 4-block pattern repeated: a frame fills such a row from a few pixels (`paint_rows`; on the
-        // Brick a step per 16 blocks still cost 1.3 ms a frame in its many short stretches).
-        // Only the wood panels are dithered and copied; grooved panels are plain colour between their seams.
+        // Only the wood panels have a texture; smooth rows (plaster, rail, plain lower wall) evaluate vignette and
+        // sheen per block with 1-LSB ordered dithering so dark gradients stay band-free without coarse vertical steps.
         let textured = y >= r1 && y < board && !uniform && matches!(spec.lower, Lower::Panels { .. });
         // The wood's grain in `UNIT` blocks at every `k`: in Retro's 4 pixel blocks the narrow slats came out blotchy.
         let k = if textured { k.min(UNIT) } else { k };
@@ -277,10 +275,8 @@ pub fn wall(spec: &WallSpec, w: i32, h: i32, board: i32, rail: Option<i32>, unif
         for bx in 0..blocks_here {
             let x = if uniform {
                 w / 2
-            } else if textured {
-                bx * k + k / 2
             } else {
-                ((bx / 32) * 32 + 16) * k
+                bx * k + k / 2
             };
             let xv = 1.0 - spec.vignette * ((x as f32 - w as f32 * 0.52) / (w as f32 * 0.56)).powi(2);
             let mut c: [f32; 3] = if y >= board {
@@ -339,11 +335,17 @@ pub fn wall(spec: &WallSpec, w: i32, h: i32, board: i32, rail: Option<i32>, unif
                 let f = spec.shade.1 + (1.0 - spec.shade.1) * (board - 1 - y) as f32 / sh as f32;
                 c = c.map(|ch| ch * f);
             }
-            // The panels quantised with the ordered dither, per block; the smooth rows (plaster, rail, plain lower wall)
-            // in whole colours, one per step: a frame fills them as fast as the plain page (`paint_rows`, Brick bench
-            // 05.12.2026: dithered steps cost a millisecond a frame more).
+            // Panels quantise to `spec.step` with ordered dither; smooth rows use a 1-LSB 4x4 Bayer dither so shallow
+            // gradients (such as the dark 2000s teal wall) transition cleanly without flat bands or integer bias.
             let d = BAYER4[(by & 3) as usize][(bx & 3) as usize] / 16.0;
-            let q = |ch: f32| if textured { ((ch + d * spec.step) / spec.step).round() * spec.step } else { ch.round() }.clamp(0.0, 255.0) as u32;
+            let q = |ch: f32| {
+                if textured {
+                    ((ch + d * spec.step) / spec.step).round() * spec.step
+                } else {
+                    (ch + d + 1.0 / 32.0 - 0.5).round()
+                }
+                .clamp(0.0, 255.0) as u32
+            };
             let v = 0xff00_0000 | q(c[0]) << 16 | q(c[1]) << 8 | q(c[2]);
             let (a, b) = if uniform { (0, w) } else { (bx * k, ((bx + 1) * k).min(w)) };
             px[(y * w + a) as usize..(y * w + b) as usize].fill(v);
@@ -543,9 +545,51 @@ mod tests {
             let mut out = vec![0u32; p.px.len()];
             paint_rows(&mut out, &p.px, 333, &runs);
             assert_eq!(out, p.px, "the stretches give the wall back exactly");
-            // Most of the plaster is patterns: a frame copies little.
-            let copied: u32 = runs[..60].iter().flatten().filter(|r| r.p == 0).map(|r| r.len).sum();
-            assert!(copied < 60 * 333 / 5, "{copied} of the plaster's pixels copied");
+            // Floor rows below the board stay single solid fills (`p == 1`), and no row fragments into many tiny runs.
+            for row in &runs[180..] {
+                assert_eq!(row.len(), 1, "floor row should be a single solid fill");
+                assert_eq!(row[0].p, 1, "floor row should fill without copying");
+            }
+            let max_runs = runs.iter().map(Vec::len).max().unwrap_or(0);
+            assert!(max_runs <= 16, "too many stretches in a row: {max_runs}");
+        }
+    }
+
+    /// The dark 2000s wall at 640x480 (1280x960 canvas, Barlow k=2 and Retro k=4) must not show coarse 32-block
+    /// vertical stripes or wide un-dithered horizontal bands across its shallow teal gradient.
+    #[test]
+    fn two_thousands_dark_at_640x480_has_smooth_dithered_gradient_without_coarse_stripes() {
+        for k in [2, 4] {
+            let (w, h, board) = (1280, 960, 520);
+            let p = wall(&TWO_THOUSANDS_DARK, w, h, board, None, None, k);
+            // Across the upper plaster (where sheen and vignette vary continuously), pixel changes must not only occur
+            // at coarse 32-block boundaries: check that changes happen well within a 32-block span.
+            let y = 80;
+            let row = &p.px[(y * w) as usize..((y + 1) * w) as usize];
+            let block_step = (32 * k) as usize;
+            let mut non_boundary_changes = 0usize;
+            for bx in 1..(w / k) as usize {
+                let prev = row[(bx - 1) * k as usize];
+                let curr = row[bx * k as usize];
+                if curr != prev && (bx * k as usize) % block_step != 0 {
+                    non_boundary_changes += 1;
+                }
+            }
+            assert!(non_boundary_changes >= 20, "k={k}: expected smooth horizontal dithering, got only {non_boundary_changes} non-boundary transitions");
+
+            // Vertically down the plaster, neighbouring block rows must differ by at most 1-2 RGB levels per channel
+            // and mix dithered shades rather than forming long uniform bands.
+            let mut dithered_rows = 0usize;
+            for by in 4..(160 / k) {
+                let r = &p.px[((by * k) * w) as usize..((by * k + 1) * w) as usize];
+                // Sample a 16-block window near the centre: a dithered gradient alternates between adjacent levels.
+                let start = (w / 2) as usize;
+                let first = r[start];
+                if (1..16).any(|i| r[start + i * k as usize] != first) {
+                    dithered_rows += 1;
+                }
+            }
+            assert!(dithered_rows >= 8, "k={k}: expected 1-LSB Bayer dithering across plaster rows, got {dithered_rows}");
         }
     }
 

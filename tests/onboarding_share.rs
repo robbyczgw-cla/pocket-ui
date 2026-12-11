@@ -74,7 +74,7 @@ fn first_start_and_update_tour_pages_fill_every_screen() {
     let screens: &[(&str, &str, bool)] = &[("rg35xx-plus", "640x480", false), ("rgcubexx", "720x720", false), ("miniv2", "1240x1080", false), ("miniv2", "1240x1080", true)];
     #[cfg(feature = "brick")]
     let screens: &[(&str, &str, bool)] = &[("brick", "1024x768", false), ("smartpro", "1280x720", false)];
-    let tour = "tour-new:seasons,trophies,text_size,your_year,tv_era,search_cue,lamp_soft,armgba,computer_media";
+    let tour = "tour-new:seasons,trophies,text_size,your_year,tv_era,search_cue,armgba,computer_media";
     let pages = [
         ("welcome", "setup:first".to_string()),
         ("your games", "setup:first-games".to_string()),
@@ -86,7 +86,7 @@ fn first_start_and_update_tour_pages_fill_every_screen() {
         ("tour: also new", format!("{tour}:aa")),
         // Six lines (the page's most, `update_tour::MAX_ALSO`) and nothing to choose: every title on the page, the lines'
         // details give way first.
-        ("tour: six new", "tour-new:your_year,tv_era,search_cue,lamp_soft,armgba,computer_media".to_string()),
+        ("tour: six new", "tour-new:your_year,tv_era,search_cue,armgba,computer_media".to_string()),
     ];
     let mut bad = Vec::new();
     let mut report = Vec::new();
@@ -146,7 +146,7 @@ fn first_start_and_update_tour_pages_fill_every_screen() {
                 }
                 if *page == "tour: six new" {
                     let l = pocket_ui::i18n::Lang::from_locale(lang);
-                    for id in ["your_year", "tv_era", "search_cue", "lamp_soft", "armgba", "computer_media"] {
+                    for id in ["your_year", "tv_era", "search_cue", "armgba", "computer_media"] {
                         let title = pocket_ui::features::FEATURES.iter().find(|f| f.id == id).unwrap().title;
                         let want = pocket_ui::i18n::tr_in(l, title);
                         if !shown.lines().any(|line| line.contains(want.as_str())) {
@@ -181,7 +181,7 @@ fn also_new_shows_every_line_or_none() {
     let screens: &[(&str, &str, bool)] = &[("rg35xx-plus", "640x480", false), ("rgcubexx", "720x720", false), ("miniv2", "1240x1080", false), ("miniv2", "1240x1080", true)];
     #[cfg(feature = "brick")]
     let screens: &[(&str, &str, bool)] = &[("brick", "1024x768", false), ("smartpro", "1280x720", false)];
-    let ids = ["your_year", "tv_era", "search_cue", "lamp_soft", "armgba", "computer_media"];
+    let ids = ["your_year", "tv_era", "search_cue", "armgba", "computer_media"];
     let state = format!("tour-new:{}", ids.join(","));
     let mut bad = Vec::new();
     for (device, screen, android) in screens {
@@ -224,4 +224,83 @@ fn also_new_shows_every_line_or_none() {
         }
     }
     assert!(bad.is_empty(), "\"Also new\" lines:\n{}", bad.join("\n"));
+}
+
+/// 0.10.0 update tour: Showpiece (`tv_played` and `lower_screen`), `Pair`, and all six 0.10.0 "Also new" lines fill
+/// every screen cleanly with zero text overlaps, zero cut lines, and every entry showing its line in Normal text.
+#[test]
+fn update_tour_0_10_0_pages_fill_every_screen_and_keep_every_line() {
+    let scene = scene();
+    let root = scene.dir.path();
+    #[cfg(not(feature = "brick"))]
+    let screens: &[(&str, &str, bool)] = &[("rg35xx-plus", "640x480", false), ("rgcubexx", "720x720", false), ("miniv2", "1240x1080", false), ("miniv2", "1240x1080", true)];
+    #[cfg(feature = "brick")]
+    let screens: &[(&str, &str, bool)] = &[("brick", "1024x768", false), ("smartpro", "1280x720", false)];
+    let linux_ids = ["game_table", "rom_hacks", "romm_shelf", "console_colours_010", "import_saves", "frames_polish_010"];
+    let android_ids = ["rom_hacks", "romm_shelf", "console_colours_010", "frames_polish_010"];
+    let mut bad = Vec::new();
+    for (device, screen, android) in screens {
+        let also_ids: &[&str] = if *android { &android_ids } else { &linux_ids };
+        let tour = format!("tour-new:tv_played,{}", also_ids.join(","));
+        let pages: Vec<(&str, String)> = if *android {
+            vec![("showpiece", tour.clone()), ("also", format!("{tour}:a"))]
+        } else {
+            vec![("showpiece", tour.clone()), ("lower", "tour-new:lower_screen,tv_played".to_string()), ("pair", "tour-new:lower_screen,tv_played:a".to_string()), ("also", format!("{tour}:a"))]
+        };
+        for (page, state) in &pages {
+            for font in ["barlow", "retro"] {
+                for (lang, size) in [("en", "normal"), ("de", "normal"), ("en", "large"), ("de", "large")] {
+                    let png = root.join(format!("010-{device}-{android}-{page}-{font}-{lang}-{size}.png"));
+                    let (boxes, seen) = (png.with_extension("box"), png.with_extension("txt"));
+                    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+                    cmd.args(["--snapshot", state]).arg(&png)
+                        .env("WAYLAND_DISPLAY", root.join("wl")).env_remove("SWAYSOCK")
+                        .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+                        .env("POCKETUI_ES_SYSTEMS", root.join("es_systems.cfg")).env("POCKETUI_DATA", root.join("data"))
+                        .env("POCKETUI_SNAPSHOT_FROZEN", "1").env("POCKETUI_SNAPSHOT_SIZE", screen).env("POCKETUI_DEVICE", device)
+                        .env("POCKETUI_LANG", lang).env("POCKETUI_TEXT_SIZE", size)
+                        .env("POCKETUI_FONT", font).env("POCKETUI_RETRO", if font == "retro" { "cocoa" } else { "off" })
+                        .env("POCKETUI_TEXT_BOXES", &boxes).env("POCKETUI_VISIBLE_TEXT", &seen);
+                    if *android {
+                        cmd.env("POCKETUI_ANDROID_PROFILE", "1");
+                    }
+                    let out = cmd.output().unwrap();
+                    let what = format!("0.10 {device} {screen}{} {page} {font} {lang} {size}", if *android { " Android" } else { "" });
+                    assert!(out.status.success(), "{what}: {}", String::from_utf8_lossy(&out.stderr));
+                    let s = measure(&png);
+                    if s.last < 0.55 || s.last - s.first < 0.4 || s.gap > 0.34 {
+                        bad.push(format!("{what}: content {:.0}..{:.0} %, empty band {:.0} %", s.first * 100.0, s.last * 100.0, s.gap * 100.0));
+                    }
+                    let faults = std::fs::read_to_string(&boxes).unwrap_or_default();
+                    bad.extend(faults.lines().filter(|l| l.starts_with(['O', 'E', 'T', 'V'])).map(|l| format!("{what}: {l}")));
+                    let shown = std::fs::read_to_string(&seen).unwrap_or_default();
+                    if shown.contains('…') {
+                        bad.push(format!("{what}: a line cut with …: {}", shown.lines().filter(|l| l.contains('…')).collect::<Vec<_>>().join(" | ")));
+                    }
+                    if *page == "also" {
+                        let all = squeezed(&shown);
+                        let l = pocket_ui::i18n::Lang::from_locale(lang);
+                        let (mut with_line, mut without_line) = (Vec::new(), Vec::new());
+                        for id in also_ids {
+                            let f = pocket_ui::features::FEATURES.iter().find(|f| f.id == *id).unwrap();
+                            let title = pocket_ui::i18n::tr_in(l, f.title);
+                            let mut line = pocket_ui::i18n::tr_in(l, pocket_ui::features::line_in(f, *android));
+                            if matches!(*device, "rg35xx-plus" | "rgcubexx" | "brick" | "smartpro") {
+                                line = line.replace("HOME", "MENU");
+                            }
+                            if all.contains(&squeezed(&format!("{title}{line}"))) {
+                                with_line.push(title);
+                            } else {
+                                without_line.push(title);
+                            }
+                        }
+                        if !without_line.is_empty() && (size == "normal" || !with_line.is_empty()) {
+                            bad.push(format!("{what}: without their line: {} (with one: {})", without_line.join(" | "), with_line.join(" | ")));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "0.10.0 update tour issues:\n{}", bad.join("\n"));
 }

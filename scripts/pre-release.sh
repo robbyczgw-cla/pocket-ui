@@ -33,6 +33,7 @@
 # scripts/export-public.sh --pre-release FILE checks that its tree is the exported one. Needs a clean git checkout.
 # Exit 0 green (warnings allowed), 1 a step red, 2 usage, not a clean checkout, or --since refused.
 set -u
+export POCKETUI_FULL_MATRIX="${POCKETUI_FULL_MATRIX:-1}"
 SINCE="" RECEIPT="" LOGS="" TREE="" ONLY="" PART="" WITH=""
 while [ $# -gt 0 ]; do
     case $1 in

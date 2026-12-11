@@ -32,6 +32,7 @@ impl App {
     pub(crate) fn open_quick_settings_over_game(&mut self) {
         let view = self.quick_game_view();
         self.sys.open_quick_over_game(Instant::now(), view);
+        self.romm_quick_sync();
     }
 
     /// The running game as the Performance and Fan rows see it, from what the pause menu holds.

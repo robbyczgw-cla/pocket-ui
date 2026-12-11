@@ -197,3 +197,9 @@ svg.chart .bar { fill: var(--chalk); }
 /* A game's "Delete from the card": the button in the alert colour, the saves choice on its own line. */
 button.danger { color: var(--alert); border-color: var(--alert); }
 label.check { display: block; margin: 6px 0 10px; }
+
+/* Soft-patch drop staging card */
+.patch-stage { border: 1px solid var(--line); border-radius: var(--r); padding: 12px 14px; margin-top: 10px; background: var(--spine); }
+.patch-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.patch-pick { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.patch-pick select { max-width: 100%; }

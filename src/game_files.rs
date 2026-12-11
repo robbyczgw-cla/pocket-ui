@@ -58,12 +58,16 @@ pub struct Plan {
     pub saves: Vec<Item>,
     /// Its save states.
     pub states: Vec<Item>,
+    /// Installed soft patches for this game (beside-ROM and `patches/<stem>/`): deleted when `with_saves` is true.
+    pub patches: Vec<Item>,
     /// Older battery-save history files (`save_history`): deleted only when `with_saves` is true.
     pub history: Vec<Item>,
     /// (history_root, save_root, sram_path) to remove cleanly under `save_history`'s lock when `with_saves` is true.
     pub history_targets: Vec<(PathBuf, PathBuf, PathBuf)>,
     /// History root associated with this plan (used to serialize `with_saves` deletion against save-history restores).
     pub history_root: Option<PathBuf>,
+    /// pocket-ui's data directory (used to clear any saved soft-patch choice for the deleted ROM).
+    pub data_dir: Option<PathBuf>,
     /// pocket-ui's pictures of it (box art, game pictures, kept frame): always deleted with the game.
     pub pictures: Vec<PathBuf>,
     /// The folder the game had to itself, removed when nothing else is left in it.
@@ -95,9 +99,9 @@ impl Plan {
         self.game.iter().map(|i| i.bytes).sum()
     }
 
-    /// Saves, states, and battery-save history together.
+    /// Saves, states, patches, and battery-save history together.
     pub fn kept_bytes(&self) -> u64 {
-        self.saves.iter().chain(&self.states).chain(&self.history).map(|i| i.bytes).sum()
+        self.saves.iter().chain(&self.states).chain(&self.patches).chain(&self.history).map(|i| i.bytes).sum()
     }
 
     /// What the delete frees: the game, and the saves and states when they go too.
@@ -142,6 +146,7 @@ pub fn plan(system: &str, path: &Path, places: &Places) -> Result<Plan, String> 
     let meta = fs::symlink_metadata(path).map_err(|_| "The game's file is no longer on the SD card.".to_string())?;
     let mut plan = Plan {
         history_root: places.history.as_ref().map(|(hr, _)| hr.clone()),
+        data_dir: Some(places.data.to_path_buf()),
         ..Plan::default()
     };
     if meta.is_dir() {
@@ -159,7 +164,7 @@ pub fn plan(system: &str, path: &Path, places: &Places) -> Result<Plan, String> 
         // (same folder beside the ROM, or any same-stem twin under a central `saves_dir`).
         let saves_shared = places.shared_saves || (places.shared && places.saves_dir.is_some());
         if !saves_shared {
-            plan.saves = saves_of(&beside).into_iter().map(|p| item(&p)).collect();
+            plan.saves = saves_of_game(&beside, path).into_iter().map(|p| item(&p)).collect();
             if let Some((hr, sr)) = &places.history {
                 let mut candidates: Vec<PathBuf> = vec![beside.with_extension("srm"), beside.with_extension("sav")];
                 // On Brick/dArkOS (`POCKET_CORE_SAVE_DIR`), pocket-core stores saves flat under `<save_root>/<system>/<stem>.<ext>`.
@@ -192,6 +197,13 @@ pub fn plan(system: &str, path: &Path, places: &Places) -> Result<Plan, String> 
     if !places.shared {
         plan.states = states_of(system, path, places.states).into_iter().map(|p| item(&p)).collect();
         plan.pictures = pictures_of(system, path, places.data).into_iter().filter(|p| p.exists()).collect();
+        if !meta.is_dir() {
+            plan.patches = crate::softpatch::find_all(path)
+                .into_iter()
+                .flat_map(|e| e.files)
+                .map(|p| item(&p))
+                .collect();
+        }
     }
     // A custom cover belongs to this exact file even when other games share the automatic artwork.
     plan.pictures.extend(crate::covers::custom::existing(places.data, system, path));
@@ -243,21 +255,77 @@ fn sheet_names(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The saves beside the game: its name with a save type (`Game.srm`, `Game.sav`, `Game.mcr`), any case.
+/// The saves beside the game: its name with a save type (`Game.srm`, `Game.sav`, `Game.mcr`), any case, and those of its
+/// patch editions (`Game.patch-0123abcd.srm`, [`Editions`]).
 pub fn saves_of(path: &Path) -> Vec<PathBuf> {
-    let (Some(dir), Some(stem)) = (path.parent(), path.file_stem().and_then(|s| s.to_str())) else { return Vec::new() };
+    saves_of_game(path, path)
+}
+
+/// [`saves_of`] for saves kept apart from the game (`beside` is the game's name in the save folder): the patch editions
+/// are the ones of `game`.
+pub fn saves_of_game(beside: &Path, game: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(stem)) = (beside.parent(), beside.file_stem().and_then(|s| s.to_str())) else { return Vec::new() };
+    let mut editions = Editions::of(game);
     let mut out: Vec<PathBuf> = fs::read_dir(dir)
         .map(|r| r.flatten().map(|e| e.path()).collect::<Vec<PathBuf>>())
         .unwrap_or_default()
         .into_iter()
-        .filter(|p: &PathBuf| p.is_file() && *p != path)
+        .filter(|p: &PathBuf| p.is_file() && *p != beside && *p != game)
         .filter(|p| {
             let ext = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-            p.file_stem().and_then(|s| s.to_str()) == Some(stem) && SAVE_EXTS.contains(&ext.as_str())
+            SAVE_EXTS.contains(&ext.as_str())
+                && p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| {
+                    s == stem || (crate::softpatch::is_patch_save_stem(s, stem) && editions.owns(&s[s.len() - KEY_LEN..], s))
+                })
         })
         .collect();
     out.sort();
     out
+}
+
+/// Length of a patch edition's key in a file name (`patch-0123abcd`, `softpatch::patch_key`).
+const KEY_LEN: usize = 14;
+
+/// Which `<stem>.patch-<8hex>` files are the game's own: only those of a patch edition the game has on the card now, and
+/// never when another game file beside it carries that whole name (`Mario.patch-0123abcd.sfc` is a game of its own, and
+/// `Mario.patch-0123abcd.srm` is its save). Without that proof a file stays: deleting a game never takes another's save.
+/// Worked out the first time a keyed name turns up.
+pub struct Editions<'a> {
+    game: &'a Path,
+    keys: Option<Vec<String>>,
+    beside: Option<Vec<String>>,
+}
+
+impl<'a> Editions<'a> {
+    pub fn of(game: &'a Path) -> Self {
+        Editions { game, keys: None, beside: None }
+    }
+
+    /// Whether `key` (`patch-0123abcd`) in the file name stem `keyed_stem` (`Mario.patch-0123abcd`) is the game's.
+    pub fn owns(&mut self, key: &str, keyed_stem: &str) -> bool {
+        let game = self.game;
+        let keys = self.keys.get_or_insert_with(|| {
+            crate::softpatch::find_all(game).iter().filter_map(|e| crate::softpatch::patch_key(&e.files)).collect()
+        });
+        if !keys.iter().any(|k| k == key) {
+            return false;
+        }
+        let beside = self.beside.get_or_insert_with(|| {
+            let Some(dir) = game.parent() else { return Vec::new() };
+            fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.path() != game)
+                .filter(|e| {
+                    let ext = e.path().extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+                    !SAVE_EXTS.contains(&ext.as_str())
+                })
+                .filter_map(|e| e.path().file_stem().and_then(|s| s.to_str()).map(str::to_string))
+                .collect()
+        });
+        !beside.iter().any(|other| other == keyed_stem)
+    }
 }
 
 /// The game's states in `<states>/<system>/`: files named after its file name without (pocket-core, RetroArch) or with
@@ -279,14 +347,32 @@ pub fn states_of(system: &str, path: &Path, states: &Path) -> Vec<PathBuf> {
             dirs.push(armgba_dir);
         }
     }
+    let mut editions = Editions::of(path);
     let mut out: Vec<PathBuf> = dirs
         .into_iter()
         .flat_map(|dir| fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()))
         .filter(|p: &PathBuf| p.is_file())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| is_state_of(n, stem) || is_state_of(n, file)))
+        .filter(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                [stem, file].into_iter().any(|base| {
+                    is_state_of(n, base)
+                        && match edition_key(n, base) {
+                            // A patch edition's state: only with proof that the edition is this game's.
+                            Some(key) => editions.owns(key, &n[..base.len() + 1 + KEY_LEN]),
+                            None => true,
+                        }
+                })
+            })
+        })
         .collect();
     out.sort();
     out
+}
+
+/// The patch edition key (`patch-0123abcd`) right after `base` in a state's name, if any.
+fn edition_key<'n>(name: &'n str, base: &str) -> Option<&'n str> {
+    let key = name.strip_prefix(base)?.strip_prefix('.')?.get(..KEY_LEN)?;
+    (key.starts_with("patch-") && key[6..].bytes().all(|b| b.is_ascii_hexdigit())).then_some(key)
 }
 
 /// Whether `name` is a state of the game whose name (stem or file name) is `base`: `base` and then exactly a state's
@@ -294,7 +380,13 @@ pub fn states_of(system: &str, path: &Path, states: &Path) -> Vec<PathBuf> {
 /// (`.taken`, `.retry`), `.pstate.undo`; `.state`, `.state1`…, `.state.auto`; `.s00`…`.s99`, `.pocket-auto`,
 /// `.pocket-undo`; `.auto.cst`, `.undo.cst`; each also with `.png`.
 pub fn is_state_of(name: &str, base: &str) -> bool {
-    let Some(rest) = name.strip_prefix(base) else { return false };
+    let Some(mut rest) = name.strip_prefix(base) else { return false };
+    // Isolated soft-patch states carry `.patch-<8hex>` right after the ROM stem.
+    if let Some(after) = rest.strip_prefix(".patch-") {
+        if after.len() >= 8 && after.as_bytes()[..8].iter().all(|b| b.is_ascii_hexdigit()) {
+            rest = &after[8..];
+        }
+    }
     let rest = rest.strip_suffix(".png").unwrap_or(rest);
     let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
     if let Some(r) = rest.strip_prefix(".pstate") {
@@ -383,11 +475,27 @@ fn delete_inner(
         }
     }
     if with_saves {
-        for it in plan.saves.iter().chain(&plan.states) {
+        for it in plan.saves.iter().chain(&plan.states).chain(&plan.patches) {
             match fs::remove_file(&it.path) {
                 Ok(()) => freed += it.bytes,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(format!("{} could not be deleted ({e}).", name(&it.path))),
+            }
+        }
+        // Remove now-empty `patches/<stem>/` (and `patches/` if empty) after deleting patch files.
+        // Never attempt to remove a ROM system folder itself when a patch sat beside the ROM.
+        for it in &plan.patches {
+            if let Some(dir) = it.path.parent() {
+                let is_patches_dir = dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case(crate::softpatch::PATCHES_DIR));
+                let in_patches_dir = dir.parent().and_then(|p| p.file_name()).is_some_and(|n| n.eq_ignore_ascii_case(crate::softpatch::PATCHES_DIR));
+                if (is_patches_dir || in_patches_dir) && !is_protected(dir, protected) {
+                    let _ = fs::remove_dir(dir);
+                    if in_patches_dir {
+                        if let Some(patches_root) = dir.parent().filter(|p| !is_protected(p, protected)) {
+                            let _ = fs::remove_dir(patches_root);
+                        }
+                    }
+                }
             }
         }
         for (hr, sr, sp) in &plan.history_targets {
@@ -403,6 +511,9 @@ fn delete_inner(
     }
     for p in &plan.pictures {
         let _ = fs::remove_file(p);
+    }
+    if let (Some(data), Some(rom)) = (&plan.data_dir, plan.game.first()) {
+        crate::softpatch::set_selected_choice(data, &rom.path, None);
     }
     if let Some(dir) = &plan.rom_dir {
         forget_in_gamelist(dir, &plan.game.iter().map(|i| i.path.clone()).collect::<Vec<_>>());
@@ -882,5 +993,80 @@ mod tests {
         let p = plan("gba", &rom, &places).unwrap();
         assert!(delete(&p, true, &protected).is_err());
         assert!(rom.exists() && sram.exists(), "neither ROM nor save deleted while restore pending");
+    }
+
+    /// "Delete with saves" of a patched game takes its own editions' saves and states, never those of another game whose
+    /// file name only looks like an edition of it (`Mario.patch-1234abcd.sfc`), whether or not that name's key happens to
+    /// be one of this game's editions.
+    #[test]
+    fn deleting_with_saves_never_takes_another_games_save_that_looks_like_an_edition() {
+        for (case, foreign_is_own_key) in [("other-key", false), ("same-key", true)] {
+            let t = Tree::new(&format!("edition-owner-{case}"));
+            let rom = t.put("roms/snes/Mario.sfc", 100);
+            t.text("roms/snes/Mario.ips", "PATCH\0\0\0\0\x01ZEOF");
+            let key = crate::softpatch::patch_key(&crate::softpatch::find(&rom)).unwrap();
+            let foreign_stem = if foreign_is_own_key { format!("Mario.{key}") } else { "Mario.patch-1234abcd".to_string() };
+            assert_ne!(foreign_is_own_key, foreign_stem.ends_with("1234abcd"));
+            let foreign_rom = t.put(&format!("roms/snes/{foreign_stem}.sfc"), 90);
+            let foreign_save = t.put(&format!("roms/snes/{foreign_stem}.srm"), 8);
+            let foreign_state = t.put(&format!("roms/savestates/snes/{foreign_stem}.pstate.auto"), 8);
+            let foreign_slot = t.put(&format!("roms/savestates/snes/{foreign_stem}.pstate1"), 8);
+            let own_save = t.put("roms/snes/Mario.srm", 8);
+            let own_state = t.put("roms/savestates/snes/Mario.pstate.auto", 8);
+            // The hack's own save and moment, when no other game holds that name.
+            let hack = (!foreign_is_own_key).then(|| (t.put(&format!("roms/snes/Mario.{key}.srm"), 8), t.put(&format!("roms/savestates/snes/Mario.{key}.pstate.auto"), 8)));
+            let data = t.0.join("data");
+            fs::create_dir_all(&data).unwrap();
+            let protected = t.protected();
+            let places = Places {
+                states: &t.0.join("roms/savestates"),
+                data: &data,
+                protected: &protected,
+                shared: false,
+                shared_saves: false,
+                saves_dir: None,
+                history: None,
+            };
+            let p = plan("snes", &rom, &places).unwrap();
+            delete(&p, true, &protected).unwrap();
+            assert!(!rom.exists() && !own_save.exists() && !own_state.exists(), "{case}: the game and its own files go");
+            if let Some((hack_save, hack_state)) = hack {
+                assert!(!hack_save.exists() && !hack_state.exists(), "{case}: the hack's own save and moment go with it");
+            }
+            for f in [&foreign_rom, &foreign_save, &foreign_state, &foreign_slot] {
+                assert!(f.exists(), "{case}: {} belongs to another game and stays", f.display());
+            }
+        }
+    }
+
+    #[test]
+    fn deleting_a_patched_game_clears_patch_choice_and_removes_patch_folder_with_saves() {
+        for with_saves in [false, true] {
+            let t = Tree::new(&format!("patch-del-{with_saves}"));
+            let rom = t.put("roms/snes/Chrono.sfc", 100);
+            let pfile = t.put("roms/snes/patches/Chrono/German.bps", 40);
+            let data = t.0.join("data");
+            fs::create_dir_all(&data).unwrap();
+            assert!(crate::softpatch::set_selected_choice(&data, &rom, Some("patches/Chrono/German.bps")));
+            let protected = t.protected();
+            let places = Places {
+                states: &t.0.join("roms/savestates"),
+                data: &data,
+                protected: &protected,
+                shared: false,
+                shared_saves: false,
+                saves_dir: None,
+                history: None,
+            };
+            let p = plan("snes", &rom, &places).unwrap();
+            assert_eq!(p.patches.len(), 1);
+            delete(&p, with_saves, &protected).unwrap();
+            assert!(!rom.exists());
+            assert_eq!(crate::softpatch::selected_choice(&data, &rom), None, "softpatches.json entry cleared");
+            assert_eq!(pfile.exists(), !with_saves, "patch files removed when with_saves is true");
+            if with_saves {
+                assert!(!t.0.join("roms/snes/patches/Chrono").exists(), "empty patches/<stem>/ removed");
+            }
+        }
     }
 }

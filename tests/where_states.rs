@@ -60,6 +60,7 @@ fn painter_of(at: &str) -> &'static str {
             "screenshots" => "gallery",
             "save versions" => "conflicts",
             "older saves" => "save history",
+            "romm download" => "romm download",
             "console" => "console",
             "search" => "search",
             _ => "?",
@@ -183,7 +184,7 @@ fn at(records: &[(String, Option<Record>)], state: &str) -> String {
 const GATE_STATES: &[&str] = &[
     "settings", "settings:advanced:2", "sys:time", "sys:quick", "sys:power", "tour", "search:results:mario", "curator:lens",
     "card-manage:ps2:revenge:delete", "kids-pin", "kids-shelf", "this-game:gba", "port-perf", "conflicts:card",
-    "setup:wifi", "menu:pocket-core", "notice:bios", "main",
+    "romm:batch-confirm", "setup:wifi", "menu:pocket-core", "notice:bios", "main",
 ];
 
 #[test]

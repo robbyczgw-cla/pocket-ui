@@ -35,7 +35,7 @@ pub const SHOT_EVERY: Duration = Duration::from_secs(10);
 /// Games in one list answer at most (a system of more pages through `offset`).
 const PAGE: usize = 600;
 /// What a pairing try that did not pair says, whatever the reason.
-pub const NOT_PAIRED: &str = "That code is not right, or no code is showing. On the Pocket: Settings › System › Advanced › Web companion › Pair a browser.";
+pub const NOT_PAIRED: &str = "That code is not right, or no code is showing. On the Pocket: Settings › Connections › Web companion › Pair a browser.";
 /// A cover larger than this is not served (nor read).
 const COVER_MAX: u64 = crate::covers::custom::MAX_BYTES;
 /// A screenshot is a PNG of the screen at most (1240 x 1080); this is far above one.
@@ -175,6 +175,8 @@ pub struct PieceUpload {
     /// A save or state put back in pieces (`/api/saves/upload/start`): its end is the put-back's, and a game that
     /// starts ends it instead of pausing it.
     save: Option<super::saves::PieceSave>,
+    /// Target base ROM `(rom_path, game_name)` when `kind == "patch"`.
+    patch_rom: Option<(PathBuf, String)>,
 }
 
 impl Ctx {
@@ -215,6 +217,11 @@ impl Ctx {
             *guard = Some(Arc::new(lib));
         }
         guard.as_ref().unwrap().clone()
+    }
+
+    /// Returns the last loaded library cache without triggering a scan (safe while a game runs).
+    pub(crate) fn cached_library(&self) -> Option<Arc<LibCache>> {
+        self.cache.lock().unwrap().clone()
     }
 
     /// Uses a library built elsewhere (tests).
@@ -330,7 +337,7 @@ pub fn handle(ctx: &Ctx, conn: &Conn, stream: TcpStream) {
         Ok(req) => {
             // A game-file upload can take hours (a minute per read at most). Other requests, including cover
             // uploads, have the same short deadline as the head so slow bodies cannot keep a worker.
-            reader.get_mut().until = if req.method == "POST" && matches!(req.path.as_str(), "/api/upload" | "/api/upload/part" | "/api/saves/upload") { None } else { Some(Instant::now() + ctx.deadline) };
+            reader.get_mut().until = if req.method == "POST" && matches!(req.path.as_str(), "/api/upload" | "/api/upload/part" | "/api/saves/upload" | "/api/table/upload") { None } else { Some(Instant::now() + ctx.deadline) };
             let resp = respond(ctx, conn, &req, &mut reader);
             (resp, req.method == "HEAD", Some(format!("{} {}", req.method, req.path)))
         }
@@ -354,7 +361,18 @@ pub fn handle(ctx: &Ctx, conn: &Conn, stream: TcpStream) {
 
 /// Requests that are answered while a game runs: they cost next to nothing (the screenshot is rate-limited).
 fn small(path: &str) -> bool {
-    matches!(path, "/api/session" | "/api/status" | "/api/screenshot" | "/api/pair")
+    matches!(
+        path,
+        "/api/session"
+            | "/api/status"
+            | "/api/screenshot"
+            | "/api/pair"
+            | "/api/table"
+            | "/api/table/manual"
+            | "/api/table/guide"
+            | "/api/table/note"
+            | "/api/table/upload"
+    )
 }
 
 /// A write from this page, not from another site: `Sec-Fetch-Site` same-origin (or absent, older browsers) and an
@@ -385,7 +403,7 @@ pub fn respond(ctx: &Ctx, conn: &Conn, req: &Request, body: &mut impl BufRead) -
     }
     if m != "POST" {
         if let Some((ty, bytes, keep)) = assets::find(path) {
-            let mut r = if path == "/" || path == "/index.html" {
+            let mut r = if matches!(path, "/" | "/index.html" | "/table") {
                 Response::new(200, ty, assets::index(crate::update::app_version()).into_bytes())
             } else {
                 Response { status: 200, content_type: ty, headers: Vec::new(), body: Body::Static(bytes) }
@@ -422,6 +440,11 @@ pub fn respond(ctx: &Ctx, conn: &Conn, req: &Request, body: &mut impl BufRead) -
     }
     let r = match (m, path) {
         (_, "/api/status") => Ok(status(ctx)),
+        (_, "/api/table") => Ok(super::table::show(ctx, req)),
+        ("GET" | "HEAD", "/api/table/manual") => super::table::manual_page(ctx, req),
+        ("GET" | "HEAD", "/api/table/guide") => super::table::guide_text(ctx, req),
+        ("POST", "/api/table/note") => super::table::save_note(ctx, req, body),
+        ("POST", "/api/table/upload") => super::table::upload_guide(ctx, req, body),
         (_, "/api/library") => Ok(library_overview(ctx)),
         (_, "/api/games") => games(ctx, req),
         (_, "/api/game") => game(ctx, req),
@@ -443,6 +466,7 @@ pub fn respond(ctx: &Ctx, conn: &Conn, req: &Request, body: &mut impl BufRead) -
         (_, "/api/battery") => Ok(battery(ctx)),
         (_, "/api/screenshot") => Ok(screenshot(ctx)),
         (_, "/api/uploads") => Ok(uploads(ctx)),
+        ("POST", "/api/patch/match") => Ok(super::patches::match_request(ctx, req, body)),
         ("POST", "/api/upload/check") => Ok(upload_check(ctx, req)),
         ("POST", "/api/upload") => Ok(upload(ctx, req, body)),
         ("POST", "/api/upload/start") => Ok(upload_start(ctx, req, &who)),
@@ -1018,23 +1042,25 @@ fn uploads(ctx: &Ctx) -> Response {
         .map(|n| json!({ "label": n.label, "files": n.files, "found": n.found, "missing": n.missing_line() }))
         .collect();
     let ports = files::ports_needing_files(&ctx.roots);
+    let patch_systems = super::patches::patchable_systems(&lib);
     let free = files::free_space(&ctx.roots.roms);
     Response::json(
         200,
         &json!({
             "systems": systems,
+            "patchSystems": patch_systems,
             "prefer": prefer,
             "bios": bios,
             "ports": ports,
             "free": free,
             "reserve": files::RESERVE,
-            "max": { "rom": files::MAX_ROM, "bios": files::MAX_BIOS, "port": files::MAX_PORT },
+            "max": { "rom": files::MAX_ROM, "bios": files::MAX_BIOS, "port": files::MAX_PORT, "patch": files::MAX_PATCH },
         }),
     )
 }
 
-/// Where an upload described by the query goes, and its limit.
-fn target(ctx: &Ctx, req: &Request) -> Result<(PathBuf, u64), Refused> {
+/// Where an upload described by the query goes, its limit, and for `kind=patch` its target base ROM.
+fn target(ctx: &Ctx, req: &Request) -> Result<(PathBuf, u64, Option<(PathBuf, String)>), Refused> {
     let name = req.query("name").unwrap_or("");
     match req.query("kind") {
         Some("rom") => {
@@ -1042,12 +1068,20 @@ fn target(ctx: &Ctx, req: &Request) -> Result<(PathBuf, u64), Refused> {
             let id = req.query("system").unwrap_or("");
             let offered = library::upload_folders(lib.info.iter().filter(|s| files::system_folder_ok(&ctx.roots, s)));
             let sys = offered.iter().find(|s| s.id == id).or_else(|| lib.info.iter().find(|s| s.id == id)).ok_or_else(|| Refused::NotAllowed("Choose a system for this file.".into()))?;
-            Ok((files::rom_target(&ctx.roots, sys, name)?, files::MAX_ROM))
+            Ok((files::rom_target(&ctx.roots, sys, name)?, files::MAX_ROM, None))
         }
-        Some("bios") => Ok((files::bios_target(&ctx.roots, name, req.query("sub"))?, files::MAX_BIOS)),
+        Some("bios") => Ok((files::bios_target(&ctx.roots, name, req.query("sub"))?, files::MAX_BIOS, None)),
         Some("port") => {
             let rel = req.query("rel").filter(|r| !r.is_empty()).unwrap_or(name);
-            Ok((files::port_target(&ctx.roots, req.query("dir").unwrap_or(""), rel)?, files::MAX_PORT))
+            Ok((files::port_target(&ctx.roots, req.query("dir").unwrap_or(""), rel)?, files::MAX_PORT, None))
+        }
+        Some("patch") => {
+            let lib = ctx.library();
+            let id = req.query("game").unwrap_or("");
+            let (s, g) = lib.game(id).ok_or_else(|| Refused::NotAllowed("Choose a game for this patch.".into()))?;
+            let game = &lib.systems[s].games[g];
+            let dst = files::patch_target(&ctx.roots, &game.path, name)?;
+            Ok((dst, files::MAX_PATCH, Some((game.path.clone(), game.name.clone()))))
         }
         _ => Err(Refused::NotAllowed("Unknown kind of upload.".into())),
     }
@@ -1064,7 +1098,7 @@ fn shown(ctx: &Ctx, path: &Path) -> String {
 
 fn upload_check(ctx: &Ctx, req: &Request) -> Response {
     let size: u64 = req.query("size").and_then(|s| s.parse().ok()).unwrap_or(0);
-    match target(ctx, req).and_then(|(t, max)| files::fits(&t, size, max).map(|()| t)) {
+    match target(ctx, req).and_then(|(t, max, _)| files::fits(&t, size, max).map(|()| t)) {
         Ok(t) => Response::json(
             200,
             &json!({
@@ -1078,12 +1112,33 @@ fn upload_check(ctx: &Ctx, req: &Request) -> Response {
     }
 }
 
+/// Validates a completed temporary patch upload before renaming it into `target`: its structure, and with the game it
+/// is for (`rom`) the whole patch applied to that game, so a patch for another revision never replaces one that works.
+/// The game is read whole for that: a game started meanwhile wins and the upload is sent again afterwards.
+fn validate_patch_tmp(ctx: &Ctx, target: &Path, tmp: &Path, rom: Option<&Path>) -> Result<(), Refused> {
+    use crate::softpatch::Refusal;
+    let fmt = crate::softpatch::Format::of(target).ok_or_else(|| Refused::NotAllowed("Only .ips, .bps and .ups patch files are supported.".into()))?;
+    let bytes = std::fs::read(tmp).map_err(|_| Refused::Io("Could not read the uploaded patch.".into()))?;
+    let checked = match rom {
+        Some(_) if ctx.shared.playing() => {
+            return Err(Refused::Io("A game started before the patch could be checked. Send it again after quitting the game.".into()));
+        }
+        Some(rom) => crate::softpatch::check_against_rom(rom, fmt, &bytes),
+        None => crate::softpatch::inspect(fmt, &bytes).map(drop).map_err(Refusal::from),
+    };
+    checked.map_err(|e| match e {
+        Refusal::TooBig => Refused::TooBig("This patch makes the game too big for pocket-core.".into()),
+        Refusal::OtherVersion => Refused::Invalid("This patch is for another version of the game. The patch you had stays.".into()),
+        Refusal::Damaged | Refusal::Kind => Refused::Invalid("This file is damaged or not a valid patch.".into()),
+    })
+}
+
 fn upload(ctx: &Ctx, req: &Request, body: &mut impl BufRead) -> Response {
     let Some(len) = req.content_length else {
         return Response::error(411, "The browser did not say how large the file is.");
     };
     let overwrite = req.query("overwrite") == Some("1");
-    let (t, max) = match target(ctx, req) {
+    let (t, max, patch_rom) = match target(ctx, req) {
         Ok(t) => t,
         Err(e) => return Response::json(e.status(), &json!({ "ok": false, "error": e.message() })),
     };
@@ -1093,22 +1148,43 @@ fn upload(ctx: &Ctx, req: &Request, body: &mut impl BufRead) -> Response {
         Err(e) => return Response::json(e.status(), &json!({ "ok": false, "error": e.message() })),
     };
     let (wait, abort) = (|| ctx.shared.playing(), || ctx.stopped.load(Ordering::Relaxed));
+    let is_patch = req.query("kind") == Some("patch");
     let gate = files::Gate { wait: &wait, abort: &abort, no_programs: req.query("kind") == Some("port") };
-    match files::receive(body, &t, &ctx.roots.uploads, len, overwrite, &gate) {
-        Ok(w) => uploaded(ctx, req.query("kind").unwrap_or(""), &t, &w),
+    match files::receive_checked(body, &t, &ctx.roots.uploads, len, overwrite, &gate, |tmp| {
+        if is_patch {
+            validate_patch_tmp(ctx, &t, tmp, patch_rom.as_ref().map(|(rom, _)| rom.as_path()))?;
+        }
+        Ok(())
+    }) {
+        Ok(w) => uploaded(ctx, req.query("kind").unwrap_or(""), &t, &w, patch_rom.as_ref()),
         Err(e) => Response::json(e.status(), &json!({ "ok": false, "error": e.message() })),
     }
 }
 
 /// The answer to a finished upload, whole or in pieces: where it went; the library read again for a game, the
-/// system named for a BIOS file.
-fn uploaded(ctx: &Ctx, kind: &str, t: &Path, w: &files::Written) -> Response {
+/// system named for a BIOS file, and the patch activated for its base game.
+fn uploaded(ctx: &Ctx, kind: &str, t: &Path, w: &files::Written, patch_rom: Option<&(PathBuf, String)>) -> Response {
     let mut v = json!({ "ok": true, "path": shown(ctx, t), "bytes": w.bytes, "replaced": w.replaced });
     if kind == "rom" {
         // Read here, on this low-priority thread: the App only swaps the list in (`app_web.rs`).
         ctx.stale.store(true, Ordering::Relaxed);
         let lib = ctx.library();
         let _ = ctx.shared.edit(Edit::LibraryChanged(super::Systems(Arc::new(lib.systems.clone()))));
+    }
+    if kind == "patch" {
+        if let Some((rom, game_name)) = patch_rom {
+            let entries = crate::softpatch::find_all(rom);
+            let matched = entries.iter().find(|e| e.files.first().is_some_and(|p| p == t))
+                .or_else(|| entries.iter().find(|e| e.files.first().and_then(|p| p.file_name()) == t.file_name()));
+            if let Some(entry) = matched {
+                crate::softpatch::set_selected_choice(&ctx.shared.data_dir, rom, Some(&entry.id));
+                v["patch"] = json!(entry.label);
+            }
+            v["game"] = json!(game_name);
+            ctx.stale.store(true, Ordering::Relaxed);
+            let lib = ctx.library();
+            let _ = ctx.shared.edit(Edit::LibraryChanged(super::Systems(Arc::new(lib.systems.clone()))));
+        }
     }
     if kind == "bios" {
         let rel = t.strip_prefix(&ctx.roots.bios).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1135,7 +1211,7 @@ fn upload_start(ctx: &Ctx, req: &Request, who: &Principal) -> Response {
     };
     let overwrite = req.query("overwrite") == Some("1");
     let kind = req.query("kind").unwrap_or("").to_string();
-    let (t, max) = match target(ctx, req) {
+    let (t, max, patch_rom) = match target(ctx, req) {
         Ok(t) => t,
         Err(e) => return refused(&e),
     };
@@ -1150,7 +1226,7 @@ fn upload_start(ctx: &Ctx, req: &Request, who: &Principal) -> Response {
         Ok(p) => p,
         Err(e) => return refused(&e),
     };
-    let id = ctx.pieces.add(PieceUpload { part, kind, owner, save: None });
+    let id = ctx.pieces.add(PieceUpload { part, kind, owner, save: None, patch_rom });
     println!("web: upload in pieces started ({size} bytes)");
     Response::json(200, &json!({ "ok": true, "id": id, "piece": files::PIECE, "path": shown(ctx, &t) }))
 }
@@ -1166,7 +1242,7 @@ fn saves_upload_start(ctx: &Ctx, req: &Request, who: &Principal) -> Response {
         Ok(s) => s,
         Err(r) => return r,
     };
-    let id = ctx.pieces.add(PieceUpload { part, kind: "save".into(), owner, save: Some(save) });
+    let id = ctx.pieces.add(PieceUpload { part, kind: "save".into(), owner, save: Some(save), patch_rom: None });
     println!("web: putting a save back in pieces ({size} bytes)");
     Response::json(200, &json!({ "ok": true, "id": id, "piece": files::PIECE }))
 }
@@ -1213,11 +1289,17 @@ fn upload_part(ctx: &Ctx, req: &Request, body: &mut impl BufRead, who: &Principa
         }
         Ok(()) => {
             ctx.pieces.remove(id);
-            let (kind, t) = (up.kind.clone(), up.part.target().to_path_buf());
-            let done = up.part.finish(|_| Ok(()));
+            let (kind, t, patch_rom) = (up.kind.clone(), up.part.target().to_path_buf(), up.patch_rom.clone());
+            let is_patch = kind == "patch";
+            let done = up.part.finish(|tmp| {
+                if is_patch {
+                    validate_patch_tmp(ctx, &t, tmp, patch_rom.as_ref().map(|(rom, _)| rom.as_path()))?;
+                }
+                Ok(())
+            });
             drop(up);
             match done {
-                Ok(w) => uploaded(ctx, &kind, &t, &w),
+                Ok(w) => uploaded(ctx, &kind, &t, &w, patch_rom.as_ref()),
                 Err(e) => {
                     println!("web: upload in pieces refused at the end ({})", e.status());
                     refused(&e)

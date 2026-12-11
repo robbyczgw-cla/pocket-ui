@@ -1893,8 +1893,9 @@ pub(crate) mod tests {
         // Found in the 0.9 hint-bar check: "HOME Quick settings" and "L2 Aa" were painted as pills a tap did nothing on. Every key
         // the TV sheet can press for a bar (the same list of single keys) is a button under a finger too.
         assert_eq!(hint_button("HOME"), Some(Button::Mode));
+        assert_eq!(hint_button("BACK"), Some(Button::Mode));
         assert_eq!(hint_button("L2"), Some(Button::L2));
-        for key in ["A", "B", "X", "Y", "START", "SELECT", "HOME", "L1", "R1", "L2", "R2", "UP", "DOWN", "LEFT", "RIGHT"] {
+        for key in ["A", "B", "X", "Y", "START", "SELECT", "HOME", "BACK", "L1", "R1", "L2", "R2", "UP", "DOWN", "LEFT", "RIGHT"] {
             assert!(hint_button(key).is_some(), "{key}");
             if let Some(b) = crate::tv_mode::sheet_button(key) {
                 assert_eq!(hint_button(key), Some(b), "{key}: the same button by tap and by the TV sheet");

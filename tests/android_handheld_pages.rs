@@ -215,7 +215,7 @@ const LINUX_WORDS: &[&str] = &["ROCKNIX", "pocket-core", "SD card", "SD-Karte", 
 /// The pages Android's handheld view paints where the Odin 2 Mini showed Linux's words (13.11.): `(snapshot state, a phrase
 /// only Android's text has)`. Each in English, German and Spanish.
 const ANDROID_SURFACES: &[(&str, &str)] = &[
-    ("tour:quick", "HOME"),
+    ("tour:quick", "BACK"),
     ("tour:add_games", "ROMs"),
     ("tour:easy_to_read", ""),
     ("sys:quick:0", ""),
@@ -224,7 +224,7 @@ const ANDROID_SURFACES: &[(&str, &str)] = &[
     ("manual:1", ""),
     ("manual:2", ""),
     ("achievements", "pocket-ui"),
-    ("setup:first-buttons", "HOME"),
+    ("setup:first-buttons", "BACK"),
 ];
 
 #[test]

@@ -181,6 +181,7 @@ pub fn plays_other_games(package: &str, label: &str) -> bool {
         "xyz.nethersx2.android", "org.dolphinemu.dolphinemu", "org.ppsspp.ppsspp", "org.ppsspp.ppssppgold", "com.github.stenzek.duckstation",
         "io.github.lime3ds.android", "org.azahar_emu.azahar", "io.github.azaharplus.android", "com.armsx2", "come.nanodata.armsx2", "com.armsx2.nightly",
         "com.rfandango.haku_x", "info.cemu.cemu", "info.cemu.Cemu", "moe.shizuku.privileged.api", "com.dsemu.drastic",
+        "me.magnum.melondualds", "me.magnum.melondualds.nightly", "me.magnum.melondualds.playstore",
         // Other emulators and frontends players have on handhelds.
         "com.magneticchen.daijishou", "org.es_de.frontend", "org.pegasus_frontend.android", "com.swordfish.lemuroid", "org.mupen64plusae.v3.fzurita",
         "org.mupen64plusae.v3.alpha", "com.flycast.emulator", "io.recompiled.redream", "me.magnum.melonds", "org.vita3k.emulator", "org.scummvm.scummvm",
@@ -191,7 +192,7 @@ pub fn plays_other_games(package: &str, label: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "com.explusalpha.", "com.seleuco.mame4droid", "com.retroarch.", "org.citra.", "xyz.pocketui.", "org.mupen64plusae.", "org.devmiyax.",
         "com.limelight", "com.fishstix.dosbox", "org.easyrpg.", "org.openbor.", "psplay.", "com.github.stenzek.", "org.dolphinemu.", "org.ppsspp.",
-        "me.magnum.melonds", "com.flycast.", "io.recompiled.", "org.scummvm.", "com.swordfish.lemuroid", "info.cemu.",
+        "me.magnum.melonds", "me.magnum.melondualds", "com.flycast.", "io.recompiled.", "org.scummvm.", "com.swordfish.lemuroid", "info.cemu.",
     ];
     let lower = package.to_ascii_lowercase();
     PACKAGES.iter().any(|p| p.eq_ignore_ascii_case(package))

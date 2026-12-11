@@ -18,6 +18,7 @@ select **Search for devices**.
 | **Search for devices** | Scans for devices in pairing mode for 15 seconds, turning Bluetooth on first if needed. Press A again to stop early |
 | A paired device | Connects or disconnects it |
 | A found device | Pairs, trusts and connects in a single press |
+| **Low latency** (below paired headphones and speakers) | Switches between the quickest codec for games (On) and the best music quality (Off) |
 
 To pair a new device:
 
@@ -43,6 +44,14 @@ recognised automatically along with their sticks and triggers. Want to check raw
 sound routes through them. Expect a slight audio delay over Bluetooth, which can make timing-heavy games feel a hair
 less snappy than the built-in speaker. Power them off or press A to disconnect and audio switches back to the handheld's
 speaker immediately, even mid-game.
+
+**Low latency** sits right below every paired headphone or speaker and is **On** out of the box. Many headphones pick
+LDAC or AAC, which sound great for music but can make game sound arrive half a second late. With Low latency on, your
+Pocket uses the quickest codec your headphones have instead: aptX Low Latency, then aptX, then SBC. Headphones that
+already use aptX or SBC are left as they are, so the sound never cuts out for nothing. Switch it **Off** (A, or Left
+and Right) for the best music quality; the page then says which codec plays. Your choice is kept per device and comes
+back every time it connects, even after sleep. If the headphones aren't connected when you switch, it takes effect the
+next time they are. You find Low latency on ROCKNIX; the TrimUI Brick plays Bluetooth audio its own way.
 
 > **Note:** an early build distorted game audio over Bluetooth headphones. The fix is in, but it still needs a listening
 > check with real headphones. If you hear crackling, let us know via Report a problem.

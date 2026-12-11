@@ -134,3 +134,48 @@ impl Motion {
         Motion::ALL[(Motion::ALL.iter().position(|m| *m == self).unwrap_or(0) + 1) % Motion::ALL.len()]
     }
 }
+
+/// Settings › Look › Cozy extras › Played games on TV: what the Cabinet's TV shows for a game the player already played.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TvPlayed {
+    /// Default: show the player's saved spot ("Where you left off").
+    #[default]
+    Saved,
+    /// Show the same view as unplayed games (gameplay screenshot / cover, and live play when TV plays the game is On).
+    Playing,
+}
+
+impl TvPlayed {
+    pub const ALL: [TvPlayed; 2] = [TvPlayed::Saved, TvPlayed::Playing];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TvPlayed::Saved => "Where you left off",
+            TvPlayed::Playing => "Playing",
+        }
+    }
+
+    pub fn toggled(self) -> TvPlayed {
+        match self {
+            TvPlayed::Saved => TvPlayed::Playing,
+            TvPlayed::Playing => TvPlayed::Saved,
+        }
+    }
+
+    pub fn is_saved(&self) -> bool {
+        *self == TvPlayed::Saved
+    }
+}
+
+static TV_PLAYED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Current setting for what the Cabinet's TV shows for already-played games.
+pub fn tv_played() -> TvPlayed {
+    if TV_PLAYED.load(std::sync::atomic::Ordering::Relaxed) { TvPlayed::Playing } else { TvPlayed::Saved }
+}
+
+/// Updates the Cabinet TV played-game mode atomically (loaded from `settings.json` at startup and on switch).
+pub fn set_tv_played(mode: TvPlayed) {
+    TV_PLAYED.store(mode == TvPlayed::Playing, std::sync::atomic::Ordering::Relaxed);
+}

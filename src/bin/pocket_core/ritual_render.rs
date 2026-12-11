@@ -3,6 +3,7 @@
 use super::*;
 
 #[test]
+#[ignore = "debug dump tool (set POCKET_RITUAL_SHOTS)"]
 fn ritual_render_series() {
     let Some(out) = std::env::var_os("POCKET_RITUAL_SHOTS") else { return };
     let out = std::path::PathBuf::from(out);

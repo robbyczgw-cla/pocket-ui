@@ -332,6 +332,12 @@ impl App {
         }
     }
 
+    /// Invalidates cached Big Shelf info lines after a game's patch choice changed.
+    pub(crate) fn big_patch_changed(&mut self) {
+        self.big.info = None;
+        self.big.about_lines = None;
+    }
+
     /// Reads which games have a usable moment, on a thread. Not on a device whose host owns the states (`frozen::available`).
     pub(crate) fn big_moments_refresh(&mut self) {
         if !self.big_on() || !pocket_ui::frozen::available() {
@@ -345,11 +351,19 @@ impl App {
             self.big.moments_due = true;
             return;
         }
-        let games = self.big_game_list();
+        let mut games = self.big_game_list();
         self.big.moments_read += 1;
         self.moment_reads.big_started();
-        let (proxy, read) = (self.proxy.clone(), self.big.moments_read);
+        let (proxy, read, data_dir) = (self.proxy.clone(), self.big.moments_read, self.data_dir.clone());
         std::thread::spawn(move || {
+            let choices = pocket_ui::softpatch::Choices::load(&data_dir);
+            for g in &mut games {
+                if g.emulator == "pocket-core" && pocket_ui::softpatch::is_patchable(&g.path, &[]) {
+                    g.patches = choices.active_patches(&g.path);
+                    // Also for the Original: a 0.9 hack's save and moments must leave its place first.
+                    pocket_ui::softpatch::migrate_legacy_for_game(&data_dir, &g.system, &g.path, &g.core, g.mark.as_ref());
+                }
+            }
             let _ = proxy.send_event(super::UserEvent::BigMoments(read, pocket_ui::frozen::moments_timed(&games)));
         });
     }
@@ -379,7 +393,8 @@ impl App {
                     continue;
                 }
                 let mark = self.recents.list.iter().find(|r| r.path == g.path).and_then(|r| r.frozen.clone());
-                games.push(pocket_ui::frozen::Game { system: sys.name.clone(), path: g.path.clone(), emulator, core, mark });
+                // Active patches are filled off the UI thread in `big_moments_refresh` via a single `Choices::load`.
+                games.push(pocket_ui::frozen::Game { system: sys.own_id(&g.path).to_string(), path: g.path.clone(), emulator, core, mark, patches: Vec::new() });
             }
         }
         // On the start's way to its first frame: tests/big_shelf.rs holds it to a bound for a big card.
@@ -403,6 +418,11 @@ impl App {
     pub(crate) fn big_has_moment(&self, item: Item) -> bool {
         let Item::Game(s, g) = item else { return false };
         self.systems.get(s).and_then(|s| s.games.get(g)).is_some_and(|g| self.big.moments.contains(&g.path))
+    }
+
+    /// Whether the Easy look's failure screen is currently open (B/Back dismisses it).
+    pub(crate) fn big_failure_open(&self) -> bool {
+        self.big.failure.is_some()
     }
 
     /// A button on the shelf. SELECT does nothing, START opens Settings as everywhere.
@@ -513,7 +533,12 @@ impl App {
             .or_else(|| entry.as_ref().filter(|e| !e.players.is_empty()).map(|e| pocket_ui::gamelist::players_text(&e.players)))
         ;
         // English parts: the painter translates each as it is drawn (`big_paint`).
-        let top = [Some(super::system_label(&self.systems, &system)), year.map(|y| y.to_string()), players].into_iter().flatten().collect::<Vec<_>>();
+        let patch = self
+            .can_softpatch(&system, &path)
+            .then(|| pocket_ui::softpatch::active_entry(&self.data_dir, &path))
+            .flatten()
+            .map(|e| e.label);
+        let top = [Some(super::system_label(&self.systems, &system)), year.map(|y| y.to_string()), players, patch].into_iter().flatten().collect::<Vec<_>>();
         // What the game is: the player's own description, else the sentence made of the facts (English only; in
         // another language the genre alone: as the tables say it, else Curator's word for its kind, which every
         // language has; "Action game" stood in English on the German Easy look).
@@ -702,7 +727,7 @@ impl App {
         // Easy shows four hints: what plays, SELECT Search, the quick settings and Settings, its way out (`kit::EASY_LEAD`).
         // Details, Favourite and the jump between systems are in the tour and the manual (`kit::at_most`); a TV remote's
         // sheet still offers them all.
-        let mut hints = vec![("A", word), ("HOME", "Quick settings"), ("X", "Details"), ("Y", "Favourite")];
+        let mut hints = vec![("A", word), (pocket_ui::shelf::quick_settings_key(), "Quick settings"), ("X", "Details"), ("Y", "Favourite")];
         if self.search_works() {
             hints.push(("SELECT", "Search"));
         }

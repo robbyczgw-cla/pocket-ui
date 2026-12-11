@@ -28,8 +28,15 @@ dupd=$(echo "$H700_MODELS" | awk 'NF && $5 != "ddr3" { print $2 }' | sort | uniq
 echo "$H700_MODELS" | awk 'NF && $5 == "ddr3" { n = $1; sub(/-ddr3$/, "", n); print n, $2, $3, $4 }' | while read -r twin dtb md5 model; do
   echo "$H700_MODELS" | awk -v t="$twin" -v d="$dtb" -v m="$md5" -v s="$model" '$1 == t && $2 == d && $3 == m && $4 == s && $5 != "ddr3" { f = 1 } END { exit !f }' || { echo "FAIL: $twin-ddr3 has no DDR4 twin with the same tree" >&2; exit 1; }
 done && ok "every DDR3 model has a DDR4 twin with the same tree" || bad "a DDR3 model without its twin"
-is_ddr3 H700 rg40xx-h-ddr3 && is_ddr3 H700 rg34xx-sp-v2-ddr3 && is_ddr3 H700 rg-sp-ddr3 && ! is_ddr3 H700 rg40xx-h && ! is_ddr3 H700 rg34xx-sp-v2 && ! is_ddr3 H700 "" && ! is_ddr3 SM8550 odin2 && ok "is_ddr3 tells the DDR3 models" || bad "is_ddr3"
-[ "$(echo "$H700_MODELS" | awk 'NF { print $1 }' | tr '\n' ' ')" = "rg35xx-plus rg35xx-sp rg28xx rg35xx-h rg35xx-pro rg35xx-2024 rg40xx-h rg40xx-v rg34xx rg34xx-sp rg-sp rgcubexx rg35xx-plus-r6 rg35xx-sp-v2 rg40xx-h-ddr3 rg34xx-sp-v2 rg34xx-sp-v2-ddr3 rg-sp-ddr3 " ] && ok "the three models with a unit to test first, then the untested ones" || bad "model list changed"
+is_ddr3 H700 rg40xx-h-ddr3 && is_ddr3 H700 rg34xx-sp-v2-ddr3 && is_ddr3 H700 rg-sp-ddr3 && is_ddr3 H700 rg35xx-sp-ddr3 && is_ddr3 H700 rg35xx-sp-v2-ddr3 && is_ddr3 H700 rgcubexx-ddr3 && ! is_ddr3 H700 rg40xx-h && ! is_ddr3 H700 rg34xx-sp-v2 && ! is_ddr3 H700 rg35xx-sp && ! is_ddr3 H700 rg35xx-sp-v2 && ! is_ddr3 H700 rg40xx-v-v2 && ! is_ddr3 H700 rgcubexx && ! is_ddr3 H700 "" && ! is_ddr3 SM8550 odin2 && ok "is_ddr3 tells the DDR3 models" || bad "is_ddr3"
+[ "$(echo "$H700_MODELS" | awk 'NF { print $1 }' | tr '\n' ' ')" = "rg35xx-plus rg35xx-sp rg28xx rg35xx-h rg35xx-pro rg35xx-2024 rg40xx-h rg40xx-v rg34xx rg34xx-sp rg-sp rgcubexx rg35xx-plus-r6 rg35xx-sp-v2 rg40xx-h-ddr3 rg34xx-sp-v2 rg34xx-sp-v2-ddr3 rg-sp-ddr3 rg35xx-sp-ddr3 rg40xx-v-v2 rg35xx-sp-v2-ddr3 rgcubexx-ddr3 " ] && ok "the three models with a unit to test first, then the untested ones" || bad "model list changed"
+# A panel variant (a ...-v2-panel or ...-rev6-panel tree) is the plain model with a newer screen: pocket-ui tells the handheld
+# by the tree's model string, so the variant must carry exactly the plain tree's, and the plain model must be in the list too.
+pv=$(echo "$H700_MODELS" | awk 'NF && $2 ~ /-(v2|rev6)-panel$/ { print $2, $4 }')
+[ -n "$pv" ] && echo "$pv" | while read -r dtb model; do
+  plain=$(echo "$dtb" | sed -E 's/-(v2|rev6)-panel$//')
+  echo "$H700_MODELS" | awk -v d="$plain" -v s="$model" '$2 == d && $4 == s && $5 != "ddr3" { f = 1 } END { exit !f }' || { echo "FAIL: $dtb: no plain $plain line with model $model" >&2; exit 1; }
+done && ok "every panel variant names its plain model's tree model ($(echo "$pv" | wc -l) variants)" || bad "a panel variant without its plain model"
 # The GAMES drive goes by model, and only where there's no Wi-Fi chip: the notes of all others don't name it.
 has_games_drive H700 rg28xx && has_games_drive H700 rg35xx-2024 && ! has_games_drive H700 rg35xx-h && ! has_games_drive H700 rg35xx-plus && ! has_games_drive H700 rg35xx-sp && ! has_games_drive H700 "" && ! has_games_drive SM8250 rg28xx \
   && [ -z "$SM8550_GAMES_DRIVE_MODELS" ] && ok "GAMES drive on the RG28XX and RG35XX 2024 only" || bad "GAMES drive models: $H700_GAMES_DRIVE_MODELS / $SM8550_GAMES_DRIVE_MODELS"
@@ -163,6 +170,39 @@ c=$(grep -Ec '^  [0-9a-f]{32} ' deploy/image/firmware-licences-rk3566/README.txt
 [ "$c" = 293 ] && ok "firmware-licences-rk3566/README.txt lists the 293 firmware files with md5" || bad "RK3566 firmware list has $c md5 lines"
 for f in $RK3566_FW_SHARED; do [ -s "deploy/image/firmware-licences/$f" ] || bad "shared licence text missing: $f"; done
 fi
+if [ -f scripts/image/pins-rk3566a.sh ]; then
+# RK3566A (MiniLoong Pocket 1 on AURKNIX): independent family so ROCKNIX families stay unchanged.
+hex "$RK3566A_GZ_SHA256" 64 && hex "$RK3566A_IMG_SHA256" 64 && hex "$RK3566A_KERNEL_MD5" 32 && hex "$RK3566A_SYSTEM_MD5" 32 \
+  && hex "$RK3566A_LOADER_MD5" 32 && hex "$RK3566A_EXTLINUX_MD5" 32 && hex "$RK3566A_COMMIT" 40 && ok "RK3566A pins are hashes" || bad "an RK3566A pin is not a hash"
+case $RK3566A_POCKET_SYSTEM_MD5 in unset) ok "RK3566A_POCKET_SYSTEM_MD5 is unset (first build)" ;; *) hex "$RK3566A_POCKET_SYSTEM_MD5" 32 && ok "RK3566A_POCKET_SYSTEM_MD5 is a hash" || bad "RK3566A_POCKET_SYSTEM_MD5" ;; esac
+[ "$(echo "$RK3566A_MODELS" | awk 'NF { printf "%s %s %s %s;", $1, $2, $4, $5 }')" = "miniloong rk3566-miniloong MINILOONG_Pocket1 ;" ] \
+  && ok "RK3566A: MiniLoong Pocket 1 with its own tree" || bad "RK3566A_MODELS changed"
+[ "$RK3566A_TABLE" = dos ] && [ "$RK3566A_BOOT_LABEL" = AURKNIX ] && [ "$RK3566A_REPO" = AveyondFly/distribution_rocknix ] \
+  && ok "RK3566A: AURKNIX repo, MBR table, AURKNIX FAT label" || bad "RK3566A base settings"
+[ "$(image_hostname miniloong)" = pocket-miniloong ] && ok "RK3566A: hostname pocket-miniloong" || bad "RK3566A hostname"
+grep -qx 'RK3566A miniloong miniloong' deploy/image/early-splash/cards.txt && [ -s deploy/image/early-splash/art/miniloong.rle ] \
+  && ok "RK3566A: early picture line in cards.txt and art/miniloong.rle" || bad "RK3566A early picture line"
+family_pins RK3566A
+[ "$ROCKNIX_TAG" = 20261125 ] && [ "$ROCKNIX_COMMIT" = "$RK3566A_COMMIT" ] && [ "$ROCKNIX_REPO" = AveyondFly/distribution_rocknix ] && [ "$ROCKNIX_LICENSE_FILES" = 54 ] && [ "$FAM_IMG" = "$RK3566A_IMG" ] \
+  && ok "family_pins RK3566A gives AURKNIX 20261125's tag, commit, repo and licence count" || bad "family_pins RK3566A: $ROCKNIX_TAG $ROCKNIX_REPO"
+family_pins RK3566
+[ "$ROCKNIX_TAG" = 20261101 ] && [ "$ROCKNIX_REPO" = ROCKNIX/distribution ] && [ "$FAM_IMG" = "$RK3566_IMG" ] && [ -z "${FAM_APPEND:-}" ] \
+  && ok "ROCKNIX RK3566 stays completely unchanged after an RK3566A lookup" || bad "family_pins RK3566 after RK3566A: $ROCKNIX_TAG $ROCKNIX_REPO"
+family_pins H700
+[ "$ROCKNIX_TAG" = 20261001 ] && [ "$ROCKNIX_REPO" = ROCKNIX/distribution ] \
+  && ok "H700 stays on ROCKNIX 20261001 after an RK3566A lookup" || bad "family_pins H700 after RK3566A: $ROCKNIX_TAG $ROCKNIX_REPO"
+[ -z "$RK3566A_GAMES_DRIVE_MODELS" ] && ! grep -q GAMES deploy/image/README-rk3566a.txt.in && ok "RK3566A: no GAMES drive, the notes don't name it" || bad "RK3566A GAMES drive"
+for t in README SOURCE-OFFER; do
+  for ph in $(grep -o '@[A-Z_]*@' "deploy/image/$t-rk3566a.txt.in" | sort -u); do
+    echo "$known" | grep -qx "$ph" || bad "$t-rk3566a.txt.in: $ph is not filled in by make-image-family.sh"
+  done
+done
+c=$(grep -Ec '^  [0-9a-f]{32} ' deploy/image/firmware-licences-rk3566a/README.txt)
+[ "$c" = 281 ] && ! grep -q 'NOT COMPARED' deploy/image/firmware-licences-rk3566a/README.txt \
+  && ok "firmware-licences-rk3566a/README.txt lists all 281 shipped firmware files with 0 NOT COMPARED" || bad "RK3566A firmware list has $c md5 lines or NOT COMPARED entries"
+for f in $RK3566A_FW_SHARED; do [ -s "deploy/image/firmware-licences/$f" ] || bad "RK3566A shared licence text missing: $f"; done
+image_test_warning <deploy/image/README-rk3566a.txt.in && ok "RK3566A notes have a clear Experimental warning" || bad "RK3566A warning missing"
+fi
 # The RK3326 pins, notes and R36S files are private too (scripts/public-exclude.txt).
 if [ -f scripts/image/pins-rk3326.sh ]; then
 hex "$RK3326_GZ_SHA256" 64 && hex "$RK3326_IMG_SHA256" 64 && hex "$RK3326_KERNEL_MD5" 32 && hex "$RK3326_SYSTEM_MD5" 32 && hex "$RK3326_LOADER_MD5" 32 \
@@ -275,7 +315,7 @@ fi
 sh scripts/make-image-family.sh --family AMD64 >/dev/null 2>&1 && bad "an unknown family was accepted" || ok "an unknown family is refused"
 # Every card gives its handheld its own name on the network (system.hostname): lowercase ASCII, at most 24 characters, never
 # ROCKNIX's default, different on each model, and image-defaults.sh has the one NAME line the build and the checks replace.
-hosts=$(for m in "" $(echo "$H700_MODELS $SM8550_MODELS $SM4450_MODELS $RK3566_MODELS ${RK3326_MODELS:-} ${RK3576_MODELS:-}" | awk 'NF { print $1 }'); do image_hostname "$m"; done)
+hosts=$(for m in "" $(echo "$H700_MODELS $SM8550_MODELS $SM4450_MODELS $RK3566_MODELS ${RK3566A_MODELS:-} ${RK3326_MODELS:-} ${RK3576_MODELS:-}" | awk 'NF { print $1 }'); do image_hostname "$m"; done)
 bad_host=$(echo "$hosts" | grep -Ev '^[a-z][a-z0-9-]{0,23}$|^$')
 [ -z "$bad_host" ] && ! echo "$hosts" | grep -qix 'rocknix\|sm8250\|sm8550\|h700\|rk3566\|rk3326\|rk3576' && ok "every image has a valid hostname of its own kind" || bad "hostname not valid: $bad_host"
 [ -z "$(echo "$hosts" | sort | uniq -d)" ] && [ "$(image_hostname "")" = pocket-mini-v2 ] && [ "$(image_hostname rg35xx-plus)" = pocket-rg35xx-plus ] && [ "$(image_hostname rg-ds-plus)" = pocket-rg-ds-plus ] \
@@ -322,7 +362,7 @@ want="755 0:0 d ./pocket-ui/releases/9.9/cores
 [ "$(sh scripts/armgba-files.sh --expected 9.9 "$T/cores" 2>/dev/null)" = "$want" ] && grep -q 'armgba-files.sh --expected "$V"' scripts/image/check-h700.sh \
   && ok "armGBA: the image check expects the core, its folder and exactly the files its SHA256SUMS names" || bad "armGBA expected list"
 # hakuX (Xbox): non-Xbox families refuse --hakux at CLI parsing; hakux-files.sh --check and --expected work on a valid bundle.
-for fam in H700 RK3566 RK3326 RK3576 SM4450; do
+for fam in H700 RK3566 RK3566A RK3326 RK3576 SM4450; do
   sh scripts/make-image-family.sh --family "$fam" --hakux "$T" >/dev/null 2>&1 \
     && bad "--hakux accepted for non-Xbox family $fam" || ok "$fam image builder refuses --hakux"
 done
@@ -338,5 +378,12 @@ printf 'gpl\n' >"$T/hk-stage/licenses/COPYING"
 ! sh scripts/hakux-files.sh --check "$T/hk-stage" >/dev/null 2>&1 \
   && sh scripts/hakux-files.sh --expected 9.9 "$T/hk-stage" | grep -qx '755 0:0 f ./pocket-ui/releases/9.9/hakux/hakux_libretro.so' \
   && ok "hakux-files.sh --check enforces pinned digest and --expected emits expected lines" || bad "hakux-files.sh --check/--expected"
+! grep -Eq 'awk .*\{[0-9]' scripts/hakux-files.sh \
+  && ok "hakux-files.sh uses no regex interval in awk (portable to older mawk)" || bad "hakux-files.sh awk uses regex interval"
+if command -v mawk >/dev/null 2>&1; then
+  mkdir -p "$T/mawk-bin" && ln -sf "$(command -v mawk)" "$T/mawk-bin/awk"
+  PATH="$T/mawk-bin:$PATH" sh scripts/hakux-files.sh --expected 9.9 "$T/hk-stage" | grep -qx '755 0:0 f ./pocket-ui/releases/9.9/hakux/hakux_libretro.so' \
+    && ok "hakux-files.sh reads pinned digest under mawk" || bad "hakux-files.sh failed under mawk"
+fi
 rm -rf "$T"
 exit $fail

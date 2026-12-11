@@ -206,6 +206,9 @@ impl InfoView {
                 (fw, fh)
             }
         };
+        if d.fan_edition {
+            crate::fan_edition::on_card_cover(c, text, (side, top, fw, fh));
+        }
         lift_shadow(c, side, top + fh, fw, pal().t);
         let your = your_rows(d);
         // The player's lines: under the cover on a wide screen, under the facts on a narrow one.

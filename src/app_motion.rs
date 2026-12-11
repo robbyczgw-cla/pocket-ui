@@ -67,7 +67,7 @@ impl Page {
     }
 }
 
-/// Depth of a Setup overlay: 0 on first start, 4 when opened from `System › Advanced` (so Remote access pushes
+/// Depth of a Setup overlay: 0 on first start, 4 when opened from `System › Advanced` (so a nested setup page pushes
 /// from Advanced and pops back), 3 when opened from a top-level Settings list.
 fn setup_depth(onboarded: bool, settings_page: Option<SettingsPage>) -> u8 {
     if !onboarded {
@@ -504,13 +504,13 @@ mod tests {
         assert!(Page::Manual.depth() > Page::SettingsList(4).depth());
         assert!(Page::Setup(3).depth() > Page::SettingsList(0).depth(), "Settings › Look › Layout");
         assert_eq!(Page::Setup(0).depth(), 0, "the first start");
-        // System › Advanced (3) and Remote access (Setup opened from Advanced, 4): push in, pop back.
+        // System › Advanced (3) and a Setup page opened from Advanced (4): push in, pop back.
         let adv = Page::SettingsAdvanced;
-        let ssh = Page::Setup(setup_depth(true, Some(SettingsPage::Advanced(0))));
+        let sub_setup = Page::Setup(setup_depth(true, Some(SettingsPage::Advanced(0))));
         assert_eq!(transition_enter(Page::SettingsList(6), adv, None), Enter::Push, "System → Advanced pushes");
         assert_eq!(transition_enter(adv, Page::SettingsList(6), None), Enter::Pop, "Advanced → System pops");
-        assert_eq!(transition_enter(adv, ssh, None), Enter::Push, "Advanced → Remote access pushes");
-        assert_eq!(transition_enter(ssh, adv, None), Enter::Pop, "Remote access → Advanced pops");
+        assert_eq!(transition_enter(adv, sub_setup, None), Enter::Push, "Advanced → nested setup pushes");
+        assert_eq!(transition_enter(sub_setup, adv, None), Enter::Pop, "nested setup → Advanced pops");
         assert_eq!(setup_depth(true, Some(SettingsPage::List(0))), 3);
         assert_eq!(setup_depth(false, None), 0);
     }

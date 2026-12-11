@@ -9,7 +9,7 @@ use std::process::Command;
 #[test]
 fn every_view_of_the_page_is_in_the_pockets_language() {
     let root = &std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    let out = match Command::new("node").arg(format!("{root}/tests/web_page_texts.js")).arg(format!("{root}/src/web/page/app.js")).arg(format!("{root}/src/web/page/cover-diagnostics.js")).output() {
+    let out = match Command::new("node").arg(format!("{root}/tests/web_page_texts.js")).arg(format!("{root}/src/web/page/app.js")).arg(format!("{root}/src/web/page/cover-diagnostics.js")).arg(format!("{root}/src/web/page/table.js")).output() {
         Ok(out) => out,
         Err(e) => {
             eprintln!("SKIPPED: no node ({e})");

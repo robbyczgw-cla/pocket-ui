@@ -16,6 +16,7 @@ plus **All apps** on the shelf). Rows, top to bottom:
 | **Performance** | Left/Right (or A to step): Battery, Auto, Max; sets default game CPU speed |
 | **Fan** | Left/Right (or A to step): Very quiet, Quiet, Auto, Cool; controls menu fan on the shelf, or game fan mid-game |
 | **RomM games** | Only while [RomM](romm.md) is paired, on the shelf: Left/Right or A switches **All** and **Downloaded**, the same setting as Settings → System → Advanced → RomM → **Show games**. The shelf updates right away |
+| **Download this shelf** | Only while [RomM](romm.md) is paired, on a console shelf or Favourites with games not yet downloaded (or while a download runs): press A to see the game count, total size and free space, download every missing game sequentially in the background, or stop an active download |
 | **Power…** | Press A for the power menu: Sleep, Restart, Power off, Restart pocket-ui (plus Restart to boot menu where supported) |
 | **Back to EmulationStation** | pocket-ui beta for dArkOS only: press A to return straight to dArkOS's own menu without a confirmation prompt. Shown on the shelf only; mid-game, the power menu offers it after saving and closing your game |
 | **All apps** | pocket-ui for Android only, on the shelf: press A for every app on your device. **A** opens one, **Y** puts it on the **Ports & apps** shelf or takes it off, **X** searches by name, **L1**/**R1** jump by letter. The apps you opened last stand first |

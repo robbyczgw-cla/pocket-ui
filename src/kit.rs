@@ -7,7 +7,7 @@
 use crate::button_prompts;
 use crate::gfx::Canvas;
 use crate::pad::Button;
-use crate::palette::{pal, MARGIN, VOID};
+use crate::palette::{pal, VOID};
 use crate::text::{Face, Text};
 use crate::touch::{hint_button, Area, HitMap};
 use crate::type_scale;
@@ -97,8 +97,9 @@ fn hint_ranks(hints: &[(&str, &str)]) -> Vec<usize> {
     let yields = START_YIELDS.with(|y| y.get());
     let lead: &[&str] = LEAD.with(|l| l.get()).unwrap_or(&["A", "B", "HOME", "START"]);
     let fixed: Vec<&str> = lead.iter().copied().filter(|k| !(yields && *k == "START")).collect();
-    // A TV remote's "Hold OK More" (`tv_mode::bar_for_remote`) stands where HOME stands: what the bar leaves out is in its sheet.
-    hints.iter().enumerate().map(|(i, (k, _))| fixed.iter().position(|f| f == k || *k == crate::tv_mode::HOLD_HINT.0 && *f == "HOME").unwrap_or(lead.len() + i)).collect()
+    // A TV remote's "Hold OK More" (`tv_mode::bar_for_remote`) and Android's "BACK Quick settings"
+    // stand where HOME stands.
+    hints.iter().enumerate().map(|(i, (k, _))| fixed.iter().position(|f| f == k || (*k == crate::tv_mode::HOLD_HINT.0 || *k == "BACK") && *f == "HOME").unwrap_or(lead.len() + i)).collect()
 }
 
 thread_local! {
@@ -1058,6 +1059,8 @@ mod tests {
         let easy = [("A", "Play"), ("HOME", "Quick settings"), ("X", "Details"), ("Y", "Favourite"), ("SELECT", "Search"), ("START", "Settings")];
         let _lead = lead_ranks(EASY_LEAD);
         assert_eq!(top_hints(&easy, EASY_HINTS), [("A", "Play"), ("HOME", "Quick settings"), ("SELECT", "Search"), ("START", "Settings")], "Easy has four");
+        let android_easy = [("A", "Play"), ("BACK", "Quick settings"), ("X", "Details"), ("Y", "Favourite"), ("SELECT", "Search"), ("START", "Settings")];
+        assert_eq!(top_hints(&android_easy, EASY_HINTS), [("A", "Play"), ("BACK", "Quick settings"), ("SELECT", "Search"), ("START", "Settings")], "Android Easy keeps BACK Quick settings in HOME's slot");
         drop(_lead);
         // The pause menu: START (the way to the quick settings) outlasts SELECT.
         let pause = [("START", "Quick settings"), ("SELECT", "Recent games"), ("B", "Back"), ("A", "OK")];

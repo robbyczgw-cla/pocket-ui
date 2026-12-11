@@ -1241,7 +1241,7 @@ pub fn tr_system_in(lang: Lang, system: &str) -> String {
     system.to_string()
 }
 
-/// Pocket Sync's lines (Settings › Connections › Pocket Sync, its row there, the pairing view): "Pocket" there is any
+/// Pocket Sync's lines (Settings › System › Pocket Sync, its row there, the pairing view): "Pocket" there is any
 /// handheld with pocket-ui (docs/user/sync.md, "Which Pockets"), so they keep the word on the TrimUI handhelds, where
 /// `brick_words` makes "the Pocket" the device itself. A Brick said "Keep saves the same on your other Bricks" and "Pair a
 /// Brick" though it pairs an RG35XX Plus or a phone as well. Nothing else on these lines changes
@@ -1251,7 +1251,7 @@ pub fn sync_line(s: &str) -> bool {
 }
 
 /// The lines `sync_line` knows, as the code has them in English (`pocket_sync_page`, `app_pocket_sync`, Settings'
-/// Connections list). `sync_lines_with_pocket_are_all_known` checks the files for one it doesn't.
+/// System list). `sync_lines_with_pocket_are_all_known` checks the files for one it doesn't.
 pub const SYNC_LINES: &[&str] = &[
     "Keep saves the same on your other Pockets, without a computer.",
     "Sync with my Pockets",
@@ -1309,6 +1309,11 @@ pub fn device_text_for<'a>(s: &str, text: Tr<'a>) -> Tr<'a> {
 /// and H700, FN on R36S"), which reads right as written and wrong with every HOME swapped. Hint bars, the Tour and Options
 /// then name the key the "Your 4 buttons" card names (the H700's bar said "HOME Quick settings" under a card that said MENU).
 pub fn pause_key_text(text: &str, key: &str) -> Option<String> {
+    // Android extras' pause-menu line names the literal HOME / SELECT + START chord over other emulator apps
+    // (where Android's Back opens the emulator's own menu instead of pocket-ui's).
+    if key == "BACK" && text.contains("SELECT + START") {
+        return None;
+    }
     (key != "HOME" && has_word(text, "HOME") && !names_pause_keys(text)).then(|| replace_word(text, "HOME", key))
 }
 
@@ -1768,6 +1773,13 @@ mod tests {
         // A HOME marked as the key itself (another controller's, a comparison the manual paints in pieces) stays.
         assert_eq!(pause_key_text(&format!("{NAME_MARK}HOME"), "MENU"), None);
         assert_eq!(pause_key_text(&format!("Tap HOME, {NAME_MARK}HOME on a pad."), "FN").as_deref(), Some(format!("Tap FN, {NAME_MARK}HOME on a pad.").as_str()));
+        // Android handhelds use BACK for pocket-ui's own menu, while Android extras' external-emulator chord keeps HOME.
+        assert_eq!(pause_key_text("Tap HOME in a game", "BACK").as_deref(), Some("Tap BACK in a game"));
+        assert_eq!(
+            pause_key_text("HOME, or SELECT + START, opens pocket-ui's pause menu over games that pocket-ui started in other emulator apps.", "BACK"),
+            None,
+            "external emulator pause chord keeps literal HOME"
+        );
     }
 
     fn table(src: &'static str) -> Table {

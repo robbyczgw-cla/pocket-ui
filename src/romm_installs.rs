@@ -324,7 +324,7 @@ pub fn pass(net: &dyn Net, job: &Job, progress: &Progress) -> Pass {
             break 'step ended(entry.name.clone(), Report::Failed, Some(reason_for(&Failure::CantWrite)), None);
         }
         println!("romm: installing {} for RomM's request ({} bytes)", entry.file, entry.size);
-        match romm::download_installed(net, &job.server, &job.token, &entry, &dest, progress) {
+        match romm::download_installed(net, &job.server, &job.token, &entry, &md5s, &dest, progress) {
             Ok(true) => {
                 let name = entry.name.clone();
                 ended(name, Report::Done, None, Some(Landed { entry, md5s, path: dest, listed }))

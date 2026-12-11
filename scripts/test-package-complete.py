@@ -157,6 +157,17 @@ class Android(unittest.TestCase):
         lock = json.loads((Path(__file__).resolve().parents[1] / 'android/cores.lock.json').read_text())
         self.assertIn('armgba', {c['id'] for c in lock['cores']})
 
+    def test_every_core_in_the_real_android_lock_has_a_needs_entry(self):
+        lock = json.loads((Path(__file__).resolve().parents[1] / 'android/cores.lock.json').read_text())
+        ids = sorted(c['id'] for c in lock['cores'])
+        self.assertIn('gba_ds', ids)
+        missing = [cid for cid in ids if cid not in complete.NEEDS]
+        self.assertEqual(missing, [], f'android/cores.lock.json cores missing from NEEDS: {missing}')
+        with tempfile.TemporaryDirectory() as t:
+            apk = self.apk(Path(t) / 'all.apk', ids, complete.PSP, ids)
+            rc, out = run('android', apk, '--lock', Path(__file__).resolve().parents[1] / 'android/cores.lock.json')
+            self.assertEqual(rc, 0, out)
+
 
 class DarkOS(unittest.TestCase):
     def test_own_cores_pass_and_host_psp_is_a_device_check(self):

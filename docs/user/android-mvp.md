@@ -70,9 +70,9 @@ stickers, shelf decorations, Cozy extras, Seasons, the 80s, 90s and 2000s rooms,
 
 ## In a game
 
-**HOME** or Android's **Back** opens the pause menu: **Continue**, **Save** and **Load** (eight slots with pictures),
+**Back** (or **HOME** on controllers that send it) opens the pause menu: **Continue**, **Save** and **Load** (eight slots with pictures),
 **Earlier** (when it has moments), **Disc** (for a game of several discs), **Options**, **Achievements** (when signed in)
-and **Save & quit**. **Save & quit** writes a moment to continue from before it closes (Android's Home saves too), keeping
+and **Save & quit**. On the top-level Home shelf, **Back** opens **Quick settings** (brightness, volume and **All apps**); inside menus and system game lists, **Back** steps back one level just like **B**. **Save & quit** writes a moment to continue from before it closes (Android's Home saves too), keeping
 separate moments even when two games share a file name in different folders, and keeping multi-disc CUE/BIN and M3U games
 under one Continue entry.
 
@@ -162,7 +162,7 @@ own saves; pocket-ui still tracks your play time.
 
 Every system with a built-in core runs inside pocket-ui by default. Settings → Games → **Emulators** lists every console
 with games and what plays it now; **A** on a console opens its **Runs on** page with pocket-ui's own player and the
-emulator apps you have installed (RetroArch, PPSSPP, DuckStation and more). For one game: X on it, **START** (**This
+emulator apps you have installed (RetroArch, PPSSPP, DuckStation, WatermelonDS and more). For one game: X on it, **START** (**This
 game**), then **Runs on**. Uninstalling a chosen app falls back to pocket-ui. External apps use their own pause menus
 (RetroArch needs its matching core installed inside RetroArch), and Continue covers pocket-ui's own player; switch back
 to pocket-ui any time. RetroArch from the Google Play Store opens games only through Android's file picker, not from your
@@ -175,11 +175,32 @@ armGBA by default (mGBA where your app has no armGBA), with **mGBA** to choose; 
 one, newest save slot) came from mGBA keeps mGBA. Each core keeps its own saved moments and the in-game save is shared; a
 game that has moments from the other core says so when it starts.
 
+## Two screens
+
+On a handheld with two screens, such as the AYN Thor or the Retroid Pocket Duo, your shelf stays on the upper screen.
+The lower screen shows the selected game standing on a table: its console, its box and its cartridge or disc, in the
+same room as your shelf. Settings → Screen & sound → **Lower screen** turns it off.
+
+**In pocket-ui's own player** the lower screen goes dark while you play, so nothing glows or distracts you. Press
+**HOME** and it shows your game in its console with a **Continue** button: tap it to jump back in. Your pad stays with
+the game the whole time. With Lower screen off it stays dark. DS games in pocket-ui's player show both DS screens on the
+upper screen.
+
+**Emulator apps on two screens.** When a game starts in another app, pocket-ui clears the lower screen just before the
+app opens, so the app can use it. When you close the game, your shelf and the lower screen come back. Each app has its
+own setting for the second screen, in its own menus:
+
+| App | What to set |
+|---|---|
+| Azahar (3DS) | Layout **Single Screen**, and the secondary display on the **opposite screen**. The main 3DS screen plays above, the touch screen below. |
+| Cemu (Wii U), a build with dual screen support | In a game, open the quick menu and turn on **Show Pad** and **External Pad Screen**. Still experimental. |
+| WatermelonDS (DS) | Choose the preset with the internal screen on top and the external screen at the bottom. pocket-ui itself plays DS games in its own player by default, and you can pick WatermelonDS under **Runs on**. For games not yet scanned in WatermelonDS, it may store saves in its own folder until you pick your DS ROM folder inside WatermelonDS once. |
+
 ## Android extras
 
 > **Optional. pocket-ui works completely without this.**
 
-Android extras lets you make pocket-ui feel even more like a dedicated handheld system. Open it under Settings → System → Advanced → **Android extras**. Nothing changes until you enable a step, and every change can be undone. The top row, **Level**, shows which features are active.
+Android extras lets you make pocket-ui feel even more like a dedicated handheld system. Open it under Settings → System → **Android extras**. Nothing changes until you enable a step, and every change can be undone. The top row, **Level**, shows which features are active.
 
 | Level | What you do | What it gives you | How to undo it |
 |---|---|---|---|
@@ -210,7 +231,7 @@ You need a computer with Android's free Platform-Tools (`adb`) and a USB data ca
    ```
 
    If the command returns with no text, it worked.
-4. In pocket-ui, open Settings → System → Advanced → **Android extras**, highlight **ADB grant** and press **A** (**Check again**). It says **Granted**, and **Level** says **ADB grant**.
+4. In pocket-ui, open Settings → System → **Android extras**, highlight **ADB grant** and press **A** (**Check again**). It says **Granted**, and **Level** says **ADB grant**.
 5. Highlight a switch and press **A** (**Change**) to turn it **On**.
 
 What the switches do, all over Android and not only inside pocket-ui:
@@ -249,7 +270,7 @@ For tinkerers, and not needed: Shizuku covers nearly everything. If your handhel
 
 This row works at every level. It needs no computer and no Shizuku.
 
-1. Open Settings → System → Advanced → **Android extras**, highlight **Pause menu in other emulators** and press **A** (**Accessibility page**).
+1. Open Settings → System → **Android extras**, highlight **Pause menu in other emulators** and press **A** (**Accessibility page**).
 2. Find **pocket-ui pause menu** (often under *Downloaded apps* or *Installed services*), switch it **On** and confirm.
 3. Back in pocket-ui the row says **On**.
 
@@ -257,7 +278,7 @@ On Android 13 and newer the switch can be greyed out for an app installed outsid
 
 Some handhelds (for example Retroid's Android 13) have no **⋮** menu there, so **Allow restricted settings** is missing. This line does the same, from a computer as `adb shell appops set xyz.pocketui.app ACCESS_RESTRICTED_SETTINGS allow`, or without `adb shell` in a Shizuku or root shell. Then turn the service on. An update of pocket-ui through its own update can grey the switch out again; the same line helps then too.
 
-Start a game from the shelf in ARMSX2, NetherSX2, Dolphin, Azahar, PPSSPP, DuckStation, hakuX or RetroArch, then press **HOME** or **SELECT + START**: pocket-ui's pause menu opens over it with **Continue**, **Back to the shelf** (the game keeps running behind it; in Dolphin, Play on the same game brings it back where you left it) and **Emulator's own menu** (where you save and quit; pocket-ui sends Android's Back a moment after its menu closes, so if another window comes in front in that very moment, Back goes there). Games not started by pocket-ui are left alone. While a game you started in NetherSX2, ARMSX2 or DuckStation is in front, the same service also keeps that app in landscape (either way up; a square screen follows the system's turn), so they never come up turned on a handheld whose screen is upright by nature.
+Start a game from the shelf in ARMSX2, NetherSX2, Dolphin, Azahar, PPSSPP, DuckStation, WatermelonDS, hakuX or RetroArch, then press **HOME** or **SELECT + START**: pocket-ui's pause menu opens over it with **Continue**, **Back to the shelf** (the game keeps running behind it; in Dolphin, Play on the same game brings it back where you left it) and **Emulator's own menu** (where you save and quit; pocket-ui sends Android's Back a moment after its menu closes, so if another window comes in front in that very moment, Back goes there). Games not started by pocket-ui are left alone. While a game you started in NetherSX2, ARMSX2 or DuckStation is in front, the same service also keeps that app in landscape (either way up; a square screen follows the system's turn), so they never come up turned on a handheld whose screen is upright by nature.
 
 **Save and load from the menu** (with Shizuku or root, Android 13 and newer): the menu also has **Save state** and **Load
 state**. pocket-ui presses the emulator's save key (**F2**) or load key (**F4**) for you. RetroArch knows these keys from

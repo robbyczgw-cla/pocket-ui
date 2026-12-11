@@ -4,11 +4,12 @@ import gzip,hashlib,io,json,os,platform,re,shutil,subprocess,tarfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 os.chdir(ROOT)
-lock=json.loads((ROOT/'android/cores.lock.json').read_text())
+all_lock=json.loads((ROOT/'android/cores.lock.json').read_text())
+lock=all_lock
 selected=set(os.environ.get('ANDROID_CORES','').split())
 if selected:
-    assert selected<={c['id']for c in lock['cores']},'Unknown requested core'
-    lock={**lock,'cores':[c for c in lock['cores']if c['id']in selected]}
+    assert selected<={c['id']for c in all_lock['cores']},'Unknown requested core'
+    lock={**all_lock,'cores':[c for c in all_lock['cores']if c['id']in selected]}
 sdk=Path(os.environ.get('ANDROID_HOME',str(Path.home()/'Library/Android/sdk')))
 ndk=Path(os.environ.get('ANDROID_NDK_HOME',str(sdk/'ndk'/lock['ndk'])))
 host='darwin-x86_64'if platform.system()=='Darwin'else'linux-x86_64'
@@ -96,6 +97,36 @@ for core in lock['cores']:
         build=out/'build'/cid
         run(['cmake','-S',src,'-B',build,'-G','Ninja',f'-DCMAKE_TOOLCHAIN_FILE={ndk}/build/cmake/android.toolchain.cmake','-DANDROID_ABI=arm64-v8a',f'-DANDROID_PLATFORM=android-{lock["api"]}','-DCMAKE_BUILD_TYPE=Release','-DANDROID_STL=c++_static',f'-DCMAKE_C_FLAGS={prefix}',f'-DCMAKE_CXX_FLAGS={prefix}','-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',f'-DCMAKE_SHARED_LINKER_FLAGS={PAGE}',f'-DCMAKE_MODULE_LINKER_FLAGS={PAGE}',*['-D'+v for v in core['options']]])
         run(['cmake','--build',build,'--target',core['target'],'--parallel',jobs]);binary=build/core['binary']
+    elif core['builder']=='gba_ds':
+        # GBA DS links a position-independent static libmgba (patched with third_party/mgba-patches) and builds its
+        # libretro core via Makefile (`make core`). Default Unix Makefiles generator produces flags.make for Makefile.
+        build=out/'build'/cid;build.mkdir(parents=True,exist_ok=True)
+        mgba_dep=core['fetch_dependencies']['mgba']
+        mgba_src=build/'_deps'/'mgba-src';mgba_src.mkdir(parents=True,exist_ok=True)
+        if not(mgba_src/'.git').exists():run(['git','init','-q',mgba_src])
+        mrev=mgba_dep['revision']
+        if subprocess.run(['git','-C',str(mgba_src),'cat-file','-e',mrev+'^{commit}'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
+            run(['git','-C',mgba_src,'fetch','--depth','1',mgba_dep['source']+'.git',mrev])
+        pdir=src/'third_party/mgba-patches'
+        patch_names=(pdir/'series').read_text().split()
+        want_stamp=hashlib.sha256((mrev+'\n'+'\n'.join(patch_names)+'\n').encode()+b''.join((pdir/p).read_bytes()for p in patch_names)).hexdigest()
+        stamp=build/'mgba-patches.stamp'
+        head=subprocess.run(['git','-C',str(mgba_src),'rev-parse','HEAD'],capture_output=True,text=True).stdout.strip()
+        if head!=mrev or not stamp.is_file() or stamp.read_text().strip()!=want_stamp:
+            run(['git','-C',mgba_src,'checkout','--detach','-f','-q',mrev])
+            for pname in patch_names:
+                run(['git','-C',mgba_src,'apply',pdir/pname])
+            stamp.write_text(want_stamp+'\n')
+        mgba_build=build/'mgba'
+        cpu='-march=armv8-a -mtune=cortex-a55'
+        run(['cmake','-S',mgba_src,'-B',mgba_build,f'-DCMAKE_TOOLCHAIN_FILE={ndk}/build/cmake/android.toolchain.cmake','-DANDROID_ABI=arm64-v8a',f'-DANDROID_PLATFORM=android-{lock["api"]}','-DCMAKE_BUILD_TYPE=Release','-DANDROID_STL=c++_static',f'-DCMAKE_C_FLAGS={prefix} {cpu}',f'-DCMAKE_CXX_FLAGS={prefix} {cpu}','-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',*['-D'+v for v in core['options']]])
+        run(['cmake','--build',mgba_build,'--target','mgba','zlibstatic','--parallel',jobs])
+        binary=build/core['binary']
+        if binary.exists():
+            aligns=load_alignments(binary)
+            if not aligns or min(aligns)<16384:binary.unlink()
+        cc=tools/f'aarch64-linux-android{lock["api"]}-clang'
+        run(['make','-C',src,'-j'+jobs,'core','CC='+str(cc),'OPTFLAGS=-O2 '+prefix,'CORE_CPU='+cpu,'CORE_LDFLAGS=-shared -Wl,--version-script=src/libretro.T -Wl,--no-undefined -Wl,--exclude-libs,ALL '+PAGE,'CORE_LIBS=-lm','OUT='+str(build),'MGBA_SRC='+str(mgba_src),'MGBA_PIC='+str(mgba_build),'MGBA_BUILD='+str(mgba_build),'CORE_NAME='+core['binary']])
     else:
         build=src/core.get('directory','.')
         binary=build/core['binary']
@@ -155,5 +186,11 @@ for core in lock['cores']:
         assert assets,'Missing PPSSPP system assets'
         system_assets={'system_assets':assets}
     manifest.append({**core,'sha256':sha(dest),'bytes':dest.stat().st_size,'notices':notices,'evidence':evidence,**source_evidence,**system_assets})
-(out/'manifest.json').write_text(json.dumps({**{k:lock[k]for k in ['format','abi','api','ndk']},'cores':manifest},indent=2)+'\n')
-print('Built '+', '.join(c['id']for c in manifest))
+built_ids=[c['id']for c in manifest]
+if selected and (out/'manifest.json').exists():
+    old=json.loads((out/'manifest.json').read_text()).get('cores',[])
+    by_id={c['id']:c for c in old}
+    for c in manifest:by_id[c['id']]=c
+    manifest=[by_id[c['id']]for c in all_lock['cores']if c['id']in by_id]
+(out/'manifest.json').write_text(json.dumps({**{k:all_lock[k]for k in ['format','abi','api','ndk']},'cores':manifest},indent=2)+'\n')
+print('Built '+', '.join(built_ids))

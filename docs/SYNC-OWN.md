@@ -7,7 +7,7 @@ with a computer and gets no new features.
 
 Status: **the core, the connection, the page and the automatic syncs** (`src/pocket_sync.rs`,
 `src/pocket_sync/net.rs`, `src/pocket_sync_page.rs`, `src/app_pocket_sync.rs`; tests in `src/pocket_sync/tests.rs`,
-`tests/sim.rs` and `net_tests.rs` below it). Settings → Connections → Pocket Sync switches the service on, pairs with a
+`tests/sim.rs` and `net_tests.rs` below it). Settings → System → Pocket Sync switches the service on, pairs with a
 code and syncs a paired Pocket on A. After every game this Pocket syncs with every paired Pocket (it gives what it
 saved), and when its service starts or it wakes from sleep it does the same (it fetches what others saved); one line
 on the shelf tells what came and, after a game, where it went, with the game's name (`pocket_sync_page::shelf_line`).

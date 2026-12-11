@@ -26,6 +26,7 @@ final class EmulatorKeys {
         "org.dolphinemu.dolphinemu", "org.ppsspp.ppsspp", "org.ppsspp.ppssppgold",
         "com.github.stenzek.duckstation", "org.azahar_emu.azahar", "io.github.lime3ds.android",
         "com.dsemu.drastic", "com.rfandango.haku_x", "info.cemu.cemu", "info.cemu.Cemu",
+        "me.magnum.melondualds", "me.magnum.melondualds.nightly", "me.magnum.melondualds.playstore",
     };
 
     final String save, load;

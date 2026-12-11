@@ -28,10 +28,14 @@ over a pocket-core game it sends `osd Name|value|fraction|centred` into pocket-c
 (`src/overlay.rs`) draws the same pill as a texture. RetroArch and standalone emulators use ROCKNIX feedback. With no game of its own running, pocket-ui still offers the line to pocket-core's FIFO: a
 pocket-core it doesn't know of (started over SSH) covers the shelf, and the FIFO refuses at once when nobody reads
 it. A line a known pocket-core game didn't take is logged once (`osd: pocket-core didn't take …`).
-ROCKNIX's `input_sense` sends the volume percentage on key release via `mako-notify`. The configuration block
-in `/storage/.config/mako/config` hides that notification where pocket-ui draws its own OSD. On ROCKNIX H700
-during gameplay, a second mode allows just the stock volume notification and shows it for one second in a compact
-box. Other ROCKNIX devices keep the stock notifications in standalone games. The daemon keeps its modes across
+ROCKNIX's `input_sense` sends the volume percentage on key release via `mako-notify` (`Volume: N%`), and the
+brightness after HOME + Vol (`Brightness: N%`). The configuration block in `/storage/.config/mako/config` hides both
+notifications where pocket-ui draws its own OSD: on the shelf and over every pocket-core game, so volume and
+brightness always come as the same pill there. On ROCKNIX H700 the volume level for that pill comes from the
+hardware-volume worker, which reads the sink after every key anyway (`h700_volume::key_activity_shown`); without a
+running worker the key is watched as on other devices. A standalone game's window can't carry the pill: on ROCKNIX
+H700 a second mode lets just those two stock notifications through, both in the same compact box for one second.
+Other ROCKNIX devices keep the stock notifications in standalone games. The daemon keeps its modes across
 configuration reloads. `deploy/package/uninstall.sh` removes the block and both modes.
 A volume key also ends a HOME tap in a game: HOME + Vol (ROCKNIX's brightness) used to open the pause menu when
 HOME was let go.
@@ -235,7 +239,10 @@ device probe), `src/app_quick_profiles.rs` (the App's side).
 Pairing controllers (user side: docs/user/bluetooth.md). `src/bluetooth.rs` (parsing, plain-language
 errors, the `Bluetooth` seam with `Bluetoothctl` and `MockBluetooth`, `pair_trust_connect`), `src/bluetooth_page.rs`
 (the page as a state machine: `press` returns an `Action`, threads answer with an `Event`; no I/O, all tested),
-`src/app_bluetooth.rs` (worker threads, poller, painting, `--snapshot bluetooth[:off|:empty|:search|:found|:pairing|:connected|:error|:forget]`).
+`src/app_bluetooth.rs` (worker threads, poller, painting, `--snapshot bluetooth[:off|:empty|:search|:found|:pairing|:connected|:error|:forget|:audio|:audio-off]`),
+`src/bt_latency.rs` (Low latency per headphone: the A2DP profile pick, `<data>/bluetooth-audio.json`, the `Profiles`
+seam with `Pactl` and `MockProfiles`, the reconnect `Watcher`; details in HOST.md "Bluetooth audio"). The Low latency
+row exists only where `pactl` is found and the Bluetooth is ROCKNIX's (not the Brick's BlueALSA).
 
 When Bluetooth is on and the device list is empty, the details area says "No devices found" and explains pairing
 mode and Search for devices. Errors, switching and an active search keep their own messages. The `bluetooth:empty`

@@ -94,6 +94,13 @@ there finishes without taking a level (the one the page opened on is lit), and t
 Tests: `update_tour::tests` (pages, A changes nothing, Left/Right, never empty) and `tests/onboarding_share.rs` (every
 first-start and tour page fills the screen on every screen size, measured on the picture).
 
+**Mandatory release rule (`X.Y.0` releases):** every minor or major release (`0.10.0`, `0.11.0`, `1.0.0`, ...) MUST
+carry update-tour entries in `features::FEATURES` with `since: "X.Y.0"` that are visible on **both Linux and Android**
+(accounting for `device::ANDROID_HIDES`), with complete translations across all 9 languages in `assets/i18n/*.tsv`.
+Two automated guards enforce this on every run so a minor release can never ship without an update tour again:
+- `features::tests::every_minor_or_major_release_has_update_tour_entries` (`features::check_release_has_tour` against `CARGO_PKG_VERSION`), and
+- `doc_checks::every_minor_release_in_changelog_has_update_tour_entries` (against every `## [X.Y.0]` section in `CHANGELOG.md`).
+
 **Asked elsewhere, notes, builds** (0.8.0). A switch the first start asks on a step of its own (ScreenScraper under Box art,
 Order on the look step) is in `features::FIRST_START_ASKS`: "Choose for yourself" leaves it out, and the setup's copy of
 the switches never overwrites what those steps set (`App` takes `take_tour` with the App's own values for them). A card
@@ -104,8 +111,8 @@ feature is not in the build (ScreenScraper without pocket-ui's developer id, `sc
 
 **Real box pictures picker** (0.8.0, owner 27.11.2026). In "New in this version" the ScreenScraper card is no On/Off/Later
 card: `Cards::picker` paints the four kinds (`screenscraper::PICTURE_NAMES`, the rows under ScreenScraper in Settings) as
-rows with a tick box on the left and the chosen kind's real example on the right (`features::SAMPLES`, `assets/ss-samples/`, Tobu Tobu
-Girl's CC BY 4.0 print art, credited under the picture with `SAMPLE_CREDIT`; sources in `assets/ss-samples/SOURCES.md`).
+rows with a tick box on the left and the chosen kind's real example on the right (`features::SAMPLES`, `assets/screenscraper-samples/`, Tobu Tobu
+Girl's CC BY 4.0 print art, credited under the picture with `SAMPLE_CREDIT`; sources in `assets/screenscraper-samples/SOURCES.md`).
 The ticks start at `Switches::screenscraper_show` (`screenscraper::Show::default` on a device that never changed them). A
 flips the chosen kind in `Cards::picks` only; START takes them into `Switches` with ScreenScraper On (`Out::Changed`, nothing
 ticked: stays off); B puts the card off like Later and goes to the next card. `App::adopt_switches` sets the kinds before

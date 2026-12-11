@@ -1885,10 +1885,10 @@ fn auto_bases(states_dir: &Path, system: &str, rom_stem: &str) -> Vec<PathBuf> {
             bases.push(dsperate);
         }
     }
-    // armGBA's moments are apart from the other Game Boy cores' (`armgba::state_base`): a restored save parks them too.
+    // armGBA's and GBA DS's moments are apart from the other Game Boy cores' (`armgba::bases`): a restored save parks them too.
     #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
     if crate::armgba::is_system(system) {
-        bases.push(crate::armgba::state_base(&base, crate::armgba::CORE));
+        bases.extend(crate::armgba::bases(system, &base).into_iter().skip(1));
     }
     bases
 }

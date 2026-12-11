@@ -158,16 +158,18 @@ H700_DDR3_IMG_SHA256=6089cd9a5aacf7b36a6c438ca73be76be90193060c1254b030448435b5f
 H700_DDR3_LOADER_MD5=ca112618836167777a47d2fde901e258
 H700_DDR3_EXTLINUX_MD5=56f3b5ff7f6fd26d8a3a915fa68a0570
 # Models: "<image name> <dtb in device_trees/ without .dtb> <md5 of that dtb> <model string in the tree>".
-# The panel variants (rg35xx-plus-r6, rg35xx-sp-v2: image names, the trees are ...-rev6-panel and ...-v2-panel) are newer screen revisions with their own tree, and
+# The panel variants (rg35xx-plus-r6, rg35xx-sp-v2, rg40xx-v-v2: image names, the trees are ...-rev6-panel and ...-v2-panel) are newer screen revisions with their own tree, and
 # their model string is the plain model's (rg34xx-sp-v2: the RG34XX-SP's v2 panel tree, same "Anbernic RG34XX-SP"). The other
 # models are untested expectations (same image, same U-Boot, their own tree); the md5s are those of ROCKNIX 20261001's
-# device_trees/. The remaining panel trees (rg35xx-2024-rev6-panel, rg35xx-h-rev6-panel, rg40xx-h-v2-panel, rg40xx-v-v2-panel)
+# device_trees/. The remaining panel trees (rg35xx-2024-rev6-panel, rg35xx-h-rev6-panel, rg40xx-h-v2-panel)
 # are not built yet. ROCKNIX's config.xml lists every tree under both DDR4 and DDR3 and names no model; its only DDR3 file is an
 # overlay named for the RG35XX 2024 (it only sets reg_dcdc3, the RAM rail, to 1.2 V, so it fits every H700 tree). A line with
 # "ddr3" as its fifth field is the same model on the DDR3 image: rg40xx-h-ddr3 (the 0.2.0 download for RG40XX H units that stay
 # black on the plain card); rg34xx-sp-v2-ddr3 for the 2026 RG34XX-SP batch (Metallic Blue: LPDDR3 and the v2 screen, a player's
-# report of 2026-11-14); rg-sp-ddr3, because a measured RG-SP is LPDDR3 (vdd-dram 1.2 V, stock boot0 dram_type 7). See
-# docs/SD-IMAGE.md "RAM type".
+# report of 2026-11-14); rg-sp-ddr3, because a measured RG-SP is LPDDR3 (vdd-dram 1.2 V, stock boot0 dram_type 7);
+# rg35xx-sp-ddr3 for RG35XX SP units that stay dark on the plain card (no picture at all); rg35xx-sp-v2-ddr3 for the August 2026
+# RG35XX SP batch (DDR3 and the v2 screen, a player's report of 2026-12-09); rgcubexx-ddr3 for RG CubeXX units that stay dark
+# on the plain card (no picture at all). See docs/SD-IMAGE.md "RAM type".
 H700_MODELS="
 rg35xx-plus sun50i-h700-anbernic-rg35xx-plus 7772960532233e284871ede57ba50426 Anbernic_RG35XX_Plus
 rg35xx-sp sun50i-h700-anbernic-rg35xx-sp 954098e16c57c69095a5db14822e4720 Anbernic_RG35XX_SP
@@ -187,6 +189,10 @@ rg40xx-h-ddr3 sun50i-h700-anbernic-rg40xx-h 7a4be234d2fa4e041844c18d94381296 Anb
 rg34xx-sp-v2 sun50i-h700-anbernic-rg34xx-sp-v2-panel 08ef914a4c716121b98b3bb9991323f8 Anbernic_RG34XX-SP
 rg34xx-sp-v2-ddr3 sun50i-h700-anbernic-rg34xx-sp-v2-panel 08ef914a4c716121b98b3bb9991323f8 Anbernic_RG34XX-SP ddr3
 rg-sp-ddr3 sun50i-h700-anbernic-rg-sp e7e56ee3dc6675ab5d967ce6766d4756 Anbernic_RG-SP ddr3
+rg35xx-sp-ddr3 sun50i-h700-anbernic-rg35xx-sp 954098e16c57c69095a5db14822e4720 Anbernic_RG35XX_SP ddr3
+rg40xx-v-v2 sun50i-h700-anbernic-rg40xx-v-v2-panel f6e157be6461e879bd766a69227d7c67 Anbernic_RG40XX_V
+rg35xx-sp-v2-ddr3 sun50i-h700-anbernic-rg35xx-sp-v2-panel aa22183a17906b56545d0f0127118198 Anbernic_RG35XX_SP ddr3
+rgcubexx-ddr3 sun50i-h700-anbernic-rgcubexx 7487cada10ee1c8516d9391386d25522 Anbernic_RG_CubeXX ddr3
 "
 # SYSTEM on an H700 card: ROCKNIX's, repacked without the files below (same reasons as the SM8250 list above; the
 # AYN/Mangmi firmware and rocknix_abl do not exist in the H700 SYSTEM). Everything else is unchanged.
@@ -326,6 +332,12 @@ for pu_rk in "${ROOT:-/nonexistent}/scripts/image/pins-rk3566.sh" /repo/scripts/
   if [ -f "$pu_rk" ]; then . "$pu_rk"; break; fi
 done
 unset pu_rk
+# The RK3566A family (MiniLoong Pocket 1 on AURKNIX, a ROCKNIX fork) likewise in scripts/image/pins-rk3566a.sh.
+# Independent of ROCKNIX's RK3566 family above, so ROCKNIX families stay unchanged.
+for pu_rk in "${ROOT:-/nonexistent}/scripts/image/pins-rk3566a.sh" /repo/scripts/image/pins-rk3566a.sh scripts/image/pins-rk3566a.sh; do
+  if [ -f "$pu_rk" ]; then . "$pu_rk"; break; fi
+done
+unset pu_rk
 # The RK3326 family (Game Console R36S, a beta card) likewise in scripts/image/pins-rk3326.sh.
 for pu_rk in "${ROOT:-/nonexistent}/scripts/image/pins-rk3326.sh" /repo/scripts/image/pins-rk3326.sh scripts/image/pins-rk3326.sh; do
   if [ -f "$pu_rk" ]; then . "$pu_rk"; break; fi
@@ -394,12 +406,14 @@ image_hostname() {
 }
 
 family_pins() {
-  for v in IMG URL GZ_SHA256 IMG_SHA256 KERNEL_MD5 SYSTEM_MD5 MODELS SYSTEM_REMOVE SYSTEM_ZIP_REMOVE POCKET_SYSTEM_MD5 FW_SHARED; do
+  for v in IMG URL GZ_SHA256 IMG_SHA256 KERNEL_MD5 SYSTEM_MD5 MODELS SYSTEM_REMOVE SYSTEM_ZIP_REMOVE SYSTEM_DEFAULTS POCKET_SYSTEM_MD5 FW_SHARED TABLE BOOT_LABEL APPEND FAT_DROP FAT_KEEP LOADER_MD5 EXTLINUX_MD5 DEFAULT_FDT; do
     eval "FAM_$v=\${${1}_$v:-}"
   done
-  # A family on another ROCKNIX release (RK3566) names its own tag, commit and licence count; the others use the ones above.
+  # A family on another ROCKNIX/AURKNIX release (RK3566, RK3566A, RK3326, RK3576, SM4450) names its own tag, commit and licence count; the others use the ones above.
   eval "ROCKNIX_TAG=\${${1}_TAG:-$ROCKNIX_BASE_TAG} ROCKNIX_COMMIT=\${${1}_COMMIT:-$ROCKNIX_BASE_COMMIT}"
   eval "ROCKNIX_LICENSE_FILES=\${${1}_LICENSE_FILES:-$ROCKNIX_BASE_LICENSE_FILES}"
+  # The repository the tag is in (ROCKNIX's; AURKNIX's for RK3566A).
+  eval "ROCKNIX_REPO=\${${1}_REPO:-ROCKNIX/distribution}"
 }
 ROCKNIX_BASE_TAG=$ROCKNIX_TAG
 ROCKNIX_BASE_COMMIT=$ROCKNIX_COMMIT

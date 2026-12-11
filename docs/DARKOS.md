@@ -30,20 +30,26 @@ tree's labels say.
 | RG353V | Anbernic RG353V/VS | RK3566 | 640×480 | runs |
 | RK2023 | Powkiddy RK2023 | RK3566 | 640×480 | runs (its hotkey is R3) |
 | RG503 | Anbernic RG503 | RK3566 | 960×544 | refused: no layout check |
-| RGB30 | Powkiddy RGB30 | RK3566 | 720×720 | refused (the CubeXX's 720×720 is `not_yet` too) |
+| RGB30 | Powkiddy RGB30 | RK3566 | 720×720 | beta: laid out as on the CubeXX ([below](#square-panels-720720)); HOME is R3 |
 | RGB20PRO | Powkiddy RGB20 Pro | RK3566 | 1024×768 | refused: no layout check |
 | MINILOONG | MiniLoong Pocket 1 | RK3566 | 720×960, turned | beta: pocket-fb turns it to 960×720 ([below](#turned-panels-miniloong-pocket-1)) |
 | RG351MP | Anbernic RG351MP | RK3326 | 640×480 | runs |
 | G350 | BatleXP G350 | RK3326 | 640×480 | runs |
 | A10MINI | A10 Mini | RK3326 | 640×480 | runs |
 | RGB10 | Powkiddy RGB10 (ODROID-GO Advance) | RK3326 | 320×480, turned | refused |
-| (device tree `model`, see below) | R36S, R36XX, R36H and their clones | RK3326 | 640×480 | runs as `darkos-r36s`; the 720×720 Plus, Max and Ultra are refused by the screen check |
+| (device tree `model`, see below) | R36S, R36XX, R36H and their clones | RK3326 | 640×480 | runs as `darkos-r36s` |
+| R36SPLUS, R36MAX, R36ULTRA (or `model`) | R36S Plus, R36 Max, R36 Ultra | RK3326 | 720×720 | beta as `darkos-r36splus`, `darkos-r36max`, `darkos-r36ultra` ([below](#square-panels-720720)) |
+| any other | an unknown board | | 640×480 or 720×720 | `darkos-generic`, or `darkos-generic-720` (beta) on a square screen |
 
 There is no official R36S image: the R36S family runs community builds of dArkOS (southoz's dArkOSRE-R36, ArkOS4Clone). They
 keep dArkOS's layout (EmulationStation, `ports`, ogage, the `GO-Super Gamepad` of the ODROID-GO3 trees) but set the device
 tree's `model` per board and panel (`R36S-V21 2024-12-18 2551`, `HL-R36H-V20 2024-05-18`, `G80CA-MB V1.2-20250422 Panel 8`,
 `Y3506_V04_20250529 2548`). start.sh takes `R36*`, `HL-R36H*`, `GR36S*`, `G80C*` and `Y3506*` as `R36S` (whatever `.DEVICE`
-holds); any other 640×480 board starts as `darkos-generic`. The R36S's FN/Menu button (BTN_TRIGGER_HAPPY5, 708; dArkOSRE-R36's
+holds). The square ones name themselves at the end of `model` (dArkOSRE-R36's board list: `R36S Plus-V20 2025-03-18 2551`,
+`R36S-V12 2023-08-18 R36 MAX`, `GR36S-MB V1.4-2025-07-30 R36 Ultra`): "Ultra", "Max" or "Plus" picks their row, and a
+`.DEVICE` that already says `R36SPLUS`, `R36PLUS`, `R36MAX` or `R36ULTRA` stays. The screen has the last word for the family
+and for unknown boards: a 640×480 screen runs as `darkos-r36s` (or `darkos-generic`), a 720×720 one whose name says neither
+square model runs as `darkos-generic-720`. Any other board starts as `darkos-generic` at 640×480. The R36S's FN/Menu button (BTN_TRIGGER_HAPPY5, 708; dArkOSRE-R36's
 RetroArch `input_menu_toggle_btn = "16"`) is HOME like R3. Not checked on a device.
 
 ## How it runs
@@ -51,8 +57,8 @@ RetroArch `input_menu_toggle_btn = "16"`) is HOME like R3. Not checked on a devi
 `deploy/darkos/pocket-ui.sh` is the entry in Ports; it runs `pocket-ui/start.sh` as root (ark's sudo). start.sh:
 
 1. checks the programs, `/dev/fb0` and the board: dArkOS's `.DEVICE` name, else the device tree's `model`, against the table
-   above (`src/darkos.rs` has the same rows, a test holds the two together). A refused board or a screen that is not
-   640×480 (the MiniLoong's: its own 720×960) gets a message on the screen and EmulationStation comes back (see "When it cannot start" below). It sets `POCKETUI_HOST=darkos`,
+   above (`src/darkos.rs` has the same rows, a test holds the two together). A refused board or a screen that is not the
+   board's (640×480 or 720×720; the MiniLoong's: its own 720×960) gets a message on the screen and EmulationStation comes back (see "When it cannot start" below). It sets `POCKETUI_HOST=darkos`,
    `POCKETUI_DEVICE=darkos-<board>`;
 2. continues in a mount namespace of its own (`unshare -m`, private): a tmpfs view in `/tmp/pocket-ui-darkos/view` with the
    system's folders bound in (`/roms`, and the port's own folder at its own path when it sits on a second card, `/roms2`),
@@ -93,6 +99,26 @@ L3 only), Vol± on `gpio-keys-vol`, power on `rk805 pwrkey`, the rk817 codec beh
 rg353v keys (F + D-pad brightness and volume). Its aw20036 RGB lights stay dArkOS's. Not checked on a device: the
 direction of the turn on a real panel, the frame time of the 3:4 reduction on the RK3566, and HDMI (dArkOS puts fbcon
 back to 0 there; fb0 is then the HDMI mode and start.sh refuses the size).
+
+### Square panels (720×720)
+
+The Powkiddy RGB30 (RK3566, the RK2023's controls) and the R36S Plus, R36 Max and R36 Ultra (RK3326, the R36S's
+`GO-Super Gamepad`) have a 720×720 panel; an unknown board with one runs as `darkos-generic-720`. They run as a beta
+(`darkos::BETA_SCREENS`): the layout is checked at 720×720, nothing has run on one of these boards yet. pocket-ui lays the
+square out as 1440×1440 and halves it (`scaled_layout::logical_size`, the cheap 2:1 reduction, painted natively where a
+page can), with the square's larger pages (`type_scale::square_720`, `SQUARE_PAGE`), exactly as on the RG CubeXX.
+`tests/rgrotate_size.rs` renders them as the port runs them (`POCKETUI_HOST=darkos`): the selected Settings row as tall as
+the CubeXX's, and no string running into another or off its page in Normal and Large, dark and light, English and German.
+The game's picture and the pieces over it (`soft_screen`, `soft_hud`) take any screen size; the level bar is narrower than
+its 680 pixels plus margins there, so it is drawn reduced 2:1, as on 640×480.
+
+A square screen's virtual size alone cannot tell 720×720 from a 720×960 panel, so start.sh passes `--panel 720x720` and
+pocket-fb stops with the reason on any other size, as for a turned panel. The RGB30 has no F key: R3 is HOME there
+(`pad::linux::home_for`, `device::pause_key_for`), which is dArkOS's own hotkey on the RK2023's controls. On the square R36
+models FN (708) and R3 (707) are HOME as on the R36S; the hints say HOME there until a device shows which key the case
+has. RetroArch's HOME shortcuts on the RGB30 stay dArkOS's: its `retrogame_joypad` has no BTN_MODE, so no session file is
+written (`ra_hotkeys::darkos_home_codes`). Not checked on a device: the panel's mode, the frame time of the 2:1 reduction on
+the RK3326, and the keys.
 
 **The screen.** EmulationStation-fcamod hides itself before it runs a port (`HideWindow`, true on Linux): `SDL_Quit` closes
 its KMS device, then it waits in `system()` and opens it again when the port ends. Nobody stops EmulationStation.
@@ -300,7 +326,7 @@ exFAT driver). The cards are mounted the way dArkOS mounts them (`umask=0000,ioc
 
 `container-test.sh turned` starts the port as the MiniLoong Pocket 1 (its `.DEVICE`, `model` and compatible, a 720×960
 screen file): start.sh takes the board and logs the turn, pocket-fb turns the panel, the welcome page turned back has its
-hint bar at the bottom right, a GBA game starts on pocket-core and Save & quit comes back, the end is clean, and the RGB30
+hint bar at the bottom right, a GBA game starts on pocket-core and Save & quit comes back, the end is clean, and the RG503
 is still refused.
 
 `container-test.sh pad` (a virtual `retrogame_joypad` from `vpad.py`, evdev codes pressed on the welcome screen) checks the face buttons with the standard layout (no system file is read); `container-test.sh ui` checks Back to EmulationStation from Settings and from the quick settings (clean end, no
@@ -338,7 +364,7 @@ the real console (the container checks the bytes written to tty1 and their layou
 ## Not done in the prototype
 
 Nothing has run on a real RK3566 or RK3326 yet. The GPU (Mali's GBM/KMS), Wi-Fi, Bluetooth, updates, HDMI and the screens
-other than 640×480 and the MiniLoong's turned 960×720 are out. The virtual power test covers input ownership and saving, not real suspend/wake or PMIC timing. What was checked
+other than 640×480, 720×720 and the MiniLoong's turned 960×720 are out. The virtual power test covers input ownership and saving, not real suspend/wake or PMIC timing. What was checked
 where, and the tester's steps: the maintainer's prototype notes (outside the repository).
 
 ## test-5: signed port updates

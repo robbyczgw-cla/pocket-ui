@@ -270,6 +270,84 @@ fn the_cards_clock_answers_the_time_page() {
     unsafe { std::env::remove_var("POCKETUI_HW_ROOT") }
 }
 
+/// Selecting a time zone on the Brick standalone card through `AutoHw::detect()` must write the card's
+/// timezone file and survive both an in-place pocket-ui restart and a fresh boot instead of falling back
+/// to the firmware default (Asia/Shanghai).
+#[test]
+fn brick_timezone_persists_through_autohw_and_restarts() {
+    let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    use pocket_ui::system_ctl::AutoHw;
+
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let hw = d.join("hwroot");
+    let zones = d.join("zoneinfo");
+    for z in ["Asia/Shanghai", "Europe/Berlin", "America/New_York", "UTC"] {
+        let f = zones.join(z);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, b"TZif2 fake").unwrap();
+    }
+    let storage_cfg = d.join("storage/.config/pocket-ui");
+    std::fs::create_dir_all(&storage_cfg).unwrap();
+    std::fs::create_dir_all(hw.join("usr/share")).unwrap();
+    std::fs::create_dir_all(hw.join("etc")).unwrap();
+    std::fs::create_dir_all(hw.join("storage")).unwrap();
+    std::fs::create_dir_all(hw.join("run/systemd/system")).unwrap();
+    symlink(&zones, hw.join("usr/share/zoneinfo")).unwrap();
+    symlink("../usr/share/zoneinfo/Asia/Shanghai", hw.join("etc/localtime")).unwrap();
+    symlink(d.join("storage/.config"), hw.join("storage/.config")).unwrap();
+
+    let old_root = std::env::var_os("POCKETUI_HW_ROOT");
+    let old_mock = std::env::var_os("POCKETUI_MOCK");
+    let old_tz = std::env::var_os("TZ");
+    // SAFETY: ENV mutex serialises environment mutations in this test binary.
+    unsafe {
+        std::env::set_var("POCKETUI_HW_ROOT", &hw);
+        std::env::remove_var("POCKETUI_MOCK");
+        std::env::set_var("TZ", zones.join("Asia/Shanghai"));
+    }
+
+    let first = AutoHw::detect();
+    assert!(first.caps.time, "Brick hwroot with card zoneinfo must enable real time handling");
+    assert_eq!(first.timezone().as_deref(), Some("Asia/Shanghai"));
+    assert!(!first.timezone_chosen(), "firmware default is not a player choice yet");
+
+    first.set_timezone("Europe/Berlin").expect("Brick AutoHw must persist the chosen zone");
+    assert_eq!(first.timezone().as_deref(), Some("Europe/Berlin"));
+    assert!(first.timezone_chosen());
+    assert_eq!(std::fs::read_to_string(storage_cfg.join("timezone")).unwrap().trim(), "Europe/Berlin");
+    assert_eq!(
+        std::env::var_os("TZ").map(std::path::PathBuf::from),
+        Some(std::fs::canonicalize(zones.join("Europe/Berlin")).unwrap())
+    );
+
+    // Simulate an in-place restart where the launcher environment still carries the boot-time TZ.
+    unsafe { std::env::set_var("TZ", zones.join("Asia/Shanghai")) };
+    let restarted = AutoHw::detect();
+    assert!(restarted.caps.time);
+    assert_eq!(restarted.timezone().as_deref(), Some("Europe/Berlin"));
+    assert_eq!(
+        std::env::var_os("TZ").map(std::path::PathBuf::from),
+        Some(std::fs::canonicalize(zones.join("Europe/Berlin")).unwrap()),
+        "startup must align process TZ with the saved Brick zone"
+    );
+
+    unsafe {
+        match old_root {
+            Some(v) => std::env::set_var("POCKETUI_HW_ROOT", v),
+            None => std::env::remove_var("POCKETUI_HW_ROOT"),
+        }
+        match old_mock {
+            Some(v) => std::env::set_var("POCKETUI_MOCK", v),
+            None => std::env::remove_var("POCKETUI_MOCK"),
+        }
+        match old_tz {
+            Some(v) => std::env::set_var("TZ", v),
+            None => std::env::remove_var("TZ"),
+        }
+    }
+}
+
 /// What the `nmcli` stand-in prints must be what pocket-ui's own parsers read (`wifi::parse_*`), checked with a fake `wpa_cli`
 /// that prints the real one's formats.
 #[test]

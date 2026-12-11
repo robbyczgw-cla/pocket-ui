@@ -192,11 +192,31 @@ pub fn toggle_hidden(hidden: &mut Vec<String>, id: &str, with_games: &[&str]) ->
     Toggle::Hidden
 }
 
+/// The key label shown for Quick settings on Home: `"BACK"` on Android handhelds (where Android intercepts the
+/// physical Home key), `"HOME"` on Android TV (Guide key / remote sheet) and on Linux handhelds.
+pub fn quick_settings_key_in(android: bool, tv: bool) -> &'static str {
+    if android && !tv { "BACK" } else { "HOME" }
+}
+
+/// [`quick_settings_key_in`] for the active platform.
+pub fn quick_settings_key() -> &'static str {
+    #[cfg(target_os = "android")]
+    let android = true;
+    #[cfg(not(target_os = "android"))]
+    let android = crate::device::android_profile();
+    quick_settings_key_in(android, crate::tv_mode::on())
+}
+
 /// The key hints of the bottom bar as (key, label); `home` is false in a system's list and in Favourites.
 /// `system_page`: the selected system has a console page (`consoles::for_system`).
 /// For a smart shelf or sticker, `starred` says whether it is pinned to Home. `search`: SELECT opens the search here (there
 /// are games to find); without it SELECT opens Recent games. The bar ranks them with `kit::SHELF_LEAD`.
 pub fn hints(selected: Option<Item>, home: bool, starred: bool, system_page: bool, search: bool) -> Vec<(&'static str, &'static str)> {
+    hints_with_quick_key(selected, home, starred, system_page, search, quick_settings_key())
+}
+
+/// [`hints`] with an explicit Quick settings key label (for platform-matrix tests).
+pub fn hints_with_quick_key(selected: Option<Item>, home: bool, starred: bool, system_page: bool, search: bool, quick_key: &'static str) -> Vec<(&'static str, &'static str)> {
     let action = match selected {
         Some(Item::System(_) | Item::Series(_) | Item::Favorites | Item::Crate | Item::Search | Item::Curator | Item::Lens | Item::SmartShelf(_) | Item::Sticker(_) | Item::History | Item::Review(_) | Item::Rediscover) => "Open",
         Some(Item::Streaming) => "Start",
@@ -206,8 +226,8 @@ pub fn hints(selected: Option<Item>, home: bool, starred: bool, system_page: boo
     if !home {
         hints.push(("B", "Back"));
     } else {
-        // HOME opens the quick settings on Home and the shelf (`quick::Sys`).
-        hints.push(("HOME", "Quick settings"));
+        // HOME (or BACK on Android handhelds) opens the quick settings on Home (`quick::Sys`).
+        hints.push((quick_key, "Quick settings"));
     }
     // A series' card (`app_series`): early, so it stays among the four the bar shows (last, it
     // gave way to SELECT).
@@ -532,6 +552,21 @@ mod tests {
         for selected in [None, Some(Item::Favorites), Some(Item::Streaming)] {
             assert!(!hints(selected, true, false, true, true).iter().any(|h| h.0 == "X"), "{selected:?}");
         }
+    }
+
+    #[test]
+    fn android_handheld_footer_labels_quick_settings_as_back_and_taps_open_quick_settings() {
+        assert_eq!(quick_settings_key_in(true, false), "BACK", "Android handheld uses BACK");
+        assert_eq!(quick_settings_key_in(true, true), "HOME", "Android TV keeps HOME");
+        assert_eq!(quick_settings_key_in(false, false), "HOME", "Linux keeps HOME");
+
+        let android_home = hints_with_quick_key(Some(Item::System(0)), true, false, true, true, quick_settings_key_in(true, false));
+        assert!(android_home.contains(&("BACK", "Quick settings")), "{android_home:?}");
+        assert!(!android_home.iter().any(|(k, _)| *k == "HOME"), "Android handheld footer must not promise HOME: {android_home:?}");
+        assert_eq!(crate::touch_ui::hint_button("BACK"), Some(Button::Mode), "tapping BACK Quick settings opens Quick settings");
+
+        let linux_home = hints_with_quick_key(Some(Item::System(0)), true, false, true, true, quick_settings_key_in(false, false));
+        assert!(linux_home.contains(&("HOME", "Quick settings")), "{linux_home:?}");
     }
 
     #[test]

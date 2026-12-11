@@ -371,6 +371,7 @@ fn card(c: &mut Canvas, text: &mut Text, focus: usize) {
         from_gamelist: false,
         from_screenscraper: false,
         patch: None,
+        fan_edition: false,
         broken: None,
         favorite: false,
         saves: None,
@@ -1303,4 +1304,265 @@ pub fn seasons(c: &mut Canvas, text: &mut Text) {
     for p in crate::season_art::patches(&l, s, board_top, &room.taken) {
         blit(c, &p.pic, p.x, p.y, 256, (0, h));
     }
+}
+
+// ---- 0.10.0 ---------------------------------------------------------------------------------------------------
+
+/// Blits `screen` into `tv`'s glass area using its glass mask, then blits `tv.pic` at `(x, y)`.
+fn paint_tv_with_screen(c: &mut Canvas, tv: &crate::cabinet_tv::Body, screen: &crate::cabinet_art::Pic, x: i32, y: i32) {
+    let mut composed = tv.pic.clone();
+    let (gx, gy, gw, gh) = tv.glass;
+    for sy in 0..gh.min(screen.h) {
+        for sx in 0..gw.min(screen.w) {
+            if tv.mask.get((sy * gw + sx) as usize).copied().unwrap_or(false) {
+                let px = screen.px[(sy * screen.w + sx) as usize];
+                let tx = gx + sx;
+                let ty = gy + sy;
+                if tx >= 0 && tx < composed.w && ty >= 0 && ty < composed.h {
+                    composed.px[(ty * composed.w + tx) as usize] = px;
+                }
+            }
+        }
+    }
+    crate::cabinet_art::blit(c, &composed, x, y, 256, (0, c.h));
+}
+
+/// Blits a system_art `Sprite` scaled to fit `(max_w, max_h)` anchored at bottom-centre `(cx, bottom_y)`.
+fn paint_console_sprite(c: &mut Canvas, system: &str, cx: i32, bottom_y: i32, max_w: i32, max_h: i32) {
+    let Some(raw) = crate::system_art::get(system) else { return };
+    let fitted = raw.fitted(max_w, max_h);
+    let pic = crate::cabinet_art::Pic::of(fitted.w as i32, fitted.h as i32, fitted.px);
+    let x = cx - pic.w / 2;
+    let y = bottom_y - pic.h;
+    crate::cabinet_art::soft_shadow(c, x + pic.w / 10, bottom_y - 6, pic.w * 4 / 5, 8, 8, 0.45, (0, c.h));
+    crate::cabinet_art::blit(c, &pic, x, y, 256, (0, c.h));
+}
+
+/// Settings › Look › Cozy extras › Played games on TV (`tv_played`): the cabinet's top board with a retro CRT TV
+/// glowing beside the console, showing a live gameplay scene on its curved glass above the game shelf. Top-left
+/// stays calm for the update tour's "Preview: Playing" badge.
+pub fn tv_played(c: &mut Canvas, text: &mut Text) {
+    use crate::cabinet_art::{blit, compartment, glow, soft_shadow, top_board};
+    use crate::cabinet_tv::{body_for, crt, template, TvModel};
+    use crate::media::{self, Medium, Prop};
+    c.clear(pal().void);
+    let (w, h) = (c.w, c.h);
+    let z = 1.6;
+    let (x0, top_h) = (40, (40.0 * z) as i32);
+    let show_bottom = h * 62 / 100;
+    let board_top = show_bottom - top_h;
+    let inner = h * 30 / 100;
+
+    // Subtle warm backdrop behind the TV on the right; top-left remains clear for the Preview pill.
+    glow(c, w * 72 / 100, board_top - h * 18 / 100, w * 32 / 100, h * 30 / 100, 0x8fb8ff, 0.22);
+
+    // Cabinet compartment below the top board with colourful SNES spines and the warm lamp.
+    let wall = compartment(w - 2 * x0, inner, 3);
+    blit(c, &wall, x0, show_bottom, 256, (0, h));
+    let floor = show_bottom + inner + 3;
+    let tall = media::spine(text, Medium::Snes, 1.0, media::case_look("snes", 0x3d5a8a, Medium::Snes, None), "").h.max(1);
+    let k = (inner as f32 * 0.82 / tall as f32).min(3.4);
+    let mut x = x0 + 52;
+    let spines = [
+        ("snes", 0x3d5a8au32, 0xe8dcc0u32, "Sample game"),
+        ("snes", 0x8a3d3d, 0xf2e4c8, ""),
+        ("gba", 0x3d7a4a, 0xe8f2dc, ""),
+        ("megadrive", 0x2a3248, 0xd8e0f0, ""),
+        ("snes", 0x7a5a2a, 0xf2e2b8, ""),
+        ("gba", 0x5a3d7a, 0xece0f4, ""),
+    ];
+    for (sys, col, ink, label) in spines {
+        let look = media::case_look(sys, col, Medium::Snes, Some((col, ink)));
+        let sp = media::spine(text, Medium::Snes, k, look, label);
+        blit(c, &sp, x, floor - sp.h, 256, (show_bottom, floor));
+        x += sp.w + 6;
+    }
+    let lamp = media::rescaled(Prop::Lamp.pic(), z);
+    let lamp_x = w - x0 - lamp.w - 48;
+    glow(c, lamp_x + lamp.w / 2, floor - lamp.h * 2 / 3, 200, 160, 0xffd28a, 0.26);
+    blit(c, &lamp, lamp_x, floor - lamp.h, 256, (0, h));
+
+    // Top walnut board.
+    let board = top_board(w - 2 * x0, top_h);
+    blit(c, &board, x0, board_top, 256, (0, h));
+
+    // Prominent 80s wood-grain CRT TV on the right of the top board, showing the sample gameplay scene.
+    let tv_scale = h as f32 * 0.44 / template().body.h as f32;
+    let tv = body_for(TvModel::Wood80s, tv_scale);
+    let tv_x = w - x0 - 44 - tv.pic.w;
+    let tv_y = board_top + 12 - tv.pic.h;
+    soft_shadow(c, tv_x + 24, board_top + 4, tv.pic.w - 48, 12, 10, 0.5, (0, h));
+    let scene = sample_scene(240, 180);
+    let glass = crt(&scene, tv.glass.2, tv.glass.3);
+    paint_tv_with_screen(c, &tv, &glass, tv_x, tv_y);
+    // Warm glow cast onto the top board in front of the tube.
+    glow(c, tv_x + tv.pic.w / 2, board_top + 14, tv.pic.w * 2 / 3, 44, 0xffd89c, 0.25);
+
+    // Home console sitting beside the TV on the top board.
+    let console_cx = (tv_x - 200).max(x0 + 220);
+    paint_console_sprite(c, "snes", console_cx, board_top + 10, 300, 160);
+}
+
+/// Settings › Screen & sound › Lower screen (`lower_screen`): dual-screen handheld composition with the shelf on the
+/// upper screen, a sleek hinge bar between them, and the warm console deck with console, case and game info below.
+pub fn lower_screen(c: &mut Canvas, text: &mut Text) {
+    use crate::cabinet_art::{blit, glow, top_board};
+    use crate::media::{self, Medium, Prop};
+    c.clear(pal().void);
+    let w = c.w;
+
+    // Outer handheld frame holding two stacked screens.
+    let (fx, fw) = (130, w - 260);
+    let (top_y, top_h) = (44, 456);
+    let hinge_h = 26;
+    let (bot_y, bot_h) = (top_y + top_h + hinge_h, 496);
+
+    // Upper screen bezel & display: compact shelf with highlighted case.
+    c.round_rect(fx - 16, top_y - 16, fw + 32, top_h + 32, 24, pal().keycap);
+    c.rect(fx, top_y, fw, top_h, 0x161412);
+    let head_px = readable(28);
+    text.draw(c, Face::Body, head_px, fx + 32, top_y + 24 + head_px as i32, 0xb8afa2, "Super Nintendo");
+    let shelf_floor = top_y + top_h - 46;
+    c.rect(fx + 20, shelf_floor, fw - 40, 20, 0x5a3e2c);
+    let tall = media::spine(text, Medium::Snes, 1.0, media::case_look("snes", 0x3d5a8a, Medium::Snes, None), "").h.max(1);
+    let k = ((top_h - 140) as f32 * 0.85 / tall as f32).min(2.4);
+    let cases = [
+        (0x3d5a8au32, 0xe8dcc0u32, false),
+        (0x8a3d3d, 0xf4e8d0, false),
+        (0x3d7a4a, 0xf2f0e4, true),
+        (0x7a5a2a, 0xf4e4bc, false),
+        (0x5a3d7a, 0xeee0f4, false),
+    ];
+    let mut cx = fx + 80;
+    for (col, ink, sel) in cases {
+        let look = media::case_look("snes", col, Medium::Snes, Some((col, ink)));
+        let sp = media::spine(text, Medium::Snes, k, look, if sel { "Sample game" } else { "" });
+        let lift = if sel { 28 } else { 0 };
+        if sel {
+            glow(c, cx + sp.w / 2, shelf_floor - sp.h / 2 - lift, sp.w, sp.h * 2 / 3, 0xffd89c, 0.32);
+        }
+        blit(c, &sp, cx, shelf_floor - sp.h - lift, 256, (top_y, shelf_floor));
+        cx += sp.w + 18;
+    }
+
+    // Hinge bar between the two displays.
+    c.round_rect(fx + 60, top_y + top_h + 6, fw - 120, hinge_h - 12, 6, pal().spine);
+    c.disc(fx + fw - 92, top_y + top_h + hinge_h / 2, 5, 0x6cd47a);
+
+    // Lower screen bezel & display: console deck on a warm table with info strip.
+    c.round_rect(fx - 16, bot_y - 16, fw + 32, bot_h + 32, 24, pal().keycap);
+    c.rect(fx, bot_y, fw, bot_h, 0x221914);
+    glow(c, fx + fw * 72 / 100, bot_y + bot_h * 30 / 100, 320, 220, 0xffcc82, 0.28);
+
+    // Wooden desk surface.
+    let desk_y = bot_y + bot_h - 168;
+    let desk = top_board(fw, 64);
+    blit(c, &desk, fx, desk_y, 256, (bot_y, bot_y + bot_h));
+
+    // Lamp on the back right of the lower desk.
+    let lamp = media::rescaled(Prop::Lamp.pic(), 1.25);
+    blit(c, &lamp, fx + fw - lamp.w - 44, desk_y + 16 - lamp.h, 256, (bot_y, bot_y + bot_h));
+
+    // Console on the centre-left of the desk + game cartridge/box in front.
+    paint_console_sprite(c, "snes", fx + fw * 42 / 100, desk_y + 24, 340, 190);
+    // Small sample game box standing left of the console.
+    let (bx, by, bw, bh) = (fx + 56, desk_y - 134, 118, 152);
+    c.round_rect(bx, by, bw, bh, 8, 0x2c6042);
+    let art = sample_scene(96, 72);
+    c.blit_scaled(&art, bx + 10, by + 12, bw - 20, 72);
+    c.rect(bx + 10, by + 96, bw - 20, 12, 0xf0e8d4);
+    c.rect(bx + 10, by + 118, bw - 48, 10, 0xb8ccb8);
+
+    // Bottom info strip on the lower screen.
+    let strip_y = bot_y + bot_h - 92;
+    c.rect(fx + 20, strip_y, fw - 40, 74, 0x181310);
+    c.rect(fx + 20, strip_y, 8, 74, stripe("snes"));
+    let info_title = readable(30);
+    let info_sub = readable(22);
+    text.draw(c, Face::Title, info_title, fx + 44, strip_y + 34, 0xf2ece0, "Sample game");
+    let meta = "12h 40m · 3 saves";
+    if text.width(Face::Body, info_sub, meta) <= fw - 88 {
+        text.draw(c, Face::Body, info_sub, fx + 44, strip_y + 62, 0xb8afa2, meta);
+    }
+}
+
+/// Pause menu › Manual & notes (`game_table`): in-game manual viewer, guides and personal notes over a dimmed game.
+pub fn game_table(c: &mut Canvas, text: &mut Text) {
+    palette::scoped(0, || {
+        c.clear(VOID);
+        // Dimmed paused game backdrop.
+        let scene = sample_scene(240, 160);
+        c.blit_scaled(&scene, 0, 0, c.w, c.h);
+        crate::cabinet_art::dim(c, 0, c.h, 48);
+
+        // Header and tabs (matching `game_table::Tab::label`).
+        text.draw(c, Face::Title, 52, MARGIN, 108, pal().chalk, "Manual & notes");
+        text.draw_right(c, Face::Body, 28, c.w - MARGIN, 104, pal().dust, "Sample game");
+        let tabs = [("Game manual", true), ("Guide", false), ("Notes", false), ("Phone", false)];
+        let mut tx = MARGIN;
+        for (label, active) in tabs {
+            let tw = text.width(Face::Body, 26, label) + 44;
+            c.round_rect(tx, 138, tw, 48, 24, if active { pal().label } else { pal().pill });
+            text.draw(c, Face::Body, 26, tx + 22, 171, if active { pal().ink } else { pal().chalk }, label);
+            tx += tw + 14;
+        }
+
+        // Left pane: warm scanned manual page.
+        let (mx, my, mw, mh) = (MARGIN, 214, 620, 730);
+        c.round_rect(mx, my, mw, mh, 14, 0xf2ead8);
+        c.rect(mx + 24, my + 24, mw - 48, 52, 0x2d4878);
+        text.draw(c, Face::Title, 32, mx + 40, my + 60, 0xf8f4ea, "CONTROLS & MAP");
+        c.blit_scaled(&scene, mx + 24, my + 96, mw - 48, 280);
+        let mut ly = my + 410;
+        for k in 0..7 {
+            let line_w = mw - 48 - if k % 3 == 2 { 130 } else { 0 };
+            c.rect(mx + 24, ly, line_w, 16, 0x5c554a);
+            ly += 38;
+        }
+        text.draw_right(c, Face::Body, 22, mx + mw - 24, my + mh - 24, 0x6e665a, "Page 4 / 24");
+
+        // Right pane: personal notes + QR card for phone companion (/table).
+        let (nx, nw) = (mx + mw + 36, c.w - MARGIN - (mx + mw + 36));
+        c.round_rect(nx, my, nw, 430, 14, pal().pill);
+        text.draw(c, Face::Title, 34, nx + 28, my + 56, pal().chalk, "Notes");
+        c.rect(nx + 28, my + 74, nw - 56, 2, pal().spine);
+        let notes = [
+            "Boss is weak to ice.",
+            "Hidden key behind the",
+            "waterfall in stage 3.",
+        ];
+        let mut ny = my + 122;
+        for line in notes {
+            let fit = text.fit(Face::Body, 26, line, nw - 56);
+            text.draw(c, Face::Body, 26, nx + 28, ny, pal().soft, &fit);
+            ny += 44;
+        }
+
+        // Companion QR card below Notes.
+        let qy = my + 458;
+        let qh = mh - 458;
+        c.round_rect(nx, qy, nw, qh, 14, pal().pill);
+        // Stylised crisp QR pattern.
+        let qs = 144;
+        let (qx, qpy) = (nx + 28, qy + (qh - qs) / 2);
+        c.round_rect(qx - 8, qpy - 8, qs + 16, qs + 16, 8, 0xf4f0e6);
+        let cell = 12;
+        for r in 0..12 {
+            for col in 0..12 {
+                let finder = (r < 3 && col < 3) || (r < 3 && col >= 9) || (r >= 9 && col < 3);
+                let data = ((r * 7 + col * 11 + r * col) % 3) == 0;
+                if finder || data {
+                    c.rect(qx + col * cell, qpy + r * cell, cell, cell, 0x181614);
+                }
+            }
+        }
+        let lx = qx + qs + 28;
+        text.draw(c, Face::Title, 28, lx, qy + 84, pal().chalk, "/table");
+        for (i, line) in ["Read & type", "on your phone"].iter().enumerate() {
+            let fit = text.fit(Face::Body, 22, line, nx + nw - lx - 16);
+            text.draw(c, Face::Body, 22, lx, qy + 124 + i as i32 * 34, pal().dust, &fit);
+        }
+
+        hints(c, text, &[("L1/R1", "Page"), ("A", "Zoom"), ("B", "Back")]);
+    });
 }

@@ -208,30 +208,66 @@ impl Show {
     }
 }
 
-/// What the settings row shows besides On/Off: the account signed in, and the last run's line (its progress, what it
-/// found, or why it ended).
+/// Structured live progress while a ScreenScraper run is active (`RowState::progress`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct LiveProgress {
+    pub done: usize,
+    pub total: usize,
+    pub found: usize,
+}
+
+/// What the settings row and status card show besides On/Off: the account signed in, live run progress,
+/// what the last run found or why it ended, and the day's request count.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct RowState {
     pub on: bool,
-    /// The three rows under it: which pictures are shown (and fetched).
+    /// The four rows under it: which pictures are shown (and fetched).
     pub show: Show,
     /// The account's name; None: a guest.
     pub user: Option<String>,
-    /// "Looking up 3 of 120 games…", "42 new pictures", a [`Refusal::message`]; None before the first run.
+    /// "Looking up 3 of 120 games…", "42 new pictures.", a [`Refusal::message`]; None before the first run.
     pub line: Option<String>,
     /// Today's requests and the day's limit, as the last answer said (0 limit: not known).
     pub today: (u32, u32),
+    /// Live lookup and found counts while a scraping run is active.
+    pub progress: Option<LiveProgress>,
+    /// Whether the current line represents a warning or refusal (wrong login, daily limit, unreachable).
+    pub alert: bool,
 }
 
 impl RowState {
-    /// The row in a snapshot (`setup:extras-screenscraper=<state>`, docs/dev/tests.md): `off`, `on`, `running`, `signed`, `quota`, `paused` (On;
-    /// the page shows Pictures Off).
+    /// The row in a snapshot (`setup:extras-screenscraper=<state>`, docs/dev/tests.md): `off`, `on`, `running`, `signed`,
+    /// `quota`, `paused` (On; the page shows Pictures Off), `offline`.
     pub fn demo(state: &str) -> RowState {
         let on = state != "off";
         match state {
-            "running" => RowState { on, user: None, line: Some("Looking up 12 of 140 games…".into()), today: (0, 0), show: Show::default() },
-            "signed" => RowState { on, user: Some("player".into()), line: Some("42 new pictures.".into()), today: (168, 20000), show: Show::default() },
-            "quota" => RowState { on, user: None, line: Some(Refusal::QuotaToday.message().into()), today: (10000, 10000), show: Show::default() },
+            "running" => RowState {
+                on,
+                user: Some("player".into()),
+                line: Some("Looking up 12 of 140 games…".into()),
+                today: (168, 20000),
+                progress: Some(LiveProgress { done: 12, total: 140, found: 7 }),
+                alert: false,
+                show: Show::default(),
+            },
+            "signed" => RowState {
+                on,
+                user: Some("player".into()),
+                line: Some("42 new pictures.".into()),
+                today: (168, 20000),
+                progress: None,
+                alert: false,
+                show: Show::default(),
+            },
+            "quota" => RowState {
+                on,
+                user: None,
+                line: Some(Refusal::QuotaToday.message().into()),
+                today: (10000, 10000),
+                progress: None,
+                alert: true,
+                show: Show::default(),
+            },
             _ => RowState { on, ..RowState::default() },
         }
     }
@@ -353,6 +389,7 @@ pub fn system_id(system: &str) -> Option<u32> {
         "cps2" => 7,
         "cps3" => 8,
         "supervision" => 207,
+        "pc-9800" | "pc98" => 208,
         "pokemini" => 211,
         "tic-80" | "tic80" => 222,
         _ => return None,

@@ -193,6 +193,11 @@ own mount of `/storage` (`mount_flash`, `mount_sysroot`, `mount_storage`). [V]
   blkid. [I] on a device: never run on a real one yet. Cards flashed before this have no drop-in (the seed is only read at
   the first start).
 
+  **RK3566A (AURKNIX).** AURKNIX's automount only uses a games partition of its own; without one it leaves `/storage/roms` an
+  empty folder and makes no system folders. This card has none (STORAGE fills the card), so `rocknix-automount.service.d/30-pocket-roms.conf`
+  runs `deploy/image/roms-internal.sh` after it: with nothing mounted on `/storage/roms` it binds `/storage/games-internal/roms`
+  there and runs `system-dirs.conf`, as ROCKNIX's automount does without a card. Test: `deploy/image/test-mount-storage.sh`.
+
   **0.6 cards.** The delegate runs ROCKNIX's automount as shipped. When a boot path exposes internal UFS, a partition
   that passes its filesystem and size checks can be mounted read-write. If the pocket-ui hook is missing, the service
   also falls back to the stock automount.
@@ -307,8 +312,10 @@ pocket-ui on STORAGE. The partition table is MBR (the Mini V2's is GPT) with the
 The images differ in `dtb.img` and in the model name in the notes, nothing else. The newer screen revisions of the Plus
 and the SP (`rg35xx-plus-r6` for the Plus's rev6 panel, `rg35xx-sp-v2` for the SP's v2 panel; short names so the hostname
 `pocket-<model>` stays within 24 characters) have their own trees; a unit with a broken picture on the plain one needs that
-variant. The RG34XX-SP's v2 panel has its tree as `rg34xx-sp-v2` (its 2026 batch needs it with DDR3, below). The other panel
-trees (RG35XX 2024 and H rev6, RG40XX H and V v2) are not built yet.
+variant. The RG34XX-SP's v2 panel has its tree as `rg34xx-sp-v2` (its 2026 batch needs it with DDR3, below), the RG40XX V's
+v2 panel as `rg40xx-v-v2` (`sun50i-h700-anbernic-rg40xx-v-v2-panel.dtb`, same `model` and `compatible` as the plain RG40XX V
+tree; for units with sound but a dark screen on `rg40xx-v`). The other panel trees (RG35XX 2024 and H rev6, RG40XX H v2) are
+not built yet.
 
 **RAM type.** The base is the DDR4 image: U-Boot for LPDDR4 units. The RG35XX Plus reads `vdd-dram` 1.1 V (DDR4). The
 RG35XX SP and the RG28XX are **expected** to be DDR4 (ROCKNIX's device pages), not confirmed on the units; a DDR3 unit
@@ -324,7 +331,10 @@ and pins the DDR3 image by itself; `check-image-family.sh` checks the loader and
 2026 RG34XX-SP batch (Metallic Blue, sold since May 2026 with 1 GB or less): teardowns found an LPDDR3 chip, the screen is a
 new panel, and a player's blue unit (2026-11-14) stayed dark on `rg34xx-sp` and booted ROCKNIX only as DDR3 with the v2 tree.
 `rg-sp-ddr3` for the RG-SP: a measured unit reads `vdd-dram` 1.2 V and its stock boot0 has `dram_type` 7 (LPDDR3), so the plain
-`rg-sp` card (DDR4) most likely never starts on one. A DDR3 line needs its DDR4 twin with the same tree (`rg34xx-sp-v2`), which
+`rg-sp` card (DDR4) most likely never starts on one. `rg35xx-sp-ddr3` (DDR3 U-Boot and the plain RG35XX SP tree) for RG35XX SP
+units that stay completely dark on `rg35xx-sp`. `rg35xx-sp-v2-ddr3` (DDR3 U-Boot and the SP's v2 panel tree) for the August 2026
+RG35XX SP batch: a player's unit (2026-12-09) has DDR3 RAM and the v2 screen. `rgcubexx-ddr3` (DDR3 U-Boot and the plain RG CubeXX
+tree) for RG CubeXX units that stay completely dark on `rgcubexx`. A DDR3 line needs its DDR4 twin with the same tree (`rg34xx-sp-v2`), which
 the build takes too. How to tell: the RAM type is set by the board (Anbernic's stock boot0 reads a pin, PH6, and picks LPDDR3 or
 LPDDR4); nothing on the box says it. A card for the wrong RAM type leaves the screen dark (no picture at all), a wrong panel
 tree gives a dark or garbled screen while the system runs; neither harms the handheld.

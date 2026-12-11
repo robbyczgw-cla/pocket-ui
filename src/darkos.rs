@@ -5,9 +5,9 @@
 //!
 //! The boards are the H700 profile's rows (1 GB is less than these have, no fan, no touch), read from dArkOS's build
 //! (`~ark/.config/.DEVICE`, which start.sh reads first, and the kernels' device trees: `rk3566-353m.dts`,
-//! `rk3326-rg351mp-linux.dts` and the others). The 640x480 ones run, and the MiniLoong Pocket 1 as a beta (its 720x960
-//! portrait panel turned to 960x720 by pocket-fb, `TURNED`); the others are listed with their screens and `not_yet()`,
-//! and start.sh names them when it refuses.
+//! `rk3326-rg351mp-linux.dts` and the others). The 640x480 ones run; the 720x720 ones (Powkiddy RGB30, the square R36
+//! models, an unknown square board) and the MiniLoong Pocket 1 (its 720x960 portrait panel turned to 960x720 by pocket-fb,
+//! `TURNED`) run as a beta; the others are listed with their screens and `not_yet()`, and start.sh names them when it refuses.
 //!
 //! **Keys.** ogage keeps volume and brightness. The UI claims only a separate power-only evdev node with
 //! EVIOCGRAB; short power saves and suspends, holding it opens the power menu. Exit/crash closes the fd and restores
@@ -31,8 +31,10 @@ const fn board(key: &'static str, name: &'static str, screen: (u32, u32), sticks
 pub const TURNED: &[(&str, (u32, u32), &str)] = &[("darkos-miniloong", (720, 960), "ccw")];
 
 /// Beyond 640x480 these run as a beta (the layout checked at their screen, nothing on a device yet): the MiniLoong Pocket 1's
-/// 960x720, asked for by a player (29.11.2026), laid out as 1280x960 and reduced by 3:4.
-pub const BETA_SCREENS: &[&str] = &["darkos-miniloong"];
+/// 960x720, laid out as 1280x960 and reduced by 3:4, and the 720x720 squares, laid out as 1440x1440 and halved
+/// (`scaled_layout::logical_size`) with the square's larger pages (`type_scale::square_720`), as on the RG CubeXX.
+pub const BETA_SCREENS: &[&str] =
+    &["darkos-miniloong", "darkos-rgb30", "darkos-r36splus", "darkos-r36max", "darkos-r36ultra", "darkos-generic-720"];
 
 /// A screen the test version has no layout check for (not 640x480 and not a `BETA_SCREENS` board): start.sh refuses these
 /// boards and names them.
@@ -46,6 +48,8 @@ pub const BOARDS: &[H700Board] = &[
     board("darkos-rg353v", "Anbernic RG353V/VS", (640, 480), true),
     board("darkos-rk2023", "Powkiddy RK2023", (640, 480), true),
     board("darkos-rg503", "Anbernic RG503", (960, 544), true),
+    // The RK2023's controls on a square panel (the mainline tree includes the RK2023's): no F key, so R3 is HOME, as dArkOS's
+    // own hotkey (`pad::linux::home_for`).
     board("darkos-rgb30", "Powkiddy RGB30", (720, 720), true),
     board("darkos-rgb20pro", "Powkiddy RGB20 Pro", (1024, 768), true),
     // The tree's panel is 720x960 portrait; pocket-fb turns it (`TURNED`), so pocket-ui's screen is 960x720. One stick (L3, no
@@ -58,10 +62,18 @@ pub const BOARDS: &[H700Board] = &[
     // The R36S family (R36S, R36XX, R36H, clones) on a community build of dArkOS (southoz's dArkOSRE-R36): the same RK3326,
     // the same `GO-Super Gamepad`. start.sh finds it by the device tree's `model`, which these builds set per board and panel.
     board("darkos-r36s", "R36S", (640, 480), true),
+    // The square R36 models on the same builds, the same pad, a 720x720 panel. start.sh finds them by the end of the tree's
+    // `model` ("R36S Plus-V20 2025-03-18 2551", "R36S-V12 2023-08-18 R36 MAX", "GR36S-MB V1.4-2025-07-30 R36 Ultra") or by
+    // `.DEVICE`, and checks the screen: a square R36 whose name says neither runs as `darkos-generic-720`.
+    board("darkos-r36splus", "R36S Plus", (720, 720), true),
+    board("darkos-r36max", "R36 Max", (720, 720), true),
+    board("darkos-r36ultra", "R36 Ultra", (720, 720), true),
     // The ODROID-GO Advance's 320x480 panel, turned by fbcon.
     board("darkos-rgb10", "Powkiddy RGB10", (320, 480), false),
     // Any other dArkOS handheld with a 640x480 screen (start.sh checks the size): a clone, a board not listed yet.
     board("darkos-generic", "dArkOS handheld", (640, 480), true),
+    // The same with a 720x720 screen.
+    board("darkos-generic-720", "dArkOS handheld", (720, 720), true),
 ];
 
 /// The Settings rows and Tour cards that do nothing in the port, by key (`device::hides_in`): a row that does nothing is worse
@@ -208,7 +220,7 @@ mod tests {
     fn every_darkos_board_is_found_by_its_key_and_only_640x480_landscape_ones_and_the_beta_screens_run() {
         for b in BOARDS {
             assert!(b.key.starts_with("darkos-") && !b.wifi, "{}", b.key);
-            assert_eq!(not_yet(b), b.screen != (640, 480) && b.key != "darkos-miniloong", "{}", b.key);
+            assert_eq!(not_yet(b), ![(640, 480), (720, 720), (960, 720)].contains(&b.screen), "{}", b.key);
             assert_eq!(board_by_key(&b.key.to_ascii_uppercase()), Some(b));
         }
         assert_eq!(board_by_key("rg35xx-plus"), None, "the H700 rows stay ROCKNIX's");
@@ -220,12 +232,32 @@ mod tests {
         assert_eq!(d.screen(), (720, 720));
     }
 
+    /// A tester's R36 Ultra (720x720) was refused by the screen check, as every 720x720 board was. The squares run now as a
+    /// beta: the RGB30, the R36S Plus, R36 Max and R36 Ultra, and an unknown square board. Their first start says nobody has
+    /// played on them yet; the screens the layout was never checked at stay refused.
+    #[test]
+    fn the_720x720_boards_run_as_a_beta_and_the_unchecked_screens_stay_refused() {
+        for (key, name) in [("darkos-rgb30", "Powkiddy RGB30"), ("darkos-r36splus", "R36S Plus"), ("darkos-r36max", "R36 Max"), ("darkos-r36ultra", "R36 Ultra"), ("darkos-generic-720", "dArkOS handheld")] {
+            let b = board_by_key(key).expect("a row");
+            assert!(!not_yet(b) && b.screen == (720, 720), "{key}");
+            let d = crate::device::from_override(key);
+            let m = d.model.expect("known");
+            assert_eq!((d.screen(), m.name()), ((720, 720), name));
+            assert!(m.experimental() && !m.played_on(), "{key}: the first start's line says it hasn't been tested there");
+            assert!(crate::type_scale::square_720(d.model), "{key}: the square's pages, as on the CubeXX");
+        }
+        for key in ["darkos-rg503", "darkos-rgb20pro", "darkos-rgb10"] {
+            assert!(not_yet(board_by_key(key).unwrap()), "{key} stays refused");
+        }
+        assert!(!crate::type_scale::square_720(crate::device::from_override("darkos-r36s").model), "the 640x480 R36S is no square");
+    }
+
     /// start.sh decides the board before pocket-ui runs; its table must name exactly these rows, and refuse the ones
     /// that are `not_yet`. A turned board names its panel and its turn there (`PANEL=`, `TURN=`), which pocket-fb gets.
     #[test]
     fn start_sh_knows_every_board_and_refuses_the_not_yet_screens() {
         let sh = include_str!("../deploy/darkos/start.sh");
-        for b in BOARDS.iter().filter(|b| b.key != "darkos-generic") {
+        for b in BOARDS.iter().filter(|b| !b.key.starts_with("darkos-generic")) {
             let line = sh.lines().find(|l| l.contains(&format!("BOARD={} ", b.key))).unwrap_or_else(|| panic!("start.sh has no {}", b.key));
             assert_eq!(line.contains("REFUSE="), not_yet(b), "{line}");
             assert!(line.contains(&format!("SCREEN={}x{}", b.screen.0, b.screen.1)), "{line}: {:?}", b.screen);
@@ -237,7 +269,7 @@ mod tests {
                 None => assert!(!line.contains("PANEL=") && !line.contains("TURN="), "{line}"),
             }
         }
-        assert!(sh.contains("BOARD=darkos-generic"));
+        assert!(sh.contains("BOARD=darkos-generic ") && sh.contains("BOARD=darkos-generic-720 "));
         assert!(sh.contains("--turn \"$TURN\""), "pocket-fb gets the board's turn");
     }
 
@@ -248,7 +280,7 @@ mod tests {
     fn the_miniloong_runs_as_a_beta_and_says_it_is_untested_there() {
         let b = board_by_key("darkos-miniloong").expect("a row");
         assert!(!not_yet(b) && b.screen == (960, 720) && b.sticks && !b.wifi);
-        for key in ["darkos-rg503", "darkos-rgb30", "darkos-rgb20pro", "darkos-rgb10"] {
+        for key in ["darkos-rg503", "darkos-rgb20pro", "darkos-rgb10"] {
             assert!(not_yet(board_by_key(key).unwrap()), "{key} stays refused");
         }
         let d = crate::device::from_override("darkos-miniloong");

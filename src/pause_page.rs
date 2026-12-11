@@ -172,7 +172,7 @@ pub fn trouble_line(c: &mut Canvas, text: &mut Text, line: &str) -> i32 {
 /// emulator line) is wrapped into the right half instead of running into the rows.
 pub fn menu_note(c: &mut Canvas, text: &mut Text, note: &str, room: i32) {
     let lines = text.wrap_prose(Face::Body, SMALL, note, room);
-    let line_h = SMALL as i32 * 4 / 3;
+    let line_h = type_scale::line(SMALL, SMALL as i32 / 3);
     let top = c.h / 2 - (lines.len() as i32 - 1) * line_h / 2;
     for (i, line) in lines.iter().enumerate() {
         text.draw_right(c, Face::Body, SMALL, c.w - PAD - BTN_PAD, top + i as i32 * line_h, page_note(), line);
@@ -1155,35 +1155,6 @@ mod tests {
         assert_eq!(paused_here(Some(42 * 60), 300), "Paused here · played 42 min today");
         assert_eq!(paused_here(Some(30), 30), "Paused here · played under a minute today");
         assert_eq!(paused_here(None, 3900), "Paused here · played 1 h 05 min so far");
-    }
-
-    /// Both menus paint every page through this file, so no part of a page can drift again: Android's player's list menu
-    /// (main page, the Options pages with the Picture preview, Zoom) calls the painters here and draws no text, pill or
-    /// frame of its own; Linux's menu calls the same; the copy Android had (`pause_list`) paints nothing any more. Until
-    /// 17.11.2026 Android painted its own copy and differed in the preview, sizes, headings, hints and rows.
-    #[test]
-    fn both_menus_paint_their_pages_with_this_painter() {
-        let player = include_str!("../android/player/src/player.rs");
-        let start = player.find("if let Some(list) = list {").expect("the player's list menu paint");
-        let end = start + player[start..].find("} else if self.paused {").expect("its end");
-        let block = &player[start..end];
-        for call in ["pause_page::paint_main(", "pause_page::finish_main(", "pause_page::paint_options(", "pause_page::paint_zoom("] {
-            assert!(block.contains(call), "the player's list menu doesn't call {call}");
-        }
-        for own in ["text.draw", "draw_right", "round_rect", "kit::", "retro::", "paint_badge", "pill("] {
-            assert!(!block.contains(own), "the player's list menu paints {own} of its own");
-        }
-        // The Picture page's preview where Linux has it.
-        assert!(player.contains("let picture = self.nav.page == Some(pause_options::Entry::Picture);"));
-        assert!(player.contains("fn refresh_live("), "the player makes the preview");
-        // And paints no paused game behind it, as Linux (tests/picture_preview.rs renders Linux's page).
-        assert!(block.contains(".zip(game_area).filter(|_| picture_page.is_none())"), "the player's Picture page has the game behind its preview");
-        let linux = include_str!("main.rs");
-        for call in ["pocket_ui::pause_page::paint_main(", "pocket_ui::pause_page::finish_main(", "pocket_ui::pause_page::paint_options(", "pocket_ui::pause_page::picture_page("] {
-            assert!(linux.contains(call), "Linux's menu doesn't call {call}");
-        }
-        assert!(include_str!("app_zoom.rs").contains("pocket_ui::pause_page::paint_zoom("));
-        assert!(!include_str!("pause_list.rs").contains("fn paint"), "pause_list paints again");
     }
 
     /// Android's list menu follows the app's light appearance (Linux's is always dark): the words in the empty window

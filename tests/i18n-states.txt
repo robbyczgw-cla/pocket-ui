@@ -130,6 +130,10 @@ settings-tabs:7
 settings:0:0
 settings:0:1
 settings:0:2
+settings:0:3
+settings:0:4
+settings:0:5
+settings:0:6
 settings:1:0
 settings:1:1
 settings:1:2
@@ -170,6 +174,7 @@ settings:6:5
 settings:6:6
 settings:6:7
 settings:6:8
+settings:6:9
 settings:7:0
 settings:7:1
 settings:7:2
@@ -190,11 +195,6 @@ settings:advanced:7
 settings:advanced:8
 settings:advanced:9
 settings:advanced:10
-settings:advanced:11
-settings:advanced:12
-settings:advanced:13
-settings:advanced:14
-settings:advanced:15
 buttons:0
 buttons:1
 buttons:0:r
@@ -338,6 +338,8 @@ bluetooth:pairing
 bluetooth:connected
 bluetooth:error
 bluetooth:forget
+bluetooth:audio
+bluetooth:audio-off
 tailscale
 tailscale:off
 tailscale:loggedout
@@ -1068,6 +1070,13 @@ romm:biosdone
 romm:biosall
 romm:biosnone
 romm:biosread
+romm:batch-confirm
+romm:batch-nospace
+romm:batch-progress
+romm:batch-done
+romm:card-download
+romm:card-sync
+romm:card-sync-done
 pockets:what
 pockets:faults
 pockets:syncing

@@ -878,7 +878,7 @@ pub fn display_aspect(system: &str, base_w: u32, base_h: u32, reported: f32) -> 
 }
 
 /// Files with a listed extension that are no game: DOSBox Pure's own saves (`<game>.pure.zip`, next to the game),
-/// ROCKNIX's own empty "Splore" picture in `pico-8` (written at every boot; start_pico8.sh turns the name into PICO-8's
+/// ROCKNIX's own empty "Splore" entry in `pico-8` (written at every boot; start_pico8.sh turns the name into PICO-8's
 /// game browser) while the official PICO-8 program is not there to start, and on dArkOS pocket-ui's own launcher in
 /// `ports` (the port that starts us).
 pub fn not_a_game(system: &str, path: &Path) -> bool {
@@ -886,7 +886,7 @@ pub fn not_a_game(system: &str, path: &Path) -> bool {
     match system {
         "pc" => name.is_some_and(|n| n.to_ascii_lowercase().ends_with(".pure.zip")),
         "scummvm" => name.is_some_and(|n| n.eq_ignore_ascii_case("Scan_for_new_games.scummvm")),
-        "pico-8" => is_splore(path) && !path.parent().and_then(Path::parent).is_some_and(pico8_installed),
+        "pico-8" => is_splore(path) && !pico8_roms_dir(path).is_some_and(pico8_installed),
         "ports" => is_portmaster_launcher(path) || crate::device::darkos_port() && is_own_port(path),
         _ => false,
     }
@@ -903,9 +903,35 @@ fn is_own_port(path: &Path) -> bool {
     path.starts_with("/storage/roms/ports/pocket-ui") || path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("pocket-ui.sh"))
 }
 
-/// ROCKNIX's "Splore" entry of `pico-8`: a picture named Splore, whatever the extension's case.
+/// The `<roms>` root holding `pico-8` for a file in `roms/pico-8` or one subfolder below it (such as `roms/pico-8/carts`).
+fn pico8_roms_dir(path: &Path) -> Option<&Path> {
+    let parent = path.parent()?;
+    if parent.file_name().is_some_and(|d| d == "pico-8") {
+        return parent.parent();
+    }
+    let grand = parent.parent()?;
+    grand.file_name().is_some_and(|d| d == "pico-8").then(|| grand.parent()).flatten()
+}
+
+/// Whether `path` lives inside a `pico-8` ROM folder (or one subfolder below it).
+pub fn in_pico8_dir(path: &Path) -> bool {
+    pico8_roms_dir(path).is_some()
+}
+
+pub use crate::game_check::is_splore_name;
+
+/// ROCKNIX's "Splore" entry of `pico-8`: `Splore.png` (created at boot) or an empty `.p8`/`.png` trigger
+/// whose name opens Splore (`Splore.p8`, `zzzsplore.p8`). A non-empty `.p8` cart stays a regular game.
 pub fn is_splore(path: &Path) -> bool {
-    path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("splore")) && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))
+    let rocknix_png = path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("splore"))
+        && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    rocknix_png || (is_splore_name(path) && crate::fsutil::is_empty_file(path))
+}
+
+/// Whether `path` is a Splore launcher inside `roms/pico-8` with official PICO-8 (`pico8_64`) installed,
+/// so a 0-byte trigger file is intentional and starts Splore through `start_pico8.sh`.
+pub fn is_installed_splore(path: &Path) -> bool {
+    is_splore(path) && pico8_roms_dir(path).is_some_and(pico8_installed)
 }
 
 /// Whether the folders of this system are games that pocket-core starts (`folder_games`), so the shelf must not also
@@ -1428,6 +1454,35 @@ mod tests {
         assert!(shelf_extensions("megadrive").is_empty());
         assert!(not_a_game("pc", Path::new("/storage/roms/pc/Game.pure.zip")));
         assert!(!not_a_game("pc", Path::new("/storage/roms/pc/Game.zip")));
+    }
+
+    #[test]
+    fn pico8_splore_triggers_follow_official_binary() {
+        let (roms, _) = roms_dir("pico8-splore");
+        let pico = roms.join("pico-8");
+        let carts = pico.join("carts");
+        std::fs::create_dir_all(&carts).unwrap();
+        let splore_png = pico.join("Splore.png");
+        let splore_p8 = pico.join("Splore.p8");
+        let zzzsplore = pico.join("zzzsplore.p8");
+        let nested = carts.join("zzzsplore.p8");
+        let real_named = pico.join("SploreGame.p8");
+        for f in [&splore_png, &splore_p8, &zzzsplore, &nested] {
+            std::fs::write(f, b"").unwrap();
+        }
+        std::fs::write(&real_named, b"cart").unwrap();
+        for f in [&splore_png, &splore_p8, &zzzsplore, &nested] {
+            assert!(is_splore(f), "{f:?}");
+            assert!(not_a_game("pico-8", f), "hidden without pico8_64: {f:?}");
+            assert!(!is_installed_splore(f), "not ready without pico8_64: {f:?}");
+        }
+        assert!(!is_splore(&real_named) && !not_a_game("pico-8", &real_named), "non-empty cart stays a game");
+        std::fs::create_dir_all(pico.join("aarch64")).unwrap();
+        std::fs::write(pico.join("aarch64/pico8_64"), b"x").unwrap();
+        for f in [&splore_png, &splore_p8, &zzzsplore, &nested] {
+            assert!(!not_a_game("pico-8", f), "shown with pico8_64: {f:?}");
+            assert!(is_installed_splore(f), "ready with pico8_64: {f:?}");
+        }
     }
 
     /// R36S test.7 (23.11.2026): PortMaster's own launcher stood on the Ports shelf as a game ("PortMaster", "Not played

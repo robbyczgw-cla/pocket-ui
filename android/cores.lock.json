@@ -526,6 +526,72 @@
         "ARMGBA_SDL=OFF"
       ],
       "submodules": []
+    },
+    {
+      "id": "gba_ds",
+      "systems": [
+        "gba"
+      ],
+      "source": "https://github.com/kyannon/gba-ds",
+      "revision": "5ddf748744a1bcdbff874d65918e950919d66413",
+      "licence": "GPL-3.0-only AND MPL-2.0 AND MIT",
+      "evidence": [
+        "LICENSE",
+        "third_party/rzstd/LICENSE.txt",
+        "wiki/Licenses.md"
+      ],
+      "builder": "gba_ds",
+      "binary": "gba_ds_libretro.so",
+      "submodules": [],
+      "fetch_dependencies": {
+        "mgba": {
+          "source": "https://github.com/mgba-emu/mgba",
+          "revision": "143adf5aa2a60c6036810b0cd72445e13d74b0e6"
+        }
+      },
+      "options": [
+        "LIBMGBA_ONLY=OFF",
+        "BUILD_STATIC=ON",
+        "BUILD_SHARED=OFF",
+        "BUILD_LTO=OFF",
+        "BUILD_SDL=OFF",
+        "BUILD_QT=OFF",
+        "BUILD_LIBRETRO=OFF",
+        "BUILD_GL=OFF",
+        "BUILD_GLES2=OFF",
+        "BUILD_GLES3=OFF",
+        "BUILD_PERF=OFF",
+        "BUILD_TEST=OFF",
+        "BUILD_SUITE=OFF",
+        "BUILD_CINEMA=OFF",
+        "BUILD_ROM_TEST=OFF",
+        "BUILD_UPDATER=OFF",
+        "BUILD_HEADLESS=OFF",
+        "BUILD_PYTHON=OFF",
+        "USE_EPOXY=OFF",
+        "ENABLE_DEBUGGERS=OFF",
+        "ENABLE_GDB_STUB=OFF",
+        "USE_EDITLINE=OFF",
+        "USE_SQLITE3=OFF",
+        "USE_ELF=OFF",
+        "USE_LZMA=ON",
+        "USE_ZLIB=ON",
+        "USE_PNG=OFF",
+        "USE_LIBZIP=OFF",
+        "USE_MINIZIP=OFF",
+        "USE_FFMPEG=OFF",
+        "USE_LUA=OFF",
+        "USE_JSON_C=OFF",
+        "USE_DISCORD_RPC=OFF",
+        "USE_FREETYPE=OFF",
+        "M_CORE_GB=ON",
+        "ENABLE_SCRIPTING=OFF",
+        "DISABLE_DEPS=OFF",
+        "CMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON",
+        "CMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON",
+        "CMAKE_POSITION_INDEPENDENT_CODE=ON",
+        "CMAKE_POLICY_VERSION_MINIMUM=3.5"
+      ]
     }
   ]
 }

@@ -112,12 +112,57 @@ pub struct Body {
     pub glass: (i32, i32, i32, i32),
     /// `glass.2 * glass.3` entries: whether that pixel of the box is glass.
     pub mask: Vec<bool>,
-    /// A handheld's glass as it stands in its picture, its corners in the glass's box (`glass_quad`): the picture is laid
-    /// into it tilted as the handheld is (`lcd_in`). None for the TV and for a glass in two parts (the DS's screens).
-    pub quad: Option<Quad>,
+    /// A handheld's glass as it stands in its picture, its corners in the glass's box (`glass_quad`): one tilted screen
+    /// or two (top then bottom, as on the DS and 3DS), so the picture is laid into each screen tilted as the handheld
+    /// is (`lcd_in`, `lcd_in_two`). None for the TV or when a glass piece is too small.
+    pub quad: Option<ScreenQuads>,
     /// For a tilted glass (`quad`): for each pixel of the glass's box, the pixel of a straight picture of the box's size
-    /// that shows there (`warp_map`), so a live picture (the showcase's) tilts with it as the still does.
+    /// that shows there (`warp_map`, `warp_map_two`), so a live picture (the showcase's) tilts with it as the still does.
     pub warp: Option<Vec<u32>>,
+}
+
+/// How a handheld's display glass is laid out inside its glass box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScreenQuads {
+    /// A single tilted screen (GB, GBC, GBA, PSP, Game Gear, ...).
+    One(Quad),
+    /// Two tilted screens, top screen first and bottom screen second (DS, 3DS).
+    Two([Quad; 2]),
+}
+
+/// A projective inverse map from glass-box pixels into a quad's unit square `(u, v) in 0..1`, with the sign of `z` at
+/// the quad's centre so pixels across the vanishing line never alias onto the quad.
+struct QuadInv {
+    inv: [f32; 9],
+    z_sign: f32,
+}
+
+impl QuadInv {
+    fn of(q: &Quad) -> Option<Self> {
+        let inv = invert3(&square_to_quad(q))?;
+        let cx = (q[0].0 + q[1].0 + q[2].0 + q[3].0) as f32 * 0.25;
+        let cy = (q[0].1 + q[1].1 + q[2].1 + q[3].1) as f32 * 0.25;
+        let zc = inv[6] * cx + inv[7] * cy + inv[8];
+        if zc.abs() < 1e-9 {
+            return None;
+        }
+        Some(Self { inv, z_sign: zc.signum() })
+    }
+
+    fn uv(&self, px: f32, py: f32) -> Option<(f32, f32)> {
+        let z = self.inv[6] * px + self.inv[7] * py + self.inv[8];
+        if z * self.z_sign <= 1e-9 {
+            return None;
+        }
+        Some(((self.inv[0] * px + self.inv[1] * py + self.inv[2]) / z, (self.inv[3] * px + self.inv[4] * py + self.inv[5]) / z))
+    }
+}
+
+/// Squared distance from `(u, v)` to the unit square `[0, 1] x [0, 1]`.
+fn unit_dist2(u: f32, v: f32) -> f32 {
+    let du = if u < 0.0 { -u } else if u > 1.0 { u - 1.0 } else { 0.0 };
+    let dv = if v < 0.0 { -v } else if v > 1.0 { v - 1.0 } else { 0.0 };
+    du * du + dv * dv
 }
 
 /// For each pixel of a `w` x `h` box with a glass of corners `q`, the index of the pixel of a straight `w` x `h` picture
@@ -133,6 +178,35 @@ pub fn warp_map(w: i32, h: i32, q: Quad) -> Option<Vec<u32>> {
             let (u, v) = if z.abs() < 1e-9 { (0.0, 0.0) } else { ((inv[0] * px + inv[1] * py + inv[2]) / z, (inv[3] * px + inv[4] * py + inv[5]) / z) };
             let sx = ((u.clamp(0.0, 1.0) * w as f32) as i32).min(w - 1);
             let sy = ((v.clamp(0.0, 1.0) * h as f32) as i32).min(h - 1);
+            map.push((sy * w + sx) as u32);
+        }
+    }
+    Some(map)
+}
+
+/// [`warp_map`] for a dual-screen handheld (`[top, bottom]`): maps the top half of a straight `w` x `h` frame into the
+/// top screen quad and the bottom half into the bottom screen quad.
+pub fn warp_map_two(w: i32, h: i32, quads: [Quad; 2]) -> Option<Vec<u32>> {
+    let top = QuadInv::of(&quads[0])?;
+    let bot = QuadInv::of(&quads[1])?;
+    let (w, h) = (w.max(1), h.max(1));
+    let mid = (h / 2).max(1);
+    let bot_h = (h - mid).max(1);
+    let mut map = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let t_uv = top.uv(px, py);
+            let b_uv = bot.uv(px, py);
+            let td = t_uv.map_or(f32::INFINITY, |(u, v)| unit_dist2(u, v));
+            let bd = b_uv.map_or(f32::INFINITY, |(u, v)| unit_dist2(u, v));
+            let (sx, sy) = if td <= bd {
+                let (u, v) = t_uv.unwrap_or((0.0, 0.0));
+                (((u.clamp(0.0, 1.0) * w as f32) as i32).min(w - 1), ((v.clamp(0.0, 1.0) * mid as f32) as i32).min(mid - 1))
+            } else {
+                let (u, v) = b_uv.unwrap_or((0.0, 0.0));
+                (((u.clamp(0.0, 1.0) * w as f32) as i32).min(w - 1), (mid + (v.clamp(0.0, 1.0) * bot_h as f32) as i32).min(h - 1))
+            };
             map.push((sy * w + sx) as u32);
         }
     }
@@ -272,6 +346,114 @@ pub fn lcd_in(img: &Image, w: i32, h: i32, q: Quad) -> Pic {
     out
 }
 
+/// Returns true when every pixel in the rectangle `(x0..x1, y0..y1)` of `img` is near-black (RGB <= 16).
+fn rect_is_dark(img: &Image, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
+    if x0 >= x1 || y0 >= y1 {
+        return false;
+    }
+    for y in y0..y1 {
+        let row = (y * img.w) as usize;
+        for x in x0..x1 {
+            let p = img.px[row + x as usize];
+            if (p >> 16 & 0xff) > 16 || (p >> 8 & 0xff) > 16 || (p & 0xff) > 16 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Trims symmetric dark pillarboxes from a wider-than-4:3 bottom-screen region (such as a 3DS 400x240 bottom half
+/// carrying a centered 320x240 touch screen with 40px black bars on each side) when both outer strips are black and the
+/// middle contains image data.
+fn trim_bottom_pillarbox(img: &Image, r: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
+    let (rx, ry, rw, rh) = r;
+    if rw * 3 <= rh * 4 {
+        return r;
+    }
+    let target_w = (rh * 4 / 3).min(rw);
+    let pad = (rw - target_w) / 2;
+    if pad == 0 {
+        return r;
+    }
+    let left_dark = rect_is_dark(img, rx, ry, rx + pad, ry + rh);
+    let right_dark = rect_is_dark(img, rx + rw - pad, ry, rx + rw, ry + rh);
+    if left_dark && right_dark && !rect_is_dark(img, rx + pad, ry, rx + rw - pad, ry + rh) {
+        (rx + pad, ry, rw - pad * 2, rh)
+    } else {
+        r
+    }
+}
+
+/// Splits `img` into `(top_rect, bottom_rect)` for a two-screen handheld:
+/// - Stacked (`h > w`, e.g. 256x384 DS, 256x448 gapped DS, 400x480 3DS): top half -> top screen, bottom half -> bottom.
+/// - Side-by-side (`w >= h * 2`, e.g. 512x192): left half -> top screen, right half -> bottom screen.
+/// - Single-screen landscape (`w >= h && w < h * 2`): full image on top screen, bottom screen stays dark LCD.
+fn dual_screen_rects(img: &Image) -> ((u32, u32, u32, u32), Option<(u32, u32, u32, u32)>) {
+    if img.h > img.w {
+        let mid = (img.h / 2).max(1);
+        let (top, bot) = if img.h * 2 > img.w * 3 {
+            let screen_h = (img.w * 3 / 4).min(mid).max(1);
+            let gap_y0 = screen_h;
+            let gap_y1 = img.h.saturating_sub(screen_h);
+            if gap_y1 > gap_y0 && rect_is_dark(img, 0, gap_y0, img.w, gap_y1) {
+                ((0, 0, img.w, screen_h), (0, gap_y1, img.w, img.h - gap_y1))
+            } else {
+                ((0, 0, img.w, mid), (0, mid, img.w, img.h - mid))
+            }
+        } else {
+            ((0, 0, img.w, mid), (0, mid, img.w, img.h - mid))
+        };
+        (top, Some(trim_bottom_pillarbox(img, bot)))
+    } else if img.w >= img.h * 2 {
+        let mid = (img.w / 2).max(1);
+        let top = (0, 0, mid, img.h);
+        let bot = trim_bottom_pillarbox(img, (mid, 0, img.w - mid, img.h));
+        (top, Some(bot))
+    } else {
+        ((0, 0, img.w, img.h), None)
+    }
+}
+
+/// [`lcd`] laid into two independent tilted glasses `quads = [top, bottom]` (their corners in the `w` x `h` glass box):
+/// each screen receives its own sub-image mapped across its perspective quad so neither screen is shifted or clipped by
+/// the handheld's tilt or hinge offset.
+pub fn lcd_in_two(img: &Image, w: i32, h: i32, quads: [Quad; 2]) -> Pic {
+    let (w, h) = (w.max(1), h.max(1));
+    let mut out = Pic::new(w, h, 0xff00_0000 | TUBE);
+    if img.w == 0 || img.h == 0 {
+        return out;
+    }
+    let (Some(top_inv), Some(bot_inv)) = (QuadInv::of(&quads[0]), QuadInv::of(&quads[1])) else {
+        return lcd(img, w, h);
+    };
+    let (top_rect, bot_rect) = dual_screen_rects(img);
+    let sample = |r: (u32, u32, u32, u32), u: f32, v: f32| -> u32 {
+        let (rx, ry, rw, rh) = r;
+        let sx = rx + ((u.clamp(0.0, 1.0) * rw as f32) as u32).min(rw.saturating_sub(1));
+        let sy = ry + ((v.clamp(0.0, 1.0) * rh as f32) as u32).min(rh.saturating_sub(1));
+        let p = img.px[(sy * img.w + sx) as usize] & 0xff_ffff;
+        0xff00_0000 | crate::gfx::mix(p, 0x101010, 20)
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let t_uv = top_inv.uv(px, py);
+            let b_uv = bot_inv.uv(px, py);
+            let td = t_uv.map_or(f32::INFINITY, |(u, v)| unit_dist2(u, v));
+            let bd = b_uv.map_or(f32::INFINITY, |(u, v)| unit_dist2(u, v));
+            if td <= bd {
+                if let Some((u, v)) = t_uv {
+                    out.px[(y * w + x) as usize] = sample(top_rect, u, v);
+                }
+            } else if let (Some(br), Some((u, v))) = (bot_rect, b_uv) {
+                out.px[(y * w + x) as usize] = sample(br, u, v);
+            }
+        }
+    }
+    out
+}
+
 pub fn body(f: f32) -> Body {
     body_of(template(), f, false)
 }
@@ -366,14 +548,22 @@ pub fn handheld_body(sprite: &Sprite, seeds: &[(f32, f32)], fuzz: u32, light: u3
     if sw == 0 || sh == 0 || w <= 0 || h <= 0 {
         return None;
     }
+    let dilate = |own: &[bool]| -> Vec<bool> {
+        let on = |x: i32, y: i32| x >= 0 && y >= 0 && x < sw && y < sh && own[(y * sw + x) as usize];
+        let mut out = vec![false; (sw * sh) as usize];
+        for y in 0..sh {
+            for x in 0..sw {
+                let i = (y * sw + x) as usize;
+                let solid = sprite.px[i] >> 24 == 255;
+                out[i] = solid && (on(x, y) || on(x - 1, y) || on(x + 1, y) || on(x, y - 1) || on(x, y + 1));
+            }
+        }
+        out
+    };
     let at = seeds.iter().map(|&(x, y)| (x * sw as f32, y * sh as f32));
     let own = crate::insert_rig::display_mask(&sprite.px, sw as usize, sh as usize, at, fuzz);
     // One pixel more all round, as the power-on lights it (`insert_rig::lit_pixels`): the glass's soft edge too.
-    let on = |x: i32, y: i32| x >= 0 && y >= 0 && x < sw && y < sh && own[(y * sw + x) as usize];
-    let glass_at = |x: i32, y: i32| {
-        let solid = sprite.px[(y * sw + x) as usize] >> 24 == 255;
-        solid && (on(x, y) || on(x - 1, y) || on(x + 1, y) || on(x, y - 1) || on(x, y + 1))
-    };
+    let glass_src = dilate(&own);
     let f = (w as f32 / sw as f32).min(h as f32 / sh as f32);
     let (pw, ph) = (((sw as f32 * f).floor() as i32).max(1), ((sh as f32 * f).floor() as i32).max(1));
     let mut pic = Pic::new(pw, ph, 0);
@@ -383,9 +573,10 @@ pub fn handheld_body(sprite: &Sprite, seeds: &[(f32, f32)], fuzz: u32, light: u3
         let sy = ((y as f32 / f) as i32).min(sh - 1);
         for x in 0..pw {
             let sx = ((x as f32 / f) as i32).min(sw - 1);
-            let p = sprite.px[(sy * sw + sx) as usize];
+            let si = (sy * sw + sx) as usize;
+            let p = sprite.px[si];
             let i = (y * pw + x) as usize;
-            if glass_at(sx, sy) {
+            if glass_src[si] {
                 glass_px[i] = true;
                 pic.px[i] = 0xff00_0000 | crate::gfx::mix(light & 0xff_ffff, p & 0xff_ffff, 40);
                 (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
@@ -404,8 +595,54 @@ pub fn handheld_body(sprite: &Sprite, seeds: &[(f32, f32)], fuzz: u32, light: u3
             mask[(y * glass.2 + x) as usize] = glass_px[((glass.1 + y) * pw + glass.0 + x) as usize];
         }
     }
-    let quad = glass_quad(&mask, glass.2, glass.3);
-    let warp = quad.and_then(|q| warp_map(glass.2, glass.3, q));
+    let quad = if seeds.len() == 2 {
+        let mut parts: Vec<(f32, Quad)> = Vec::with_capacity(2);
+        for &(fx, fy) in seeds {
+            let part_own = crate::insert_rig::display_mask(&sprite.px, sw as usize, sh as usize, [(fx * sw as f32, fy * sh as f32)], fuzz);
+            let part_src = dilate(&part_own);
+            let (mut px0, mut py0, mut px1, mut py1) = (i32::MAX, i32::MAX, -1, -1);
+            let (mut sum_y, mut count) = (0i64, 0i64);
+            for y in 0..glass.3 {
+                let sy = (((glass.1 + y) as f32 / f) as i32).min(sh - 1);
+                for x in 0..glass.2 {
+                    let sx = (((glass.0 + x) as f32 / f) as i32).min(sw - 1);
+                    if part_src[(sy * sw + sx) as usize] {
+                        (px0, py0, px1, py1) = (px0.min(x), py0.min(y), px1.max(x), py1.max(y));
+                        sum_y += y as i64;
+                        count += 1;
+                    }
+                }
+            }
+            if px1 < 0 || count == 0 {
+                continue;
+            }
+            let (part_w, part_h) = (px1 - px0 + 1, py1 - py0 + 1);
+            let mut part_mask = vec![false; (part_w * part_h) as usize];
+            for y in 0..part_h {
+                let sy = (((glass.1 + py0 + y) as f32 / f) as i32).min(sh - 1);
+                for x in 0..part_w {
+                    let sx = (((glass.0 + px0 + x) as f32 / f) as i32).min(sw - 1);
+                    part_mask[(y * part_w + x) as usize] = part_src[(sy * sw + sx) as usize];
+                }
+            }
+            if let Some(q) = glass_quad(&part_mask, part_w, part_h) {
+                let shifted = q.map(|(qx, qy)| (qx + px0, qy + py0));
+                parts.push((sum_y as f32 / count as f32, shifted));
+            }
+        }
+        if parts.len() == 2 {
+            parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            Some(ScreenQuads::Two([parts[0].1, parts[1].1]))
+        } else {
+            glass_quad(&mask, glass.2, glass.3).map(ScreenQuads::One)
+        }
+    } else {
+        glass_quad(&mask, glass.2, glass.3).map(ScreenQuads::One)
+    };
+    let warp = quad.and_then(|q| match q {
+        ScreenQuads::One(q) => warp_map(glass.2, glass.3, q),
+        ScreenQuads::Two(qs) => warp_map_two(glass.2, glass.3, qs),
+    });
     Some(Body { pic, glass, mask, quad, warp })
 }
 

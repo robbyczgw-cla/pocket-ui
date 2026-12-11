@@ -669,10 +669,10 @@ pub fn saves_line(o: &crate::romm_saves::Outcome, game: &str, when: When, first:
         O::KeptTheirs { .. } => format!("{game}: took RomM's save, yours is in the backup folder"),
         O::KeptAside if history => format!("{game}: your Continue is newer, RomM's save is in Older saves"),
         O::KeptAside => format!("{game}: your Continue is newer, RomM's save is in the backup folder"),
+        O::Waiting(Failure::SignedOut) | O::NotFetched(Failure::SignedOut) => Failure::SignedOut.words(),
+        O::Waiting(Failure::NoAccess) | O::NotFetched(Failure::NoAccess) => "Can't sync saves · Pair again in Settings › System › Advanced › RomM".into(),
         O::NotFetched(_) if when == When::Start => "Couldn't get RomM's newer save · playing this Pocket's save".into(),
         O::NotFetched(_) => format!("Couldn't get RomM's newer save of {game} · it comes next time"),
-        O::Waiting(Failure::SignedOut) => Failure::SignedOut.words(),
-        O::Waiting(Failure::NoAccess) => "Can't sync saves · Pair again in Settings › System › Advanced › RomM".into(),
         // Before a start RomM was asked (online): the player is told the save here plays, whether or not one waits.
         O::Waiting(_) if when == When::Start => "Couldn't reach RomM · playing this Pocket's save".into(),
         O::Waiting(_) if !waits => return None,
@@ -700,6 +700,38 @@ pub fn continue_line(o: &crate::romm_saves::Outcome, sent: bool, first: bool, ga
         O::Sent => Some(format!("Save and Continue sent to RomM · {game}")),
         O::Same => Some(format!("Continue sent to RomM · {game}")),
         _ => None,
+    }
+}
+
+/// Calm one-line result of a manual single-game save sync from a game's card: `(message, is_error)`.
+pub fn manual_sync_line(
+    o: &crate::romm_saves::Outcome,
+    cont_up: &crate::romm_states::Up,
+    cont_down: Option<&crate::romm_states::Down>,
+    history: bool,
+) -> (String, bool) {
+    use crate::romm_saves::Outcome as O;
+    use crate::romm_states::{Down, Up};
+    let sent_cont = *cont_up == Up::Sent;
+    let came_cont = matches!(cont_down, Some(Down::Came));
+    match o {
+        O::Same if sent_cont => ("Synced: Continue sent to RomM".into(), false),
+        O::Same if came_cont => ("Synced: Continue from RomM".into(), false),
+        O::Same => ("Up to date".into(), false),
+        O::Sent if sent_cont => ("Synced: save and Continue sent".into(), false),
+        O::Sent => ("Synced: save sent to RomM".into(), false),
+        O::Fetched { .. } if came_cont => ("Synced: save and Continue from RomM".into(), false),
+        O::Fetched { .. } => ("Synced: save from RomM".into(), false),
+        O::KeptOurs if history => ("Synced: kept yours, RomM's is in Older saves".into(), false),
+        O::KeptOurs => ("Synced: kept yours, RomM's is in the backup folder".into(), false),
+        O::KeptTheirs { .. } if history => ("Synced: took RomM's save, yours is in Older saves".into(), false),
+        O::KeptTheirs { .. } => ("Synced: took RomM's save, yours is in the backup folder".into(), false),
+        O::KeptAside if history => ("Your Continue is newer. RomM's save is in Older saves.".into(), false),
+        O::KeptAside => ("Your Continue is newer. RomM's save is in the backup folder.".into(), false),
+        O::Waiting(Failure::NoAccess) => ("Can't sync saves · Pair again in Settings › System › Advanced › RomM".into(), true),
+        O::Waiting(f) | O::NotFetched(f) => (f.words(), true),
+        O::Failed(_) => ("Couldn't sync saves. Your save here stays as it is.".into(), true),
+        O::Late => ("Can't sync while a game is running.".into(), true),
     }
 }
 

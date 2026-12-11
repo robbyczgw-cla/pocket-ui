@@ -103,7 +103,10 @@ thumbnail of each was used.
 | sega32x | https://commons.wikimedia.org/wiki/File:Sega-Genesis-Model2-32X.jpg | Evan-Amos | Public domain | 2026-10-27 |
 | segacd | https://commons.wikimedia.org/wiki/File:Sega-CD-Model1-Set.jpg | Evan-Amos | Public domain | 2026-10-27 |
 | sg-1000 | https://commons.wikimedia.org/wiki/File:Sega-SG-1000-Console-Set.jpg | Evan-Amos | Public domain | 2026-10-22 |
-| snes | https://commons.wikimedia.org/wiki/File:SNES-Mod1-Console-Set.jpg | Evan-Amos | Public domain | 2026-10-22 |
+| snes-us | https://commons.wikimedia.org/wiki/File:SNES-Mod1-Console-Set.jpg | Evan-Amos | Public domain | 2026-10-22 |
+| snes | https://commons.wikimedia.org/wiki/File:Nintendo-Super-Famicom-Set-FL.jpg | Evan-Amos | Public domain | 2026-12-09 |
+| famicom | https://commons.wikimedia.org/wiki/File:Nintendo-Famicom-Console-Set-FL.jpg | Evan-Amos | Public domain | 2026-12-09 |
+| tg16 | https://commons.wikimedia.org/wiki/File:TurboGrafx16-Console-Set.jpg | Evan-Amos | Public domain | 2026-12-09 |
 | vectrex | https://commons.wikimedia.org/wiki/File:GCE-Vectrex-Bare-FL.jpg | Evan-Amos | Public domain | 2026-10-27 |
 | virtualboy | https://commons.wikimedia.org/wiki/File:Virtual-Boy-Set.png | Evan-Amos | Public domain | 2026-10-27 |
 | wii | https://commons.wikimedia.org/wiki/File:Wii-console.jpg | Evan-Amos | Public domain | 2026-10-22 |
@@ -236,12 +239,25 @@ three or four tones a material, transparent background. No lettering, no logos: 
 are blank. PICO-8 already had its cartridge (above) and was left as it is. PixelLab was not
 used for them, so no generations were spent.
 
+## Regional consoles (2026-12-09)
+
+The consoles sold under two names show the console of the name chosen under Settings > Look > Cozy extras
+(`system_art::regional`): `snes.png` is the Super Famicom-shaped SNES (SNES and Super Famicom; the PAL SNES has that
+shape), `snes-us.png` the US SNES (the earlier `snes.png`, unchanged), `famicom.png` the Famicom and `tg16.png` the
+TurboGrafx-16. The three new pictures are PixelLab image-to-pixelart conversions of the photos in the table above, made
+as the others were (`tools/prep.py`, `tools/cutout.py`, `tools/finalize.py`, the TurboGrafx-16 with `tools/rim.py`).
+Painted over on the photo first, with the plastic round it: the Nintendo and Super Famicom lettering and the colour
+logo on the console and the pad; the FAMILY COMPUTER and Nintendo lettering on the Famicom's band (its thin line drawn
+again) and the two printed labels on its top; the TurboGrafx-16 logo plate, the pad's TurboPad print, its emboss and the
+Select and Run labels. The backdrop's white left outside the dark outline was cleared and the TurboGrafx-16's light
+fringe taken off before the rim. Four conversions each (seeds 1 to 4), the cleanest kept: 12 generations.
+
 ## Rim for pictures that are dark all over
 
 Pictures of which 85 % or more of the pixels are nearly as dark as the spine (#1F1F22) get a one pixel light
 grey-blue rim (#8C93A3) just outside the silhouette (`tools/rim.py`), because they vanished on dark rows and
 tiles: Mega Drive, PlayStation 2, PlayStation Portable, Atari 2600 and Master System, and of those added later the
-Sega CD, 32X, PC Engine CD, Neo Geo, Neo Geo CD, Lynx and Jaguar. ColecoVision (84 %) and Vectrex (76 %) got it by
+Sega CD, 32X, PC Engine CD, Neo Geo, Neo Geo CD, Lynx, Jaguar and TurboGrafx-16. ColecoVision (84 %) and Vectrex (76 %) got it by
 name: their black outline vanished on the dark spine all the same, and so did the generated SuperGrafx (56 %). The other pictures are
 unchanged. `system_art.rs` has a test that fails for a picture that is dark all over and has no rim.
 
@@ -269,7 +285,7 @@ size. The game has no medium to show: the cabinet's screen lights up when a game
 An earlier try (2026-10, a CC0 illustration from the aggregator publicdomainq with no named author) was taken out before
 0.1.12 because its licence could not be shown.
 
-## Console colours 4 (2026-12-04, for 0.9; files only, not in `COLOURS` yet)
+## Console colours 4 (2026-12-04)
 
 Seven colours finished in two earlier probes (2026-11-12, never built in; their workshops and reports are outside the repo) and checked again on 2026-12-04 against main 6b21291fd (after the
 handheld rigs were redone): every rig picture has its original's canvas and layers; for the handhelds the display that
@@ -284,16 +300,37 @@ measured from a photo of the real console (brightness-rank matching, no picture 
 | gba-arctic | Arctic White | [Nintendo-Game-Boy-Advance-White-FL.jpg](https://commons.wikimedia.org/wiki/File:Nintendo-Game-Boy-Advance-White-FL.jpg) (same pose as the Purple original) | same photo | Public domain, Evan-Amos |
 | n64-fireorange | Fire Orange | [N64-Console-Orange.jpg](https://commons.wikimedia.org/wiki/File:N64-Console-Orange.jpg) (shelf); rig: the original rig photo with this console's plastic laid on | same photo | Public domain, Evan-Amos |
 | n64-watermelon | Watermelon Red | as n64-iceblue above | plastic of [Nintendo_64_Rouge_Translucide.JPG](https://commons.wikimedia.org/wiki/File:Nintendo_64_Rouge_Translucide.JPG) | PD picture; colour from "Nintendo 64 Rouge Translucide" by Aurélien POUZAT, CC BY-SA 3.0 |
-| gamecube-spice | Spice | [GameCube-Set.jpg](https://commons.wikimedia.org/wiki/File:GameCube-Set.jpg) and the rig photos (first probe) | the orange plastic of [N64-Console-Orange.jpg](https://commons.wikimedia.org/wiki/File:N64-Console-Orange.jpg) | Public domain, Evan-Amos (the second probe's amber version read as mustard yellow in review) |
+| gamecube-spice | Spice Orange | [GameCube-Set.jpg](https://commons.wikimedia.org/wiki/File:GameCube-Set.jpg) and the rig photos (first probe) | the orange plastic of [N64-Console-Orange.jpg](https://commons.wikimedia.org/wiki/File:N64-Console-Orange.jpg) | Public domain, Evan-Amos (the second probe's amber version read as mustard yellow in review) |
 | gamecube-pearl | Pearl White | as gamecube-jetblack above | plastic in [12_Gamecubes.JPG](https://commons.wikimedia.org/wiki/File:12_Gamecubes.JPG) | PD picture; colour from "12 Gamecubes" by Ursinx, CC BY-SA 4.0 |
 | gamecube-platinum | Platinum | [GameCube-Set.jpg](https://commons.wikimedia.org/wiki/File:GameCube-Set.jpg) and the rig photos | the silver console of [GameCube-Silver-Optional-Set.jpg](https://commons.wikimedia.org/wiki/File:GameCube-Silver-Optional-Set.jpg) | Public domain, Evan-Amos |
 | nds-red | Red | the DS rig photo ([Nintendo-DS-Fat-Blue.jpg](https://commons.wikimedia.org/wiki/File:Nintendo-DS-Fat-Blue.jpg)) | red shell of [NDS-12.16.2005_161430_(74274542).jpg](https://commons.wikimedia.org/wiki/File:NDS-12.16.2005_161430_(74274542).jpg) | PD picture; colour from Lordcolus, CC BY 2.0 |
 
-Not taken: N64 Grape (its colour photo names no author), GBC Teal (a hue-turned photo, no real teal console); dropped in
-GBC Kiwi and Berry (flat scan pictures beside the new, finely shaded GBC base), GameCube Mint
-(clashes with the console page's violet field). When wiring them in: credits for the CC BY/BY-SA
-colour sources go into NOTICE.md as for colours 2/3; `every_handheld_rig_in_every_colour`
-covers the GBA and DS ones.
+All seven are in `system_art::COLOURS` (`n64-watermelon.png` got two transparent rows on top so its canvas matches the
+other N64 colours; the console is unchanged); the credits for the CC BY / CC BY-SA colour sources are in NOTICE.md.
+Dropped: GBC Kiwi and Berry (flat scan pictures beside the finely shaded GBC base), GameCube Mint (clashes with the
+console page's violet field), N64 Grape from a photo whose author is not named (made again from public-domain files,
+below).
+
+## Console colours 5 (N64 Grape Purple, GBC Teal, Advance SP Flame Red)
+
+No new photo and no new PixelLab conversion (`tools/recolour_plastic.py`, its settings in the table below). Each colour
+is a set of files that already exist, its plastic laid onto a
+colour chosen by hand (no colour photo used), pixel for pixel, so every rig layer keeps the canvas, the outline and the
+registration of the files it comes from:
+
+| File (`colours/<id>.png`, `../media/rig/<id>/`) | Name | From | Plastic picked by | Colour (body, highlight) |
+|---|---|---|---|---|
+| n64-grape | Grape Purple | `n64-fireorange` (shelf picture, `base.png`, `over.png`) | orange hue, saturated | #5A2A86, #B796DC |
+| gbc-teal | Teal | `gbc-dandelion` (shelf picture, `base.png`) | yellow and its orange shadow, saturated | #11A0A6, #8FE3DE |
+| gba-sp-flame | Flame Red | the Pearl Blue SP (`gba-sp.png`, `gba-sp/base.png`, `over.png`, `top.png`, `under.png`) | blue hue, saturation 0.12 and up | #C41E22, #FF9A8A |
+
+Each pixel's brightness against the median of the plastic (all layers of a rig together, so a seam between two layers
+keeps one colour) scales the body colour below the median and moves towards the highlight colour above it; the SP's
+pale blue gets its contrast raised (power 1.6), the Teal 1.4. Buttons, screens, cartridge, ports and the N64
+controller's coloured buttons are left as they were. Pale, colourless pixels along the outline (the photo backdrop's
+rest, and the Dandelion's light bevel along its bottom edge) take the plastic next to them, so no light rim shows on a
+dark or a light background. Licences are those of the files they come from: the GBC and N64 files public domain as
+above, the SP files as in NOTICE.md (its lid `top.png` CC BY-SA 3.0, PiaCarrot; the others CC0).
 
 ## The DOS PC and the C64's floppy drive (0.9)
 

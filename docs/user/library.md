@@ -122,10 +122,13 @@ All-Stars) show the slot you saved most recently.
 ## Two screens (RG DS Plus)
 
 On the RG DS Plus your shelf is on the upper screen, exactly as on every other handheld. The lower screen shows the
-game your shelf rests on as if it stood on the table in front of you: its console, with the game's cartridge, DS card or
-disc right beside it, and a strip with the game's name, when you last played it and how long in all, what its save
-knows (your level, your team) and how many of its save slots hold a save. A system shows its console and how many games
-it has.
+game your shelf rests on as if it stood on the table in front of you: its console, the game's box, its cartridge, DS
+card or disc right beside it, and a strip with the game's name, when you last played it and how long in all, what its
+save knows (your level, your team) and how many of its save slots hold a save. A game that earned a trophy shows its
+cup at the end of the strip. A system shows its console and how many games it has.
+
+With the 80s, 90s or 2000s theme both screens are one room: the lower screen shows that room's wall and desk, with its
+lamp at the back and the lamp's warm light on both. With Seasons on, the lower screen gets the season's touch too.
 
 Press **A** and the cartridge goes into the console on the lower screen, the slot lights up, and the game starts on the
 upper screen as soon as it is ready; nothing waits for the lower screen. While you play, the lower screen is off to save

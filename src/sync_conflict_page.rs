@@ -230,11 +230,11 @@ pub fn notice(new: &[&Entry]) -> Option<String> {
     let (card, title, more) = (first.group.kind == Kind::Card, &first.title, new.len() - 1);
     Some(match (card, more, matches!(first.owner, Owner::Game(_))) {
         (true, 0, true) => format!("Two memory card versions: {title}. Open the game's card to choose"),
-        (true, 0, false) => format!("Two memory card versions: {title}. Pick in Settings › System › Advanced › Sync"),
-        (true, _, _) => format!("Two memory card versions: {title} (+{more}). Pick in Settings › System › Advanced › Sync"),
+        (true, 0, false) => format!("Two memory card versions: {title}. Pick in Settings › Connections › Syncthing"),
+        (true, _, _) => format!("Two memory card versions: {title} (+{more}). Pick in Settings › Connections › Syncthing"),
         (false, 0, true) => format!("Two save versions: {title}. Open the game's card to choose"),
-        (false, 0, false) => format!("Two save versions: {title}. Pick in Settings › System › Advanced › Sync"),
-        (false, _, _) => format!("Two save versions: {title} (+{more}). Pick in Settings › System › Advanced › Sync"),
+        (false, 0, false) => format!("Two save versions: {title}. Pick in Settings › Connections › Syncthing"),
+        (false, _, _) => format!("Two save versions: {title} (+{more}). Pick in Settings › Connections › Syncthing"),
     })
 }
 
@@ -367,11 +367,11 @@ mod tests {
     fn the_notice_names_the_game_counts_the_rest_and_says_where_to_choose() {
         let (mut a, b, c) = (entry("Pokémon Emerald", Kind::Save, 1), entry("Mcd001.ps2", Kind::Card, 1), entry("Zelda", Kind::Save, 1));
         // One game's save has a card to open; a save nobody owns, a memory card and several have only Settings → Sync.
-        assert_eq!(notice(&[&a]).as_deref(), Some("Two save versions: Pokémon Emerald. Pick in Settings › System › Advanced › Sync"));
+        assert_eq!(notice(&[&a]).as_deref(), Some("Two save versions: Pokémon Emerald. Pick in Settings › Connections › Syncthing"));
         a.owner = Owner::Game(PathBuf::from("/storage/roms/gba/Pokemon Emerald.gba"));
         assert_eq!(notice(&[&a]).as_deref(), Some("Two save versions: Pokémon Emerald. Open the game's card to choose"));
-        assert_eq!(notice(&[&b]).as_deref(), Some("Two memory card versions: Mcd001.ps2. Pick in Settings › System › Advanced › Sync"));
-        assert_eq!(notice(&[&a, &c, &b]).as_deref(), Some("Two save versions: Pokémon Emerald (+2). Pick in Settings › System › Advanced › Sync"));
+        assert_eq!(notice(&[&b]).as_deref(), Some("Two memory card versions: Mcd001.ps2. Pick in Settings › Connections › Syncthing"));
+        assert_eq!(notice(&[&a, &c, &b]).as_deref(), Some("Two save versions: Pokémon Emerald (+2). Pick in Settings › Connections › Syncthing"));
     }
 
     /// Every sentence of the notice has its German line.
@@ -385,7 +385,7 @@ mod tests {
         assert_eq!(t.translate(&one).as_deref(), Some("Ein Spielspeicher hat zwei Versionen: Pokémon Emerald. Wähle auf der Spielkarte"));
         for text in [notice(&[&b]).unwrap(), notice(&[&a, &b]).unwrap(), notice(&[&b, &a]).unwrap()] {
             let de = t.translate(&text).unwrap_or_else(|| panic!("no German for {text:?}"));
-            assert!(de.contains("Einstellungen › System › Erweitert › Sync"), "{de}");
+            assert!(de.contains("Einstellungen › Verbindungen › Syncthing"), "{de}");
         }
     }
 }

@@ -5,8 +5,9 @@
 //! While Android doesn't allow it and no folder was picked, the sheet stands over whatever page is up (the first start's,
 //! the shelf): what the access is for, what pocket-ui does with it, and the other way. A opens Android's page for the access
 //! (that page is Android's own and can't be ours), X Android's folder picker: a picked folder is read through Android
-//! without the access (`android_handheld::picked`). Each time the view comes back in front it looks again
-//! (`android_files_check`): access given or a folder picked, the sheet is gone and the folders are read. Every other
+//! without the access (`android_handheld::picked`). Each time the view comes back in front, and again once background
+//! picked-folder sync finishes (`UserEvent::FoldersRead`), it looks again (`android_files_check`): access given or a
+//! folder picked, the sheet is gone and the folders are read. Every other
 //! button but volume, power and HOME waits behind it, as the dialog did (it couldn't be cancelled either). On a touch
 //! screen the two hint pills are the ways (a tap is that button's press); nothing else of the page can be touched.
 
@@ -29,15 +30,8 @@ pub(crate) const ALLOW: &str = "Allow access";
 pub(crate) const PICK: &str = "Pick a folder";
 
 /// Folders picked with Android's folder picker (`android_handheld::picked`), all and those read through Android.
-fn picked() -> (usize, usize) {
-    #[cfg(all(target_os = "android", feature = "handheld"))]
-    {
-        super::app_android::picked_folders()
-    }
-    #[cfg(not(all(target_os = "android", feature = "handheld")))]
-    {
-        (0, 0)
-    }
+fn picked(data_dir: &std::path::Path) -> (usize, usize) {
+    pocket_ui::android_handheld::picked::count(data_dir)
 }
 
 /// Whether Android lets the view read the files in the games folders now (one quick call into Java).
@@ -48,8 +42,16 @@ fn readable() -> bool {
     }
     #[cfg(not(all(target_os = "android", feature = "handheld")))]
     {
-        true
+        // Under the headless test driver only: `POCKETUI_ANDROID_FILES_DENIED=1` exercises the denied-access
+        // path end-to-end without JNI.
+        !(super::test_driver_dir().is_some() && std::env::var_os("POCKETUI_ANDROID_FILES_DENIED").is_some_and(|v| v == "1"))
     }
+}
+
+/// Whether the "Read your games" sheet must stand over the view: on Android (outside a snapshot), while All files
+/// access is denied and no picked folder is read through Android (`picked.json`).
+pub(crate) fn should_ask(android_profile: bool, snapshot: bool, readable: bool, data_dir: &std::path::Path) -> bool {
+    android_profile && !snapshot && !readable && picked(data_dir).1 == 0
 }
 
 /// The buttons the sheet keeps from the page behind it: everything a page would act on. Volume, power and HOME (the
@@ -59,10 +61,10 @@ pub(crate) fn takes(b: Button) -> bool {
 }
 
 impl App {
-    /// At start and each time the view comes back in front: the sheet is up exactly while Android doesn't allow the access
-    /// and no folder was picked to read through Android instead.
+    /// At start, on resume, and after background picked-folder sync (`UserEvent::FoldersRead`): the sheet is up
+    /// exactly while Android doesn't allow the access and no folder was picked to read through Android instead.
     pub(crate) fn android_files_check(&mut self) {
-        let ask = pocket_ui::device::android_profile() && !super::snapshot_run() && !readable() && picked().1 == 0;
+        let ask = should_ask(pocket_ui::device::android_profile(), super::snapshot_run(), readable(), &self.data_dir);
         if ask != self.android_files_ask {
             println!("files access: {}", if ask { "not allowed, asking" } else { "allowed" });
             self.android_files_ask = ask;
@@ -179,5 +181,45 @@ mod tests {
         for b in [Button::VolUp, Button::VolDown, Button::Power, Button::Mode] {
             assert!(!takes(b), "{b:?} keeps its own way");
         }
+    }
+
+    #[test]
+    fn should_ask_follows_access_and_picked_document_folders() {
+        use pocket_ui::android_handheld::picked;
+        use pocket_ui::document_library::Document;
+
+        let dir = tempfile::Builder::new().prefix("android-files-ask-").tempdir().unwrap();
+        let data = dir.path();
+        let tree = "content://com.android.externalstorage.documents/tree/primary%3AROMs";
+
+        assert!(!should_ask(false, false, false, data), "non-Android never shows the sheet");
+        assert!(!should_ask(true, true, false, data), "snapshot runs never auto-show the sheet");
+        assert!(!should_ask(true, false, true, data), "All files access hides the sheet without picked folders");
+        assert!(should_ask(true, false, false, data), "denied access with no picked.json shows the sheet");
+
+        // A path-only folder cannot be read without All files access: the sheet stays up.
+        let mut index = picked::Index::default();
+        picked::keep_by_path(data, &mut index, tree);
+        index.save(data).unwrap();
+        assert!(should_ask(true, false, false, data), "path-only entry does not satisfy denied access");
+
+        // Once SAF sync saves a document-backed folder into picked.json, the sheet dismisses.
+        let doc = Document {
+            uri: "content://com.android.externalstorage.documents/tree/primary%3AROMs/document/primary%3AROMs%2Fgba%2Ftest.gba".into(),
+            id: "primary:ROMs/gba/test.gba".into(),
+            authority: "com.android.externalstorage.documents".into(),
+            relative: "gba/test.gba".into(),
+            root_name: "ROMs".into(),
+            size: 1024,
+            sheet: String::new(),
+        };
+        picked::sync(data, &mut index, tree, &[doc]).unwrap();
+        index.save(data).unwrap();
+        assert!(!should_ask(true, false, false, data), "SAF document folder dismisses the sheet");
+
+        // Removing all picked folders while All files access is still denied brings the sheet back.
+        assert!(picked::forget_others(data, &mut index, &[]));
+        index.save(data).unwrap();
+        assert!(should_ask(true, false, false, data), "losing the last SAF folder shows the sheet again");
     }
 }

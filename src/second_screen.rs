@@ -182,11 +182,12 @@ impl Panels {
     }
 }
 
-/// Settings → Screen & sound → Lower screen is there: a handheld with two panels (`Panels`), or a second output named for
-/// testing (`ENV`).
+/// Settings → Screen & sound → Lower screen is there: a handheld with two panels (`Panels`), a second output named for
+/// testing (`ENV`), or on Android a second display (`second_display::pick`, while it is there).
 pub fn offered() -> bool {
-    Panels::current().is_some() || std::env::var_os(ENV).is_some_and(|v| !v.is_empty())
+    Panels::current().is_some() || std::env::var_os(ENV).is_some_and(|v| !v.is_empty()) || crate::device::android_second_display()
 }
+
 
 /// The two outputs, from sway's: (the shelf's, the second screen's). `named` (from `ENV`) names the second screen and
 /// the shelf goes on any other; else the panels of a device with two (`Panels`, both outputs there); else the
@@ -202,11 +203,8 @@ pub fn find(outputs: &[Output], named: Option<&str>, panels: Option<&Panels>) ->
         .then(|| (main.name.clone(), second.name.clone()))
 }
 
-/// The systems whose emulator puts its second picture on the second screen itself (DraStic and melonDS for DS and
-/// DSiWare, Azahar for 3DS). pocket-ui leaves the screen lit for those and takes its window off it.
-pub fn emulator_owns_both(system: &str) -> bool {
-    matches!(system, "nds" | "ndsiware" | "3ds")
-}
+/// The systems whose emulator puts its second picture on the second screen itself (`second_display::emulator_owns_both`).
+pub use crate::second_display::emulator_owns_both;
 
 /// What `power` takes for the running game: its system, or `HOSTED` for a game in pocket-core, whose one window is the
 /// upper screen's (its DS cores draw both DS screens into it): the lower screen goes off for it like any one-screen game.
@@ -257,6 +255,14 @@ pub fn power_now(running: Option<&str>, on: bool, awake: bool, starting: bool, p
         Some(s) if paused && on && awake && !emulator_owns_both(s) => Power::Lit,
         _ => power_starting(running, on, awake, starting),
     }
+}
+
+/// Whether returning from a game delegates its eject animation to the lower console deck instead of overlaying a
+/// duplicate top-screen console+medium eject over the upper shelf. True whenever a second display/deck is attached
+/// (`has_deck`), Settings → Lower screen is on and Kids mode is off (`wanted`), and the device is awake (`awake`).
+/// Does not require the lower screen to be `Power::Lit` already: during gameplay it was `Power::Off` or `Power::Emulator`.
+pub fn eject_on_deck(has_deck: bool, wanted: bool, awake: bool) -> bool {
+    has_deck && wanted && awake
 }
 
 /// The rule that puts the second window on its output, fullscreen, as it opens; and nothing focuses it on its own
@@ -747,6 +753,29 @@ mod tests {
         assert!(!recover_panels(root.path(), &panels, None), "the upper light is missing: not restored, the note stays");
         assert_eq!(std::fs::read_to_string(bottom.join("bl_power")).unwrap(), "0");
         assert!(std::fs::read_to_string(bottom.join("brightness")).unwrap().parse::<u32>().unwrap() > 0);
+    }
+
+    #[test]
+    fn dual_screen_eject_delegates_to_lower_deck_only_when_active() {
+        // Active dual-screen deck (Linux RG DS Plus or Android Retroid Pocket Duo / AYN Thor): lower deck owns eject.
+        assert!(eject_on_deck(true, true, true));
+        // Single-screen handheld, Lower screen: Off / Kids mode, or asleep: upper screen keeps normal eject.
+        assert!(!eject_on_deck(false, true, true));
+        assert!(!eject_on_deck(true, false, true));
+        assert!(!eject_on_deck(true, true, false));
+        // Android built-in dual-screen plan agrees with `eject_on_deck` for On vs Off.
+        let duo = vec![
+            crate::second_display::Panel { id: 0, name: "Built-in".into(), w: 1920, h: 1080, flags: 0, kind: crate::second_display::Kind::Internal, state: 2, dpi: None },
+            crate::second_display::Panel { id: 1, name: "Built-in 2".into(), w: 1280, h: 960, flags: crate::second_display::FLAG_PRESENTATION, kind: crate::second_display::Kind::Internal, state: 2, dpi: None },
+        ];
+        let dev = crate::second_display::Device { manufacturer: "Retroid".into(), model: "Pocket Duo".into(), force: String::new() };
+        let pair = crate::second_display::pick(&duo, &dev).expect("duo pair");
+        let on_wanted = crate::second_display::wanted(&pair, true, false);
+        let on_plan = crate::second_display::plan(Some(&pair), on_wanted);
+        assert!(eject_on_deck(on_plan.deck.is_some(), on_wanted, true));
+        let off_wanted = crate::second_display::wanted(&pair, false, false);
+        let off_plan = crate::second_display::plan(Some(&pair), off_wanted);
+        assert!(!eject_on_deck(off_plan.deck.is_some(), off_wanted, true));
     }
 
 }

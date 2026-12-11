@@ -316,8 +316,15 @@ impl EmuChoicePage {
     pub fn runner_label(&self, r: &Runner) -> String {
         if let Some(phone) = &self.subject.phone {
             return match phone.labels.iter().find(|(package, _)| *package == r.emulator) {
-                // DS and, where the APK has armGBA, the Game Boys offer two cores of our player: each says its name.
-                _ if r.is_pocket_core() && !r.core.is_empty() && (self.subject.system=="nds" || self.subject.pocket_cores.contains(&crate::armgba::CORE)) => format!("pocket-ui · {}",emu_choice::core_label(&r.core)),
+                // DS and, where the APK carries multiple GBA/GB cores (armGBA, GBA DS), each built-in core says its name.
+                _ if r.is_pocket_core()
+                    && !r.core.is_empty()
+                    && (self.subject.system == "nds"
+                        || self.subject.pocket_cores.contains(&crate::armgba::CORE)
+                        || self.subject.pocket_cores.contains(&crate::armgba::GBA_DS_CORE)) =>
+                {
+                    format!("pocket-ui · {}", emu_choice::core_label(&r.core))
+                }
                 _ if r.is_pocket_core() => "pocket-ui player".to_string(),
                 Some((_, name)) => name.clone(),
                 None => emu_choice::emulator_label(&r.emulator),
@@ -369,6 +376,8 @@ impl EmuChoicePage {
                 } else if self.runner.is_pocket_core() {
                     if self.download_offered() {
                         "This system is not installed yet. Choose Download now to add it on Wi-Fi."
+                    } else if self.runner.core == crate::armgba::GBA_DS_CORE {
+                        return [what, emu_choice::note(&self.runner, &self.subject.system)];
                     } else {
                         "pocket-ui's own player: Continue where you left off, Save & quit and the shelf's start and end."
                     }
@@ -1302,5 +1311,106 @@ mod tests {
         press(&mut p, Button::East);
         let Action::Save { edits, .. } = press(&mut p, Button::East) else { panic!("saved") };
         assert!(edits.contains(&("psp.emulator".into(), Some("org.ppsspp.ppsspp".into()))), "{edits:?}");
+    }
+
+    #[test]
+    fn phone_nds_keeps_built_in_default_and_offers_watermelonds_by_friendly_name() {
+        let phone = crate::play_route::Phone::from_json(
+            r#"{"apps": {"nds": [{"p": "me.magnum.melondualds", "l": "WatermelonDS"}]}, "cores": ["melondsds", "dsperate"]}"#,
+        );
+        let subject = Subject {
+            system: "nds".into(),
+            system_name: "Nintendo DS".into(),
+            game: Some(("Mario Kart DS".into(), "Mario Kart DS.nds".into())),
+            emulators: phone.apps_for("nds").iter().map(|a| app(&a.package)).collect(),
+            pocket_core: phone.own_core("nds").map(str::to_string),
+            pocket_cores: crate::ds::CORES,
+            default_override: None,
+            file_ok: true,
+            fell_back: false,
+            phone: Some(PhoneSubject {
+                labels: phone.apps_for("nds").iter().map(|a| (a.package.clone(), a.label.clone())).collect(),
+                own: Some(OwnCore { core: "melondsds".into(), name: "Nintendo DS".into(), size: 0, present: true, channel_open: false }),
+            }),
+        };
+        let mut p = EmuChoicePage::new(subject, Cfg::default(), Cfg::default(), |_| true);
+        assert_eq!(p.value(Row::RunsOn), "Default (pocket-ui · melonDS DS)");
+        press(&mut p, Button::Right);
+        assert_eq!(p.value(Row::RunsOn), "pocket-ui · DSperate");
+        press(&mut p, Button::Right);
+        assert_eq!(p.value(Row::RunsOn), "WatermelonDS");
+        assert_eq!(p.runner, Runner::new("me.magnum.melondualds", ""));
+        // Even if phone.labels omits the package, runner_label still resolves to the friendly name.
+        assert_eq!(p.runner_label(&Runner::new("me.magnum.melondualds.nightly", "")), "WatermelonDS");
+        assert_eq!(p.runner_label(&Runner::new("me.magnum.melondualds.playstore", "")), "WatermelonDS");
+        // Save for this game writes the package key for the game without breaking the console default.
+        let (edits, _, _) = p.edits(SaveChoice::Game);
+        assert!(edits.contains(&("nds[\"Mario Kart DS.nds\"].emulator".into(), Some("me.magnum.melondualds".into()))), "{edits:?}");
+        // Save for this console writes nds.emulator=me.magnum.melondualds.
+        let (edits, _, _) = p.edits(SaveChoice::Console);
+        assert!(edits.contains(&("nds.emulator".into(), Some("me.magnum.melondualds".into()))), "{edits:?}");
+    }
+
+    #[test]
+    fn phone_gba_offers_gba_ds_with_its_label_and_note_while_keeping_default() {
+        let subject = Subject {
+            system: "gba".into(),
+            system_name: "Game Boy Advance".into(),
+            game: Some(("Golden Sun".into(), "Golden Sun.gba".into())),
+            emulators: Vec::new(),
+            pocket_core: Some("armgba".into()),
+            pocket_cores: &["mgba", "armgba", "gba_ds"],
+            file_ok: true,
+            fell_back: false,
+            default_override: None,
+            phone: Some(PhoneSubject {
+                labels: Vec::new(),
+                own: Some(OwnCore { core: "armgba".into(), name: String::new(), size: 0, present: true, channel_open: false }),
+            }),
+        };
+        let mut p = EmuChoicePage::new(subject, Cfg::default(), Cfg::default(), |_| true);
+        assert_eq!(p.value(Row::RunsOn), "Default (pocket-ui · armGBA)");
+        let mut labels = vec![p.value(Row::RunsOn)];
+        for _ in 0..4 {
+            press(&mut p, Button::Right);
+            labels.push(p.value(Row::RunsOn));
+            if p.value(Row::RunsOn) == "pocket-ui · GBA DS" {
+                let note = p.describe(Row::RunsOn).join(" ");
+                assert!(note.contains("GBA DS") && note.contains("in-game saves are shared"), "{note}");
+                break;
+            }
+        }
+        assert!(labels.contains(&"pocket-ui · GBA DS".to_string()), "{labels:?}");
+        assert!(labels.contains(&"pocket-ui · mGBA".to_string()), "{labels:?}");
+        // Choosing GBA DS writes pocket-core + core=gba_ds for both console and per-game saves.
+        let edits_game = save(&mut p, SaveChoice::Game);
+        assert!(edits_game.contains(&("gba[\"Golden Sun.gba\"].emulator".into(), Some("pocket-core".into()))), "{edits_game:?}");
+        assert!(edits_game.contains(&("gba[\"Golden Sun.gba\"].core".into(), Some("gba_ds".into()))), "{edits_game:?}");
+        let mut p_console = EmuChoicePage::new(
+            Subject {
+                system: "gba".into(),
+                system_name: "Game Boy Advance".into(),
+                game: None,
+                emulators: Vec::new(),
+                pocket_core: Some("armgba".into()),
+                pocket_cores: &["mgba", "armgba", "gba_ds"],
+                file_ok: true,
+                fell_back: false,
+                default_override: None,
+                phone: Some(PhoneSubject {
+                    labels: Vec::new(),
+                    own: Some(OwnCore { core: "armgba".into(), name: String::new(), size: 0, present: true, channel_open: false }),
+                }),
+            },
+            Cfg::default(),
+            Cfg::default(),
+            |_| true,
+        );
+        while p_console.value(Row::RunsOn) != "pocket-ui · GBA DS" {
+            press(&mut p_console, Button::Right);
+        }
+        let edits_console = save(&mut p_console, SaveChoice::Console);
+        assert!(edits_console.contains(&("gba.emulator".into(), Some("pocket-core".into()))), "{edits_console:?}");
+        assert!(edits_console.contains(&("gba.core".into(), Some("gba_ds".into()))), "{edits_console:?}");
     }
 }

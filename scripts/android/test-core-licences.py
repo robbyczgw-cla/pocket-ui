@@ -107,6 +107,13 @@ class CoreLicences(unittest.TestCase):
                     self.assertIn(Path(p['path']).name, text)
             self.assertNotIn('@', text.replace('@@', ''), 'a placeholder of the template is left')
             self.assertIn('ppsspp (psp), optional download', text)
+            gba_ds = next((c for c in lock['cores'] if c['id'] == 'gba_ds'), None)
+            self.assertIsNotNone(gba_ds, 'gba_ds must be pinned in android/cores.lock.json')
+            self.assertEqual(gba_ds['systems'], ['gba'])
+            self.assertIn('GPL-3.0-only', gba_ds['licence'])
+            self.assertIn('MPL-2.0', gba_ds['licence'])
+            self.assertEqual(gba_ds['source'], 'https://github.com/kyannon/gba-ds')
+            self.assertRegex(gba_ds['fetch_dependencies']['mgba']['revision'], r'^[0-9a-f]{40}$')
 
     def test_each_missing_piece_stops_the_build(self):
         cases = [

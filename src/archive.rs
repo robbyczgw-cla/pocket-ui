@@ -17,26 +17,42 @@ use std::path::Path;
 /// Largest ROM we unpack into memory.
 pub(crate) const MAX_ROM: usize = 64 << 20;
 /// Largest zip read into memory to unpack it: the ROM inside is at most [`MAX_ROM`]; this leaves room for a manual or
-/// pictures beside it. Checked by size before a byte is read (a 9 GB "zip" was read whole first).
+/// pictures beside it. Checked on the opened file handle before reading.
 pub const MAX_ZIP: u64 = 128 << 20;
 /// Largest game file a core that takes the game in memory gets (the largest cartridges, a Nintendo DS card, are 512 MB);
 /// also checked before reading. Cores that read the file themselves (`need_fullpath`: discs) are not bounded here.
 pub const MAX_IN_MEMORY: u64 = 512 << 20;
+/// Hard cap on archive entries in launch extraction and streaming hash checks so a zip/7z full of tiny entries never stalls.
+pub(crate) const MAX_ENTRIES: usize = 1024;
 
-/// The whole of `path`, refused before anything is read when it is larger than `max` bytes.
-pub fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, String> {
-    check_size(path, max)?;
-    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+fn format_too_big(path: &Path, len: u64, max: u64) -> String {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    format!("{name} is too big to load ({} MB; at most {} MB)", len >> 20, max >> 20)
 }
 
-/// `read_bounded`'s refusal of a file larger than `max` bytes, without reading it.
-pub(crate) fn check_size(path: &Path, max: u64) -> Result<(), String> {
-    let len = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+/// Checks an opened file handle's length against `max`, avoiding a path-to-open TOCTOU race.
+pub(crate) fn check_file_size(file: &std::fs::File, path: &Path, max: u64) -> Result<u64, String> {
+    let len = file.metadata().map_err(|e| format!("{}: {e}", path.display()))?.len();
     if len > max {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        return Err(format!("{name} is too big to load ({} MB; at most {} MB)", len >> 20, max >> 20));
+        return Err(format_too_big(path, len, max));
     }
-    Ok(())
+    Ok(len)
+}
+
+/// The whole of `path`, refused on the opened handle when it is larger than `max` bytes.
+pub fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    check_file_size(&file, path, max)?;
+    let mut out = Vec::new();
+    (&mut file)
+        .take(max.saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if out.len() as u64 > max {
+        return Err(format_too_big(path, out.len() as u64, max));
+    }
+    Ok(out)
 }
 
 /// The archive type of `path` by its name, "zip" or "7z", when pocket-core unpacks the game out of it for a core that
@@ -149,7 +165,7 @@ pub fn is_refusal(message: &str) -> bool {
 }
 
 /// What other systems leave in a zip next to the files: never the game, whatever the extension ("._Sonic.md").
-fn is_junk(path: &str) -> bool {
+pub(crate) fn is_junk(path: &str) -> bool {
     let file = path.rsplit('/').next().unwrap_or(path);
     path.starts_with("__MACOSX/")
         || file.starts_with("._")
@@ -215,6 +231,11 @@ pub(crate) fn rom_crc_until(zip_path: &Path, wanted: &[&str], stop: impl Fn() ->
 
 /// A ZIP's entries, read from the end of a file or an open Android document.
 fn directory_in(f: &mut (impl std::io::Read + std::io::Seek)) -> Result<Option<Vec<Entry>>, String> {
+    directory_in_bounded(f, None)
+}
+
+/// Like [`directory_in`], rejecting central directories with more than `max_entries` before allocating or parsing them.
+fn directory_in_bounded(f: &mut (impl std::io::Read + std::io::Seek), max_entries: Option<usize>) -> Result<Option<Vec<Entry>>, String> {
     use std::io::SeekFrom;
     let bad = |e: std::io::Error| e.to_string();
     let len = f.seek(SeekFrom::End(0)).map_err(bad)?;
@@ -226,6 +247,9 @@ fn directory_in(f: &mut (impl std::io::Read + std::io::Seek)) -> Result<Option<V
         return Ok(None);
     }
     let (count, at, size) = end_record(&tail)?;
+    if max_entries.is_some_and(|cap| count > cap) {
+        return Err("the zip's directory is too big".into());
+    }
     let tail_at = (len - tail_len) as usize;
     let cd = if at >= tail_at {
         tail.get(at - tail_at..).ok_or("not a valid zip file")?.to_vec()
@@ -303,19 +327,34 @@ pub fn refusal_in(zip: &mut (impl std::io::Read + std::io::Seek), zip_name: &str
 /// The ROM inside `zip_path`: the one file whose extension is in `wanted` (lower case, no dot), else the one file
 /// that is not a readme, picture or checksum. Several candidates, an encrypted or unsupported entry, or bytes that do
 /// not match the entry's CRC-32 are refused with a message for the player (`is_refusal`). Returns its name inside the
-/// archive and its contents. A .7z goes to `seven_zip`, which does the same.
+/// archive and its contents (capped at `MAX_ROM` in memory and `MAX_ZIP` on the opened file handle, with at most
+/// `MAX_ENTRIES` directory entries). A .7z goes to `seven_zip`, which enforces the same limits.
 pub fn extract_rom(zip_path: &Path, wanted: &[&str]) -> Result<(String, Vec<u8>), String> {
     if crate::seven_zip::is_7z(zip_path) {
         return crate::seven_zip::extract_rom(zip_path, wanted);
     }
-    let z = read_bounded(zip_path, MAX_ZIP)?;
+    let mut file = std::fs::File::open(zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
+    extract_rom_from_file(&mut file, zip_path, wanted)
+}
+
+/// Unpacks one ROM from an already-opened zip handle, checking the archive size directly on `file.metadata()`
+/// and keeping in-memory output bounded to [`MAX_ROM`] (64 MiB) with at most [`MAX_ENTRIES`] entries.
+fn extract_rom_from_file(file: &mut std::fs::File, zip_path: &Path, wanted: &[&str]) -> Result<(String, Vec<u8>), String> {
     let zip_name = zip_path.file_name().and_then(|n| n.to_str()).unwrap_or("The zip file");
+    let is_nds = wanted.iter().any(|ext| ext.eq_ignore_ascii_case("nds"));
+    let file_len = file.metadata().map_err(|e| format!("{}: {e}", zip_path.display()))?.len();
+    if file_len > MAX_ZIP {
+        return Err(if is_nds {
+            format!("{zip_name} is too big to unpack. Unzip the .nds file to play it.")
+        } else {
+            format_too_big(zip_path, file_len, MAX_ZIP)
+        });
+    }
     // No end record: the file was cut off (a copy or a download that stopped). Nothing opens it, RetroArch neither (its
     // reader starts from that record too), and a fall back would keep the game on RetroArch after a good copy.
-    if find_end(&z).is_none() {
+    let Some(list) = directory_in_bounded(file, Some(MAX_ENTRIES))? else {
         return Err(message("incomplete", zip_name));
-    }
-    let list = entries(&z)?;
+    };
     let e = pick(&list, wanted, zip_name)?;
     // Bit 0: encrypted; method 99: WinZip's AES. Neither can be read without a password.
     if e.flags & 1 != 0 || e.method == 99 {
@@ -324,22 +363,66 @@ pub fn extract_rom(zip_path: &Path, wanted: &[&str]) -> Result<(String, Vec<u8>)
     if !matches!(e.method, 0 | 8) {
         return Err(message("packing", zip_name));
     }
+    if e.csize == 0xFFFF_FFFF || e.usize == 0xFFFF_FFFF {
+        return Err("not a valid zip file".into());
+    }
+    let nds_entry = is_nds || Path::new(&e.name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("nds"));
+    let too_big_unpacked = || {
+        if nds_entry {
+            format!("{zip_name} is too big to unpack. Unzip the .nds file to play it.")
+        } else {
+            format!("{} is too big to unpack", e.name)
+        }
+    };
     if e.usize > MAX_ROM {
-        return Err(format!("{} is too big to unpack", e.name));
+        return Err(too_big_unpacked());
     }
     let bad = || "not a valid zip file".to_string();
-    let local = e.local;
-    let start = local + 30 + le16(&z, local + 26).ok_or_else(bad)? + le16(&z, local + 28).ok_or_else(bad)?;
-    let raw = z.get(start..start + e.csize).ok_or_else(bad)?;
-    let data = match e.method {
-        0 => raw.to_vec(),
-        _ => miniz_oxide::inflate::decompress_to_vec_with_limit(raw, MAX_ROM).map_err(|_| "the zip file is damaged".to_string())?,
+    use std::io::{Read, Seek, SeekFrom};
+    let mut head = [0u8; 30];
+    file.seek(SeekFrom::Start(e.local as u64)).map_err(|_| bad())?;
+    file.read_exact(&mut head).map_err(|_| bad())?;
+    if !head.starts_with(b"PK\x03\x04") {
+        return Err(bad());
+    }
+    let start = (e.local as u64)
+        .checked_add(30)
+        .and_then(|n| n.checked_add(le16(&head, 26)? as u64))
+        .and_then(|n| n.checked_add(le16(&head, 28)? as u64))
+        .ok_or_else(bad)?;
+    if start.checked_add(e.csize as u64).is_none_or(|end| end > file_len) {
+        return Err(bad());
+    }
+    file.seek(SeekFrom::Start(start)).map_err(|_| bad())?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(e.usize).map_err(|_| too_big_unpacked())?;
+    let mut budget = StreamBudget { input_left: e.csize as u64, output_left: MAX_ROM as u64 };
+    let mut in_buf = vec![0u8; STREAM_BUF];
+    let checked = match e.method {
+        0 => {
+            if e.csize != e.usize {
+                return Err("the zip file is damaged".into());
+            }
+            stream_stored(file, e.csize as u64, e.usize as u64, &mut budget, &mut in_buf, &mut |chunk| {
+                data.extend_from_slice(chunk);
+            })
+        }
+        _ => {
+            let mut out_buf = vec![0u8; STREAM_BUF];
+            let mut inf = miniz_oxide::inflate::stream::InflateState::new_boxed(miniz_oxide::DataFormat::Raw);
+            stream_deflate(file, e.csize as u64, e.usize as u64, &mut budget, &mut inf, &mut in_buf, &mut out_buf, &mut |chunk| {
+                data.extend_from_slice(chunk);
+            })
+        }
     };
-    if data.len() != e.usize {
+    let Some((len, crc)) = checked else {
+        return Err("the zip file is damaged".into());
+    };
+    if len != e.usize as u64 || data.len() != e.usize {
         return Err("the zip file is damaged".into());
     }
-    // The data is in memory anyway; the check costs a few milliseconds even for the biggest ROM.
-    if crc32fast::hash(&data) != e.crc {
+    // Checksum checked incrementally while streaming.
+    if crc != e.crc {
         return Err(message("checksum", zip_name));
     }
     let name = Path::new(&e.name).file_name().and_then(|n| n.to_str()).unwrap_or(&e.name).to_string();
@@ -740,6 +823,221 @@ pub fn listing(path: &Path, wanted: impl Fn(&str) -> bool) -> Result<Option<List
     Ok(Some(Listing { entries: list.into_iter().map(|e| (e.name, e.usize as u64)).collect(), comment, picked }))
 }
 
+/// Fixed buffer size for streaming archive entries without loading a ROM into memory.
+const STREAM_BUF: usize = 64 << 10;
+/// Hard cap on entries in an archive scanned by [`selected_entry_matches`], shared with [`MAX_ENTRIES`].
+pub(crate) const MAX_STREAM_ENTRIES: usize = MAX_ENTRIES;
+
+/// Shared byte budget for streaming archive inspection: bounds both compressed input bytes read from disk
+/// and decompressed output bytes emitted so neither zip bombs nor zero-output compressed streams can stall a check.
+#[derive(Clone, Copy, Debug)]
+struct StreamBudget {
+    input_left: u64,
+    output_left: u64,
+}
+
+impl StreamBudget {
+    fn new(max_bytes: u64) -> Self {
+        Self { input_left: max_bytes, output_left: max_bytes }
+    }
+
+    fn consume_in(&mut self, n: u64) -> bool {
+        if n > self.input_left {
+            self.input_left = 0;
+            return false;
+        }
+        self.input_left -= n;
+        true
+    }
+
+    fn consume_out(&mut self, n: u64) -> bool {
+        if n > self.output_left {
+            self.output_left = 0;
+            return false;
+        }
+        self.output_left -= n;
+        true
+    }
+}
+
+/// Streams only the single ROM entry that [`extract_rom`] would select for `wanted` inside a `.zip` or `.7z` archive,
+/// using small fixed buffers and a shared input/output byte budget up to `max_bytes`. Calls `make`, `feed` per
+/// decompressed chunk, and `done` once that selected entry ends with its declared size and CRC-32 intact.
+/// Returns `false` when the archive would be refused (zero or multiple candidate ROMs), exceeds the entry/block/byte
+/// budgets, or the selected entry fails verification or `done`.
+pub fn selected_entry_matches<S>(
+    path: &Path,
+    wanted: &[&str],
+    max_bytes: u64,
+    mut make: impl FnMut() -> S,
+    mut feed: impl FnMut(&mut S, &[u8]),
+    mut done: impl FnMut(S) -> bool,
+) -> bool {
+    if crate::seven_zip::is_7z(path) {
+        return crate::seven_zip::selected_entry_matches(path, wanted, max_bytes, make, feed, done);
+    }
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let Ok(file_len) = f.metadata().map(|m| m.len()) else { return false };
+    let Ok(Some(list)) = directory_in_bounded(&mut f, Some(MAX_STREAM_ENTRIES)) else { return false };
+
+    let Ok(e) = pick(&list, wanted, "") else { return false };
+    if e.name.ends_with('/')
+        || is_junk(&e.name)
+        || e.flags & 1 != 0
+        || !matches!(e.method, 0 | 8)
+        || e.csize == 0xFFFF_FFFF
+        || e.usize == 0xFFFF_FFFF
+        || (e.method == 0 && e.csize != e.usize)
+    {
+        return false;
+    }
+
+    let expected = e.usize as u64;
+    let compressed = e.csize as u64;
+    let mut budget = StreamBudget::new(max_bytes);
+    if expected > budget.output_left || compressed > budget.input_left {
+        return false;
+    }
+
+    let mut head = [0u8; 30];
+    if f.seek(SeekFrom::Start(e.local as u64)).is_err() || f.read_exact(&mut head).is_err() || !head.starts_with(b"PK\x03\x04") {
+        return false;
+    }
+    let Some(data_start) = (e.local as u64)
+        .checked_add(30)
+        .and_then(|n| n.checked_add(le16(&head, 26)? as u64))
+        .and_then(|n| n.checked_add(le16(&head, 28)? as u64))
+    else {
+        return false;
+    };
+    if data_start.checked_add(compressed).is_none_or(|end| end > file_len) {
+        return false;
+    }
+    if f.seek(SeekFrom::Start(data_start)).is_err() {
+        return false;
+    }
+
+    let mut in_buf = vec![0u8; STREAM_BUF];
+    let mut state = make();
+    let checked = match e.method {
+        0 => stream_stored(&mut f, compressed, expected, &mut budget, &mut in_buf, &mut |chunk| feed(&mut state, chunk)),
+        8 => {
+            let mut out_buf = vec![0u8; STREAM_BUF];
+            let mut inf = miniz_oxide::inflate::stream::InflateState::new_boxed(miniz_oxide::DataFormat::Raw);
+            stream_deflate(&mut f, compressed, expected, &mut budget, &mut inf, &mut in_buf, &mut out_buf, &mut |chunk| feed(&mut state, chunk))
+        }
+        _ => None,
+    };
+    checked.is_some_and(|(len, crc)| len == expected && crc == e.crc) && done(state)
+}
+
+fn stream_stored(
+    f: &mut std::fs::File,
+    mut remaining_in: u64,
+    expected_out: u64,
+    budget: &mut StreamBudget,
+    buf: &mut [u8],
+    on_chunk: &mut impl FnMut(&[u8]),
+) -> Option<(u64, u32)> {
+    use std::io::Read;
+    if remaining_in != expected_out || expected_out > budget.output_left || remaining_in > budget.input_left {
+        return None;
+    }
+    let mut total = 0u64;
+    let mut crc = crc32fast::Hasher::new();
+    while remaining_in > 0 {
+        let want = (remaining_in as usize).min(buf.len());
+        let n = f.read(&mut buf[..want]).ok()?;
+        if n == 0 || !budget.consume_in(n as u64) || !budget.consume_out(n as u64) {
+            return None;
+        }
+        remaining_in -= n as u64;
+        total += n as u64;
+        let chunk = &buf[..n];
+        crc.update(chunk);
+        on_chunk(chunk);
+    }
+    (total == expected_out).then(|| (total, crc.finalize()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_deflate(
+    f: &mut std::fs::File,
+    mut remaining_in: u64,
+    expected_out: u64,
+    budget: &mut StreamBudget,
+    state: &mut miniz_oxide::inflate::stream::InflateState,
+    in_buf: &mut [u8],
+    out_buf: &mut [u8],
+    on_chunk: &mut impl FnMut(&[u8]),
+) -> Option<(u64, u32)> {
+    use miniz_oxide::inflate::stream::inflate;
+    use miniz_oxide::{DataFormat, MZFlush, MZStatus};
+    use std::io::Read;
+
+    if expected_out > budget.output_left || remaining_in > budget.input_left {
+        return None;
+    }
+    state.reset(DataFormat::Raw);
+    let limit = expected_out.min(budget.output_left);
+    let mut total_out = 0u64;
+    let mut crc = crc32fast::Hasher::new();
+    let mut in_pos = 0usize;
+    let mut in_len = 0usize;
+
+    loop {
+        if in_pos == in_len && remaining_in > 0 {
+            let want = (remaining_in as usize).min(in_buf.len());
+            let n = f.read(&mut in_buf[..want]).ok()?;
+            if n == 0 || !budget.consume_in(n as u64) {
+                return None;
+            }
+            in_pos = 0;
+            in_len = n;
+            remaining_in -= n as u64;
+        }
+        let res = inflate(state, &in_buf[in_pos..in_len], out_buf, MZFlush::None);
+        in_pos += res.bytes_consumed;
+        if res.bytes_written > 0 {
+            total_out = total_out.checked_add(res.bytes_written as u64)?;
+            if !budget.consume_out(res.bytes_written as u64) || total_out > limit {
+                return None;
+            }
+            let chunk = &out_buf[..res.bytes_written];
+            crc.update(chunk);
+            on_chunk(chunk);
+        }
+        match res.status {
+            Ok(MZStatus::StreamEnd) => {
+                return (total_out == expected_out).then(|| (total_out, crc.finalize()));
+            }
+            Ok(MZStatus::Ok) => {
+                if res.bytes_consumed == 0 && res.bytes_written == 0 {
+                    if remaining_in == 0 {
+                        return None;
+                    }
+                    let left = in_len - in_pos;
+                    if left == in_buf.len() {
+                        return None;
+                    }
+                    in_buf.copy_within(in_pos..in_len, 0);
+                    in_pos = 0;
+                    in_len = left;
+                    let want = (remaining_in as usize).min(in_buf.len() - in_len);
+                    let n = f.read(&mut in_buf[in_len..in_len + want]).ok()?;
+                    if n == 0 || !budget.consume_in(n as u64) {
+                        return None;
+                    }
+                    in_len += n;
+                    remaining_in -= n as u64;
+                }
+            }
+            Ok(MZStatus::NeedDict) | Err(_) => return None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod bounded_tests {
     use super::*;
@@ -757,6 +1055,106 @@ mod bounded_tests {
         assert!(read_bounded(&rom, MAX_IN_MEMORY).unwrap_err().contains("too big"));
         std::fs::write(dir.path().join("Small.gba"), b"rom").unwrap();
         assert_eq!(read_bounded(&dir.path().join("Small.gba"), MAX_IN_MEMORY).unwrap(), b"rom");
+        // Oversized DS zips also obey MAX_ZIP on the open handle and give clear unzip guidance instead of allocating >64 MiB.
+        let huge_ds = dir.path().join("HugeDS.zip");
+        std::fs::File::create(&huge_ds).unwrap().set_len(MAX_ZIP + 1).unwrap();
+        let e = extract_rom(&huge_ds, &["nds", "ids", "dsi"]).unwrap_err();
+        assert_eq!(e, "HugeDS.zip is too big to unpack. Unzip the .nds file to play it.");
+    }
+
+    #[test]
+    fn zipped_ds_roms_keep_the_64_mib_ram_cap_and_refuse_larger_archives_clearly() {
+        let dir = crate::testutil::TestDir::new("zip-ds-ram-cap");
+
+        // Regular DS zips within MAX_ROM (64 MiB) unpack cleanly for melonDS DS without double-buffering.
+        let small_raw = vec![0x5Au8; 64 << 10];
+        let small_packed = miniz_oxide::deflate::compress_to_vec(&small_raw, 1);
+        let small_zip = dir.join("SmallDS.zip");
+        let small_entry = tests::F {
+            name: "SmallDS.nds",
+            method: 8,
+            flags: 0,
+            stored: small_packed,
+            size: small_raw.len(),
+            crc: crc32fast::hash(&small_raw),
+        };
+        std::fs::write(&small_zip, tests::zip(&[small_entry])).unwrap();
+        let (name, data) = extract_rom(&small_zip, &["nds", "ids", "dsi"]).expect("DS zip within 64 MiB must unpack");
+        assert_eq!(name, "SmallDS.nds");
+        assert_eq!(data, small_raw);
+
+        // DS zips over 64 MiB unpacked are refused before allocating a large Vec<u8> in RAM.
+        let size = MAX_ROM + (1 << 20); // 65 MiB: above the safe 64 MiB in-memory cap.
+        let raw = vec![0u8; size];
+        let packed = miniz_oxide::deflate::compress_to_vec(&raw, 1);
+        let crc = crc32fast::hash(&raw);
+        drop(raw);
+        let make = |zip_name: &str, inner: &'static str| {
+            let p = dir.join(zip_name);
+            let f = tests::F { name: inner, method: 8, flags: 0, stored: packed.clone(), size, crc };
+            std::fs::write(&p, tests::zip(&[f])).unwrap();
+            p
+        };
+        let ds_zip = make("BigDS.zip", "BigDS.nds");
+        let err = match extract_rom(&ds_zip, &["nds", "ids", "dsi"]) {
+            Err(e) => e,
+            Ok((name, data)) => panic!("expected >64 MiB DS zip refusal, got Ok({name:?}, {} bytes)", data.len()),
+        };
+        assert_eq!(err, "BigDS.zip is too big to unpack. Unzip the .nds file to play it.");
+
+        let gba_zip = make("BigGBA.zip", "BigGBA.gba");
+        let err = match extract_rom(&gba_zip, &["gba"]) {
+            Err(e) => e,
+            Ok((name, data)) => panic!("expected >64 MiB GBA zip refusal, got Ok({name:?}, {} bytes)", data.len()),
+        };
+        assert_eq!(err, "BigGBA.gba is too big to unpack");
+    }
+
+    #[test]
+    fn extract_rom_enforces_entry_cap_and_checks_opened_file_handle_size() {
+        let dir = crate::testutil::TestDir::new("zip-launch-hardening");
+
+        // 1. Launch path accepts up to MAX_ENTRIES (1024) entries and rejects MAX_ENTRIES + 1 (1025).
+        let rom_bytes = b"VALID-GBA-ROM";
+        let names_at_cap: Vec<&'static str> = (0..MAX_ENTRIES - 1)
+            .map(|i| &*Box::leak(format!("notes/n-{i:04}.txt").into_boxed_str()))
+            .collect();
+        let mut files_at_cap: Vec<tests::F> = names_at_cap
+            .iter()
+            .map(|n| tests::F { name: n, method: 0, flags: 0, stored: b"x".to_vec(), size: 1, crc: crc32fast::hash(b"x") })
+            .collect();
+        files_at_cap.push(tests::F {
+            name: "Game.gba",
+            method: 0,
+            flags: 0,
+            stored: rom_bytes.to_vec(),
+            size: rom_bytes.len(),
+            crc: crc32fast::hash(rom_bytes),
+        });
+        assert_eq!(files_at_cap.len(), MAX_ENTRIES);
+        let at_cap_path = dir.join("at-cap.zip");
+        std::fs::write(&at_cap_path, tests::zip(&files_at_cap)).unwrap();
+        let (name, data) = extract_rom(&at_cap_path, &["gba"]).expect("exactly MAX_ENTRIES entries must succeed");
+        assert_eq!((name.as_str(), data.as_slice()), ("Game.gba", rom_bytes.as_slice()));
+
+        files_at_cap.push(tests::F { name: "notes/extra.txt", method: 0, flags: 0, stored: b"x".to_vec(), size: 1, crc: crc32fast::hash(b"x") });
+        assert_eq!(files_at_cap.len(), MAX_ENTRIES + 1);
+        let over_cap_path = dir.join("over-cap.zip");
+        std::fs::write(&over_cap_path, tests::zip(&files_at_cap)).unwrap();
+        let err = extract_rom(&over_cap_path, &["gba"]).unwrap_err();
+        assert!(err.contains("directory is too big"), "launch path must enforce MAX_ENTRIES: {err}");
+
+        // 2. TOCTOU-free handle size check: even when the path on disk now points to a tiny valid zip,
+        //    an already-opened handle whose underlying file exceeds MAX_ZIP is refused by its own metadata.
+        let swapped = dir.join("Swapped.zip");
+        let tiny_zip = tests::zip_of(&[("Small.gba", rom_bytes)]);
+        std::fs::write(&swapped, &tiny_zip).unwrap();
+        let mut open_handle = std::fs::OpenOptions::new().read(true).write(true).open(&swapped).unwrap();
+        open_handle.set_len(MAX_ZIP + 1).unwrap();
+        std::fs::remove_file(&swapped).unwrap();
+        std::fs::write(&swapped, &tiny_zip).unwrap();
+        let err = extract_rom_from_file(&mut open_handle, &swapped, &["gba"]).unwrap_err();
+        assert!(err.contains("too big to load"), "size limit must be enforced on the opened handle: {err}");
     }
 }
 
@@ -771,13 +1169,13 @@ pub(crate) mod tests {
     }
 
     /// One entry of a test zip: its stored bytes, original size and CRC-32 as the archive claims them.
-    struct F {
-        name: &'static str,
-        method: u16,
-        flags: u16,
-        stored: Vec<u8>,
-        size: usize,
-        crc: u32,
+    pub(super) struct F {
+        pub(super) name: &'static str,
+        pub(super) method: u16,
+        pub(super) flags: u16,
+        pub(super) stored: Vec<u8>,
+        pub(super) size: usize,
+        pub(super) crc: u32,
     }
 
     /// A stored entry with the right size and CRC.
@@ -785,7 +1183,7 @@ pub(crate) mod tests {
         F { name, method: 0, flags: 0, stored: data.to_vec(), size: data.len(), crc: crc32fast::hash(data) }
     }
 
-    fn zip(files: &[F]) -> Vec<u8> {
+    pub(super) fn zip(files: &[F]) -> Vec<u8> {
         let (mut out, mut central) = (Vec::new(), Vec::new());
         for f in files {
             let off = out.len() as u32;
@@ -1254,5 +1652,90 @@ pub(crate) mod tests {
         assert_eq!(e, "the zip file is damaged");
         assert!(!is_refusal(&e));
         assert!(!is_refusal("Final Quest could not load /storage/roms/md/x.md"));
+    }
+
+    #[test]
+    fn selected_entry_matches_enforces_entry_cap_and_input_output_budgets() {
+        let dir = TestDir::new("zip-stream-budget");
+
+        // 1. Archive with many small clutter entries (within MAX_STREAM_ENTRIES) + 1 ROM still verifies cleanly.
+        let rom_bytes = b"VALID-GBA-ROM-BYTES";
+        let rom_md5 = crate::md5::hex(rom_bytes);
+        let names_ok: Vec<&'static str> = (0..500).map(|i| &*Box::leak(format!("notes/note-{i:04}.txt").into_boxed_str())).collect();
+        let mut ok_files: Vec<F> = names_ok.iter().map(|n| stored(n, b"tiny")).collect();
+        ok_files.push(stored("Game.gba", rom_bytes));
+        let ok_path = dir.join("many-ok.zip");
+        std::fs::write(&ok_path, zip(&ok_files)).unwrap();
+        assert!(selected_entry_matches(
+            &ok_path,
+            &["gba"],
+            64 << 10,
+            crate::md5::Md5::default,
+            |m, c| m.update(c),
+            |m| m.finish_hex() == rom_md5,
+        ));
+
+        // 2. Archive exceeding MAX_STREAM_ENTRIES tiny entries is rejected immediately.
+        let names_over: Vec<&'static str> = (0..MAX_STREAM_ENTRIES).map(|i| &*Box::leak(format!("notes/x-{i:04}.txt").into_boxed_str())).collect();
+        let mut over_files: Vec<F> = names_over.iter().map(|n| stored(n, b"a")).collect();
+        over_files.push(stored("Game.gba", rom_bytes));
+        assert!(over_files.len() > MAX_STREAM_ENTRIES);
+        let over_path = dir.join("too-many.zip");
+        std::fs::write(&over_path, zip(&over_files)).unwrap();
+        assert!(
+            !selected_entry_matches(
+                &over_path,
+                &["gba"],
+                1 << 20,
+                crate::md5::Md5::default,
+                |m, c| m.update(c),
+                |m| m.finish_hex() == rom_md5,
+            ),
+            "archives above MAX_STREAM_ENTRIES must be rejected",
+        );
+
+        // 3. Shared input budget: deflate stream made of many 0-output stored blocks + tiny payload
+        //    (uncompressed size = 5 bytes, compressed size > 4 KiB) is aborted when max_bytes < compressed size.
+        let mut padded_deflate = Vec::new();
+        for _ in 0..1000 {
+            // Non-final stored block of length 0: header 0x00, LEN=0x0000, NLEN=0xFFFF (5 compressed bytes, 0 output bytes).
+            padded_deflate.extend_from_slice(&[0x00, 0x00, 0x00, 0xFF, 0xFF]);
+        }
+        // Final stored block containing b"hello" (5 bytes).
+        padded_deflate.extend_from_slice(&[0x01, 0x05, 0x00, 0xFA, 0xFF]);
+        padded_deflate.extend_from_slice(b"hello");
+        let padded_entry = F {
+            name: "Padded.gba",
+            method: 8,
+            flags: 0,
+            stored: padded_deflate.clone(),
+            size: 5,
+            crc: crc32fast::hash(b"hello"),
+        };
+        let padded_path = dir.join("padded-deflate.zip");
+        std::fs::write(&padded_path, zip(&[padded_entry])).unwrap();
+        let hello_md5 = crate::md5::hex(b"hello");
+        assert!(
+            !selected_entry_matches(
+                &padded_path,
+                &["gba"],
+                1024,
+                crate::md5::Md5::default,
+                |m, c| m.update(c),
+                |m| m.finish_hex() == hello_md5,
+            ),
+            "deflate stream exceeding compressed input budget must be rejected even with tiny output",
+        );
+        assert!(
+            selected_entry_matches(
+                &padded_path,
+                &["gba"],
+                padded_deflate.len() as u64,
+                crate::md5::Md5::default,
+                |m, c| m.update(c),
+                |m| m.finish_hex() == hello_md5,
+            ),
+            "same stream succeeds once compressed input fits the budget",
+        );
     }
 }

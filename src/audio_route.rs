@@ -7,6 +7,8 @@
 //!   do with the quantum ("the quantum and packet size aren't correlated"); its delay is "packet delay + codec
 //!   internal delay + transport delay" and "doesn't depend on the quantum". So 256 gains nothing there and only makes
 //!   the graph wake four times as often, with crackles when a cycle comes late; on Bluetooth ROCKNIX's quantum stays.
+//!   On H700 that is no forced quantum at all (no `/usr/sbin/quantum`, `restore_quantum` sets 0): PipeWire derives
+//!   512 frames from pocket-core's ALSA period. The codec is chosen per headphone in `bt_latency`.
 //! - The default sink is what `pw-metadata -n default 0 default.audio.sink` says (about 11 ms on the Mini V2 under
 //!   load). It is asked only when the kernel has a Bluetooth connection (`/sys/class/bluetooth/hci0:<handle>`, one per
 //!   link, added and removed by the kernel's `hci_conn_add_sysfs`/`hci_conn_del_sysfs`): without one no Bluetooth

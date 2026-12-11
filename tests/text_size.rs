@@ -494,6 +494,13 @@ fn on_the_dense_screens_type_at_the_bricks_millimetres_keeps_its_lines_apart() {
 /// offered too), a row whose line under the list takes two lines, the run with its progress, each result and the "Pair
 /// again" state. No string runs into another or the hints, or off the page: with seven or eight rows in Large on 720
 /// lines the status panel ran into the footer's second line.
+/// Settings → Bluetooth with a paired speaker: its Low latency row (On, and Off with the codec notice) fits in Normal and
+/// Large text at 640x480, 1024x768, the Mini V2 and 1280x720, in the Latin-script languages.
+#[test]
+fn bluetooth_low_latency_row_and_its_notice_fit_normal_and_large() {
+    check_settings_setup_textfit(&["bluetooth:audio", "bluetooth:audio-off"]);
+}
+
 #[test]
 fn romm_page_with_every_row_fits_small_and_short_pages() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1450,11 +1457,21 @@ fn portuguese_in_normal_and_large_text_nothing_overlaps_or_runs_off_the_picture(
     language_matrix("pt", "Portuguese");
 }
 
+/// Full 6-language Cartesian matrix runs on release checks (`POCKETUI_FULL_MATRIX=1`); nightly runs longest Latin
+/// (`de`/`pt`) and CJK (`ja`) across the three representative aspect ratios (`640x480`, `1024x768`, `720x720`).
+fn full_matrix() -> bool {
+    std::env::var_os("POCKETUI_FULL_MATRIX").is_some_and(|v| v == "1")
+}
+
 /// The same for French, whose `?` `!` `:` `;` `%` follow their word after a no-break space: "W" (a word broken) also catches a
 /// line cut between a word and its mark or inside « ».
 #[test]
 #[ignore = "release check: the French text-fit matrix, 640x480, 1024x768 and 720x720, Normal and Large"]
 fn french_in_normal_and_large_text_nothing_overlaps_or_runs_off_the_picture() {
+    if !full_matrix() {
+        eprintln!("SKIPPED: French matrix runs with POCKETUI_FULL_MATRIX=1 (nightly runs longest Latin de/pt + ja)");
+        return;
+    }
     language_matrix("fr", "French");
 }
 
@@ -1463,6 +1480,10 @@ fn french_in_normal_and_large_text_nothing_overlaps_or_runs_off_the_picture() {
 #[test]
 #[ignore = "release check: the Italian text-fit matrix, 640x480, 1024x768 and 720x720, Normal and Large"]
 fn italian_in_normal_and_large_text_nothing_overlaps_or_runs_off_the_picture() {
+    if !full_matrix() {
+        eprintln!("SKIPPED: Italian matrix runs with POCKETUI_FULL_MATRIX=1 (nightly runs longest Latin de/pt + ja)");
+        return;
+    }
     language_matrix("it", "Italian");
 }
 
@@ -1543,6 +1564,10 @@ fn korean_placeholder_table(dir: &Path) -> PathBuf {
 #[ignore = "release check: the Korean text-fit matrix, 640x480, 1024x768 and 720x720, Normal and Large (complete Korean only)"]
 fn korean_in_normal_and_large_text_nothing_overlaps_or_runs_off_the_picture() {
     let placeholder = std::env::var_os("KO_PLACEHOLDER_MATRIX").is_some_and(|v| v == "1");
+    if !placeholder && !full_matrix() {
+        eprintln!("SKIPPED: Korean matrix runs with POCKETUI_FULL_MATRIX=1 (nightly runs longest Latin de/pt + CJK ja)");
+        return;
+    }
     match korean_matrix(pocket_ui::i18n::Lang::Ko.complete(), placeholder) {
         None => eprintln!("SKIPPED: Korean is not complete yet (ko.tsv, Lang::complete); KO_PLACEHOLDER_MATRIX=1 runs the matrix with placeholder lines"),
         Some(false) => language_matrix("ko", "Korean"),
@@ -1686,6 +1711,10 @@ fn chinese_in_normal_and_large_text_nothing_overlaps_or_runs_off_the_picture() {
     let placeholder = std::env::var_os("ZH_PLACEHOLDER_MATRIX").is_some_and(|v| v == "1");
     // `ZH_MATRIX=1`: zh.tsv's own lines before Chinese is switched on (complete).
     let real = std::env::var_os("ZH_MATRIX").is_some_and(|v| v == "1");
+    if !placeholder && !real && !full_matrix() {
+        eprintln!("SKIPPED: Chinese matrix runs with POCKETUI_FULL_MATRIX=1 (nightly runs longest Latin de/pt + CJK ja)");
+        return;
+    }
     match korean_matrix(pocket_ui::i18n::Lang::Zh.complete() || real, placeholder) {
         None => eprintln!("SKIPPED: Chinese is not complete yet (zh.tsv, Lang::complete); ZH_PLACEHOLDER_MATRIX=1 runs the matrix with placeholder lines"),
         Some(false) => language_matrix("zh", "Chinese"),
@@ -1704,6 +1733,10 @@ fn chinese_in_normal_and_large_text_nothing_overlaps_or_runs_off_the_picture() {
 #[ignore = "release check: the Vietnamese text-fit matrix, 640x480, 1024x768 and 720x720, Normal and Large (complete Vietnamese only)"]
 fn vietnamese_in_normal_and_large_text_nothing_overlaps_or_runs_off_the_picture() {
     let real = std::env::var_os("VI_MATRIX").is_some_and(|v| v == "1");
+    if !real && !full_matrix() {
+        eprintln!("SKIPPED: Vietnamese matrix runs with POCKETUI_FULL_MATRIX=1 (nightly runs longest Latin de/pt + CJK ja)");
+        return;
+    }
     if pocket_ui::i18n::Lang::Vi.complete() || real {
         language_matrix("vi", "Vietnamese");
     } else {
@@ -1807,12 +1840,20 @@ fn every_language_in_large_text_on_every_panel_size_nothing_overlaps_or_runs_off
     let stub = wayland(tmp.path());
     let cubexx = [("POCKETUI_DEVICE", "rgcubexx"), ("POCKETUI_SNAPSHOT_NATIVE", "1")];
     // (label, picture, environment, languages)
-    let runs: [(&str, &str, &[(&str, &str)], &[&'static str]); 4] = [
-        ("640x480", "640x480", &[], &["de", "es"]),
-        ("1024x768", "1024x768", &[], &["de", "es"]),
-        ("720x720", "1440x1440", &cubexx, &["de", "es"]),
-        ("1280x720", "1280x720", &[], &["de", "es", "pt", "fr", "it"]),
-    ];
+    let runs: Vec<(&str, &str, &[(&str, &str)], &[&'static str])> = if full_matrix() {
+        vec![
+            ("640x480", "640x480", &[], &["de", "es"]),
+            ("1024x768", "1024x768", &[], &["de", "es"]),
+            ("720x720", "1440x1440", &cubexx, &["de", "es"]),
+            ("1280x720", "1280x720", &[], &["de", "es", "pt", "fr", "it"]),
+        ]
+    } else {
+        vec![
+            ("640x480", "640x480", &[], &["de"]),
+            ("1024x768", "1024x768", &[], &["de"]),
+            ("720x720", "1440x1440", &cubexx, &["de"]),
+        ]
+    };
     let mut found = Vec::new();
     for (label, picture, env, langs) in runs {
         let render = |lang: &'static str| {
@@ -2007,4 +2048,129 @@ fn every_page_grows_its_text_from_normal_to_large() {
         }
     }
     assert!(flat.is_empty(), "{} pages whose text doesn't grow with Large at 640x480:\n{}", flat.len(), flat.join("\n"));
+}
+
+/// Positive-effect check for TextSize::Large: rendered glyph ink heights must measurably grow from Normal to Large on
+/// representative screens (Settings, Box art & downloads, the hint bar, and a game card), not merely avoid overlaps.
+#[test]
+fn large_text_measurably_grows_rendered_glyphs_on_settings_extras_hints_and_game_card() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = [
+        ("settings", "settings"),
+        ("settings_games", "settings:5"),
+        ("extras", "setup:extras"),
+        ("game_card", "info:split:snes:chrono"),
+    ];
+    let mut jobs = Vec::new();
+    for size in ["normal", "large"] {
+        for (key, state) in pages {
+            jobs.push((format!("{key}-{size}"), state.to_string(), size));
+        }
+    }
+    let records = nav_records(tmp.path(), jobs, &[("POCKETUI_SCREENSCRAPER_ROW", "1")]);
+    let get = |name: &str| records.get(name).unwrap_or_else(|| panic!("{name}: no nav record"));
+    let once = |rec: &[(i32, i32, i32, i32, String)], s: &str| rec.iter().filter(|r| r.4 == s).count() == 1;
+
+    for (key, state) in pages {
+        let normal = get(&format!("{key}-normal"));
+        let large = get(&format!("{key}-large"));
+        let pairs: Vec<(&str, i32, i32)> = normal.iter()
+            .filter(|r| !r.4.starts_with('‹') && r.4.chars().filter(|c| c.is_alphabetic()).count() >= 2 && r.3 - r.1 < 44 && once(normal, &r.4) && once(large, &r.4))
+            .filter_map(|r| ink_height(large, &r.4).map(|lh| (r.4.as_str(), (r.3 - r.1).max(1), lh)))
+            .collect();
+        assert!(pairs.len() >= 3, "{state}: expected at least 3 matched reading strings, got {:?}", pairs);
+        let mut ratios: Vec<f32> = pairs.iter().map(|&(_, nh, lh)| lh as f32 / nh as f32).collect();
+        ratios.sort_by(f32::total_cmp);
+        let median = ratios[ratios.len() / 2];
+        let grew = pairs.iter().filter(|&&(_, nh, lh)| lh > nh).count();
+        assert!(
+            median >= 1.07 && grew * 2 > pairs.len(),
+            "{state}: Large text did not measurably grow glyphs (median ratio {median:.3}, grew {grew}/{}): {:?}",
+            pairs.len(), pairs
+        );
+    }
+
+    // Hint bar: strings painted inside the ‹hints› band must also grow strictly from Normal to Large.
+    let hint_strings = |rec: &[(i32, i32, i32, i32, String)]| -> Vec<(String, i32)> {
+        let band = rec.iter().find(|r| r.4.starts_with("‹hints")).expect("‹hints› band missing");
+        rec.iter()
+            .filter(|r| !r.4.starts_with('‹') && r.4.chars().filter(|c| c.is_alphabetic()).count() >= 2 && r.1 >= band.1 && r.3 <= band.3)
+            .map(|r| (r.4.clone(), r.3 - r.1))
+            .collect()
+    };
+    for key in ["settings", "extras"] {
+        let nh = hint_strings(get(&format!("{key}-normal")));
+        let lh = hint_strings(get(&format!("{key}-large")));
+        let matched: Vec<(&str, i32, i32)> = nh.iter()
+            .filter_map(|(s, h)| lh.iter().find(|(ls, _)| ls == s).map(|(_, l)| (s.as_str(), *h, *l)))
+            .collect();
+        assert!(!matched.is_empty(), "{key}: no hint-bar labels matched between Normal ({nh:?}) and Large ({lh:?})");
+        assert!(
+            matched.iter().all(|&(_, n, l)| l > n),
+            "{key}: hint-bar labels did not strictly grow in Large: {matched:?}"
+        );
+    }
+}
+
+/// Positive-effect check for Appearance::Light: switching from Dark to Light must clearly raise the rendered background
+/// luminance on every checked screen.
+#[test]
+fn light_appearance_clearly_raises_rendered_background_luminance() {
+    let tmp = tempfile::tempdir().unwrap();
+    fake_library(tmp.path());
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
+    let stub = wayland(tmp.path());
+    let pages = ["settings", "setup:extras", "info:split:snes:chrono", "shelf:gba:shelf"];
+    let mean_luma = |png: &Path| -> f32 {
+        let img = pocket_ui::image::load_image(png).unwrap_or_else(|| panic!("failed to decode {}", png.display()));
+        assert!(!img.px.is_empty(), "empty image {}", png.display());
+        let sum: f64 = img.px.iter().map(|&p| {
+            let r = ((p >> 16) & 0xff) as f64;
+            let g = ((p >> 8) & 0xff) as f64;
+            let b = (p & 0xff) as f64;
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        }).sum();
+        (sum / img.px.len() as f64) as f32
+    };
+    for (i, state) in pages.iter().enumerate() {
+        let mut lumas = [0.0f32; 2];
+        for (idx, appearance) in ["dark", "light"].iter().enumerate() {
+            let data = tmp.path().join(format!("luma-{i}-{appearance}"));
+            copy_dir(&tmp.path().join("data"), &data);
+            let mut settings: serde_json::Value = std::fs::read_to_string(data.join("settings.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_else(|| serde_json::json!({}));
+            settings["onboarded"] = true.into();
+            settings["motion"] = "off".into();
+            settings["appearance"] = (*appearance).into();
+            std::fs::write(data.join("settings.json"), settings.to_string()).unwrap();
+            let png = tmp.path().join(format!("luma-{i}-{appearance}.png"));
+            let mut cmd = Command::new(&bin);
+            if let Some(s) = &stub {
+                cmd.env("WAYLAND_DISPLAY", &s.path);
+            }
+            let out = cmd
+                .args(["--snapshot", state, png.to_str().unwrap()])
+                .env("POCKETUI_MOCK", "1")
+                .env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+                .env("POCKETUI_LANG", "en")
+                .env("POCKETUI_SNAPSHOT_SIZE", "640x480")
+                .env("POCKETUI_ES_SYSTEMS", tmp.path().join("es_systems.cfg"))
+                .env("POCKETUI_DATA", &data)
+                .output()
+                .expect("run pocket-ui");
+            assert!(out.status.success(), "{state} ({appearance}) failed: {}", String::from_utf8_lossy(&out.stderr));
+            lumas[idx] = mean_luma(&png);
+            let _ = std::fs::remove_dir_all(&data);
+            let _ = std::fs::remove_file(&png);
+        }
+        let (dark, light) = (lumas[0], lumas[1]);
+        assert!(
+            light - dark >= 70.0 && light > 130.0 && dark < 110.0,
+            "{state}: Appearance Light did not clearly raise rendered luminance (dark={dark:.1}, light={light:.1}, delta={:.1})",
+            light - dark
+        );
+    }
+    drop(stub);
 }

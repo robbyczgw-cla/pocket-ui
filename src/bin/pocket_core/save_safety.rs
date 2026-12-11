@@ -34,6 +34,7 @@ pub(super) fn app(root: &Path) -> App {
         album_ring: std::collections::VecDeque::new(),
         album_moment: false,
         states: root.join("Game"),
+        active_patches: Vec::new(),
         commands,
         video: VideoSettings::default(),
         slot: 0,

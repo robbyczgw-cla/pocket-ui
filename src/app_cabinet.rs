@@ -325,6 +325,8 @@ struct CaseKey {
     sealed: bool,
     /// Its real spine's photo is read (`App::spine_photo`): the spine is made again with it once it is there.
     photo: bool,
+    /// Soft-patched game without a custom cover: paints the warm "Fan Edition" collector's obi (`fan_edition`).
+    fan_edition: bool,
 }
 
 /// A case's big spine (built lazily if a caller only asked for the front) and front, whether the front has its cover yet, and its last-use stamp.
@@ -623,6 +625,8 @@ pub(crate) struct CabinetUi {
     cover_files: HashMap<PathBuf, Option<PathBuf>>,
     /// Per ROM: ScreenScraper's photo of its real spine, if there is one (`screenscraper::existing`, `boxsides/`).
     side_files: HashMap<PathBuf, Option<PathBuf>>,
+    /// Per ROM: cached "Fan Edition" collector's band state so painting visible spines never hits the filesystem per frame.
+    fan_edition: HashMap<PathBuf, bool>,
     /// The spine photos read, stood up (`media::upright_spine`), per file.
     photos: HashMap<PathBuf, Slot<Rc<Image>>>,
     /// Per series (by name) and front size: its cover of its games' cases (`series_look::collage`), made once; None: no
@@ -769,6 +773,7 @@ impl Default for CabinetUi {
             shown: HashMap::new(),
             cover_files: HashMap::new(),
             side_files: HashMap::new(),
+            fan_edition: HashMap::new(),
             photos: HashMap::new(),
             series_fronts: HashMap::new(),
             series_composing: Default::default(),
@@ -928,6 +933,7 @@ impl CabinetUi {
         self.launch_game = None;
         self.insert_warm = None;
         self.cover_files.retain(|_, f| f.is_some());
+        self.fan_edition.clear();
         // A series' cover is made again from its games' new box art.
         self.series_changed();
         self.spines_changed();
@@ -963,11 +969,31 @@ impl CabinetUi {
     /// A player's cover changed. Existing case art and colors of this game have to be read again.
     pub(crate) fn cover_replaced(&mut self, rom: &Path) {
         self.cover_files.remove(rom);
+        self.fan_edition.remove(rom);
         pocket_ui::dir_index::changed();
         self.colors.remove(rom);
         self.labels.retain(|(path, _, _), _| path != rom);
         self.series_changed();
         self.language_changed();
+    }
+
+    /// A game's active soft-patch choice changed: drop cached Fan Edition state and case renders for `rom`.
+    pub(crate) fn patch_changed(&mut self, rom: &Path) {
+        self.fan_edition.remove(rom);
+        self.spines.retain(|k, _| k.rom != rom);
+        self.shown.retain(|k, _| k.rom != rom);
+        self.stand.retain(|(k, _), _| k.rom != rom);
+        self.shelf_shown.retain(|(k, _), _| k.rom != rom);
+        self.launch_game = None;
+        self.insert_warm = None;
+        self.box_game = None;
+        self.colors_gen += 1;
+    }
+
+    /// Clears cached Fan Edition flags (e.g. after an emulator choice change).
+    pub(crate) fn clear_fan_edition(&mut self) {
+        self.fan_edition.clear();
+        self.colors_gen += 1;
     }
 
     /// Port metadata may replace a fallback picture with its real cover. Rebuild those cases after publication.
@@ -1251,6 +1277,7 @@ impl App {
         cab.shelf_waiting = false;
         cab.shelf_lit = None;
         cab.insert_warm = None;
+        cab.fan_edition.clear();
         cab.box_game = None;
     }
 
@@ -1534,9 +1561,9 @@ impl App {
         self.cabinet.insert = None;
         self.cabinet.eject = None;
         // A two-screen handheld (the RG DS Plus): the deck below shows this game, so its start plays there, and the game's
-        // window above is not held for it (`app_second_screen`).
+        // window above is not held for it; on Android the game waits for it (`app_second_screen::second_screen_hold`).
         if self.second_screen_launch(path, hosted) {
-            return None;
+            return self.second_screen_hold();
         }
         if !matches!(self.theme, super::Theme::Cabinet | super::Theme::Shelf) && !self.big_live() {
             return None;
@@ -1764,7 +1791,8 @@ impl App {
         let look = self.case_look(&info, medium);
         let (front, from) = if self.theme == super::Theme::Cabinet {
             let Some(from) = self.cabinet.last_out.filter(|(i, _)| *i == item).map(|(_, r)| r) else { return false };
-            let key = CaseKey { rom: info.rom.clone(), medium, look, case: self.case_stickers_of(&info.rom), ajar: self.is_frozen_item(item), sealed: self.sealed(&info.rom), photo: self.spine_photo(&info.system, &info.rom).is_some() };
+            let fan_edition = matches!(item, Item::Game(..) | Item::Recent(_)) && self.fan_edition_of(&info.system, &info.rom);
+            let key = CaseKey { rom: info.rom.clone(), medium, look, case: self.case_stickers_of(&info.rom), ajar: self.is_frozen_item(item), sealed: self.sealed(&info.rom), photo: self.spine_photo(&info.system, &info.rom).is_some(), fan_edition };
             let Some((_, front, _, _)) = self.cabinet.shown.get(&key).cloned() else { return false };
             (front, from)
         } else {
@@ -2037,10 +2065,25 @@ impl App {
         media::case_look(&info.system, stripe(&info.system), m, colors)
     }
 
+    /// Cached "Fan Edition" obi flag for `(system, rom)`: O(1) lookup during painting, avoiding per-frame FS calls.
+    pub(crate) fn fan_edition_of(&mut self, system: &str, rom: &Path) -> bool {
+        if rom.as_os_str().is_empty() {
+            return false;
+        }
+        if let Some(&cached) = self.cabinet.fan_edition.get(rom) {
+            return cached;
+        }
+        let show = self.can_softpatch(system, rom)
+            && pocket_ui::softpatch::show_fan_edition(&self.data_dir, system, rom);
+        self.cabinet.fan_edition.insert(rom.to_path_buf(), show);
+        show
+    }
+
     pub(crate) fn spine_pic(&mut self, item: Item, m: Medium) -> Rc<Pic> {
         let info = self.case_info(item);
         let look = self.case_look(&info, m);
         let photo = self.spine_photo(&info.system, &info.rom);
+        let fan_edition = matches!(item, Item::Game(..) | Item::Recent(_)) && self.fan_edition_of(&info.system, &info.rom);
         let key = CaseKey {
             case: self.case_stickers_of(&info.rom),
             rom: info.rom.clone(),
@@ -2049,6 +2092,7 @@ impl App {
             ajar: self.is_frozen_item(item),
             sealed: self.sealed(&info.rom),
             photo: photo.is_some(),
+            fan_edition,
         };
         let frame = self.cabinet.frame;
         if let Some((pic, used)) = self.cabinet.spines.get_mut(&key) {
@@ -2172,6 +2216,7 @@ impl App {
         self.note_label_h(item, m, lh);
         let label = file.and_then(|f| self.cover_label(&f, m, lh));
         let photo = self.spine_photo(&info.system, &info.rom);
+        let fan_edition = matches!(item, Item::Game(..) | Item::Recent(_)) && self.fan_edition_of(&info.system, &info.rom);
         let key = CaseKey {
             case: self.case_stickers_of(&info.rom),
             rom: info.rom.clone(),
@@ -2180,6 +2225,7 @@ impl App {
             ajar: self.is_frozen_item(item),
             sealed: self.sealed(&info.rom),
             photo: photo.is_some(),
+            fan_edition,
         };
         let frame = self.cabinet.frame;
         let fh = media::front_size(m, k).1;
@@ -2199,7 +2245,10 @@ impl App {
         let t0 = Instant::now();
         let name = super::system_short(&self.systems, &info.system);
         let printed = media::printed_title(&info.title, item.title_is_name());
-        let front = media::front(&mut self.text, m, k, look, &printed, label.as_deref(), sprite, &name);
+        let mut front = media::front(&mut self.text, m, k, look, &printed, label.as_deref(), sprite, &name);
+        if key.fan_edition {
+            pocket_ui::fan_edition::on_front(&mut self.text, &mut front, media::label_rect(m, k));
+        }
         let front = self.stuck_front(front, m, k, &info.rom, key.case, (&printed, label.is_some(), sprite));
         let front = self.sealed_front(front, k, &info.rom, key.sealed);
         self.cabinet.made(if label.is_some() { "front" } else { "plain front" }, t0);
@@ -3003,10 +3052,8 @@ impl App {
         {
             let mut c = Canvas::new(&mut pic.px, w as u32, h as u32);
             let floor = inner + 3;
-            // Cozy extras → Soft lamp light: the soft light instead of the rings (its switch is part of `Room::key`, so a
-            // change clears this cache).
-            let soft = pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::SoftLamp);
-            super::app_room_extras::lamp_glow_as(&mut c, &lamp.0, lamp.1, floor - lamp.0.h, strength, (art::WALL, 0, w - art::WALL, floor), soft);
+            // Soft dithered lamp light is always enabled for the cabinet compartment wall.
+            super::app_room_extras::lamp_glow_as(&mut c, &lamp.0, lamp.1, floor - lamp.0.h, strength, (art::WALL, 0, w - art::WALL, floor), true);
         }
         let pic = Rc::new(pic);
         self.cabinet.walls.insert(key, pic.clone());
@@ -3583,7 +3630,8 @@ impl App {
             let _ = self.scene_sprite(&shown, h).or_else(|| self.scene_sprite(pocket_ui::insert_scene::STAND_IN, h));
         }
         let front = if self.theme == super::Theme::Cabinet {
-            let key = CaseKey { rom: info.rom.clone(), medium, look, case: self.case_stickers_of(&info.rom), ajar: self.is_frozen_item(item), sealed: self.sealed(&info.rom), photo: self.spine_photo(&info.system, &info.rom).is_some() };
+            let fan_edition = matches!(item, Item::Game(..) | Item::Recent(_)) && self.fan_edition_of(&info.system, &info.rom);
+            let key = CaseKey { rom: info.rom.clone(), medium, look, case: self.case_stickers_of(&info.rom), ajar: self.is_frozen_item(item), sealed: self.sealed(&info.rom), photo: self.spine_photo(&info.system, &info.rom).is_some(), fan_edition };
             self.cabinet.shown.get(&key).map(|(_, f, _, _)| f.clone())
         } else {
             self.cabinet.shelf_lit.as_ref().map(|(f, _, _)| f.clone())
@@ -3728,6 +3776,12 @@ impl App {
     /// game just played; nothing waits for it, and any button ends it (`skip_eject`).
     pub(crate) fn begin_eject(&mut self, rom: &Path, system: &str, frame: Option<Arc<Image>>) {
         self.cabinet.eject = None;
+        // A two-screen handheld (RG DS Plus on Linux, Retroid Pocket Duo / AYN Thor on Android): when the lower
+        // console deck is active, the game comes out of its console below (`second_screen_eject`) and the upper shelf
+        // appears cleanly without overlaying a duplicate top-screen console+medium eject animation.
+        if self.second_screen_eject(rom) {
+            return;
+        }
         let why = if !matches!(self.theme, super::Theme::Cabinet | super::Theme::Shelf | super::Theme::Big) {
             "look"
         } else if !self.cozy() || pocket_ui::motion::level() != pocket_ui::motion::Motion::Full {
@@ -5060,6 +5114,7 @@ impl App {
             Item::Series(_) => false,
             _ => self.spine_photo(&info.system, &info.rom).is_some(),
         };
+        let fan_edition = matches!(item, Item::Game(..) | Item::Recent(_)) && self.fan_edition_of(&info.system, &info.rom);
         let key = CaseKey {
             case: self.case_stickers_of(&info.rom),
             rom: info.rom.clone(),
@@ -5068,6 +5123,7 @@ impl App {
             ajar: self.is_frozen_item(item),
             sealed,
             photo,
+            fan_edition,
         };
         (info, key)
     }
@@ -5179,7 +5235,7 @@ impl App {
             self.cabinet.cache_front(key, spine.clone(), front.clone(), true);
             return (spine, Some(front));
         }
-        let front = media::front(
+        let mut front = media::front(
             &mut self.text,
             m,
             k,
@@ -5189,6 +5245,9 @@ impl App {
             if reading { None } else { sprite },
             &super::system_short(&self.systems, &info.system),
         );
+        if key.0.fan_edition {
+            pocket_ui::fan_edition::on_front(&mut self.text, &mut front, media::label_rect(m, k));
+        }
         let front = self.stuck_front(front, m, k, &info.rom, key.0.case, (&title, label.is_some(), if reading { None } else { sprite }));
         let front = self.sealed_front(front, k, &info.rom, key.0.sealed);
         self.cabinet.made("shown front", t0);
@@ -5231,7 +5290,7 @@ impl App {
             self.cabinet.cache_front_only(key, front.clone(), true);
             return Some(front);
         }
-        let front = media::front(
+        let mut front = media::front(
             &mut self.text,
             m,
             k,
@@ -5241,6 +5300,9 @@ impl App {
             if reading { None } else { sprite },
             &super::system_short(&self.systems, &info.system),
         );
+        if key.0.fan_edition {
+            pocket_ui::fan_edition::on_front(&mut self.text, &mut front, media::label_rect(m, k));
+        }
         let front = self.stuck_front(front, m, k, &info.rom, key.0.case, (&title, label.is_some(), if reading { None } else { sprite }));
         let front = self.sealed_front(front, k, &info.rom, key.0.sealed);
         self.cabinet.made("shown front", t0);
@@ -6457,6 +6519,8 @@ pub(crate) struct DeckGame {
     /// The case's front the medium was made from (a cover that arrives later makes a new one) and the medium.
     pub(crate) front: Rc<Pic>,
     pub(crate) pic: Option<Rc<Pic>>,
+    /// The medium's rear shell (for bottom-slot handhelds like the GBA SP where the label faces away).
+    pub(crate) back: Option<Rc<Pic>>,
     /// Made with the game's real label (`real_label`), which a thread makes the first time.
     pub(crate) label: bool,
 }
@@ -6489,15 +6553,18 @@ impl App {
         };
         self.cabinet.made("deck game", t0);
         let label = label.is_some();
-        Some(DeckGame { shown, system: info.system, rom: info.rom, kind, ff, look, front, pic: pic.map(Rc::new), label })
+        let back = media::game_rear(kind, look.plastic).map(Rc::new);
+        Some(DeckGame { shown, system: info.system, rom: info.rom, kind, ff, look, front, pic: pic.map(Rc::new), back, label })
     }
 
     /// What the deck's start needs of `item` for its sounds (`deck_start_sounds`), from the shelf's own facts: its case,
-    /// its medium's kind and its form.
-    pub(crate) fn deck_start_parts(&self, item: Item) -> (Medium, media::Game, FormFactor) {
+    /// its medium's kind, its form, and its rig's moving mechanism (lid, tray or door).
+    pub(crate) fn deck_start_parts(&self, item: Item) -> (Medium, media::Game, FormFactor, Option<pocket_ui::insert_rig::Kind>) {
         let info = self.case_info(item);
         let shown = pocket_ui::insert_scene::scene_system(&info.system);
-        (self.medium(item), media::Game::of(shown, &info.rom.to_string_lossy()), self.form_factor(item))
+        let kind = media::Game::of(shown, &info.rom.to_string_lossy());
+        let mech = pocket_ui::insert_rig::moving_kind(shown, kind);
+        (self.medium(item), kind, self.form_factor(item), mech)
     }
 
     /// Whether `game` is still as `deck_game` would make it at `case_h`: the same case front (a cover read since makes a
@@ -6522,10 +6589,10 @@ impl App {
 
     /// The deck's start (`app_console_deck`): the sounds the shelf's start plays for it, queued now with their waits
     /// (a sealed game is unwrapped by `launch` itself; its film comes off without a scene below).
-    pub(crate) fn deck_start_sounds(&mut self, (medium, kind, ff): (Medium, media::Game, FormFactor), cozy: bool, hosted: bool) {
+    pub(crate) fn deck_start_sounds(&mut self, (medium, kind, ff, mech): (Medium, media::Game, FormFactor, Option<pocket_ui::insert_rig::Kind>), cozy: bool, hosted: bool) {
         use pocket_ui::ui_sound;
         let playful = pocket_ui::playful::on();
-        for cue in pocket_ui::insert_scene::cues(cozy, medium, kind, ff, None, playful) {
+        for cue in pocket_ui::insert_scene::cues(cozy, medium, kind, ff, mech, playful) {
             self.play_sound_after(cue.sound, cue.after, cue.db);
         }
         ui_sound::played();
@@ -6659,6 +6726,7 @@ mod shelf_tests {
             ajar: false,
             sealed: false,
             photo: false,
+            fan_edition: false,
         }, 3000);
         let mut probes = Vec::new();
         for i in 0..100 {

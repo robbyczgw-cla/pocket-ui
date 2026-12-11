@@ -81,7 +81,7 @@ pub mod settings {
     pub use crate::look_settings::*;
     pub use crate::text_size::TextSize;
 }
-mod look_settings;
+pub mod look_settings;
 pub mod audio;
 pub mod ui_sound;
 
@@ -106,6 +106,8 @@ pub mod frame;
 pub mod damage;
 pub mod rgbx;
 pub mod native_surface;
+/// Android's second display: which one and where it sits; the player splits a DS game over both (`ds_dual`).
+pub mod second_display;
 #[path = "touch_ui.rs"]
 pub mod touch;
 #[path = "platform/android_route.rs"]
@@ -137,6 +139,7 @@ pub mod slots;
 pub mod boot_screen;
 pub mod state_file;
 pub mod dsv;
+pub mod fan_edition;
 pub mod softpatch;
 pub mod save_trouble;
 pub mod save_writer;

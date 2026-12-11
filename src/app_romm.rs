@@ -21,6 +21,7 @@ use pocket_ui::gfx::Canvas;
 use pocket_ui::pad::Button;
 use pocket_ui::palette::*;
 use pocket_ui::romm::{self, Account, Catalog, Entry, Failure, Poll, Progress};
+use pocket_ui::romm_download::{self, BatchProgress, BatchSheet, RunReport, SheetMode, SheetOut};
 use pocket_ui::romm_saves;
 use pocket_ui::romm_states;
 use pocket_ui::romm_page::{self, Action, Event, Row, RommPage, Summary, View};
@@ -73,6 +74,20 @@ pub(crate) enum RommNews {
     ScanDone,
     /// Installs sent from RomM's web page (`app_romm_installs`).
     Installs(super::app_romm_installs::News),
+    /// One game in a background single or shelf download landed on disk.
+    BatchGameDone { path: PathBuf, fresh: bool },
+    /// Periodic progress wake for an active background RomM download.
+    BatchTick,
+    /// A background single or shelf RomM download finished: its report, and which run it was (`RommUi::batch_gen`).
+    BatchDone(Box<RunReport>, u64),
+    /// A manual single-game save sync from a game card finished.
+    ManualSyncDone { path: PathBuf, line: String, is_error: bool, came: bool },
+}
+
+/// State of a manual single-game save sync started from a game card.
+enum ManualSyncState {
+    Running(PathBuf),
+    Done { path: PathBuf, line: String },
 }
 
 /// One RomM game's save sync: the way to RomM and where the save is (`romm_saves`). Made on the UI thread, run on a
@@ -92,6 +107,8 @@ pub(crate) struct SaveSync {
     /// RomM's files of the game (start file first) with their sizes and MD5s: only RomM's game gets RomM's save
     /// (`romm_saves::is_romms_file`).
     files: Vec<romm_saves::GameFile>,
+    /// Non-archive ROM extensions for this system so archive inner-MD5 verification selects the exact entry launch picks.
+    wanted_exts: Vec<String>,
     server: String,
     token: String,
     device_id: Option<String>,
@@ -117,7 +134,11 @@ pub(crate) struct SaveSync {
 impl SaveSync {
     /// Only RomM's game itself syncs (`romm_saves::is_romms_file`), its save and its Continue.
     fn romms_file(&self) -> bool {
-        self.just_downloaded.load(Ordering::Acquire) || romm_saves::is_romms_file(&self.data, self.rom_id, &self.files)
+        if self.just_downloaded.load(Ordering::Acquire) {
+            return true;
+        }
+        let wanted: Vec<&str> = self.wanted_exts.iter().map(String::as_str).collect();
+        romm_saves::is_romms_file(&self.data, self.rom_id, &self.files, &wanted)
     }
 
     fn run(&self) -> romm_saves::Outcome {
@@ -163,8 +184,7 @@ impl SaveSync {
         let place = save_place(&self.system, &self.game, &self.path)?;
         let bytes = place.read().ok()?;
         let word = romm_states::save_word(bytes.as_ref().map(|(b, _)| b.as_slice()));
-        let on_romm = word == romm_states::NO_SAVE
-            || romm_saves::Book::load(&self.data).games.get(&self.rom_id).is_some_and(|b| b.md5 == word && !b.waiting);
+        let on_romm = romm_saves::Book::load(&self.data).save_on_romm(self.rom_id, &word);
         Some((word, on_romm))
     }
 
@@ -292,6 +312,50 @@ impl SaveSync {
         let came = matches!(o, romm_saves::Outcome::Fetched { .. } | romm_saves::Outcome::KeptTheirs { .. });
         RommNews::Saves { line, came }
     }
+
+    /// Manual single-game save sync triggered from the game's card: syncs only this game's battery save and Continue
+    /// state, returning `(message, is_error, came)`.
+    fn manual(&self) -> (String, bool, bool) {
+        let online = pocket_ui::device::android_profile() || pocket_ui::proc::mock() || has_route();
+        if !online {
+            return (Failure::Unreachable.words(), true, false);
+        }
+        if !self.romms_file() {
+            return ("This file doesn't match RomM's game.".into(), true, false);
+        }
+        let o = self.run();
+        if !matches!(o, romm_saves::Outcome::Late) {
+            romm_saves::clear_played(&self.data, self.rom_id);
+        }
+        let synced = matches!(
+            o,
+            romm_saves::Outcome::Sent
+                | romm_saves::Outcome::Fetched { .. }
+                | romm_saves::Outcome::KeptOurs
+                | romm_saves::Outcome::KeptTheirs { .. }
+                | romm_saves::Outcome::KeptAside
+        );
+        if synced {
+            romm_saves::update_book(&self.data, |b| b.told = true);
+        }
+        if matches!(
+            o,
+            romm_saves::Outcome::Late
+                | romm_saves::Outcome::Waiting(_)
+                | romm_saves::Outcome::NotFetched(_)
+                | romm_saves::Outcome::Failed(_)
+        ) {
+            let (line, is_error) = romm_page::manual_sync_line(&o, &romm_states::Up::Nothing, None, HISTORY);
+            return (line, is_error, false);
+        }
+        let up = self.continue_up();
+        let down = self.continue_down();
+        let reported = romm_saves::manual_outcome(o.clone(), &romm_saves::Book::load(&self.data), self.rom_id);
+        let (line, is_error) = romm_page::manual_sync_line(&reported, &up, down.as_ref(), HISTORY);
+        let came = matches!(o, romm_saves::Outcome::Fetched { .. } | romm_saves::Outcome::KeptTheirs { .. })
+            || matches!(down, Some(romm_states::Down::Came));
+        (line, is_error, came)
+    }
 }
 
 /// Where a save RomM's newer one replaced is kept: the game card's Older saves (the save history), or on Android a
@@ -404,7 +468,8 @@ impl RommFetch {
         self.started.store(true, Ordering::Relaxed);
         println!("romm: downloading {} ({} bytes)", self.entry.file, self.entry.size);
         let net = (self.net)();
-        let installed = romm::download_installed(&*net, &self.server, &self.token, &self.entry, path, &self.progress);
+        let md5s = romm_saves::md5s_by_name(&self.files);
+        let installed = romm::download_installed(&*net, &self.server, &self.token, &self.entry, &md5s, path, &self.progress);
         match &installed {
             Ok(true) => println!("romm: {} downloaded", self.entry.file),
             Ok(false) => println!("romm: {} was put on the card meanwhile; kept as it is", self.entry.file),
@@ -417,7 +482,9 @@ impl RommFetch {
             self.bios_after_download();
             // Noted on a thread: it never waits for another game's sync to let this one start.
             let (data, id, files) = (self.data.clone(), self.entry.id, self.files.iter().map(|f| romm_saves::GameFile { path: f.path.clone(), size: f.size, md5: f.md5.clone() }).collect::<Vec<_>>());
-            spawn("romm-note", move || romm_saves::note_romms_file(&data, id, &files));
+            spawn("romm-note", move || {
+                romm_saves::note_romms_file(&data, id, &files);
+            });
         }
         // A first start: the save another Pocket left on RomM comes with the game (the file is RomM's: it came from there).
         if let (Ok(()), Some(s)) = (&result, &self.saves) {
@@ -497,6 +564,21 @@ pub(crate) struct RommUi {
     pub(crate) installs: pocket_ui::romm_installs::Asker,
     /// RomM refused this pairing its BIOS files (`romm_bios::State::refused`).
     bios_refused: Arc<AtomicBool>,
+    /// Active background RomM download without launching (single game or shelf batch).
+    batch: Option<Arc<BatchProgress>>,
+    /// The number of the latest run started: a run's end that isn't the current one's changes nothing (a new pairing
+    /// stopped it, and another run may already go).
+    batch_gen: u64,
+    /// A run a game start paused: its title, whether it was one game's, and the games left (system, path). It goes on
+    /// once the game has ended (`romm_resume_batch`).
+    resume: Option<(String, bool, Vec<(String, PathBuf)>)>,
+    /// When Quick settings' "Download this shelf" is counted (`romm_quick_sync`), and how many RomM news came so far.
+    offer: romm_download::OfferCache,
+    news_count: u64,
+    /// Shelf download sheet (confirm / live progress / summary).
+    sheet: Option<BatchSheet>,
+    /// Latest manual single-game save sync from a game card.
+    manual_sync: Option<ManualSyncState>,
 }
 
 impl RommUi {
@@ -525,6 +607,13 @@ impl RommUi {
             scanned_once: false,
             installs: Default::default(),
             bios_refused: Arc::new(AtomicBool::new(account_paired_and_refused(data_dir))),
+            batch: None,
+            batch_gen: 0,
+            resume: None,
+            offer: Default::default(),
+            news_count: 0,
+            sheet: None,
+            manual_sync: None,
         }
     }
 }
@@ -564,9 +653,14 @@ fn device_name() -> String {
     }
 }
 
-fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
-    if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(f) {
-        eprintln!("romm: can't start a thread for {name}: {e}");
+/// Starts a named thread; false (and said in the log) when the system has none to give.
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
+    match std::thread::Builder::new().name(name.into()).spawn(f) {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("romm: can't start a thread for {name}: {e}");
+            false
+        }
     }
 }
 
@@ -762,6 +856,11 @@ impl App {
                 r.on.store(false, Ordering::Release);
                 r.card_art.clear();
                 r.bios_refused.store(false, Ordering::Release);
+                if let Some(b) = r.batch.take() {
+                    b.request_stop();
+                }
+                r.sheet = None;
+                r.manual_sync = None;
                 let shelf = r.shelf;
                 let dirs: Vec<PathBuf> = pocket_ui::library::all_systems(&self.es_systems).unwrap_or_default().into_iter().map(|s| s.path).collect();
                 let proxy = self.proxy.clone();
@@ -818,11 +917,14 @@ impl App {
 
     /// Quick settings' RomM games row (`quick::Row::RommGames`): a change from it goes the RomM page's way, and the row
     /// shows Show games as it is now. Only while paired, on the shelf, never in Kids Mode. Every turn of the event loop
-    /// (from memory: `loaded`, nothing waits for `<data>/romm/`).
+    /// (from memory: `loaded`, nothing waits for `<data>/romm/`), and right after the panel takes a button, so it opens
+    /// with its rows right. "Download this shelf" is counted only while the panel is open, once per shelf, list and
+    /// change (`romm_download::OfferCache`); a running download's value is read from memory.
     pub(crate) fn romm_quick_sync(&mut self) {
         let kids = self.kids_live();
         let Some(r) = self.romm.loaded() else {
             self.sys.set_romm_games(None);
+            self.sys.set_romm_download(None);
             return;
         };
         let (paired, shelf) = (r.account.is_some(), r.shelf);
@@ -831,6 +933,44 @@ impl App {
         }
         let games = self.romm.loaded().map(|r| r.shelf.games);
         self.sys.set_romm_games(games.filter(|_| paired && !kids));
+        if !paired || kids || pocket_ui::device::darkos_port() {
+            self.romm.get_mut().offer = Default::default();
+            self.sys.set_romm_download(None);
+            return;
+        }
+        let key = self.romm_offer_key();
+        let open = self.sys.is_open();
+        let r = self.romm.get_mut();
+        let running = r.batch.is_some();
+        match r.offer.work(open, running, key) {
+            romm_download::OfferWork::Keep => {}
+            romm_download::OfferWork::Progress => {
+                let value = r.batch.as_ref().map(|b| (b.quick_value(), true));
+                self.sys.set_romm_download(value);
+            }
+            romm_download::OfferWork::Count => {
+                let offer = self.romm_shelf_offer();
+                self.sys.set_romm_download(offer);
+            }
+        }
+    }
+
+    /// What the shelf offer is counted for ([`romm_download::OfferKey`]).
+    fn romm_offer_key(&self) -> romm_download::OfferKey {
+        let place = match self.screen {
+            super::Screen::Games(s) => (1, s),
+            super::Screen::Favorites => (2, 0),
+            super::Screen::Home => (3, self.sel),
+            _ => (0, 0),
+        };
+        let r = self.romm.get();
+        romm_download::OfferKey {
+            place,
+            catalog: r.catalog.as_ref().map_or(0, |c| Arc::as_ptr(c) as usize),
+            news: r.news_count,
+            remote: pocket_ui::romm_shelf::remote_gen(),
+            favourites: self.favorites.list.len(),
+        }
     }
 
     /// Reads the server's list on a thread (once at a time). `asked`: from the page (said there), else quietly.
@@ -899,6 +1039,9 @@ impl App {
     }
 
     pub(crate) fn romm_news(&mut self, n: RommNews) {
+        // Anything RomM says may change what Quick settings offers to download (`romm_quick_sync`).
+        let r = self.romm.get_mut();
+        r.news_count = r.news_count.wrapping_add(1);
         match n {
             RommNews::Page(e) => {
                 if let Some(p) = self.romm.get_mut().page.as_mut() {
@@ -921,6 +1064,11 @@ impl App {
                         r.on.store(true, Ordering::Release);
                         // A new pairing is asked for the BIOS files anew (`save_account` cleared what the old one was told).
                         r.bios_refused.store(false, Ordering::Release);
+                if let Some(b) = r.batch.take() {
+                    b.request_stop();
+                }
+                r.sheet = None;
+                r.manual_sync = None;
                         // The old server's games are Pocket Sync's again until the new list is read.
                         self.pocket_sync_set_owned(Vec::new());
                         let r = self.romm.get_mut();
@@ -1048,6 +1196,78 @@ impl App {
             }
             // No redraw for a tick (`app_romm_installs`).
             RommNews::Installs(n) => return self.romm_installs_news(n),
+            RommNews::BatchGameDone { path, fresh } => {
+                if fresh {
+                    self.romm_news(RommNews::Rescan);
+                }
+                self.romm_refresh_open_card(&path);
+            }
+            RommNews::BatchTick => {
+                if let Some(path) = self.card.as_ref().map(|o| o.path.clone()) {
+                    if self.romm.loaded().and_then(|r| r.batch.as_ref()).is_some_and(|b| b.includes(&path)) {
+                        self.romm_refresh_open_card(&path);
+                    }
+                }
+            }
+            RommNews::BatchDone(report, gen) => {
+                let r = self.romm.get_mut();
+                // An older run's end (a new pairing stopped it): the run that goes now keeps its place.
+                if r.batch.is_none() || gen != r.batch_gen {
+                    return;
+                }
+                r.batch = None;
+                // Paused for a game: it goes on with the games left once the game has ended, quietly.
+                if report.paused && !report.left.is_empty() {
+                    r.resume = Some((report.title.clone(), report.single_name.is_some(), report.left.clone()));
+                    if let Some(sheet) = r.sheet.as_mut() {
+                        sheet.finish(*report);
+                    }
+                    if self.running.is_none() && self.pending_launch.is_none() {
+                        self.romm_resume_batch();
+                    }
+                    return;
+                }
+                let line = report.summary_line();
+                let show_notice = r.sheet.is_none();
+                if let Some(sheet) = r.sheet.as_mut() {
+                    sheet.finish(*report);
+                }
+                if let Some(path) = self.card.as_ref().map(|o| o.path.clone()) {
+                    self.romm_refresh_open_card(&path);
+                }
+                if self.romm.get().page.is_some() {
+                    self.romm_count();
+                }
+                if show_notice {
+                    if self.running.is_none() && self.pending_launch.is_none() {
+                        self.romm_notice(line);
+                    } else {
+                        self.romm_line_later(line);
+                    }
+                }
+            }
+            RommNews::ManualSyncDone { path, line, is_error, came } => {
+                let r = self.romm.get_mut();
+                let mut book = romm_saves::Book::load(&self.data_dir);
+                book.on = r.book.on;
+                if let Some(p) = r.page.as_mut() {
+                    p.saves = saves_of(&book);
+                }
+                r.book = book;
+                r.manual_sync = Some(ManualSyncState::Done { path: path.clone(), line: line.clone() });
+                self.romm_refresh_open_card(&path);
+                if self.running.is_none() && self.pending_launch.is_none() {
+                    if is_error {
+                        self.romm_notice(line);
+                    } else {
+                        self.toast = Some((line, std::time::Instant::now()));
+                    }
+                }
+                if came {
+                    self.curator.touch();
+                    self.case_saves_came();
+                }
+            }
             RommNews::StartRefresh => {
                 if self.romm.loaded().is_none_or(|r| r.account.is_none()) {
                     return;
@@ -1089,8 +1309,12 @@ impl App {
     /// A start of `path`: its download when it is a RomM game (the preparation fetches it unless it is on the card).
     pub(crate) fn romm_fetch_for(&mut self, game: &pocket_ui::frozen::Game) -> Option<Arc<RommFetch>> {
         let (system, path) = (game.system.as_str(), game.path.as_path());
-        // A start: an install from RomM's page stops first (one download at a time).
+        // A start: an install from RomM's page or background download stops first (one download at a time). A shelf or
+        // card download pauses and goes on after the game (`romm_resume_batch`).
         self.romm_installs_pause();
+        if let Some(b) = self.romm.loaded().and_then(|r| r.batch.as_ref()) {
+            b.pause_for_game();
+        }
         // `get`: a start right after the first frame waits the few milliseconds the read of `<data>/romm/` may still take.
         let r = self.romm.get();
         let (Some(account), Some(token), Some(cat)) = (&r.account, &r.token, &r.catalog) else { return None };
@@ -1129,6 +1353,21 @@ impl App {
         if !dirs.iter().filter(|s| s.id == system).any(|s| entry.path_in(&s.path) == path) {
             return None;
         }
+        let mut wanted_exts: Vec<String> = dirs
+            .iter()
+            .filter(|s| s.id == system)
+            .flat_map(|s| s.extensions.iter())
+            .filter(|e| !matches!(e.as_str(), "zip" | "7z" | "rar"))
+            .cloned()
+            .collect();
+        wanted_exts.extend(
+            pocket_ui::hostsys::shelf_extensions(system)
+                .iter()
+                .filter(|e| !matches!(**e, "zip" | "7z" | "rar"))
+                .map(|e| e.to_string()),
+        );
+        wanted_exts.sort();
+        wanted_exts.dedup();
         if self.romm_save_ambiguous(system, path) {
             println!("romm: no save sync for {}: another game of its system has the same name", path.display());
             return None;
@@ -1141,6 +1380,7 @@ impl App {
             gate,
             on,
             files,
+            wanted_exts,
             server,
             token,
             device_id,
@@ -1199,8 +1439,41 @@ impl App {
     pub(crate) fn romm_saves_game_starts(&mut self) {
         if let Some(r) = self.romm.loaded() {
             r.gate.close();
+            if let Some(b) = &r.batch {
+                b.pause_for_game();
+            }
         }
         self.romm_installs_pause();
+    }
+
+    /// A game has ended (or its start never began): a shelf or card download it paused goes on with the games left.
+    /// The `.part` pieces resume where they stopped; games downloaded meanwhile are skipped (`Plan::build`).
+    pub(crate) fn romm_resume_batch(&mut self) {
+        let Some(r) = self.romm.loaded() else { return };
+        if r.batch.is_some() || self.running.is_some() || self.pending_launch.is_some() {
+            return;
+        }
+        let Some((title, single, left)) = self.romm.get_mut().resume.take() else { return };
+        let r = self.romm.get();
+        let (Some(_), Some(_), Some(cat)) = (&r.account, &r.token, &r.catalog) else { return };
+        let candidates: Vec<romm_download::Item> = left
+            .into_iter()
+            .filter_map(|(system, path)| {
+                let entry = cat.find(&system, &path)?.clone();
+                let files = game_files(cat, &entry, &path);
+                Some(romm_download::Item { entry, path, files })
+            })
+            .collect();
+        let plan = romm_download::Plan::build_on(title.clone(), candidates, &|p: &Path| self.romm_room(p), single);
+        if plan.items.is_empty() {
+            return;
+        }
+        if !plan.has_room() {
+            self.romm_notice(Failure::NoRoom(plan.missing_bytes).words());
+            return;
+        }
+        self.romm_start_batch(plan);
+        self.toast = Some((format!("RomM download goes on · {}", pocket_ui::i18n::keep_name(&title)), std::time::Instant::now()));
     }
 
     /// A line for the shelf once the game ends. Warnings (something to know about a save) all wait their turn; of the
@@ -1252,6 +1525,7 @@ impl App {
         if self.romm.loaded().is_none() {
             return;
         }
+        self.romm_resume_batch();
         let r = self.romm.get_mut();
         r.gate.open();
         let plain = r.line_later.take();
@@ -1418,7 +1692,551 @@ impl App {
 
     /// Something moves on the page: a thread works, or the pairing waits for its code or the approval.
     pub(crate) fn romm_animating(&self) -> bool {
-        self.romm.loaded().and_then(|r| r.page.as_ref()).is_some_and(|p| p.busy.is_some() || matches!(p.view, View::Pairing { .. }))
+        self.romm.loaded().is_some_and(|r| {
+            r.page.as_ref().is_some_and(|p| p.busy.is_some() || matches!(p.view, View::Pairing { .. }))
+                || (r.sheet.is_some() && r.batch.is_some())
+        })
+    }
+
+    // ---- single-game download, shelf batch download, and single-game save sync ------------------------------------
+
+    /// True when the RomM shelf download sheet is open.
+    pub(crate) fn romm_sheet_open(&self) -> bool {
+        self.romm.loaded().is_some_and(|r| r.sheet.is_some())
+    }
+
+    /// Selection mark for UI sounds while the RomM shelf download sheet is open.
+    pub(crate) fn romm_sheet_mark(&self) -> Option<(u8, usize)> {
+        self.romm.loaded().and_then(|r| r.sheet.as_ref()).map(|s| match &s.mode {
+            SheetMode::Confirm(_) => (0, 0),
+            SheetMode::Running { sel, .. } => (1, *sel),
+            SheetMode::Done(_) => (2, 0),
+        })
+    }
+
+    /// Quiet shelf status note while a background RomM download runs.
+    pub(crate) fn romm_download_shelf_note(&self) -> Option<String> {
+        self.romm.loaded().and_then(|r| r.batch.as_ref()).map(|b| b.shelf_note())
+    }
+
+    /// Rebuilds the open card's rows if the open card is `path` (e.g. Download disappears once the file lands, or Sync
+    /// saves updates with its result).
+    fn romm_refresh_open_card(&mut self, path: &Path) {
+        let Some((system, card_path)) = self.card.as_ref().filter(|o| o.path == path).map(|o| (o.system.clone(), o.path.clone())) else {
+            return;
+        };
+        let rows = self.card_rows(&system, &card_path);
+        if let Some(open) = self.card.as_mut() {
+            open.card.data.rows = rows;
+            if let Some(i) = open.card.focus {
+                if open.card.data.rows.is_empty() {
+                    open.card.focus = None;
+                } else if i >= open.card.data.rows.len() {
+                    open.card.focus = Some(open.card.data.rows.len() - 1);
+                }
+            }
+        }
+    }
+
+    /// Game card row to download an undownloaded RomM game without starting the emulator.
+    pub(crate) fn romm_download_card_row(&self, system: &str, path: &Path) -> Option<pocket_ui::game_card::CuratorRow> {
+        if self.kids_live() || pocket_ui::device::darkos_port() || path.exists() {
+            return None;
+        }
+        let r = self.romm.loaded()?;
+        let (Some(_), Some(_), Some(cat)) = (&r.account, &r.token, &r.catalog) else { return None };
+        let own = pocket_ui::region_pairs::own_system(system, path);
+        let entry = cat.find(own, path).or_else(|| cat.find(system, path))?;
+        if let Some(b) = r.batch.as_ref().filter(|b| b.includes(path)) {
+            return Some(pocket_ui::game_card::CuratorRow {
+                kind: pocket_ui::game_card::RowKind::RommDownload,
+                title: "Downloading".into(),
+                line: b.card_line(path),
+            });
+        }
+        let line = if entry.size > 0 {
+            format!("Download from RomM · {}", pocket_ui::storage::size_localized(entry.size))
+        } else {
+            "Download from RomM".into()
+        };
+        Some(pocket_ui::game_card::CuratorRow {
+            kind: pocket_ui::game_card::RowKind::RommDownload,
+            title: "Download".into(),
+            line,
+        })
+    }
+
+    /// Game card row to sync a downloaded RomM game's saves and Continue state now.
+    pub(crate) fn romm_sync_card_row(&self, system: &str, path: &Path) -> Option<pocket_ui::game_card::CuratorRow> {
+        if self.kids_live() || !path.exists() {
+            return None;
+        }
+        let r = self.romm.loaded()?;
+        let (Some(account), Some(_), Some(cat)) = (&r.account, &r.token, &r.catalog) else { return None };
+        if !romm_saves::enabled(account, &r.book) {
+            return None;
+        }
+        let own = pocket_ui::region_pairs::own_system(system, path);
+        let entry = cat.find(own, path).or_else(|| cat.find(system, path))?;
+        if self.romm_save_ambiguous(own, path) {
+            return None;
+        }
+        save_place(own, &entry.name, path)?;
+        let line = match &r.manual_sync {
+            Some(ManualSyncState::Running(p)) if p == path => "Syncing with RomM…".to_string(),
+            Some(ManualSyncState::Done { path: p, line }) if p == path => line.clone(),
+            _ if r.book.games.get(&entry.id).is_some_and(|b| b.waiting) => "A save is waiting to go to RomM".to_string(),
+            _ => "Sync this game's save with RomM".to_string(),
+        };
+        Some(pocket_ui::game_card::CuratorRow {
+            kind: pocket_ui::game_card::RowKind::RommSyncSaves,
+            title: "Sync saves".into(),
+            line,
+        })
+    }
+
+    /// The storage `path` downloads to and its free bytes (`Plan::build_on`), `POCKETUI_FREE_BYTES` in a made-up run.
+    fn romm_room(&self, path: &Path) -> Option<(u64, u64)> {
+        if std::env::var_os("POCKETUI_MOCK").is_some() {
+            if let Ok(v) = std::env::var("POCKETUI_FREE_BYTES") {
+                return v.trim().parse().ok().map(|free| (0, free));
+            }
+        }
+        romm_download::room_for(path)
+    }
+
+    /// A on the game card's Download row (or More → Download): starts downloading this game without launching it, or
+    /// stops it if it is already downloading.
+    pub(crate) fn romm_card_download(&mut self) {
+        let Some((system, name, path)) = self.card.as_ref().map(|o| (o.system.clone(), o.name.clone(), o.path.clone())) else {
+            return;
+        };
+        if path.exists() {
+            self.toast = Some((format!("Already on this Pocket · {}", pocket_ui::i18n::keep_name(&name)), std::time::Instant::now()));
+            self.romm_refresh_open_card(&path);
+            return;
+        }
+        if let Some(b) = self.romm.get().batch.clone() {
+            if b.includes(&path) {
+                // One game's download stops; a shelf's goes on without this game (the row said which).
+                if b.single || b.total_games <= 1 {
+                    b.request_stop();
+                } else {
+                    b.remove(&path);
+                }
+                self.romm_refresh_open_card(&path);
+            } else {
+                self.romm.get_mut().sheet = Some(BatchSheet::running(b.title.clone()));
+            }
+            return;
+        }
+        let own = pocket_ui::region_pairs::own_system(&system, &path).to_string();
+        let item = {
+            let r = self.romm.get();
+            let (Some(_), Some(_), Some(cat)) = (&r.account, &r.token, &r.catalog) else { return };
+            let Some(entry) = cat.find(&own, &path).or_else(|| cat.find(&system, &path)).cloned() else { return };
+            let files = game_files(cat, &entry, &path);
+            romm_download::Item { entry, path: path.clone(), files }
+        };
+        let plan = romm_download::Plan::build_on(name.clone(), vec![item], &|p: &Path| self.romm_room(p), true);
+        if !plan.has_room() {
+            self.romm_notice(Failure::NoRoom(plan.missing_bytes).words());
+            return;
+        }
+        if plan.items.is_empty() {
+            return;
+        }
+        self.romm_start_batch(plan);
+        self.romm_refresh_open_card(&path);
+        self.toast = Some((format!("Downloading from RomM · {}", pocket_ui::i18n::keep_name(&name)), std::time::Instant::now()));
+    }
+
+    /// A on the game card's Sync saves row (or More → Sync saves): runs RomM save and Continue sync for this game only.
+    pub(crate) fn romm_card_sync_saves(&mut self) {
+        let Some((system, path)) = self.card.as_ref().map(|o| (o.system.clone(), o.path.clone())) else {
+            return;
+        };
+        if matches!(&self.romm.get().manual_sync, Some(ManualSyncState::Running(p)) if *p == path) {
+            return;
+        }
+        let own = pocket_ui::region_pairs::own_system(&system, &path).to_string();
+        let Some(mut job) = self.romm_save_job(&own, &path).or_else(|| self.romm_save_job(&system, &path)) else {
+            self.romm_notice("Save sync isn't available for this game.".into());
+            return;
+        };
+        let core = self.core_for_path(&own, &path);
+        if !core.is_empty() {
+            let mark = self.recents.list.iter().find(|r| r.path == path).and_then(|r| r.frozen.clone());
+            job.runner = Some((romm_states::EMULATOR.to_string(), core, mark));
+        }
+        self.romm.get_mut().manual_sync = Some(ManualSyncState::Running(path.clone()));
+        self.romm_refresh_open_card(&path);
+        let proxy = self.proxy.clone();
+        spawn("romm-save-manual", move || {
+            let (line, is_error, came) = job.manual();
+            Self::send_romm(&proxy, RommNews::ManualSyncDone { path, line, is_error, came });
+        });
+    }
+
+    /// The console shelf or Favourites shelf the user is currently browsing (or highlighting on Home).
+    fn romm_active_shelf(&self) -> Option<(String, Vec<(String, PathBuf)>)> {
+        let system_games = |s: usize| -> Option<(String, Vec<(String, PathBuf)>)> {
+            let sys = self.systems.get(s)?;
+            let games = sys.games.iter().map(|g| (sys.own_id(&g.path).to_string(), g.path.clone())).collect();
+            Some((sys.fullname.clone(), games))
+        };
+        let fav_games = || -> (String, Vec<(String, PathBuf)>) {
+            let games = self
+                .favorite_items()
+                .into_iter()
+                .filter_map(|item| match item {
+                    super::Item::Game(s, g) => {
+                        let sys = self.systems.get(s)?;
+                        let game = sys.games.get(g)?;
+                        Some((sys.own_id(&game.path).to_string(), game.path.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            ("Favourites".to_string(), games)
+        };
+        match self.screen {
+            super::Screen::Games(s) => system_games(s),
+            super::Screen::Favorites => Some(fav_games()),
+            super::Screen::Home => match self.items.get(self.sel).copied() {
+                Some(super::Item::System(s)) => system_games(s),
+                Some(super::Item::Favorites) => Some(fav_games()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Quick settings offer for `Row::RommDownload`: active progress if running, else count and total size of
+    /// undownloaded RomM games on the current console or Favourites shelf.
+    fn romm_shelf_offer(&self) -> Option<(String, bool)> {
+        if pocket_ui::device::darkos_port() {
+            return None;
+        }
+        let r = self.romm.loaded()?;
+        if r.account.is_none() || r.token.is_none() {
+            return None;
+        }
+        if let Some(b) = &r.batch {
+            return Some((b.quick_value(), true));
+        }
+        let cat = r.catalog.as_ref()?;
+        let (_, games) = self.romm_active_shelf()?;
+        let mut count = 0usize;
+        let mut bytes = 0u64;
+        let mut seen = std::collections::HashSet::new();
+        for (sys, path) in games {
+            if !seen.insert(path.clone()) || !pocket_ui::romm_shelf::is_remote(&path) {
+                continue;
+            }
+            if let Some(entry) = cat.find(&sys, &path) {
+                count += 1;
+                bytes = bytes.saturating_add(entry.size);
+            }
+        }
+        if count == 0 {
+            return None;
+        }
+        Some((format!("{} · {}", romm_page::games_line(count), pocket_ui::storage::size_localized(bytes)), false))
+    }
+
+    /// Opens the RomM shelf download sheet from Quick settings (`Row::RommDownload`).
+    pub(crate) fn romm_open_shelf_download(&mut self) {
+        if let Some(b) = self.romm.get().batch.clone() {
+            self.romm.get_mut().sheet = Some(BatchSheet::running(b.title.clone()));
+            return;
+        }
+        let Some((title, games)) = self.romm_active_shelf() else { return };
+        let candidates: Vec<romm_download::Item> = {
+            let r = self.romm.get();
+            let Some(cat) = r.catalog.as_ref() else { return };
+            games
+                .into_iter()
+                .filter_map(|(sys, path)| {
+                    let entry = cat.find(&sys, &path)?.clone();
+                    let files = game_files(cat, &entry, &path);
+                    Some(romm_download::Item { entry, path, files })
+                })
+                .collect()
+        };
+        let plan = romm_download::Plan::build_on(title, candidates, &|p: &Path| self.romm_room(p), false);
+        if plan.items.is_empty() {
+            self.toast = Some(("All games on this shelf are already on this Pocket.".into(), std::time::Instant::now()));
+            return;
+        }
+        self.romm.get_mut().sheet = Some(BatchSheet::confirm(plan));
+    }
+
+    /// Starts downloading `plan` sequentially on a background thread without launching any game.
+    fn romm_start_batch(&mut self, plan: romm_download::Plan) {
+        self.romm_installs_pause();
+        let r = self.romm.get_mut();
+        let (Some(account), Some(token)) = (r.account.clone(), r.token.clone()) else { return };
+        let progress = Arc::new(BatchProgress::new(&plan));
+        r.batch = Some(progress.clone());
+        // A new run replaces what a game paused.
+        r.resume = None;
+        r.batch_gen = r.batch_gen.wrapping_add(1);
+        let gen = r.batch_gen;
+        let (proxy, data, es, refused) = (self.proxy.clone(), self.data_dir.clone(), self.es_systems.clone(), r.bios_refused.clone());
+        let tick_progress = progress.clone();
+        let tick_proxy = proxy.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        let tick_finished = finished.clone();
+        spawn("romm-batch-tick", move || {
+            let mut last = (0u64, 0usize);
+            while !tick_finished.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(250));
+                if tick_finished.load(Ordering::Acquire) {
+                    break;
+                }
+                let now = (tick_progress.overall_done(), tick_progress.done_games.load(Ordering::Relaxed));
+                if now != last {
+                    last = now;
+                    // Bytes that move keep the Pocket awake (`romm_download_keeps_awake`).
+                    tick_progress.note_moved_at(std::time::Instant::now());
+                    Self::send_romm(&tick_proxy, RommNews::BatchTick);
+                }
+            }
+        });
+        let (fail_finished, fail_proxy, title) = (finished.clone(), proxy.clone(), plan.title.clone());
+        let single_name = plan.single.then(|| plan.items.first().map_or_else(|| plan.title.clone(), |i| i.entry.name.clone()));
+        let total = plan.items.len();
+        let started = spawn("romm-batch", move || {
+            let net = pocket_ui::romm_net::system();
+            let systems = pocket_ui::library::all_systems(&es).unwrap_or_default();
+            let dirs = bios_dirs();
+            let report = romm_download::run_batch(
+                &*net,
+                &account.server,
+                &token,
+                &data,
+                &systems,
+                &dirs,
+                &refused,
+                &plan,
+                &progress,
+                &|item, fresh| Self::send_romm(&proxy, RommNews::BatchGameDone { path: item.path.clone(), fresh }),
+            );
+            finished.store(true, Ordering::Release);
+            Self::send_romm(&proxy, RommNews::BatchDone(Box::new(report), gen));
+        });
+        // No thread for the run: the tick thread ends, and the run ends at once with the reason, never stuck "downloading".
+        if !started {
+            fail_finished.store(true, Ordering::Release);
+            let report = RunReport {
+                title,
+                total,
+                downloaded: 0,
+                skipped: 0,
+                failed: 0,
+                stopped: false,
+                error: Some(Failure::CantWrite),
+                single_name,
+                paused: false,
+                left: Vec::new(),
+            };
+            Self::send_romm(&fail_proxy, RommNews::BatchDone(Box::new(report), gen));
+        }
+    }
+
+    /// Since when a running RomM download keeps auto-sleep off (`BatchProgress::awake_since`): its start or the last
+    /// time its bytes moved, capped as updates are (`update::busy_blocks_sleep`).
+    pub(crate) fn romm_download_awake_since(&self) -> Option<std::time::Instant> {
+        self.romm.loaded().and_then(|r| r.batch.as_ref()).map(|b| b.awake_since())
+    }
+
+    pub(crate) fn romm_sheet_input(&mut self, b: Button) {
+        let out = {
+            let Some(sheet) = self.romm.get_mut().sheet.as_mut() else { return };
+            sheet.press(b, CONFIRM, CANCEL)
+        };
+        match out {
+            SheetOut::None => {}
+            SheetOut::Close => {
+                self.romm.get_mut().sheet = None;
+            }
+            SheetOut::Start(plan) => {
+                self.romm_start_batch(plan);
+            }
+            SheetOut::Stop => {
+                if let Some(b) = self.romm.get().batch.as_ref() {
+                    b.request_stop();
+                }
+            }
+        }
+    }
+
+    /// Paints the RomM shelf download sheet (`Confirm`, `Running`, `Done`).
+    pub(crate) fn paint_romm_sheet(&mut self, c: &mut Canvas) {
+        let (sheet, batch) = {
+            let r = self.romm.get_mut();
+            let Some(sheet) = r.sheet.take() else { return };
+            (sheet, r.batch.clone())
+        };
+        c.clear(pal().void);
+        let heading = sheet.heading();
+        self.sheet_header(c, &heading);
+        let hints = sheet.hints();
+        let (footer_text, footer_color) = match &sheet.mode {
+            SheetMode::Confirm(p) if !p.has_room() => ("Free up space on this Pocket, then try again.", pal().alert),
+            SheetMode::Confirm(_) => ("Games download into their console folders without starting.", pal().text),
+            SheetMode::Running { sel: 0, .. } => ("The download keeps going while you browse and pauses while you play.", pal().text),
+            SheetMode::Running { .. } => ("Stops after the current piece. Already downloaded games stay.", pal().text),
+            SheetMode::Done(_) => ("Downloaded games stay on this Pocket and play offline.", pal().text),
+        };
+        let foot_top = pocket_ui::kit::footer(c, &mut self.text, &mut self.hits, hints, footer_text, 2, footer_color);
+        let (pad, left) = (NU_PAD, NU_PAD + NU_BTN_PAD);
+        let right = c.w - pad;
+        let width = right - NU_BTN_PAD - left;
+        let top = pocket_ui::kit::header_bottom(c.h) + 18;
+        let px28 = pocket_ui::type_scale::px(28) as i32;
+        let px24 = pocket_ui::type_scale::px(24) as i32;
+        let step28 = pocket_ui::type_scale::line(28, 8);
+        let step24 = pocket_ui::type_scale::line(24, 8);
+        let row_h = pocket_ui::type_scale::row(56, 34).min((foot_top - top) / 4).max(pocket_ui::type_scale::px(34) as i32 + 12);
+
+        match &sheet.mode {
+            SheetMode::Confirm(plan) => {
+                let mut lines: Vec<(String, u32, u32)> = Vec::new();
+                lines.push((romm_download::plan_count_line(plan.items.len(), plan.total_bytes), 28, pal().chalk));
+                if plan.skipped_existing > 0 {
+                    lines.push((romm_download::skipped_line(plan.skipped_existing), 24, pal().dust));
+                }
+                if let Some((space, alert)) = romm_download::space_line(plan.free_bytes, plan.missing_bytes) {
+                    lines.push((space, 24, if alert { pal().alert } else { pal().dust }));
+                }
+                let mut wrapped: Vec<(String, u32, u32, i32)> = Vec::new();
+                let mut content_h = 20;
+                for (text, size, color) in lines {
+                    let step = if size == 28 { step28 } else { step24 };
+                    for l in self.text.wrap_prose(Face::Body, size, &text, width) {
+                        wrapped.push((l, size, color, step));
+                        content_h += step;
+                    }
+                    content_h += 8;
+                }
+                let panel_h = (content_h + 12).min(foot_top - top - row_h - 32).max(80);
+                pocket_ui::kit::panel(c, pad, top, c.w - 2 * pad, panel_h);
+                let mut y = top + 16 + px28 * 4 / 5;
+                for (l, size, color, step) in wrapped {
+                    if y + 4 > top + panel_h {
+                        break;
+                    }
+                    self.text.draw(c, Face::Body, size, left, y, color, &l);
+                    y += step;
+                }
+                if plan.has_room() && !plan.items.is_empty() {
+                    let ry = top + panel_h + 18;
+                    if ry + row_h <= foot_top - 6 {
+                        pocket_ui::kit::selection(c, pad, ry, right - pad, row_h);
+                        let label = if plan.items.len() == 1 { "Download game" } else { "Download all games" };
+                        let base = ry + row_h / 2 + pocket_ui::type_scale::mid(34);
+                        self.text.draw(c, Face::Body, 34, left, base, pal().ink, label);
+                        let val = pocket_ui::storage::size_localized(plan.total_bytes);
+                        pocket_ui::kit::row_value(c, &mut self.text, 34, right - NU_BTN_PAD, base, &val, true);
+                    }
+                }
+            }
+            SheetMode::Running { sel, .. } => {
+                let (current_line, bytes_left, bytes_right, fraction) = match &batch {
+                    Some(b) => {
+                        let name = b.active_name();
+                        let title_line = if b.single || b.total_games <= 1 {
+                            name
+                        } else {
+                            format!("{} / {} · {name}", b.index(), b.total_games)
+                        };
+                        let right_line = if b.single || b.total_games <= 1 {
+                            String::new()
+                        } else {
+                            format!(
+                                "{} / {}",
+                                pocket_ui::storage_space::size(b.overall_done()),
+                                pocket_ui::storage_space::size(b.overall_total),
+                            )
+                        };
+                        (title_line, b.current_bytes_line(), right_line, b.overall_fraction())
+                    }
+                    None => ("Starting download".into(), String::new(), String::new(), 0.0),
+                };
+                let panel_h = (px28 + 26 + 14 + 22 + px24 + 28).min(foot_top - top - 2 * row_h - 36).max(96);
+                pocket_ui::kit::panel(c, pad, top, c.w - 2 * pad, panel_h);
+                let mut y = top + 16 + px28 * 4 / 5;
+                let shown = self.text.fit_name(Face::Body, 28, &current_line, width);
+                self.text.draw_name(c, Face::Body, 28, left, y, pal().chalk, &shown);
+                y += 22;
+                c.round_rect(left, y, width, 12, 6, pal().spine);
+                let filled = (width as f32 * fraction) as i32;
+                if filled > 0 {
+                    c.round_rect(left, y, filled.max(12), 12, 6, pal().chalk);
+                }
+                y += 12 + 16 + px24 * 4 / 5;
+                if y <= top + panel_h - 6 {
+                    let rw = if bytes_right.is_empty() { 0 } else { self.text.width(Face::Body, 24, &bytes_right) + 20 };
+                    let bl = self.text.fit(Face::Body, 24, &bytes_left, (width - rw).max(80));
+                    self.text.draw(c, Face::Body, 24, left, y, pal().dust, &bl);
+                    if !bytes_right.is_empty() {
+                        self.text.draw_right(c, Face::Body, 24, right - NU_BTN_PAD, y, pal().dust, &bytes_right);
+                    }
+                }
+                let rows = [("Keep browsing", false), ("Stop download", true)];
+                let ry0 = top + panel_h + 18;
+                for (i, (label, is_stop)) in rows.iter().enumerate() {
+                    let ry = ry0 + i as i32 * (row_h + 6);
+                    if ry + row_h > foot_top - 4 {
+                        break;
+                    }
+                    let selected = *sel == i;
+                    if selected {
+                        pocket_ui::kit::selection(c, pad, ry, right - pad, row_h);
+                    }
+                    let fg = match (selected, *is_stop) {
+                        (true, _) => pal().ink,
+                        (false, true) => pal().alert,
+                        (false, false) => pal().text,
+                    };
+                    let base = ry + row_h / 2 + pocket_ui::type_scale::mid(34);
+                    self.text.draw(c, Face::Body, 34, left, base, fg, label);
+                }
+            }
+            SheetMode::Done(report) => {
+                let status = if report.ok() {
+                    "Download complete"
+                } else if report.stopped {
+                    "Download stopped"
+                } else {
+                    "Download finished"
+                };
+                let summary = report.summary_line();
+                let color = if report.error.is_some() || report.failed > 0 { pal().alert } else { pal().chalk };
+                let wrapped = self.text.wrap_prose(Face::Body, 28, &summary, width);
+                let panel_h = (px24 + 20 + wrapped.len() as i32 * step28 + 32).min(foot_top - top - row_h - 32).max(96);
+                pocket_ui::kit::panel(c, pad, top, c.w - 2 * pad, panel_h);
+                let mut y = top + 16 + px24 * 4 / 5;
+                self.text.draw(c, Face::Body, 24, left, y, pal().dust, status);
+                y += step24 + 6;
+                for l in wrapped {
+                    if y + 4 > top + panel_h {
+                        break;
+                    }
+                    self.text.draw(c, Face::Body, 28, left, y, color, &l);
+                    y += step28;
+                }
+                let ry = top + panel_h + 18;
+                if ry + row_h <= foot_top - 6 {
+                    pocket_ui::kit::selection(c, pad, ry, right - pad, row_h);
+                    let base = ry + row_h / 2 + pocket_ui::type_scale::mid(34);
+                    self.text.draw(c, Face::Body, 34, left, base, pal().ink, "Close");
+                }
+            }
+        }
+        self.romm.get_mut().sheet = Some(sheet);
     }
 
     /// Where the page's selection stands: a change is what the menu sounds answer.
@@ -1435,6 +2253,9 @@ impl App {
     pub(crate) fn romm_snapshot(&mut self, state: &str) -> bool {
         let Some(rest) = state.strip_prefix("romm") else { return false };
         let mode = rest.trim_start_matches(':');
+        if matches!(mode, "batch-confirm" | "batch-nospace" | "batch-progress" | "batch-done" | "card-download" | "card-sync" | "card-sync-done") {
+            return self.romm_qol_snapshot(mode);
+        }
         // Save sync (`romm_saves`): `saves` its row with the last sync, `savesoff` switched off, `saveswait` two saves that
         // wait, `savesread` a pairing that may only read ("Pair again"), `justpaired` the line right after pairing.
         // Show games and Box art for (`romm_shelf`): `big` a new pairing's list of 12,345 games (art for downloaded games, the
@@ -1535,6 +2356,158 @@ impl App {
         r.page = Some(page);
         self.settings_page = Some(SettingsPage::Romm);
         true
+    }
+
+    fn romm_qol_snapshot(&mut self, mode: &str) -> bool {
+        let make_entry = |id: u64, file: &str, name: &str, size: u64| Entry {
+            id,
+            system: "gba".into(),
+            file: file.into(),
+            name: name.into(),
+            size,
+            parts: Vec::new(),
+            launch: None,
+            cover: None,
+            summary: None,
+        };
+        let make_item = |id: u64, file: &str, name: &str, size: u64| romm_download::Item {
+            entry: make_entry(id, file, name, size),
+            path: PathBuf::from(format!("/nonexistent/romm-snap/{file}")),
+            files: Vec::new(),
+        };
+        let items = vec![
+            make_item(1, "game1.gba", "Advance Wars", 8_000_000),
+            make_item(2, "game2.gba", "Golden Sun", 12_000_000),
+            make_item(3, "game3.gba", "Metroid Fusion", 8_000_000),
+            make_item(4, "game4.gba", "The Legend of Zelda: The Minish Cap", 8_000_000),
+            make_item(5, "game5.gba", "Super Mario World", 6_000_000),
+        ];
+        match mode {
+            "batch-confirm" => {
+                let mut plan = romm_download::Plan::build("Game Boy Advance".into(), items, Some(12_400_000_000), false);
+                plan.skipped_existing = 2;
+                self.romm.get_mut().sheet = Some(BatchSheet::confirm(plan));
+                return true;
+            }
+            "batch-nospace" => {
+                let plan = romm_download::Plan::build("Favourites".into(), items, Some(10_000_000), false);
+                self.romm.get_mut().sheet = Some(BatchSheet::confirm(plan));
+                return true;
+            }
+            "batch-progress" => {
+                // The second of five games downloading ("Golden Sun"): a run of that game, counted as the shelf's five.
+                let item = make_item(2, "game2.gba", "Golden Sun", 12_000_000);
+                let size = item.entry.size;
+                let mut p = BatchProgress::new(&romm_download::Plan {
+                    title: "Game Boy Advance".into(),
+                    items: vec![item],
+                    skipped_existing: 0,
+                    total_bytes: 42_000_000,
+                    free_bytes: None,
+                    missing_bytes: 0,
+                    single: false,
+                });
+                p.total_games = 5;
+                p.done_games.store(1, Ordering::Relaxed);
+                p.downloaded_games.store(1, Ordering::Relaxed);
+                p.overall_done_before.store(19_800_000, Ordering::Relaxed);
+                p.current.done.store(4_200_000, Ordering::Relaxed);
+                p.current.total.store(size, Ordering::Relaxed);
+                let r = self.romm.get_mut();
+                r.batch = Some(Arc::new(p));
+                r.sheet = Some(BatchSheet::running("Game Boy Advance".into()));
+                return true;
+            }
+            "batch-done" => {
+                let report = RunReport {
+                    title: "Game Boy Advance".into(),
+                    total: 5,
+                    downloaded: 5,
+                    skipped: 0,
+                    failed: 0,
+                    stopped: false,
+                    error: None,
+                    single_name: None,
+                    paused: false,
+                    left: Vec::new(),
+                };
+                self.romm.get_mut().sheet = Some(BatchSheet::done(report));
+                return true;
+            }
+            "card-download" | "card-sync" | "card-sync-done" => {
+                // Pick a real GBA game from the library when available so the card has realistic metadata.
+                let found = self
+                    .systems
+                    .iter()
+                    .enumerate()
+                    .find(|(_, s)| s.name == "gba" && !s.games.is_empty())
+                    .or_else(|| self.systems.iter().enumerate().find(|(_, s)| !s.games.is_empty()));
+                let (item, sys_id, name, path) = match found {
+                    Some((si, sys)) => {
+                        let g = &sys.games[0];
+                        let p = if mode == "card-download" {
+                            PathBuf::from(format!("/nonexistent/romm-snap/{}", g.path.file_name().and_then(|n| n.to_str()).unwrap_or("game2.gba")))
+                        } else {
+                            g.path.clone()
+                        };
+                        (super::Item::Game(si, 0), sys.name.clone(), g.name.clone(), p)
+                    }
+                    None => (super::Item::Game(0, 0), "gba".into(), "Golden Sun".into(), PathBuf::from("/nonexistent/romm-snap/game2.gba")),
+                };
+                let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("game2.gba").to_string();
+                let entry = Entry {
+                    id: 42,
+                    system: sys_id.clone(),
+                    file,
+                    name: name.clone(),
+                    size: 16_777_216,
+                    parts: Vec::new(),
+                    launch: None,
+                    cover: None,
+                    summary: None,
+                };
+                let account = Account { server: "http://192.0.2.10:8080".into(), user: "sam".into(), device_id: None, saves: true };
+                let cat = Arc::new(Catalog { server: account.server.clone(), fetched: now_secs(), games: vec![entry], ..Catalog::default() });
+                {
+                    let r = self.romm.get_mut();
+                    r.account = Some(account);
+                    r.token = Some("snap_token_0123456789abcdef".into());
+                    r.catalog = Some(cat);
+                    r.book = romm_saves::Book { on: Some(true), ..romm_saves::Book::default() };
+                    r.manual_sync = (mode == "card-sync-done").then(|| ManualSyncState::Done {
+                        path: path.clone(),
+                        line: "Synced: save sent to RomM".into(),
+                    });
+                }
+                let mut open = self.build_card(item, sys_id, name, path);
+                open.card.boxed = None;
+                open.card.info = None;
+                let want = if mode == "card-download" {
+                    pocket_ui::game_card::RowKind::RommDownload
+                } else {
+                    pocket_ui::game_card::RowKind::RommSyncSaves
+                };
+                if mode != "card-download" && !open.card.data.rows.iter().any(|r| r.kind == want) {
+                    // Snapshot fixtures without POCKET_CORE_SAVE_DIR live outside /storage/roms.
+                    let line = if mode == "card-sync-done" {
+                        "Synced: save sent to RomM".into()
+                    } else {
+                        "Sync this game's save with RomM".into()
+                    };
+                    open.card.data.rows.insert(0, pocket_ui::game_card::CuratorRow {
+                        kind: pocket_ui::game_card::RowKind::RommSyncSaves,
+                        title: "Sync saves".into(),
+                        line,
+                    });
+                }
+                if let Some(idx) = open.card.data.rows.iter().position(|r| r.kind == want) {
+                    open.card.focus = Some(idx);
+                }
+                self.card = Some(open);
+                return true;
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn paint_romm(&mut self, c: &mut Canvas) {

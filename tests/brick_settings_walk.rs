@@ -185,10 +185,10 @@ fn fkeys_lights_help_explains_that_the_assignment_is_global() {
 fn the_bricks_pages_call_it_the_brick() {
     let card = Card::new();
     for lang in LANGS {
-        for state in ["tailscale", "sync:off", "sys:power-noboot", "settings:advanced:1"] {
+        for state in ["tailscale", "sync:off", "sys:power-noboot", "settings:0:3"] {
             let (shown, _) = card.shot(state, lang, "normal");
             // The German and Spanish line under Remote access names no device at all.
-            assert!(shown.contains("Brick") || (state == "settings:advanced:1" && lang != "en"), "{lang} {state}: {shown}");
+            assert!(shown.contains("Brick") || (state == "settings:0:3" && lang != "en"), "{lang} {state}: {shown}");
             // Pocket Sync is a feature's name and keeps its word there (75cd47ef4, `brick_words`); the handheld is a Brick.
             assert!(!shown.replace("Pocket Sync", "").contains("Pocket"), "{lang} {state}: {shown}");
         }
@@ -310,11 +310,11 @@ fn the_bricks_pages_offer_only_what_the_brick_has() {
 #[test]
 fn the_bricks_own_card_lists_time_and_every_page_it_keeps() {
     let own = settings_rows(&Card::new());
-    let kept = ["Time", "Wi-Fi", "Remote access (SSH)", "Tailscale", "Updates", "Sync", "Kids mode"];
+    let kept = ["Time", "Wi-Fi", "Remote access (SSH)", "Tailscale", "Updates", "Syncthing", "Kids mode"];
     let missing: Vec<&str> = kept.into_iter().filter(|row| !own.contains(*row)).collect();
     assert!(missing.is_empty(), "rows missing on the Brick's own card: {missing:?}\n{own:#?}");
     let nextui = settings_rows(&Card::nextui());
-    let there: Vec<&str> = ["Time", "Wi-Fi", "Tailscale", "Sync"].into_iter().filter(|row| nextui.contains(*row)).collect();
+    let there: Vec<&str> = ["Time", "Wi-Fi", "Tailscale", "Syncthing"].into_iter().filter(|row| nextui.contains(*row)).collect();
     assert!(there.is_empty(), "NextUI's own rows on its card: {there:?}\n{nextui:#?}");
     // The page itself works on the card: the zone and the clock, no "not on this device".
     let time = joined(&Card::new().shot("sys:time", "en", "normal").0);
@@ -607,7 +607,7 @@ fn the_darkos_port_lists_no_row_that_does_nothing_there() {
         let (seen, _) = card.shot(&format!("settings:advanced:{r}"), "en", "normal");
         lines.extend(seen.lines().map(|l| l.trim().to_string()));
     }
-    let dead: Vec<&str> = ["Bluetooth", "Tailscale", "Remote access (SSH)", "Sync", "Time", "RomM", "Screen frames", "LEDs"]
+    let dead: Vec<&str> = ["Bluetooth", "Tailscale", "Remote access (SSH)", "Syncthing", "Time", "RomM", "Screen frames", "LEDs"]
         .into_iter().filter(|row| lines.contains(*row)).collect();
     assert!(dead.is_empty(), "rows that do nothing on dArkOS: {dead:?}\n{lines:#?}");
     // What works there stays: the way back, the port's own updates, Pocket Sync, the web companion, Wi-Fi (its own page).

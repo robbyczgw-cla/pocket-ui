@@ -22,7 +22,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use pocket_ui::cabinet_art::Pic;
-use pocket_ui::cozy_extras::{self, Extra};
 use pocket_ui::season_art::{self, Patch};
 use pocket_ui::seasons::{self, Layout, Mode, Rect, Season};
 
@@ -63,15 +62,12 @@ impl SeasonArt {
     }
 }
 
-/// The seasons' part of `Room::key`: the season, the setting and the lamp's light (Cozy extras → Soft lamp light),
-/// so a change of any makes the wood and the boards again.
+/// The seasons' part of `Room::key`: the season and setting, so a change of either makes the wood and the boards again.
 pub(crate) fn key(now: Option<(Season, Mode)>) -> u64 {
-    let soft = cozy_extras::on(Extra::SoftLamp) as u64;
-    let s = match now {
+    match now {
         None => 0,
         Some((season, mode)) => 1 + season as u64 * 4 + mode.index() as u64,
-    };
-    s << 1 | soft
+    }
 }
 
 /// Screen pixels a pixel of the season's art: the cases' own scale, rounded (2 on 768 lines, 3 on 960 and more).

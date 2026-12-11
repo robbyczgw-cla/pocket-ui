@@ -706,6 +706,19 @@ pub fn no_fan() -> bool {
 /// The variable that puts the Linux build in Android's profile ([`android_profile`]).
 pub const ANDROID_PROFILE_ENV: &str = "POCKETUI_ANDROID_PROFILE";
 
+/// Android's handheld view has a second display now (a dual-screen handheld, `second_display`): its Lower screen row shows.
+static ANDROID_SECOND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether Android's handheld view has a second display now.
+pub fn android_second_display() -> bool {
+    ANDROID_SECOND.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Android's handheld view found a second display, or it went.
+pub fn set_android_second_display(found: bool) {
+    ANDROID_SECOND.store(found, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// What Android's handheld view (android/handheld) leaves to Android or doesn't have: the radios (Wi-Fi, Bluetooth, remote
 /// access), sleep and power, the fan, the LEDs and the motor, the clock, the card and its backup, and
 /// the services of a Linux handheld (Syncthing, Tailscale, the web share, PC streaming, tools), the screen's own colour,
@@ -722,7 +735,8 @@ pub const ANDROID_HIDES: &[&str] = &["leds", "haptics", "sync", "tailscale", "to
     "zoom_pause", "over_game", "remember_quit", "quit_without_saving", "pixel_path", "pixel_path_live", "run_ahead",
     // The photo moment over the game is pocket-core's GL overlay (`album_eject`): Photos of big moments has no Also in play there.
     "moment_in_play",
-    // Lower screen: the RG DS Plus's second panel under Linux; on Android, Android owns both (`second_screen`).
+    // Lower screen: the RG DS Plus's second panel under Linux; on Android only while Android has a second display
+    // (`hides_in`, `android_second_display`, `second_display`).
     "lower_screen",
     // Cartridge mode: one storage, no second card, and Android powers itself off (`cartridge`).
     "cartridge",
@@ -730,7 +744,13 @@ pub const ANDROID_HIDES: &[&str] = &["leds", "haptics", "sync", "tailscale", "to
     // Linux start's alone (`start_game_at_start`); Controller setup's layouts are read by no Android menu or player and the view
     // has no controller list (`app_controllers`); Kids mode has no lock in Android's player (docs/user/kids-mode.md), so a
     // mode switched on before is turned off at start (`App::kids_load`).
-    "on_start", "last_game", "controllers", "kids"];
+    "on_start", "last_game", "controllers", "kids",
+    // Linux SD-card separate saves folder importer: Android uses Settings › System › Save backup (ZIP) and pocket-ui saves/.
+    "import_saves",
+    // Cabinet TV live demo runs a second Linux pocket-core process (`showcase`): Android's player is a separate Activity.
+    "tv_plays_game",
+    // In-game Manual & notes reader (`app_game_table`): Android's player pause menu has no Manual & notes page.
+    "game_table"];
 
 pub use crate::option_table::{game_setting_out_in, ANDROID_PLAYER_SETTINGS};
 
@@ -760,6 +780,10 @@ pub fn hides_in(key: &str, sticks: bool, nextui_owned: bool, android: bool) -> b
     }
     // Bluetooth and Remote access are radios everywhere else (Wi-Fi's page, the same rule); only dArkOS tells them apart.
     let key = if matches!(key, "bluetooth" | "remote") { "radios" } else { key };
+    // A dual-screen handheld on Android: Lower screen shows while its second display is there.
+    if android && key == "lower_screen" && android_second_display() {
+        return false;
+    }
     if android && ANDROID_HIDES.contains(&key) {
         return true;
     }
@@ -1549,10 +1573,20 @@ pub fn brick() -> bool {
     matches!(current().model, Some(Model::Brick(_)))
 }
 
-/// The name printed on the key that pauses a game and opens quick settings on the shelf (`Button::Mode`), on this
-/// handheld: "Your 4 buttons" and Settings › Help & tools › Shortcuts say it. Android's handheld view says HOME (and Back).
+/// The name printed on the key that pauses a game and opens quick settings on the shelf (`Button::Mode`, or
+/// Android's `Button::Back` on handhelds where Android intercepts `KEYCODE_HOME`): "Your 4 buttons", Settings ›
+/// Help & tools › Shortcuts, the shelf footer and the Tour say it. Android TV keeps HOME (Guide key and remote sheet).
 pub fn pause_key() -> &'static str {
-    if android_profile() { "HOME" } else { pause_key_for(current().model) }
+    pause_key_in(android_profile(), crate::tv_mode::on(), current().model)
+}
+
+/// [`pause_key`] for explicit platform flags (for unit tests).
+pub fn pause_key_in(android: bool, tv: bool, model: Option<Model>) -> &'static str {
+    if android {
+        if tv { "HOME" } else { "BACK" }
+    } else {
+        pause_key_for(model)
+    }
 }
 
 /// [`pause_key`] for `model`, from what makes that key `Button::Mode` (the card said HOME on the H700,
@@ -1565,7 +1599,8 @@ pub fn pause_key() -> &'static str {
 /// - RG DS Plus: the F key is BTN_MODE in its tree (docs/DEVICES.md, not checked on the device).
 /// - The dArkOS port (`darkos::BOARDS`, H700-shaped rows): F (BTN_MODE of `retrogame_joypad`) on the RG353M/V, RG503 and
 ///   MiniLoong; on the RK3326's `GO-Super Gamepad` FN (708) on the R36S family and R3 (707, dArkOS's own hotkey) on the
-///   others (`darkos::pad_button`).
+///   others (`darkos::pad_button`); R3 on the RGB30, which has no F key (`pad::linux::home_for`). HOME on the square R36
+///   models: FN and R3 both open the menu there, and which one the case shows is not known yet.
 /// - RG Vita Pro: HOME, the tree's `adc-keys-home` (InputPlumber's F1, `pad::linux` makes it HOME), and its BTN_MODE key.
 /// - HOME everywhere else: the Retroid and AYN pads print it, and it stays where the key isn't known yet (RG556, RG Rotate,
 ///   dArkOS's RK2023 and generic row, an unknown handheld).
@@ -1576,7 +1611,7 @@ pub fn pause_key_for(model: Option<Model>) -> &'static str {
         Some(Model::H700(b)) if b.key.starts_with("darkos-") => match b.key {
             "darkos-rg353m" | "darkos-rg353v" | "darkos-rg503" | "darkos-miniloong" => "F",
             "darkos-r36s" => "FN",
-            "darkos-rg351mp" | "darkos-g350" | "darkos-a10mini" | "darkos-rgb10" => "R3",
+            "darkos-rg351mp" | "darkos-g350" | "darkos-a10mini" | "darkos-rgb10" | "darkos-rgb30" => "R3",
             _ => "HOME",
         },
         Some(Model::H700(_)) => "MENU",
@@ -1650,6 +1685,9 @@ mod pause_key_tests {
         for (name, want) in [("rg35xx-plus", "MENU"), ("rgcubexx", "MENU"), ("r36s", "FN"), ("rg353v", "F"), ("rgb30", "R3"), ("miniv2", "HOME"), ("rg556", "HOME")] {
             assert_eq!(pause_key_for(from_override(name).model), want, "{name}");
         }
+        assert_eq!(pause_key_in(true, false, None), "BACK", "Android handheld uses BACK");
+        assert_eq!(pause_key_in(true, true, None), "HOME", "Android TV keeps HOME");
+        assert_eq!(pause_key_in(false, false, Some(Model::MiniV2)), "HOME", "Linux Mini V2 keeps HOME");
     }
 
     /// The RK3566 words follow the mapping itself: the key named is the one `rk3566_home_key` makes HOME.
@@ -1676,7 +1714,7 @@ mod pause_key_tests {
             let want = match b.key {
                 "darkos-rg353m" | "darkos-rg353v" | "darkos-rg503" | "darkos-miniloong" => "F",
                 "darkos-r36s" => "FN",
-                "darkos-rg351mp" | "darkos-g350" | "darkos-a10mini" | "darkos-rgb10" => "R3",
+                "darkos-rg351mp" | "darkos-g350" | "darkos-a10mini" | "darkos-rgb10" | "darkos-rgb30" => "R3",
                 _ => "HOME",
             };
             assert_eq!(pause_key_for(Some(Model::H700(b))), want, "{}", b.key);

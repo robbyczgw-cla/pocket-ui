@@ -210,13 +210,14 @@ function renderNow(p, running) {
   const shot = h("div", { class: "shot" });
   if (S.shot) shot.append(S.shot);
   const btn = h("button", { onclick: () => takeShot(shot, btn) }, t("Screenshot"));
+  const tableLink = h("a", { href: "#/table", class: "btn" }, t("Manual & notes"));
   fill(box,
     h("div", { class: "label", stripe: p.stripe },
       h("div", { class: "body" },
         h("div", { class: "sub" }, t("Now playing")),
         h("h1", {}, p.name),
         h("div", { class: "sub" }, t("{s} · since {s2}", { s: p.systemName, s2: new Date(p.since * 1000).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" }) })),
-        h("div", { class: "actions" }, btn))),
+        h("div", { class: "actions" }, btn, tableLink))),
     shot,
     running ? h("p", { class: "quiet small" }, t("While a game runs, the lists and uploads wait until it ends.")) : null);
 }
@@ -271,9 +272,14 @@ async function route() {
   }
   // A broken escape in the address ("%E0%A4%A") stays as it is instead of stopping the page.
   const decode = (p) => { try { return decodeURIComponent(p); } catch (e) { return p; } };
-  const parts = (location.hash || "#/library").slice(2).split("/").map(decode);
+  const fallback = location.pathname === "/table" ? "#/table" : "#/library";
+  const parts = (location.hash || fallback).slice(2).split("/").map(decode);
   const [where, arg] = parts;
   try {
+    if (where === "table") {
+      tab("");
+      return window.PocketTable ? await window.PocketTable.tableView(arg) : libraryView();
+    }
     if (!S.lib || where === "library") S.lib = await api("/api/library");
     switch (where) {
       case "system": tab("library"); return await listView({ system: arg });
@@ -329,7 +335,7 @@ function showPair(s) {
     h("div", { class: "row" }, input, h("button", { class: "primary", type: "submit" }, t("Pair"))));
   view(
     h("h2", {}, t("Pair this browser")),
-    h("p", {}, t("On the Pocket, open Settings › System › Advanced › Web companion › Pair a browser, and type the six digits it shows.")),
+    h("p", {}, t("On the Pocket, open Settings › Connections › Web companion › Pair a browser, and type the six digits it shows.")),
     form, msg,
     h("p", { class: "quiet small" }, t("Your own devices on Tailscale open the companion without a code, unless that is switched off on the Pocket.")));
   const m = /pair=(\d{6})/.exec(location.hash);
@@ -695,9 +701,155 @@ function missingBios(b) {
   return t("Missing for {s}: {s2}", { s: b.label, s2: new Intl.ListFormat(locale(), { type: "disjunction" }).format(b.files) });
 }
 
+/// Reads a BPS or UPS file's expected source size and source CRC-32 locally (<= 76 bytes read).
+async function readPatchHeader(file) {
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  if (!["ips", "bps", "ups"].includes(ext)) return { ok: false, ext };
+  if (ext === "ips") return { ok: true, format: "ips", crc: null, size: null };
+  if (file.size < 16) return { ok: false, format: ext, error: t("This file is damaged or not a valid patch.") };
+  const head = new Uint8Array(await file.slice(0, Math.min(64, file.size)).arrayBuffer());
+  const tail = new Uint8Array(await file.slice(file.size - 12).arrayBuffer());
+  const magic = String.fromCharCode(head[0], head[1], head[2], head[3]);
+  const want = ext === "bps" ? "BPS1" : "UPS1";
+  if (magic !== want) return { ok: false, format: ext, error: t("This file is damaged or not a valid patch.") };
+  // Decode beat variable-length integer at byte 4 (source size).
+  let n = 0, shift = 1, at = 4, ok = false;
+  while (at < head.length) {
+    const x = head[at++];
+    n += (x & 0x7f) * shift;
+    if (x & 0x80) { ok = true; break; }
+    shift *= 128;
+    n += shift;
+  }
+  const crc = ((tail[0]) | (tail[1] << 8) | (tail[2] << 16) | (tail[3] << 24)) >>> 0;
+  return { ok: true, format: ext, crc: crc.toString(16).padStart(8, "0"), size: ok ? n : null };
+}
+
 async function uploadView() {
   const u = await api("/api/uploads");
   const free = u.free !== null && u.free !== undefined ? t("{s} free on the SD card", { s: size(Math.max(0, u.free - u.reserve)) }) : "";
+
+  // Patches & fan translations
+  const patchRows = h("div", {});
+  const patchSystems = u.patchSystems || [];
+  const gamesBySystem = new Map();
+  const loadSystemGames = async (sysId) => {
+    if (!sysId) return [];
+    if (gamesBySystem.has(sysId)) return gamesBySystem.get(sysId);
+    const list = [];
+    let offset = 0;
+    for (;;) {
+      const res = await api("/api/games?" + new URLSearchParams({ system: sysId, offset: String(offset) }));
+      const batch = res.games || [];
+      list.push(...batch);
+      offset += batch.length;
+      if (batch.length === 0 || offset >= (res.total || 0)) break;
+    }
+    list.sort((a, b) => a.name.localeCompare(b.name));
+    gamesBySystem.set(sysId, list);
+    return list;
+  };
+  const stagePatch = async (file) => {
+    const ext = (file.name.split(".").pop() || "").toLowerCase();
+    const card = h("div", { class: "patch-stage" });
+    const head = h("div", { class: "patch-head" }, h("span", { class: "fname" }, file.name, " ", h("span", { class: "quiet small" }, size(file.size))));
+    const body = h("div", { class: "patch-body" }, h("p", { class: "quiet small" }, t("Checking patch…")));
+    card.append(head, body);
+    patchRows.append(card);
+    if (!["ips", "bps", "ups"].includes(ext)) {
+      body.replaceChildren(h("p", { class: "alert small" }, t("Choose an .ips, .bps or .ups patch file.")));
+      return;
+    }
+    const info = await readPatchHeader(file);
+    if (!info.ok) {
+      body.replaceChildren(h("p", { class: "alert small" }, info.error || t("This file is damaged or not a valid patch.")));
+      return;
+    }
+    let matches = [];
+    if (info.crc) {
+      try {
+        const q = { crc: info.crc, format: info.format };
+        if (info.size !== null) q.size = String(info.size);
+        const r = await fetch("/api/patch/match?" + new URLSearchParams(q), { method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": S.csrf || "" } });
+        const d = await r.json();
+        if (d.ok && Array.isArray(d.matches)) matches = d.matches;
+      } catch (e) {}
+    }
+
+    const doInstall = async (gameId, gameName) => {
+      const row = fileRow(file.name, size(file.size));
+      body.replaceChildren(row.el);
+      const ok = await sendOne(file, { kind: "patch", game: gameId, name: file.name }, row);
+      if (ok) row.state.textContent = t("Patch ready for {s}", { s: gameName });
+    };
+
+    const showManual = (noteText) => {
+      if (patchSystems.length === 0) {
+        body.replaceChildren(h("p", { class: "alert small" }, t("Add a game first before uploading a patch.")));
+        return;
+      }
+      const sysSel = h("select", { "aria-label": t("System") },
+        h("option", { value: "" }, t("Choose a console")),
+        patchSystems.map((s) => h("option", { value: s.id }, `${s.name} (${s.games})`)));
+      const gameSel = h("select", { "aria-label": t("Game"), disabled: true }, h("option", { value: "" }, t("Choose a game")));
+      const btn = h("button", { type: "button", class: "primary", disabled: true }, t("Install patch"));
+      sysSel.addEventListener("change", async () => {
+        gameSel.disabled = true;
+        btn.disabled = true;
+        gameSel.replaceChildren(h("option", { value: "" }, t("Loading…")));
+        if (!sysSel.value) {
+          gameSel.replaceChildren(h("option", { value: "" }, t("Choose a game")));
+          return;
+        }
+        const list = await loadSystemGames(sysSel.value);
+        gameSel.replaceChildren(
+          h("option", { value: "" }, t("Choose a game")),
+          ...list.map((g) => h("option", { value: g.id }, g.name)));
+        gameSel.disabled = false;
+      });
+      gameSel.addEventListener("change", () => { btn.disabled = !gameSel.value; });
+      btn.addEventListener("click", () => {
+        if (!gameSel.value) return;
+        const opt = gameSel.options[gameSel.selectedIndex];
+        doInstall(gameSel.value, opt ? opt.textContent : "");
+      });
+      body.replaceChildren(
+        noteText ? h("p", { class: "quiet small" }, noteText) : null,
+        h("div", { class: "patch-pick" }, sysSel, gameSel, btn));
+    };
+
+    if (matches.length === 1) {
+      const m = matches[0];
+      const installBtn = h("button", { type: "button", class: "primary", onclick: () => doInstall(m.id, m.name) }, t("Install patch"));
+      const otherBtn = h("button", { type: "button", onclick: () => showManual("") }, t("Choose another game"));
+      body.replaceChildren(
+        h("p", { class: "ok small" }, t("Matched game: {s} ({s2})", { s: m.name, s2: m.systemName })),
+        h("div", { class: "row" }, installBtn, otherBtn));
+    } else if (matches.length > 1) {
+      const sel = h("select", { "aria-label": t("Game") },
+        matches.map((m) => h("option", { value: m.id }, `${m.name} (${m.systemName})`)));
+      const installBtn = h("button", { type: "button", class: "primary", onclick: () => {
+        const m = matches.find((x) => x.id === sel.value) || matches[0];
+        doInstall(m.id, m.name);
+      } }, t("Install patch"));
+      const otherBtn = h("button", { type: "button", onclick: () => showManual("") }, t("Choose another game"));
+      body.replaceChildren(
+        h("p", { class: "ok small" }, t("Multiple matching games found. Pick one:")),
+        h("div", { class: "patch-pick" }, sel, installBtn, otherBtn));
+    } else {
+      const note = info.crc
+        ? t("No matching ROM found by checksum. Pick its console and game below.")
+        : t("Pick the console and game for this patch.");
+      showManual(note);
+    }
+  };
+  const sendPatches = async (filesIn) => {
+    for (const file of filesIn) await stagePatch(file);
+  };
+  const patches = h("div", { class: "panel" },
+    h("h3", {}, t("Patches & fan translations")),
+    h("p", { class: "quiet small" }, t("Drop an .ips, .bps or .ups patch. BPS and UPS files match their game automatically by checksum. Each patch keeps its own saves and states.")),
+    dropZone(t("Drop patch files here"), true, sendPatches), patchRows);
 
   // Games
   const gameRows = h("div", {});
@@ -705,6 +857,8 @@ async function uploadView() {
   const noSystems = u.systems.length ? null : h("p", { class: "alert small" }, t("No system folder on the Pocket takes uploads. Check that the SD card with the games is in."));
   const sendGames = async (filesIn) => {
     for (const file of filesIn) {
+      const ext = (file.name.split(".").pop() || "").toLowerCase();
+      if (["ips", "bps", "ups"].includes(ext)) { await stagePatch(file); continue; }
       const row = fileRow(file.name, size(file.size));
       gameRows.append(row.el);
       let system = pick.value;
@@ -712,7 +866,6 @@ async function uploadView() {
         const fits = systemsFor(file.name, u.systems);
         // A type several systems take that means one of them (`.md` the Mega Drive, `.sfc` the SNES) goes there unasked;
         // a console sold under regional names is one folder in the list already.
-        const ext = file.name.toLowerCase().split(".").pop();
         const meant = fits.length > 1 && u.prefer ? fits.find((s) => s.id === u.prefer[ext]) || fits.find((s) => s.id === ext) : null;
         if (meant) system = meant.id;
         else if (fits.length === 1) system = fits[0].id;
@@ -775,7 +928,7 @@ async function uploadView() {
         rows);
     }));
 
-  view(h("h2", {}, t("Upload"), " ", h("span", { class: "count" }, free)), games, bios, ports);
+  view(h("h2", {}, t("Upload"), " ", h("span", { class: "count" }, free)), games, patches, bios, ports);
 }
 
 // --- stats ---------------------------------------------------------------------------------------------------------

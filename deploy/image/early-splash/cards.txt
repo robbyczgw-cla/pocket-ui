@@ -28,6 +28,10 @@ H700 rg40xx-h-ddr3 rg40xx-h
 H700 rg34xx-sp-v2 rg34xx-sp
 H700 rg34xx-sp-v2-ddr3 rg34xx-sp
 H700 rg-sp-ddr3 rg-sp
+H700 rg35xx-sp-ddr3 rg35xx-sp
+H700 rg40xx-v-v2 rg40xx-v
+H700 rg35xx-sp-v2-ddr3 rg35xx-sp
+H700 rgcubexx-ddr3 rgcubexx
 SM8550 odin2-mini odin2mini
 SM8550 odin2 odin2
 SM8550 odin2-portal odin2portal
@@ -38,6 +42,7 @@ SM4450 rp-classic rp-classic
 RK3566 rg-ds-plus rgdsplus
 RK3566 rk3566 generic
 RK3566 x55 x55
+RK3566A miniloong miniloong
 RK3326 r36s r36s
 RK3326 r36s-devtest r36s
 RK3326 g350 g350

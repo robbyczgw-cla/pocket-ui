@@ -24,6 +24,8 @@ pub(crate) const SETTINGS_NAME: &str = "Cozy extras";
 pub(crate) const LIVED_IN_NAME: &str = "Lived-in shelf";
 pub(crate) const LIVED_IN_LINE: &str = "Shelf layout: some cases lean, a few lie on a small stack, like a shelf at home.";
 pub(crate) const GBA_MODEL_NAME: &str = "GBA console";
+pub(crate) const TV_PLAYED_NAME: &str = "Played games on TV";
+pub(crate) const TV_PLAYED_LINE: &str = "For games you already played, show where you left off or the same Playing view as unplayed games.";
 
 fn rows() -> Vec<Extra> {
     Extra::shown()
@@ -34,9 +36,9 @@ fn name_rows() -> Vec<&'static pocket_ui::region_pairs::Pair> {
     pocket_ui::region_pairs::rows().collect()
 }
 
-/// The page's rows: the extras, Lived-in shelf, the GBA console, the console names.
+/// The page's rows: the extras, Lived-in shelf, the GBA console, the console names, and Played games on TV.
 fn page_len() -> usize {
-    rows().len() + 2 + name_rows().len()
+    rows().len() + 2 + name_rows().len() + 1
 }
 
 impl App {
@@ -119,9 +121,17 @@ impl App {
                 pocket_ui::region_pairs::step(pair, if b == Button::Left { -1 } else { 1 });
                 self.console_names_changed();
                 self.save_settings();
-            } else {
+            } else if sel == list.len() + 1 {
                 pocket_ui::system_art::set_gba_model(pocket_ui::system_art::gba_model().next());
                 self.console_look_changed();
+                self.save_settings();
+            } else {
+                let next = pocket_ui::look_settings::tv_played().toggled();
+                pocket_ui::look_settings::set_tv_played(next);
+                self.cabinet.tv.pictures_changed();
+                if next == pocket_ui::look_settings::TvPlayed::Saved {
+                    self.cabinet.tv.showcase_stop();
+                }
                 self.save_settings();
             }
         }
@@ -161,8 +171,8 @@ impl App {
     }
 
     /// Where the page's switches stand: a change is what the menu sounds and haptics answer.
-    pub(crate) fn cozy_extras_mark(&self) -> (cozy_extras::Extras, bool, pocket_ui::system_art::GbaModel, std::collections::BTreeMap<String, String>) {
-        (cozy_extras::get(), self.lived_in, pocket_ui::system_art::gba_model(), pocket_ui::region_pairs::chosen())
+    pub(crate) fn cozy_extras_mark(&self) -> (cozy_extras::Extras, bool, pocket_ui::system_art::GbaModel, std::collections::BTreeMap<String, String>, pocket_ui::look_settings::TvPlayed) {
+        (cozy_extras::get(), self.lived_in, pocket_ui::system_art::gba_model(), pocket_ui::region_pairs::chosen(), pocket_ui::look_settings::tv_played())
     }
 
     pub(crate) fn paint_cozy_extras(&mut self, c: &mut Canvas, sel: usize) {
@@ -176,9 +186,11 @@ impl App {
         let sel = sel.min(len - 1);
         let x = cozy_extras::get();
         let pair_at = |i: usize| i.checked_sub(list.len() + 2).and_then(|i| names.get(i).copied());
+        let tv_played_row = list.len() + 2 + names.len();
         // The selected row's line and the looks it is seen in, under the list over the hints.
         let desc = match list.get(sel) {
             None if sel == list.len() => LIVED_IN_LINE.to_string(),
+            None if sel == tv_played_row => format!("{TV_PLAYED_LINE}\nCabinet look only."),
             None if pair_at(sel).is_some() => pair_at(sel).map_or("", |p| p.blurb).to_string(),
             None => "Choose the GBA console: Game Boy Advance or Game Boy Advance SP. Changes its picture everywhere and its cartridge slot at launch.".to_string(),
             // Playful cases and old-TV switch-on say what keeps them from showing (Animations, Motion), as their rows did.
@@ -196,6 +208,7 @@ impl App {
             let (label, v) = match (list.get(i), pair_at(i)) {
                 (Some(e), _) => (e.label(), pocket_ui::settings_values::on_off(x.get(*e))),
                 (None, _) if i == list.len() => (LIVED_IN_NAME, pocket_ui::settings_values::on_off(self.lived_in)),
+                (None, _) if i == tv_played_row => (TV_PLAYED_NAME, pocket_ui::look_settings::tv_played().label()),
                 (None, Some(p)) => (p.row, pocket_ui::region_pairs::name_of(p).label),
                 (None, None) => (GBA_MODEL_NAME, pocket_ui::system_art::gba_model().label()),
             };

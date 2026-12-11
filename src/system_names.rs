@@ -72,6 +72,8 @@ pub fn short(id: &str) -> Option<&'static str> {
         "zxspectrum" => "ZX Spectrum",
         "msx" | "msx1" | "msx2" | "msx2+" | "msxturbor" => "MSX",
         "amstradcpc" => "Amstrad CPC",
+        // NEC PC-98: ROCKNIX's id is `pc-9800`, dArkOS's `pc98`.
+        "pc-9800" | "pc98" => "PC-98",
         "dos" | "pc" => "DOS",
         "scummvm" => "ScummVM",
         "pico8" | "pico-8" => "PICO-8",
@@ -149,7 +151,7 @@ mod tests {
             assert_eq!(spine_name(id, &format!("{full} (experimental)")), short, "{id}: a note never decides the spine");
         }
         // The shelf the review saw: short and long names were mixed.
-        for (id, full, want) in [("gbc", "Game Boy Color", "GBC"), ("mastersystem", "Sega Master System", "Master System"), ("ps3", "PlayStation 3", "PS3"), ("3ds", "Nintendo 3DS", "3DS"), ("dreamcast", "Sega Dreamcast (experimental)", "Dreamcast")] {
+        for (id, full, want) in [("gbc", "Game Boy Color", "GBC"), ("mastersystem", "Sega Master System", "Master System"), ("ps3", "PlayStation 3", "PS3"), ("3ds", "Nintendo 3DS", "3DS"), ("dreamcast", "Sega Dreamcast (experimental)", "Dreamcast"), ("pc-9800", "PC-9800", "PC-98"), ("pc98", "PC98", "PC-98")] {
             assert_eq!(spine_name(id, full), want);
         }
     }

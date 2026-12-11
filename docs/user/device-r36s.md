@@ -36,7 +36,9 @@ your original card, or the **pocket-ui beta for dArkOS**, launched from Ports on
 
 - **Install:** Unzip the download into the `ports` folder on your games card (EASYROMS, or your second card). In dArkOS,
   run Start → Game settings → Update gamelists, then launch Ports → pocket-ui. dArkOS and your games stay untouched.
-- **Where it runs:** 640×480 dArkOS handhelds, including the R36S.
+- **Where it runs:** 640×480 dArkOS handhelds, including the R36S. The 720×720 models (R36S Plus, R36 Max and R36
+  Ultra) run it as a beta too, but we haven't tried it on one yet. Please tell us how it goes.
+- **Pause menu:** Press **FN**, or **R3** (press the right stick) on a model without an FN key.
 - **What dArkOS handles:** Bluetooth, Remote access (SSH) and Time stay managed in dArkOS itself, and Wi-Fi shows
   dArkOS's active connection. Tailscale, Sync, RomM and Screen frames are not included in this beta
   ([Settings](settings.md)), and RetroArch keeps its own hotkeys.
@@ -53,8 +55,8 @@ your original card, or the **pocket-ui beta for dArkOS**, launched from Ports on
 - The dedicated card does not cover other R36S clones yet. If you have another board revision or a clone, keeping your
   original card in TF2 is the safest way to get a working display.
 - The screen file listed in the board table is our best match, not a guarantee.
-- The 720×720 models (R36S Plus, Max and Ultra) are not supported by pocket-ui beta for dArkOS
-  ([dArkOS notes](../DARKOS.md)).
+- On the 720×720 models (R36S Plus, Max and Ultra) pocket-ui beta for dArkOS hasn't been tested on real hardware yet.
+  The dedicated R36S card doesn't support them.
 
 ## More
 

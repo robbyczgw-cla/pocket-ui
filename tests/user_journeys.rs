@@ -1259,6 +1259,70 @@ sleep 30
         }
     }
 
+    /// Reproduces the Android SAF folder-pick ordering: without All files access, `Read your games` is shown;
+    /// `resumed` runs `android_files_check()` before the background `refresh_picked` finishes writing `picked.json`;
+    /// once `picked.json` is saved and `UserEvent::FoldersRead` arrives, the sheet must dismiss immediately.
+    /// Cancelled/failed picks and path-only entries keep the sheet open; removing the last SAF folder brings it back.
+    #[test]
+    fn android_files_sheet_dismisses_after_picked_folder_sync_completes() {
+        use pocket_ui::android_handheld::picked;
+        use pocket_ui::document_library::Document;
+
+        let mut d = Driver::start("android-saf-dismiss", true, |_, cmd| {
+            cmd.env("POCKETUI_ANDROID_PROFILE", "1").env("POCKETUI_ANDROID_FILES_DENIED", "1");
+        });
+        let data = d.card.tmp.join("data");
+        let tree = "content://com.android.externalstorage.documents/tree/primary%3AROMs";
+        let tree2 = "content://com.android.externalstorage.documents/tree/primary%3AGames";
+
+        // 1. Denied All files access with no picked folder: sheet stands over the shelf.
+        d.sees("Read your games");
+
+        // 2. Synchronous `resumed` check before `refresh_picked` writes `picked.json`: sheet stays up.
+        d.send("page android-files-check");
+        assert!(d.frame().contains("Read your games"), "sheet stays up before picked.json exists");
+
+        // 3. Cancelled picker or failed scan (`FoldersRead` with no SAF folder in `picked.json`): sheet stays up.
+        d.send("folders-read");
+        assert!(d.frame().contains("Read your games"), "cancelled/failed pick keeps the sheet open");
+
+        // 4. Path-only entry without All files access (`documents == false`): sheet stays up.
+        let mut index = picked::Index::default();
+        picked::keep_by_path(&data, &mut index, tree);
+        index.save(&data).unwrap();
+        d.send("folders-read");
+        assert!(d.frame().contains("Read your games"), "path-only folder without All files access keeps the sheet open");
+
+        // 5. Background `refresh_picked` finishes writing the SAF document folder and emits `UserEvent::FoldersRead`:
+        // the sheet must dismiss immediately without needing a pause/resume or restart.
+        let gba = Document {
+            uri: "content://com.android.externalstorage.documents/tree/primary%3AROMs/document/primary%3AROMs%2Fgba%2Fgba-test.gba".into(),
+            id: "primary:ROMs/gba/gba-test.gba".into(),
+            authority: "com.android.externalstorage.documents".into(),
+            relative: "gba/gba-test.gba".into(),
+            root_name: "ROMs".into(),
+            size: 1024,
+            sheet: String::new(),
+        };
+        picked::sync(&data, &mut index, tree, &[gba]).unwrap();
+        index.save(&data).unwrap();
+        d.send("folders-read");
+        let shelf = d.frame();
+        assert!(!shelf.contains("Read your games"), "sheet must dismiss immediately on FoldersRead once picked.json has a SAF folder: {shelf}");
+
+        // 6. Picking a second SAF folder keeps the sheet closed.
+        picked::sync(&data, &mut index, tree2, &[]).unwrap();
+        index.save(&data).unwrap();
+        d.send("folders-read");
+        assert!(!d.frame().contains("Read your games"), "second SAF folder keeps the sheet closed");
+
+        // 7. Losing all SAF folders while All files access is still denied brings the sheet back.
+        assert!(picked::forget_others(&data, &mut index, &[]));
+        index.save(&data).unwrap();
+        d.send("folders-read");
+        assert!(d.frame().contains("Read your games"), "losing the last SAF folder brings the sheet back");
+    }
+
     /// Found in the 0.9 hint-bar check: "Read your games" was painted over the quick settings HOME opens (HOME is one of the keys
     /// it lets through), while the quick settings took every press after it: an unseen menu ate the player's buttons.
     /// What is on top is what takes the next press.
@@ -1581,8 +1645,8 @@ sleep 30
     #[test]
     fn console_boot_screen_is_a_playing_row_that_is_off_and_saved_with_a_press() {
         let mut d = Driver::start("boot-screen-row", true, |_, _| {});
-        // System is L1 x3 from Look (where START opens); Advanced is its ninth row (8 Downs), Console boot screen is row 8 in Advanced.
-        d.send("start\nl1\nl1\nl1\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\na\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown");
+        // System is L1 x3 from Look (where START opens); Advanced is its tenth row (9 Downs), Console boot screen is row 3 in Advanced.
+        d.send("start\nl1\nl1\nl1\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\na\ndown\ndown\ndown");
         let row = d.frame();
         assert!(row.contains("Console boot screen"), "{row}");
         let saved = |d: &Driver| {
@@ -1609,8 +1673,8 @@ sleep 30
                     std::fs::write(tmp.join("data/curator.json"), r#"{"pixel_path":true}"#).unwrap();
                 }
             });
-            // System (L1 x3 from Look) → Advanced (8 Downs, A) → Over the game (9 Downs).
-            d.send("start\nl1\nl1\nl1\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\na\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown");
+            // System (L1 x3 from Look) → Advanced (9 Downs, A) → Over the game (4 Downs).
+            d.send("start\nl1\nl1\nl1\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\na\ndown\ndown\ndown\ndown");
             let row = d.frame();
             assert!(row.contains("Over the game"), "{row}");
             let saved = |d: &Driver| {
@@ -2090,6 +2154,207 @@ sleep 30
         eprintln!("game start rule: {:?}", started.elapsed());
     }
 
+    /// Live-process sleep and wake during active play (`pocket-ui` + `pocket-core` + stub core + audio sink +
+    /// software-GL compositor): a synthetic power press darkens the screen, silences game audio, writes the
+    /// auto-resume save state before entering suspend, and upon wake restores brightness, resumes frames and audio,
+    /// and accepts pad input again.
+    #[test]
+    fn live_game_sleep_and_wake_saves_state_silences_audio_and_resumes_play() {
+        let runtime = tempfile::Builder::new().prefix("pui-sleep-").tempdir().unwrap();
+        let r = runtime.path();
+        std::fs::set_permissions(r, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let display_log = r.join("compositor.log");
+        let log = std::fs::File::create(&display_log).unwrap();
+        let mut compositor = Stub {
+            path: r.join("wayland-test"),
+            child: Command::new("python3")
+                .args(["-I", &format!("{ROOT}/scripts/wayland-player.py")])
+                .arg(r.join("wayland-test"))
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .spawn()
+                .expect("python3 for live sleep/wake journey"),
+        };
+        test_clock::wait_for(
+            || compositor.path.exists() || compositor.child.try_wait().unwrap().is_some(),
+            Duration::from_secs(5),
+            "software EGL compositor",
+        );
+        assert!(compositor.path.exists() && compositor.child.try_wait().unwrap().is_none(), "{}", std::fs::read_to_string(&display_log).unwrap());
+        let build = |source: &Path, output: &Path| {
+            let out = Command::new("cc")
+                .args(["-shared", "-fPIC", "-O1", "-DFPS=60", "-DRATE=48000", "-o"])
+                .arg(output)
+                .arg(source)
+                .arg("-lm")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        build(&PathBuf::from(format!("{ROOT}/scripts/crash-sweep/stub-core.c")), &r.join("gambatte_libretro.so"));
+        build(&PathBuf::from(format!("{ROOT}/tests/fixtures/audio_sink.c")), &r.join("libpulse-simple.so.0"));
+
+        let mut d = Driver::start("live-sleep-wake", true, |tmp, cmd| {
+            std::fs::write(
+                tmp.join("data/settings.json"),
+                r#"{"onboarded":true,"seen_version":"9.9.9","theme":"split","motion":"off","art":"off"}"#,
+            )
+            .unwrap();
+            std::fs::write(tmp.join("data/curator.json"), r#"{"lens":false}"#).unwrap();
+            let light = tmp.join("backlight");
+            std::fs::create_dir_all(&light).unwrap();
+            std::fs::write(light.join("brightness"), "1200").unwrap();
+            std::fs::write(light.join("max_brightness"), "2047").unwrap();
+            let mock_suspend = tmp.join("mock-suspend");
+            executable(
+                &mock_suspend,
+                r#"#!/bin/sh
+cat "$POCKETUI_BACKLIGHT/brightness" > "$0.brightness" 2>/dev/null || true
+printf 'entered\n' > "$0.entered"
+# Block at least 3.2 s (sleep::BLOCKING_SUSPEND is 3 s) and until the test releases wake, capped at 30 s.
+i=0
+while [ "$i" -lt 32 ]; do sleep 0.1; i=$((i+1)); done
+while [ ! -f "$0.wake" ] && [ "$i" -lt 300 ]; do sleep 0.05; i=$((i+1)); done
+printf 'woke\n' > "$0.woke"
+exit 0
+"#,
+            );
+            cmd.env("POCKETUI_TEST_REAL_CORE", "1")
+                .env("POCKET_CORE_TEST", "1")
+                .env("TMPDIR", tmp)
+                .env("POCKETUI_HOST_BIN", env!("CARGO_BIN_EXE_pocket-core"))
+                .env("POCKETUI_CORES", r)
+                .env("POCKETUI_STATES", tmp.join("states"))
+                .env("POCKETUI_NAV_PROBE", tmp.join("nav.txt"))
+                .env("POCKETUI_TRACE", tmp.join("trace.txt"))
+                .env("POCKETUI_BACKLIGHT", &light)
+                .env("POCKETUI_DARK_FILE", tmp.join("dark-brightness"))
+                .env("POCKETUI_POWER_KEY", "1")
+                .env("POCKETUI_SUSPEND_CMD", &mock_suspend)
+                .env("WAYLAND_DISPLAY", &compositor.path)
+                .env("XDG_RUNTIME_DIR", r)
+                .env("LIBGL_ALWAYS_SOFTWARE", "1")
+                .env("vblank_mode", "0")
+                .env("LD_LIBRARY_PATH", r)
+                .env("POCKET_CORE_AUDIO", "pulse")
+                .env("POCKET_TEST_AUDIO_OUT", tmp.join("audio.out"));
+        });
+
+        let (audio_out, trace_txt) = (d.card.tmp.join("audio.out"), d.card.tmp.join("trace.txt"));
+        let brightness_path = d.card.tmp.join("backlight/brightness");
+        let suspend_entered = d.card.tmp.join("mock-suspend.entered");
+        let suspend_brightness = d.card.tmp.join("mock-suspend.brightness");
+        let suspend_wake = d.card.tmp.join("mock-suspend.wake");
+        let suspend_woke = d.card.tmp.join("mock-suspend.woke");
+        let sounding_rows = |path: &Path| whole_rows(path, 3).into_iter().filter(|v| v[2] > 0.0).collect::<Vec<_>>();
+        let pictures = |from: f64| -> std::collections::HashSet<String> {
+            std::fs::read_to_string(&display_log)
+                .unwrap_or_default()
+                .split_inclusive('\n')
+                .filter(|l| l.ends_with('\n'))
+                .filter_map(|line| {
+                    let fields: Vec<_> = line.split_whitespace().collect();
+                    if fields.first() != Some(&"buffer") || fields.len() != 4 {
+                        return None;
+                    }
+                    let t: f64 = fields[1].parse().ok()?;
+                    (t >= from).then_some(fields[3].to_string())
+                })
+                .collect()
+        };
+        let now = || pocket_ui::trace::now_us() as f64 / 1e6;
+
+        // Launch the game and wait for steady video + audio before triggering sleep.
+        d.sees("Game Boy");
+        d.send("a");
+        d.sees("Tobu Tobu Girl");
+        d.send("a");
+        d.wait(|_| !sounding_rows(&audio_out).is_empty() && !presented_frames(&trace_txt).is_empty());
+        let start_t = now();
+        let start_frame = presented_frames(&trace_txt).last().unwrap().1;
+        d.wait(|_| {
+            let max_f = presented_frames(&trace_txt).iter().map(|(_, n)| *n).max().unwrap_or(0);
+            max_f.saturating_sub(start_frame) >= 35
+                && pictures(start_t).len() >= 10
+                && sounding_rows(&audio_out).iter().filter(|v| v[0] >= start_t).count() > 10
+        });
+
+        // Short Power press during active play triggers live sleep (darken, pause/silence core, autosave, suspend).
+        d.send("power");
+        d.wait(|_| suspend_entered.exists());
+
+        // Before wake: screen is dark, the auto-resume state was written with played frames, and audio is silent.
+        assert_eq!(std::fs::read_to_string(&suspend_brightness).unwrap_or_default().trim(), "0", "screen darkened before suspend");
+        assert_eq!(std::fs::read_to_string(&brightness_path).unwrap_or_default().trim(), "0", "screen stays dark during suspend");
+        let state = pocket_ui::slots::auto_path(&d.card.tmp.join("states/gb/Tobu Tobu Girl (World)"));
+        assert!(pocket_ui::state_file::exists(&state), "sleep saved the auto-resume state before suspend\nlog:\n{}", d.log());
+        let saved = pocket_ui::state_file::read(&state).unwrap();
+        assert!(saved.starts_with(b"STUBSTATE"), "sleep save belongs to the running stub core");
+        let saved_frames = u32::from_le_bytes(saved[16..20].try_into().unwrap());
+        assert!(saved_frames >= 30, "sleep save captured played frames: {saved_frames}");
+        assert!(d.card.tmp.join("data/resume.json").exists(), "resume note written while asleep");
+
+        // Audio and video must both be quiet while suspended.
+        let mut quiet_sound = Vec::new();
+        test_clock::wait_for(
+            || {
+                quiet_sound = sounding_rows(&audio_out);
+                quiet_sound.last().is_none_or(|v| v[0] < now() - 0.4)
+            },
+            Duration::from_secs(10),
+            "audio silence while asleep",
+        );
+        let asleep_frames = presented_frames(&trace_txt).last().map(|(_, n)| *n).unwrap_or(0);
+        std::thread::sleep(Duration::from_millis(350));
+        assert_eq!(sounding_rows(&audio_out).len(), quiet_sound.len(), "no audio blocks may arrive while suspended");
+        assert_eq!(presented_frames(&trace_txt).last().map(|(_, n)| *n).unwrap_or(0), asleep_frames, "no frames may advance while suspended");
+
+        // Release the mock suspend command to simulate wake.
+        let wake_t = now();
+        std::fs::write(&suspend_wake, "1").unwrap();
+        d.wait(|_| suspend_woke.exists());
+        d.wait(|_| std::fs::read_to_string(&brightness_path).unwrap_or_default().trim() == "1200");
+        d.wait(|d| !d.card.tmp.join("data/resume.json").exists() && d.log().contains("sleep: awake"));
+
+        // After wake: frames advance past the pre-sleep count, compositor gets new pictures, and audio flows again.
+        d.wait(|_| {
+            let max_f = presented_frames(&trace_txt).iter().map(|(_, n)| *n).max().unwrap_or(0);
+            max_f.saturating_sub(asleep_frames) >= 30
+                && pictures(wake_t).len() >= 10
+                && sounding_rows(&audio_out).iter().filter(|v| v[0] >= wake_t).count() > 10
+        });
+        let all_presented: Vec<u64> = presented_frames(&trace_txt).into_iter().map(|(_, n)| n).filter(|&n| n > 0).collect();
+        assert!(all_presented.windows(2).all(|w| w[1] >= w[0]), "frames never went backwards across sleep/wake");
+
+        // Pad input works again after WAKE_QUIET: HOME opens the Pause menu, B resumes active play, Save & quit returns to shelf.
+        std::thread::sleep(Duration::from_millis(750));
+        d.send("home");
+        d.sees("Continue");
+        d.wait(|d| d.log().contains("play paused"));
+        let resume_t = now();
+        let paused_frame = presented_frames(&trace_txt).last().map(|(_, n)| *n).unwrap_or(0);
+        d.send("b");
+        d.wait(|_| {
+            let max_f = presented_frames(&trace_txt).iter().map(|(_, n)| *n).max().unwrap_or(0);
+            max_f.saturating_sub(paused_frame) >= 15
+                && sounding_rows(&audio_out).iter().filter(|v| v[0] >= resume_t).count() >= 5
+        });
+
+        d.send("home");
+        d.sees("Continue");
+        let ready = |q: &Record| q.at == "pause:Main" && q.placed.iter().any(|(_, s)| s == "‹nav:focus›");
+        for _ in 0..12 {
+            if record_until(&mut d, ready).unwrap().selected().iter().any(|s| s == "Save & quit") {
+                break;
+            }
+            d.send("down");
+        }
+        assert!(record_until(&mut d, ready).unwrap().selected().iter().any(|s| s == "Save & quit"), "Save & quit reachable after wake");
+        d.send("a");
+        d.wait(|d| !status_of(d).contains("game=playing") && !status_of(d).contains("game=paused"));
+        d.sees("Tobu Tobu Girl");
+    }
+
     fn first_start_game(name: &str) -> Driver {
         Driver::start(name, true, |tmp, cmd| {
             std::fs::write(tmp.join("data/curator.json"), r#"{"lens":false}"#).unwrap();
@@ -2190,6 +2455,218 @@ sleep 30
         let log = d.log();
         assert!(log.contains("romm: downloading Homebrew Racer.gb") && log.contains("romm: Homebrew Racer.gb downloaded"), "{log}");
         assert!(!log.contains("example_token"), "the token is never in the log");
+    }
+
+    /// A real local HTTP server that hard-cuts the TCP connection mid-body on the first download of a RomM game and
+    /// serves the remainder cleanly on the next try (HTTP Range resume). Proves the running UI never freezes during or
+    /// after the drop, leaves existing card files untouched and no corrupt final ROM behind, and completes cleanly once
+    /// the server responds again.
+    #[test]
+    fn mid_download_network_drop_keeps_shelf_responsive_and_recovers_on_retry() {
+        use std::io::{BufRead, BufReader};
+        use std::net::{Shutdown, TcpListener, TcpStream};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        const TOTAL: usize = 32_768;
+        const CUT: usize = 12_288;
+        let payload: Vec<u8> = (0..TOTAL).map(|i| ((i * 73 + 19) & 0xff) as u8).collect();
+        let existing_rom = b"TOBU-ORIGINAL-CARTRIDGE-DATA";
+        let existing_save = b"EXISTING-SAVE-DATA";
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let mid_body_reached = Arc::new(AtomicBool::new(false));
+        let cut_now = Arc::new(AtomicBool::new(false));
+        let rom_attempts = Arc::new(AtomicUsize::new(0));
+        let resumed_from = Arc::new(AtomicUsize::new(0));
+
+        struct HttpGuard {
+            addr: std::net::SocketAddr,
+            stop: Arc<AtomicBool>,
+            cut_now: Arc<AtomicBool>,
+            join: Option<std::thread::JoinHandle<()>>,
+        }
+        impl Drop for HttpGuard {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::SeqCst);
+                self.cut_now.store(true, Ordering::SeqCst);
+                let _ = TcpStream::connect(self.addr);
+                if let Some(j) = self.join.take() {
+                    let _ = j.join();
+                }
+            }
+        }
+
+        let server_payload = payload.clone();
+        let (s_stop, s_mid, s_cut, s_att, s_res) = (
+            stop.clone(),
+            mid_body_reached.clone(),
+            cut_now.clone(),
+            rom_attempts.clone(),
+            resumed_from.clone(),
+        );
+        let join = std::thread::spawn(move || {
+            let deadline = Instant::now() + test_clock::timeout(Duration::from_secs(60));
+            while !s_stop.load(Ordering::SeqCst) && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut request_line = String::new();
+                        if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                            continue;
+                        }
+                        let mut range_start: Option<usize> = None;
+                        let mut auth_ok = false;
+                        let mut header = String::new();
+                        while reader.read_line(&mut header).is_ok_and(|n| n > 0) {
+                            if header == "\r\n" || header == "\n" {
+                                break;
+                            }
+                            let lower = header.to_ascii_lowercase();
+                            if let Some(rest) = lower.strip_prefix("range: bytes=") {
+                                if let Some((start, _)) = rest.trim().split_once('-') {
+                                    range_start = start.parse().ok();
+                                }
+                            } else if header.trim() == "Authorization: Bearer example_token_0123456789abcdef" {
+                                auth_ok = true;
+                            }
+                            header.clear();
+                        }
+                        let path = request_line.split_whitespace().nth(1).unwrap_or("");
+                        if path.starts_with("/api/roms/7/content/") && auth_ok {
+                            let attempt = s_att.fetch_add(1, Ordering::SeqCst) + 1;
+                            if attempt == 1 {
+                                let head = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                                    server_payload.len()
+                                );
+                                let _ = stream.write_all(head.as_bytes());
+                                let _ = stream.write_all(&server_payload[..CUT]);
+                                let _ = stream.flush();
+                                s_mid.store(true, Ordering::SeqCst);
+                                let wait_until = Instant::now() + test_clock::timeout(Duration::from_secs(15));
+                                while !s_cut.load(Ordering::SeqCst) && !s_stop.load(Ordering::SeqCst) && Instant::now() < wait_until {
+                                    std::thread::sleep(Duration::from_millis(5));
+                                }
+                                // Hard drop mid-body without sending the remaining bytes.
+                                let _ = stream.shutdown(Shutdown::Both);
+                            } else if let Some(offset) = range_start.filter(|&o| o < server_payload.len()) {
+                                s_res.store(offset, Ordering::SeqCst);
+                                let rest = &server_payload[offset..];
+                                let head = format!(
+                                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {offset}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    server_payload.len() - 1,
+                                    server_payload.len(),
+                                    rest.len()
+                                );
+                                let _ = stream.write_all(head.as_bytes());
+                                let _ = stream.write_all(rest);
+                                let _ = stream.flush();
+                            } else {
+                                let head = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                                    server_payload.len()
+                                );
+                                let _ = stream.write_all(head.as_bytes());
+                                let _ = stream.write_all(&server_payload);
+                                let _ = stream.flush();
+                            }
+                        } else if path.starts_with("/api/firmware") {
+                            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]");
+                        } else {
+                            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let _guard = HttpGuard { addr, stop: stop.clone(), cut_now: cut_now.clone(), join: Some(join) };
+
+        let server_url = format!("http://{addr}");
+        let mut d = Driver::start("mid-download-drop", true, move |tmp, cmd| {
+            std::fs::write(tmp.join("gb/Tobu Tobu Girl (World).gb"), existing_rom).unwrap();
+            std::fs::create_dir_all(tmp.join("saves/gb")).unwrap();
+            std::fs::write(tmp.join("saves/gb/Tobu Tobu Girl (World).srm"), existing_save).unwrap();
+            std::fs::write(
+                tmp.join("data/settings.json"),
+                r#"{"onboarded":true,"seen_version":"9.9.9","motion":"off","art":"off","theme":"split"}"#,
+            )
+            .unwrap();
+            std::fs::write(tmp.join("data/curator.json"), r#"{"lens":false}"#).unwrap();
+            let romm = tmp.join("data/romm");
+            std::fs::create_dir_all(&romm).unwrap();
+            std::fs::write(romm.join("account.json"), format!(r#"{{"server":"{server_url}","user":"sam"}}"#)).unwrap();
+            std::fs::write(romm.join("token"), "example_token_0123456789abcdef").unwrap();
+            std::fs::write(
+                romm.join("catalog.json"),
+                format!(
+                    r#"{{"server":"{server_url}","fetched":1,"games":[{{"id":7,"system":"gb","file":"Homebrew Racer.gb","name":"Homebrew Racer","size":{TOTAL}}}]}}"#
+                ),
+            )
+            .unwrap();
+            let host = tmp.join("pocket-core-stand-in");
+            std::fs::write(&host, "").unwrap();
+            cmd.env("POCKETUI_HOST_BIN", host)
+                .env("POCKETUI_STATES", tmp.join("states"))
+                .env("POCKETUI_NAV_PROBE", tmp.join("nav.txt"));
+        });
+
+        d.sees("Game Boy");
+        d.send("a");
+        d.sees("Homebrew Racer");
+        d.send("a");
+
+        // Wait until the real HTTP server has delivered the first part of the body and is holding mid-transfer.
+        d.wait(|_| mid_body_reached.load(Ordering::SeqCst));
+        // The UI thread stays alive and keeps rendering while the download runs on its worker thread.
+        let _ = d.frame();
+
+        // Cut the TCP connection hard mid-body.
+        cut_now.store(true, Ordering::SeqCst);
+        let notice = d.sees("The download stopped");
+        assert!(notice.contains("go on from where it stopped"), "calm recovery hint shown: {notice}");
+
+        // Aborted download must leave no broken final ROM and never touch existing card files.
+        assert!(!d.card.tmp.join("gb/Homebrew Racer.gb").exists(), "aborted download must not write a partial final ROM");
+        assert!(!d.card.tmp.join("run-game.started").exists(), "aborted download must not launch the game");
+        assert_eq!(std::fs::read(d.card.tmp.join("gb/Tobu Tobu Girl (World).gb")).unwrap(), existing_rom, "existing ROM untouched");
+        assert_eq!(std::fs::read(d.card.tmp.join("saves/gb/Tobu Tobu Girl (World).srm")).unwrap(), existing_save, "existing save untouched");
+
+        // Dismiss the notice and prove the shelf stays responsive: navigate to the neighbour, open its card, and return.
+        d.send("b");
+        d.wait_frame(|f| !f.contains("The download stopped") && f.contains("Homebrew Racer") && f.contains("Tobu Tobu Girl"));
+        d.send("down");
+        let on_tobu = record_until(&mut d, |r| r.selected().iter().any(|s| s.contains("Tobu Tobu Girl")));
+        assert!(on_tobu.is_some(), "shelf navigation responds after mid-download drop");
+        d.send("x");
+        d.sees("Save slots");
+        assert!(status_of(&d).contains("place=card"), "game card opened: {}", status_of(&d));
+        d.send("b");
+        d.wait_frame(|f| f.contains("Homebrew Racer") && !f.contains("Save slots"));
+        d.send("up");
+        let on_racer = record_until(&mut d, |r| r.selected().iter().any(|s| s.contains("Homebrew Racer")));
+        assert!(on_racer.is_some(), "shelf returns focus to the RomM game");
+
+        // Retry now that the server responds cleanly: resumes from the partial bytes and launches the game.
+        d.send("a");
+        d.wait(|d| d.card.tmp.join("run-game.started").exists());
+        assert_eq!(rom_attempts.load(Ordering::SeqCst), 2, "expected exactly two HTTP download attempts");
+        assert_eq!(resumed_from.load(Ordering::SeqCst), CUT, "second attempt resumed via HTTP Range from the cut point");
+        assert_eq!(std::fs::read(d.card.tmp.join("gb/Homebrew Racer.gb")).unwrap(), payload, "completed download matches full payload");
+        assert!(!d.card.tmp.join("gb/.pocket-ui-romm").exists(), "staging folder removed after clean completion");
+        assert_eq!(std::fs::read(d.card.tmp.join("gb/Tobu Tobu Girl (World).gb")).unwrap(), existing_rom, "existing ROM stays intact");
+        assert_eq!(std::fs::read(d.card.tmp.join("saves/gb/Tobu Tobu Girl (World).srm")).unwrap(), existing_save, "existing save stays intact");
+        assert!(!d.log().contains("example_token"), "bearer token never reaches the log");
     }
 
     /// A card paired with a RomM (when `paired`) whose list has a Game Boy game not on the card, "Tobu Tobu Racer", beside
@@ -3867,9 +4344,9 @@ sleep 30
         // The card or the 3D case; START opens This game from both (the case's bar shows SELECT first).
         ui.wait_frame(|f| f.contains("START") || f.contains("Turn over"));
         ui.send("start\na\ndown\ndown");
-        // Game Boy: none, then Auto, Console (with its Game Boy model), Picture first, Ambient, the three Game Boys, then the
+        // Game Boy: none, then Auto, Console (with its Game Boy model), Ambient, the three Game Boys, then the
         // TVs; no GBA, DS or PSP between.
-        for (name, row) in [("Auto", None), ("Console", Some("Game Boy model")), ("Picture first", None), ("Ambient", None), ("DMG", Some("DMG colour")), ("GB Pocket", Some("GB Pocket finish")), ("GBC", Some("GBC colour")), ("CRT", Some("TV cabinet"))] {
+        for (name, row) in [("Auto", None), ("Console", Some("Game Boy model")), ("Ambient", None), ("DMG", Some("DMG colour")), ("GB Pocket", Some("GB Pocket finish")), ("GBC", Some("GBC colour")), ("CRT", Some("TV cabinet"))] {
             ui.send("right");
             let page = ui.sees(&format!("\u{2039}\n{name}\n\u{203a}"));
             if let Some(row) = row {
@@ -3908,9 +4385,9 @@ sleep 30
         let mut ui = Driver::new("controller-hotplug", true);
         ui.send("tconnect 11 builtin Pocket\ntconnect 12 bt:freeze-proof Pro Controller\nstart");
         controller_sees(&mut ui, "Layout"); // START: Look's rows
-        ui.send("l1\nl1\nl1\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\na"); // System › Advanced
-        controller_sees(&mut ui, "Tailscale");
-        ui.send("down\ndown\ndown\ndown\ndown\ndown\na"); // Controller setup (row 6 in Advanced)
+        ui.send("l1\nl1\nl1\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\na"); // System › Advanced
+        controller_sees(&mut ui, "Screen colour");
+        ui.send("down\na"); // Controller setup (row 1 in Advanced)
         controller_sees(&mut ui, "Choose a controller");
         ui.send("right"); // external pad, header selected
         controller_sees(&mut ui, "Pro Controller");
@@ -4032,10 +4509,10 @@ sleep 30
         let mut ui = Driver::new("test-buttons", true);
         ui.send("start");
         ui.sees("Layout");
-        // System (L1 x3 from Look) → Advanced (8 Downs, A) → Test buttons (row 7 in Advanced).
-        ui.send("l1\nl1\nl1\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\na");
-        ui.sees("Tailscale");
-        ui.send("down\ndown\ndown\ndown\ndown\ndown\ndown\na");
+        // System (L1 x3 from Look) → Advanced (9 Downs, A) → Test buttons (row 2 in Advanced).
+        ui.send("l1\nl1\nl1\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\na");
+        ui.sees("Screen colour");
+        ui.send("down\ndown\na");
         // The keys sent so far came from no controller (the command FIFO): the Pocket's own buttons stand for them.
         ui.sees("Player 1 · Built-in");
         ui.send("tconnect 11 builtin Pocket\ntconnect 12 bt:e4:17:d8:00:00:02 8BitDo Pro 2");
@@ -4167,7 +4644,7 @@ sleep 30
         assert!(status_of(&d).contains("\tplace=settings:List Screen & sound\t"), "{}", status_of(&d));
         // The first symbol, Connections: 16 px after L1's key, 32 px wide.
         tap(&mut d, l1[2] + 16 + 16, (l1[1] + l1[3]) / 2);
-        d.sees("Pocket Sync");
+        d.sees("Bluetooth");
         assert!(status_of(&d).contains("\tplace=settings:List Connections\t"), "{}", status_of(&d));
     }
 
@@ -4970,6 +5447,66 @@ raise SystemExit(1)
         assert!(!home.contains("Splore") && !home.contains("PICO-8"), "{home}");
     }
 
+    /// With official PICO-8 installed (`roms/pico-8/aarch64/pico8_64`), ROCKNIX's 0-byte `Splore.png` and an
+    /// empty `zzzsplore.p8` appear on the shelf, have no "File is empty (0 bytes)" problem on their game card,
+    /// and launch cleanly, while a real 0-byte cart in `roms/pico-8` is still flagged and blocked.
+    #[test]
+    fn installed_pico8_shows_splore_without_empty_warning_and_launches_it() {
+        let mut ui = Driver::start("splore-installed", true, |tmp, cmd| {
+            for f in ["gb/Tobu Tobu Girl (World).gb", "segacd/Pocket CD Demo (USA).cue", "segacd/Pocket CD Demo (USA).bin"] {
+                std::fs::remove_file(tmp.join(f)).unwrap();
+            }
+            let pico = tmp.join("pico-8");
+            std::fs::create_dir_all(pico.join("aarch64")).unwrap();
+            std::fs::create_dir_all(tmp.join("bios")).unwrap();
+            std::fs::write(pico.join("aarch64/pico8_64"), b"x").unwrap();
+            std::fs::write(pico.join("Broken.p8"), b"").unwrap();
+            std::fs::write(pico.join("Splore.png"), b"").unwrap();
+            std::fs::write(pico.join("zzzsplore.p8"), b"").unwrap();
+            let cfg = format!(
+                "<systemList><system><name>pico-8</name><fullname>PICO-8</fullname><path>{}</path><extension>.p8 .png</extension><command>true</command><emulators><emulator name=\"pico-8\"><cores><core default=\"true\">pico8</core></cores></emulator><emulator name=\"retroarch\"><cores><core>fake08</core></cores></emulator></emulators></system></systemList>",
+                pico.display()
+            );
+            std::fs::write(tmp.join("es_systems.cfg"), cfg).unwrap();
+            cmd.env("POCKETUI_BIOS", tmp.join("bios"));
+        });
+        ui.sees("PICO-8");
+        ui.send("a");
+        ui.sees("Broken");
+        // 1. A real 0-byte cart (`Broken.p8`, first alphabetically) is still marked broken on its card and blocked on launch.
+        ui.send("x");
+        let broken_card = ui.sees("File is empty (0 bytes)");
+        assert!(broken_card.contains("Problem"), "{broken_card}");
+        ui.send("b");
+        ui.wait_frame(|f| f.contains("Broken") && f.contains("Details"));
+        ui.send("a");
+        let blocked = ui.sees("0 bytes");
+        assert!(blocked.contains("Broken"), "{blocked}");
+        assert!(!ui.card.tmp.join("run-game.started").exists(), "real empty cart must not launch");
+        ui.send("b");
+        ui.wait_frame(|f| f.contains("Broken") && f.contains("Details"));
+        // 2. Move to zzzsplore: on the shelf, no empty-file warning on its card.
+        ui.send("right");
+        ui.sees("Splore");
+        ui.send("right");
+        ui.sees("Zzzsplore");
+        ui.send("x");
+        let zzz_card = ui.wait_frame(|f| f.contains("Zzzsplore") && !f.contains("Details"));
+        assert!(!zzz_card.contains("File is empty") && !zzz_card.contains("0 bytes") && !zzz_card.contains("Problem"), "Zzzsplore card must not show empty-file error: {zzz_card}");
+        ui.send("b");
+        ui.wait_frame(|f| f.contains("Zzzsplore") && f.contains("Details"));
+        // 3. Move back to Splore: no empty-file problem on its card, and pressing A launches it.
+        ui.send("left");
+        ui.sees("Splore");
+        ui.send("x");
+        let splore_card = ui.wait_frame(|f| f.contains("Splore") && !f.contains("Details"));
+        assert!(!splore_card.contains("File is empty") && !splore_card.contains("0 bytes") && !splore_card.contains("Problem"), "Splore card must not show empty-file error: {splore_card}");
+        ui.send("b");
+        ui.wait_frame(|f| f.contains("Splore") && f.contains("Details"));
+        ui.send("a");
+        ui.wait(|d| d.card.tmp.join("run-game.started").exists());
+    }
+
     /// New-player walk 2026-11-02: offline with a Wi-Fi chip, A on the empty Home opens the Wi-Fi page (one press, not twelve),
     /// and B comes back to the same Home with the pack waiting.
     #[test]
@@ -5530,6 +6067,24 @@ raise SystemExit(1)
         ui.send("a");
         let text = ui.sees("JBL Flip 5 is connected");
         assert!(!text.contains("Couldn't") && !text.contains("Failed"), "{text}");
+        ui.wait(|d| d.log().contains("bluetooth audio: connected headphones now play SBC"));
+        // Right below it: Low latency, on out of the box. Off brings back the speaker's own codec (AAC in the mock), is
+        // kept for that speaker, and On goes back to the quick one.
+        ui.send("down");
+        let text = ui.sees("Low latency");
+        assert!(text.contains("On"), "{text}");
+        ui.send("a");
+        ui.sees("JBL Flip 5 now uses AAC.");
+        // The speaker's address is the one device switched off; On again empties the list.
+        let kept = ui.card.tmp.join("data/bluetooth-audio.json");
+        let off = |path: &Path| -> Option<usize> {
+            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+            v["low_latency_off"].as_array().map(Vec::len)
+        };
+        ui.wait(|_| off(&kept) == Some(1));
+        ui.send("a");
+        ui.sees("JBL Flip 5 now uses SBC.");
+        ui.wait(|_| off(&kept) == Some(0));
     }
 
     /// RG556 29.11.2026: the D-pad stopped (InputPlumber behind a hung PMIC) while the power key, straight from gpio-keys,
@@ -5977,7 +6532,7 @@ raise SystemExit(1)
             d.send("down");
         }
         d.send("a");
-        d.sees("Tailscale");
+        d.sees("Screen colour");
         walk_list(&mut d, "settings:Advanced", &mut values, &mut pages, &mut seen);
         d.send("b");
         d.sees("Updates");
@@ -6521,7 +7076,7 @@ raise SystemExit(1)
             d.sees("Updates");
             let mut found = false;
             for _ in 0..12 {
-                if d.frame().contains("Network services, overlays") {
+                if d.frame().contains("Overlays, hardware tools") {
                     found = true;
                     break;
                 }
@@ -6529,7 +7084,7 @@ raise SystemExit(1)
             }
             assert!(found, "Advanced is not in System: {}", d.frame());
             d.send("a");
-            d.sees("Tailscale");
+            d.sees("Screen colour");
             for _ in 0..20 {
                 if d.frame().contains("Against the backlog.") {
                     return;
@@ -7114,6 +7669,398 @@ raise SystemExit(1)
                 }
             }
             assert!(failed.is_empty(), "{}", failed.join("\n"));
+        }
+    }
+
+    /// End-to-end key-to-screen routing per handheld family: loads the verified input descriptors from
+    /// `tests/fixtures/input/*.json`, decodes each family's physical evdev / Android keycodes through the real
+    /// production decoder (`Decoder::with_caps_for_device` / `pad::android::button`), and proves the live `pocket-ui`
+    /// binary opens the exact expected screens (Quick Settings, Search on SELECT tap, Recent games on SELECT hold,
+    /// Power menu on POWER hold, and Pause menu in-game).
+    #[test]
+    fn per_device_physical_keys_open_the_right_screens() {
+        use evdev::InputEvent;
+        use pocket_ui::pad::{decode::Decoder, Button, PadEvent};
+
+        #[derive(serde::Deserialize)]
+        struct InputFixture {
+            nodes: Vec<InputNode>,
+        }
+        #[derive(serde::Deserialize)]
+        struct InputId {
+            bustype: u16,
+            vendor: u16,
+            product: u16,
+            version: u16,
+        }
+        #[derive(serde::Deserialize)]
+        struct InputNode {
+            name: String,
+            id: InputId,
+            keys: Vec<u16>,
+            abs: Vec<[i32; 6]>,
+        }
+        #[derive(serde::Deserialize)]
+        struct AndroidFixture {
+            expected_keys: Vec<AndroidKey>,
+        }
+        #[derive(serde::Deserialize)]
+        struct AndroidKey {
+            keycode: i32,
+        }
+
+        fn ev_at(ms: u64, kind: u16, code: u16, value: i32) -> InputEvent {
+            let d = Duration::from_millis(1_000_000 + ms);
+            InputEvent::from(libc::input_event {
+                time: libc::timeval { tv_sec: d.as_secs() as _, tv_usec: d.subsec_micros() as _ },
+                type_: kind,
+                code,
+                value,
+            })
+        }
+
+        fn send_pad_events(ui: &mut Driver, events: &[PadEvent]) {
+            for e in events {
+                let PadEvent::Button { button, pressed, .. } = *e else { continue };
+                let state = if pressed { "down" } else { "up" };
+                let cmd = match button {
+                    Button::Mode => format!("tbtn 0 home {state}"),
+                    Button::Select => format!("tbtn 0 select {state}"),
+                    Button::Start => format!("tbtn 0 start {state}"),
+                    Button::Power => if pressed { "powerdown".into() } else { "powerup".into() },
+                    _ => continue,
+                };
+                ui.send(&cmd);
+            }
+        }
+
+        struct Family {
+            label: &'static str,
+            fixture: &'static str,
+            device: Option<&'static str>,
+            host: Option<&'static str>,
+            android: bool,
+            home_code: i32,
+            select_code: i32,
+            select_guide_echo: Option<u16>,
+            power_code: Option<u16>,
+            non_mode_check: Option<u16>,
+        }
+
+        #[allow(unused_mut)]
+        let mut families = vec![
+            Family {
+                label: "r36s-rk3326",
+                fixture: "r36s-rk3326.json",
+                device: Some("r36s"),
+                host: None,
+                android: false,
+                home_code: 316,
+                select_code: 314,
+                select_guide_echo: None,
+                power_code: Some(116),
+                non_mode_check: None,
+            },
+            Family {
+                label: "rk3566-rgb30",
+                fixture: "rk3566-rgb30.json",
+                device: Some("rgb30"),
+                host: None,
+                android: false,
+                // On RGB30, right-stick click (318) is HOME and InputPlumber echoes BTN_MODE (316) behind SELECT (314).
+                home_code: 318,
+                select_code: 314,
+                select_guide_echo: Some(316),
+                power_code: Some(116),
+                non_mode_check: None,
+            },
+            Family {
+                label: "trimui-smart-pro",
+                fixture: "trimui-smart-pro.json",
+                device: Some("smartpro"),
+                host: None,
+                android: false,
+                home_code: 316,
+                select_code: 314,
+                select_guide_echo: None,
+                power_code: Some(116),
+                // On Smart Pro, 317 (L3) must remain a stick click, never F1 or HOME.
+                non_mode_check: Some(317),
+            },
+            Family {
+                label: "rg-cubexx",
+                fixture: "rg-cubexx.json",
+                device: Some("rgcubexx"),
+                host: None,
+                android: false,
+                home_code: 316,
+                select_code: 314,
+                select_guide_echo: None,
+                power_code: Some(116),
+                non_mode_check: None,
+            },
+            Family {
+                label: "rg-rotate",
+                fixture: "rg-rotate.json",
+                device: Some("rgrotate"),
+                host: None,
+                android: false,
+                home_code: 316,
+                select_code: 314,
+                select_guide_echo: None,
+                power_code: Some(116),
+                non_mode_check: None,
+            },
+            Family {
+                label: "android-pad",
+                fixture: "android-pad.json",
+                device: None,
+                host: None,
+                android: true,
+                home_code: 110,
+                select_code: 109,
+                select_guide_echo: None,
+                power_code: None,
+                non_mode_check: None,
+            },
+        ];
+        #[cfg(feature = "brick")]
+        families.push(Family {
+            label: "r36s-darkos",
+            fixture: "r36s-darkos.json",
+            device: Some("darkos-r36s"),
+            host: Some("darkos"),
+            android: false,
+            home_code: 708,
+            select_code: 704,
+            select_guide_echo: None,
+            power_code: Some(116),
+            non_mode_check: None,
+        });
+
+        for fam in families {
+            let path = PathBuf::from(format!("{ROOT}/tests/fixtures/input/{}", fam.fixture));
+            let raw = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            let model = fam.device.and_then(|k| pocket_ui::device::from_override(k).model);
+
+            let (mut pad_dec, mut pwr_dec) = if fam.android {
+                let af: AndroidFixture = serde_json::from_slice(&raw).unwrap();
+                assert!(af.expected_keys.iter().any(|k| k.keycode == fam.home_code), "{}: missing home keycode", fam.label);
+                assert!(af.expected_keys.iter().any(|k| k.keycode == fam.select_code), "{}: missing select keycode", fam.label);
+                (None, None)
+            } else {
+                let f: InputFixture = serde_json::from_slice(&raw).unwrap();
+                let pad_node = f.nodes.iter().find(|n| n.keys.contains(&(fam.home_code as u16)))
+                    .unwrap_or_else(|| panic!("{}: no node advertises home code {}", fam.label, fam.home_code));
+                assert!(pad_node.keys.contains(&(fam.select_code as u16)), "{}: pad node missing select code {}", fam.label, fam.select_code);
+                let pad = Decoder::with_caps_for_device(
+                    (pad_node.id.bustype, pad_node.id.vendor, pad_node.id.product, pad_node.id.version),
+                    &pad_node.name,
+                    pad_node.keys.clone(),
+                    pad_node.abs.iter().map(|a| (a[0] as u16, a[1], a[2])).collect(),
+                    false,
+                    model,
+                );
+                let pwr = fam.power_code.map(|code| {
+                    let pnode = f.nodes.iter().find(|n| n.keys.contains(&code))
+                        .unwrap_or_else(|| panic!("{}: no node advertises power code {code}", fam.label));
+                    Decoder::with_caps_for_device(
+                        (pnode.id.bustype, pnode.id.vendor, pnode.id.product, pnode.id.version),
+                        &pnode.name,
+                        pnode.keys.clone(),
+                        pnode.abs.iter().map(|a| (a[0] as u16, a[1], a[2])).collect(),
+                        false,
+                        model,
+                    )
+                });
+                (Some(pad), pwr)
+            };
+
+            let decode_android = |code: i32, pressed: bool| -> Vec<PadEvent> {
+                let button = match code {
+                    110 => Some(Button::Mode),
+                    other => pocket_ui::pad::android::button(other),
+                };
+                button.map(|button| PadEvent::Button { source: 0, button, pressed }).into_iter().collect()
+            };
+
+            let mut ui = Driver::start(&format!("keys-{}", fam.label), true, |tmp, cmd| {
+                std::fs::write(
+                    tmp.join("data/settings.json"),
+                    r#"{"onboarded":true,"seen_version":"9.9.9","motion":"off","art":"off","theme":"split"}"#,
+                )
+                .unwrap();
+                std::fs::write(tmp.join("data/curator.json"), r#"{"lens":false}"#).unwrap();
+                cmd.env("POCKETUI_POWER_KEY", "1")
+                    .env("POCKETUI_BACKLIGHT", tmp.join("no-backlight"));
+                if let Some(dev) = fam.device {
+                    cmd.env("POCKETUI_DEVICE", dev);
+                }
+                if let Some(host) = fam.host {
+                    cmd.env("POCKETUI_HOST", host);
+                }
+                if fam.android {
+                    cmd.env("POCKETUI_ANDROID_PROFILE", "1");
+                }
+            });
+            ui.sees("Game Boy");
+            let mut ts = 100u64;
+
+            // Optional guard: a stick-click code on TrimUI Smart Pro must decode to L3, never Mode/F1.
+            if let Some(code) = fam.non_mode_check {
+                let dec = pad_dec.as_mut().unwrap();
+                let mut evs = dec.event(0, ev_at(ts, 1, code, 1));
+                ts += 50;
+                evs.extend(dec.event(0, ev_at(ts, 1, code, 0)));
+                ts += 200;
+                assert!(
+                    evs.iter().any(|e| matches!(e, PadEvent::Button { button: Button::L3, pressed: true, .. }))
+                        && evs.iter().all(|e| matches!(e, PadEvent::Button { button: Button::L3, .. })),
+                    "{}: code {code} must stay L3, got {evs:?}",
+                    fam.label
+                );
+            }
+
+            // 1. Physical MENU / FN / R3 / MODE key on the shelf opens Quick Settings.
+            let home_events = if fam.android {
+                [decode_android(fam.home_code, true), decode_android(fam.home_code, false)].concat()
+            } else {
+                let dec = pad_dec.as_mut().unwrap();
+                let mut v = dec.event(0, ev_at(ts, 1, fam.home_code as u16, 1));
+                ts += 50;
+                v.extend(dec.event(0, ev_at(ts, 1, fam.home_code as u16, 0)));
+                ts += 250;
+                v
+            };
+            assert!(
+                home_events.iter().any(|e| matches!(e, PadEvent::Button { button: Button::Mode, pressed: true, .. })),
+                "{}: physical home code {} must decode to Mode, got {home_events:?}",
+                fam.label,
+                fam.home_code
+            );
+            send_pad_events(&mut ui, &home_events);
+            ui.wait(|d| {
+                let f = d.frame();
+                status_of(d).contains("cover=quick") && f.contains("Quick settings") && (f.contains("Brightness") || f.contains("Volume"))
+            });
+            ui.send("b");
+            ui.wait(|d| {
+                d.frame();
+                status_of(d).contains("cover=none")
+            });
+
+            // 2. Physical SELECT tap on the shelf opens Search (including RK3566 InputPlumber's echoed BTN_MODE).
+            let select_tap = if fam.android {
+                [decode_android(fam.select_code, true), decode_android(fam.select_code, false)].concat()
+            } else {
+                let dec = pad_dec.as_mut().unwrap();
+                let mut v = dec.event(0, ev_at(ts, 1, fam.select_code as u16, 1));
+                if let Some(echo) = fam.select_guide_echo {
+                    v.extend(dec.event(0, ev_at(ts + 5, 1, echo, 1)));
+                    v.extend(dec.event(0, ev_at(ts + 45, 1, echo, 0)));
+                }
+                v.extend(dec.event(0, ev_at(ts + 55, 1, fam.select_code as u16, 0)));
+                ts += 300;
+                v
+            };
+            assert!(
+                !select_tap.iter().any(|e| matches!(e, PadEvent::Button { button: Button::Mode, .. })),
+                "{}: SELECT tap must not emit Mode, got {select_tap:?}",
+                fam.label
+            );
+            send_pad_events(&mut ui, &select_tap);
+            ui.wait(|d| {
+                let f = d.frame();
+                status_of(d).contains("place=search") && f.contains("Any game, by its name") && !status_of(d).contains("cover=quick")
+            });
+            ui.send("b");
+            ui.wait(|d| {
+                d.frame();
+                status_of(d).contains("place=shelf:")
+            });
+
+            // 3. Holding physical SELECT on the shelf opens Recent games.
+            let select_down = if fam.android {
+                decode_android(fam.select_code, true)
+            } else {
+                let dec = pad_dec.as_mut().unwrap();
+                let mut v = dec.event(0, ev_at(ts, 1, fam.select_code as u16, 1));
+                if let Some(echo) = fam.select_guide_echo {
+                    v.extend(dec.event(0, ev_at(ts + 5, 1, echo, 1)));
+                }
+                ts += 800;
+                v
+            };
+            send_pad_events(&mut ui, &select_down);
+            ui.wait(|d| {
+                let f = d.frame();
+                status_of(d).contains("place=recent games") && f.contains("Recent games")
+            });
+            let select_up = if fam.android {
+                decode_android(fam.select_code, false)
+            } else {
+                let dec = pad_dec.as_mut().unwrap();
+                let mut v = Vec::new();
+                if let Some(echo) = fam.select_guide_echo {
+                    v.extend(dec.event(0, ev_at(ts, 1, echo, 0)));
+                }
+                v.extend(dec.event(0, ev_at(ts + 10, 1, fam.select_code as u16, 0)));
+                ts += 300;
+                v
+            };
+            send_pad_events(&mut ui, &select_up);
+            ui.send("b");
+            ui.wait(|d| {
+                d.frame();
+                status_of(d).contains("place=shelf:")
+            });
+
+            // 4. Holding physical POWER key (116) opens the Power menu on Linux handhelds.
+            if let (Some(code), Some(pdec)) = (fam.power_code, pwr_dec.as_mut()) {
+                let pdown = pdec.event(1, ev_at(ts, 1, code, 1));
+                assert!(pdown.iter().any(|e| matches!(e, PadEvent::Button { button: Button::Power, pressed: true, .. })), "{}: power down", fam.label);
+                send_pad_events(&mut ui, &pdown);
+                ui.wait(|d| d.log().contains("sleep: power key held, power menu"));
+                ui.wait(|d| {
+                    let f = d.frame();
+                    status_of(d).contains("cover=power") && f.contains("Power off")
+                });
+                let pup = pdec.event(1, ev_at(ts + 900, 1, code, 0));
+                ts += 1200;
+                send_pad_events(&mut ui, &pup);
+                ui.wait(|d| d.log().contains("LongEnd"));
+                ui.send("b");
+                ui.wait(|d| {
+                    d.frame();
+                    status_of(d).contains("cover=none")
+                });
+            }
+
+            // 5. Physical MENU / FN / R3 / MODE key during a running game opens the Pause menu.
+            ui.send("a");
+            ui.sees("Tobu Tobu Girl");
+            ui.send("a");
+            ui.wait(|d| matches!(std::fs::read_to_string(d.card.tmp.join("run-game.started")).as_deref(), Ok("started\n")));
+            ui.wait(|d| status_of(d).contains("game=playing"));
+
+            let pause_events = if fam.android {
+                [decode_android(fam.home_code, true), decode_android(fam.home_code, false)].concat()
+            } else {
+                let dec = pad_dec.as_mut().unwrap();
+                let mut v = dec.event(0, ev_at(ts, 1, fam.home_code as u16, 1));
+                ts += 50;
+                v.extend(dec.event(0, ev_at(ts, 1, fam.home_code as u16, 0)));
+                v
+            };
+            send_pad_events(&mut ui, &pause_events);
+            ui.wait(|d| {
+                let f = d.frame();
+                status_of(d).contains("game=paused") && f.contains("Continue")
+            });
+            // Quit back to shelf cleanly.
+            ui.send("up\na");
+            ui.wait(|d| d.log().contains("game exited"));
+            ui.wait(|d| !status_of(d).contains("game=playing") && !status_of(d).contains("game=paused"));
         }
     }
 }

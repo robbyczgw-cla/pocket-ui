@@ -72,7 +72,7 @@ use crate::sleep_settings::{Hold, ShortPress, Swivel};
 use crate::system_ctl::PowerAction;
 
 /// Presses this soon after waking are the wake press itself (or its bounce), not a new request.
-const WAKE_GUARD: Duration = Duration::from_millis(1500);
+const WAKE_GUARD: Duration = Duration::from_millis(500);
 /// After the screen wakes, buttons do nothing for this long: the press that woke it is swallowed already, and a
 /// second one right after (a pocket, a bag, a double tap) must not start the game Home has selected. On the Mini V2
 /// a wake and the start of F-Zero fell into the same second with nobody playing (2026-10-23).
@@ -1112,17 +1112,58 @@ struct SuspendProbe {
 
 impl SuspendProbe {
     fn now() -> SuspendProbe {
+        Self::at(Path::new("/sys/power/suspend_stats"), Path::new("/sys/kernel/debug/suspend_stats"))
+    }
+
+    fn at(power_dir: &Path, debug_file: &Path) -> SuspendProbe {
         let read = |name: &str| {
-            std::fs::read_to_string(Path::new("/sys/power/suspend_stats").join(name))
+            std::fs::read_to_string(power_dir.join(name))
                 .ok()?
                 .trim()
                 .parse::<u64>()
                 .ok()
         };
+        let stats = read("success").zip(read("fail")).or_else(|| {
+            let text = std::fs::read_to_string(debug_file).ok()?;
+            parse_debug_suspend_stats(&text)
+        });
         SuspendProbe {
-            stats: read("success").zip(read("fail")),
+            stats,
             asleep: suspended_secs(),
         }
+    }
+}
+
+/// Parses `/sys/kernel/debug/suspend_stats` (`success: N` / `fail: M`) on kernels without `/sys/power/suspend_stats`.
+fn parse_debug_suspend_stats(text: &str) -> Option<(u64, u64)> {
+    let mut ok = None;
+    let mut fail = None;
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once(':') else { continue };
+        match k.trim() {
+            "success" => ok = v.trim().parse::<u64>().ok(),
+            "fail" => fail = v.trim().parse::<u64>().ok(),
+            _ => {}
+        }
+    }
+    ok.zip(fail)
+}
+
+/// Advances the clock watcher's baseline and returns the suspended duration only when a suspend occurred outside our own worker.
+fn watcher_external_wake(base: &mut f64, now: f64, own: bool, own_asleep: f64) -> Option<f64> {
+    if own {
+        *base = now;
+        return None;
+    }
+    if own_asleep > *base {
+        *base = own_asleep;
+    }
+    if now - *base > 2.0 {
+        let delta = now - *base;
+        *base = now;
+        Some(delta)
+    } else {
+        None
     }
 }
 
@@ -1645,6 +1686,7 @@ struct DeepWorker {
     tx: Sender<Msg>,
     notify: Arc<dyn Fn() + Send + Sync>,
     own: Arc<AtomicBool>,
+    own_asleep: Arc<AtomicU64>,
     t0: Instant,
     hooks_us: Option<u64>,
     volume_us: Option<u64>,
@@ -1697,6 +1739,7 @@ impl DeepSteps for DeepWorker {
             outcome = suspend_outcome(before, SuspendProbe::now(), asked.elapsed());
         }
         let slept = ran && outcome == Some(true);
+        self.own_asleep.store(suspended_secs().to_bits(), Ordering::SeqCst);
         if slept {
             println!(
                 "sleep: woke after {:.0} s asleep; screen and game on now, the volume after ROCKNIX's wake hooks",
@@ -1729,6 +1772,7 @@ impl DeepSteps for DeepWorker {
         if !slept && self.brick_card && self.game.is_some() {
             clear_resume(&self.data_dir);
         }
+        self.own_asleep.store(suspended_secs().to_bits(), Ordering::SeqCst);
         self.own.store(false, Ordering::SeqCst);
         let _ = self.tx.send(Msg::Woke {
             seq: self.seq,
@@ -1879,6 +1923,8 @@ pub struct Sleep {
     notify: Arc<dyn Fn() + Send + Sync>,
     /// Our own suspend is under way: the clock watcher leaves it to the worker.
     own_suspend: Arc<AtomicBool>,
+    /// `suspended_secs().to_bits()` recorded when our own suspend finished, so the watcher never treats it as external.
+    own_asleep_base: Arc<AtomicU64>,
     /// Sink volume and mute, read every 15 s while awake (`u32::MAX`: unknown).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     last_volume: Arc<AtomicU32>,
@@ -2072,6 +2118,7 @@ impl Sleep {
             rx,
             notify,
             own_suspend: Arc::new(AtomicBool::new(false)),
+            own_asleep_base: Arc::new(AtomicU64::new(suspended_secs().to_bits())),
             last_volume: Arc::new(AtomicU32::new(u32::MAX)),
             overlay: Arc::new(std::sync::Mutex::new(None)),
             deep_seq: 0,
@@ -3200,6 +3247,7 @@ impl Sleep {
             tx: self.tx.clone(),
             notify: self.notify.clone(),
             own: self.own_suspend.clone(),
+            own_asleep: self.own_asleep_base.clone(),
             t0: Instant::now(),
             hooks_us: None,
             volume_us: None,
@@ -3256,6 +3304,7 @@ impl Sleep {
             tx: self.tx.clone(),
             notify: self.notify.clone(),
             own: self.own_suspend.clone(),
+            own_asleep: self.own_asleep_base.clone(),
             t0: Instant::now(),
             hooks_us: None,
             volume_us: None,
@@ -3757,7 +3806,13 @@ impl Sleep {
     /// Notices suspends pocket-ui didn't start, and keeps the last good volume for them.
     #[cfg(target_os = "linux")]
     fn spawn_watcher(&self) {
-        let (tx, notify, own, last_volume) = (self.tx.clone(), self.notify.clone(), self.own_suspend.clone(), self.last_volume.clone());
+        let (tx, notify, own, own_asleep, last_volume) = (
+            self.tx.clone(),
+            self.notify.clone(),
+            self.own_suspend.clone(),
+            self.own_asleep_base.clone(),
+            self.last_volume.clone(),
+        );
         std::thread::spawn(move || {
             let mut base = suspended_secs();
             let mut checked = Instant::now() - Duration::from_secs(60);
@@ -3766,15 +3821,15 @@ impl Sleep {
                 // are repaired seconds sooner than the rest of a 2 s nap on the monotonic clock.
                 boottime_nap(Duration::from_secs(2));
                 let now = suspended_secs();
-                if own.load(Ordering::SeqCst) {
-                    base = now;
-                    continue;
-                }
-                if now - base > 2.0 {
+                if let Some(delta) = watcher_external_wake(
+                    &mut base,
+                    now,
+                    own.load(Ordering::SeqCst),
+                    f64::from_bits(own_asleep.load(Ordering::SeqCst)),
+                ) {
                     crate::wifi::resumed();
                     // Play history: the running game's time goes on after the suspend, on the day it is now.
-                    crate::play_log::suspended((now - base) as u64);
-                    base = now;
+                    crate::play_log::suspended(delta as u64);
                     wait_for_wake_hooks();
                     let v = last_volume.load(Ordering::SeqCst);
                     if v != u32::MAX {
@@ -6670,5 +6725,46 @@ mod tests {
             }
         );
         assert_eq!(Game::new("n64", "x", Path::new("/r/x.z64"), "retroarch", None).kind, GameKind::RetroArch);
+    }
+
+    #[test]
+    fn power_sleep_works_shortly_after_wake_while_immediate_bounce_is_ignored() {
+        let (_dir, mut s, _) = test_sleep("wake-guard-resleep");
+        s.force_power_key = true;
+        s.light(Ctx::default());
+        s.wake_light("Power");
+        assert_eq!(s.state(), State::Awake);
+        // Immediate bounce within WAKE_GUARD is still swallowed and does not re-sleep.
+        s.woke_at = Some(Instant::now() - Duration::from_millis(150));
+        assert!(press(&mut s, Button::Power));
+        assert_eq!(s.state(), State::Awake, "immediate wake bounce must not sleep");
+        // An intentional short press shortly after waking (past WAKE_GUARD, well under 1.5 s) sleeps cleanly.
+        s.woke_at = Some(Instant::now() - Duration::from_millis(700));
+        assert!(press(&mut s, Button::Power));
+        assert_eq!(s.state(), State::Deep, "intentional power press shortly after wake must sleep");
+    }
+
+    #[test]
+    fn own_suspend_finishing_before_watcher_poll_does_not_trigger_external_wake() {
+        let mut base = 10.0;
+        // Our own suspend slept 30 s, updated own_asleep to 40.0, and cleared own=false before the watcher woke.
+        assert_eq!(watcher_external_wake(&mut base, 40.0, false, 40.0), None);
+        assert_eq!(base, 40.0);
+        // A real external suspend afterwards still triggers ExternalWake.
+        assert_eq!(watcher_external_wake(&mut base, 52.0, false, 40.0), Some(12.0));
+        assert_eq!(base, 52.0);
+    }
+
+    #[test]
+    fn suspend_probe_falls_back_to_debugfs_suspend_stats() {
+        let dir = TestDir::new("debug-suspend-stats");
+        let missing = dir.join("no-power-stats");
+        let debug = dir.join("suspend_stats");
+        std::fs::write(&debug, "success: 4\nfail: 1\nfailed_freeze: 0\n").unwrap();
+        let before = SuspendProbe::at(&missing, &debug);
+        assert_eq!(before.stats, Some((4, 1)));
+        std::fs::write(&debug, "success: 5\nfail: 1\nfailed_freeze: 0\n").unwrap();
+        let after = SuspendProbe::at(&missing, &debug);
+        assert_eq!(suspend_outcome(before, after, Duration::from_millis(500)), Some(true));
     }
 }

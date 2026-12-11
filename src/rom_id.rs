@@ -238,6 +238,11 @@ impl Cache {
         self.valid(rom, at)
     }
 
+    /// Records computed checksums for `rom` at its `(size, mtime_nanos)` stamp so subsequent lookups hit the cache.
+    pub fn insert(&mut self, system: &str, rom: &Path, at: (u64, u64), sums: Option<Sums>) {
+        self.files.insert(rom.to_path_buf(), Known { system: system.to_string(), size: at.0, mtime: at.1, sums });
+    }
+
     pub fn len(&self) -> usize {
         self.files.len()
     }

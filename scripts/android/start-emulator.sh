@@ -4,12 +4,25 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 NAME="${ANDROID_AVD_NAME:-pocket-android-mvp}"
-PORT="${ANDROID_EMULATOR_PORT:-5580}"
+# 5590: another project's long-running emulator uses 5580 on the build Mac.
+PORT="${ANDROID_EMULATOR_PORT:-5590}"
 WIDTH="${ANDROID_DISPLAY_WIDTH:-1280}"
 HEIGHT="${ANDROID_DISPLAY_HEIGHT:-720}"
 DENSITY="${ANDROID_DISPLAY_DENSITY:-240}"
 case "$NAME" in *[!a-zA-Z0-9_-]*|'') echo 'Invalid AVD name' >&2; exit 2;; esac
 for number in "$PORT" "$WIDTH" "$HEIGHT" "$DENSITY"; do case "$number" in *[!0-9]*|'') exit 2;; esac; done
+# The emulator's console port is even, from 5554 to 5682 (adb uses the next one).
+{ [ "$PORT" -ge 5554 ] && [ "$PORT" -le 5682 ] && [ $((PORT % 2)) -eq 0 ]; } || { echo "Port $PORT: use an even port from 5554 to 5682" >&2; exit 2; }
+# Never start on a port that another emulator already has: adb would talk to that one instead.
+ADB="$ANDROID_HOME/platform-tools/adb"
+if [ -x "$ADB" ] && "$ADB" devices </dev/null 2>/dev/null | grep -q "^emulator-$PORT[[:space:]]"; then
+  echo "Port $PORT: emulator-$PORT is already running (adb devices). Choose another ANDROID_EMULATOR_PORT." >&2; exit 3
+fi
+for p in "$PORT" "$((PORT + 1))"; do
+  if (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
+    echo "Port $p is in use. Choose another ANDROID_EMULATOR_PORT." >&2; exit 3
+  fi
+done
 export ANDROID_AVD_HOME="$PWD/android/build/avd"
 AVD="$ANDROID_AVD_HOME/$NAME.avd"
 mkdir -p "$AVD"

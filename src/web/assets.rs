@@ -11,6 +11,8 @@ pub const SAVES_JS: &str = include_str!("page/saves.js");
 pub const SAVES_CSS: &str = include_str!("page/saves.css");
 pub const MEDIA_UPDATE_CSS: &str = include_str!("page/media-update.css");
 pub const MEDIA_UPDATE_JS: &str = include_str!("page/media-update.js");
+pub const TABLE_CSS: &str = include_str!("page/table.css");
+pub const TABLE_JS: &str = include_str!("page/table.js");
 pub const ICON_SVG: &str = include_str!("page/icon.svg");
 pub const MANIFEST: &str = include_str!("page/manifest.webmanifest");
 pub const FONT_BODY: &[u8] = include_bytes!("../../assets/fonts/Barlow-Medium.ttf");
@@ -28,7 +30,7 @@ pub fn index(version: &str) -> String {
 /// A file of the page by its path: (content type, bytes, may be kept by the browser).
 pub fn find(path: &str) -> Option<(&'static str, &'static [u8], bool)> {
     Some(match path {
-        "/" | "/index.html" => ("text/html; charset=utf-8", INDEX_HTML.as_bytes(), false),
+        "/" | "/index.html" | "/table" => ("text/html; charset=utf-8", INDEX_HTML.as_bytes(), false),
         "/app.css" => ("text/css; charset=utf-8", APP_CSS.as_bytes(), true),
         "/cover-diagnostics.js" => ("text/javascript; charset=utf-8", COVER_DIAGNOSTICS_JS.as_bytes(), true),
         "/app.js" => ("text/javascript; charset=utf-8", APP_JS.as_bytes(), true),
@@ -36,6 +38,8 @@ pub fn find(path: &str) -> Option<(&'static str, &'static [u8], bool)> {
         "/saves.css" => ("text/css; charset=utf-8", SAVES_CSS.as_bytes(), true),
         "/media-update.css" => ("text/css; charset=utf-8", MEDIA_UPDATE_CSS.as_bytes(), true),
         "/media-update.js" => ("text/javascript; charset=utf-8", MEDIA_UPDATE_JS.as_bytes(), true),
+        "/table.css" => ("text/css; charset=utf-8", TABLE_CSS.as_bytes(), true),
+        "/table.js" => ("text/javascript; charset=utf-8", TABLE_JS.as_bytes(), true),
         "/icon.svg" | "/favicon.ico" => ("image/svg+xml", ICON_SVG.as_bytes(), true),
         "/manifest.webmanifest" => ("application/manifest+json", MANIFEST.as_bytes(), true),
         "/fonts/body.ttf" => ("font/ttf", FONT_BODY, true),

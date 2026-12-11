@@ -212,20 +212,21 @@ repeat. The derived picture is CC0 1.0 as well. How it was made: [assets/media/t
 
 ## Real box pictures examples
 
-The four examples on the Real box pictures card ("New in this version" 0.8.0, `assets/ss-samples/`, `features::SAMPLES`)
+The four examples on the Real box pictures card ("New in this version" 0.8.0, `assets/screenscraper-samples/`, `features::SAMPLES`)
 are the real print art of Tobu Tobu Girl's 2017 cartridge release: its box spine, box back, cartridge label and manual
 page 5, cut and resized from the print files in Tangram Games' own download (https://tangramgames.itch.io/tobutobugirl).
 Box, label and manual art © 2017 Tangram Games, artwork by Lukas Erritsø Hansen,
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (the page's "Asset license"). The card names the game, the
-holder and the licence under the picture. Sources, hashes and cuts: [assets/ss-samples/SOURCES.md](assets/ss-samples/SOURCES.md);
-the licence text: `assets/ss-samples/CC-BY-4.0.txt`.
+holder and the licence under the picture. Sources, hashes and cuts: [assets/screenscraper-samples/SOURCES.md](assets/screenscraper-samples/SOURCES.md);
+the licence text: `assets/screenscraper-samples/CC-BY-4.0.txt`.
 
 ## System pictures
 
-### Console colours (Game Boy Advance, Game Boy Color, Nintendo 64, GameCube)
+### Console colours (Game Boy Advance, Game Boy Color, Nintendo 64, GameCube, Nintendo DS)
 
 Each file is a **PixelLab** image-to-pixelart conversion of a photograph of the real console in that colour, with the
-brand lettering painted out; no console was drawn from code. The pictures are photos by Evan-Amos, public domain; the Nintendo 64 and GameCube colours also name the photo their plastic colour was measured from. Licence of
+brand lettering painted out, or (where the table says so) such a file with its plastic laid onto another colour; no
+console was drawn from code. The pictures are photos by Evan-Amos, public domain; the Nintendo 64 and GameCube colours also name the photo their plastic colour was measured from. Licence of
 the derived files: as the general system-picture licence below.
 
 | Derived asset | Photo | Original licence | Changes |
@@ -236,9 +237,18 @@ the derived files: as the general system-picture licence below.
 | `assets/systems/colours/n64-iceblue.png`, `assets/media/rig/n64-iceblue/` | [N64-Console-Orange.jpg](https://commons.wikimedia.org/wiki/File:N64-Console-Orange.jpg) (Evan-Amos, public domain); plastic colour measured from [N64 Clear Blue with Super Mario 64](https://commons.wikimedia.org/wiki/File:N64_Clear_Blue_with_Super_Mario_64_20100603.jpg) by Noa Kosanovic | Public domain; colour source CC BY 3.0 | modified via PixelLab; recoloured, lettering painted out |
 | `assets/systems/colours/n64-jungle.png`, `assets/media/rig/n64-jungle/` | as above; plastic colour measured from [Jungle green Nintendo 64](https://commons.wikimedia.org/wiki/File:Jungle_green_Nintendo_64_(10448842084).jpg) by Valentin Kozin | Public domain; colour source CC BY 2.0 | as above |
 | `assets/systems/colours/gamecube-jetblack.png`, `assets/media/rig/gamecube-jetblack/` | [GameCube-Set.jpg](https://commons.wikimedia.org/wiki/File:GameCube-Set.jpg) and the GameCube rig photos (Evan-Amos, public domain); plastic colour measured from [12 Gamecubes](https://commons.wikimedia.org/wiki/File:12_Gamecubes.JPG) by Ursinx | Public domain; colour source CC BY-SA 4.0 | modified via PixelLab; recoloured, lettering painted out |
+| `assets/systems/colours/gba-arctic.png`, `assets/media/rig/gba-arctic/base.png` | [Nintendo-Game-Boy-Advance-White-FL.jpg](https://commons.wikimedia.org/wiki/File:Nintendo-Game-Boy-Advance-White-FL.jpg) | Public domain | modified via PixelLab; stickers, emboss and button lettering painted out |
+| `assets/systems/colours/n64-fireorange.png`, `assets/media/rig/n64-fireorange/` | [N64-Console-Orange.jpg](https://commons.wikimedia.org/wiki/File:N64-Console-Orange.jpg) (Evan-Amos, public domain); the insert scene's pictures are the Nintendo 64 rig photos with this photo's plastic colour | Public domain | modified via PixelLab; recoloured, lettering painted out |
+| `assets/systems/colours/n64-watermelon.png`, `assets/media/rig/n64-watermelon/` | as n64-iceblue; plastic colour measured from [Nintendo 64 Rouge Translucide](https://commons.wikimedia.org/wiki/File:Nintendo_64_Rouge_Translucide.JPG) by Aurélien POUZAT | Public domain; colour source CC BY-SA 3.0 | as n64-iceblue |
+| `assets/systems/colours/n64-grape.png`, `assets/media/rig/n64-grape/` | the n64-fireorange files above (public domain) | Public domain | its orange plastic laid onto a grape purple chosen by hand (no colour photo), pixel for pixel; no new conversion |
+| `assets/systems/colours/gamecube-spice.png`, `assets/media/rig/gamecube-spice/` | as gamecube-jetblack; plastic colour from the orange plastic of [N64-Console-Orange.jpg](https://commons.wikimedia.org/wiki/File:N64-Console-Orange.jpg) (Evan-Amos) | Public domain | modified via PixelLab; recoloured, lettering painted out |
+| `assets/systems/colours/gamecube-platinum.png`, `assets/media/rig/gamecube-platinum/` | as gamecube-jetblack; plastic colour from the silver console of [GameCube-Silver-Optional-Set.jpg](https://commons.wikimedia.org/wiki/File:GameCube-Silver-Optional-Set.jpg) (Evan-Amos) | Public domain | as above |
+| `assets/systems/colours/gamecube-pearl.png`, `assets/media/rig/gamecube-pearl/` | as gamecube-jetblack; plastic colour measured from [12 Gamecubes](https://commons.wikimedia.org/wiki/File:12_Gamecubes.JPG) by Ursinx | Public domain; colour source CC BY-SA 4.0 | as above |
+| `assets/systems/colours/nds-red.png`, `assets/media/rig/nds-red/base.png` | the DS rig photo [Nintendo-DS-Fat-Blue.jpg](https://commons.wikimedia.org/wiki/File:Nintendo-DS-Fat-Blue.jpg) (Evan-Amos, public domain); plastic colour measured from [NDS-12.16.2005_161430](https://commons.wikimedia.org/wiki/File:NDS-12.16.2005_161430_(74274542).jpg) by Lordcolus | Public domain; colour source CC BY 2.0 | modified via PixelLab; recoloured, lettering painted out |
+| `assets/systems/colours/gbc-teal.png`, `assets/media/rig/gbc-teal/base.png` | the gbc-dandelion files above (public domain) | Public domain | its yellow plastic laid onto a teal chosen by hand (no colour photo), pixel for pixel; no new conversion |
 
-The Nintendo 64 and GameCube colour files take only the **colour** of the plastic from the CC BY / CC BY-SA photos (named
-above, credited here); their pictures are the public-domain photos, changed.
+The colour files take only the **colour** of the plastic from the CC BY / CC BY-SA photos (named above, credited here);
+their pictures are the public-domain photos, changed.
 
 ### Optional Game Boy Advance SP pictures
 
@@ -253,6 +263,12 @@ an exception to the general system-picture licence below; `assets/media/rig/gba-
 | `assets/media/rig/gba-sp/over.png` | Evan-Amos; photo retouch SerhioMagpie | [Gameboy-Advance-SP-Mk2.jpg](https://commons.wikimedia.org/wiki/File:Gameboy-Advance-SP-Mk2.jpg) | Public domain (PD-self) | modified via PixelLab; empty-port edit, photographed shell and slot rim separated as occlusion layer |
 | `assets/media/rig/gba-sp/under.png` | Evan-Amos; photo retouch SerhioMagpie | [Gameboy-Advance-SP-Mk2.jpg](https://commons.wikimedia.org/wiki/File:Gameboy-Advance-SP-Mk2.jpg) | Public domain (PD-self) | modified via PixelLab; photographed screen panel registered to hinge |
 | `assets/media/rig/gba-sp/top.png` | PiaCarrot | [Game Boy Advance SP Close.jpg](https://commons.wikimedia.org/wiki/File:Game_Boy_Advance_SP_Close.jpg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) (the derived picture too) | modified via PixelLab; the closed lid's face warped onto the lid's shape, Nintendo plate left out, recoloured Pearl Blue |
+
+**Flame Red** (`assets/systems/colours/gba-sp-flame.png`, `assets/media/rig/gba-sp-flame/`): each file is the Pearl Blue
+file of the same name above, its blue plastic laid onto a flame red chosen by hand (no colour photo), pixel for pixel,
+with no new conversion. Each keeps the licence of the file it comes from: `assets/media/rig/gba-sp-flame/top.png` is
+**[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)** (PiaCarrot, as `gba-sp/top.png`), the other four
+**CC0 1.0**.
 
 The SP reuses the GBA cartridge faces, including the **CC BY-SA 4.0** rear asset credited above;
 the console picture's CC0 dedication does not change that cartridge licence.

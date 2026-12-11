@@ -1,13 +1,14 @@
-//! Soft-patching, as RetroArch does it (docs/user/patches-msu1.md, docs/HOST.md "Patches"): a fan translation or ROM
-//! hack as an `.ips`, `.bps` or `.ups` file next to the game, with the game's name (`Game.sfc` and `Game.ips`), is
-//! applied in memory when pocket-core starts the game, before the core sees it. The file on the card stays as it is.
+//! Soft-patching (docs/user/patches-msu1.md, docs/HOST.md "Patches"): a fan translation or ROM hack as an
+//! `.ips`, `.bps` or `.ups` file next to the game (`Game.sfc` and `Game.ips`) or in its `patches/` folder
+//! (`patches/Game/Translation.bps`) is applied in memory when pocket-core starts the game, before the core sees it.
+//! The file on the card stays as it is.
 //!
-//! - Which patch: the first of `<name>.ips`, `<name>.bps`, `<name>.ups` that exists (RetroArch's order; the ending in
-//!   lower or upper case), then `<name>.ips1`, `<name>.ips2`... of the same kind, applied in that order ([`find`]).
-//!   `<name>` is the file's own name without its ending; for a zip that is the zip's name.
+//! - Which patches: beside the game (`<name>.ips`, `<name>.bps`, `<name>.ups` and stacked `<name>.ips1`…), flat under
+//!   `patches/<name>.<ext>`, or named files inside `patches/<name>/` ([`find_all`]). The player picks between the
+//!   original and any patch on the game card; choices live in `<data>/softpatches.json`.
 //! - The formats: IPS with its run-length records and the truncate extension, BPS and UPS with their three CRC-32
-//!   checks ([`ips`], [`bps`], [`ups`]). A BPS or UPS made for another version of the game is refused before anything
-//!   is written ([`Error::OtherVersion`]).
+//!   checks ([`ips`], [`bps`], [`ups`], [`inspect`]). A BPS or UPS made for another version of the game is refused
+//!   before anything is written ([`Error::OtherVersion`]).
 //! - A patch that doesn't apply stops the start with a sentence for the player ([`message`]); the game never starts
 //!   unpatched without a word. pocket-ui shows it where a game that didn't start is shown (`notice`), and doesn't hand
 //!   the game to RetroArch after it ([`is_refusal`], `fallback::should_retry`).
@@ -15,16 +16,30 @@
 //!   (`need_fullpath`) get a patched copy in `/tmp/pocket-core-patched-<pid>/` under the game's file name ([`TempDir`]),
 //!   removed when the game ends; [`clean_stale`] removes what a killed run left. Disc images, playlists, folders and
 //!   zips a core opens itself (arcade sets) are not patched: they are refused with the reason.
-//! - Saves keep the ROM file's name, as in RetroArch: a hack next to its base game shares that game's save.
+//! - Saves and states are isolated per patch under a deterministic key (`<stem>.patch-<8hex>`, [`patch_key`],
+//!   [`save_stem`]): the unmodified game's saves and every patch's saves stay apart and never overwrite each other.
 //! - RetroAchievements hashes the patched game, as RetroArch does (`achievements::hash_rom` calls [`patched_content`]):
 //!   the unpatched game's hash is never sent for a patched one.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Largest patched game pocket-core builds (a BPS or UPS names its size; a bigger one is refused before allocating).
 pub const MAX_OUTPUT: usize = 128 << 20;
 /// Largest patch file read.
-const MAX_PATCH: u64 = 64 << 20;
+pub const MAX_PATCH: u64 = 64 << 20;
+/// Subfolder beside a ROM holding named patches (`patches/<rom stem>/<patch>.bps`).
+pub const PATCHES_DIR: &str = "patches";
+/// Persisted per-game patch choices under `<data>/softpatches.json`.
+pub const CHOICES_FILE: &str = "softpatches.json";
+/// Persisted one-time pre-0.10 migration markers under `<data>/softpatch-migrated.json`.
+pub const MIGRATED_FILE: &str = "softpatch-migrated.json";
+/// Choice value meaning play the unmodified original ROM even when patches exist.
+pub const CHOICE_NONE: &str = "none";
+/// Environment variable passed from pocket-ui to pocket-core to lock in the active patch choice for a launch.
+pub const ENV_CHOICE: &str = "POCKET_SOFTPATCH";
+/// Maximum byte length of an isolated save stem so `.pstate.auto.z.taken.retry` always fits within 255 bytes.
+const MAX_SAVE_STEM: usize = 210;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -217,8 +232,9 @@ pub fn bps(patch: &[u8], source: &[u8]) -> Result<Vec<u8>, Error> {
             // SourceCopy: from anywhere in the game.
             2 => {
                 from_source = moved(from_source, r.offset()?)?;
-                out.extend_from_slice(source.get(from_source..from_source + len).ok_or(outside)?);
-                from_source += len;
+                let end = from_source.checked_add(len).ok_or(outside)?;
+                out.extend_from_slice(source.get(from_source..end).ok_or(outside)?);
+                from_source = end;
             }
             // TargetCopy: from what is written, byte by byte (it may overlap, as a run).
             _ => {
@@ -273,30 +289,774 @@ pub fn ups(patch: &[u8], source: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// The patches for the game in `rom`, in the order they are applied; empty when there is none. A few file checks,
-/// no reading.
-pub fn find(rom: &Path) -> Vec<PathBuf> {
+/// Header and checksum metadata read from a patch file without applying it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PatchMeta {
+    pub format: Format,
+    pub source_size: Option<usize>,
+    pub target_size: Option<usize>,
+    pub source_crc: Option<u32>,
+    pub target_crc: Option<u32>,
+}
+
+/// Validates a patch's structure (and checksum for BPS/UPS) and extracts source/target sizes and CRC-32s when present.
+pub fn inspect(format: Format, patch: &[u8]) -> Result<PatchMeta, Error> {
+    match format {
+        Format::Ips => {
+            if !patch.starts_with(b"PATCH") {
+                return Err(Error::Damaged("not an IPS patch"));
+            }
+            let cut = Error::Damaged("the IPS patch is cut short");
+            let mut at = 5;
+            loop {
+                let head = patch.get(at..at + 3).ok_or(cut)?;
+                if head == b"EOF" {
+                    break;
+                }
+                let size = be(patch.get(at + 3..at + 5).ok_or(cut)?);
+                at += 5;
+                if size == 0 {
+                    patch.get(at..at + 3).ok_or(cut)?;
+                    at += 3;
+                } else {
+                    patch.get(at..at + size).ok_or(cut)?;
+                    at += size;
+                }
+            }
+            Ok(PatchMeta { format, source_size: None, target_size: None, source_crc: None, target_crc: None })
+        }
+        Format::Bps => {
+            let (body, source_crc, target_crc) = footer(patch, b"BPS1")?;
+            let mut r = Reader { data: body, at: 4 };
+            let (source_size, target_size) = (r.number()?, r.number()?);
+            let meta = r.number()?;
+            r.take(meta)?;
+            if target_size > MAX_OUTPUT {
+                return Err(Error::TooBig);
+            }
+            Ok(PatchMeta {
+                format,
+                source_size: Some(source_size),
+                target_size: Some(target_size),
+                source_crc: Some(source_crc),
+                target_crc: Some(target_crc),
+            })
+        }
+        Format::Ups => {
+            let (body, source_crc, target_crc) = footer(patch, b"UPS1")?;
+            let mut r = Reader { data: body, at: 4 };
+            let (source_size, target_size) = (r.number()?, r.number()?);
+            if target_size > MAX_OUTPUT {
+                return Err(Error::TooBig);
+            }
+            Ok(PatchMeta {
+                format,
+                source_size: Some(source_size),
+                target_size: Some(target_size),
+                source_crc: Some(source_crc),
+                target_crc: Some(target_crc),
+            })
+        }
+    }
+}
+
+/// One selectable patch edition for a ROM (a single patch file or a numbered stack `.ips`, `.ips1`, …).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatchEntry {
+    /// Stable identifier saved in `<data>/softpatches.json` (e.g. `"Game.bps"` or `"patches/Game/Kaizo.bps"`).
+    pub id: String,
+    /// Human-readable label shown on the game card and patch picker.
+    pub label: String,
+    pub format: Format,
+    /// Patch files applied in order.
+    pub files: Vec<PathBuf>,
+}
+
+/// Collects `<dir>/<stem>.<ext>` and any consecutive `<dir>/<stem>.<ext>1`, `<dir>/<stem>.<ext>2`, …
+fn collect_stack(dir: &Path, stem: &str, ext: &str) -> Option<Vec<PathBuf>> {
+    let first = dir.join(format!("{stem}.{ext}"));
+    if !first.is_file() {
+        return None;
+    }
+    let mut list = vec![first];
+    for i in 1.. {
+        let next = dir.join(format!("{stem}.{ext}{i}"));
+        if !next.is_file() {
+            break;
+        }
+        list.push(next);
+    }
+    Some(list)
+}
+
+/// Every patch edition available for `rom`: beside-ROM stacks first (in RetroArch's IPS → BPS → UPS order), then flat
+/// `patches/<stem>.<ext>`, then named patches inside `patches/<stem>/` sorted by name.
+pub fn find_all(rom: &Path) -> Vec<PatchEntry> {
     let (Some(dir), Some(stem)) = (rom.parent(), rom.file_stem().and_then(|s| s.to_str())) else {
         return Vec::new();
     };
+    let mut out = Vec::new();
+    // 1. Beside the ROM (`Game.ips`, `Game.bps`, `Game.ups` and their numbered stacks).
     for f in Format::ALL {
         for ext in [f.ext().to_string(), f.ext().to_ascii_uppercase()] {
-            let first = dir.join(format!("{stem}.{ext}"));
-            if !first.is_file() {
-                continue;
+            if let Some(files) = collect_stack(dir, stem, &ext) {
+                let fname = name(&files[0]);
+                out.push(PatchEntry { id: fname.clone(), label: fname, format: f, files });
+                break;
             }
-            let mut list = vec![first];
-            for i in 1.. {
-                let next = dir.join(format!("{stem}.{ext}{i}"));
-                if !next.is_file() {
-                    break;
-                }
-                list.push(next);
-            }
-            return list;
         }
     }
-    Vec::new()
+    let patches_root = dir.join(PATCHES_DIR);
+    // 2. Flat inside `<dir>/patches/<stem>.<ext>`.
+    if patches_root.is_dir() {
+        for f in Format::ALL {
+            for ext in [f.ext().to_string(), f.ext().to_ascii_uppercase()] {
+                if let Some(files) = collect_stack(&patches_root, stem, &ext) {
+                    let fname = name(&files[0]);
+                    out.push(PatchEntry {
+                        id: format!("{PATCHES_DIR}/{fname}"),
+                        label: fname,
+                        format: f,
+                        files,
+                    });
+                    break;
+                }
+            }
+        }
+        // 3. Per-ROM subfolder `<dir>/patches/<stem>/*.{ips,bps,ups}`.
+        let rom_patches = patches_root.join(stem);
+        if rom_patches.is_dir() {
+            let mut found: Vec<PathBuf> = std::fs::read_dir(&rom_patches)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file())
+                .filter(|p| {
+                    let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    if fname.starts_with('.') {
+                        return false;
+                    }
+                    // Base patch files only (skip numbered stack continuations like `.ips1`, collected below).
+                    let Some(ext) = p.extension().and_then(|e| e.to_str()) else { return false };
+                    let low = ext.to_ascii_lowercase();
+                    Format::ALL.iter().any(|f| f.ext() == low)
+                })
+                .collect();
+            found.sort_by_key(|p| name(p).to_ascii_lowercase());
+            for first in found {
+                let Some(f) = Format::of(&first) else { continue };
+                let Some(pstem) = first.file_stem().and_then(|s| s.to_str()) else { continue };
+                let Some(ext) = first.extension().and_then(|s| s.to_str()) else { continue };
+                let Some(files) = collect_stack(&rom_patches, pstem, ext) else { continue };
+                let fname = name(&first);
+                let label = pstem.to_string();
+                out.push(PatchEntry {
+                    id: format!("{PATCHES_DIR}/{stem}/{fname}"),
+                    label,
+                    format: f,
+                    files,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The default patches for the game in `rom`, in the order they are applied; empty when there is none.
+pub fn find(rom: &Path) -> Vec<PathBuf> {
+    find_all(rom).into_iter().next().map(|e| e.files).unwrap_or_default()
+}
+
+/// Reads the persisted per-game patch choices map (`<data>/softpatches.json`).
+fn load_choices(data_dir: &Path) -> BTreeMap<String, String> {
+    crate::fsutil::read_json_or_backup(&data_dir.join(CHOICES_FILE)).unwrap_or_default()
+}
+
+/// Portable key for `<data>/softpatches.json` and migration markers: relative to the ROM root (`roms/`,
+/// `games-external/`, `games-internal/`) when present so moving an SD card between mount paths preserves patch
+/// choices, falling back to the full path otherwise.
+pub fn choice_key(rom: &Path) -> String {
+    let comps: Vec<String> = rom
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if let Some(pos) = comps.iter().rposition(|c| {
+        c.eq_ignore_ascii_case("roms")
+            || c.eq_ignore_ascii_case("games-external")
+            || c.eq_ignore_ascii_case("games-internal")
+    }) {
+        if pos + 1 < comps.len() {
+            return comps[pos + 1..].join("/");
+        }
+    }
+    rom.to_string_lossy().into_owned()
+}
+
+/// Snapshot of `<data>/softpatches.json` loaded once for batch scans (shelf/Big Shelf moment refreshes) so
+/// scanning a large library never re-reads the JSON file per game.
+#[derive(Clone, Debug, Default)]
+pub struct Choices(BTreeMap<String, String>);
+
+impl Choices {
+    pub fn load(data_dir: &Path) -> Self {
+        Self(load_choices(data_dir))
+    }
+
+    pub fn get(&self, rom: &Path) -> Option<&str> {
+        let portable = choice_key(rom);
+        self.0
+            .get(&portable)
+            .or_else(|| self.0.get(rom.to_string_lossy().as_ref()))
+            .map(String::as_str)
+    }
+
+    pub fn active_entry(&self, rom: &Path) -> Option<PatchEntry> {
+        resolve_entry(rom, self.get(rom))
+    }
+
+    pub fn active_patches(&self, rom: &Path) -> Vec<PathBuf> {
+        self.active_entry(rom).map(|e| e.files).unwrap_or_default()
+    }
+}
+
+/// The saved patch choice for `rom`: `None` (automatic), `Some("none")` (original), or `Some(entry.id)`.
+pub fn selected_choice(data_dir: &Path, rom: &Path) -> Option<String> {
+    Choices::load(data_dir).get(rom).map(str::to_string)
+}
+
+/// Saves the player's patch choice for `rom` (`None` resets to automatic, `Some(CHOICE_NONE)` plays unpatched).
+pub fn set_selected_choice(data_dir: &Path, rom: &Path, choice: Option<&str>) -> bool {
+    let mut map = load_choices(data_dir);
+    let key = choice_key(rom);
+    let raw = rom.to_string_lossy().into_owned();
+    if raw != key {
+        map.remove(&raw);
+    }
+    match choice {
+        Some(v) if !v.is_empty() => {
+            map.insert(key, v.to_string());
+        }
+        _ => {
+            map.remove(&key);
+        }
+    }
+    let file = data_dir.join(CHOICES_FILE);
+    if map.is_empty() {
+        crate::fsutil::remove_json(&file);
+        true
+    } else {
+        crate::fsutil::write_json(&file, &map).is_ok()
+    }
+}
+
+/// Resolves the active [`PatchEntry`] for `rom` given an explicit `choice` (`None` = auto, `Some("none")` = original,
+/// `Some(id)` = that entry if still present, falling back to auto).
+pub fn resolve_entry(rom: &Path, choice: Option<&str>) -> Option<PatchEntry> {
+    let all = find_all(rom);
+    if all.is_empty() {
+        return None;
+    }
+    match choice {
+        Some(CHOICE_NONE) => None,
+        Some(id) if !id.is_empty() => all.iter().find(|e| e.id == id).cloned().or_else(|| all.into_iter().next()),
+        _ => all.into_iter().next(),
+    }
+}
+
+/// Active [`PatchEntry`] for `rom` according to `<data>/softpatches.json`.
+pub fn active_entry(data_dir: &Path, rom: &Path) -> Option<PatchEntry> {
+    let choice = selected_choice(data_dir, rom);
+    resolve_entry(rom, choice.as_deref())
+}
+
+/// Active patch files for `rom` according to `<data>/softpatches.json`.
+pub fn active_patches(data_dir: &Path, rom: &Path) -> Vec<PathBuf> {
+    active_entry(data_dir, rom).map(|e| e.files).unwrap_or_default()
+}
+
+/// Active patch files for a `pocket-core` launch: honours [`ENV_CHOICE`] when set by `pocket-ui`, else falls back to
+/// `<data>/softpatches.json`.
+pub fn active_patches_for_launch(data_dir: &Path, rom: &Path) -> Vec<PathBuf> {
+    if let Ok(env_choice) = std::env::var(ENV_CHOICE) {
+        let choice = if env_choice.is_empty() { None } else { Some(env_choice.as_str()) };
+        return resolve_entry(rom, choice).map(|e| e.files).unwrap_or_default();
+    }
+    active_patches(data_dir, rom)
+}
+
+/// Scope prefix for a patch file path: beside the ROM (`side:`), flat under `patches/` (`dir:`), or in
+/// `patches/<stem>/` (`sub:`).
+fn patch_scope(p: &Path) -> &'static str {
+    let parent_name = p.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()).unwrap_or("");
+    let grandparent_name = p.parent().and_then(|d| d.parent()).and_then(|d| d.file_name()).and_then(|n| n.to_str()).unwrap_or("");
+    if grandparent_name.eq_ignore_ascii_case(PATCHES_DIR) {
+        "sub:"
+    } else if parent_name.eq_ignore_ascii_case(PATCHES_DIR) {
+        "dir:"
+    } else {
+        "side:"
+    }
+}
+
+/// Deterministic, filesystem-safe save isolation key for a non-empty patch stack (`patch-<8hex>`): an edition is what its
+/// patches hold, in the order they are applied. Two patches that differ (also two files whose names differ only in case,
+/// or a patch replaced under the same name) never share saves; the same patches on another card, under another name or
+/// in another of the patch places, are the same edition and find their saves.
+pub fn patch_key(patches: &[PathBuf]) -> Option<String> {
+    use sha2::Digest;
+    if patches.is_empty() {
+        return None;
+    }
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"pocket-ui edition 2\0");
+    for p in patches {
+        match content_id(p) {
+            Some(id) => hasher.update(id),
+            // A patch that can't be read can't be applied either (the start refuses it); its saves must still never
+            // be the original's or another edition's.
+            None => {
+                hasher.update(b"unreadable\0");
+                hasher.update(p.as_os_str().as_encoded_bytes());
+            }
+        }
+        hasher.update([0u8]);
+    }
+    let digest = hasher.finalize();
+    Some(format!("patch-{:02x}{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2], digest[3]))
+}
+
+/// What a patch file holds, as a SHA-256 of its bytes; remembered per file (device, inode, size and time) so a card,
+/// a list or a start reads each patch once.
+fn content_id(patch: &Path) -> Option<[u8; 32]> {
+    use sha2::Digest;
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    type Seen = std::collections::HashMap<PathBuf, ((u64, u64, u64, i64, i64), [u8; 32])>;
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    let meta = std::fs::metadata(patch).ok().filter(|m| m.is_file() && m.len() <= MAX_PATCH)?;
+    let stamp = (meta.dev(), meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec());
+    if let Some((at, id)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(patch)) {
+        if *at == stamp {
+            return Some(*id);
+        }
+    }
+    let mut hasher = sha2::Sha256::new();
+    let mut file = std::fs::File::open(patch).ok()?.take(MAX_PATCH + 1);
+    let mut buf = vec![0u8; 64 << 10];
+    let mut total = 0u64;
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        hasher.update(&buf[..n]);
+    }
+    if total != meta.len() {
+        return None;
+    }
+    let id: [u8; 32] = hasher.finalize().into();
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let map = seen.get_or_insert_with(Default::default);
+    if map.len() > 4096 {
+        map.clear();
+    }
+    map.insert(patch.to_path_buf(), (stamp, id));
+    Some(id)
+}
+
+/// Outcome of a one-time pre-0.10 beside-ROM patch migration (`migrate_legacy`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MigrateOutcome {
+    pub saves_copied: usize,
+    pub states_copied: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct MigratedRecord {
+    #[serde(default)]
+    saves: bool,
+    #[serde(default)]
+    states: bool,
+    /// The old files' mark proved them the hack's (kept for the game, `<key>:<rom>`): the mark moves with the states, and
+    /// a save folder settled later (the Android player's own) still needs the proof.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    proven: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct RecentMarkRow {
+    path: PathBuf,
+    #[serde(default)]
+    frozen: Option<crate::frozen::Mark>,
+}
+
+static MIGRATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn read_recent_mark(data_dir: &Path, rom: &Path) -> Option<crate::frozen::Mark> {
+    let rows: Vec<RecentMarkRow> = crate::fsutil::read_json_or_backup(&data_dir.join("recents.json"))?;
+    rows.into_iter().find(|r| r.path == rom).and_then(|r| r.frozen)
+}
+
+/// What one move of [`migrate_legacy`] came to. Only `Failed` leaves the migration open for the next start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Copied {
+    Done,
+    /// Nothing to take over at that name.
+    NoSource,
+    /// The patched edition has its own file there already (also one written while the move ran): it stays, and the old
+    /// file is set aside beside it (`<its name>.older`), out of the Original's way.
+    TargetThere,
+    /// The card refused a read or a write: nothing was placed, the migration runs again next time.
+    Failed,
+}
+
+/// Moves the hack's pre-0.10 file `src` into its edition's place `dst` (one rename in the same folder, modification time
+/// and all, so resume's SRAM-vs-state freshness check stays exact), never replacing a file at `dst`. A 0.9 start always
+/// applied the patch beside the game, so a file proven to be the hack's must leave the Original's place: left there, the
+/// Original would load the hack's save or moment. When the edition has its own file already, `src` is set aside as
+/// `<dst>.older` (numbered when taken), which nothing loads.
+fn take_over(src: &Path, dst: &Path) -> Copied {
+    match std::fs::symlink_metadata(src) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => return Copied::NoSource,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Copied::NoSource,
+        Err(_) => return Copied::Failed,
+    }
+    if let Some(parent) = dst.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return Copied::Failed;
+        }
+    }
+    let synced = |at: &Path| {
+        for dir in [src.parent(), at.parent()].into_iter().flatten() {
+            crate::fsutil::sync_dir(dir);
+        }
+    };
+    match crate::fsutil::rename_no_replace(src, dst) {
+        Ok(()) => {
+            synced(dst);
+            return Copied::Done;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(_) => return Copied::Failed,
+    }
+    for n in 1..=16 {
+        let aside = with_suffix(dst, &if n == 1 { ".older".to_string() } else { format!(".older{n}") });
+        match crate::fsutil::rename_no_replace(src, &aside) {
+            Ok(()) => {
+                synced(&aside);
+                return Copied::TargetThere;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Copied::Failed,
+        }
+    }
+    Copied::Failed
+}
+
+fn with_suffix(base: &Path, suffix: &str) -> PathBuf {
+    let mut p = base.as_os_str().to_os_string();
+    p.push(suffix);
+    PathBuf::from(p)
+}
+
+/// Tallies copies: how many landed, and whether any failed (then the migration stays open).
+#[derive(Default)]
+struct Tally {
+    copied: usize,
+    failed: bool,
+}
+
+impl Tally {
+    fn add(&mut self, c: Copied) {
+        match c {
+            Copied::Done => self.copied += 1,
+            Copied::Failed => self.failed = true,
+            Copied::NoSource | Copied::TargetThere => {}
+        }
+    }
+
+    fn pair(&mut self, src: &Path, dst: &Path) {
+        self.add(take_over(src, dst));
+        self.add(take_over(&crate::slots::preview_path(src), &crate::slots::preview_path(dst)));
+    }
+}
+
+/// Short, stable name of a place (a save folder, a pair of state bases) for the migration's record.
+fn place_tag(parts: &[&Path]) -> String {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    for p in parts {
+        hasher.update(p.as_os_str().as_encoded_bytes());
+        hasher.update([0u8]);
+    }
+    let d = hasher.finalize();
+    format!("{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}", d[0], d[1], d[2], d[3], d[4], d[5])
+}
+
+/// One-time safe migration for pre-0.10 beside-ROM patches (`Game.{ips,bps,ups}`):
+///
+/// Before 0.10, beside-ROM soft patches shared the unpatched `<stem>.srm`/`.rtc` and `<states>/<sys>/<stem>.*`
+/// namespace. On the first access to the game after upgrading (any edition: the Original's start settles it too, see
+/// [`legacy_stack`]), this moves progress the hack made into the isolated `<stem>.patch-<8hex>` namespace ([`take_over`],
+/// never deleting, never replacing): the Original then starts from its own empty place instead of the hack's save or
+/// moment. Only a mark proves which edition made the old files: the source's own mark beside its states
+/// (`frozen_phone::read_mark`), else the recent list's (`recents_mark` or `recents.json`). A sidecar mark that says
+/// otherwise is never overruled by the recent list.
+/// - **States, Continue mark, slots, undo, Earlier:** moved when that mark was made from this ROM with this patch stack
+///   by this `core` (a state of another core isn't this core's to load).
+/// - **Battery saves (`.srm`, `.sav`, `.rtc`):** moved when that mark was made from this ROM with this patch stack. An
+///   original that was played and only now got a patch keeps its save in the original's place: the hack starts fresh.
+///
+/// What is done is recorded in `<data>/softpatch-migrated.json` per patch, ROM and concrete place: the save folder for
+/// battery saves, the legacy and patched state bases (with the core) for states. So a caller that looks at another place
+/// (the card on Android before the player knows its folders) never closes the migration for the real one. A place is
+/// recorded only once every move landed or wasn't needed; a refused read or write leaves it open for the next start.
+pub fn migrate_legacy(
+    data_dir: &Path,
+    rom: &Path,
+    core: &str,
+    patches: &[PathBuf],
+    save_dir: Option<&Path>,
+    states: Option<(&Path, &Path)>,
+    recents_mark: Option<&crate::frozen::Mark>,
+) -> MigrateOutcome {
+    let mut out = MigrateOutcome::default();
+    if patches.is_empty() || !patches.iter().all(|p| patch_scope(p) == "side:") {
+        return out;
+    }
+    let Some(key) = patch_key(patches) else {
+        return out;
+    };
+    let game = format!("{key}:{}", choice_key(rom));
+    let saves_key = save_dir.map(|d| format!("{game}:saves@{}", place_tag(&[d])));
+    let states_key = states.map(|(legacy, patched)| format!("{game}:states@{}:{core}", place_tag(&[legacy, patched])));
+    let _guard = MIGRATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let marker_file = data_dir.join(MIGRATED_FILE);
+    let mut map: BTreeMap<String, MigratedRecord> = crate::fsutil::read_json_or_backup(&marker_file).unwrap_or_default();
+    let need_saves = saves_key.as_ref().is_some_and(|k| !map.get(k).is_some_and(|r| r.saves));
+    let need_states = states_key.as_ref().is_some_and(|k| !map.get(k).is_some_and(|r| r.states));
+    if !need_saves && !need_states {
+        return out;
+    }
+
+    // The source's own mark first; the recent list only where the source has none.
+    let sidecar_mark = states.and_then(|(legacy_base, _)| crate::frozen_phone::read_mark(legacy_base));
+    let recent_owned = if sidecar_mark.is_none() && recents_mark.is_none() { read_recent_mark(data_dir, rom) } else { None };
+    let source_mark = sidecar_mark.as_ref().or(recents_mark).or(recent_owned.as_ref());
+    let marked_hack = source_mark.is_some_and(|m| m.made_with(rom, patches, None));
+    let saves_proven = marked_hack || map.get(&game).is_some_and(|r| r.proven);
+    let states_proven = source_mark.is_some_and(|m| m.made_with(rom, patches, Some(core)));
+
+    let mut changed = false;
+    if marked_hack && !map.get(&game).is_some_and(|r| r.proven) {
+        map.entry(game.clone()).or_default().proven = true;
+        changed = true;
+    }
+    if need_states {
+        if let (Some((legacy_base, patched_base)), Some(k)) = (states, states_key) {
+            let mut tally = Tally::default();
+            if legacy_base != patched_base && states_proven {
+                let mut roots = vec![(crate::slots::auto_path(legacy_base), crate::slots::auto_path(patched_base))];
+                if let (Some(old_src), Some(old_dst)) = (
+                    crate::state_file::legacy_path(&crate::slots::auto_path(legacy_base)),
+                    crate::state_file::legacy_path(&crate::slots::auto_path(patched_base)),
+                ) {
+                    roots.push((old_src, old_dst));
+                }
+                for (src_auto, dst_auto) in roots {
+                    tally.pair(&src_auto, &dst_auto);
+                    tally.pair(&crate::slots::taken_auto_path(&src_auto), &crate::slots::taken_auto_path(&dst_auto));
+                    tally.pair(&crate::slots::retry_auto_path(&src_auto), &crate::slots::retry_auto_path(&dst_auto));
+                    tally.pair(&crate::slots::prev_path(&src_auto), &crate::slots::prev_path(&dst_auto));
+                    for extra in [".battery-unsaved", ".mark"] {
+                        tally.add(take_over(&with_suffix(&src_auto, extra), &with_suffix(&dst_auto, extra)));
+                    }
+                }
+                // Kept moments set aside when all 8 slots were full.
+                let legacy_prefix = legacy_base.as_os_str().as_encoded_bytes();
+                for kept_src in crate::frozen_phone::kept(legacy_base) {
+                    let bytes = kept_src.as_os_str().as_encoded_bytes();
+                    if let Some(tail) = bytes.strip_prefix(legacy_prefix) {
+                        let mut dst_os = patched_base.as_os_str().to_os_string();
+                        // SAFETY: `legacy_prefix` came from a valid OsStr prefix of `kept_src`.
+                        let tail_os = unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(tail) };
+                        dst_os.push(tail_os);
+                        tally.pair(&kept_src, &PathBuf::from(dst_os));
+                    }
+                }
+                // Manual slots 1..=8.
+                for slot in 0..crate::slots::SLOTS {
+                    tally.pair(&crate::slots::state_path(legacy_base, slot), &crate::slots::state_path(patched_base, slot));
+                }
+                // Before load (undo).
+                tally.pair(&crate::slots::undo_path(legacy_base), &crate::slots::undo_path(patched_base));
+                // Earlier rolling timeline states.
+                for n in crate::timeline::Name::all() {
+                    tally.pair(&crate::timeline::path(legacy_base, n), &crate::timeline::path(patched_base, n));
+                }
+                if !tally.failed && crate::frozen_phone::read_mark(patched_base).is_none() {
+                    if let Some(mark) = source_mark {
+                        crate::frozen_phone::write_mark(patched_base, mark);
+                    }
+                }
+            }
+            out.states_copied = tally.copied;
+            if !tally.failed {
+                map.entry(k).or_default().states = true;
+                changed = true;
+            }
+        }
+    }
+
+    if need_saves {
+        if let (Some(sdir), Some(k)) = (save_dir, saves_key) {
+            let mut tally = Tally::default();
+            if saves_proven {
+                let legacy_stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or("game");
+                let patched_stem = save_stem(rom, patches);
+                if patched_stem != legacy_stem {
+                    for ext in ["srm", "sav", "rtc"] {
+                        tally.add(take_over(&sdir.join(format!("{legacy_stem}.{ext}")), &sdir.join(format!("{patched_stem}.{ext}"))));
+                    }
+                }
+            }
+            out.saves_copied = tally.copied;
+            if !tally.failed {
+                map.entry(k).or_default().saves = true;
+                changed = true;
+            }
+        }
+    }
+
+    if changed {
+        let _ = crate::fsutil::write_json(&marker_file, &map);
+    }
+    out
+}
+
+/// Where the pre-0.10 battery saves of `rom` live for the platform's player, the place the player itself reads:
+/// pocket-core's save folder on the Brick (`POCKET_CORE_SAVE_DIR/<system>`); on Android the player's
+/// `<player>/saves/<key>`, the twin of the state base `<player>/states/<key>/…` the state resolver answers
+/// (None when the state base isn't the player's: then the player migrates them itself); elsewhere the ROM's folder.
+pub fn legacy_save_dir(system: &str, rom: &Path, legacy_base: &Path) -> Option<PathBuf> {
+    #[cfg(feature = "brick")]
+    if let Some(dir) = std::env::var_os("POCKET_CORE_SAVE_DIR") {
+        return Some(PathBuf::from(dir).join(system));
+    }
+    let _ = system;
+    if cfg!(target_os = "android") {
+        return android_player_save_dir(legacy_base);
+    }
+    rom.parent().map(Path::to_path_buf)
+}
+
+/// `<player>/saves/<key>` for a state base `<player>/states/<key>/<stem>` (also a core's own namespace below it).
+fn android_player_save_dir(base: &Path) -> Option<PathBuf> {
+    base.ancestors().skip(1).find_map(|at| {
+        let states = at.parent()?;
+        let key = at.file_name()?.to_str()?;
+        (states.file_name()? == "states" && key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| states.parent().map(|player| player.join("saves").join(key)))
+            .flatten()
+    })
+}
+
+/// The patch stack whose pre-0.10 progress must be settled before any start of `rom`: the stack beside the game, which
+/// 0.9 applied on every start (so the shared save and moments are its, not the Original's), whatever edition the player
+/// picked now. Empty when there is none.
+pub fn legacy_stack(rom: &Path) -> Vec<PathBuf> {
+    find_all(rom).into_iter().map(|e| e.files).find(|files| !files.is_empty() && files.iter().all(|p| patch_scope(p) == "side:")).unwrap_or_default()
+}
+
+/// Convenience wrapper for Linux/handheld callers that derive the legacy save directory ([`legacy_save_dir`]) and
+/// state base from `(system, rom, core)`; settles [`legacy_stack`] whatever edition starts.
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+pub fn migrate_legacy_for_game(
+    data_dir: &Path,
+    system: &str,
+    rom: &Path,
+    core: &str,
+    recents_mark: Option<&crate::frozen::Mark>,
+) -> MigrateOutcome {
+    let patches = legacy_stack(rom);
+    if patches.is_empty() {
+        return MigrateOutcome::default();
+    }
+    let patches = &patches[..];
+    let legacy_base = crate::slots::base_for_core_at(system, rom, core);
+    let patched_base = crate::slots::apply_patch_key(legacy_base.clone(), patches);
+    let save_dir = legacy_save_dir(system, rom, &legacy_base);
+    migrate_legacy(data_dir, rom, core, patches, save_dir.as_deref(), Some((&legacy_base, &patched_base)), recents_mark)
+}
+
+/// Joins a base save stem with a [`patch_key`], clamping the base stem at a UTF-8 boundary when needed so long
+/// filenames plus `.pstate.auto.z.taken.retry` always stay well within filesystem limits.
+pub fn stem_with_key(stem: &str, key: &str) -> String {
+    let suffix_len = 1 + key.len();
+    let max_base = MAX_SAVE_STEM.saturating_sub(suffix_len);
+    let base = if stem.len() > max_base {
+        let mut cut = max_base;
+        while cut > 0 && !stem.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        stem[..cut].trim_end()
+    } else {
+        stem
+    };
+    format!("{base}.{key}")
+}
+
+/// The save/state file stem for `rom` under `patches`: the ROM's own stem when unpatched, or `<stem>.patch-<8hex>`
+/// when patched so SRAM, RTC, save-states, Continue, and save history stay strictly isolated per patch.
+pub fn save_stem(rom: &Path, patches: &[PathBuf]) -> String {
+    let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or("game");
+    match patch_key(patches) {
+        Some(key) => stem_with_key(stem, &key),
+        None => stem.to_string(),
+    }
+}
+
+/// Whether `candidate` is an isolated patch save stem belonging to `rom_stem` (`<rom_stem>.patch-<8hex>`).
+pub fn is_patch_save_stem(candidate: &str, rom_stem: &str) -> bool {
+    let max_base = MAX_SAVE_STEM.saturating_sub(15);
+    let base = if rom_stem.len() > max_base {
+        let mut cut = max_base;
+        while cut > 0 && !rom_stem.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        rom_stem[..cut].trim_end()
+    } else {
+        rom_stem
+    };
+    let Some(rest) = candidate.strip_prefix(base).and_then(|r| r.strip_prefix(".patch-")) else {
+        return false;
+    };
+    rest.len() == 8 && rest.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Display text for the game card's Patch line, or `None` when playing unpatched.
+pub fn card_line(entry: Option<&PatchEntry>, total: usize) -> Option<String> {
+    let entry = entry?;
+    if total > 1 {
+        Some(format!("{} (+{})", entry.label, total - 1))
+    } else {
+        Some(entry.label.clone())
+    }
+}
+
+/// Whether a game should show the "Fan Edition" collector's badge: an active patch is selected and the player has not
+/// set a custom cover image of their own.
+#[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+pub fn show_fan_edition(data_dir: &Path, system: &str, rom: &Path) -> bool {
+    !rom.as_os_str().is_empty()
+        && active_entry(data_dir, rom).is_some()
+        && crate::covers::custom::existing(data_dir, system, rom).is_none()
 }
 
 /// A patch's file name, as the player sees it.
@@ -365,9 +1125,13 @@ pub fn is_refusal(message: &str) -> bool {
 const NOT_PATCHABLE: [&str; 16] = ["cue", "m3u", "chd", "gdi", "cdi", "ccd", "toc", "pbp", "cso", "iso", "img", "mds", "rvz", "wbfs", "scummvm", "zar"];
 
 /// Whether pocket-core can patch the game in `content` (with a core of extensions `exts`).
-fn patchable(content: &Path, exts: &[&str]) -> bool {
+pub fn is_patchable(content: &Path, exts: &[&str]) -> bool {
     let ext = content.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
     !content.is_dir() && !NOT_PATCHABLE.contains(&ext.as_str()) && !crate::archive::archive_type(content).is_some_and(|t| exts.contains(&t))
+}
+
+fn patchable(content: &Path, exts: &[&str]) -> bool {
+    is_patchable(content, exts)
 }
 
 /// The game's own bytes: the file, or the game inside a zip or 7z (`archive::extract_rom`), with the path the core sees.
@@ -402,18 +1166,41 @@ pub fn apply_files(patches: &[PathBuf], mut data: Vec<u8>) -> Result<Vec<u8>, St
     Ok(data)
 }
 
-/// The patched game for `rom`, for its hash (`achievements::hash_rom`): None when no patch is next to it, Err when
-/// one doesn't apply (the game doesn't start then either).
-pub fn patched_content(rom: &Path) -> Option<Result<(PathBuf, Vec<u8>), String>> {
-    let patches = find(rom);
+/// The patched game for `rom` under `patches`, for its hash (`achievements::hash_rom`): None when `patches` is empty,
+/// Err when one doesn't apply.
+pub fn patched_content_with(rom: &Path, patches: &[PathBuf]) -> Option<Result<(PathBuf, Vec<u8>), String>> {
     let first = name(patches.first()?);
     Some((|| {
         if !patchable(rom, &[]) {
             return Err(message(Refusal::Kind, &first));
         }
         let (path, data) = source(rom, &[], &first)?;
-        Ok((path, apply_files(&patches, data)?))
+        Ok((path, apply_files(patches, data)?))
     })())
+}
+
+/// Whether `patch` (of `format`) really applies to `rom`, before an upload puts it in place of a patch that works:
+/// the whole command stream is run against the game's bytes, so a patch made for another revision of the game
+/// (BPS/UPS source size or checksum), a damaged stream or a result that misses its checksum is refused here and not at
+/// the next start. A game pocket-core can't patch (`is_patchable`) is only checked for the patch's own structure.
+pub fn check_against_rom(rom: &Path, format: Format, patch: &[u8]) -> Result<(), Refusal> {
+    inspect(format, patch).map_err(Refusal::from)?;
+    if !patchable(rom, &[]) {
+        return Ok(());
+    }
+    if std::fs::metadata(rom).is_ok_and(|m| m.len() > MAX_OUTPUT as u64) {
+        return Err(Refusal::TooBig);
+    }
+    // A game that can't be read right now (a zip that won't open) keeps the structure check alone; its start says why.
+    let Ok((_, data)) = source(rom, &[], "") else { return Ok(()) };
+    apply(format, patch, &data).map(drop).map_err(Refusal::from)
+}
+
+/// The patched game for `rom`, for its hash (`achievements::hash_rom`): None when no patch is next to it, Err when
+/// one doesn't apply (the game doesn't start then either).
+pub fn patched_content(rom: &Path) -> Option<Result<(PathBuf, Vec<u8>), String>> {
+    let patches = find(rom);
+    patched_content_with(rom, &patches)
 }
 
 /// The folder in /tmp (RAM on ROCKNIX) with a prepared copy for a core that opens the game itself; removed with
@@ -703,6 +1490,10 @@ mod tests {
         let mut c = cmd(2, 4);
         c.extend(rel(true, 1));
         assert!(matches!(bps(&bps_of(source, target, &c), source), Err(Error::Damaged(_))));
+        // SourceCopy that jumps as far forward as a patch can say.
+        let mut c = cmd(2, 4);
+        c.extend(rel(false, (usize::MAX >> 1) as u64));
+        assert!(matches!(bps(&bps_of(source, target, &c), source), Err(Error::Damaged(_))));
         // TargetCopy of bytes not written yet.
         let mut c = cmd(3, 4);
         c.extend(rel(false, 0));
@@ -943,5 +1734,444 @@ mod tests {
         let rom = d.join("Game.gba");
         std::fs::write(&rom, b"x").unwrap();
         assert!(patched_content(&rom).is_none());
+    }
+
+    #[test]
+    fn inspect_extracts_bps_and_ups_checksums_and_rejects_corrupt_files() {
+        let (src, dst) = (b"SUPER MARIO WORLD".as_slice(), b"SUPER KAIZO WORLD".as_slice());
+        let mut c = cmd(0, 6);
+        c.extend(cmd(1, 5));
+        c.extend_from_slice(b"KAIZO");
+        c.extend(cmd(0, 6));
+        let bps_bytes = bps_of(src, dst, &c);
+        let meta = inspect(Format::Bps, &bps_bytes).unwrap();
+        assert_eq!(meta.source_crc, Some(crc32fast::hash(src)));
+        assert_eq!(meta.target_crc, Some(crc32fast::hash(dst)));
+        assert_eq!(meta.source_size, Some(src.len()));
+        assert_eq!(meta.target_size, Some(dst.len()));
+
+        let ups_bytes = ups_of(src, dst);
+        let meta_u = inspect(Format::Ups, &ups_bytes).unwrap();
+        assert_eq!(meta_u.source_crc, Some(crc32fast::hash(src)));
+        assert_eq!(meta_u.target_crc, Some(crc32fast::hash(dst)));
+
+        let ips_bytes = ips_of(&[ips_record(0, b"X")], None);
+        let meta_i = inspect(Format::Ips, &ips_bytes).unwrap();
+        assert_eq!(meta_i.source_crc, None);
+
+        assert!(inspect(Format::Bps, b"NOT A BPS").is_err());
+        assert!(inspect(Format::Ips, b"NOT AN IPS").is_err());
+    }
+
+    #[test]
+    fn find_all_discovers_beside_and_patches_subfolder_and_persists_choice() {
+        let d = scratch("multi-choice");
+        let data = d.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let rom = d.join("Zelda.sfc");
+        std::fs::write(&rom, b"ORIG").unwrap();
+        let pdir = d.join("patches").join("Zelda");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(pdir.join("German.bps"), b"german").unwrap();
+        std::fs::write(pdir.join("Randomizer.ips"), b"randomizer").unwrap();
+        let all = find_all(&rom);
+        assert_eq!(all.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(), ["German", "Randomizer"]);
+        // Default activates first patch.
+        assert_eq!(active_entry(&data, &rom).unwrap().label, "German");
+        // Switching to Original disables patching.
+        assert!(set_selected_choice(&data, &rom, Some(CHOICE_NONE)));
+        assert!(active_entry(&data, &rom).is_none());
+        assert!(active_patches(&data, &rom).is_empty());
+        // Switching to Randomizer persists across reloads.
+        assert!(set_selected_choice(&data, &rom, Some(&all[1].id)));
+        assert_eq!(active_entry(&data, &rom).unwrap().label, "Randomizer");
+        // Deterministic patch keys stay distinct.
+        let k1 = patch_key(&all[0].files).unwrap();
+        let k2 = patch_key(&all[1].files).unwrap();
+        assert_ne!(k1, k2);
+        assert_eq!(k1, patch_key(&all[0].files).unwrap());
+        assert!(is_patch_save_stem(&save_stem(&rom, &all[0].files), "Zelda"));
+        assert!(!is_patch_save_stem("Zelda", "Zelda"));
+    }
+
+    /// An edition is what its patches hold: two patches whose names differ only in case (a case-sensitive card) are two
+    /// editions with two saves; the same patch on another card or under another name finds the same save; a patch
+    /// replaced under its old name is another edition and never loads the old one's save.
+    #[test]
+    fn editions_are_told_apart_by_what_their_patches_hold_not_by_their_names() {
+        let d = scratch("edition-identity");
+        let rom = d.join("Zelda.sfc");
+        std::fs::write(&rom, b"ORIG").unwrap();
+        let pdir = d.join("patches").join("Zelda");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(pdir.join("Hack.ips"), ips_of(&[ips_record(0, b"A")], None)).unwrap();
+        std::fs::write(pdir.join("hack.ips"), ips_of(&[ips_record(0, b"B")], None)).unwrap();
+        let mut all = find_all(&rom);
+        all.sort_by_key(|e| name(&e.files[0]));
+        assert_eq!(all.iter().map(|e| name(&e.files[0])).collect::<Vec<_>>(), ["Hack.ips", "hack.ips"], "a case-sensitive card shows both");
+        assert_ne!(save_stem(&rom, &all[0].files), save_stem(&rom, &all[1].files), "two editions never share a save");
+
+        // The same patch on another card, named differently and beside the game there.
+        let other = scratch("edition-identity-card2");
+        let rom2 = other.join("Zelda.sfc");
+        std::fs::write(&rom2, b"ORIG").unwrap();
+        std::fs::write(other.join("Zelda.ips"), std::fs::read(pdir.join("Hack.ips")).unwrap()).unwrap();
+        assert_eq!(save_stem(&rom2, &find(&rom2)), save_stem(&rom, &all[0].files), "one edition, one save, on any card");
+
+        // The player replaces the patch with another under the same name.
+        let before = save_stem(&rom, &all[0].files);
+        std::fs::write(pdir.join("Hack.ips"), ips_of(&[ips_record(0, b"C"), ips_record(4, b"D")], None)).unwrap();
+        assert_ne!(save_stem(&rom, &all[0].files), before, "another patch is another edition");
+    }
+
+    /// The upgrade from 0.9, where the patch beside the game ran on every start: the player picks the Original first,
+    /// then the hack, and plays on in both. The Original never loads the hack's save or moment, and the two stay apart.
+    #[test]
+    fn after_the_upgrade_the_original_and_the_hack_each_play_on_their_own() {
+        let d = scratch("migrate-original-first");
+        let data = d.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let roms = d.join("roms/snes");
+        let legacy_base = d.join("savestates/snes/Game");
+        let (rom, patches) = legacy_fixture(&roms, &roms, &legacy_base);
+        let mark = crate::frozen::Mark::new_for_patches("pocket-core", "snes9x", &rom, &patches, None).unwrap();
+        let original_srm = roms.join("Game.srm");
+        let hack_srm = roms.join(format!("{}.srm", save_stem(&rom, &patches)));
+        let hack_base = crate::slots::apply_patch_key(legacy_base.clone(), &patches);
+
+        // The Original's start (no patch active) settles the patch beside the game first.
+        assert_eq!(legacy_stack(&rom), patches);
+        let out = migrate_legacy(&data, &rom, "snes9x", &legacy_stack(&rom), Some(&roms), Some((&legacy_base, &hack_base)), Some(&mark));
+        assert_eq!(out.saves_copied, 1);
+        assert!(!original_srm.exists(), "the Original starts without the hack's save");
+        assert!(crate::state_file::read(&crate::slots::auto_path(&legacy_base)).is_err(), "and without its moment");
+
+        // Both editions play on.
+        std::fs::write(&original_srm, b"ORIGINAL_PROGRESS").unwrap();
+        assert_eq!(std::fs::read(&hack_srm).unwrap(), b"HACK_SRAM_V09", "the hack keeps its 0.9 progress");
+        std::fs::write(&hack_srm, b"HACK_PROGRESS").unwrap();
+        assert_eq!(std::fs::read(&original_srm).unwrap(), b"ORIGINAL_PROGRESS");
+        assert_eq!(crate::state_file::read(&crate::slots::auto_path(&hack_base)).unwrap(), b"HACK_AUTO_V09");
+
+        // A hack that already has its own save: the old one is set aside beside it, out of the Original's way.
+        let d2 = scratch("migrate-original-first-target");
+        let data2 = d2.join("data");
+        std::fs::create_dir_all(&data2).unwrap();
+        let roms2 = d2.join("roms/snes");
+        let legacy2 = d2.join("savestates/snes/Game");
+        let (rom2, patches2) = legacy_fixture(&roms2, &roms2, &legacy2);
+        let hack2 = roms2.join(format!("{}.srm", save_stem(&rom2, &patches2)));
+        std::fs::write(&hack2, b"HACK_NEWER").unwrap();
+        let mark2 = crate::frozen::Mark::new_for_patches("pocket-core", "snes9x", &rom2, &patches2, None).unwrap();
+        let base2 = crate::slots::apply_patch_key(legacy2.clone(), &patches2);
+        migrate_legacy(&data2, &rom2, "snes9x", &patches2, Some(&roms2), Some((&legacy2, &base2)), Some(&mark2));
+        assert_eq!(std::fs::read(&hack2).unwrap(), b"HACK_NEWER", "the hack's own save is never replaced");
+        assert!(!roms2.join("Game.srm").exists(), "the Original never loads the hack's older save");
+        assert_eq!(std::fs::read(with_suffix(&hack2, ".older")).unwrap(), b"HACK_SRAM_V09", "nothing is deleted");
+    }
+
+    #[test]
+    fn fan_edition_shows_for_patched_game_and_hides_with_custom_cover_or_original() {
+        let d = scratch("fan-edition-gate");
+        let data = d.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let rom = d.join("Metroid.sfc");
+        std::fs::write(&rom, b"ROM").unwrap();
+        assert!(!show_fan_edition(&data, "snes", &rom), "no patch: no Fan Edition");
+        let pdir = d.join("patches").join("Metroid");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(pdir.join("Redux.bps"), b"x").unwrap();
+        assert!(show_fan_edition(&data, "snes", &rom), "active patch without custom cover: Fan Edition on");
+        // Choosing Original turns it off.
+        set_selected_choice(&data, &rom, Some(CHOICE_NONE));
+        assert!(!show_fan_edition(&data, "snes", &rom), "Original chosen: Fan Edition off");
+        // Re-enabling patch turns it back on.
+        set_selected_choice(&data, &rom, None);
+        assert!(show_fan_edition(&data, "snes", &rom));
+        // Placing a custom cover turns Fan Edition off so the player's own artwork shines cleanly.
+        let custom = crate::covers::custom::path(&data, "snes", &rom);
+        std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
+        std::fs::write(&custom, b"png").unwrap();
+        assert!(!show_fan_edition(&data, "snes", &rom), "custom cover present: Fan Edition off");
+    }
+
+    #[test]
+    fn choice_key_survives_mount_path_changes_and_reads_legacy_absolute_keys() {
+        let d = scratch("portable-choice");
+        let data = d.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let rom_a = d.join("mount1/roms/snes/Chrono.sfc");
+        let rom_b = d.join("mount2/games-external/snes/Chrono.sfc");
+        std::fs::create_dir_all(rom_a.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(rom_b.parent().unwrap()).unwrap();
+        std::fs::write(&rom_a, b"ROM").unwrap();
+        std::fs::write(&rom_b, b"ROM").unwrap();
+        assert_eq!(choice_key(&rom_a), "snes/Chrono.sfc");
+        assert_eq!(choice_key(&rom_b), "snes/Chrono.sfc");
+
+        assert!(set_selected_choice(&data, &rom_a, Some(CHOICE_NONE)));
+        assert_eq!(selected_choice(&data, &rom_b).as_deref(), Some(CHOICE_NONE), "choice follows the game across mount paths");
+
+        // Legacy absolute-path entries written by earlier builds are still read and cleaned up on save.
+        let mut legacy = BTreeMap::new();
+        legacy.insert(rom_a.to_string_lossy().into_owned(), "Chrono.ips".to_string());
+        crate::fsutil::write_json(&data.join(CHOICES_FILE), &legacy).unwrap();
+        assert_eq!(selected_choice(&data, &rom_a).as_deref(), Some("Chrono.ips"));
+        assert!(set_selected_choice(&data, &rom_a, Some("Chrono.bps")));
+        let stored = load_choices(&data);
+        assert_eq!(stored.get("snes/Chrono.sfc").map(String::as_str), Some("Chrono.bps"));
+        assert!(!stored.contains_key(rom_a.to_string_lossy().as_ref()), "legacy duplicate key removed");
+    }
+
+    #[test]
+    fn pre_010_beside_rom_hack_migrates_saves_states_earlier_and_mark_once_out_of_the_originals_place() {
+        let d = scratch("pre-010-migrate");
+        let data = d.join("data");
+        let roms = d.join("roms/snes");
+        let states_dir = d.join("savestates/snes");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&roms).unwrap();
+        std::fs::create_dir_all(&states_dir).unwrap();
+
+        // 0.9 card fixture: Game.sfc + Game.ips beside it + Game.srm + Game.rtc + Auto + Slot 1 + Earlier + recents Mark.
+        let rom = roms.join("Game.sfc");
+        let patch = roms.join("Game.ips");
+        std::fs::write(&rom, b"SNES_BASE_ROM_09").unwrap();
+        std::fs::write(&patch, ips_of(&[ips_record(0, b"HACK")], None)).unwrap();
+
+        let orig_srm = roms.join("Game.srm");
+        let orig_rtc = roms.join("Game.rtc");
+        std::fs::write(&orig_srm, b"HACK_SRAM_V09").unwrap();
+        std::fs::write(&orig_rtc, b"HACK_RTC").unwrap();
+
+        let legacy_base = states_dir.join("Game");
+        let legacy_auto = crate::slots::auto_path(&legacy_base);
+        let legacy_slot1 = crate::slots::state_path(&legacy_base, 0);
+        let legacy_earlier = crate::timeline::path(&legacy_base, crate::timeline::Name { kind: crate::timeline::Kind::Every, n: 1 });
+        crate::state_file::write(&legacy_auto, b"HACK_AUTO_V09").unwrap();
+        std::fs::write(crate::slots::preview_path(&legacy_auto), b"AUTO_PNG").unwrap();
+        crate::state_file::write(&legacy_slot1, b"HACK_SLOT1_V09").unwrap();
+        crate::state_file::write(&legacy_earlier, b"HACK_EARLIER1").unwrap();
+
+        let patches = vec![patch.clone()];
+        let mark = crate::frozen::Mark::new_for_patches("pocket-core", "snes9x", &rom, &patches, None).unwrap();
+        assert_eq!(mark.patches, Some(crate::frozen::patch_stack_of(&patches)));
+
+        let patched_base = crate::slots::apply_patch_key(legacy_base.clone(), &patches);
+        let patched_stem = save_stem(&rom, &patches);
+        let patched_srm = roms.join(format!("{patched_stem}.srm"));
+        let patched_rtc = roms.join(format!("{patched_stem}.rtc"));
+        let patched_auto = crate::slots::auto_path(&patched_base);
+        let patched_slot1 = crate::slots::state_path(&patched_base, 0);
+        let patched_earlier = crate::timeline::path(&patched_base, crate::timeline::Name { kind: crate::timeline::Kind::Every, n: 1 });
+
+        // First patched access migrates saves + states + Earlier + Mark into the isolated namespace.
+        let outcome = migrate_legacy(&data, &rom, "snes9x", &patches, Some(&roms), Some((&legacy_base, &patched_base)), Some(&mark));
+        assert_eq!(outcome.saves_copied, 2, "both .srm and .rtc copied");
+        assert!(outcome.states_copied >= 4, "auto, preview, slot 1 and earlier copied");
+
+        // Patched namespace now has every piece of progress.
+        assert_eq!(std::fs::read(&patched_srm).unwrap(), b"HACK_SRAM_V09");
+        assert_eq!(std::fs::read(&patched_rtc).unwrap(), b"HACK_RTC");
+        assert_eq!(crate::state_file::read(&patched_auto).unwrap(), b"HACK_AUTO_V09");
+        assert_eq!(std::fs::read(crate::slots::preview_path(&patched_auto)).unwrap(), b"AUTO_PNG");
+        assert_eq!(crate::state_file::read(&patched_slot1).unwrap(), b"HACK_SLOT1_V09");
+        assert_eq!(crate::state_file::read(&patched_earlier).unwrap(), b"HACK_EARLIER1");
+        assert_eq!(crate::frozen_phone::read_mark(&patched_base).as_ref(), Some(&mark));
+
+        // The hack's files left the Original's place (moved, nothing deleted): the Original starts from its own.
+        assert!(!orig_srm.exists() && !orig_rtc.exists(), "the Original never loads the hack's save");
+        assert!(crate::state_file::read(&legacy_auto).is_err(), "the Original never resumes the hack's moment");
+        assert!(crate::state_file::read(&legacy_slot1).is_err());
+
+        // Frozen check sees the migrated Continue moment for the patched game.
+        let g = crate::frozen::Game {
+            system: "snes".into(),
+            path: rom.clone(),
+            emulator: "pocket-core".into(),
+            core: "snes9x".into(),
+            mark: crate::frozen_phone::read_mark(&patched_base),
+            patches: patches.clone(),
+        };
+        assert!(crate::frozen::is_frozen(&g, &crate::frozen_phone::files(&patched_base)));
+
+        // Marker prevents double migration: deleting the migrated save does NOT re-copy from legacy.
+        std::fs::remove_file(&patched_srm).unwrap();
+        let second = migrate_legacy(&data, &rom, "snes9x", &patches, Some(&roms), Some((&legacy_base, &patched_base)), Some(&mark));
+        assert_eq!(second, MigrateOutcome::default(), "marker stops re-copying");
+        assert!(!patched_srm.exists(), "deleted patch save stays deleted");
+    }
+
+    #[test]
+    fn migration_skips_states_when_mark_belongs_to_original_and_never_copies_for_patches_subfolder() {
+        let d = scratch("migrate-guards");
+        let data = d.join("data");
+        let roms = d.join("roms/gba");
+        let states_dir = d.join("savestates/gba");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&roms).unwrap();
+        std::fs::create_dir_all(&states_dir).unwrap();
+
+        let rom = roms.join("Zelda.gba");
+        std::fs::write(&rom, b"GBA_ROM").unwrap();
+        let patch = roms.join("Zelda.ips");
+        std::fs::write(&patch, ips_of(&[ips_record(0, b"X")], None)).unwrap();
+        std::fs::write(roms.join("Zelda.srm"), b"ORIG_SAVE").unwrap();
+
+        let legacy_base = states_dir.join("Zelda");
+        crate::state_file::write(&crate::slots::auto_path(&legacy_base), b"ORIG_AUTO").unwrap();
+        // Mark proves the last run was unpatched Original (patches == Some(0)).
+        let orig_mark = crate::frozen::Mark::new_for_patches("pocket-core", "mgba", &rom, &[], None).unwrap();
+        let patched_base = crate::slots::apply_patch_key(legacy_base.clone(), &[patch.clone()]);
+        let out = migrate_legacy(&data, &rom, "mgba", &[patch.clone()], Some(&roms), Some((&legacy_base, &patched_base)), Some(&orig_mark));
+        assert_eq!(out, MigrateOutcome::default(), "proven Original mark prevents copying Original's save/state into a new patch");
+        assert!(!crate::slots::auto_path(&patched_base).exists());
+        assert!(!roms.join(format!("{}.srm", save_stem(&rom, &[patch]))).exists());
+
+        // Patches under patches/<stem>/ are a 0.10 layout and never trigger pre-0.10 migration.
+        let pdir = roms.join("patches/Zelda");
+        std::fs::create_dir_all(&pdir).unwrap();
+        let sub_patch = pdir.join("Redux.ips");
+        std::fs::write(&sub_patch, ips_of(&[ips_record(0, b"Y")], None)).unwrap();
+        let sub_base = crate::slots::apply_patch_key(legacy_base.clone(), &[sub_patch.clone()]);
+        let out2 = migrate_legacy(&data, &rom, "mgba", &[sub_patch.clone()], Some(&roms), Some((&legacy_base, &sub_base)), None);
+        assert_eq!(out2, MigrateOutcome::default());
+        assert!(!roms.join(format!("{}.srm", save_stem(&rom, &[sub_patch]))).exists());
+    }
+
+    /// A pre-0.10 fixture: `Game.sfc` with `Game.ips` beside it, a battery save in `save_dir` and an Auto state at
+    /// `legacy_base`. Returns (rom, patches).
+    fn legacy_fixture(roms: &Path, save_dir: &Path, legacy_base: &Path) -> (PathBuf, Vec<PathBuf>) {
+        for dir in [roms, save_dir, legacy_base.parent().unwrap()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let rom = roms.join("Game.sfc");
+        let patch = roms.join("Game.ips");
+        std::fs::write(&rom, b"SNES_BASE_ROM_09").unwrap();
+        std::fs::write(&patch, ips_of(&[ips_record(0, b"HACK")], None)).unwrap();
+        std::fs::write(save_dir.join("Game.srm"), b"HACK_SRAM_V09").unwrap();
+        crate::state_file::write(&crate::slots::auto_path(legacy_base), b"HACK_AUTO_V09").unwrap();
+        (rom, vec![patch])
+    }
+
+    #[test]
+    fn a_card_looking_at_the_rom_folder_never_closes_the_android_players_migration() {
+        let d = scratch("migrate-android-place");
+        let data = d.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let roms = d.join("roms/snes");
+        // The Android player's layout: saves in <player>/saves/<key>, states in <player>/states/<key>/<stem>.
+        let key = "0123456789abcdef";
+        let player = d.join("player");
+        let player_saves = player.join("saves").join(key);
+        let legacy_base = player.join("states").join(key).join("Game");
+        let (rom, patches) = legacy_fixture(&roms, &player_saves, &legacy_base);
+        std::fs::remove_file(roms.join("Game.srm")).ok();
+        let patched_base = crate::slots::apply_patch_key(legacy_base.clone(), &patches);
+        // The player's own mark beside the old states: this patch, this ROM, this core.
+        crate::frozen_phone::write_mark(&legacy_base, &crate::frozen::Mark::new_for_patches(crate::frozen_phone::EMULATOR, "snes9x", &rom, &patches, None).unwrap());
+
+        // The card (or the launch preparation) runs first, looking for battery saves beside the ROM, where Android has none.
+        let card = migrate_legacy(&data, &rom, "snes9x", &patches, Some(&roms), Some((&legacy_base, &patched_base)), None);
+        assert_eq!(card.saves_copied, 0, "nothing beside the ROM");
+        assert!(card.states_copied >= 1, "the state base is the player's, so the states come along");
+
+        // The player then starts the game with its real save folder: the old battery save still comes along.
+        let player_run = migrate_legacy(&data, &rom, "snes9x", &patches, Some(&player_saves), Some((&legacy_base, &patched_base)), None);
+        assert_eq!(player_run.saves_copied, 1, "the player's save folder is its own place, not closed by the card's look");
+        let patched_srm = player_saves.join(format!("{}.srm", save_stem(&rom, &patches)));
+        assert_eq!(std::fs::read(&patched_srm).unwrap(), b"HACK_SRAM_V09");
+        assert!(!player_saves.join("Game.srm").exists(), "the hack's save left the Original's place");
+
+        // The shared layout answers the player's folder for its state bases, also for a core's own namespace.
+        assert_eq!(android_player_save_dir(&legacy_base), Some(player_saves.clone()));
+        assert_eq!(android_player_save_dir(&crate::ds::state_base(&legacy_base, "dsperate")), Some(player_saves.clone()));
+        assert_eq!(android_player_save_dir(&d.join("savestates/snes/Game")), None, "a Linux state base is no player's");
+    }
+
+    #[test]
+    fn a_refused_copy_leaves_the_migration_open_for_the_next_start() {
+        let d = scratch("migrate-io-failure");
+        let data = d.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let roms = d.join("roms/snes");
+        let legacy_base = d.join("savestates/snes/Game");
+        let (rom, patches) = legacy_fixture(&roms, &roms, &legacy_base);
+        let mark = crate::frozen::Mark::new_for_patches("pocket-core", "snes9x", &rom, &patches, None).unwrap();
+        // The patched states' folder can't be made: a file is in the way.
+        let blocker = d.join("blocked");
+        std::fs::write(&blocker, b"file").unwrap();
+        let patched_base = crate::slots::apply_patch_key(blocker.join("snes/Game"), &patches);
+
+        let first = migrate_legacy(&data, &rom, "snes9x", &patches, None, Some((&legacy_base, &patched_base)), Some(&mark));
+        assert_eq!(first.states_copied, 0);
+        assert!(!crate::slots::auto_path(&patched_base).exists());
+
+        // The card works again: the next start takes the states over.
+        std::fs::remove_file(&blocker).unwrap();
+        let second = migrate_legacy(&data, &rom, "snes9x", &patches, None, Some((&legacy_base, &patched_base)), Some(&mark));
+        assert!(second.states_copied >= 1, "a failed copy must not close the migration");
+        assert_eq!(crate::state_file::read(&crate::slots::auto_path(&patched_base)).unwrap(), b"HACK_AUTO_V09");
+    }
+
+    #[test]
+    fn an_original_that_only_now_got_a_patch_keeps_its_save_and_the_hack_starts_fresh() {
+        let d = scratch("migrate-new-patch");
+        let data = d.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let roms = d.join("roms/snes");
+        let legacy_base = d.join("savestates/snes/Game");
+        let (rom, patches) = legacy_fixture(&roms, &roms, &legacy_base);
+        let patched_base = crate::slots::apply_patch_key(legacy_base.clone(), &patches);
+        let patched_srm = roms.join(format!("{}.srm", save_stem(&rom, &patches)));
+
+        // No mark says the old files came from this patch: the sole beside-ROM patch is no proof.
+        let none = migrate_legacy(&data, &rom, "snes9x", &patches, Some(&roms), Some((&legacy_base, &patched_base)), None);
+        assert_eq!(none, MigrateOutcome::default());
+        assert!(!patched_srm.exists(), "the original's long progress is not handed to the new hack");
+        assert!(!crate::slots::auto_path(&patched_base).exists());
+
+        // A mark from before patches were recorded, or one of another stack, proves nothing either.
+        for (tag, patches_seen) in [("unknown", None), ("other stack", Some(0x1234_5679u64))] {
+            let data = d.join(format!("data-{tag}"));
+            std::fs::create_dir_all(&data).unwrap();
+            let mut mark = crate::frozen::Mark::new_for_patches("pocket-core", "snes9x", &rom, &patches, None).unwrap();
+            mark.patches = patches_seen;
+            let out = migrate_legacy(&data, &rom, "snes9x", &patches, Some(&roms), Some((&legacy_base, &patched_base)), Some(&mark));
+            assert_eq!(out, MigrateOutcome::default(), "{tag}");
+            assert!(!patched_srm.exists(), "{tag}");
+        }
+
+        // The old files' own mark says Original: a recent-list mark claiming the patch does not overrule it.
+        let data = d.join("data-sidecar");
+        std::fs::create_dir_all(&data).unwrap();
+        crate::frozen_phone::write_mark(&legacy_base, &crate::frozen::Mark::new_for_patches("pocket-core", "snes9x", &rom, &[], None).unwrap());
+        let claims_patch = crate::frozen::Mark::new_for_patches("pocket-core", "snes9x", &rom, &patches, None).unwrap();
+        let out = migrate_legacy(&data, &rom, "snes9x", &patches, Some(&roms), Some((&legacy_base, &patched_base)), Some(&claims_patch));
+        assert_eq!(out, MigrateOutcome::default(), "the source's own mark decides");
+        assert!(!patched_srm.exists());
+        assert_eq!(std::fs::read(roms.join("Game.srm")).unwrap(), b"HACK_SRAM_V09", "the original save stays where it was");
+    }
+
+    #[test]
+    fn states_of_another_core_stay_behind_but_the_battery_save_comes_along() {
+        let d = scratch("migrate-other-core");
+        let data = d.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let roms = d.join("roms/snes");
+        let legacy_base = d.join("savestates/snes/Game");
+        let (rom, patches) = legacy_fixture(&roms, &roms, &legacy_base);
+        let patched_base = crate::slots::apply_patch_key(legacy_base.clone(), &patches);
+        let mark = crate::frozen::Mark::new_for_patches("pocket-core", "bsnes", &rom, &patches, None).unwrap();
+
+        let out = migrate_legacy(&data, &rom, "snes9x", &patches, Some(&roms), Some((&legacy_base, &patched_base)), Some(&mark));
+        assert_eq!(out.saves_copied, 1, "SRAM of this ROM and patch is the hack's, whatever core wrote it");
+        assert_eq!(out.states_copied, 0, "bsnes's moment is no snes9x moment");
+        assert!(!crate::slots::auto_path(&patched_base).exists());
+
+        // The core that made them still gets them at its own first start.
+        let own = migrate_legacy(&data, &rom, "bsnes", &patches, Some(&roms), Some((&legacy_base, &patched_base)), Some(&mark));
+        assert!(own.states_copied >= 1, "another core's look never closes this core's migration");
+        assert_eq!(crate::state_file::read(&crate::slots::auto_path(&patched_base)).unwrap(), b"HACK_AUTO_V09");
     }
 }

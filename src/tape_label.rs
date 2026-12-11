@@ -960,6 +960,7 @@ mod tests {
     /// A contact sheet of home-made labels beside the printed ones (`POCKETUI_TAPE_SHEET=<file.png>` writes it): fronts,
     /// spines, cartridges and discs of every kind of case.
     #[test]
+    #[ignore = "debug dump tool (set POCKETUI_TAPE_SHEET)"]
     fn contact_sheet() {
         use crate::media::{self, DiscKind, Game, Medium};
         let Some(out) = std::env::var_os("POCKETUI_TAPE_SHEET") else { return };

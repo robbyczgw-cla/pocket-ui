@@ -2841,4 +2841,47 @@ mod tests {
         let now = fresh.glyph(Face::Title, px, '젤').clone();
         assert_eq!((ahead.0.width, ahead.0.height, ahead.0.xmin, ahead.0.ymin, &ahead.1), (now.0.width, now.0.height, now.0.xmin, now.0.ymin, &now.1));
     }
+
+    /// On a 640x480 2:1 panel (`step = 2`), Retro Departure Mono body text (`Face::Body, 28`, e.g. the Home subline)
+    /// must visibly grow from Normal to Large while staying 100% crisp on whole screen pixels (no blurred grey edges).
+    #[test]
+    fn retro_departure_body_28_grows_crisp_from_normal_to_large_at_640x480() {
+        let _style = crate::font_style::for_this_thread(FontStyle::Retro, RetroLetters::Departure);
+        crate::scaled_layout::set_step((1280, 960), (640, 480));
+        let bg = 0x101010u32;
+        let fg = 0xf0f0f0u32;
+        let sample = "Game Boy Advance, 1 min ago, 7 min played";
+
+        let measure = |size: crate::type_scale::TextSize| -> (i32, usize) {
+            crate::type_scale::set(size);
+            let mut text = Text::new();
+            let mut buf = vec![0xff00_0000 | bg; 640 * 120];
+            let mut c = Canvas::screen(&mut buf, (640, 120), 2);
+            text.draw(&mut c, Face::Body, 28, 20, 120, fg, sample);
+            let (mut min_y, mut max_y, mut blurred) = (120i32, -1i32, 0usize);
+            for y in 0..120 {
+                for x in 0..640 {
+                    let p = buf[y * 640 + x] & 0x00ff_ffff;
+                    if p != bg {
+                        min_y = min_y.min(y as i32);
+                        max_y = max_y.max(y as i32);
+                        if p != fg {
+                            blurred += 1;
+                        }
+                    }
+                }
+            }
+            (max_y - min_y + 1, blurred)
+        };
+
+        let (normal_h, normal_blur) = measure(crate::type_scale::TextSize::Normal);
+        let (large_h, large_blur) = measure(crate::type_scale::TextSize::Large);
+        crate::type_scale::set(crate::type_scale::TextSize::Normal);
+        crate::scaled_layout::set_step((1240, 1080), (1240, 1080));
+
+        assert_eq!(normal_blur, 0, "Normal Departure Mono at 640x480 must stay crisp (0 blended pixels)");
+        assert_eq!(large_blur, 0, "Large Departure Mono at 640x480 must stay crisp (0 blended pixels)");
+        assert!(large_h > normal_h, "Large ({large_h} screen px) must grow over Normal ({normal_h} screen px) at 640x480");
+        assert!(large_h >= normal_h + 6, "Large ({large_h} px) should step cleanly above Normal ({normal_h} px)");
+    }
 }

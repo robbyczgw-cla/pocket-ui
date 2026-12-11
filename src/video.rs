@@ -61,10 +61,10 @@ pub use crate::video_settings::{FrameMode, Orientation, Placing, VideoSettings};
 
 /// What only pocket-core's side reads: the files (`options::GameSettings`), Kids Mode, the GBA colours' rule.
 impl VideoSettings {
-    /// Whether the picture gets the GBA screen's colours: LCD grid with LCD colours on, on the GBA, and the
+    /// Whether the picture gets the GBA screen's colours: LCD grid or SimpleTex with LCD colours on, on the GBA, and the
     /// emulator not correcting them already.
     pub fn lcd_colours(&self, system: &str) -> bool {
-        self.effect == Effect::Grid && self.lcd_colour && !self.core_colour && crate::options::applies("lcd_colour", system)
+        self.effect.supports_lcd_colour() && self.lcd_colour && !self.core_colour && crate::options::applies("lcd_colour", system)
     }
 
     /// Reads the console's settings, or the game's own file when it has one (see `options.rs`).
@@ -1003,7 +1003,10 @@ mod tests {
             m.insert(k.to_string(), v.to_string());
         }
         assert_eq!(VideoSettings::from_values(&m), VideoSettings::default());
-        assert_eq!((Scaling::parse("aspect"), Scaling::parse("fullscreen"), Sharpness::parse("soft"), Effect::parse("grid"), Effect::parse("scanlines")), (Scaling::Aspect, Scaling::Fullscreen, Sharpness::Soft, Effect::Grid, Effect::Scanlines));
+        assert_eq!(
+            (Scaling::parse("aspect"), Scaling::parse("fullscreen"), Sharpness::parse("soft"), Effect::parse("grid"), Effect::parse("scanlines"), Effect::parse("trinitron")),
+            (Scaling::Aspect, Scaling::Fullscreen, Sharpness::Soft, Effect::Grid, Effect::Scanlines, Effect::Trinitron)
+        );
     }
 
     #[test]

@@ -44,10 +44,10 @@ impl Group {
             .filter(|s| s.key != crate::render_scale::KEY || values.and_then(|v| v.core.as_deref()).is_none_or(crate::render_scale::row_for_core))
             .filter(|s| match s.shown_when {
                 None => true,
-                Some((key, value)) => {
+                Some((key, _)) => {
                     let parent = setting(key).expect("shown_when names a setting");
                     let i = values.map_or(parent.default, |v| v.index(parent));
-                    parent.choices[i].value == value || values.is_some_and(|v| lcd_colours_under_custom(s, v))
+                    sub_choice_shown(s, parent.choices[i].value, values.map(|v| v.value_of("effect")))
                 }
             })
             .collect()
@@ -88,11 +88,6 @@ impl Group {
 /// so with no values (no console known) it is not counted or shown.
 fn without_console(s: &Setting, values: Option<&GameSettings>) -> bool {
     values.is_some() || (s.key != crate::render_scale::KEY && s.key != crate::mode7_hd::KEY && s.key != crate::dc_widescreen::KEY)
-}
-
-/// LCD colours also show under Look = Custom while Effect is the LCD grid (the GBA's), not only under the LCD grid Look.
-fn lcd_colours_under_custom(s: &Setting, v: &GameSettings) -> bool {
-    s.key == "lcd_colour" && v.look() == look::Look::Custom && v.value_of("effect") == "grid"
 }
 
 /// What the row says about its current value: the Look's and the Custom rows' value explanation, else the row's own `desc`.
@@ -299,8 +294,8 @@ impl GameSettings {
             };
             self.custom_open = false;
             let mut changed = vec![("sharpness", sharpness.to_string()), ("effect", effect.to_string())];
-            // Choosing the GBA's LCD grid takes its screen's colours too; they can be turned off after, the Look stays.
-            if effect == "grid" && applies("lcd_colour", &self.system) {
+            // Choosing a GBA handheld LCD look (LCD grid or SimpleTex) takes its screen's colours too; they can be turned off after, the Look stays.
+            if matches!(effect, "grid" | "simpletex") && applies("lcd_colour", &self.system) {
                 changed.push(("lcd_colour", "on".to_string()));
             }
             for (k, v) in &changed {
@@ -417,7 +412,7 @@ mod tests {
             }
         }
         let v = crate::video::VideoSettings::from_values(&read);
-        let lcd = v.lcd_colour && v.effect == crate::video::Effect::Grid && system == "gba";
+        let lcd = v.lcd_colour && v.effect.supports_lcd_colour() && system == "gba";
         let frame = match v.frame {
             crate::video::FrameMode::None | crate::video::FrameMode::Ambient => None,
             crate::video::FrameMode::Auto => Some(crate::bezel::style_for(system)),
@@ -438,6 +433,8 @@ mod tests {
         // Whatever Linux adds later is out until the player draws it.
         let shown: Vec<&str> = keys.iter().copied().filter(|k| applies_in(k, "gba", true)).collect();
         assert_eq!(shown, ["scaling", "look", "lcd_colour", "frame", "frame_colour", "frame_tv", "frame_brick", "frame_pocket", "frame_clamshell"]);
+        let shown_gb: Vec<&str> = keys.iter().copied().filter(|k| applies_in(k, "gb", true)).collect();
+        assert!(shown_gb.contains(&"frame_gb"), "Game Boy offers Game Boy model on Android: {shown_gb:?}");
     }
 
     /// Every value Android's handheld view offers for a picture row changes what its player draws, and no two values draw the same.
@@ -492,7 +489,7 @@ mod tests {
         }
         let offers = ANDROID_VALUES.iter().find(|(k, _)| *k == LOOK).unwrap().1;
         for sharpness in ["sharp", "crisp", "soft"] {
-            for effect in ["none", "grid", "scanlines", "crt", "softglow", "smooth"] {
+            for effect in ["none", "grid", "simpletex", "scanlines", "crt", "softglow", "smooth"] {
                 let look = android_look(sharpness, effect);
                 assert!(offers.contains(&look.value()), "{sharpness}/{effect} reads as the Look {}, which Android does not offer", look.value());
                 // A pair that is a Look reads as that Look (Sharp and Crisp count the same, as on Linux: `look::derive`).
@@ -744,7 +741,7 @@ mod tests {
         let values: Vec<&str> = frame.choices.iter().map(|c| c.value).collect();
         assert_eq!(
             values,
-            ["none", "auto", "console", "picture-first", "ambient", "brick", "pocket", "shell", "wide", "clamshell", "twin", "gloss", "crt", "studio", "portable-tv", "woodgrain", "arcade", "glow"]
+            ["none", "auto", "console", "ambient", "brick", "pocket", "shell", "wide", "clamshell", "twin", "gloss", "crt", "studio", "portable-tv", "woodgrain", "arcade", "glow"]
         );
         // Every value means a frame to pocket-core, and every finish is one its frame knows.
         for v in &values {
@@ -847,14 +844,16 @@ mod tests {
                 (_, "smooth") => "smooth",
                 (_, "softglow") => "bloom",
                 (_, "grid") if crate::look::kind(sys) == crate::look::Kind::Handheld => "lcd",
+                (_, "simpletex") if crate::look::kind(sys) == crate::look::Kind::Handheld => "simpletex",
                 (_, "scanlines") if crate::look::kind(sys) == crate::look::Kind::Tv => "scanlines",
                 (_, "crt") if crate::look::kind(sys) == crate::look::Kind::Tv => "oldtv",
+                (_, "trinitron") if crate::look::kind(sys) == crate::look::Kind::Tv => "trinitron",
                 _ => "custom",
             }
         };
         for sys in ["gb", "gba", "nds", "snes", "psx"] {
             for sharpness in ["sharp", "crisp", "soft"] {
-                for effect in ["none", "grid", "scanlines", "crt", "softglow", "smooth"] {
+                for effect in ["none", "grid", "simpletex", "scanlines", "crt", "trinitron", "softglow", "smooth"] {
                     std::fs::write(dir.join(format!("game-settings/{sys}.json")), format!(r#"{{"sharpness": "{sharpness}", "effect": "{effect}"}}"#)).unwrap();
                     let mut s = GameSettings::load(&dir, sys, Path::new("x.rom"));
                     let before = s.effective();
@@ -894,9 +893,9 @@ mod tests {
         let dir = TestDir::new("look-step");
         let look = setting(LOOK).unwrap();
         let mut s = GameSettings::load(&dir, "snes", Path::new("x.sfc"));
-        // Right from Clean: Smooth, Soft, Bloom, (LCD grid is a handheld's, left out), Scanlines, Old TV, Custom.
+        // Right from Clean: Smooth, Soft, Bloom, (handheld looks left out), Scanlines, Old TV, Trinitron, Custom.
         let mut walk = Vec::new();
-        for _ in 0..7 {
+        for _ in 0..8 {
             let changed = s.step(look, 1);
             walk.push((look_of(&s), changed.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ")));
         }
@@ -908,6 +907,7 @@ mod tests {
                 ("bloom", "sharpness=crisp effect=softglow".into()),
                 ("scanlines", "sharpness=crisp effect=scanlines".into()),
                 ("oldtv", "sharpness=crisp effect=crt".into()),
+                ("trinitron", "sharpness=crisp effect=trinitron".into()),
                 ("custom", String::new()),
                 ("clean", "sharpness=crisp effect=none".into()),
             ]
@@ -916,14 +916,16 @@ mod tests {
         // Custom: nothing is written, the picture stays as it is, the rows open.
         let mut s = GameSettings::load(&dir, "snes", Path::new("y.sfc"));
         s.values.insert("sharpness".into(), "crisp".into());
-        s.values.insert("effect".into(), "crt".into());
+        s.values.insert("effect".into(), "trinitron".into());
         let before = s.values.clone();
-        assert_eq!(look_of(&s), "oldtv");
-        assert!(s.step(look, 1).is_empty(), "Old TV → Custom");
+        assert_eq!(look_of(&s), "trinitron");
+        assert!(s.step(look, 1).is_empty(), "Trinitron → Custom");
         assert_eq!((look_of(&s), &s.values), ("custom", &before), "writes nothing, the old look's values stay");
         assert_eq!(visible_keys(&s), ["scaling", "look", "sharpness", "effect", "frame", "orientation"]);
         // Edited to match a look, it stays Custom while the page is open: no row folds away under the cursor.
         let (sharpness, effect) = (setting("sharpness").unwrap(), setting("effect").unwrap());
+        s.step(effect, -1);
+        s.step(effect, -1);
         s.step(effect, -1);
         s.step(effect, -1);
         s.step(effect, -1);
@@ -958,11 +960,22 @@ mod tests {
         assert_eq!(gb.value_of(LOOK), "lcd");
         assert!(changed.iter().all(|(k, _)| *k != "lcd_colour"));
         assert!(!visible_keys(&gb).contains(&"lcd_colour"));
-        // Custom with the grid shows the row too, beside Sharpness and Effect.
+        // Custom with either handheld LCD effect shows the row too, beside Sharpness and Effect.
         let mut custom = GameSettings::load(&dir, "gba", Path::new("c.gba"));
         custom.values.insert("effect".into(), "grid".into());
         custom.values.insert("sharpness".into(), "soft".into());
         assert_eq!(visible_keys(&custom), ["scaling", "look", "sharpness", "effect", "lcd_colour", "frame", "orientation"]);
+        custom.values.insert("effect".into(), "simpletex".into());
+        assert_eq!(visible_keys(&custom), ["scaling", "look", "sharpness", "effect", "lcd_colour", "frame", "orientation"]);
+        // Next step from LCD grid on GBA is SimpleTex: crisp + simpletex + lcd_colour on, and toggling lcd_colour keeps SimpleTex.
+        let step_st = gba.step(look, 1);
+        assert_eq!(gba.value_of(LOOK), "simpletex");
+        assert_eq!(step_st.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>(), ["sharpness=crisp", "effect=simpletex", "lcd_colour=on"]);
+        assert_eq!(visible_keys(&gba), ["scaling", "look", "lcd_colour", "frame", "orientation"]);
+        assert!(describe(look, Some(&gba)).ends_with("in the GBA screen's colours."));
+        gba.values.insert("lcd_colour".into(), "off".into());
+        assert_eq!(gba.value_of(LOOK), "simpletex");
+        assert_eq!(describe(look, Some(&gba)), "Bright LCD texture and fine pixel grid, sharp at any scale.");
     }
 
     /// A game's file replaces the console's whole (no key-by-key fallback): the Look follows the file that is used.
@@ -987,7 +1000,7 @@ mod tests {
         let (sharpness, effect) = (setting("sharpness").unwrap(), setting("effect").unwrap());
         s.values.insert("sharpness".into(), "crisp".into());
         assert_eq!(describe(sharpness, Some(&s)), "Even pixels at any scale; matches Sharp at Integer scaling.");
-        for _ in 0..4 {
+        for _ in 0..6 {
             s.step(effect, 1);
         }
         assert_eq!(s.value_of("effect"), "softglow");
@@ -1000,7 +1013,7 @@ mod tests {
         }
         // Names of the Custom rows, and the labels the player reads (the shader's words are the saved strings).
         let labels: Vec<_> = effect.choices.iter().map(|c| c.label).collect();
-        assert_eq!(labels, ["None", "LCD grid", "Scanlines", "Old TV", "Bloom", "Smooth"]);
+        assert_eq!(labels, ["None", "LCD grid", "SimpleTex", "Scanlines", "Old TV", "Trinitron", "Bloom", "Smooth"]);
         assert_eq!(setting(LOOK).unwrap().choices.iter().map(|c| c.value).collect::<Vec<_>>(), look::ALL.iter().map(|l| l.value()).collect::<Vec<_>>());
         assert!(indented(sharpness) && indented(effect) && !indented(setting(LOOK).unwrap()) && !indented(setting("frame_colour").unwrap()));
         let picture = GROUPS.iter().find(|g| g.name == "Picture").unwrap();

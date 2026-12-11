@@ -114,10 +114,12 @@ states; save in-game or via START → Save (shared with standalone ScummVM).
 
 **PICO-8 and TIC-80:** `.p8`/`.p8.png` and `.tic` carts. On PICO-8, A = X and B = O; on TIC-80, touch acts as mouse.
 Neither core supports reliable save states (Quit saves no moment, though in-game high scores and cartdata save
-normally). Drop official Linux PICO-8 (`pico8_64`) into `roms/pico-8/aarch64` (or `roms/pico-8`) to run native PICO-8
-(pause menu shows Continue, Options, Quit) and unlock ROCKNIX's built-in "Splore" browser. An empty `aarch64` folder
-next to `pico8_64` in `roms/pico-8` is removed at the start, so the program one level up is found. Without the official
-player, carts play with FAKE-08 (RetroArch's FAKE-08 for a cart pocket-core can't launch), and the start says so.
+normally). To run native PICO-8 on pocket-ui OS, copy `pico8_64` and `pico8.dat` from the official Raspberry Pi
+download into `roms/pico-8/aarch64` (or `roms/pico-8`). That also unlocks **Splore**, PICO-8's built-in game browser:
+the system places an empty `Splore.png` in `roms/pico-8` (and empty `Splore.p8` or `zzzsplore.p8` trigger files work as
+well) to open Splore directly. An empty `aarch64` folder next to `pico8_64` in `roms/pico-8` is removed at start so
+the binary one level up is found. Without the official program, Splore stays hidden and your carts play with FAKE-08
+(pause menu shows Continue, Options, Quit; RetroArch's FAKE-08 for a cart pocket-core can't launch), and the start says so.
 
 Pause menu on pocket-core: Continue, Save, Load, Options and Save & quit (plus Achievements when signed in; START opens
 Quick settings; ScummVM, PICO-8 and TIC-80 show Quit since they lack save states). See [The pause menu](pause-menu.md).
@@ -238,6 +240,13 @@ boards, SuperGrafx CD and fallback titles.
 
 See [Arcade games](arcade.md) for matching arcade ROMsets and BIOS ZIPs, and
 [Patches, translations and MSU-1](patches-msu1.md) for `.ips`/`.bps`/`.ups` patches and SNES MSU-1 packs.
+
+### NEC PC-98
+
+PC-98 games go in `roms/pc98`. Folders named `pc-98`, `pc9801` or `nec-pc98` from other cards are read too. They play in
+RetroArch's Neko Project II Kai from floppy disk images (`.d88`, `.fdi`, `.hdm`, `.fdd` and more) or hard disk images
+(`.hdi`, `.nhd`). The emulator wants its BIOS files (`bios.rom`, `itf.rom`, `sound.rom` and `font.bmp` for text) in
+`roms/bios/np2kai`. When a game starts, its 5.25-inch floppy disk goes in, and box art downloads find the games under PC-98.
 
 ### Phone games (J2ME)
 

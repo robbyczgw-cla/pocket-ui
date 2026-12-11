@@ -81,6 +81,11 @@ impl Md5 {
         }
         out
     }
+
+    /// The digest as RomM writes it: 32 small hex letters.
+    pub fn finish_hex(self) -> String {
+        self.finish().iter().map(|b| format!("{b:02x}")).collect()
+    }
 }
 
 /// The digest of `data`.
@@ -103,12 +108,14 @@ pub fn file_hex(path: &std::path::Path) -> std::io::Result<String> {
         }
         m.update(&buf[..n]);
     }
-    Ok(m.finish().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(m.finish_hex())
 }
 
 /// The digest as RomM writes it: 32 small hex letters.
 pub fn hex(data: &[u8]) -> String {
-    digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    let mut m = Md5::default();
+    m.update(data);
+    m.finish_hex()
 }
 
 #[cfg(test)]

@@ -85,7 +85,8 @@ pub fn lookup(transport: &dyn Transport, data_dir: &Path, account: &Account, sys
     let (hash, game_id) = match known.as_ref().filter(|s| !s.hash.is_empty() && s.game_id != 0) {
         Some(s) => (s.hash.clone(), s.game_id),
         None => {
-            let hash = super::hash_rom(console, rom)?;
+            let patches = crate::softpatch::active_patches(data_dir, rom);
+            let hash = super::hash_rom_with_patches(console, rom, &patches)?;
             (hash.clone(), api::resolve_hash(transport, &hash).ok()?)
         }
     };

@@ -7,27 +7,47 @@ pocket-ui never includes games or patches; you supply your own ROM and a patch b
 
 There are two ways to play patched games; Way 1 is effortless.
 
-## Way 1: put the patch next to the game
+## Way 1: soft-patch on your Pocket (recommended)
 
-pocket-ui's own player (pocket-core) soft-patches games on the fly at launch, just like RetroArch. Drop the patch **into
-the same folder with the exact same filename** as your ROM:
+pocket-ui's own player (pocket-core) soft-patches games on the fly at launch, leaving your original ROM file untouched on the SD card. You can keep one or several patches for the same base ROM, switch freely between the original and any patch, and keep every edition's saves completely separate.
+
+### Drop a patch from your phone or computer (no PC tool needed)
+
+Open the [Web companion](web-companion.md) and go to **Upload → Patches & fan translations**:
+
+1. Drop an `.ips`, `.bps` or `.ups` file.
+2. For `.bps` and `.ups` files, pocket-ui reads the expected base ROM checksum and finds the matching game in your library automatically.
+3. For `.ips` files (or if no automatic match is found), pick the console and target game from the list.
+4. Click **Install patch**. pocket-ui first tries the patch on that game. A patch made for another version of the game is turned away right there, and a patch you already had stays as it was. A patch that fits is saved cleanly under `patches/<Game Name>/` and activated right away.
+
+### Or copy patch files onto the SD card yourself
+
+You can place patches in either of two places:
+
+- **Multiple named patches (recommended):** create `patches/<Game Name>/` inside the console's ROM folder and drop as many patches as you like inside it:
+
+```
+roms/snes/Super Mario World (USA).sfc
+roms/snes/patches/Super Mario World (USA)/Kaizo Mario.bps
+roms/snes/patches/Super Mario World (USA)/German Translation.ips
+```
+
+- **Classic beside-ROM layout:** drop the patch into the same folder with the exact same filename as your ROM:
 
 ```
 roms/snes/Game Name.sfc
 roms/snes/Game Name.ips
 ```
 
-Launch the game normally. Your original ROM on the SD card stays untouched; the patch applies cleanly in memory every
-time you play.
+Launch the game normally. Your original ROM stays untouched; the active patch applies cleanly in memory every time you play.
 
-- Supports `.ips`, `.bps` and `.ups`. If multiple formats share the same name, priority order is `.ips` → `.bps` →
-  `.ups`.
-- Stack multiple patches using `Game Name.ips`, `Game Name.ips1`, `Game Name.ips2`, etc., applied in order (no gaps in
-  numbering, or later files are skipped).
-- Works with `.zip` ROMs too: match the archive name (`Game Name.zip` + `Game Name.ips`).
-- Patch files stay hidden from your shelf automatically.
-- The game card lists **Patch: Game Name.ips** under "Your game", and [Pixel Path](pause-menu.md) displays
-  **Patched: Game Name.ips** at the emulator stage.
+- Supports `.ips`, `.bps` and `.ups`. If multiple formats share the same beside-ROM name, priority order is `.ips` → `.bps` → `.ups`.
+- Stack multiple patches using `Game Name.ips`, `Game Name.ips1`, `Game Name.ips2`, etc., applied in order (no gaps in numbering, or later files are skipped).
+- Works with `.zip` ROMs too: match the archive name (`Game Name.zip` + `Game Name.ips` or `patches/Game Name/`).
+- Patch files and `patches/` folders stay hidden from your shelf automatically.
+- **Switching between Original and patches:** open the game card (or press **X → More → Patch** on the box) and choose **Patch** to pick between **Original (unpatched)** and any installed patch.
+- **Fan Edition artwork:** patched games without a custom cover carry a subtle **Fan Edition** collector's band on the case and game card so they stand out cleanly on the shelf. Adding a custom cover replaces the band with your own art.
+- The game card lists **Patch: …** under "Your game", and [Pixel Path](pause-menu.md) displays **Patched: …** at the emulator stage.
 
 ### If the patch does not fit
 
@@ -50,16 +70,14 @@ patch sits beside one, pocket-ui stops and tells you. Patch those permanently on
 
 ### Saves and achievements
 
-- Save states are tied to the exact patched build. Adding, updating or removing a patch starts the game fresh, keeping
-  your previous moment under Pause menu → Load until your next Quit. Patches are tracked by name, size and timestamp.
-- In-game saves follow the ROM filename, just like RetroArch, meaning a soft-patched game and its unpatched original
-  share **one save file**. Want separate saves? Pre-patch on a computer with a unique filename (Way 2).
-- [Achievements](achievements.md) check the patched ROM hash, matching RetroArch. Some translations and hacks have their
-  own RetroAchievements sets; otherwise no achievements trigger while the patch is active.
+- **Isolated saves, save states and Continue per patch:** every soft patch runs under its own deterministic key (`<Game Name>.patch-<id>`). In-game battery saves (`.srm`/`.rtc`), all 8 save slots, Continue where you quit, Earlier states and Older saves stay completely separate from the unmodified original and from other patches of the same base ROM. Switching back to **Original (unpatched)** returns to your original save and Continue moment untouched.
+- **Each patch keeps its save by what it holds:** the save key comes from the patch file's contents, so renaming a patch, moving it between `patches/<Game Name>/` and beside the ROM, or copying it to another card keeps its save. A different patch (also a newer version of the same hack) gets its own fresh save; the older version's save stays on your card.
+- **Upgrading from an older pocket-ui:** existing unpatched saves stay untouched where they always were (`Game Name.srm`). If you previously played a beside-ROM soft patch on an older version, pocket-ui moves your existing `.srm`/`.rtc` save and matching save states, Continue moment and Earlier states into the new isolated patch slot the first time you open or start that game, whichever edition you pick. Nothing is deleted, and **Original (unpatched)** then starts from its own save instead of loading the patch's. It does this when your last session on the older version shows that you played that very patch on that game (save states also need the same emulator core). If the patch already has a newer save of its own, the older one is kept beside it as `<save>.older`. A game you played unpatched and only now gave a patch keeps its save with **Original (unpatched)**, and the patch starts fresh.
+- [Achievements](achievements.md) check the active patched ROM hash (or the original hash when **Original (unpatched)** is selected). Some translations and hacks have their own RetroAchievements sets; otherwise no achievements trigger while the patch is active.
 
 ## Way 2: patch on a computer, once
 
-Best for disc games, keeping patched saves separate from the original, or playing in standalone emulators:
+Best for disc games or playing in standalone emulators:
 
 1. Patch your original ROM on a PC using a free tool like Floating IPS or the browser-based ROM Patcher JS (runs locally
    in your browser). Select your ROM and patch file to save a new patched ROM.

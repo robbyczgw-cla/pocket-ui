@@ -10,8 +10,8 @@ sound, Controls, Playing, Games, System, Help & tools; see [Open Settings](setti
 sits along the top: press Up from the first row to jump into it, switch categories with Left/Right, and drop back in
 with Down.
 
-Connections holds Wi-Fi, Bluetooth and Pocket Sync where supported; network services (Tailscale, Remote access (SSH),
-Sync, Web companion and PC streaming) and other power-user options live under Settings → System →
+Connections holds Wi-Fi, Bluetooth and network services (Web companion, Remote access (SSH), Tailscale, Syncthing and PC
+streaming) where supported (hidden on Android); overlays, hardware tools and other power-user options live under Settings → System →
 [Advanced](settings-system.md#advanced). Select with Up/Down, open with A, return with B.
 
 | Button | What it does |

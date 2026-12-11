@@ -107,6 +107,9 @@ TARGETS = [
     ("darkos-a10mini", "darkos", "RK3326", "1 GB"),
     ("darkos-r36s", "darkos", "RK3326", "1 GB"),
     ("darkos-rgb10", "darkos", "RK3326", "1 GB"),
+    ("darkos-r36splus", "darkos", "RK3326", "1 GB"),
+    ("darkos-r36max", "darkos", "RK3326", "1 GB"),
+    ("darkos-r36ultra", "darkos", "RK3326", "1 GB"),
     # Per-family unknown-model fallbacks
     ("rocknix-other", "rocknix", "unknown", "unknown"),
     ("brick-other", "brick", "A133P", "unknown"),

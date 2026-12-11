@@ -9,6 +9,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Game rumble in the player (Options › Speed, rumble, fan › Rumble), as on Linux. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- A dual-screen handheld: the shelf takes the pad back when a window on the lower display took it (SecondDisplay.reclaim,
+         ActivityManager.moveTaskToFront). Granted at install, no dialog. -->
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <queries>
         <package android:name="com.retroarch"/><package android:name="com.retroarch.aarch64"/><package android:name="com.retroarch.ra32"/>
@@ -18,6 +21,7 @@
         <package android:name="org.azahar_emu.azahar"/>
         <package android:name="com.armsx2"/><package android:name="come.nanodata.armsx2"/><package android:name="com.armsx2.nightly"/>
         <package android:name="xyz.nethersx2.android"/><package android:name="xyz.aethersx2.tturnip"/><package android:name="xyz.aethersx2.cturnip"/><package android:name="io.github.azaharplus.android"/><package android:name="com.rfandango.haku_x"/><package android:name="info.cemu.cemu"/><package android:name="info.cemu.Cemu"/>
+        <package android:name="me.magnum.melondualds"/><package android:name="me.magnum.melondualds.nightly"/><package android:name="me.magnum.melondualds.playstore"/>
         <!-- Android extras (docs/ANDROID-EXTRAS.md): Shizuku, and DraStic's name for the pause menu over it. -->
         <package android:name="moe.shizuku.privileged.api"/><package android:name="com.dsemu.drastic"/>
         <!-- The drawer under the shelf: every app with a start icon, as a home screen shows them. No QUERY_ALL_PACKAGES. -->

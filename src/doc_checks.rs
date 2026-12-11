@@ -296,9 +296,11 @@ fn every_cozy_extra_is_described_with_its_start() {
     code.push(super::app_cozy_extras::LIVED_IN_NAME);
     code.push(super::app_cozy_extras::GBA_MODEL_NAME);
     code.extend(pocket_ui::region_pairs::rows().map(|p| p.row));
-    assert_eq!(doc, code, "docs/user/settings.md, \"Cozy extras\": every switch, Lived-in shelf, the GBA model selector and the console names, in page order");
+    code.push(super::app_cozy_extras::TV_PLAYED_NAME);
+    assert_eq!(doc, code, "docs/user/settings.md, \"Cozy extras\": every switch, Lived-in shelf, the GBA model selector, the console names and Played games on TV, in page order");
     // A console name starts as the one outside America (`region_pairs::Pair::names`' first), the American one said beside it.
-    for (r, p) in rows[extras + 2..].iter().zip(pocket_ui::region_pairs::rows()) {
+    let pairs = pocket_ui::region_pairs::rows().count();
+    for (r, p) in rows[extras + 2..extras + 2 + pairs].iter().zip(pocket_ui::region_pairs::rows()) {
         assert!(r[2].starts_with(p.names[0].label), "Cozy extras: {}'s start is {}", p.row, p.names[0].label);
         let american = p.names[p.american].label;
         assert!(p.american == 0 || r[2].contains(&format!("{american} in English with an American time zone")), "Cozy extras: {}'s American start", p.row);
@@ -310,6 +312,7 @@ fn every_cozy_extra_is_described_with_its_start() {
     }
     assert_eq!(rows[extras][2], "Off", "Cozy extras: Lived-in shelf starts Off");
     assert_eq!(rows[extras + 1][2], pocket_ui::system_art::GbaModel::default().label(), "Cozy extras: the GBA selector starts with the classic model");
+    assert_eq!(rows[extras + 2 + pairs][2], pocket_ui::look_settings::TvPlayed::default().label(), "Cozy extras: Played games on TV starts on Where you left off");
 }
 
 #[test]
@@ -479,10 +482,10 @@ fn the_pause_menu_table_matches_the_menu_of_each_emulator() {
     use super::MainItem::{self, *};
     use pocket_ui::quit::Saver;
     // Every row of the menu. A new one has to be added here (the match stops compiling) and to the guide.
-    let all = [Continue, Save, Load, Earlier, Disc, Options, Achievements, Zoom, PixelPath, Players, Shelf, Quit];
+    let all = [Continue, Save, Load, Earlier, Disc, Options, Table, Achievements, Zoom, PixelPath, Players, Shelf, Quit];
     for item in all {
         match item {
-            Continue | Save | Load | Earlier | Disc | Options | Achievements | Zoom | PixelPath | Players | Shelf | Quit => {}
+            Continue | Save | Load | Earlier | Disc | Options | Table | Achievements | Zoom | PixelPath | Players | Shelf | Quit => {}
         }
     }
     let md = read("docs/user/pause-menu.md");
@@ -640,6 +643,21 @@ fn the_tour_table_lists_every_switch_card_and_what_the_profiles_do() {
     assert_eq!(got, want, "docs/user/tour.md: one row per switch card of features::FEATURES, in order: | **Title** | The shelf | Enthusiast | … |");
     for f in available().map(|(_, f)| f).filter(|f| f.switch.is_none() && f.values.is_none()) {
         assert!(tour.contains(&format!("**{}**", f.title)), "docs/user/tour.md: the card **{}** (no switch)", f.title);
+    }
+}
+
+#[test]
+fn every_minor_release_in_changelog_has_update_tour_entries() {
+    pocket_ui::features::check_release_has_tour(env!("CARGO_PKG_VERSION"))
+        .unwrap_or_else(|e| panic!("CARGO_PKG_VERSION: {e}"));
+    let changelog = read("CHANGELOG.md");
+    for line in changelog.lines() {
+        let Some(rest) = line.strip_prefix("## [") else { continue };
+        let Some(ver) = rest.split(']').next() else { continue };
+        if ver.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            pocket_ui::features::check_release_has_tour(ver)
+                .unwrap_or_else(|e| panic!("CHANGELOG.md section [{ver}]: {e}"));
+        }
     }
 }
 
@@ -1008,9 +1026,9 @@ fn settings_path_problems(line: &str, next: &str, word: &str, cats: &[(String, V
         if before.chars().next_back().is_some_and(|c| c.is_alphanumeric() && !(word_cjk && is_cjk_or_hangul(c))) {
             continue;
         }
-        // In Japanese/Chinese, Quick settings ("クイック設定", "快捷设置") and Advanced ("詳細設定") end with the word
-        // for Settings: skip matches inside those compounds.
-        if word_cjk && ["クイック", "詳細", "快捷"].iter().any(|p| before.ends_with(p)) {
+        // In Japanese/Chinese/Korean, Quick settings ("クイック設定", "快捷设置", "빠른 설정") and Advanced ("詳細設定")
+        // end with the word for Settings: skip matches inside those compounds.
+        if word_cjk && ["クイック", "詳細", "快捷", "빠른 "].iter().any(|p| before.ends_with(p)) {
             continue;
         }
         // Android's own OS settings ("Developer options (Settings › About handheld › ...") and Mobile view's Settings

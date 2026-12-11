@@ -62,6 +62,7 @@ pub fn playlist(system: &str) -> Option<&'static str> {
         "vic20" => "Commodore - VIC-20",
         "msx" => "Microsoft - MSX",
         "msx2" => "Microsoft - MSX2",
+        "pc-9800" | "pc98" => "NEC - PC-98",
         "3do" => "The 3DO Company - 3DO",
         "atarijaguar" | "jaguar" => "Atari - Jaguar",
         "atari5200" => "Atari - 5200",
@@ -784,6 +785,9 @@ mod tests {
         assert_eq!(playlist("wii"), Some("Nintendo - Wii"));
         assert_eq!(playlist("neogeo"), Some("SNK - Neo Geo"));
         assert_eq!(playlist("zxspectrum"), Some("Sinclair - ZX Spectrum"));
+        // NEC PC-98 by ROCKNIX's id and by dArkOS's: libretro's "NEC - PC-98" collection.
+        assert_eq!(playlist("pc-9800"), Some("NEC - PC-98"));
+        assert_eq!(playlist("pc98"), Some("NEC - PC-98"));
         assert_eq!(playlist("pico-8"), None);
     }
 

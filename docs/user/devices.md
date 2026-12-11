@@ -23,7 +23,7 @@ reports are welcome. pocket-ui is still in alpha on every handheld, so back up y
 | Android handhelds | Android app | | [pocket-ui for Android](device-android.md) |
 
 **Not on the list?** Any Android handheld running Android 8 or newer can run the app. Already using dArkOS on a 640×480
-screen? Try the pocket-ui beta for dArkOS ([R36S and R36XX](device-r36s.md#pocket-ui-beta-for-darkos)). The original
+or 720×720 screen? Try the pocket-ui beta for dArkOS ([R36S and R36XX](device-r36s.md#pocket-ui-beta-for-darkos)). The original
 RG35XX (2023, without "Plus" or "2024" on the back) and the TrimUI Smart Pro S are not supported. For anything else,
 request your handheld on [GitHub](https://github.com/robbyczgw-cla/pocket-ui/issues) or ask in #help on
 [Discord](https://discord.gg/sDqUV4M49g).

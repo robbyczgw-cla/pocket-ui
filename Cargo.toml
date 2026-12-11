@@ -1,14 +1,10 @@
 [package]
 name = "pocket-ui"
-version = "0.9.1"
+version = "0.10.0"
 edition = "2021"
 authors = ["Robby Czesany"]
 license = "GPL-2.0-or-later"
 description = "Controller-first game frontend for the Retroid Pocket Mini V2 on ROCKNIX"
-
-[[bin]]
-name = "hello-pad"
-path = "src/bin/hello_pad.rs"
 
 [[bin]]
 name = "pocket-ui"

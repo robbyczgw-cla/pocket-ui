@@ -38,11 +38,19 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-# Only families whose images this project builds; the name goes into file names and into DEVICE= of ROCKNIX's tools.
-case $FAMILY in SM8250 | H700 | SM8550) ;; *) echo "unsupported --device '$FAMILY' (SM8250, H700 or SM8550)" >&2; exit 2 ;; esac
+# Only families whose images this project builds; the name goes into file names and into DEVICE= of ROCKNIX/AURKNIX's tools.
+case $FAMILY in SM8250 | H700 | SM8550 | RK3566A) ;; *) echo "unsupported --device '$FAMILY' (SM8250, H700, SM8550 or RK3566A)" >&2; exit 2 ;; esac
+BUILD_DEVICE=$FAMILY
+SRC_PREFIX=rocknix
+ROCKNIX_REPO=ROCKNIX/distribution
+if [ "$FAMILY" = RK3566A ]; then
+  family_pins RK3566A
+  BUILD_DEVICE=RK3566
+  SRC_PREFIX=aurknix
+fi
 if [ $DRY = 1 ]; then
-  echo "device=$FAMILY tag=$ROCKNIX_TAG commit=$ROCKNIX_COMMIT"
-  echo "sources=rocknix-$ROCKNIX_TAG-$FAMILY-sources.tar.xz.part-NN"
+  echo "device=$FAMILY build_device=$BUILD_DEVICE repo=$ROCKNIX_REPO tag=$ROCKNIX_TAG commit=$ROCKNIX_COMMIT"
+  echo "sources=$SRC_PREFIX-$ROCKNIX_TAG-$BUILD_DEVICE-sources.tar.xz.part-NN"
   exit 0
 fi
 mkdir -p "$OUT"
@@ -50,14 +58,14 @@ OUT=$(cd "$OUT" && pwd)
 D=$OUT/distribution
 
 if [ ! -d "$D/.git" ]; then
-  git clone -q --depth 1 --branch "$ROCKNIX_TAG" https://github.com/ROCKNIX/distribution.git "$D"
+  git clone -q --depth 1 --branch "$ROCKNIX_TAG" "https://github.com/$ROCKNIX_REPO.git" "$D"
 fi
 got=$(git -C "$D" rev-parse HEAD)
 [ "$got" = "$ROCKNIX_COMMIT" ] || { echo "tag $ROCKNIX_TAG is $got, pinned $ROCKNIX_COMMIT" >&2; exit 1; }
 
-# The family build runs ARCH=arm (32-bit libraries) and ARCH=aarch64 (Makefile, target SM8250 / H700 / SM8550); both build "image".
+# The family build runs ARCH=arm (32-bit libraries) and ARCH=aarch64 (Makefile, target SM8250 / H700 / SM8550 / RK3566); both build "image".
 cd "$D"
-export PROJECT=ROCKNIX DEVICE=$FAMILY
+export PROJECT=ROCKNIX DEVICE=$BUILD_DEVICE
 for a in aarch64 arm; do
   ARCH=$a ./scripts/pkgjson 2>/dev/null | ARCH=$a python3 ./scripts/genbuildplan.py --build image --with-json "$OUT/plan-$a.json" >/dev/null
 done
@@ -90,12 +98,12 @@ echo "fetched: $(du -sh "$D/sources" | cut -f1) in sources/, $(wc -l <"$OUT/fail
 
 [ $PACK = 1 ] || exit 0
 cd "$OUT"
-git -C "$D" archive --format=tar --prefix="rocknix-$ROCKNIX_TAG/" HEAD | xz -T0 -6 >"rocknix-$ROCKNIX_TAG-distribution.tar.xz"
-rm -f "rocknix-$ROCKNIX_TAG-$FAMILY-sources.tar"*
+git -C "$D" archive --format=tar --prefix="$SRC_PREFIX-$ROCKNIX_TAG/" HEAD | xz -T0 -6 >"$SRC_PREFIX-$ROCKNIX_TAG-distribution.tar.xz"
+rm -f "$SRC_PREFIX-$ROCKNIX_TAG-$BUILD_DEVICE-sources.tar"*
 # The git checkouts without their history (--exclude-vcs: .git of each checkout and its submodules; the source is the
 # checked-out tree at the package's PKG_VERSION), xz-compressed, split into 1900 MiB parts.
 tar -C "$D" --sort=name --owner=0 --group=0 --numeric-owner --exclude-vcs -cf - sources |
   xz -T"${XZ_THREADS:-4}" -3 |
-  split -b 1900M -d -a 2 - "rocknix-$ROCKNIX_TAG-$FAMILY-sources.tar.xz.part-"
-sha256sum "rocknix-$ROCKNIX_TAG-distribution.tar.xz" "rocknix-$ROCKNIX_TAG-$FAMILY-sources.tar.xz.part-"* packages.txt failed.txt >SHA256SUMS
+  split -b 1900M -d -a 2 - "$SRC_PREFIX-$ROCKNIX_TAG-$BUILD_DEVICE-sources.tar.xz.part-"
+sha256sum "$SRC_PREFIX-$ROCKNIX_TAG-distribution.tar.xz" "$SRC_PREFIX-$ROCKNIX_TAG-$BUILD_DEVICE-sources.tar.xz.part-"* packages.txt failed.txt >SHA256SUMS
 ls -l "$OUT"

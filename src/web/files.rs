@@ -28,6 +28,8 @@ pub const MAX_ROM: u64 = 9 << 30;
 pub const MAX_BIOS: u64 = 128 << 20;
 /// One file of a port's game data.
 pub const MAX_PORT: u64 = 9 << 30;
+/// A soft-patch file (`.ips`, `.bps` or `.ups`).
+pub const MAX_PATCH: u64 = crate::softpatch::MAX_PATCH;
 /// Left free on the card after an upload: saves and states must still fit.
 pub const RESERVE: u64 = 256 << 20;
 /// Bytes of a name (ext4 allows 255; room for the temporary file's suffix).
@@ -94,6 +96,8 @@ impl Roots {
 pub enum Refused {
     /// The name, the place or the file type is not allowed.
     NotAllowed(String),
+    /// The file content failed validation before being placed (e.g. a damaged patch file).
+    Invalid(String),
     /// A file of that name is there and the player did not say to replace it.
     Exists(String),
     TooBig(String),
@@ -110,6 +114,7 @@ impl Refused {
     pub fn status(&self) -> u16 {
         match self {
             Refused::NotAllowed(_) => 403,
+            Refused::Invalid(_) => 400,
             Refused::Exists(_) => 409,
             Refused::TooBig(_) => 413,
             Refused::NoSpace(_) => 507,
@@ -121,7 +126,7 @@ impl Refused {
 
     pub fn message(&self) -> String {
         match self {
-            Refused::NotAllowed(m) | Refused::Exists(m) | Refused::TooBig(m) | Refused::NoSpace(m) | Refused::Io(m) => m.clone(),
+            Refused::NotAllowed(m) | Refused::Invalid(m) | Refused::Exists(m) | Refused::TooBig(m) | Refused::NoSpace(m) | Refused::Io(m) => m.clone(),
             Refused::Short => "The upload was cut off. Nothing was kept.".into(),
             Refused::Offset(at) => format!("That piece does not follow the {at} bytes the Pocket has."),
         }
@@ -258,6 +263,35 @@ pub fn rom_target(roots: &Roots, sys: &crate::library::SysInfo, raw: &str) -> Re
         return Err(Refused::NotAllowed(format!("{} takes {} files, not this one.", sys.name, shown.join(", "))));
     }
     Ok(dir.join(name))
+}
+
+/// Where a soft patch called `raw` for `rom` is written: `<rom dir>/patches/<rom stem>/<sanitized name>`.
+/// Validates patch extension, checks `rom` is patchable (no disc images or folders), and guards every created folder
+/// against symlink escapes outside `roots.roms`.
+pub fn patch_target(roots: &Roots, rom: &Path, raw: &str) -> Result<PathBuf, Refused> {
+    let name = sanitize_name(raw).ok_or_else(|| Refused::NotAllowed("That file name can't be used.".into()))?;
+    let ext = Path::new(&name).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    if !matches!(ext.as_str(), "ips" | "bps" | "ups") {
+        return Err(Refused::NotAllowed("Choose an .ips, .bps or .ups patch file.".into()));
+    }
+    if !crate::softpatch::is_patchable(rom, &[]) {
+        return Err(Refused::NotAllowed("This game can't be soft-patched on the Pocket. Patch disc images on a computer instead.".into()));
+    }
+    let rom_dir = rom.parent().ok_or_else(|| Refused::NotAllowed("That game's folder is missing.".into()))?;
+    let stem = rom.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty() && !s.contains(['/', '\\']) && *s != "." && *s != "..")
+        .ok_or_else(|| Refused::NotAllowed("That game's file name can't be used for patches.".into()))?;
+    let mut at = inside(&roots.roms, rom_dir, None).map_err(Refused::NotAllowed)?;
+    for seg in [crate::softpatch::PATCHES_DIR, stem] {
+        at = at.join(seg);
+        match std::fs::symlink_metadata(&at) {
+            Ok(m) if m.file_type().is_symlink() || !m.is_dir() => return Err(Refused::NotAllowed(format!("{seg} is in the way."))),
+            Ok(_) => {}
+            Err(_) => {
+                std::fs::create_dir(&at).map_err(|e| Refused::Io(format!("Can't make {seg}: {e}")))?;
+            }
+        }
+    }
+    Ok(at.join(name))
 }
 
 /// A shell, Python or Perl script by its name.
@@ -476,6 +510,20 @@ pub fn sweep_leftovers(tmp_dir: &Path) {
 /// just before the rename, and a folder that became a link meanwhile is refused. `gate` is asked between
 /// chunks: while a game runs the upload pauses; switched off, it stops.
 pub fn receive(r: &mut impl Read, target: &Path, tmp_dir: &Path, len: u64, overwrite: bool, gate: &Gate) -> Result<Written, Refused> {
+    receive_checked(r, target, tmp_dir, len, overwrite, gate, |_| Ok(()))
+}
+
+/// Like [`receive`], running `check` on the completed temporary file **before** renaming it over `target`.
+/// If `check` refuses the file, the temporary file is removed and any existing file at `target` stays untouched.
+pub fn receive_checked(
+    r: &mut impl Read,
+    target: &Path,
+    tmp_dir: &Path,
+    len: u64,
+    overwrite: bool,
+    gate: &Gate,
+    check: impl FnOnce(&Path) -> Result<(), Refused>,
+) -> Result<Written, Refused> {
     use std::os::unix::fs::OpenOptionsExt;
     #[cfg(feature = "brick")]
     let _idle = crate::update::brick_io::IdleIo::enter().map_err(|e| Refused::Io(e.to_string()))?;
@@ -500,6 +548,7 @@ pub fn receive(r: &mut impl Read, target: &Path, tmp_dir: &Path, len: u64, overw
         f.sync_all().map_err(|e| Refused::Io(format!("The SD card refused the write: {e}")))?;
         drop(f);
         unchanged_folder(target)?;
+        check(&tmp)?;
         place(&tmp, target, overwrite)?;
         Ok(Written { bytes: n, replaced: exists })
     });

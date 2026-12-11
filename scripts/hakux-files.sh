@@ -19,7 +19,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 if [ -n "${HAKUX_TEST_PIN_SHA:-}" ]; then
   PIN_SO_SHA=$HAKUX_TEST_PIN_SHA
 else
-  PIN_SO_SHA=$(awk '/^Core:[[:space:]]+hakux_libretro\.so, sha256 [0-9a-f]{64}/ { for (i=1; i<=NF; i++) if ($i == "sha256") { print $(i+1); exit } }' "$ROOT/deploy/hakux/SOURCE.txt")
+  # Avoid {64} regex intervals: older mawk (e.g. image tools container's mawk 1.3.4-20200120) does not support them.
+  PIN_SO_SHA=$(awk '/^Core:[ \t]+hakux_libretro\.so, sha256 [0-9a-f][0-9a-f]*/ { for (i=1; i<=NF; i++) if ($i == "sha256" && $(i+1) ~ /^[0-9a-f][0-9a-f]*$/ && length($(i+1)) == 64) { print $(i+1); exit } }' "$ROOT/deploy/hakux/SOURCE.txt")
 fi
 [ ${#PIN_SO_SHA} -eq 64 ] && case $PIN_SO_SHA in *[!0-9a-f]*) false ;; esac || bad "cannot read pinned hakux_libretro.so sha256 from deploy/hakux/SOURCE.txt"
 

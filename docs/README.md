@@ -140,6 +140,7 @@ Start at [DEVELOPING.md](DEVELOPING.md).
 | [PLATFORMS.md](PLATFORMS.md) | Reference | Which user-visible feature exists on ROCKNIX handhelds, Android, and what was seen on a device |
 | [DISPLAY-OUT.md](DISPLAY-OUT.md) | Design and reference | Playing on a TV through USB-C: what ROCKNIX does, TV mode, what is built, the device test plan |
 | [DUAL-SCREEN.md](DUAL-SCREEN.md) | Design and reference | Two screens (the RG DS Plus): the shelf on top, the console deck below (the game's console and cartridge, its start), DS over both, the panel table |
+| [ANDROID-DUAL-SCREEN.md](ANDROID-DUAL-SCREEN.md) | Design and reference | Two screens on Android: which display is which (Thor, Retroid's add-on, a TV), the deck in a Presentation, the hand-off to the game |
 | [FAN-CURVE.md](FAN-CURVE.md) | Design and reference | Smooth fan: why the mechanism, the curves, the safety net, the simulation, the device test |
 | [UPDATES.md](UPDATES.md) | Reference | The signed update channel for the app and the system |
 | [UPDATE-CHANNEL.md](UPDATE-CHANNEL.md) | Reference | Where the channel lives (pocketui.xyz, GitHub Releases), the signing key, the release procedure, rollback |

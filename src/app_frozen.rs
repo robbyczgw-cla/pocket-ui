@@ -26,7 +26,8 @@ impl App {
     fn frozen_game(&self, r: &pocket_ui::recents::Recent) -> Option<frozen::Game> {
         let sys = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, &r.system))?;
         let (emulator, core) = self.route(sys, Some(&r.path), Path::new(host_bin()).exists());
-        Some(frozen::Game { system: sys.own_id(&r.path).to_string(), path: r.path.clone(), emulator, core, mark: r.frozen.clone() })
+        let patches = pocket_ui::softpatch::active_patches(&self.data_dir, &r.path);
+        Some(frozen::Game { system: sys.own_id(&r.path).to_string(), path: r.path.clone(), emulator, core, mark: r.frozen.clone(), patches })
     }
 
     /// Other installed games of this system (shown or hidden) sharing `path`'s stem, matching
@@ -107,9 +108,14 @@ impl App {
         }
         self.moment_reads.shelf_started(true);
         let games: Vec<frozen::Game> = self.recents.list.iter().filter(|r| self.recent_visible(r)).filter_map(|r| self.frozen_game(r)).filter(|g| !self.shared_moment_not_own(&g.system, &g.path, &g.emulator)).collect();
-        let proxy = self.proxy.clone();
+        let (proxy, data_dir) = (self.proxy.clone(), self.data_dir.clone());
         let gen = FROZEN_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         std::thread::spawn(move || {
+            for g in &games {
+                if g.emulator == "pocket-core" {
+                    pocket_ui::softpatch::migrate_legacy_for_game(&data_dir, &g.system, &g.path, &g.core, g.mark.as_ref());
+                }
+            }
             let _ = proxy.send_event(UserEvent::Frozen(gen, frozen::scan_timed(&games)));
         });
     }
@@ -184,11 +190,12 @@ impl App {
         let started = SystemTime::now() - run.started.elapsed();
         let (emulator, core) = (run.emulator.clone(), run.core.clone());
         // ARMSX2's names are known only while it runs: `standalone::states` was asked before the session closed.
-        let mut game = frozen::Game { system: run.system.clone(), path: run.path.clone(), emulator: emulator.clone(), core: core.clone(), mark: None };
-        game.mark = auto.as_ref().and_then(|a| Mark::new(&emulator, &core, &run.path, Some(a.clone())));
+        let patches = pocket_ui::softpatch::active_patches(&self.data_dir, &run.path);
+        let mut game = frozen::Game { system: run.system.clone(), path: run.path.clone(), emulator: emulator.clone(), core: core.clone(), mark: None, patches: patches.clone() };
+        game.mark = auto.as_ref().and_then(|a| Mark::new_for_patches(&emulator, &core, &run.path, &patches, Some(a.clone())));
         let written = frozen::resume_files(&game).iter().any(|f| std::fs::metadata(f).and_then(|m| m.modified()).is_ok_and(|t| t >= started));
         let previous = entry.frozen.take();
-        entry.frozen = frozen::next_mark(previous, written, || Mark::new(&emulator, &core, &run.path, auto));
+        entry.frozen = frozen::next_mark(previous, written, || Mark::new_for_patches(&emulator, &core, &run.path, &patches, auto));
         self.frozen_refresh();
     }
 

@@ -82,6 +82,8 @@ pub struct Out {
     pub leave: bool,
     /// "All apps" was chosen (Android, on the shelf): main opens the drawer of every app (`app_android_apps`).
     pub apps: bool,
+    /// "Download this shelf" was chosen (RomM, on a console or Favourites shelf): main opens the shelf download sheet.
+    pub romm_download: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -99,6 +101,8 @@ pub enum Row {
     /// A paired RomM's games on the shelf: All or Downloaded (Settings → Games → RomM → Show games, `romm_shelf`). Only
     /// while paired, on the shelf (`Sys::set_romm_games`).
     RommGames,
+    /// Download every undownloaded RomM game on the current console or Favourites shelf (or view an active download).
+    RommDownload,
     /// Opens the power menu (Sleep, Restart, Power off, Restart pocket-ui, Restart to boot menu), which comes back
     /// here on B.
     Power,
@@ -110,7 +114,7 @@ pub enum Row {
 
 impl Row {
     /// Every row in panel order, as on a device with all of them (docs/user/quick-settings.md, "Quick settings").
-    pub const ALL: [Row; 11] = [Row::Brightness, Row::Volume, Row::NightLight, Row::Wifi, Row::Bluetooth, Row::Performance, Row::Fan, Row::RommGames, Row::Power, Row::BackToEs, Row::Apps];
+    pub const ALL: [Row; 12] = [Row::Brightness, Row::Volume, Row::NightLight, Row::Wifi, Row::Bluetooth, Row::Performance, Row::Fan, Row::RommGames, Row::RommDownload, Row::Power, Row::BackToEs, Row::Apps];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -122,6 +126,7 @@ impl Row {
             Row::Performance => "Performance",
             Row::Fan => "Fan",
             Row::RommGames => "RomM games",
+            Row::RommDownload => "Download this shelf",
             Row::Power => "Power…",
             Row::BackToEs => crate::rescue::BACK_ROW,
             Row::Apps => "All apps",
@@ -302,6 +307,9 @@ pub struct Sys {
     /// Where an OSD over a pocket-core game goes: pocket-core's command FIFO (`control::pocket_core`); true when it
     /// was taken. Tests record the lines instead.
     game_osd: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// An H700 volume key over a pocket-core game: hands the bar's painter to the volume worker, which reads the level
+    /// after the key anyway (`h700_volume::key_activity_shown`); false when no worker reads it. Tests feed levels instead.
+    volume_feed: std::sync::Arc<dyn Fn(Box<dyn Fn(u8) + Send>) -> bool + Send + Sync>,
     /// An OSD pocket-core didn't take was reported in the log already (once per run of failures).
     osd_lost: bool,
     shutdown: Option<std::sync::Arc<dyn Fn(PowerAction) + Send + Sync>>,
@@ -314,6 +322,8 @@ pub struct Sys {
     leave_asked: bool,
     /// "All apps" was chosen; main takes it (`Out::apps`).
     apps_asked: bool,
+    /// "Download this shelf" was chosen; main opens the shelf download sheet (`Out::romm_download`).
+    romm_download_asked: bool,
     /// The UTC offsets of the zones the time page lists, filled by the worker (`load_offsets`); painting only looks.
     pub(crate) offsets: Arc<Mutex<HashMap<String, Option<i32>>>>,
     pub(crate) now_unix: i64,
@@ -340,6 +350,8 @@ pub struct Sys {
     /// taken yet (`set_romm_games` / `take_romm_change`).
     pub(crate) romm_games: Option<crate::romm_shelf::Games>,
     romm_change: Option<crate::romm_shelf::Games>,
+    /// Current shelf's RomM batch download offer: `(value_label, running)`. None when nothing to download on this shelf.
+    pub(crate) romm_download: Option<(String, bool)>,
     /// Where a finger can tap on the quick settings (filled while painting them).
     pub hits: HitMap,
 }
@@ -433,12 +445,14 @@ impl Sys {
             message: None,
             sleep: None,
             game_osd: std::sync::Arc::new(|line: &str| control::pocket_core(line)),
+            volume_feed: std::sync::Arc::new(|show| crate::h700_volume::key_activity_shown(show)),
             osd_lost: false,
             shutdown: None,
             power_cancelled: false,
             power_key_steps: !cfg!(target_os = "android"),
             leave_asked: false,
             apps_asked: false,
+            romm_download_asked: false,
             offsets: Arc::new(Mutex::new(HashMap::new())),
             now_unix: unix_now(),
             clock_fake: None,
@@ -450,6 +464,7 @@ impl Sys {
             night_change: None,
             romm_games: None,
             romm_change: None,
+            romm_download: None,
             hits: HitMap::default(),
         };
         // Applied, not saved: nothing changed, and the atomic write (fsync on the card) cost ~35 ms of the first frame.
@@ -495,6 +510,7 @@ impl Sys {
         #[cfg(feature = "brick")]
         { sys.brick_slider = false; }
         sys.game_osd = std::sync::Arc::new(|_: &str| false);
+        sys.volume_feed = std::sync::Arc::new(|_| false);
         sys
     }
 
@@ -878,7 +894,6 @@ impl Sys {
     /// at once when no pocket-core reads it, so on the shelf this costs one failed `open`.
     fn show(&mut self, d: Data, ctx: &Ctx, now: Instant) {
         let _ = now;
-        if self.quiet_game_controls(ctx) && d.label == "Volume" { return; }
         let line = format!("osd {}", d.to_wire());
         match ctx.game {
             Game::None => {
@@ -894,6 +909,21 @@ impl Sys {
             }
             Game::Other => {}
         }
+    }
+
+    /// A ROCKNIX volume key over an H700 game, with no OSD poll of our own and no redraw of the hidden shelf: the volume
+    /// worker reads the level after the key anyway. Over pocket-core it hands that level to the same bar the brightness
+    /// shows; a standalone game gets ROCKNIX's small box for both (`mako_osd`). False when no worker reads the level:
+    /// the key is then watched as on every other device.
+    fn feed_game_volume(&self, ctx: &Ctx) -> bool {
+        if ctx.game != Game::PocketCore {
+            crate::h700_volume::key_activity();
+            return true;
+        }
+        let osd = self.game_osd.clone();
+        (self.volume_feed)(Box::new(move |pct| {
+            let _ = osd(&format!("osd {}", Data::percent("Volume", pct).to_wire()));
+        }))
     }
 
     /// For tests: where OSD lines for pocket-core go instead of its FIFO.
@@ -986,10 +1016,7 @@ impl Sys {
                 let d = self.warmth_data();
                 self.show(d, ctx, now);
             }
-            Mode::Observe(What::Volume) if self.quiet_game_controls(ctx) && !self.is_open() => {
-                // No OSD polling/redraw behind a H700 game. The volume worker coalesces and reads the latest wish.
-                crate::h700_volume::key_activity();
-            }
+            Mode::Observe(What::Volume) if self.quiet_game_controls(ctx) && !self.is_open() && self.feed_game_volume(ctx) => {}
             Mode::Observe(What::Brightness) if self.observe_dim(dir, now, ctx) => {}
             Mode::Observe(what) => {
                 if first {
@@ -1114,6 +1141,7 @@ impl Sys {
             power_cancelled: std::mem::take(&mut self.power_cancelled),
             leave: std::mem::take(&mut self.leave_asked),
             apps: std::mem::take(&mut self.apps_asked),
+            romm_download: std::mem::take(&mut self.romm_download_asked),
             ..Out::default()
         }
     }
@@ -1213,6 +1241,10 @@ impl Sys {
     /// shows it, or isn't there.
     pub fn set_romm_games(&mut self, games: Option<crate::romm_shelf::Games>) {
         self.romm_games = games;
+    }
+
+    pub fn set_romm_download(&mut self, offer: Option<(String, bool)>) {
+        self.romm_download = offer;
     }
 
     /// Show games after a press on the RomM games row, once: the App keeps it and reads the shelf again.
@@ -1843,6 +1875,9 @@ impl Sys {
         if self.romm_games.is_some() && !self.over_game {
             let at = rows.iter().position(|r| matches!(r, Row::Power | Row::BackToEs | Row::Apps)).unwrap_or(rows.len());
             rows.insert(at, Row::RommGames);
+            if self.romm_download.is_some() {
+                rows.insert(at + 1, Row::RommDownload);
+            }
         }
         rows
     }
@@ -2025,6 +2060,10 @@ impl Sys {
             }
             Row::Apps => {
                 self.apps_asked = true;
+                self.close();
+            }
+            Row::RommDownload => {
+                self.romm_download_asked = true;
                 self.close();
             }
             _ => {}
@@ -3153,6 +3192,29 @@ mod tests {
     }
 
     #[test]
+    fn the_romm_download_shelf_row_appears_when_offered_and_opens_sheet() {
+        use crate::romm_shelf::Games;
+        let (mut s, _) = sys();
+        let now = Instant::now();
+        s.set_romm_games(Some(Games::All));
+        tap(&mut s, Button::Mode, &SHELF, now);
+        assert!(!s.rows().contains(&Row::RommDownload), "no offer: row stays hidden");
+        s.set_romm_download(Some(("3 games · 24 MB".into(), false)));
+        let rows = s.rows();
+        let at = rows.iter().position(|r| *r == Row::RommGames).unwrap();
+        assert_eq!(rows.get(at + 1), Some(&Row::RommDownload), "right after RomM games: {rows:?}");
+        go_to(&mut s, Row::RommDownload, now);
+        let out = s.pad(&PadEvent::Button { source: 0, button: Button::East, pressed: true }, &SHELF, now);
+        assert!(out.consumed && out.romm_download, "activating Download this shelf requests the sheet");
+        assert!(!s.is_open(), "panel closes so the sheet opens cleanly");
+        // Never shown over a paused game.
+        let game = GameView { kind: crate::quick_profiles::Kind::PocketCore, own_performance: None, own_fan: None };
+        s.open_quick_over_game(now, game);
+        assert!(!s.rows().contains(&Row::RommDownload), "hidden over a paused game");
+        s.close();
+    }
+
+    #[test]
     fn sleep_from_power_uses_the_sleep_handler_and_closes_the_panel() {
         let (mut s, hw) = sys();
         let now = Instant::now();
@@ -3371,22 +3433,97 @@ mod tests {
         key(&mut s, Button::VolUp, true, &POCKET_CORE, now);
         assert!(!s.animating_on_screen(now));
         assert!(!s.tick(&POCKET_CORE, now + REPEAT_DELAY));
-        assert!(hw.volume().unwrap() > 50, "volume still works when its display is suppressed");
-        assert!(sent(&lines).is_empty() && s.osd.is_none());
+        assert!(hw.volume().unwrap() > 50, "volume still works over the game");
+        let bar = sent(&lines);
+        assert!(!bar.is_empty() && bar.iter().all(|l| l.starts_with("osd Volume|")), "the game's own bar shows it: {bar:?}");
+        assert!(s.osd.is_none(), "nothing for the hidden shelf");
         assert!(s.next_wake().is_some(), "held-key work retains a timer, without animation frames");
         s.show(Data::percent("Volume", 60), &SHELF, now);
         assert!(s.osd.is_some(), "the shelf retains volume feedback");
     }
 
+    /// The bar painters `volume_feed` was handed (the H700 volume worker's side), for the test to feed levels into.
+    fn record_volume_feed(s: &mut Sys, running: bool) -> Arc<Mutex<Vec<Box<dyn Fn(u8) + Send>>>> {
+        let fed = Arc::new(Mutex::new(Vec::new()));
+        let f = fed.clone();
+        s.volume_feed = Arc::new(move |show| {
+            if running {
+                f.lock().unwrap().push(show);
+            }
+            running
+        });
+        fed
+    }
+
+    /// A tester on an RG40XX V: "while a game is running the volume/brightness adjustment bar theme is inconsistent".
+    /// Over a pocket-core game on H700 the volume came as ROCKNIX's black text box, the brightness as pocket-ui's bar.
+    /// Both go to the game's own bar now, the volume level read by the volume worker (no OSD poll loop of ours).
     #[test]
-    fn h700_rocknix_volume_keys_do_not_start_an_osd_poll_loop_over_a_game() {
+    fn h700_volume_and_brightness_over_a_pocket_core_game_show_the_same_bar() {
+        let (mut s, hw) = sys();
+        s.quiet_game_osd = true;
+        s.set_rocknix_keys(true);
+        let lines = record_game_osd(&mut s, true);
+        let fed = record_volume_feed(&mut s, true);
+        let now = Instant::now();
+        key(&mut s, Button::VolUp, true, &POCKET_CORE, now);
+        assert!(s.observe.is_none(), "no poll loop of ours behind the game");
+        assert!(!s.animating_on_screen(now));
+        // The worker reads 45 % after the key, then 50 % once ROCKNIX's `volume` is done.
+        for pct in [45, 50] {
+            (fed.lock().unwrap()[0])(pct);
+        }
+        key(&mut s, Button::VolUp, false, &POCKET_CORE, now);
+        let volume = sent(&lines);
+        assert_eq!(volume, ["osd Volume|45%|0.450|0", "osd Volume|50%|0.500|0"]);
+        // HOME + Vol: ROCKNIX's brightness, into the same bar.
+        let t1 = now + Duration::from_secs(3);
+        key(&mut s, Button::Mode, true, &POCKET_CORE, t1);
+        hw.set_brightness(30);
+        key(&mut s, Button::VolDown, true, &POCKET_CORE, t1);
+        s.tick(&POCKET_CORE, t1 + Duration::from_millis(5));
+        let brightness = sent(&lines);
+        assert_eq!(brightness, ["osd Brightness|30%|0.300|0"]);
+        // One painter for both: the same pill, the same size and place over the game, in every style.
+        let mut text = crate::text::Text::new();
+        for (style, letters) in crate::font_style::ROW {
+            let _style = crate::font_style::for_this_thread(style, letters);
+            for view in [(640, 480), (1024, 768), (1280, 720)] {
+                let piece = |text: &mut crate::text::Text, line: &str| {
+                    let (w, h, _) = crate::overlay::piece_raster(text, 3, line.strip_prefix("osd ").unwrap(), view.0).unwrap();
+                    (w, h, crate::overlay::piece_at(3, (w, h), view))
+                };
+                assert_eq!(piece(&mut text, &volume[1]), piece(&mut text, &brightness[0]), "{style:?} {view:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn h700_volume_keys_without_the_volume_worker_still_show_the_bar_over_a_pocket_core_game() {
+        let (mut s, hw) = sys();
+        s.quiet_game_osd = true;
+        s.set_rocknix_keys(true);
+        let lines = record_game_osd(&mut s, true);
+        record_volume_feed(&mut s, false);
+        hw.set_volume(40);
+        let now = Instant::now();
+        key(&mut s, Button::VolDown, true, &POCKET_CORE, now);
+        s.tick(&POCKET_CORE, now + Duration::from_millis(5));
+        assert_eq!(sent(&lines), ["osd Volume|40%|0.400|0"], "read as on every other device");
+    }
+
+    #[test]
+    fn h700_volume_keys_over_a_standalone_game_leave_the_display_to_rocknix() {
         let (mut s, _) = sys();
         s.quiet_game_osd = true;
         s.set_rocknix_keys(true);
+        let lines = record_game_osd(&mut s, true);
+        let fed = record_volume_feed(&mut s, true);
+        let other = Ctx { shelf: false, game: Game::Other };
         let now = Instant::now();
-        key(&mut s, Button::VolUp, true, &POCKET_CORE, now);
-        assert!(s.observe.is_none());
-        assert!(!s.animating_on_screen(now));
+        key(&mut s, Button::VolUp, true, &other, now);
+        assert!(s.observe.is_none() && !s.animating_on_screen(now));
+        assert!(fed.lock().unwrap().is_empty() && sent(&lines).is_empty(), "ROCKNIX's box shows it (`mako_osd`)");
     }
 
     #[test]

@@ -158,6 +158,8 @@ pub struct Sources {
     /// The games card's `reports` folder when a second card is mounted on another file system than `out_dir`
     /// ([`games_card_reports`]); the zip goes there too.
     pub card_dir: Option<PathBuf>,
+    /// PipeWire's `pactl`, for the codec of Bluetooth headphones in system.txt; `None` where there is none (the Brick).
+    pub pactl: Option<PathBuf>,
 }
 
 /// `<card>/reports` when `card` is a mount point in `mounts` (the text of `/proc/mounts`) and not the file system
@@ -187,6 +189,7 @@ impl Sources {
             pocket_core: pocket_core.to_path_buf(),
             out_dir: out_dir.clone(),
             card_dir: games_card_reports(&std::fs::read_to_string("/proc/mounts").unwrap_or_default(), Path::new(GAMES_CARD), &out_dir),
+            pactl: pactl_here(),
         }
     }
 
@@ -550,6 +553,11 @@ fn system_txt(src: &Sources, now: u64) -> String {
     kv("last_crash_notice", if src.data_dir.join(crate::crash::MARKER_FILE).exists() { "waiting to be shown" } else { "none" });
     // The "Last restart" code a tester may have pasted already (`restart_code`), with what it means.
     kv("last_restart", &crate::restart_code::shown(now).or_else(|| crate::restart_code::last(&src.data_dir, now)).map_or_else(|| "none in the last 30 days".to_string(), |r| r.log_line()));
+    s.push_str("\n[bluetooth_audio]\n");
+    for l in bluetooth_audio_lines(src) {
+        s.push_str(&l);
+        s.push('\n');
+    }
     s.push_str("\n[free_space]\n");
     for l in free_space_lines(src) {
         s.push_str(&l);
@@ -558,6 +566,31 @@ fn system_txt(src: &Sources, now: u64) -> String {
     s.push_str("\n[os_release]\n");
     s.push_str(if os.trim().is_empty() { "(missing)\n" } else { &os }); #[cfg(feature = "brick")] s.push_str(&crate::brick_profile::report_section(&src.sys("proc/bus/input/devices")));
     s
+}
+
+/// PipeWire's `pactl`; the Brick has none of its own (BlueALSA).
+fn pactl_here() -> Option<PathBuf> {
+    #[cfg(feature = "brick")]
+    if crate::device::brick() {
+        return None;
+    }
+    ["/usr/bin/pactl", "/bin/pactl"].iter().map(PathBuf::from).find(|p| p.exists())
+}
+
+/// The codec and profile PipeWire plays Bluetooth headphones with (`bt_latency::report_lines`): a report about sound
+/// coming late shows at once whether LDAC or AAC was chosen. No address, no device name.
+fn bluetooth_audio_lines(src: &Sources) -> Vec<String> {
+    let Some(pactl) = &src.pactl else { return vec!["no pactl here".into()] };
+    let run = |args: &[&str]| {
+        let out = crate::proc::run_with_timeout(std::process::Command::new(pactl).args(args).env("LC_ALL", "C"), crate::proc::HELPER).ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let Some(sinks) = run(&["-f", "json", "list", "sinks"]) else { return vec!["pactl did not answer".into()] };
+    let cards = run(&["-f", "json", "list", "cards"]).unwrap_or_default();
+    let default = run(&["get-default-sink"]);
+    let choices = crate::bt_latency::Choices::load(&src.data_dir);
+    let lines = crate::bt_latency::report_lines(&sinks, &cards, default.as_deref().map(str::trim), &choices);
+    if lines.is_empty() { vec!["no Bluetooth headphones or speaker connected".into()] } else { lines }
 }
 
 /// `display_version` of a libretro `.info` file.
@@ -1148,13 +1181,22 @@ mod tests {
             pocket_core: d.join("no-pocket-core"),
             out_dir: d.join("roms/reports"),
             card_dir: None,
+            pactl: None,
         }
     }
 
     #[test]
     fn report_bundle_has_its_files_and_nothing_private() {
         let d = tmp("bundle");
-        let src = pocket(&d);
+        let mut src = pocket(&d);
+        // Headphones on LDAC: system.txt names the codec, never their address or name.
+        let fixtures = crate::testutil::manifest_dir().join("src/fixtures");
+        let pactl = d.join("pactl");
+        crate::testutil::write_executable(&pactl, format!(
+            "#!/bin/sh\ncase \"$*\" in\n  \"-f json list sinks\") cat {f}/pactl-sinks-bluetooth.json ;;\n  \"-f json list cards\") cat {f}/pactl-cards-bluetooth.json ;;\n  get-default-sink) echo bluez_output.AC_80_0A_12_34_56.1 ;;\n  *) exit 1 ;;\nesac\n",
+            f = fixtures.display()
+        ));
+        src.pactl = Some(pactl);
         let saved = write(&src, &games(), NOW, &LOCAL).unwrap();
         assert_eq!(saved.name, "report-2026-10-26-150507.zip");
         assert_eq!(saved.path, src.out_dir.join(&saved.name));
@@ -1167,12 +1209,12 @@ mod tests {
             assert!(!names.contains(&never), "{never} must not be in the report");
         }
         let all: String = files.iter().map(|(n, d)| format!("== {n}\n{}\n", String::from_utf8_lossy(d))).collect();
-        for p in private().iter().map(String::as_str).chain(["SyncDevice42", "x9y8z7-long", "AirPods Pro"]) {
+        for p in private().iter().map(String::as_str).chain(["SyncDevice42", "x9y8z7-long", "AirPods Pro", "AC:80:0A", "AC_80_0A", "WH-1000XM4"]) {
             assert!(!all.to_lowercase().contains(&p.to_lowercase()), "{p:?} is still in the report:\n{all}");
         }
         let text = |n: &str| String::from_utf8_lossy(&files.iter().find(|(f, _)| f == n).unwrap().1).into_owned();
         let system = text("system.txt");
-        for want in ["rocknix = ROCKNIX 20261001", "device = Retroid Pocket Mini V2", "uptime = 2 h 13 min", "pocket_core = not found", "/storage = ", "removable card or stick 1 = ", "last_crash = 2026-10-26"] {
+        for want in ["rocknix = ROCKNIX 20261001", "device = Retroid Pocket Mini V2", "uptime = 2 h 13 min", "pocket_core = not found", "/storage = ", "removable card or stick 1 = ", "last_crash = 2026-10-26", "[bluetooth_audio]\nsink_1 = default\nsink_1_codec = ldac\nsink_1_profile = a2dp-sink", "sink_1_low_latency = on"] {
             assert!(system.contains(want), "{want:?} not in system.txt:\n{system}");
         }
         let emus = text("emulators.txt");
@@ -1307,13 +1349,14 @@ mod tests {
     #[test]
     fn report_on_a_bare_pocket_still_says_what_is_missing() {
         let d = &tmp("bare");
-        let src = Sources { data_dir: d.join("data"), live_log: d.join("x"), root: d.join("root"), storage: d.join("s"), battery: d.join("b"), pocket_core: d.join("pc"), out_dir: d.join("out"), card_dir: None };
+        let src = Sources { data_dir: d.join("data"), live_log: d.join("x"), root: d.join("root"), storage: d.join("s"), battery: d.join("b"), pocket_core: d.join("pc"), out_dir: d.join("out"), card_dir: None, pactl: None };
         let files = entries(&src, &[], NOW, &LOCAL);
         let readme = String::from_utf8_lossy(&files[0].1).into_owned();
         assert!(readme.contains("pocket-ui.log") && readme.contains("no crash recorded"), "{readme}");
         let system = String::from_utf8_lossy(&files.iter().find(|(n, _)| n == "system.txt").unwrap().1).into_owned();
         assert!(system.contains("rocknix = unknown") && system.contains("device = unknown"), "{system}");
         assert!(system.contains("device_profile = "), "pocket-ui's own view of the device: {system}");
+        assert!(system.contains("[bluetooth_audio]\nno pactl here\n"), "says why there is no codec: {system}");
     }
 
     #[test]

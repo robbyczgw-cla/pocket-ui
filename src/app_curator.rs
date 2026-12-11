@@ -1384,6 +1384,12 @@ impl App {
             RowKind::Stickers => self.open_sticker_sheet(&path),
             // The save's versions (`app_sync_conflicts`).
             RowKind::SaveVersions => self.open_conflicts_for_card(),
+            // Soft-patch edition picker (`softpatch`, `app_card`).
+            RowKind::Patch => self.open_patch_picker_for_card(),
+            // Download a RomM game without starting it (`app_romm`).
+            RowKind::RommDownload => self.romm_card_download(),
+            // Sync a single RomM game's saves and Continue state (`app_romm`).
+            RowKind::RommSyncSaves => self.romm_card_sync_saves(),
             // Automatic older in-game battery saves (`app_save_history`).
             RowKind::OlderSaves => self.open_save_history_for_card(),
             // Not Curator's: the card answers these itself (Out::PlanDelete, Out::Hide, `app_storage`).

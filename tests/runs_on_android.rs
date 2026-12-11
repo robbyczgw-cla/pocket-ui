@@ -443,3 +443,28 @@ fn armgba_is_the_gba_default_mgba_a_choice_and_a_mobile_choice_holds_here() {
     let words = card.words(&format!("emu:gba:{GBA_GAME}"), "en", ODIN);
     assert!(words.contains("Runs on ‹ Default (pocket-ui player) ›") && !words.contains("Download"), "{words}");
 }
+
+#[test]
+fn gba_ds_is_selectable_for_gba_console_and_per_game_while_keeping_default() {
+    let card = Card::new();
+    let phone = ODIN.replace("\"mgba\",", "\"mgba\", \"armgba\", \"gba_ds\",");
+    // Unconfigured: GBA keeps armGBA as default (never switches default to GBA DS).
+    let words = card.words("emu:gba", "en", &phone);
+    assert!(words.contains("Runs on ‹ Default (pocket-ui · armGBA) ›") && !words.contains("Download"), "{words}");
+    // Chosen for the GBA console: Settings › Games › Emulators › Game Boy Advance › Runs on shows GBA DS.
+    card.mobile_chose(r#"{"theme": "Big", "plays_with": {"gba": "own:gba_ds"}}"#);
+    let words = card.words("emu:gba", "en", &phone);
+    assert!(words.contains("Runs on ‹ pocket-ui · GBA DS ›") && !words.contains("Download"), "{words}");
+    let words = card.words(&format!("emu:gba:{GBA_GAME}"), "en", &phone);
+    assert!(words.contains("Runs on ‹ Default (pocket-ui · GBA DS) ›"), "{words}");
+    let words = card.words("emulators", "en", &phone);
+    assert!(words.contains("GBA DS"), "{words}");
+    // Phone with mGBA + GBA DS (without armGBA): GBA default stays mGBA, and GBA DS is still selectable by name.
+    let mgba_and_ds = ODIN.replace("\"mgba\",", "\"mgba\", \"gba_ds\",");
+    card.mobile_chose(r#"{"theme": "Big"}"#);
+    let words = card.words("emu:gba", "en", &mgba_and_ds);
+    assert!(words.contains("Runs on ‹ Default (pocket-ui · mGBA) ›") && !words.contains("Download"), "{words}");
+    card.mobile_chose(r#"{"theme": "Big", "plays_with": {"gba": "own:gba_ds"}}"#);
+    let words = card.words("emu:gba", "en", &mgba_and_ds);
+    assert!(words.contains("Runs on ‹ pocket-ui · GBA DS ›") && !words.contains("Download"), "{words}");
+}

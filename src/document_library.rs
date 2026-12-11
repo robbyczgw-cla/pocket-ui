@@ -180,7 +180,7 @@ fn known(id: &str) -> Option<(&'static str, &'static str, &'static str, u32)> {
         "gg" | "gamegear" => ("gamegear", "Game Gear", "retroarch:gearsystem", 0x7ca9c1),
         "md" | "gen" | "genesis" | "megadrive" => ("megadrive", "Mega Drive", "retroarch:clownmdemu", 0x6999bf),
         "z64" | "n64" | "v64" => ("n64", "Nintendo 64", "retroarch:mupen64plus_next", 0xa49bc7),
-        "nds" => ("nds", "Nintendo DS", "retroarch:melonds", 0xa49bc7),
+        "nds" => ("nds", "Nintendo DS", "nds", 0xa49bc7),
         "ps2" => ("ps2", "PlayStation 2", "ps2", 0x6999bf),
         "psp" | "cso" | "pbp" => ("psp", "PlayStation Portable", "psp", 0x6999bf),
         "psx" | "ps1" => ("psx", "PlayStation", "psx", 0x6999bf),
@@ -228,7 +228,7 @@ pub fn takes(id: &str) -> &'static [&'static str] {
         "mastersystem" | "gamegear" => &["sms", "gg", "bin", "zip", "7z"],
         "megadrive" => &["md", "gen", "bin", "zip", "7z"],
         "n64" => &["z64", "n64", "v64", "zip", "7z"],
-        "nds" => &["nds", "zip", "7z"],
+        "nds" => &["nds", "zip"],
         "ps2" => &["iso", "chd", "cso", "bin", "m3u"],
         "psp" => &["iso", "cso", "pbp", "chd"],
         "psx" => &["cue", "chd", "pbp", "iso", "bin", "m3u"],
@@ -627,6 +627,7 @@ mod tests {
         found.sort();
         assert_eq!(found, [("gba/Pocket Demo (World).7z", "gba"), ("snes/Pocket Demo.zip", "snes")], "a 7z outside a system folder says no system");
         assert!(takes("gba").contains(&"7z") && !takes("neogeo").contains(&"7z"), "arcade sets stay zips");
+        assert_eq!(takes("nds"), &["nds", "zip"], "Nintendo DS takes .nds and .zip, never .7z (DSperate cannot open .7z)");
     }
     fn sized(id: &str, path: &str, sheet: &str, size: i64) -> Document {
         Document { size, ..doc(id, path, sheet) }
@@ -731,5 +732,38 @@ mod tests {
         let b = scan(vec![doc("opaque-id", "mastersystem/Renamed.sms", "")]);
         assert_eq!(a[0].key, b[0].key);
         assert_ne!(a[0].name, b[0].name);
+    }
+    #[test]
+    fn community_folder_names_for_wiiu_and_other_big_systems_scan_through_saf() {
+        let cases = [
+            ("Wii U", "Kart.wua", "wiiu"),
+            ("wii-u", "World.wud", "wiiu"),
+            ("wii_u", "Maker.wux", "wiiu"),
+            ("Nintendo Wii U", "Home.wuhb", "wiiu"),
+            ("Cemu", "Splatoon.wua", "wiiu"),
+            ("PlayStation 2", "Racer.iso", "ps2"),
+            ("Sony PlayStation 2", "Quest.chd", "ps2"),
+            ("ps-2", "Arena.iso", "ps2"),
+            ("GameCube", "Melee.rvz", "gamecube"),
+            ("Nintendo GameCube", "Wind.iso", "gamecube"),
+            ("GCN", "Prime.rvz", "gamecube"),
+            ("Nintendo Wii", "Galaxy.rvz", "gamecube"),
+            ("Nintendo 3DS", "Link.3ds", "3ds"),
+            ("n3ds", "Kart7.cci", "3ds"),
+            ("New Nintendo 3DS", "Homebrew.3dsx", "3ds"),
+            ("Microsoft Xbox", "Halo.iso", "xbox"),
+            ("OG Xbox", "Jet.iso", "xbox"),
+        ];
+        for (i, (folder, file, expected)) in cases.iter().enumerate() {
+            assert_eq!(system(folder).map(|s| s.0), Some(*expected), "system({folder})");
+            let sub = scan(vec![doc(&format!("sub-{i}"), &format!("ROMs/{folder}/{file}"), "")]);
+            assert_eq!(sub.len(), 1, "subfolder ROMs/{folder}/{file}");
+            assert_eq!(sub[0].system_id, *expected, "subfolder ROMs/{folder}/{file}");
+            let mut picked = doc(&format!("root-{i}"), file, "");
+            picked.root_name = (*folder).into();
+            let direct = scan(vec![picked]);
+            assert_eq!(direct.len(), 1, "picked root {folder}/{file}");
+            assert_eq!(direct[0].system_id, *expected, "picked root {folder}/{file}");
+        }
     }
 }

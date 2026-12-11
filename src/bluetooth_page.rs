@@ -5,12 +5,14 @@
 //! The list: the switch, "Search for devices", then the devices BlueZ knows. Controllers come first (paired
 //! ones before found ones), then other paired devices, then other found ones. Found devices without a name
 //! (phones, watches and beacons nearby send nameless adverts all the time) are not shown; their number is.
+//! Under each paired headphone or speaker sits its "Low latency" switch (`bt_latency`), where PipeWire runs.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::bluetooth::{Device, Step, SEARCH_SECS};
+use crate::bluetooth::{Device, Kind, Step, SEARCH_SECS};
+use crate::bt_latency::{codec_word, Choices, Outcome};
 use crate::pad::Button;
 
 /// What the page knows of Bluetooth from its last look.
@@ -31,6 +33,8 @@ pub enum Row {
     Search,
     /// A device of `BluetoothPage::shown`.
     Device(usize),
+    /// The Low latency switch of the paired audio device `shown[i]`, right below it.
+    LowLatency(usize),
 }
 
 /// Work under way, and what it is about.
@@ -73,6 +77,11 @@ pub enum Action {
     Connect(String),
     Disconnect(String),
     Forget(String),
+    /// Keep the device's Low latency choice and apply it when it is connected.
+    SetLowLatency {
+        address: String,
+        on: bool,
+    },
 }
 
 /// News for the page from its threads.
@@ -102,6 +111,12 @@ pub enum Event {
         address: String,
         result: Result<(), String>,
     },
+    /// A Low latency choice was kept and applied as far as it could be.
+    LowLatencySet {
+        address: String,
+        on: bool,
+        result: Result<Outcome, String>,
+    },
 }
 
 pub struct BluetoothPage {
@@ -123,6 +138,8 @@ pub struct BluetoothPage {
     pub scan_stop: Arc<AtomicBool>,
     /// Stops the poller thread when the page closes.
     pub alive: Arc<AtomicBool>,
+    /// The Low latency choices, where the system can switch Bluetooth codecs (PipeWire); `None` hides the rows.
+    pub latency: Option<Choices>,
     /// A poll that was already under way when something changed still tells the old state: not believed.
     skip_polls: u8,
 }
@@ -152,6 +169,7 @@ impl BluetoothPage {
             confirm_forget: None,
             scan_stop: Arc::new(AtomicBool::new(false)),
             alive: Arc::new(AtomicBool::new(true)),
+            latency: None,
             skip_polls: 0,
         }
     }
@@ -163,8 +181,30 @@ impl BluetoothPage {
 
     pub fn rows(&self) -> Vec<Row> {
         let mut rows = vec![Row::Switch, Row::Search];
-        rows.extend((0..self.shown.len()).map(Row::Device));
+        for (i, d) in self.shown.iter().enumerate() {
+            rows.push(Row::Device(i));
+            if self.has_low_latency(d) {
+                rows.push(Row::LowLatency(i));
+            }
+        }
         rows
+    }
+
+    /// Paired headphones and speakers get the Low latency switch; controllers never (`Kind` puts them first).
+    fn has_low_latency(&self, d: &Device) -> bool {
+        self.latency.is_some() && d.paired && d.kind() == Kind::Audio
+    }
+
+    /// Low latency of the device at `address`: on unless switched off.
+    pub fn low_latency(&self, address: &str) -> bool {
+        self.latency.as_ref().is_none_or(|c| c.low_latency(address))
+    }
+
+    /// Puts the selection on `row` when the list has it.
+    pub fn select(&mut self, row: Row) {
+        if let Some(i) = self.rows().iter().position(|r| *r == row) {
+            self.sel = i;
+        }
     }
 
     pub fn row(&self) -> Row {
@@ -183,9 +223,18 @@ impl BluetoothPage {
         self.device(self.row()).map(|d| d.address.clone())
     }
 
+    /// The device a row is about: its own row and its Low latency row.
+    pub fn owner(&self, row: Row) -> Option<&Device> {
+        match row {
+            Row::Device(i) | Row::LowLatency(i) => self.shown.get(i),
+            _ => None,
+        }
+    }
+
     /// Puts the devices of the snapshot in order, keeping the selection on the same device.
     fn rebuild(&mut self) {
-        let keep = self.selected_address();
+        let on_switch = matches!(self.row(), Row::LowLatency(_));
+        let keep = self.owner(self.row()).map(|d| d.address.clone());
         let devices = self.snap.as_ref().filter(|s| s.on == Some(true)).map(|s| s.devices.clone()).unwrap_or_default();
         let (shown, hidden): (Vec<Device>, Vec<Device>) = devices.into_iter().partition(|d| d.name.is_some() || d.paired || d.is_gamepad());
         self.shown = shown;
@@ -193,7 +242,10 @@ impl BluetoothPage {
         self.hidden = hidden.len();
         if let Some(addr) = keep {
             if let Some(i) = self.shown.iter().position(|d| d.address == addr) {
-                self.sel = 2 + i;
+                self.select(Row::Device(i));
+                if on_switch {
+                    self.select(Row::LowLatency(i));
+                }
             }
         }
         self.sel = self.sel.min(self.rows().len() - 1);
@@ -259,6 +311,10 @@ impl BluetoothPage {
             // The switch takes Left (off) and Right (on) as every switch does (0.5.1); a held key repeats, so only
             // the way it isn't yet.
             return self.activate();
+        } else if let (Button::Left | Button::Right, Row::LowLatency(i)) = (b, self.row()) {
+            if self.shown.get(i).is_some_and(|d| (b == Button::Right) != self.low_latency(&d.address)) {
+                return self.activate();
+            }
         } else if b == Button::North {
             // X on a paired device asks whether to forget it.
             if let Some(d) = self.device(self.row()).filter(|d| d.paired && self.busy.is_none()) {
@@ -296,6 +352,14 @@ impl BluetoothPage {
                 self.searching = Some(Instant::now());
                 Action::Search { switch_on }
             }
+            Row::LowLatency(i) => {
+                let Some(d) = self.shown.get(i).cloned() else { return Action::Nothing };
+                let on = !self.low_latency(&d.address);
+                if let Some(c) = self.latency.as_mut() {
+                    c.set(&d.address, on);
+                }
+                Action::SetLowLatency { address: d.address, on }
+            }
             Row::Device(i) => {
                 let Some(d) = self.shown.get(i).cloned() else { return Action::Nothing };
                 if !d.paired {
@@ -324,6 +388,7 @@ impl BluetoothPage {
             Row::Search if self.searching.is_some() => "Stop searching".into(),
             Row::Search => "Search for devices".into(),
             Row::Device(i) => self.shown.get(i).map(|d| d.label().to_string()).unwrap_or_default(),
+            Row::LowLatency(_) => "Low latency".into(),
         }
     }
 
@@ -340,6 +405,11 @@ impl BluetoothPage {
             },
             Row::Search => match self.searching {
                 Some(since) => format!("{} s", SEARCH_SECS.saturating_sub(since.elapsed().as_secs()).max(1)),
+                None => String::new(),
+            },
+            Row::LowLatency(i) => match self.shown.get(i) {
+                Some(d) if self.low_latency(&d.address) => "On".into(),
+                Some(_) => "Off".into(),
                 None => String::new(),
             },
             Row::Device(i) => {
@@ -369,6 +439,7 @@ impl BluetoothPage {
             Row::Switch => "Mirrors the toggle in Quick settings.".into(),
             Row::Search if self.searching.is_some() => "A stops the search.".into(),
             Row::Search => format!("Looks for devices in pairing mode for {SEARCH_SECS} seconds."),
+            Row::LowLatency(_) => "On: quicker sound for games. Off: best quality for music.".into(),
             Row::Device(i) => {
                 let Some(d) = self.shown.get(i) else { return String::new() };
                 if self.confirm_forget.as_deref() == Some(d.address.as_str()) {
@@ -390,6 +461,7 @@ impl BluetoothPage {
             Row::Switch => "Switch",
             Row::Search if self.searching.is_some() => "Stop",
             Row::Search => "Search",
+            Row::LowLatency(_) => "Switch",
             Row::Device(i) => match self.shown.get(i) {
                 Some(d) if !d.paired => "Pair",
                 Some(d) if d.connected => "Disconnect",
@@ -472,6 +544,22 @@ impl BluetoothPage {
                         self.update(&address, |d| d.connected = connected);
                     }
                     Err(msg) => self.error = Some(msg),
+                }
+            }
+            Event::LowLatencySet { address, on, result } => {
+                let name = self.name_of(&address);
+                match result {
+                    Ok(Outcome::Switched(Some(codec))) => self.notice = Some(format!("{name} now uses {}.", codec_word(&codec))),
+                    Ok(Outcome::Already(Some(codec))) if on => {
+                        self.notice = Some(format!("{name} already uses its quickest codec ({}).", codec_word(&codec)))
+                    }
+                    Ok(Outcome::Already(Some(codec))) => self.notice = Some(format!("{name} already uses {}.", codec_word(&codec))),
+                    Ok(Outcome::NotConnected | Outcome::Left) => self.notice = Some(format!("Saved. It takes effect the next time {name} connects.")),
+                    Ok(_) => {}
+                    Err(e) => {
+                        eprintln!("bluetooth audio: {e}");
+                        self.error = Some("The sound did not switch. Disconnect the device, then connect it again.".into());
+                    }
                 }
             }
             Event::Forgotten { address, result } => {
@@ -797,6 +885,105 @@ mod tests {
         assert_eq!(p.device(p.row()).unwrap().label(), "JBL Flip 5");
     }
 
+    /// The room with the JBL speaker paired and connected, and the page able to switch codecs.
+    fn audio_page(choices: Choices) -> BluetoothPage {
+        let mut devices = room();
+        let jbl = devices.iter_mut().find(|d| d.label() == "JBL Flip 5").unwrap();
+        (jbl.paired, jbl.connected) = (true, true);
+        let mut p = BluetoothPage::new();
+        p.latency = Some(choices);
+        p.event(Event::Poll(snap(true, devices)));
+        p
+    }
+
+    const JBL: &str = "A0:5A:5D:11:22:33";
+
+    #[test]
+    fn a_paired_speaker_has_low_latency_on_out_of_the_box_and_controllers_never() {
+        let p = audio_page(Choices::default());
+        let rows = p.rows();
+        let jbl = p.shown.iter().position(|d| d.address == JBL).unwrap();
+        let at = rows.iter().position(|r| *r == Row::Device(jbl)).unwrap();
+        assert_eq!(rows[at + 1], Row::LowLatency(jbl), "right below its device");
+        assert_eq!(p.label(Row::LowLatency(jbl)), "Low latency");
+        assert_eq!(p.value(Row::LowLatency(jbl)), "On", "on until the player switches it off");
+        assert_eq!(rows.iter().filter(|r| matches!(r, Row::LowLatency(_))).count(), 1, "the paired Xbox controller has none");
+        // Found (not paired) headphones have none yet; nor does a system without PipeWire (Brick, dArkOS).
+        assert!(page_with(snap(true, room())).rows().iter().all(|r| !matches!(r, Row::LowLatency(_))));
+        let mut no_pw = audio_page(Choices::default());
+        no_pw.latency = None;
+        no_pw.event(Event::Poll(snap(true, room())));
+        assert!(no_pw.rows().iter().all(|r| !matches!(r, Row::LowLatency(_))));
+        // A controller that says it is audio too (a pad with a headset jack) stays a controller.
+        let mut pad = room()[0].clone();
+        pad.class = Some(0x240404);
+        assert_eq!(pad.kind(), Kind::Gamepad);
+        let q = {
+            let mut q = BluetoothPage::new();
+            q.latency = Some(Choices::default());
+            q.event(Event::Poll(snap(true, vec![pad])));
+            q
+        };
+        assert_eq!(q.rows(), [Row::Switch, Row::Search, Row::Device(0)]);
+    }
+
+    #[test]
+    fn low_latency_switches_with_a_and_left_right_and_says_what_plays() {
+        let mut p = audio_page(Choices::default());
+        let jbl = p.shown.iter().position(|d| d.address == JBL).unwrap();
+        p.select(Row::LowLatency(jbl));
+        assert_eq!(p.a_hint(), "Switch");
+        assert!(!p.can_forget(), "X does not forget from the switch row");
+        assert_eq!(press(&mut p, Button::Right), Action::Nothing, "already on");
+        assert_eq!(press(&mut p, Button::Left), Action::SetLowLatency { address: JBL.into(), on: false });
+        assert_eq!(p.value(p.row()), "Off");
+        assert!(!p.latency.as_ref().unwrap().low_latency(JBL), "kept in the choices the App saves");
+        p.event(Event::LowLatencySet {
+            address: JBL.into(),
+            on: false,
+            result: Ok(Outcome::Switched(Some("aac".into()))),
+        });
+        assert_eq!(p.notice.as_deref(), Some("JBL Flip 5 now uses AAC."));
+        assert_eq!(press(&mut p, CONFIRM), Action::SetLowLatency { address: JBL.into(), on: true });
+        assert_eq!(p.value(p.row()), "On");
+        p.event(Event::LowLatencySet {
+            address: JBL.into(),
+            on: true,
+            result: Ok(Outcome::Switched(Some("sbc".into()))),
+        });
+        assert_eq!(p.notice.as_deref(), Some("JBL Flip 5 now uses SBC."));
+        p.event(Event::LowLatencySet {
+            address: JBL.into(),
+            on: true,
+            result: Ok(Outcome::Already(Some("aptx".into()))),
+        });
+        assert_eq!(p.notice.as_deref(), Some("JBL Flip 5 already uses its quickest codec (aptX)."));
+        p.event(Event::LowLatencySet {
+            address: JBL.into(),
+            on: true,
+            result: Ok(Outcome::NotConnected),
+        });
+        assert!(p.notice.as_deref().unwrap().contains("next time JBL Flip 5 connects"));
+        p.event(Event::LowLatencySet {
+            address: JBL.into(),
+            on: true,
+            result: Err("pactl: Failure".into()),
+        });
+        assert!(p.error.as_deref().unwrap().contains("did not switch"));
+        // The selection stays on the switch when a poll comes in.
+        p.event(Event::Poll(snap(true, p.snap.clone().unwrap().devices)));
+        assert_eq!(p.row(), Row::LowLatency(jbl));
+    }
+
+    #[test]
+    fn a_device_switched_off_before_shows_off() {
+        let mut c = Choices::default();
+        c.set(JBL, false);
+        let p = audio_page(c);
+        let jbl = p.shown.iter().position(|d| d.address == JBL).unwrap();
+        assert_eq!(p.value(Row::LowLatency(jbl)), "Off");
+    }
+
     #[test]
     fn up_and_down_wrap_and_every_row_has_words() {
         let mut p = page_with(snap(true, room()));
@@ -807,6 +994,10 @@ mod tests {
         for r in p.rows() {
             assert!(!p.label(r).is_empty());
             assert!(!p.describe(r).is_empty());
+        }
+        let q = audio_page(Choices::default());
+        for r in q.rows() {
+            assert!(!q.label(r).is_empty() && !q.describe(r).is_empty(), "{r:?}");
         }
         assert_eq!(BluetoothPage::new().value(Row::Switch), "", "nothing known yet");
         assert_eq!(page_with(Snapshot::default()).value(Row::Switch), "Not available");

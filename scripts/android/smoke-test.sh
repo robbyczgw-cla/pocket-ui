@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 ADB="$SDK/platform-tools/adb"
-SERIAL="${ANDROID_SERIAL:-emulator-5580}"
+SERIAL="${ANDROID_SERIAL:-emulator-5590}"
 OUT="${ANDROID_EVIDENCE_DIR:-$PWD/android/build/evidence}"
 APK="${ANDROID_APK:-$PWD/android/build/pocket-android-mvp.apk}"
 case "$SERIAL" in emulator-[0-9]*) ;; *) echo 'Refusing a non-emulator serial' >&2; exit 2;; esac

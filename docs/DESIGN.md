@@ -1126,15 +1126,19 @@ Three rows of Settings → Look → Cozy extras, all on from the start, Shelf lo
   `tape_label::scribble`, never blank paper or letters broken into dots). In the plain animation (Cozy and Quick alike,
   these machines have no rig) the disk goes all the way in (`slot_depth`, as wide against its machine as the real one,
   `slot_share`, no minimum size), scaled smoothly on its way so its writing stays writing, without the cartridges'
-  seating squash. It lies down over the second half of its flight (`shown_h`: `FLAT`, 0.3 of its height, as a disk
-  lying flat looks from the pictures' height) and is pushed in away from the player (`Way::IntoTheFront`, cut at the
-  slot's line, `slot_clip`): into the DOS PC's drive (`pc.png`, an IBM PS/1 with its drive in its base, its room a sixth
-  taller, `insert_scene::scene_room`) and into the 1541's door beside the C64 (`system_art::scene_get`:
-  `assets/systems/scene/c64.png`, the C64's own picture unchanged with its drive behind it to the right, its room a
-  third wider; the C64's card and TV keep `c64.png`). The Amiga 500's goes into its right side (`Way::FromTheRight`):
-  on an arc high over the machine (`flight`), then in to the left, cut at the side's edge and behind the machine's
-  outline, never over the machine (on the RG DS deck it comes from the table: up over the machine first). The Atari ST, the Apple II and the others without a picture put theirs into the crate of games like
-  every system without one. The drive's sound (`Sound::FloppyIn`, the 5.25-inch drive's latch `Sound::Floppy525In`,
+  seating squash. It turns on its flight so its leading edge faces the drive (`insert_angle`, `disk_axes`: metal
+  shutter first for a 3.5-inch disk, read/write window first for a 5.25-inch disk), lies down over the second half of
+  its flight (`FLAT`, 0.3 of its height, as a disk lying flat looks from the pictures' height) and is pushed in away
+  from the player (`Way::IntoTheFront`, cut at the slot's line, `slot_clip`): into the DOS PC's drive (`pc.png`, an IBM
+  PS/1 with its drive in its base, its room a sixth taller, `insert_scene::scene_room`) and into the 1541's door beside
+  the C64 (`system_art::scene_get`: `assets/systems/scene/c64.png`, the C64's own picture unchanged with its drive behind
+  it to the right, its room a third wider; the C64's card and TV keep `c64.png`). The Amiga 500's turns a quarter
+  counter-clockwise so its metal shutter enters its right side (`Way::FromTheRight`) first: on an arc high over the
+  machine (`flight`), then in to the left, cut at the side's edge and behind the machine's outline, never over the
+  machine (on the RG DS deck it comes from the table: up over the machine first). In the open game box (`game_box.rs`),
+  only bare optical discs (`Game::spins_in_box`) spin; floppy disks and tapes stay still with their corners intact. The
+  Atari ST, the Apple II and the others without a picture put theirs into the crate of games like every system without
+  one. The drive's sound (`Sound::FloppyIn`, the 5.25-inch drive's latch `Sound::Floppy525In`,
   real CC0 recordings levelled like the set) hits as it is in. The ZX Spectrum's games come on a tape (`Game::Tape`,
   `tape.png`, CC0 photo): it goes down into the +2's deck behind its door, with `Sound::TapeIn`. Computer cartridges
   (MSX, Atari 800) and arcade boards keep the lights-up start (`lights_up_only`). The console deck (RG DS) puts the disk in the same way.

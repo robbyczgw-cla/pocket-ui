@@ -37,6 +37,8 @@ pub(super) struct Graphics {
     texture: glow::Texture,
     vao: glow::VertexArray,
     size: (i32, i32),
+    /// Current `TEXTURE_MIN_FILTER`/`TEXTURE_MAG_FILTER` on `self.texture` (`overlay_filter`).
+    overlay_filter: u32,
     /// Double-buffered game textures so uploading a fresh frame never stalls Mali on the previous frame's sample.
     game_textures: [glow::Texture; 2],
     game_sizes: [(i32, i32, u32); 2],
@@ -51,9 +53,10 @@ pub(super) struct Graphics {
     /// The Look as Linux's shader variant (`pause_options::look_variant`): the picture pass is pocket-core's
     /// (`video_program`, `shaders/video.frag`), not a shader of the player's own.
     pub(super) variant: pocket_ui::video_program::Variant,
-    /// The console (its native lines for a 3D core's scanlines, `picture_fx::crt_lines`) and whether the picture comes
-    /// from a 3D core rendering above them.
+    /// The console (its native lines for a 3D core's scanlines, `picture_fx::crt_lines`), the active core id (for
+    /// `ds_dual::stacked_for`), and whether the picture comes from a 3D core rendering above them.
     pub(super) system: String,
+    pub(super) core: String,
     pub(super) upscaled_3d: bool,
     picture_programs: pocket_ui::video_program::Programs,
     /// The game textures' filters as last set, and whether each slot changed since its mipmaps were made (`prepare_texture`).
@@ -66,6 +69,27 @@ pub(super) struct Graphics {
     frame: pocket_ui::bezel::Layer,
     // What the frame layer last reported (drawn or not yet), so a change is logged once: a frame that never shows must be findable.
     frame_state: Option<bool>,
+    /// A DS game split over two displays (`pocket_ui::ds_dual`): the half of the stacked frame the main display shows in
+    /// the picture's rectangle. None: the whole picture.
+    pub(super) crop: Option<pocket_ui::ds_dual::Half>,
+    /// The game's picture as last drawn, for the second display (`draw_lower`).
+    last: Option<Drawn>,
+    /// True when the GL thread is tearing down without a current EGL context (activity paused/replaced):
+    /// skip `glDelete*` calls in `Drop` because the EGL context itself is being discarded.
+    gl_detached: bool,
+}
+
+/// The game's picture as `draw_picture` last drew it: its texture and how it is sampled.
+#[derive(Clone, Copy)]
+struct Drawn {
+    texture: glow::Texture,
+    shared: bool,
+    size: (f32, f32),
+    bgr: bool,
+    flip_y: bool,
+    active_uv: (f32, f32),
+    lines: f32,
+    variant: pocket_ui::video_program::Variant,
 }
 impl Graphics {
     #[cfg(target_os = "android")]
@@ -154,6 +178,7 @@ impl Graphics {
                 texture,
                 vao,
                 size: (0, 0),
+                overlay_filter: glow::NEAREST,
                 game_textures,
                 game_sizes: [(0, 0, u32::MAX); 2],
                 game_slot: 0,
@@ -164,6 +189,7 @@ impl Graphics {
                 backdrop: 0,
                 variant: pocket_ui::video_program::PLAIN,
                 system: String::new(),
+                core: String::new(),
                 upscaled_3d: false,
                 picture_programs,
                 game_filters: [None; 2],
@@ -172,6 +198,9 @@ impl Graphics {
                 shared_filters: None,
                 shared_mips_dirty: true,
                 frame_state: None,
+                crop: None,
+                last: None,
+                gl_detached: false,
                 frame: {
                     // A frame that is not ready is drawn on a thread: the picture never waits for it (`Layer::set_async`).
                     let mut layer = pocket_ui::bezel::Layer::new();
@@ -180,6 +209,11 @@ impl Graphics {
                 },
             })
         }
+    }
+    /// Marks this compositor as detached from a current EGL context so `Drop` skips GL object deletes.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(super) fn detach_without_context(&mut self) {
+        self.gl_detached = true;
     }
     /// A state was saved: the frame's power light flashes (frames without a light ignore it).
     #[cfg_attr(test, allow(dead_code))]
@@ -352,6 +386,12 @@ impl Graphics {
             gl.bind_vertex_array(Some(self.vao));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+            let filter = overlay_filter(size, (view.2, view.3));
+            if self.overlay_filter != filter {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, filter as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, filter as i32);
+                self.overlay_filter = filter;
+            }
             match upload {
                 Upload::Rows(y0, y1) if self.size == size && 0 <= y0 && y0 < y1 && y1 <= size.1 => {
                     // Only the band of rows the pressed touch controls changed (`Player::pad_changed`).
@@ -479,13 +519,34 @@ impl Graphics {
                     rect.w * pic_view.2 / pic_size.0,
                     rect.h * pic_view.3 / pic_size.1,
                 );
-                gl.viewport(x, y, w, h);
                 let (iw, ih) = image.size();
+                // A DS game split over two displays: the whole stacked frame twice the rectangle's height, its other half
+                // cut off by the scissor (`ds_dual::stacked_viewport`), so every Look stays on the game's own pixels.
+                let crop = self.crop.filter(|_| pocket_ui::ds_dual::stacked_for(&self.core, (iw, ih)));
+                let (x, y, w, h) = match crop {
+                    Some(half) => {
+                        gl.enable(glow::SCISSOR_TEST);
+                        gl.scissor(x, y, w, h);
+                        let v = pocket_ui::ds_dual::stacked_viewport(pocket_ui::ds_dual::Rect::new(x, y, w, h), half);
+                        (v.x, v.y, v.w, v.h)
+                    }
+                    None => (x, y, w, h),
+                };
+                gl.viewport(x, y, w, h);
                 let (iw, ih) = (iw.max(1) as f32, ih.max(1) as f32);
                 let lines = pocket_ui::picture_fx::crt_lines(ih as u32, self.upscaled_3d, pocket_ui::picture_fx::native_lines(&self.system));
                 let pass = pocket_ui::video_program::Pass { rect: [-1.0, -1.0, 1.0, 1.0], src: (iw, ih), scale: (w as f32 / iw, h as f32 / ih), turns: 0, bgr, lines };
                 self.picture_programs.get(gl, variant).draw_region(gl, &pass, flip_y, active_uv);
-                if matches!(image, GamePicture::Shared { .. }) {
+                if crop.is_some() {
+                    gl.disable(glow::SCISSOR_TEST);
+                }
+                let shared = matches!(image, GamePicture::Shared { .. });
+                let texture = match image {
+                    GamePicture::Shared { texture, .. } => texture,
+                    _ => self.game_textures[self.game_slot],
+                };
+                self.last = Some(Drawn { texture, shared, size: (iw, ih), bgr, flip_y, active_uv, lines, variant });
+                if shared {
                     gl.bind_sampler(0, None);
                 }
             }
@@ -518,11 +579,48 @@ impl Graphics {
         }
         frame_drawn
     }
+    /// The second display of a DS game split over two (`pocket_ui::ds_dual`), with its surface current: black, and `half`
+    /// of the game's picture as last drawn, as large as it fits and centred. None, or a picture that isn't the two screens
+    /// stacked (yet): black only.
+    pub(super) fn draw_lower(&mut self, surface: (i32, i32), half: Option<pocket_ui::ds_dual::Half>) {
+        unsafe {
+            let gl = &self.gl;
+            gl.disable(glow::SCISSOR_TEST);
+            gl.viewport(0, 0, surface.0, surface.1);
+            gl.clear_color(0.0, 0.0, 0.0, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            let (Some(half), Some(last)) = (half, self.last) else { return };
+            let frame = (last.size.0 as u32, last.size.1 as u32);
+            if !pocket_ui::ds_dual::stacked_for(&self.core, frame) {
+                return;
+            }
+            let rect = pocket_ui::ds_dual::fit(surface, pocket_ui::ds_dual::half_size(frame)).gl(surface.1);
+            let v = pocket_ui::ds_dual::stacked_viewport(rect, half);
+            gl.disable(glow::BLEND);
+            gl.enable(glow::SCISSOR_TEST);
+            gl.scissor(rect.x, rect.y, rect.w, rect.h);
+            gl.viewport(v.x, v.y, v.w, v.h);
+            gl.bind_vertex_array(Some(self.vao));
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(last.texture));
+            let sampler = self.shared_sampler.filter(|_| last.shared);
+            if sampler.is_some() {
+                gl.bind_sampler(0, sampler);
+            }
+            let (iw, ih) = last.size;
+            let pass = pocket_ui::video_program::Pass { rect: [-1.0, -1.0, 1.0, 1.0], src: (iw, ih), scale: (v.w as f32 / iw, v.h as f32 / ih), turns: 0, bgr: last.bgr, lines: last.lines };
+            self.picture_programs.get(gl, last.variant).draw_region(gl, &pass, last.flip_y, last.active_uv);
+            if sampler.is_some() {
+                gl.bind_sampler(0, None);
+            }
+            gl.disable(glow::SCISSOR_TEST);
+        }
+    }
     /// The Picture page's live preview (Linux: pocket-core's `preview`, `preview::from_screen`): the game drawn as it is
-    /// played with the Picture choices as they are now (`variant`, `frame`, the place in `picture`), offscreen at the
-    /// window's size, read back as RGBA rows top to bottom of the `view` (the window less the system bars). None when
-    /// GLES can't make the offscreen picture; the bool says whether a frame asked for was drawn (one still being made on
-    /// its thread is not yet: ask again).
+    /// played with the Picture choices as they are now (`variant`, `frame`, the place in `picture`, and `crop` when a
+    /// dual-screen split is active), offscreen at the window's size, read back as RGBA rows top to bottom of the `view`
+    /// (the window less the system bars). None when GLES can't make the offscreen picture; the bool says whether a frame
+    /// asked for was drawn (one still being made on its thread is not yet: ask again).
     #[cfg_attr(test, allow(dead_code))]
     pub(super) fn render_preview(
         &mut self,
@@ -531,6 +629,7 @@ impl Graphics {
         game: (&Image, Area),
         frame: Option<&pocket_ui::bezel::Placed>,
         picture: ((i32, i32), (i32, i32, i32, i32)),
+        crop: Option<pocket_ui::ds_dual::Half>,
     ) -> Option<(Vec<u8>, bool)> {
         let (ww, wh) = (window.0.max(1), window.1.max(1));
         let (vx, vy, vw, vh) = view;
@@ -552,7 +651,14 @@ impl Graphics {
             let complete = self.gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
             let mut out = None;
             if complete {
+                // Match what the main display shows in play: cropped to the active half while a dual-screen split is active.
+                self.gl.disable(glow::SCISSOR_TEST);
+                self.gl.viewport(0, 0, ww, wh);
+                let prev_crop = self.crop;
+                let last = self.last;
+                self.crop = crop;
                 let drawn = self.draw_picture(0, Some((GamePicture::Software(game.0), game.1)), &[], frame, picture);
+                (self.crop, self.last) = (prev_crop, last);
                 let mut rgba = vec![0u8; (vw * vh * 4) as usize];
                 self.gl.read_pixels(vx, vy, vw, vh, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(&mut rgba));
                 // GL's rows go bottom to top; the preview's top to bottom.
@@ -569,6 +675,9 @@ impl Graphics {
 }
 impl Drop for Graphics {
     fn drop(&mut self) {
+        if self.gl_detached {
+            return;
+        }
         unsafe {
             self.gl.delete_texture(self.texture);
             for t in self.game_textures {
@@ -592,4 +701,23 @@ pub(super) enum Upload {
     All,
     /// Rows `y0..y1` (pressed touch controls changed, nothing else).
     Rows(i32, i32),
+}
+
+/// Texture filter for the overlay texture (`size`) drawn into `view_size`:
+/// - Exact 1:1 (including 2:1 native `Canvas::screen` pause menus) and exact integer upscales keep `GL_NEAREST` so
+///   every pixel lands cleanly on whole physical pixels.
+/// - Any downscale (e.g. 1440x1440 -> 720x720) or fractional scale (e.g. density-scaled touch overlays or non-integer
+///   ratios) uses `GL_LINEAR` so `GL_NEAREST` never drops rows/columns or mangles thin strokes.
+pub(super) fn overlay_filter(size: (i32, i32), view_size: (i32, i32)) -> u32 {
+    let exact_integer_upscale = size.0 > 0
+        && size.1 > 0
+        && view_size.0 >= size.0
+        && view_size.1 >= size.1
+        && view_size.0 % size.0 == 0
+        && view_size.1 % size.1 == 0;
+    if exact_integer_upscale {
+        glow::NEAREST
+    } else {
+        glow::LINEAR
+    }
 }

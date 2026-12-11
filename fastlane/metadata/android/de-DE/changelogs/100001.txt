@@ -1,0 +1,5 @@
+• Dual-Screen-Handhelds: 3D-Konsolentisch unten, DS-Split-Screen und GBA-DS-Modus mit Karte unten
+• Zuverlässige BACK-Taste ab Android 16: Tippen für Pause/Schnellmenü, dazu BACK + R2 (Vorspulen) und BACK + L2 (Schnellspeichern)
+• Neue Looks SimpleTex (Handheld) und Trinitron (TV)
+• Handbuch und Notizen direkt im Pause-Menü
+• Stabiler Dreamcast-3x-Auflösungswechsel und direkter Start nach Ordnerwahl

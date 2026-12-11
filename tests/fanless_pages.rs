@@ -79,7 +79,7 @@ fn no_fan_no_fan_rows_and_the_group_says_what_is_in_it() {
             let perf = painted(tmp.path(), &stub, device, lang, "perf");
             assert!(perf.iter().any(|t| t == page), "{device} {lang}: the page is {page:?}: {perf:?}");
             assert!(!perf.iter().any(|t| names_a_fan(lang, t) || t.contains("No fan") || t.contains("Kein Lüfter")), "{device} {lang}: a fan on the page: {perf:?}");
-            let list = painted(tmp.path(), &stub, device, lang, "settings:advanced:11");
+            let list = painted(tmp.path(), &stub, device, lang, "settings:advanced:6");
             assert!(list.iter().any(|t| t == page), "{device} {lang}: System › Advanced names the row {page:?}: {list:?}");
             assert!(!list.iter().any(|t| names_a_fan(lang, t)), "{device} {lang}: {list:?}");
             let extras = painted(tmp.path(), &stub, device, lang, "extras:0");

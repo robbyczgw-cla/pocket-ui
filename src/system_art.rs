@@ -80,12 +80,33 @@ macro_rules! colour {
 }
 
 /// The consoles that come in more than one colour, by picture id (the original is always the first stop and has no entry).
-/// All from photos of the real consoles; the Advance only (the SP picture has its own, `gba-sp`).
-static GBA_COLOURS: [Colour; 2] = [colour!("milky", "Milky Blue", "gba"), colour!("pink", "Pink", "gba")];
-static GBC_COLOURS: [Colour; 1] = [colour!("dandelion", "Dandelion", "gbc")];
-static N64_COLOURS: [Colour; 2] = [colour!("iceblue", "Ice Blue", "n64", over), colour!("jungle", "Jungle Green", "n64", over)];
-static GAMECUBE_COLOURS: [Colour; 1] = [colour!("jetblack", "Jet Black", "gamecube", top, under)];
-static COLOURS: &[(&str, &[Colour])] = &[("gba", &GBA_COLOURS), ("gbc", &GBC_COLOURS), ("n64", &N64_COLOURS), ("gamecube", &GAMECUBE_COLOURS)];
+/// Colours the real consoles came in. The Advance SP is a picture of its own (`gba-sp`), so it has its own list; the
+/// GBA list is the Advance's.
+static GBA_COLOURS: [Colour; 3] = [colour!("milky", "Milky Blue", "gba"), colour!("pink", "Pink", "gba"), colour!("arctic", "Arctic White", "gba")];
+static GBA_SP_COLOURS: [Colour; 1] = [colour!("flame", "Flame Red", "gba-sp", over, top, under)];
+static GBC_COLOURS: [Colour; 2] = [colour!("dandelion", "Dandelion", "gbc"), colour!("teal", "Teal", "gbc")];
+static N64_COLOURS: [Colour; 5] = [
+    colour!("iceblue", "Ice Blue", "n64", over),
+    colour!("jungle", "Jungle Green", "n64", over),
+    colour!("fireorange", "Fire Orange", "n64", over),
+    colour!("watermelon", "Watermelon Red", "n64", over),
+    colour!("grape", "Grape Purple", "n64", over),
+];
+static GAMECUBE_COLOURS: [Colour; 4] = [
+    colour!("jetblack", "Jet Black", "gamecube", top, under),
+    colour!("spice", "Spice Orange", "gamecube", top, under),
+    colour!("platinum", "Platinum", "gamecube", top, under),
+    colour!("pearl", "Pearl White", "gamecube", top, under),
+];
+static NDS_COLOURS: [Colour; 1] = [colour!("red", "Red", "nds")];
+static COLOURS: &[(&str, &[Colour])] = &[
+    ("gba", &GBA_COLOURS),
+    ("gba-sp", &GBA_SP_COLOURS),
+    ("gbc", &GBC_COLOURS),
+    ("n64", &N64_COLOURS),
+    ("gamecube", &GAMECUBE_COLOURS),
+    ("nds", &NDS_COLOURS),
+];
 
 /// The player's colour per console (picture id → colour id), process-wide like the GBA model; absent means the original.
 static CHOSEN: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
@@ -149,7 +170,20 @@ pub fn set_colours_chosen(saved: &std::collections::BTreeMap<String, String>) {
 
 /// Shared by every console picture and the launch rig; `canonical` keeps the actual ROM system.
 pub fn picture_id(system: &str) -> &str {
-    if canonical(system) == "gba" && gba_model() == GbaModel::Sp { "gba-sp" } else { canonical(system) }
+    let id = canonical(system);
+    if id == "gba" && gba_model() == GbaModel::Sp { "gba-sp" } else { regional(id) }
+}
+
+/// The console a regional name stands for (`region_pairs`, Settings > Look > Cozy extras): the US SNES for "SNES (US
+/// console)" (SNES and Super Famicom show the Super Famicom-shaped one, as the PAL SNES is), the Famicom for "Famicom",
+/// the TurboGrafx-16 for "TurboGrafx-16". The hacks folders (`snesh`, `nesh`) follow their console's name.
+fn regional(id: &str) -> &str {
+    match (id, crate::region_pairs::current(id).map(|n| n.id)) {
+        ("snes", Some("snes-us")) => "snes-us",
+        ("nes", Some("famicom")) => "famicom",
+        ("pcengine", Some("tg16")) => "tg16",
+        _ => id,
+    }
 }
 
 /// The systems with a picture of their own (assets/systems/<id>.png), by ROCKNIX system name.
@@ -183,8 +217,12 @@ const ART: &[(&str, &[u8])] = &[
     ("neocd", include_bytes!("../assets/systems/neocd.png")),
     ("neogeo", include_bytes!("../assets/systems/neogeo.png")),
     ("nes", include_bytes!("../assets/systems/nes.png")),
+    // The Famicom, when the NES is named so (`regional`).
+    ("famicom", include_bytes!("../assets/systems/famicom.png")),
     ("ngpc", include_bytes!("../assets/systems/ngpc.png")),
     ("pcengine", include_bytes!("../assets/systems/pcengine.png")),
+    // The TurboGrafx-16, when the PC Engine is named so (`regional`).
+    ("tg16", include_bytes!("../assets/systems/tg16.png")),
     ("pcenginecd", include_bytes!("../assets/systems/pcenginecd.png")),
     ("pokemini", include_bytes!("../assets/systems/pokemini.png")),
     // Phone games (J2ME): a candy-bar phone of the 2000s, no brand on it.
@@ -202,7 +240,9 @@ const ART: &[(&str, &[u8])] = &[
     ("sega32x", include_bytes!("../assets/systems/sega32x.png")),
     ("segacd", include_bytes!("../assets/systems/segacd.png")),
     ("sg-1000", include_bytes!("../assets/systems/sg-1000.png")),
+    // The Super Famicom-shaped SNES (the PAL SNES and the Super Famicom); the US one for "SNES (US console)" (`regional`).
     ("snes", include_bytes!("../assets/systems/snes.png")),
+    ("snes-us", include_bytes!("../assets/systems/snes-us.png")),
     ("supergrafx", include_bytes!("../assets/systems/supergrafx.png")),
     // Settings > Games > Systems on the shelf: the row of "PC streaming" (an app, not a system with games).
     ("streaming", include_bytes!("../assets/systems/streaming.png")),
@@ -233,6 +273,11 @@ const ALIASES: &[(&str, &str)] = &[
     ("megacd", "segacd"),
     ("tg16", "pcengine"),
     ("tg16cd", "pcenginecd"),
+    // The other folder ids of the regional pairs (`region_pairs::PAIRS`): a game in one starts as that id.
+    ("fc", "nes"),
+    ("turbografx16", "pcengine"),
+    ("turbografxcd", "pcenginecd"),
+    ("tg-cd", "pcenginecd"),
     ("ngp", "ngpc"),
     ("wonderswancolor", "wonderswan"),
     ("pico8", "pico-8"),
@@ -256,6 +301,8 @@ const ALIASES: &[(&str, &str)] = &[
     // A DOS folder by its other name: the DOS PC (0.9).
     ("dos", "pc"),
     ("amiga1200", "amiga"),
+    // NEC PC-98: dArkOS's id for ROCKNIX's `pc-9800`.
+    ("pc98", "pc-9800"),
 ];
 
 fn slot(system: &str) -> Option<usize> {
@@ -619,6 +666,55 @@ mod tests {
         }
     }
 
+    /// Missed before: the regional names under Cozy extras changed the shelf's name, never its console. Each name shows
+    /// its own console by every folder id of its pair and its hacks folder; the other names keep theirs.
+    #[test]
+    fn a_regional_name_shows_its_own_console_by_every_folder_of_its_pair() {
+        use crate::region_pairs::for_this_thread;
+        for (pair, name, ids) in [
+            ("snes", "snes-us", &["snes", "sfc", "snesh"][..]),
+            ("nes", "famicom", &["nes", "famicom", "fc", "nesh"][..]),
+            ("pcengine", "tg16", &["pcengine", "tg16", "turbografx16"][..]),
+        ] {
+            let before: Vec<&Sprite> = {
+                let _n = for_this_thread(&[], false);
+                ids.iter().map(|id| get(id).unwrap_or_else(|| panic!("{id}: no picture"))).collect()
+            };
+            let _n = for_this_thread(&[(pair, name)], false);
+            for (id, was) in ids.iter().zip(before) {
+                assert_eq!(picture_id(id), name, "{id} while the {pair} is named {name}");
+                let now = get(id).unwrap();
+                assert!((now.w, now.h) != (was.w, was.h) || now.px != was.px, "{id}: named {name}, still the {pair}'s picture");
+                assert!((150..=256).contains(&now.w.max(now.h)), "{name}: {}x{}", now.w, now.h);
+                assert!(now.px.iter().all(|p| p >> 24 == 0 || p >> 24 == 0xff), "{name}: only clear or solid pixels");
+            }
+        }
+        // SNES and Super Famicom show the Super Famicom-shaped console; NES and PC Engine theirs.
+        for chosen in [&[][..], &[("snes", "sfc"), ("nes", "nes"), ("pcengine", "pcengine")][..], &[("snes", "snes")][..]] {
+            let _n = for_this_thread(chosen, false);
+            assert_eq!(["snes", "sfc", "nes", "famicom", "pcengine", "tg16"].map(picture_id), ["snes", "snes", "nes", "nes", "pcengine", "pcengine"], "{chosen:?}");
+        }
+        // The American start: the US SNES, the NES, the TurboGrafx-16.
+        let _n = for_this_thread(&[], true);
+        assert_eq!(["snes", "nes", "pcengine", "tg16cd"].map(picture_id), ["snes-us", "nes", "tg16", "pcenginecd"]);
+        // Every other console keeps its own picture whatever the names.
+        assert_eq!(["megadrive", "genesis", "gba", "psx"].map(picture_id), ["megadrive", "megadrive", "gba", "psx"]);
+    }
+
+    /// Missed before: `fc`, dArkOS's `turbografx16` and the TurboGrafx-CD's `turbografxcd` and `tg-cd` are folders of a
+    /// regional pair but had no picture, so their games started in the crate of games. Every folder id of every pair shows
+    /// its console.
+    #[test]
+    fn every_folder_id_of_a_regional_pair_shows_its_console() {
+        let _n = crate::region_pairs::for_this_thread(&[], false);
+        for p in crate::region_pairs::PAIRS {
+            for id in p.ids.iter().chain(p.folders.iter().map(|(_, id)| id)) {
+                assert!(png(id).is_some(), "{id}: no picture");
+                assert_eq!(png(id).map(<[u8]>::as_ptr), png(p.ids[0]).map(<[u8]>::as_ptr), "{id}: the {}'s picture", p.ids[0]);
+            }
+        }
+    }
+
     #[test]
     fn unknown_systems_and_the_special_cards_stay_plain() {
         for s in ["favorites", "settings", "no-such-system", ""] {
@@ -689,13 +785,37 @@ mod tests {
                     let original_layer = decode(original_layer).unwrap();
                     let own = decode(own.unwrap_or_else(|| panic!("{system}/{}: needs its own {layer} (the original has one)", c.id))).unwrap_or_else(|| panic!("{system}/{}: {layer}", c.id));
                     assert_eq!((own.w, own.h), (original_layer.w, original_layer.h), "{system}/{}: {layer}'s canvas", c.id);
+                    // In its own plastic: a copy of the original's layer would lay the original's colour over this one.
+                    assert!(recoloured(&own, &original_layer) > 0.3, "{system}/{}: {layer} is still the original's plastic", c.id);
                 }
+                // The shelf picture and the insert scene's base are this colour, not the original's.
+                assert!(recoloured(&base, &rig_original) > 0.3, "{system}/{}: the rig base is still the original's plastic", c.id);
+                assert!(colour_apart(&art, &original) > 40.0, "{system}/{}: the picture looks like the original", c.id);
                 assert!(!c.name.is_empty() && c.id.chars().all(|ch| ch.is_ascii_lowercase()), "{}", c.id);
             }
             let mut ids: Vec<_> = list.iter().map(|c| c.id).collect();
+            ids.sort();
             ids.dedup();
             assert_eq!(ids.len(), list.len(), "{system}: ids are unique");
         }
+    }
+
+    /// The share of the pixels solid in both layers (same canvas) whose colour moved clearly away from the original's.
+    fn recoloured(own: &Sprite, original: &Sprite) -> f64 {
+        let apart = |a: u32, b: u32| (0..3).map(|k| ((a >> (8 * k) & 0xff) as i32 - (b >> (8 * k) & 0xff) as i32).abs()).sum::<i32>() > 60;
+        let both: Vec<_> = own.px.iter().zip(&original.px).filter(|(a, b)| **a >> 24 == 255 && **b >> 24 == 255).collect();
+        both.iter().filter(|(a, b)| apart(**a, **b)).count() as f64 / both.len().max(1) as f64
+    }
+
+    /// How far apart two pictures' mean colours of their solid pixels are (sum over R, G and B).
+    fn colour_apart(a: &Sprite, b: &Sprite) -> f64 {
+        let mean = |s: &Sprite| {
+            let solid: Vec<_> = s.px.iter().filter(|p| **p >> 24 == 255).collect();
+            let n = solid.len().max(1) as f64;
+            [16, 8, 0].map(|k| solid.iter().map(|p| (**p >> k & 0xff) as f64).sum::<f64>() / n)
+        };
+        let (a, b) = (mean(a), mean(b));
+        (0..3).map(|i| (a[i] - b[i]).abs()).sum()
     }
 
     fn rig_layer(system: &str, layer: &str) -> &'static [u8] {
@@ -712,17 +832,26 @@ mod tests {
             ("gamecube", "base") => include_bytes!("../assets/media/rig/gamecube/base.png"),
             ("gamecube", "top") => include_bytes!("../assets/media/rig/gamecube/top.png"),
             ("gamecube", "under") => include_bytes!("../assets/media/rig/gamecube/under.png"),
-            ("gba" | "gbc" | "n64" | "gamecube", _) => return None,
+            ("gba-sp", "base") => include_bytes!("../assets/media/rig/gba-sp/base.png"),
+            ("gba-sp", "over") => include_bytes!("../assets/media/rig/gba-sp/over.png"),
+            ("gba-sp", "top") => include_bytes!("../assets/media/rig/gba-sp/top.png"),
+            ("gba-sp", "under") => include_bytes!("../assets/media/rig/gba-sp/under.png"),
+            ("nds", "base") => include_bytes!("../assets/media/rig/nds/base.png"),
+            ("gba" | "gba-sp" | "gbc" | "n64" | "gamecube" | "nds", _) => return None,
             (other, _) => panic!("{other}: add its rig layers here"),
         })
     }
 
     #[test]
     fn only_the_consoles_with_a_colour_list_offer_one_and_a_saved_unknown_colour_is_the_original() {
-        assert_eq!(colours_of("gba").len(), 2);
-        assert_eq!(colours_of("gbah").len(), 2, "an alias is the same console");
-        assert_eq!(colours_of("gbc").len(), 1);
-        assert_eq!((colours_of("n64").len(), colours_of("gamecube").len()), (2, 1));
+        let ids = |system: &str| colours_of(system).iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids("gba"), ["milky", "pink", "arctic"]);
+        assert_eq!(ids("gbah"), ids("gba"), "an alias is the same console");
+        assert_eq!(ids("gba-sp"), ["flame"], "the Advance SP's picture has its own list");
+        assert_eq!(ids("gbc"), ["dandelion", "teal"]);
+        assert_eq!(ids("n64"), ["iceblue", "jungle", "fireorange", "watermelon", "grape"]);
+        assert_eq!(ids("gamecube"), ["jetblack", "spice", "platinum", "pearl"]);
+        assert_eq!(ids("nds"), ["red"]);
         for none in ["snes", "nes", "arcade", "unknown-system"] {
             assert!(colours_of(none).is_empty(), "{none}");
             assert!(!step_colour(none, 1), "{none}: nothing to step");

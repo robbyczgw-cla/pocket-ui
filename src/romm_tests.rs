@@ -365,11 +365,11 @@ fn a_download_says_whether_it_put_romms_game_in_place() {
     let cat = fetch_catalog(&server(), S, "t", &systems(&roms), &AtomicBool::new(false)).unwrap();
     let e = cat.games.iter().find(|e| e.id == 20).unwrap();
     let dest = e.path_in(&roms.join("gba"));
-    assert_eq!(download_installed(&server(), S, "t", e, &dest, &Progress::default()), Ok(true));
-    assert_eq!(download_installed(&server(), S, "t", e, &dest, &Progress::default()), Ok(false), "there already");
+    assert_eq!(download_installed(&server(), S, "t", e, &[], &dest, &Progress::default()), Ok(true));
+    assert_eq!(download_installed(&server(), S, "t", e, &[], &dest, &Progress::default()), Ok(false), "there already");
     std::fs::remove_file(&dest).unwrap();
     let fake = server();
-    assert_eq!(download_installed(&Appears(&fake, dest.clone()), S, "t", e, &dest, &Progress::default()), Ok(false), "appeared meanwhile");
+    assert_eq!(download_installed(&Appears(&fake, dest.clone()), S, "t", e, &[], &dest, &Progress::default()), Ok(false), "appeared meanwhile");
     assert_eq!(std::fs::read(&dest).unwrap(), b"PATCHED", "never replaced");
 }
 
@@ -387,6 +387,29 @@ fn a_broken_off_download_goes_on_from_where_it_stopped() {
     download(&fake, S, "t", e, &dest, &Progress::default()).unwrap();
     assert_eq!(std::fs::read(&dest).unwrap(), b"VOXELS");
     assert_eq!(fake.fetched.lock().unwrap()[0].1, 4, "asked from byte 4 on");
+}
+
+/// A download broken off, then RomM replaced the game under the same id and name with another revision of the same
+/// size: the next try starts over instead of joining the old bytes to the new ones.
+#[test]
+fn a_part_of_another_revision_is_never_continued() {
+    let dir = TestDir::new("romm-resume-revision");
+    let roms = dir.join("roms");
+    let cat = fetch_catalog(&server(), S, "t", &systems(&roms), &AtomicBool::new(false)).unwrap();
+    let e = cat.games.iter().find(|e| e.id == 20).unwrap();
+    let dest = e.path_in(&roms.join("gba"));
+    let old = [("Attack on Voxelburg.gba".to_string(), crate::md5::hex(b"VOXELS"))];
+    let flaky = Fake { break_after: Some(4), ..server() };
+    assert_eq!(download_installed(&flaky, S, "t", e, &old, &dest, &Progress::default()), Err(Failure::Broke));
+    // The new revision on the server: same size, other bytes, another MD5 in the list.
+    let url = format!("{S}/api/roms/20/content/Attack%20on%20Voxelburg.gba");
+    let mut fake = server();
+    fake.files.insert(url, b"NEWREV".to_vec());
+    let new = [("Attack on Voxelburg.gba".to_string(), crate::md5::hex(b"NEWREV"))];
+    assert_eq!(download_installed(&fake, S, "t", e, &new, &dest, &Progress::default()), Ok(true));
+    assert_eq!(std::fs::read(&dest).unwrap(), b"NEWREV", "only the new revision's bytes");
+    assert_eq!(fake.fetched.lock().unwrap()[0].1, 0, "asked from the start");
+    assert!(!roms.join("gba").join(PARTS_DIR).exists(), "nothing left behind");
 }
 
 #[test]
@@ -464,6 +487,14 @@ fn romms_own_platform_names_find_our_systems() {
     assert_eq!(system_for("ps", "psx", "PlayStation", &sys).as_deref(), Some("psx"));
     assert_eq!(system_for("ps5", "ps5", "PlayStation 5", &sys), None);
     assert_eq!(system_for("switch", "switch", "Nintendo Switch", &sys), None);
+    // NEC PC-98: RomM's "PC-9800 Series" goes on ROCKNIX's `pc-9800` (folder `pc98`), or on dArkOS's `pc98`.
+    for id in ["pc-9800", "pc98"] {
+        let mut sys = systems(&dir.join("roms"));
+        sys.push(SysInfo { id: id.into(), name: "PC-9800".into(), folder: "roms/pc98".into(), path: dir.join("roms/pc98"), extensions: vec!["d88".into()] });
+        assert_eq!(system_for("pc-9800-series", "pc-9800-series", "PC-9800 Series", &sys).as_deref(), Some(id));
+        assert_eq!(system_for("pc-9800-series", "pc98", "PC-9800 Series", &sys).as_deref(), Some(id), "RomM's own folder name");
+    }
+    assert_eq!(system_for("pc-9800-series", "pc-9800-series", "PC-9800 Series", &sys), None, "no PC-98 here: no shelf");
 }
 
 #[test]
@@ -570,4 +601,57 @@ fn file_source_rule_romm_account_token_catalog_device_id_and_parts() {
             Err(f) => assert!(!dest.exists() && !f.words().is_empty(), "{label}: {f:?}"),
         }
     }
+}
+
+/// `Catalog::find` by its index answers exactly what a search through the whole list answers: the first game of that
+/// system and name, a game of several files by its folder and start file, nothing for another system or a folder that
+/// isn't the game's. A list changed after the first look-up is still searched right.
+#[test]
+fn find_by_index_matches_a_full_search() {
+    let e = |id: u64, system: &str, file: &str, launch: Option<&str>| Entry {
+        id,
+        system: system.into(),
+        file: file.into(),
+        name: file.into(),
+        size: 1,
+        parts: Vec::new(),
+        launch: launch.map(str::to_string),
+        cover: None,
+        summary: None,
+    };
+    let mut cat = Catalog {
+        games: vec![
+            e(1, "gba", "Golden Sun.gba", None),
+            e(2, "gb", "Golden Sun.gba", None),
+            e(3, "psx", "Spyro", Some("Spyro.cue")),
+            e(4, "psx", "Spyro.cue", None),
+            e(5, "gba", "Golden Sun.gba", None),
+        ],
+        ..Catalog::default()
+    };
+    let full = |cat: &Catalog, system: &str, path: &Path| cat.games.iter().find(|g| g.system == system && g.is_at(path)).map(|g| g.id);
+    let paths = [
+        ("gba", "/roms/gba/Golden Sun.gba"),
+        ("gb", "/roms/gb/Golden Sun.gba"),
+        ("snes", "/roms/snes/Golden Sun.gba"),
+        ("psx", "/roms/psx/Spyro/Spyro.cue"),
+        ("psx", "/roms/psx/Spyro.cue"),
+        ("psx", "/roms/psx/Other/Spyro.cue"),
+        ("psx", "/roms/psx/Spyro"),
+        ("gba", "/"),
+    ];
+    for (system, path) in paths {
+        let path = Path::new(path);
+        assert_eq!(cat.find(system, path).map(|g| g.id), full(&cat, system, path), "{system} {}", path.display());
+    }
+    assert_eq!(cat.find("gba", Path::new("/roms/gba/Golden Sun.gba")).map(|g| g.id), Some(1), "the first of two");
+    assert_eq!(cat.find("psx", Path::new("/roms/psx/Spyro/Spyro.cue")).map(|g| g.id), Some(3));
+    // Grown after the index was built: the new game is found all the same.
+    cat.games.push(e(6, "nes", "Kirby.nes", None));
+    assert_eq!(cat.find("nes", Path::new("/roms/nes/Kirby.nes")).map(|g| g.id), Some(6));
+    // A clone builds its own index from its own list.
+    let mut copy = cat.clone();
+    copy.games.retain(|g| g.id != 1);
+    assert_eq!(copy.find("gba", Path::new("/roms/gba/Golden Sun.gba")).map(|g| g.id), Some(5));
+    assert_eq!(cat, cat.clone(), "the index is never compared");
 }

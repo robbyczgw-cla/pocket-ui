@@ -121,7 +121,9 @@ impl App {
             let cat = Catalog { md5s: [(landed.entry.id, landed.md5s.clone())].into_iter().collect(), ..Catalog::default() };
             let files = super::app_romm::game_files(&cat, &landed.entry, &landed.path);
             let (data, id) = (self.data_dir.clone(), landed.entry.id);
-            let _ = std::thread::Builder::new().name("romm-note".into()).spawn(move || pocket_ui::romm_saves::note_romms_file(&data, id, &files));
+            let _ = std::thread::Builder::new().name("romm-note".into()).spawn(move || {
+                pocket_ui::romm_saves::note_romms_file(&data, id, &files);
+            });
             // On the shelf now; a game the list didn't have yet gets RomM's name and saves with the list's next read.
             self.romm_news(RommNews::Rescan);
             // Its console's BIOS files, as after a start's first download.

@@ -1320,6 +1320,7 @@ pub(crate) mod tests {
 
     /// The real thing, when it has been built and the virtual device's SYSTEM is there (docs/VIRTUAL-DEVICE.md).
     #[test]
+    #[ignore = "requires prebuilt target/aarch64-unknown-linux-gnu/release/pocket-ui"]
     fn the_aarch64_build_reads_as_elf_when_present() {
         let bin = crate::testutil::manifest_dir().join("target/aarch64-unknown-linux-gnu/release/pocket-ui");
         let Ok(data) = std::fs::read(&bin) else { return };

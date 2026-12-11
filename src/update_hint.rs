@@ -211,6 +211,7 @@ pub const USAGE_TARGETS: &[&str] = &[
     "darkos-rg353m", "darkos-rg353v", "darkos-rk2023", "darkos-rg503",
     "darkos-rgb30", "darkos-rgb20pro", "darkos-miniloong",
     "darkos-rg351mp", "darkos-g350", "darkos-a10mini", "darkos-r36s", "darkos-rgb10",
+    "darkos-r36splus", "darkos-r36max", "darkos-r36ultra",
     // Per-family unknown-model fallbacks
     "rocknix-other", "brick-other", "darkos-other", "android-other",
     // Android: 6 chip classes x 3 RAM buckets (<=4 GB, 6-8 GB, 12+ GB)
@@ -1091,7 +1092,7 @@ mod tests {
             }
             for b in crate::darkos::BOARDS {
                 let got = usage_target_for(Some(Model::H700(b)), false, true, true, "");
-                let want = if b.key == "darkos-generic" { "darkos-other" } else { b.key };
+                let want = if b.key.starts_with("darkos-generic") { "darkos-other" } else { b.key };
                 assert_eq!(got, want);
                 assert!(USAGE_TARGETS.contains(&got.as_str()));
             }

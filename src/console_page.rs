@@ -384,12 +384,12 @@ pub(crate) fn row(c: &mut Canvas, text: &mut Text, x: i32, key_w: i32, w: i32, y
 /// no longer fits beside it (a price torn one character a line down a strip beside "North America", a Game Boy
 /// Advance page, 2026-11-03): the column gives way, and when even that is not enough the value goes under its label.
 pub(crate) fn row_layout(text: &mut Text, key_w: i32, w: i32, label: &str, value: &str) -> (i32, Vec<String>, bool) {
-    let mut key_w = crate::type_scale::wide(key_w, 28);
+    let label_w = text.width(Face::Body, 28, label) + 16;
+    let mut key_w = crate::type_scale::wide(key_w, 28).max(label_w);
     // The value as it is shown (translated), measured word by word without counting the words as shown strings.
     let shown = text.wrap_prose(Face::Body, 28, value, i32::MAX / 4).join(" ");
     let longest = crate::text::line_units(&shown).iter().map(|(_, word)| text.width_plain(Face::Body, 28, word)).max().unwrap_or(0);
     if w - key_w < longest {
-        let label_w = text.width(Face::Body, 28, label) + 16;
         key_w = (w - longest).max(label_w).min(key_w);
     }
     if w - key_w < longest {

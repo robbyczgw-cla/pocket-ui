@@ -22,7 +22,7 @@ public final class OrientationHoldTest {
         // Only the PS1 and PS2 apps: Azahar keeps its own portrait choice, Dolphin asks for landscape itself.
         for (String pkg : new String[]{"xyz.aethersx2.android", "xyz.nethersx2.android", "com.armsx2", "come.nanodata.armsx2", "com.armsx2.nightly", "com.github.stenzek.duckstation"})
             require(OrientationHold.holds(pkg), pkg + " is held");
-        for (String pkg : new String[]{"org.azahar_emu.azahar", "org.dolphinemu.dolphinemu", "org.ppsspp.ppsspp", "com.retroarch.aarch64", "com.rfandango.haku_x", ""})
+        for (String pkg : new String[]{"org.azahar_emu.azahar", "org.dolphinemu.dolphinemu", "org.ppsspp.ppsspp", "com.retroarch.aarch64", "com.rfandango.haku_x", "me.magnum.melondualds", "me.magnum.melondualds.nightly", "me.magnum.melondualds.playstore", ""})
             require(!OrientationHold.holds(pkg), pkg + " is not held");
         System.out.println("OrientationHoldTest ok");
     }

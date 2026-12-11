@@ -1156,9 +1156,9 @@ pub struct LookShown {
     pub end: Vec<String>,
 }
 
-/// What the pause key does, as "Your 4 buttons" says it; Android's handheld view adds Back.
+/// What the pause key does, as "Your 4 buttons" says it; Android's handheld view uses Back on Home and in games.
 pub(crate) const PAUSE_LINE: &str = "Pause a game, or open quick settings on the shelf.";
-pub(crate) const PAUSE_LINE_ANDROID: &str = "Pause a game, or open quick settings on the shelf. Back pauses too.";
+pub(crate) const PAUSE_LINE_ANDROID: &str = "Open quick settings on Home, or pause a game.";
 
 /// The four essential buttons shown on the final first-start card: A, B, START and the pause key by the name printed on
 /// this handheld (`device::pause_key`: MENU on the Brick and the H700s, FN on the R36S, F or R3 on the RK3566s, HOME on the
@@ -1185,7 +1185,7 @@ pub fn buttons_android_lines() -> Vec<&'static str> {
         "Go to your games",
         "Back",
     ];
-    out.extend(four_buttons_for(true, "HOME").into_iter().map(|(_, what)| what));
+    out.extend(four_buttons_for(true, "BACK").into_iter().map(|(_, what)| what));
     out
 }
 
@@ -1752,11 +1752,11 @@ const PICK_STATE: &str = "Choose any folder on this device";
 const PICK_NOTE: &str = "Your games are somewhere else? Pick their folder with Android's picker. Your files stay put.";
 
 /// "Your handheld" (Android's handheld view): what the page is for, its Home app row's line, and where Android extras are.
-/// The last page's line on Pocket Sync (Settings › Connections › Pocket Sync), which the first start doesn't ask about.
-const POCKET_SYNC_LINE: &str = "pocket-ui on a second device? Settings › Connections › Pocket Sync keeps your saves the same on both.";
+/// The last page's line on Pocket Sync (Settings › System › Pocket Sync), which the first start doesn't ask about.
+const POCKET_SYNC_LINE: &str = "pocket-ui on a second device? Settings › System › Pocket Sync keeps your saves the same on both.";
 const HANDHELD_SUB: &str = "Make pocket-ui part of your handheld.";
-const HOME_APP_NOTE: &str = "pocket-ui becomes your Home app: your handheld starts on the shelf, and Home in a game opens its pause menu. Android asks first.";
-const ANDROID_EXTRAS_LINE: &str = "More any time in Settings › System › Advanced › Android extras: fewer pop-ups, and a pause menu in other emulator apps.";
+const HOME_APP_NOTE: &str = "pocket-ui becomes your Home app: your handheld starts on the shelf, and Home brings you back here. Android asks first.";
+const ANDROID_EXTRAS_LINE: &str = "More any time in Settings › System › Android extras: fewer pop-ups, and a pause menu in other emulator apps.";
 
 /// The Box art row's line on "Your games".
 /// The ScreenScraper row's line on "Your games": what it brings, and where the account is.
@@ -6585,37 +6585,104 @@ impl Setup {
             }
         }
         let north = (on_ss && (self.screenscraper.on || self.screenscraper.user.is_some())).then_some(if self.screenscraper.user.is_some() { "Sign out" } else { "Sign in" });
+        let status = screenscraper_row().then(|| self.screenscraper_status_card(online));
         crate::extras_page::paint(c, text, &mut self.extras_touch.borrow_mut(), &rows, at, (!online).then_some(offline),
             crate::extras_page::Footer { action, alert, remove, north,
                 // On ScreenScraper and the rows under it, all five stay in view together.
-                keep_to: (on_ss || on_picture.is_some()).then_some(SCREENSCRAPER_ROW + PICTURE_ROWS.len()) });
+                keep_to: (on_ss || on_picture.is_some()).then_some(SCREENSCRAPER_ROW + PICTURE_ROWS.len()),
+                status });
     }
 
-    /// Box art & downloads → ScreenScraper: On or Off, the account, the last run and the credit ScreenScraper's
-    /// licence asks for.
-    /// The four rows under it say what it brings (Real box backs, Off by default, says what Off keeps) and the credit names
-    /// the site: no sentence of its own for that, and the rest is one paragraph (0.8 check video on the Brick: the text
-    /// pushed Real box backs and Real manuals off the 1024x768 page).
+    /// Highlighted ScreenScraper status card above the list on Box art & downloads:
+    /// shows account / connection state, live lookup and found counts with a progress bar, or why it stopped.
+    fn screenscraper_status_card(&self, online: bool) -> crate::extras_page::StatusCard {
+        use crate::extras_page::{StatusCard, Tone};
+        let ss = &self.screenscraper;
+        let paused = ss.on && self.art == Art::Off;
+        let (used, limit) = ss.today;
+        let today_text = (limit > 0 && !paused).then(|| format!("Today: {used} of {limit}"));
+
+        // Switched off says so first, also without Wi-Fi: "Offline" there read as if it would run once online.
+        if !ss.on {
+            return StatusCard {
+                badge: "ScreenScraper · Off".into(),
+                right: ss.user.as_ref().map(|u| format!("Signed in as {u}")),
+                detail: ss.line.clone().or_else(|| Some("Switched off.".into())),
+                progress: None,
+                tone: Tone::Muted,
+            };
+        }
+        if !online {
+            return StatusCard {
+                badge: "ScreenScraper · Offline".into(),
+                right: Some(match &ss.user {
+                    Some(u) => format!("Signed in as {u}"),
+                    None => "Needs Wi-Fi".into(),
+                }),
+                detail: paused.then(|| SCREENSCRAPER_PAUSED.into()),
+                progress: None,
+                tone: Tone::Muted,
+            };
+        }
+        if paused {
+            return StatusCard {
+                badge: "ScreenScraper · Paused".into(),
+                right: Some(match &ss.user {
+                    Some(u) => format!("Signed in as {u}"),
+                    None => "Guest".into(),
+                }),
+                detail: Some(SCREENSCRAPER_PAUSED.into()),
+                progress: None,
+                tone: Tone::Muted,
+            };
+        }
+        let badge = match &ss.user {
+            Some(u) => format!("ScreenScraper · Signed in as {u}"),
+            None => "ScreenScraper · Guest".into(),
+        };
+        if let Some(p) = ss.progress.filter(|p| p.total > 0) {
+            return StatusCard {
+                badge,
+                right: Some(format!("Found {}", p.found)),
+                detail: Some(format!("Looking up {} of {} games…", p.done, p.total)),
+                progress: Some((p.done, p.total)),
+                tone: Tone::Active,
+            };
+        }
+        if ss.alert {
+            return StatusCard {
+                badge,
+                right: today_text,
+                detail: ss.line.clone(),
+                progress: None,
+                tone: Tone::Alert,
+            };
+        }
+        StatusCard {
+            badge,
+            right: today_text.or_else(|| Some("Connected".into())),
+            detail: ss.line.clone().or_else(|| Some("Ready to fetch real spines, labels and box art.".into())),
+            progress: None,
+            tone: Tone::Active,
+        }
+    }
+
+    /// Box art & downloads → ScreenScraper: On or Off, the short note and the credit ScreenScraper's
+    /// licence asks for (account, live progress and daily count live in the highlighted status card above).
     fn screenscraper_row_shown(&self, selected: bool) -> crate::emu_menu::Row {
         let on = if self.screenscraper.on { "On" } else { "Off" };
-        // The account, the last run and the day's lookups run on as one paragraph, each sentence in the interface's
-        // language: one line each pushed Real manuals off the page at Large text.
-        // On while Pictures is Off: ScreenScraper waits for Pictures (`App::auto_screenscraper`), and says so first.
         let paused = self.screenscraper.on && self.art == Art::Off;
         let mut said: Vec<String> = paused.then(|| SCREENSCRAPER_PAUSED.to_string()).into_iter().collect();
-        said.push(match &self.screenscraper.user {
-            Some(user) => format!("Signed in as {user}."),
-            None => SCREENSCRAPER_GUEST.to_string(),
-        });
-        said.extend(self.screenscraper.line.clone());
-        // The day's count, except when the line already says the day is used up, or nothing runs while Pictures is Off.
-        let (used, limit) = self.screenscraper.today;
-        if limit > 0 && !paused && !(used >= limit && self.screenscraper.line.is_some()) {
-            said.push(format!("Today: {} of {} lookups.", self.screenscraper.today.0, self.screenscraper.today.1));
+        if self.screenscraper.user.is_none() {
+            said.push(SCREENSCRAPER_GUEST.to_string());
         }
         let gap = if matches!(crate::i18n::current(), crate::i18n::Lang::Zh | crate::i18n::Lang::Ja) { "" } else { " " };
         let said: Vec<String> = said.iter().map(|s| crate::i18n::tr(s)).collect();
-        let desc = format!("{}\n{}", said.join(gap), crate::screenscraper::credit_shown());
+        let desc = if said.is_empty() {
+            crate::screenscraper::credit_shown()
+        } else {
+            format!("{}\n{}", said.join(gap), crate::screenscraper::credit_shown())
+        };
         crate::emu_menu::Row { name: "ScreenScraper".into(), value: if selected { format!("‹ {on} ›") } else { on.into() }, desc }
     }
 
@@ -6639,6 +6706,7 @@ impl Setup {
 
     /// Box art & downloads on its ScreenScraper row (snapshots).
     pub fn at_screenscraper(mut self) -> Self { self.step = Step::Extras { sel: SCREENSCRAPER_ROW }; self }
+    pub fn with_extras_online(mut self, online: bool) -> Self { self.extras_demo_online = Some(online); self }
     pub fn cheat_status(&self) -> Option<(&'static str, u64, u64)> { self.cheat_data.as_ref().map(|p| p.status()) }
 
     /// Uses the production row mapper, with no worker or filesystem access.
@@ -6814,7 +6882,7 @@ impl Setup {
         let mut y = 190;
         for l in text.wrap_prose_at_most(Face::Body, 28, &line, c.w - 2 * MARGIN, 2) {
             text.draw(c, Face::Body, 28, MARGIN, y, color, &l);
-            y += 38;
+            y += crate::type_scale::line(28, 10);
         }
         let items = self.card_ports.clone().unwrap_or_default();
         let back = ("B", "Back");
@@ -8262,7 +8330,7 @@ mod tests {
     }
 
     /// A setup on a mock device whose zone and Wi-Fi regulatory domain are as given.
-    fn setup(name: &str, zone: &str, reg: Option<&str>) -> (Setup, Arc<MockHw>) {
+    pub(super) fn setup(name: &str, zone: &str, reg: Option<&str>) -> (Setup, Arc<MockHw>) {
         let hw = Arc::new(mock(name, zone, reg));
         (setup_on(hw.clone(), name), hw)
     }
@@ -9775,9 +9843,11 @@ mod tests {
             assert_eq!(rows.map(|(k, _)| k), ["A", "B", "START", key], "{device}");
             assert_eq!(rows[3].1, "Pause a game, or open quick settings on the shelf.");
         }
-        let android = four_buttons_for(true, "HOME");
-        assert_eq!(android.map(|(k, _)| k), ["A", "B", "START", "HOME"]);
-        assert!(android[3].1.ends_with(" Back pauses too."), "Android notes Back too: {}", android[3].1);
+        let android = four_buttons_for(true, "BACK");
+        assert_eq!(android.map(|(k, _)| k), ["A", "B", "START", "BACK"]);
+        assert_eq!(android[3].1, PAUSE_LINE_ANDROID);
+        let android_tv = four_buttons_for(true, "HOME");
+        assert_eq!(android_tv.map(|(k, _)| k), ["A", "B", "START", "HOME"]);
 
         fresh("buttons-back");
         let (mut s, _hw) = setup("buttons-back", "UTC", Some(IW_AT));
@@ -12091,6 +12161,56 @@ mod hint_bars {
         assert_eq!(games_hints(None, true, false)[0], ("X", "Turn off file sharing"), "on: it can be turned off");
         assert_eq!(keys(&games_hints(Some(false), false, false)), ["A", "Y", "B"]);
         assert_eq!(games_hints(Some(true), false, true)[0], ("A", "Fewer systems"));
+    }
+
+    #[test]
+    fn screenscraper_status_card_surfaces_account_state_and_live_progress() {
+        use crate::extras_page::Tone;
+        use crate::screenscraper::{LiveProgress, RowState};
+
+        let (base, _hw) = super::tests::setup("ss-card-run", "UTC", None);
+        let running = base.only(Only::Extras).with_screenscraper(RowState {
+            on: true,
+            user: Some("alice".into()),
+            line: Some("Looking up 12 of 140 games…".into()),
+            today: (168, 20000),
+            progress: Some(LiveProgress { done: 12, total: 140, found: 7 }),
+            alert: false,
+            show: Default::default(),
+        });
+        let card = running.screenscraper_status_card(true);
+        assert_eq!(card.tone, Tone::Active);
+        assert_eq!(card.badge, "ScreenScraper · Signed in as alice");
+        assert_eq!(card.right.as_deref(), Some("Found 7"));
+        assert_eq!(card.detail.as_deref(), Some("Looking up 12 of 140 games…"));
+        assert_eq!(card.progress, Some((12, 140)));
+
+        let (base, _hw) = super::tests::setup("ss-card-paused", "UTC", None);
+        let paused = base.only(Only::Extras).with_art(crate::settings::Art::Off).with_screenscraper(RowState::demo("paused"));
+        let card = paused.screenscraper_status_card(true);
+        assert_eq!(card.tone, Tone::Muted);
+        assert_eq!(card.badge, "ScreenScraper · Paused");
+        assert_eq!(card.detail.as_deref(), Some(SCREENSCRAPER_PAUSED));
+        assert_eq!(card.progress, None);
+
+        let (base, _hw) = super::tests::setup("ss-card-off", "UTC", None);
+        let offline = base.only(Only::Extras).with_screenscraper(RowState::demo("signed"));
+        let card = offline.screenscraper_status_card(false);
+        assert_eq!(card.tone, Tone::Muted);
+        assert_eq!(card.badge, "ScreenScraper · Offline");
+        assert_eq!(card.right.as_deref(), Some("Signed in as player"));
+        assert_eq!(card.detail, None);
+        // Switched off and offline: Off, not Offline.
+        let (base, _hw) = super::tests::setup("ss-card-off-offline", "UTC", None);
+        let off = base.only(Only::Extras).with_screenscraper(RowState::demo("off"));
+        assert_eq!(off.screenscraper_status_card(false).badge, "ScreenScraper · Off");
+
+        let (base, _hw) = super::tests::setup("ss-card-quota", "UTC", None);
+        let quota = base.only(Only::Extras).with_screenscraper(RowState::demo("quota"));
+        let card = quota.screenscraper_status_card(true);
+        assert_eq!(card.tone, Tone::Alert);
+        assert_eq!(card.right.as_deref(), Some("Today: 10000 of 10000"));
+        assert!(card.detail.is_some());
     }
 }
 

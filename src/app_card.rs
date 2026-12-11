@@ -280,15 +280,128 @@ impl App {
     pub(crate) fn card_rows(&self, system: &str, path: &Path) -> Vec<CuratorRow> {
         self.conflict_card_row(system, path)
             .into_iter()
+            .chain(self.card_patch_row(system, path))
+            .chain(self.romm_download_card_row(system, path))
             .chain(self.curator_card_rows(path))
             .chain(self.card_screenshots_row(system, path))
             .chain(self.game_card_manual_row(system, path))
+            .chain(self.romm_sync_card_row(system, path))
             .chain(self.card_save_history_row(system, path))
             .chain(self.card_crate_row(path))
             .chain(self.card_setup_row(system, path))
             .chain(self.card_cover_rows(system, path))
             .chain(self.card_manage_rows(path))
             .collect()
+    }
+
+    /// Whether on-the-fly soft patching applies to `(system, path)`: the game runs hosted in pocket-core and its
+    /// file type is patchable (not a disc image, playlist, or folder).
+    pub(crate) fn can_softpatch(&self, system: &str, path: &Path) -> bool {
+        if path.as_os_str().is_empty() || !pocket_ui::softpatch::is_patchable(path, &[]) {
+            return false;
+        }
+        let Some(sys) = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, system)) else {
+            return false;
+        };
+        let host = super::app_console::pocket_core_installed() || pocket_ui::play_route::phone().is_some();
+        let (emulator, core) = self.route(sys, Some(path), host);
+        super::Player::of(sys.own_id(path), &emulator, &core) == super::Player::Hosted
+    }
+
+    /// The game card's Patch row: offered whenever one or more soft patches exist for a patchable hosted ROM, letting
+    /// the player switch cleanly between Original and any patch with isolated saves and states.
+    pub(crate) fn card_patch_row(&self, system: &str, path: &Path) -> Option<CuratorRow> {
+        if !self.can_softpatch(system, path) {
+            return None;
+        }
+        let all = pocket_ui::softpatch::find_all(path);
+        if all.is_empty() {
+            return None;
+        }
+        let active = pocket_ui::softpatch::active_entry(&self.data_dir, path);
+        let line = match active {
+            Some(entry) if all.len() > 1 => format!("{} (+{})", entry.label, all.len() - 1),
+            Some(entry) => entry.label,
+            None => pocket_ui::i18n::tr("Original (unpatched)"),
+        };
+        Some(CuratorRow { kind: pocket_ui::game_card::RowKind::Patch, title: "Patch".into(), line })
+    }
+
+    /// Opens the soft-patch picker on the currently open game card.
+    pub(crate) fn open_patch_picker_for_card(&mut self) {
+        let Some((system, path)) = self.card.as_ref().map(|o| (o.system.clone(), o.path.clone())) else { return };
+        if !self.can_softpatch(&system, &path) {
+            return;
+        }
+        let all = pocket_ui::softpatch::find_all(&path);
+        if all.is_empty() {
+            return;
+        }
+        let active = pocket_ui::softpatch::active_entry(&self.data_dir, &path);
+        let mut rows = vec![pocket_ui::game_card::PatchRow {
+            id: pocket_ui::softpatch::CHOICE_NONE.into(),
+            title: "Original (unpatched)".into(),
+            meta: "Separate saves".into(),
+            current: active.is_none(),
+            translate_title: true,
+        }];
+        for entry in all {
+            let current = active.as_ref().is_some_and(|a| a.id == entry.id);
+            let meta = match entry.format {
+                pocket_ui::softpatch::Format::Ips => "IPS · Separate saves",
+                pocket_ui::softpatch::Format::Bps => "BPS · Separate saves",
+                pocket_ui::softpatch::Format::Ups => "UPS · Separate saves",
+            };
+            rows.push(pocket_ui::game_card::PatchRow {
+                id: entry.id,
+                title: entry.label,
+                meta: meta.into(),
+                current,
+                translate_title: false,
+            });
+        }
+        if let Some(open) = self.card.as_mut() {
+            open.card.open_patch_picker(rows);
+        }
+    }
+
+    /// Persists a soft-patch choice from the card's picker and refreshes the card, saves view, Continue state, and
+    /// Fan Edition badge live.
+    fn apply_patch_choice(&mut self, choice: String) {
+        let Some((system, path)) = self.card.as_ref().map(|o| (o.system.clone(), o.path.clone())) else { return };
+        let saved = pocket_ui::softpatch::set_selected_choice(&self.data_dir, &path, Some(&choice));
+        let patchable = self.can_softpatch(&system, &path);
+        let all = if patchable { pocket_ui::softpatch::find_all(&path) } else { Vec::new() };
+        let active = if patchable { pocket_ui::softpatch::active_entry(&self.data_dir, &path) } else { None };
+        let active_files = active.as_ref().map(|e| e.files.clone()).unwrap_or_default();
+        let core = self.core_for_path(&system, &path);
+        // Switching to the Original settles a 0.9 hack's files too: its save and moments leave the Original's place.
+        if patchable {
+            let mark = self.recents.list.iter().find(|r| r.path == path).and_then(|r| r.frozen.as_ref());
+            pocket_ui::softpatch::migrate_legacy_for_game(&self.data_dir, &system, &path, &core, mark);
+        }
+        let patch_line = pocket_ui::softpatch::card_line(active.as_ref(), all.len());
+        let fan_edition = patchable && pocket_ui::softpatch::show_fan_edition(&self.data_dir, &system, &path);
+        let saves = game_card::CardSaves::of_core_patched(&system, &path, stripe(&system), &core, &active_files);
+        let rows = self.card_rows(&system, &path);
+        if let Some(open) = self.card.as_mut() {
+            open.card.data.patch = patch_line;
+            open.card.data.fan_edition = fan_edition;
+            open.card.data.saves = saves;
+            open.card.data.rows = rows;
+        }
+        self.cabinet.patch_changed(&path);
+        self.big_patch_changed();
+        self.frozen_refresh();
+        let msg = match active {
+            Some(entry) => format!("Patch: {}", entry.label),
+            None => pocket_ui::i18n::tr("Original (unpatched)"),
+        };
+        if saved {
+            self.toast = Some((msg, std::time::Instant::now()));
+        } else {
+            self.warn("Could not save the patch choice.");
+        }
     }
 
     fn card_data(&mut self, system: &str, name: &str, path: &Path, info: Option<&GameInfo>) -> CardData {
@@ -338,14 +451,33 @@ impl App {
             from_screenscraper: false,
             // A phone game's keys are no console's: which button is OK and which are the soft keys.
             keys: (system == "j2me").then_some(pocket_ui::j2me_keys::CARD_LINE),
-            // A patch next to the game (a few file checks, no reading): pocket-core applies it at the start (`softpatch`).
-            patch: Some(pocket_ui::softpatch::find(path).iter().map(|p| pocket_ui::softpatch::name(p)).collect::<Vec<_>>().join(", ")).filter(|s| !s.is_empty()),
+            // Active soft patch (a few file checks, no reading): pocket-core applies it at the start (`softpatch`).
+            patch: if self.can_softpatch(system, path) {
+                let all = pocket_ui::softpatch::find_all(path);
+                let active = pocket_ui::softpatch::active_entry(&self.data_dir, path);
+                pocket_ui::softpatch::card_line(active.as_ref(), all.len())
+            } else {
+                None
+            },
+            fan_edition: self.can_softpatch(system, path) && pocket_ui::softpatch::show_fan_edition(&self.data_dir, system, path),
             // The title is already on the card; reserve the problem's room for the cause and remedy. The start
             // notice still names the game in full (`library_cache::empty_game`).
-            broken: pocket_ui::library_cache::is_empty_file(path).then(|| "File is empty (0 bytes). Recopy the ROM to your SD card.".into()),
+            broken: (pocket_ui::library_cache::is_empty_file(path) && !pocket_ui::hostsys::is_installed_splore(path))
+                .then(|| "File is empty (0 bytes). Recopy the ROM to your SD card.".into()),
             favorite: self.favorites.contains(path),
-            // Its save slots on their medium (`save_media`): a few file checks, pocket-core's games only.
-            saves: game_card::CardSaves::of_core(system, path, stripe(system), &self.core_for_path(system, path)),
+            // Its save slots on their medium (`save_media`): a few file checks, pocket-core's games only, isolated per patch.
+            saves: {
+                let core = self.core_for_path(system, path);
+                let active_files = if self.can_softpatch(system, path) {
+                    let files = pocket_ui::softpatch::active_patches(&self.data_dir, path);
+                    let mark = self.recents.list.iter().find(|r| r.path == path).and_then(|r| r.frozen.as_ref());
+                    pocket_ui::softpatch::migrate_legacy_for_game(&self.data_dir, system, path, &core, mark);
+                    files
+                } else {
+                    Vec::new()
+                };
+                game_card::CardSaves::of_core_patched(system, path, stripe(system), &core, &active_files)
+            },
             // Set when painted, from the shelf's latest read (`paint_card`).
             continue_at: None,
             hardcore: false,
@@ -494,6 +626,7 @@ impl App {
             // Just Play's card: another pick, on its own card (`app_curator`).
             Out::Another => self.curator_just_play_card(false),
             Out::Row(kind) => self.curator_card_row(kind),
+            Out::SetPatch(choice) => self.apply_patch_choice(choice),
             // A port has one emulator: START is its Performance & fan instead (`app_port_perf`).
             Out::Emulator if open.system == pocket_ui::port_perf::SYSTEM => self.open_port_perf_for_card(),
             Out::Emulator => self.this_game_for_card(),
@@ -767,6 +900,10 @@ impl App {
             let zoomed = self.card.as_ref().and_then(|o| o.card.boxed.as_ref()).is_some_and(|b| b.zoomed());
             let back_zoom = if zoomed && back.is_some() { self.item_rom(item).and_then(|(system, rom)| self.real_back(&system, &rom, 2 * c.w, 2 * c.h)) } else { None };
             let console = self.item_rom(item).and_then(|(system, _)| pocket_ui::system_art::get(&system));
+            let kind = self.item_rom(item).map_or_else(
+                || medium.game(),
+                |(system, rom)| pocket_ui::media::Game::of(&system, &rom.to_string_lossy()),
+            );
             // A sealed game's back is in its film as well (`app_shrink_wrap`).
             let sealed = self.item_rom(item).filter(|(_, rom)| self.sealed(rom)).map(|(_, rom)| super::app_case_stickers::seed(&rom));
             let Some(open) = self.card.as_mut() else { return };
@@ -776,7 +913,7 @@ impl App {
             }
             let shown = moving.as_ref().map_or(front.as_deref(), |m| Some(&*m.base));
             let stickers: Vec<_> = moving.iter().flat_map(|m| m.stickers.iter()).map(|(pic, at, pose)| pocket_ui::sticker_press::Moving { pic, at: *at, pose: *pose }).collect();
-            let inputs = pocket_ui::game_box::Inputs { medium, look, front: shown, game: game.as_deref(), cover: big.as_deref(), console, back: back.as_deref(), back_zoom: back_zoom.as_deref(), moving: &stickers };
+            let inputs = pocket_ui::game_box::Inputs { medium, kind, look, front: shown, game: game.as_deref(), cover: big.as_deref(), console, back: back.as_deref(), back_zoom: back_zoom.as_deref(), moving: &stickers };
             open.card.paint_box(c, &mut self.text, &inputs, corner);
             self.paint_card_toast(c);
             return;
@@ -880,6 +1017,7 @@ impl App {
         if let Some(open) = self.card.as_mut().filter(|_| state.split(':').any(|p| p == "patch")) {
             let stem = open.path.file_stem().and_then(|s| s.to_str()).unwrap_or("Game").to_string();
             open.card.data.patch = Some(format!("{stem}.ips"));
+            open.card.data.fan_edition = true;
         }
     }
 }

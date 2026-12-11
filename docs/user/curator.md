@@ -157,7 +157,7 @@ Cozy extras → **Rediscover**.
 
 pocket-ui keeps a private play diary with start/end times, console, emulator and duration across all games, ports and big
 emulators (excluding PC streaming and tools). Everything stays locally in `/storage/.config/pocket-ui/play-log.bin` and
-never leaves your device unless you enable [Library data](sync.md#library-data) under Settings → System → Advanced → Sync
+never leaves your device unless you enable [Library data](sync.md#library-data) under Settings → Connections → Syncthing
 (excluded from backups too).
 
 Once you've played a game, **History** appears inside Curator (or directly on Home when Lens is off) showing this week's

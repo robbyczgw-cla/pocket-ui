@@ -17,6 +17,38 @@ pub mod picked;
 /// Android's external storage provider: the authority of every document id of shared storage and cards.
 pub const STORAGE_AUTHORITY: &str = "com.android.externalstorage.documents";
 
+/// Single-entry guard for `android_main` in the `:handheld` process.
+///
+/// `winit::EventLoop` can only be created once per process; if Android ever enters
+/// `android_main` a second time in the same process, claiming the slot returns `false`
+/// so the duplicate entry exits cleanly instead of panicking with `SIGABRT`.
+pub struct MainEntryGuard(std::sync::atomic::AtomicBool);
+
+impl MainEntryGuard {
+    pub const fn new() -> Self {
+        Self(std::sync::atomic::AtomicBool::new(false))
+    }
+
+    /// Claims the process's single native entry slot.
+    /// Returns `true` for the first caller and `false` for every subsequent caller.
+    pub fn try_enter(&self) -> bool {
+        self.0
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok()
+    }
+}
+
+impl Default for MainEntryGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Carry the shelf's resolved title into the player; a filename is only a fallback for an unnamed launch.
 pub fn player_title(name: &str, path: &Path) -> String {
     if name.trim().is_empty() {
@@ -437,9 +469,10 @@ pub fn launch_settings(launcher: &str, view: &serde_json::Value, picture: Option
 }
 
 /// The handheld view's settings (`settings.json`) that the player shows too: its language, the look of its menus, Console
-/// boot screen (`boot_screen`), Mono audio (`mono_audio`), and where the pads' A sits in games (`game_buttons`). The
-/// same names and shapes as the Mobile view's file (`Preferences`), so a value copies as it is.
-const VIEW_KEYS: [&str; 12] = ["language", "text_size", "colours", "font", "retro_colours", "prompts", "motion", "extras", "gba_model", "boot_screen", "mono_audio", "game_buttons"];
+/// boot screen (`boot_screen`), Mono audio (`mono_audio`), where the pads' A sits in games (`game_buttons`), and Lower
+/// screen (`second_screen_off`, `second_screen_external`: a DS game on two displays, `ds_dual`). The same names and
+/// shapes as the Mobile view's file (`Preferences`), so a value copies as it is.
+const VIEW_KEYS: [&str; 15] = ["language", "text_size", "colours", "font", "retro_colours", "retro_letters", "prompts", "motion", "extras", "gba_model", "boot_screen", "mono_audio", "game_buttons", "second_screen_off", "second_screen_external"];
 
 /// A game's settings for the player (`launch_settings`): their effective values (`options::GameSettings::effective`) and
 /// the folder and ROM whose `game_settings` files hold them.
@@ -872,6 +905,19 @@ mod tests {
         assert!(bare.get("games_rumble").is_none(), "no choice of the view: the player keeps its own file's");
     }
 
+    /// Settings › Screen & sound › Lower screen Off on a dual-screen handheld: a DS game in the player stays on one screen;
+    /// unset, the built-in lower panel takes the DS's lower screen (`ds_dual::lower_screen_settings`).
+    #[test]
+    fn lower_screen_off_in_the_handheld_view_keeps_a_ds_game_on_one_screen() {
+        let start = |view_json: &str| -> serde_json::Value { serde_json::from_str(&launch_settings("{}", &view(view_json), None, "", false)).unwrap() };
+        assert_eq!(crate::ds_dual::lower_screen_settings(&start("{}")), (true, false));
+        assert_eq!(crate::ds_dual::lower_screen_settings(&start(r#"{"second_screen_off":true}"#)), (false, false));
+        assert_eq!(crate::ds_dual::lower_screen_settings(&start(r#"{"second_screen_external":true}"#)), (true, true));
+        // The Mobile view's file never holds it: a value left there from an older start goes.
+        let out: serde_json::Value = serde_json::from_str(&launch_settings(r#"{"second_screen_off":true}"#, &view("{}"), None, "", false)).unwrap();
+        assert!(out.get("second_screen_off").is_none());
+    }
+
     /// Settings › Controls › Game rumble Off in the handheld view (29.11.2026): the player read `haptics.json` from the app's
     /// files folder, the view writes it into its own (`files/handheld`), so nothing on Android ever switched every game's rumble
     /// off. No test followed the switch across the two processes. The view's choice goes with the start, and wins.
@@ -1099,5 +1145,37 @@ mod tests {
         let golden = Path::new("/storage/1234-ABCD/ROMs/gba/Golden Sun.gba");
         assert_eq!(line(&r, golden), "Last played 3 days ago, under a minute in total", "a start without time: started, no time yet");
         assert_eq!(r.list.iter().map(|e| e.path.as_path()).collect::<Vec<_>>(), [rom, golden], "newest first, nothing else");
+    }
+
+    /// `MainEntryGuard` permits only the first `android_main` entry in a process; any duplicate
+    /// entry (sequential or concurrent) is rejected cleanly so `winit::EventLoop` is never
+    /// constructed twice in the same `:handheld` process.
+    #[test]
+    fn main_entry_guard_allows_only_first_entry_sequentially_and_concurrently() {
+        let guard = MainEntryGuard::new();
+        assert!(guard.try_enter(), "first entry claims the process slot");
+        assert!(!guard.try_enter(), "second entry in the same process is rejected");
+        assert!(!guard.try_enter(), "third entry in the same process is rejected");
+
+        let shared = std::sync::Arc::new(MainEntryGuard::default());
+        let threads = 16;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(threads));
+        let wins = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut handles = Vec::with_capacity(threads);
+        for _ in 0..threads {
+            let g = std::sync::Arc::clone(&shared);
+            let b = std::sync::Arc::clone(&barrier);
+            let w = std::sync::Arc::clone(&wins);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                if g.try_enter() {
+                    w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(wins.load(std::sync::atomic::Ordering::SeqCst), 1, "exactly one thread may enter android_main");
     }
 }

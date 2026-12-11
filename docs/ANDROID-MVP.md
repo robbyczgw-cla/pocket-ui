@@ -85,7 +85,7 @@ Wikipedia text are fetched at runtime, with the box's existing attribution. Larg
 The app is `xyz.pocketui.app` (pocketui.xyz) since 2026-11-09, before any public APK: Android treats another name as
 another app, so it can't change later. Manifest, the Java classes (`android/java/xyz/pocketui/app/`), the native function
 names in `android/handheld/app_android.rs` and `android/player/src/player.rs` (`Java_xyz_pocketui_app_…`) and the smoke scripts carry it;
-`tests/android_version.rs` fails when one of them is left behind (the app would stop at its first start). The internal
+`tests/android_suite.rs` fails when one of them is left behind (the app would stop at its first start). The internal
 QA builds up to 0.3.1-android.1 were `dev.pocket.spike`: a different app to Android, which neither updates to this one
 nor shares its saves. Remove it by hand on a test device. Log tag (`PocketMvp`) and APK file name are unchanged.
 
@@ -507,6 +507,7 @@ or game loaded. Default variant order is explicit; editable user profiles and co
 | Lime3DS / migrated Azahar | `io.github.lime3ds.android` / `org.citra.citra_emu.activities.EmulationActivity` or `io.github.lime3ds.android.activities.EmulationActivity` | VIEW; document URI as data | Recipe only, probes both components |
 | hakuX (Xbox) | `com.rfandango.haku_x/.LauncherActivity` | VIEW; document URI as data. 1.3.0 starts the core at once when a games folder is chosen in hakuX, else shows its setup; the game alone in its task, so closing it is back here | Odin 2 Mini, 10.11.2026, hakuX 1.3.0 (GitHub release): straight into the game, its menu's Exit returned to pocket-ui |
 | Cemu (Wii U) | `info.cemu.cemu/info.cemu.cemu.emulation.EmulationActivity`, also `info.cemu.Cemu` | VIEW; document URI as data, as ES-DE starts it (`%DATA%=%ROMSAF%`). One-file games only (`.wua`, `.wud`, `.wux`, `.wuhb`); a `.rpx` game is a folder. The Android build is a port of its own (github.com/SSimco/Cemu) | Not yet seen on a device here (05.12.2026, a tester's Odin 2 Portal) |
+| WatermelonDS (Nintendo DS) | `me.magnum.melondualds`, `me.magnum.melondualds.nightly`, `me.magnum.melondualds.playstore` / `me.magnum.melonds.ui.emulator.EmulatorActivity` | `<package>.LAUNCH_ROM`; document or RomProvider content URI as data (`application/octet-stream`) with `FLAG_GRANT_READ_URI_PERMISSION` and ClipData | Recipe checked against upstream `WatermelonDS` v0.8.0 source (`EmulatorActivity.kt`); built-in melonDS DS stays the default unless chosen |
 
 Recipes were inspected against the launcher's published
 [PS2](https://github.com/TapiocaFox/Daijishou/blob/main/platforms/SonyPlayStation2.json),

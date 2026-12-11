@@ -48,9 +48,10 @@ NEEDS = {
     'scummvm': ['scummvm/extra/sky.cpt', 'scummvm/theme/scummmodern.zip'],
 }
 # Cores that start a game with nothing of ours in the system folder: no system data, or a built-in/HLE BIOS
-# (DSperate and melonDS DS FreeBIOS, armGBA's own GBA BIOS, Flycast and Yabause/YabaSanshiro HLE, PCSX ReARMed HLE; a real BIOS is optional
-# and the player's own). Listed one by one so that a new core lands here only by someone's decision.
-for _core in ('gambatte mgba gpsp nestopia fceumm snes9x bsnes pcsx_rearmed picodrive genesis_plus_gx clownmdemu gearsystem '
+# (DSperate and melonDS DS FreeBIOS, armGBA's own GBA BIOS, mGBA and GBA DS built-in HLE GBA BIOS, Flycast and
+# Yabause/YabaSanshiro HLE, PCSX ReARMed HLE; a real BIOS is optional and the player's own). Listed one by one so that
+# a new core lands here only by someone's decision.
+for _core in ('gambatte mgba gba_ds gpsp nestopia fceumm snes9x bsnes pcsx_rearmed picodrive genesis_plus_gx clownmdemu gearsystem '
               'beetle_ngp mednafen_ngp race beetle_wswan mednafen_wswan beetle_pce_fast mednafen_pce_fast beetle_supergrafx '
               'mednafen_supergrafx beetle_vb mednafen_vb handy stella stella2014 prosystem fbneo mupen64plus_next flycast pokemini '
               'fake08 tic80 melondsds dsperate dosbox_pure yabause yabasanshiro armgba').split():

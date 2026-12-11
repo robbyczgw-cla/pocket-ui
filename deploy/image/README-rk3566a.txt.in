@@ -1,0 +1,196 @@
+@OS_NAME@ @VERSION@ for the @MODEL_NAME@: SD card image
+================================================================
+
+pocket-ui is a game player and OS image. This card (pocket-ui @VERSION@) is built to start it when the
+handheld boots from slot 1 (TF1). It is designed to stay on the microSD card and does not flash the handheld's
+internal memory (LoongOS on eMMC); this has not yet been verified on real hardware.
+
+Experimental: a test image for the MiniLoong Pocket 1 (its device tree calls it @MODEL_NAME@). Nobody has started this card
+on one yet. Expect rough edges and tell us what you see.
+
+@OS_NAME@ is built on AURKNIX @ROCKNIX_TAG@ (https://github.com/AveyondFly/distribution_rocknix), a fork of ROCKNIX
+(https://rocknix.org) that has this handheld's device tree: its kernel, system, emulators and U-Boot are AURKNIX's.
+pocket-ui is not made or endorsed by the AURKNIX or ROCKNIX teams; please report problems with this card to
+pocket-ui (@ISSUES_URL@), not to them.
+
+
+The handheld's own system: read this first
+------------------------------------------
+
+The MiniLoong Pocket 1 keeps its own system (LoongOS) on its internal memory (eMMC). This card is designed to run solely
+from the microSD card and does not flash internal memory (confirming clean return to LoongOS is part of the first
+hardware test). Its U-Boot is AURKNIX's, which includes AURKNIX's patch "rk817-not-save-power-en" to leave the power
+chip's start-up settings alone (without that patch, LoongOS is reported to restart by itself after shutdown).
+Charge it fully under its own system first, and don't leave it charging unattended.
+
+
+Install
+-------
+
+1. Write @IMAGE_NAME@.img.xz to a microSD card with balenaEtcher or Raspberry Pi
+   Imager. Both read the .xz file directly. Everything on the card is erased. 8 GB or more.
+   Use a spare card.
+2. Put this card into slot 1 (TF1) of the switched-off handheld and switch it on. Take any card out of slot 2 for the
+   first start.
+3. What to expect on the first start: text appears on a dark screen and the handheld restarts once by itself while
+   the card is set up: don't switch off. If it loses power in that first start, write the card again.
+   On the second start, AURKNIX's first-boot setup is expected to run once (unpacks its extra files and pauses up to
+   one minute asking for A for Simplified Chinese or B for English; press B, or wait for English).
+   Then pocket-ui's first-start setup opens: look, time zone, extras. The pause menu (HOME) is the F key.
+   Wi-Fi on this card is set up in AURKNIX's built-in menu: hold SELECT + START on the shelf, choose the option that
+   opens the built-in menu, and confirm (or open Settings, Help & tools, About and pick the built-in menu option at
+   the bottom). Set up Wi-Fi in its network settings and restart the handheld. pocket-ui starts again and uses that
+   connection; Settings, Connections, Wi-Fi shows it.
+4. To go back to the handheld's own system, switch off and take this card out: LoongOS is expected to start from internal memory.
+
+
+Add your games
+--------------
+
+Settings, Games, Add games shows the folder of each system. Turn on file sharing on that page and copy your games from your
+computer over Wi-Fi.
+
+Your computer can't write to the card's large STORAGE part without extra software, and Windows may ask to format it:
+never say yes, press Cancel. Formatting would erase pocket-ui from the card.
+
+AURKNIX's image for this family starts another handheld's device tree until its tree picker runs; on this card
+extlinux/extlinux.conf names the Pocket 1's own tree (device_trees/@DTB_NAME@.dtb) from the start, so there is nothing to
+change, and the tree picker is not on the card. Don't edit extlinux.conf. If the screen stays black, switch off (hold Power
+for 10 seconds), take this card out and switch on: LoongOS is expected to start from internal memory. Then report it.
+
+This card contains no games and no console maker's BIOS files (the one BIOS in it is DraStic's open replacement). Add only games and BIOS files you own.
+Remote access (SSH), file sharing and Syncthing are off. When you turn on Remote access or file
+sharing in pocket-ui's Settings, it makes a password for this device and shows it on the screen.
+(AURKNIX's built-in menu can also turn SSH on; it then uses the standard root password
+"rocknix" until you change it there.)
+Updates come from pocket-ui (Settings, System, Updates). AURKNIX's own updates would replace the system and the
+U-Boot on this card behind pocket-ui's back, so this card does not install them: the boot hook moves
+any update pocket-ui did not check (from AURKNIX's built-in menu, the network share "update" or copied
+by hand) to /storage/.update-refused and starts as usual. Nothing there is deleted.
+
+
+What is on the card
+-------------------
+
+Before the first partition (the card's first 16 MiB): AURKNIX's partition table (MBR), idbloader and U-Boot, unchanged.
+
+FAT partition "AURKNIX" (readable on any computer):
+  KERNEL, KERNEL.md5         AURKNIX @ROCKNIX_TAG@, unchanged (AURKNIX-RK3566.aarch64-@ROCKNIX_TAG@-Specific.img.gz)
+  SYSTEM, SYSTEM.md5         AURKNIX @ROCKNIX_TAG@'s system, repacked without the files listed under
+                             "Changes" below; everything else in it is unchanged
+  device_trees/, overlays/   AURKNIX's, unchanged
+  ms_unsupported             AURKNIX's, unchanged (one storage on this card, no separate games partition)
+  extlinux/extlinux.conf     AURKNIX's, with one line changed: FDT /device_trees/@DTB_NAME@.dtb (AURKNIX's
+                             image names another handheld's tree there). It starts the card by the FAT
+                             partition's serial number and STORAGE's UUID, as AURKNIX's does; both stay.
+  post-flash.sh              boot hook: starts without the system's logo
+  mount-storage.sh           boot hook: puts pocket-ui's start entry in place once the storage has
+                             grown; at every start, sets aside system updates pocket-ui did not check
+  pocket-ui-info/            this file; SOURCE-OFFER.txt; pocket-ui-os.txt (name and version, shown
+                             in Settings, About); pocket-ui's LICENSE and NOTICE.md;
+                             licences/ (the Rust crates' licence texts and the fonts' OFL; /storage/pocket-ui/licences
+                             links here); rocknix-licenses/ (AURKNIX's
+                             LICENSE.md and licenses folder at tag @ROCKNIX_TAG@); firmware-licences/
+                             (the terms of the firmware files inside SYSTEM)
+
+Partition "STORAGE" (grows to fill the card at the first start):
+  pocket-ui/                 pocket-ui, pocket-core and pocket-splash (the boot screen) @VERSION@, the launcher
+                             and roms-internal.sh (makes the system folders in roms at every start)
+  .pocket-seed/              the start entry for pocket-ui and the boot screen's unit (moved to
+                             .config/system.d at the second start), and a script AURKNIX runs once
+                             at the first start: device name "@HOSTNAME@", the system's update check off
+
+Changes from the AURKNIX image: the files above were added (the hooks, pocket-ui-info/, pocket-ui/), the one line
+in extlinux.conf changed, STORAGE (and its size in the partition table) grown from 32 MB to 128 MB, and four files of
+its FAT partition left off (the tree picker's own copy inside SYSTEM stays): resize_storage_10G (with it, AURKNIX's first
+start would keep STORAGE at 10 GB and make a separate games partition of the rest; here STORAGE fills the card as on
+every pocket-ui card) and its tree picker (dtbselect, dtb_selector.py, DtbselectWin64.exe).
+Changed in SYSTEM: its default settings have SSH and Samba off (AURKNIX turns both on), and three units no longer start
+by themselves: the stats report (it would send this handheld's id and details to rocknix.dpdns.org), rpcbind and wsdd2.
+Removed from SYSTEM:
+  - the Kickstart relocation tables (kick*.RTB) of Amiberry's WHDLoad booter, loose and inside its
+    boot-data.zip (the rest of that archive is unchanged). They come from SKick
+    (aminet.net, util/boot/skick346.lha), whose licence allows passing them on only inside that unchanged
+    archive. Amiga games run with the standard emulator as before; for WHDLoad games in Amiberry,
+    copy the .RTB files from that archive to /storage/.config/amiberry/whdboot/save-data/Kickstarts.
+  - the DOOM shareware game data (usr/share/idtech/doom.tar.gz), so the card holds no games; its
+    shareware terms also ask for the complete, unchanged shareware package.
+  - 80 firmware files for other handhelds that state no firmware redistribution licence and are not used by the
+    Pocket 1: aic8800/ (Radxa Zero 3W), rtl8733b/ and rtl_bt/rtl8723fs_* (GameMT E5P/E6P), and three unused
+    extra-firmware Bluetooth blobs (rtl8723fu_* and rtl8761b_fw.bin).
+KERNEL and the U-Boot are unchanged; the partition table only in STORAGE's size. AURKNIX's built-in menu stays on
+the card and takes over if pocket-ui cannot start.
+
+
+Licences
+--------
+
+This image may be shared free of charge, for non-commercial use only. Do not sell it, and do not
+bundle it with hardware you sell. Reasons: AURKNIX, like ROCKNIX, includes components licensed for non-commercial use
+only (for example the libretro cores snes9x, genesis_plus_gx, picodrive and fbneo), and its artwork is
+licensed CC BY-NC-SA 4.0.
+
+AURKNIX and ROCKNIX (KERNEL, SYSTEM)
+  AURKNIX (https://github.com/AveyondFly/distribution_rocknix) is a fork of ROCKNIX; copyright ROCKNIX
+  (https://github.com/ROCKNIX), and ROCKNIX is a fork of JELOS (https://github.com/JustEnoughLinuxOS/distribution);
+  credit to the AURKNIX, ROCKNIX and JELOS teams. All applicable licenses apply.
+  The ROCKNIX team's own software and scripts: GNU GPL version 2. Every bundled component keeps its own
+  licence: see pocket-ui-info/rocknix-licenses/ (AURKNIX's LICENSE.md and licenses folder) and each
+  package's PKG_LICENSE in AURKNIX's source.
+  ROCKNIX branding and images (logos, splash artwork, built-in menu themes inside SYSTEM):
+  CC BY-NC-SA 4.0, https://creativecommons.org/licenses/by-nc-sa/4.0/ . They are included unchanged
+  inside SYSTEM; this image does not use them as its own branding.
+
+Firmware inside SYSTEM (usr/lib/kernel-overlays/base/lib/firmware): 281 files, unchanged, AURKNIX's (80 files for
+  other handhelds removed). 277 files are byte for byte linux-firmware 20260110 and 2 are wireless-regdb 2025.07.10,
+  under the licence texts in pocket-ui-info/firmware-licences/.
+  The remaining 2 files (rtl_bt/rtl8723ds_config.bin and rtl_bt/rtl8723ds_fw.bin, the Pocket 1's own Realtek
+  RTL8723DS Bluetooth chip) come unchanged from AURKNIX and ROCKNIX's extra-firmware folder, the same two files ROCKNIX
+  ships in its RK3566 and RK3326 images. That folder states no licence for them and an upstream licence is
+  not yet verified; they are passed on unchanged as ROCKNIX does and removed on request (onboard Bluetooth then
+  stops working). pocket-ui-info/firmware-licences/README.txt lists every file with its terms.
+
+Mali GPU userspace driver (libmali, usr/lib/libmali.so* and usr/lib32/libmali.so* in SYSTEM): Arm Limited's Mali
+  userspace driver (Rockchip g29p1 build, unchanged as shipped by AURKNIX), redistributed under Arm's End User Licence
+  Agreement LES-PRE-20769 (SP-Version 1.0, 25 November 2015, Clauses 1.1(ii) and 1.2). The full licence text is
+  included inside SYSTEM (usr/share/licenses/libmali/END_USER_LICENCE_AGREEMENT.txt) and on this partition
+  (pocket-ui-info/rocknix-licenses/licenses/LicenseRef-ARM-Mali-EULA.txt). Arm's names, logos and trademarks are not
+  used to market this card.
+
+Linux kernel (KERNEL): GNU GPL version 2. The device trees are AURKNIX's, unchanged.
+
+U-Boot (on the card before the first partition, and usr/share/bootloader in SYSTEM): GNU GPL version 2 or later,
+  with Rockchip's loader parts and Arm Trusted Firmware (BSD 3-clause); built by AURKNIX, source, recipes and its
+  patches in AURKNIX's repository at the tag below.
+
+DraStic (usr/config/drastic in SYSTEM): the Nintendo DS emulator DraStic by Exophase (https://www.drastic-ds.com/) is
+  closed-source software. It is passed on unchanged, as AURKNIX and ROCKNIX do, on the basis of the author's 2017 forum
+  statement that there is "no real harm" in distributing it (usr/config/drastic/LICENSE.pdf, and AURKNIX's
+  pocket-ui-info/rocknix-licenses/licenses/DRASTIC.pdf). That is a tolerance, not a formal licence, and no source
+  code for it exists. Credit: Exophase. We remove it from the image on request of the author.
+  Its BIOS replacement (drastic_bios_arm7.bin, drastic_bios_arm9.bin) is open: Gilead Kutnick, BSD licence, text in
+  usr/config/drastic/system/drastic_bios_readme.txt.
+
+pocket-ui and pocket-core
+  GNU GPL version 2 or later (pocket-ui-info/LICENSE).
+  Source: @POCKET_UI_SOURCE@.
+  Third-party credits (fonts, Rust crates and other parts, each under its own licence) are in
+  NOTICE.md: pocket-ui-info/NOTICE.md on this card, and in the repository. The licence texts of the Rust crates
+  and of the fonts (SIL Open Font License) are in pocket-ui-info/licences/.
+
+
+Source code
+-----------
+
+pocket-ui's source and the scripts that build this image are in the pocket-ui repository (@POCKET_UI_SOURCE@) and next
+to release images on @RELEASE_URL@ (pocket-ui-@VERSION@-src.tar.gz); the rest of the source is public at the links
+below. For at least three years from the release of this image, anyone can ask for the complete corresponding source
+code of the GNU GPL and LGPL software on this card, for no charge beyond the cost of providing it: open an issue at
+the project's GitHub page. See pocket-ui-info/SOURCE-OFFER.txt.
+
+AURKNIX @ROCKNIX_TAG@, including the kernel, U-Boot and their patches:
+  https://github.com/AveyondFly/distribution_rocknix/tree/@ROCKNIX_TAG@
+  tag @ROCKNIX_TAG@, commit @ROCKNIX_COMMIT@ (ROCKNIX, which it is a fork of: https://github.com/ROCKNIX/distribution)
+pocket-ui, pocket-core and the scripts that make this image: @POCKET_UI_SOURCE@
+  (scripts/make-image-family.sh --family RK3566A rebuilds this image from the AURKNIX release above;
+  scripts/check-image-family.sh checks it).

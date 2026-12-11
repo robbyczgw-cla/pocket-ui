@@ -83,6 +83,8 @@ pub enum LinuxEntry {
     Controls,
     /// The frozen picture larger (`app_zoom`).
     Zoom,
+    /// The game's manual, local guides and personal note (`app_game_table`).
+    Table,
     Cheats,
     /// Which emulator plays the game (`app_emu_choice`): a page with its own Save changes.
     RunsOn,
@@ -111,7 +113,7 @@ pub fn linux_entries(groups: usize, emulator: Option<bool>, cheats: bool) -> Vec
     }
     // Zoom after what changes the game (`app_zoom`): it stood second, under Picture, and a niche help read as one of the
     // main things (0.5.1, the hand test: the Zoom row in Settings was too prominent too; it went down to Playing).
-    v.extend([LinuxEntry::Zoom, LinuxEntry::RunsOn, LinuxEntry::Keep, LinuxEntry::Restore]);
+    v.extend([LinuxEntry::Zoom, LinuxEntry::Table, LinuxEntry::RunsOn, LinuxEntry::Keep, LinuxEntry::Restore]);
     v
 }
 
@@ -199,7 +201,7 @@ pub const OVER_GAME_DESC: &str = "FPS shows frame rate and CPU load in the top-l
 
 /// Fast-forward speed's values and their labels, Linux's (`options`' row), and its line.
 pub const FF_VALUES: [(&str, &str); 5] = [("2", "2x"), ("3", "3x"), ("4", "4x"), ("8", "8x"), ("max", "As fast as possible")];
-pub const FF_DESC: &str = "Game speed while fast-forwarding.\nAudio is muted meanwhile.";
+pub const FF_DESC: &str = "Game speed while fast-forwarding.\nHOME + R2 turns fast-forward on and off.\nAudio is muted meanwhile.";
 /// The label of a speed; Left/Right step through `FF_VALUES` (`ff_step`).
 pub fn ff_label(speed: crate::play_speed::FastForward) -> &'static str {
     let v = speed.value();
@@ -371,7 +373,7 @@ pub fn picture_settings(system: &str, range: Option<crate::render_scale::Range>,
         .settings
         .iter()
         .filter(|s| picture_row_shown(s.key, system, range))
-        .filter(|s| s.shown_when.is_none_or(|(key, value)| setting_value_of(key, system, range, values) == value))
+        .filter(|s| s.shown_when.is_none_or(|(key, _)| crate::option_table::sub_choice_shown(s, setting_value_of(key, system, range, values), None)))
         .collect()
 }
 
@@ -525,10 +527,12 @@ mod tests {
         assert_eq!(keys("snes", &[("frame", "crt")]), ["scaling", "look", "frame", "frame_tv"]);
         assert_eq!(keys("gb", &[("frame", "pocket")]), ["scaling", "look", "frame", "frame_pocket"]);
         assert_eq!(keys("gba", &[("frame", "clamshell"), ("effect", "grid")]), ["scaling", "look", "lcd_colour", "frame", "frame_clamshell"]);
+        assert_eq!(keys("gba", &[("frame", "clamshell"), ("effect", "simpletex")]), ["scaling", "look", "lcd_colour", "frame", "frame_clamshell"]);
         assert_eq!(keys("snes", &[("effect", "grid")]), ["scaling", "look", "frame"], "no LCD grid on a TV console");
+        assert_eq!(keys("snes", &[("effect", "simpletex")]), ["scaling", "look", "frame"], "no SimpleTex on a TV console");
         let looks = |system: &str| setting_choices(crate::option_table::LOOK, system, None).iter().map(|c| c.value).collect::<Vec<_>>();
-        assert_eq!(looks("gba"), ["clean", "smooth", "soft", "bloom", "lcd"]);
-        assert_eq!(looks("snes"), ["clean", "smooth", "soft", "bloom", "scanlines", "oldtv"]);
+        assert_eq!(looks("gba"), ["clean", "smooth", "soft", "bloom", "lcd", "simpletex"]);
+        assert_eq!(looks("snes"), ["clean", "smooth", "soft", "bloom", "scanlines", "oldtv", "trinitron"]);
         for system in ["gba", "gb", "snes", "psx", "nds"] {
             for key in ["scaling", crate::option_table::LOOK, "frame"] {
                 let mut values = BTreeMap::new();
@@ -604,6 +608,20 @@ mod tests {
         for (on, value) in [(false, "off"), (true, "on")] {
             assert_eq!(earlier_label(on), rewind.choices.iter().find(|c| c.value == value).unwrap().label);
         }
+        // Device-specific pause key substitution turns HOME into BACK on Android handhelds,
+        // keeps HOME on Android TV, and uses MENU on Brick/H700.
+        let android_handheld = crate::device::pause_key_in(true, false, None);
+        assert_eq!(android_handheld, "BACK");
+        let ff_android = crate::i18n::pause_key_text(FF_DESC, android_handheld).unwrap();
+        let rw_android = crate::i18n::pause_key_text(REWIND_DESC, android_handheld).unwrap();
+        assert!(ff_android.contains("BACK + R2") && !ff_android.contains("HOME"), "{ff_android}");
+        assert!(rw_android.contains("Hold BACK + L2") && !rw_android.contains("HOME"), "{rw_android}");
+        let android_tv = crate::device::pause_key_in(true, true, None);
+        assert_eq!(android_tv, "HOME");
+        assert!(crate::i18n::pause_key_text(FF_DESC, android_tv).is_none());
+        assert!(crate::i18n::pause_key_text(REWIND_DESC, android_tv).is_none());
+        assert!(crate::i18n::pause_key_text(FF_DESC, "MENU").unwrap().contains("MENU + R2"));
+        assert!(crate::i18n::pause_key_text(REWIND_DESC, "MENU").unwrap().contains("Hold MENU + L2"));
     }
 
     #[test]
@@ -715,7 +733,6 @@ mod tests {
         ("sharpness", "feature missing on Android: the player has no Custom look"),
         ("effect", "feature missing on Android: the player has no Custom look"),
         ("orientation", "feature missing on Android: the player doesn't turn the picture and the D-pad"),
-        ("frame_gb", "feature missing on Android: the player draws neither the Console nor the Picture first frame"),
         // Shortcuts: HOME + a button. Android owns Home; the player's pause menu opens on Back / Mode.
         ("hk_save", "Linux only: no HOME layer, Android owns Home"),
         ("hk_load", "Linux only: no HOME layer, Android owns Home"),
@@ -906,6 +923,8 @@ mod tests {
         // (console, values that open its sub-rows, resolution range): the frame's finishes, the TV's cabinet, LCD colours.
         let cases: Vec<(&str, Vec<(&str, &str)>, Option<crate::render_scale::Range>)> = vec![
             ("gba", vec![("frame", "clamshell"), ("effect", "grid"), ("lcd_colour", "on")], None),
+            ("gba", vec![("frame", "clamshell"), ("effect", "simpletex"), ("lcd_colour", "on")], None),
+            ("snes", vec![("effect", "trinitron")], None),
             ("gba", vec![("frame", "wide")], None),
             ("gb", vec![("frame", "pocket")], None),
             ("gb", vec![("frame", "brick")], None),
@@ -1098,6 +1117,7 @@ mod tests {
     /// Linux's top Options rows the player has no counterpart for, and the player's own, each with why.
     const TOP_NOT_ON_ANDROID: &[(&str, &str)] = &[
         ("Shortcuts", "Linux only: HOME + a button; Android owns Home, the player's menu opens on Back / Mode"),
+        ("Manual & notes", "feature missing on Android: the player has no Manual & notes page"),
         ("Runs on", "Linux only: on Android the emulator is chosen before the start (Plays with)"),
     ];
     /// The Controls page's rows Linux has and the player hasn't.
@@ -1117,6 +1137,7 @@ mod tests {
             LinuxEntry::Emulator => "Emulator",
             LinuxEntry::Controls => "Controls",
             LinuxEntry::Zoom => "Zoom",
+            LinuxEntry::Table => "Manual & notes",
             LinuxEntry::Cheats => "Cheats",
             LinuxEntry::RunsOn => "Runs on",
             LinuxEntry::Keep => "Keep for",

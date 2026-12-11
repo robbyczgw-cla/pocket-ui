@@ -10,7 +10,7 @@
 #       didn't change": run once before and once after a change at 1240x1080 and compare the two files)
 #   OUT/<size>-<look>-<text>-<lang>/*.png       only with KEEP=1 (the pictures, for contact sheets)
 # Settings:
-#   SIZES="1920x1080 1280x960"  LOOKS="dark light"  TEXTS="normal medium large"  LANGS=en  JOBS=4
+#   SIZES="1920x1080 1280x960"  LOOKS="dark light"  TEXTS="normal large"  LANGS=en  JOBS=4
 #   STATES="home;settings" (some states, ";" between)   BIN=<pocket-ui> (default target/release/pocket-ui)
 #   KEEP=problems keeps only snapshots with findings, plus their text records.
 #   DEVICE=rp5 (POCKETUI_DEVICE for every snapshot; default none, the generic fallback)
@@ -24,7 +24,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${1:-/tmp/pocketui-size-sweep}
 SIZES=${SIZES:-1920x1080 1280x960}
 LOOKS=${LOOKS:-dark light}
-TEXTS=${TEXTS:-normal medium large}
+TEXTS=${TEXTS:-normal large}
 LANGS=${LANGS:-en}
 JOBS=${JOBS:-4}
 KEEP=${KEEP:-0}

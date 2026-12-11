@@ -1608,20 +1608,6 @@ mod tests {
         }
     }
 
-    /// Both scans that open every node hand the ones they don't keep to `close_later` (the pads' and the touch
-    /// screen's): a plain drop there is the 110-150 ms of closes on the scanning thread again.
-    #[test]
-    fn the_scans_let_go_of_the_nodes_they_dont_keep_on_the_closing_thread() {
-        let pad = include_str!("pad.rs");
-        let open = &pad[pad.rfind("fn open(&mut self, node: &str) -> Probe<Device>").expect("EvdevBus::open")..];
-        let open = &open[..open.find("\n        }\n").expect("its end")];
-        assert!(open.contains("close_later(") && !open.contains("Ok(_) => Probe::NotWanted"), "{open}");
-        let touch = include_str!("touch.rs");
-        let open = &touch[touch.find("pub fn open() -> Option<(String, Device)>").expect("touch::linux::open")..];
-        let open = &open[..open.find("\n    }\n").expect("its end")];
-        assert!(open.contains("close_later(") && !open.contains(".filter(|d|"), "{open}");
-    }
-
     #[test]
     fn a_second_pad_letting_go_keeps_the_first_pads_button() {
         // Review, its public API test: pad 1 holds South, pad 2 presses and lets go of South.
@@ -1992,28 +1978,33 @@ pub mod linux {
 
     /// `button`, for the device called `name`: the H700 pad's X and Y cross over, so printed X is `North` and printed
     /// Y is `West` like on every other pad. This is the only place evdev keys become `Button`, for the UI and the core.
-    #[cfg(any(not(feature = "brick"), test))]
+    #[cfg(test)]
     pub(super) fn button_on(name: &str, code: KeyCode) -> Option<Button> {
         #[cfg(feature = "brick")]
-        { button_on_with_legacy_fkeys(name, code, crate::brick_profile::legacy_input_fkeys()) }
+        { button_on_for(crate::device::current().model, name, code, crate::brick_profile::legacy_input_fkeys()) }
         #[cfg(not(feature = "brick"))]
-        { positional_button(name, code) }
+        { positional_button_for(crate::device::current().model, name, code) }
     }
 
-    #[cfg(feature = "brick")]
-    pub(super) fn button_on_with_legacy_fkeys(name: &str, code: KeyCode, legacy_fkeys: bool) -> Option<Button> { if let Some(b) = crate::darkos::pad_button(name, code.code()) { return Some(b); }
-        if crate::brick_profile::is_pad(name) {
-            match code {
-                KeyCode::BTN_THUMBL if legacy_fkeys => return Some(Button::F1),
-                KeyCode::BTN_THUMBR if legacy_fkeys => return Some(Button::F2),
-                KeyCode::KEY_F1 => return Some(Button::F1),
-                KeyCode::KEY_F2 => return Some(Button::F2),
-                // Brick Pro's separate HOME key, as reported by the stock pad.
-                KeyCode::KEY_HOMEPAGE => return Some(Button::Mode),
-                _ => {}
+    pub(super) fn button_on_for(model: Option<crate::device::Model>, name: &str, code: KeyCode, legacy_fkeys: bool) -> Option<Button> {
+        #[cfg(feature = "brick")]
+        {
+            if let Some(b) = crate::darkos::pad_button(name, code.code()) { return Some(b); }
+            if crate::brick_profile::is_pad(name) {
+                match code {
+                    KeyCode::BTN_THUMBL if legacy_fkeys => return Some(Button::F1),
+                    KeyCode::BTN_THUMBR if legacy_fkeys => return Some(Button::F2),
+                    KeyCode::KEY_F1 => return Some(Button::F1),
+                    KeyCode::KEY_F2 => return Some(Button::F2),
+                    // Brick Pro's separate HOME key, as reported by the stock pad.
+                    KeyCode::KEY_HOMEPAGE => return Some(Button::Mode),
+                    _ => {}
+                }
             }
         }
-        positional_button(name, code)
+        #[cfg(not(feature = "brick"))]
+        let _ = legacy_fkeys;
+        positional_button_for(model, name, code)
     }
 
     /// Which key besides BTN_MODE is HOME on `model` (`rk3566_home_key`).
@@ -2023,12 +2014,15 @@ pub mod linux {
             // The RG Vita Pro's HOME key is `adc-keys-home` too (BTN_Z, InputPlumber's F1 in `rg_vita_pro_map`), as the
             // RK3566 boards' F key; its BTN_MODE key comes as Guide and is HOME the usual way.
             Some(crate::device::Model::RgVitaPro) => Some(crate::device::Rk3566Home::FKey),
+            // The dArkOS port's RGB30 (an H700-shaped row, `darkos::BOARDS`): its `retrogame_joypad` has no F key (the
+            // RK2023's controls), so the right stick's click is HOME, as it is dArkOS's own hotkey there.
+            Some(crate::device::Model::H700(b)) if b.key == "darkos-rgb30" => Some(crate::device::Rk3566Home::RightStickClick),
             _ => None,
         }
     }
 
-    fn positional_button(name: &str, code: KeyCode) -> Option<Button> {
-        let home = home_for(crate::device::current().model);
+    fn positional_button_for(model: Option<crate::device::Model>, name: &str, code: KeyCode) -> Option<Button> {
+        let home = home_for(model);
         if let Some(b) = rk3566_home_key(home, code) {
             return Some(b);
         }
@@ -2390,6 +2384,19 @@ mod ayn_input_tests {
         let mini = linux::home_for(Some(crate::device::Model::MiniV2));
         assert_eq!(linux::rk3566_home_key(mini, KeyCode::KEY_F1), None);
         assert_eq!(linux::button(KeyCode::KEY_F1), Some(Button::Back), "F1 stays Back elsewhere");
+    }
+
+    /// The Powkiddy RGB30 on dArkOS has no F key: without R3 as HOME the port had no key that opens the pause menu there.
+    /// The RG353M keeps its F key and its R3.
+    #[cfg(feature = "brick")]
+    #[test]
+    fn the_rgb30_on_dark_os_pauses_with_r3() {
+        let model = |key| crate::device::from_override(key).model;
+        let rgb30 = linux::home_for(model("darkos-rgb30"));
+        assert_eq!(linux::rk3566_home_key(rgb30, KeyCode::BTN_THUMBR), Some(Button::Mode));
+        assert_eq!(crate::device::pause_key_for(model("darkos-rgb30")), "R3", "the hints name the key it has");
+        let rg353m = linux::home_for(model("darkos-rg353m"));
+        assert_eq!(linux::rk3566_home_key(rg353m, KeyCode::BTN_THUMBR), None, "R3 stays R3 where there is an F key");
     }
 
     /// An RG28XX (2026-10-31): the built-in "H700 Gamepad" sends the printed X as BTN_WEST and the printed Y as

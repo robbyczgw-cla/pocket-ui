@@ -1,10 +1,10 @@
 #!/bin/sh
 # Builds the ready-to-flash SD card images of a family that boots ROCKNIX's own way (docs/SD-IMAGE.md, "H700" and
-# "SM8550", "RK3566", "RK3326", "RK3576"), one per model: build/image-<family>/pocket-ui-<version>-<model>.img.xz, the notes (.txt) and SHA256SUMS.
+# "SM8550", "RK3566", "RK3566A", "RK3326", "RK3576"), one per model: build/image-<family>/pocket-ui-<version>-<model>.img.xz, the notes (.txt) and SHA256SUMS.
 # A new family is a block of pins in scripts/image/pins.sh, its notes (deploy/image/README-<family>.txt.in,
 # SOURCE-OFFER-<family>.txt.in, firmware-licences-<family>/) and its boot checks in scripts/image/check-h700.sh.
 #
-#   scripts/make-image-family.sh --family H700|SM8550|SM4450|RK3566|RK3326|RK3576 [--version V] [--bin-dir DIR] [--models "m1 m2"] [--source TEXT]
+#   scripts/make-image-family.sh --family H700|SM8550|SM4450|RK3566|RK3566A|RK3326|RK3576 [--version V] [--bin-dir DIR] [--models "m1 m2"] [--source TEXT]
 #                              [--release-url URL] [--out DIR] [--keep-work] [--no-check] [--authorized-keys FILE]
 #     --family       the block of pins (pins.sh <FAMILY>_*)
 #     --version      pocket-ui version (default: Cargo.toml); the binaries are built with POCKETUI_VERSION=V
@@ -80,7 +80,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-case $FAMILY in H700 | SM8550 | SM4450 | RK3566 | RK3326 | RK3576) ;; *) echo "--family must be H700, SM8550, SM4450, RK3566, RK3326 or RK3576, not '$FAMILY'" >&2; exit 2 ;; esac
+case $FAMILY in H700 | SM8550 | SM4450 | RK3566 | RK3566A | RK3326 | RK3576) ;; *) echo "--family must be H700, SM8550, SM4450, RK3566, RK3566A, RK3326 or RK3576, not '$FAMILY'" >&2; exit 2 ;; esac
 if [ -n "$HAKUX_DIR" ] && [ "$FAMILY" != SM8550 ]; then
   echo "--hakux is only for Xbox-capable families (SM8550; not $FAMILY)" >&2; exit 2
 fi
@@ -262,7 +262,7 @@ RL=$ROCKNIX_CACHE/licenses-$ROCKNIX_COMMIT
 if [ ! -f "$RL/LICENSE.md" ]; then
   RL=$ROCKNIX_CACHE/licenses-$ROCKNIX_COMMIT
   rm -rf "$RL.git"
-  git clone -q --depth 1 --branch "$ROCKNIX_TAG" --filter=blob:none --sparse https://github.com/ROCKNIX/distribution.git "$RL.git"
+  git clone -q --depth 1 --branch "$ROCKNIX_TAG" --filter=blob:none --sparse "https://github.com/$ROCKNIX_REPO.git" "$RL.git"
   [ "$(git -C "$RL.git" rev-parse HEAD)" = "$ROCKNIX_COMMIT" ] || die "ROCKNIX tag $ROCKNIX_TAG is not commit $ROCKNIX_COMMIT"
   git -C "$RL.git" sparse-checkout set licenses
   mkdir -p "$RL.new"

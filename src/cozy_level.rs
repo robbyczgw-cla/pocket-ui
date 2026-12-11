@@ -339,9 +339,8 @@ mod tests {
                 assert!(!l.apply(x).extras.get(e), "{l:?} leaves {e:?} alone");
             }
         }
-        // Trophies and Soft lamp light too: only the player's own switch turns them on (`SEEN_OR_HEARD`; the soft lamp is a
-        // choice of the lamp's look, the rings stay as they were).
-        let informs = [Extra::Connections, Extra::Rediscover, Extra::ProgressFromSaves, Extra::Trophies, Extra::SoftLamp];
+        // Trophies too: only the player's own switch turns it on (`SEEN_OR_HEARD`).
+        let informs = [Extra::Connections, Extra::Rediscover, Extra::ProgressFromSaves, Extra::Trophies];
         for e in Extra::ALL.into_iter().filter(|e| e.built() && !informs.contains(e)) {
             assert!(SEEN_OR_HEARD.contains(&e), "{e:?} is seen or heard: the levels set it");
         }

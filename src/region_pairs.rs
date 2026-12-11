@@ -14,8 +14,9 @@
 //! The name starts by the interface's language and the device's time zone: English in an American time zone gets the
 //! American names (Genesis, SNES with the US console, TurboGrafx-16, NES, Sega CD), every other start the others (Mega
 //! Drive, SNES, PC Engine, NES, Mega-CD). Famicom and Super Famicom only when chosen. The CD add-ons follow their
-//! console's choice. The pictures stay the console's (no logos); the SNES's US choice puts every game into the US
-//! console at the start (`snes_us_look`).
+//! console's choice. The console's picture follows the name (`system_art::picture_id`, no logos): the US SNES, the
+//! Super Famicom-shaped one for SNES and Super Famicom, the Famicom, the TurboGrafx-16; the SNES's US choice puts every
+//! game into the US console at the start (`snes_us_look`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -245,7 +246,9 @@ fn american() -> bool {
 /// The index of the name pair `p` shows now.
 fn index(p: &Pair) -> usize {
     let lead = p.follows.and_then(pair).unwrap_or(p);
-    let saved = chosen().get(lead.key).and_then(|id| lead.names.iter().position(|n| n.id == id));
+    // Looked up in place (no copy of the choices): every console picture asks this (`system_art::picture_id`).
+    let find = |c: &BTreeMap<String, String>| c.get(lead.key).and_then(|id| lead.names.iter().position(|n| n.id == id));
+    let saved = THREAD.with(|t| t.borrow().as_ref().map(|(c, _)| find(c))).unwrap_or_else(|| CHOSEN.lock().ok().and_then(|c| find(&c)));
     let at = saved.unwrap_or(if american() { lead.american } else { 0 });
     // A follower has a name per name of its console's, except the SNES's two looks of one name.
     at.min(p.names.len() - 1)

@@ -69,7 +69,7 @@ pub struct Picture {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default)]
 pub struct Look {
-    /// "none", "grid", "scanlines", "crt".
+    /// "none", "grid", "simpletex", "scanlines", "crt", "trinitron", "softglow", "smooth".
     pub effect: String,
     /// "none", "auto", "ambient", "shell", "crt", "arcade", "glow", or one of the handheld/TV frames of
     /// `frames_more.rs`/`frames_tv.rs` ("brick", "pocket", …, "woodgrain"; the values of the Frame option).
@@ -317,6 +317,8 @@ pub fn effect_value(e: crate::video::Effect) -> &'static str {
         Effect::Crt => "crt",
         Effect::SoftGlow => "softglow",
         Effect::Smooth => "smooth",
+        Effect::SimpleTex => "simpletex",
+        Effect::Trinitron => "trinitron",
     }
 }
 
@@ -344,7 +346,6 @@ pub fn frame_value(v: &crate::video::VideoSettings) -> &'static str {
         FrameMode::PortableTv => "portable-tv",
         FrameMode::Woodgrain => "woodgrain",
         FrameMode::Console => "console",
-        FrameMode::PictureFirst => "picture-first",
     }
 }
 
@@ -861,8 +862,10 @@ fn scale_stage(r: &Report) -> Stage {
 fn effect_name(effect: &str) -> Option<&'static str> {
     match effect {
         "grid" => Some("LCD grid"),
+        "simpletex" => Some("SimpleTex"),
         "scanlines" => Some("Scanlines"),
         "crt" => Some("Old TV"),
+        "trinitron" => Some("Trinitron"),
         "softglow" => Some("Bloom"),
         "smooth" => Some("Smooth"),
         _ => None,
@@ -873,7 +876,9 @@ fn effect_name(effect: &str) -> Option<&'static str> {
 fn effect_about(effect: &str) -> &'static str {
     match effect {
         "grid" => "A thin dark gap between the game's pixels, a fixed share of each pixel, so it grows with the scale: it looks like a handheld's screen. It adds to the picture rather than taking away.",
+        "simpletex" => "A bright matte LCD micro-texture with a fine pixel grid that keeps full brightness at any scale. It adds to the picture rather than taking away.",
         "scanlines" => "Each line of the picture is drawn as a TV's beam: thin with dark gaps in dark parts, closed in bright ones, and every line keeps its light. It looks like a TV, not like the console's own pixels.",
+        "trinitron" => "A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertical RGB aperture grille and a subtle horizontal phosphor glow, mixed in linear light. It looks like a studio CRT monitor, not like the console's own pixels.",
         "softglow" => "A soft halo around the bright parts of the picture; the rest stays as clear as without the effect. No lines, no mask.",
         "smooth" => "Rounds one-pixel stair-steps on slanted edges; flat pixels and straight edges stay as sharp as they were. It changes the pixel art a little rather than only showing it bigger.",
         _ => "Scanlines like a TV's beam, a fine colour mask too small to see at arm's length and a soft glow around bright parts, mixed in linear light; no curved screen. It looks like a TV, not like the console's own pixels.",
@@ -890,7 +895,7 @@ fn frame_name(frame: &str) -> Option<&'static str> {
         "glow" => Some("Glow frame"),
         "brick" | "pocket" | "clamshell" | "wide" | "twin" | "gloss" => Some("Handheld frame"),
         "studio" | "portable-tv" | "woodgrain" => Some("TV frame"),
-        "console" | "picture-first" => Some("Console frame"),
+        "console" => Some("Console frame"),
         _ => None,
     }
 }
@@ -903,8 +908,8 @@ fn look_stage(r: &Report) -> Stage {
     let mut line = "Nothing over the picture.".to_string();
     if let Some(e) = effect_name(&l.effect) {
         grade = Grade::Enhanced;
-        let lcd_colour = l.effect == "grid" && l.lcd_colour;
-        parts.push(if lcd_colour { "LCD grid, GBA colours".into() } else { e.into() });
+        let lcd_colour = matches!(l.effect.as_str(), "grid" | "simpletex") && l.lcd_colour;
+        parts.push(if lcd_colour { format!("{e}, GBA colours") } else { e.into() });
         line = format!("{e} drawn over the picture.");
         about.push(effect_about(&l.effect).into());
         if lcd_colour {
@@ -1771,12 +1776,22 @@ mod tests {
         let s = path(&r, &k).stages[3].clone();
         assert_eq!((s.grade, s.value.as_str(), s.line.as_str()), (Grade::Enhanced, "Old TV · Handheld shell around", "Old TV drawn over the picture."));
         assert!(s.about.contains("colour mask") && s.about.contains("no curved screen"), "{}", s.about);
+        r.look.effect = "trinitron".into();
+        let s = path(&r, &k).stages[3].clone();
+        assert_eq!((s.grade, s.value.as_str(), s.line.as_str()), (Grade::Enhanced, "Trinitron · Handheld shell around", "Trinitron drawn over the picture."));
+        assert!(s.about.contains("Trinitron") && s.about.contains("aperture grille"), "{}", s.about);
         r.look.effect = "grid".into();
         r.look.lcd_colour = true;
         let s = path(&r, &k).stages[3].clone();
         assert_eq!((s.grade, s.value.as_str()), (Grade::Enhanced, "LCD grid, GBA colours · Handheld shell around"));
         assert!(s.about.contains("Game Boy Advance screen's"), "{}", s.about);
+        r.look.effect = "simpletex".into();
+        let s = path(&r, &k).stages[3].clone();
+        assert_eq!((s.grade, s.value.as_str(), s.line.as_str()), (Grade::Enhanced, "SimpleTex, GBA colours · Handheld shell around", "SimpleTex drawn over the picture."));
+        assert!(s.about.contains("micro-texture") && s.about.contains("Game Boy Advance screen's"), "{}", s.about);
         r.look.lcd_colour = false;
+        let s = path(&r, &k).stages[3].clone();
+        assert_eq!((s.grade, s.value.as_str()), (Grade::Enhanced, "SimpleTex · Handheld shell around"));
         r.look.effect = "none".into();
         r.look.colour = vec!["Color correction: Game Boy Advance".into()];
         assert_eq!(path(&r, &k).stages[3].grade, Grade::Faithful);

@@ -20,7 +20,7 @@ DuckStation, Azahar).
 
 ## The pause menu
 
-Press **HOME** or Android's **Back** while playing. The pause menu works just like on dedicated handhelds, with menu options
+Press **BACK** (or **HOME** on controllers that send it) while playing. The pause menu works just like on dedicated handhelds, with menu options
 stacked on the left and a preview of your save on the right:
 
 - **Continue:** return to the game (**B** or **Back** also work).
@@ -34,7 +34,7 @@ stacked on the left and a preview of your save on the right:
 
 ## Volume and brightness
 
-The volume buttons adjust game volume using pocket-ui's own level bar at the top of the screen. Hold **START** or **HOME**
+The volume buttons adjust game volume using pocket-ui's own level bar at the top of the screen. Hold **START** (or **HOME** if your controller sends it)
 and press a volume button to adjust brightness instead; the shelf remembers your brightness setting.
 
 ## Low battery

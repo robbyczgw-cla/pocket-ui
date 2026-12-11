@@ -1,6 +1,6 @@
 # The web companion: your library in a browser
 
-Settings → System → Advanced → **Web companion** opens your handheld's library right in your phone or computer's browser:
+Settings → Connections → **Web companion** opens your handheld's library right in your phone or computer's browser:
 browse and search games, edit play status, ratings, notes and smart shelves, upload ROMs, BIOS files and PortMaster
 data, check play time and battery, and view your Pocket's screen. It matches your handheld's language (Settings → System
 → Language), including dates and file sizes. Works on home Wi-Fi or over [Tailscale](remote.md), and stays **off**
@@ -20,7 +20,7 @@ Just want to drop a few ROMs from your phone without enabling the web companion?
 
 1. Connect to Wi-Fi (Settings → Connections → **Wi-Fi**) on the same network as your phone or PC, or connect both to the
    same [Tailscale](remote.md) tailnet when away from home.
-2. Open Settings → System → Advanced → **Web companion**, highlight **Web companion**, and press **A** to turn it **On**.
+2. Open Settings → Connections → **Web companion**, highlight **Web companion**, and press **A** to turn it **On**.
 3. Open one of the addresses shown below the list in your browser: your Wi-Fi IP (e.g. `http://192.168.1.42`), local
    hostname (e.g. `http://sm8250.local`), or Tailscale name (`http://pocket-mini`).
 4. Browsers on Wi-Fi pair once with a code: open **Pair a browser** for a QR code and six-digit code (see
@@ -52,7 +52,7 @@ The toggle persists across reboots and starts a few seconds after boot so it nev
   account can reconnect over Tailscale). A device removed from your tailnet may keep access for up to a minute unless
   you toggle the setting.
 - **Other browsers** on your tailnet (shared devices, tagged devices, or all browsers under **Code**) pair like this:
-  1. Open Settings → System → Advanced → Web companion → **Pair a browser** to display a QR code and six digits.
+  1. Open Settings → Connections → Web companion → **Pair a browser** to display a QR code and six digits.
   2. Scan the QR code with your phone (opens and pairs automatically), or open the URL and enter the six digits.
   3. Pairing lasts one year. Click **Forget this browser** at the bottom of the page, or revoke it under **Paired
      browsers** on your Pocket, to end access immediately.
@@ -122,7 +122,7 @@ no code is showing.**) for wrong, expired or inactive codes. Just generate a fre
     download stops when a game starts.
   - **Pocket Sync** on the same tab, read only: each paired Pocket with how it stands (**Synced · 3 min ago**, **Not
     reachable since 14:05**), the last saves that came and went, and the saves played on two Pockets that wait for
-    your choice. Pairing and choosing stay on the Pockets (Settings › Connections › Pocket Sync).
+    your choice. Pairing and choosing stay on the Pockets (Settings › System › Pocket Sync).
 - **Stats**:
   - **Play history** (the same numbers as Curator → History on the Pocket, see [Your library](curator.md#play-history)):
     **Week**, **Month** or **Year** with a bar per day (per week for a year), the time, sessions and days played, the
@@ -137,15 +137,21 @@ no code is showing.**) for wrong, expired or inactive codes. Just generate a fre
 - **Diagnosis.** At the bottom of the companion, open **Diagnosis** and tap **Download diagnosis ZIP**.
   It contains the app version, the device model and recent app events. The package leaves out Wi-Fi passwords,
   tokens, pairing details and file paths. If there are no shareable events yet, the page and the package say so.
-- **Now playing**: while a game runs, its name and since when, and **Screenshot**: a picture of the Pocket's screen,
-  at most one new one every 10 seconds. While the Pocket shows Settings or the first-start steps (which can show the
-  pairing code, passwords and keys), the screenshot is a grey picture that says it is hidden.
+- **Now playing**: while a game runs, its name and since when, **Screenshot** (a picture of the Pocket's screen,
+  at most one new one every 10 seconds), and **Manual & notes** (opens `/table`). While the Pocket shows Settings or the
+  first-start steps (which can show the pairing code, passwords and keys), the screenshot is a grey picture that says it
+  is hidden.
+- **Game table (`/table`)**: open `/table` on your phone (or scan the QR code from the pause menu's **Manual & notes**
+  page) to flip through the active or last played game's manual, read text guides, type and save your game note with your
+  phone keyboard, or upload a `.txt`, `.md` or scanned `.pdf` guide straight to the Pocket. Works live while a game is
+  running.
 
 ## While a game runs
 
-The game has the Pocket to itself. The companion answers only what costs next to nothing: Now playing and the
-screenshot. The lists, edits, saves and new uploads wait until the game ends (the page says so and carries on by
-itself). An upload that was already running pauses and continues when the game ends.
+The game has the Pocket to itself. The companion answers only lightweight requests: Now playing, the screenshot, and the
+live game table (`/table`, manual pages, text guides, game notes and guide uploads). The lists, library edits, saves and
+ROM uploads wait until the game ends (the page says so and carries on by itself). An upload that was already running
+pauses and continues when the game ends.
 
 ## How it is kept safe
 

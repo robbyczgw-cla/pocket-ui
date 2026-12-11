@@ -146,6 +146,16 @@ check "approval stays for this start" '[ -f $U/.pocket-ui-approved ]'
 check "nothing refused" '[ ! -e $R ]'
 check "says it checked" 'grep -q "^progress pocket-ui: checking the system update" $T/calls'
 
+echo "== guard: AURKNIX's redirect to an update on another partition is moved by mount-storage-rk3566a.sh, the approved tar stays"
+updated "our update"
+cp "$HERE/mount-storage-rk3566a.sh" "$FL/mount-storage.sh"
+approve
+echo /dev/mmcblk1p3 >$U/redirect_part
+boot
+check "redirect gone from .update" '[ ! -e $U/redirect_part ]'
+check "redirect kept in .update-refused with its reason" '[ "$(cat $R/redirect_part)" = /dev/mmcblk1p3 ] && grep -q "^redirect_part -> redirect_part: an update on another partition" $R/refused.log'
+check "the approved tar is untouched" '[ "$(cat $U/$TAR)" = "our update" ]'
+
 echo "== guard: a tar without approval (EmulationStation's updater) is moved, not installed"
 updated "rocknix update"
 boot
@@ -571,6 +581,27 @@ printf '/dev/mmcblk0p2 /storage ext4 rw 0 0\n' >"$M/mounts"
 rm -f "$M/calls"
 gamesmount
 check "no drive mounted (games in STORAGE): nothing" '[ ! -e $M/calls ]'
+
+echo "== roms-internal.sh: RK3566A (AURKNIX), the system folders when automount found no games partition"
+mtool systemd-tmpfiles <<'TOOL'
+:
+TOOL
+ln -sf "$BB" "$M/tools/mkdir"
+romsinternal() {
+  rm -f "$M/calls"
+  env -i PATH="$M/tools" PU_MOUNTS="$M/mounts" PU_ROMS=/r PU_INTERNAL="$M/i" PU_DIRS="$M/dirs.conf" M="$M" HERE="$HERE" "$BB" sh -c '
+      mount() { "$M/tools/mount" "$@"; }
+      . "$HERE/roms-internal.sh"
+    ' >/dev/null 2>&1
+}
+: >"$M/dirs.conf"
+printf '/dev/mmcblk0p2 /storage ext4 rw 0 0\n' >"$M/mounts"
+romsinternal
+check "nothing on roms (AURKNIX found no games partition): STORAGE's games-internal/roms bound, the system folders made" \
+  'grep -qx "mount --bind $M/i/roms /r" $M/calls && grep -qx "systemd-tmpfiles --create $M/dirs.conf" $M/calls && [ -d $M/i/roms ]'
+printf '/dev/mmcblk0p2 /storage ext4 rw 0 0\n/dev/mmcblk1p1 /r exfat rw 0 0\n' >"$M/mounts"
+romsinternal
+check "a card already on roms (second slot, an ArkOS card): nothing" '[ ! -e $M/calls ]'
 
 echo "== games-card.sh: an ArkOS card in the second slot (deploy/image/test-games-card.sh)"
 bash "$HERE/test-games-card.sh" >"$T/games-card.out" 2>&1 || cat "$T/games-card.out"

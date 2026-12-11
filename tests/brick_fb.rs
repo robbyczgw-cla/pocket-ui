@@ -1328,13 +1328,16 @@ fn every_picture_choice_changes_the_game_frame() {
     let aspect = apply(&bridge, &mut game, &[("scaling", "aspect")], 0, &before);
     let crisp = apply(&bridge, &mut game, &[("scaling", "aspect"), ("sharpness", "crisp")], 0, &aspect);
     check("sharpness crisp (Aspect)", &crisp, &aspect, &mut seen, &mut unchanged);
-    for (key, value) in [("sharpness", "soft"), ("effect", "grid"), ("effect", "scanlines"), ("effect", "crt"), ("effect", "softglow")] {
+    for (key, value) in [("sharpness", "soft"), ("effect", "grid"), ("effect", "simpletex"), ("effect", "scanlines"), ("effect", "crt"), ("effect", "trinitron"), ("effect", "softglow")] {
         let after = apply(&bridge, &mut game, &[(key, value)], 0, &before);
         check(&format!("{key} {value}"), &after, &before, &mut seen, &mut unchanged);
     }
     let grid = apply(&bridge, &mut game, &[("effect", "grid")], 0, &before);
     let lcd = apply(&bridge, &mut game, &[("effect", "grid"), ("lcd_colour", "on")], 0, &grid);
     check("lcd_colour on (under the LCD grid)", &lcd, &grid, &mut seen, &mut unchanged);
+    let simpletex = apply(&bridge, &mut game, &[("effect", "simpletex")], 0, &before);
+    let simpletex_lcd = apply(&bridge, &mut game, &[("effect", "simpletex"), ("lcd_colour", "on")], 0, &simpletex);
+    check("lcd_colour on (under SimpleTex)", &simpletex_lcd, &simpletex, &mut seen, &mut unchanged);
     // Frames (the picture leaves room at 4x): each one against no frame.
     let frames = ["auto", "ambient", "shell", "brick", "pocket", "clamshell", "wide", "gloss", "crt", "studio", "portable-tv", "woodgrain", "arcade", "glow"];
     for frame in frames {

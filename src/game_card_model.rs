@@ -169,6 +169,8 @@ pub struct CardData {
     pub keys: Option<&'static str>,
     /// The patch next to the game that pocket-core applies when it starts it ("Game (USA).ips", `softpatch`).
     pub patch: Option<String>,
+    /// Show the warm "Fan Edition" collector's badge on the box and card (active soft patch with no custom cover).
+    pub fan_edition: bool,
     /// Why the game can't be played, in a sentence ("its file is empty"); every card surface shows the cause and
     /// remedy in the alert colour, separately from its facts and Connections (`app_card`).
     pub broken: Option<String>,
@@ -266,13 +268,18 @@ impl CardSaves {
 
     #[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
     pub fn of_core(system: &str, rom: &std::path::Path, stripe: u32, core: &str) -> Option<CardSaves> {
+        Self::of_core_patched(system, rom, stripe, core, &[])
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
+    pub fn of_core_patched(system: &str, rom: &std::path::Path, stripe: u32, core: &str, patches: &[std::path::PathBuf]) -> Option<CardSaves> {
         // The handhelds and the two Nintendo home consoles are `HANDHELD_CORES`, not in `SYSTEMS`.
         let handheld = crate::hostsys::HANDHELD_CORES.iter().any(|(s, _)| *s == system);
         if !handheld {
             crate::hostsys::find(system).filter(|h| h.no_states.is_none())?;
         }
         rom.file_stem()?.to_str()?;
-        let base = crate::slots::base_for_core_at(system, rom, core);
+        let base = crate::slots::base_for_core_patched(system, rom, core, patches);
         let times: Vec<Option<std::time::SystemTime>> = (0..crate::slots::SLOTS).map(|i| crate::slots::saved_at(&base, i)).collect();
         let newest = times.iter().flatten().max().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
         Some(CardSaves { system: system.to_string(), stripe, filled: times.iter().map(Option::is_some).collect(), newest })
@@ -293,6 +300,12 @@ pub enum RowKind {
     Stickers,
     /// Not Curator's: "Two versions of this game's save. Choose one…" (`sync_conflicts`), first of the rows.
     SaveVersions,
+    /// "Patch": pick between Original and any discovered soft patches (`softpatch`).
+    Patch,
+    /// Download this RomM game to the console folder without starting it (`romm_download`).
+    RommDownload,
+    /// Sync this RomM game's save and Continue state now (`romm_saves`, `romm_states`).
+    RommSyncSaves,
     /// "Older saves": automatic older versions of the game's in-game save (`save_history`, `app_save_history`).
     OlderSaves,
     /// "Screenshots (3)": the game's own, after Curator's rows (`app_gallery`).

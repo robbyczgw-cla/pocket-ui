@@ -82,6 +82,12 @@ impl Index {
     }
 }
 
+/// How many folders were picked with Android's folder picker, and how many of them are read through Android.
+pub fn count(data: &Path) -> (usize, usize) {
+    let index = Index::load(data);
+    (index.folders.len(), index.folders.iter().filter(|f| f.documents).count())
+}
+
 /// How the view reads a picked folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -819,5 +825,29 @@ mod tests {
         sync(&data, &mut index, TREE, &[doc("gba/a.gba", "")]).unwrap();
         assert!(forget_others(&data, &mut index, &[]));
         assert!(index.folders.is_empty() && !mirror_root(&data, "primary:ROMs").exists());
+    }
+
+    #[test]
+    fn count_distinguishes_path_folders_from_document_folders() {
+        let data = TestDir::new("picked-count");
+        assert_eq!(count(&data), (0, 0), "no picked.json yet");
+
+        let mut index = Index::default();
+        keep_by_path(&data, &mut index, TREE);
+        index.save(&data).unwrap();
+        assert_eq!(count(&data), (1, 0), "path-backed folder is not read through Android documents");
+
+        sync(&data, &mut index, TREE, &[doc("gba/a.gba", "")]).unwrap();
+        index.save(&data).unwrap();
+        assert_eq!(count(&data), (1, 1), "synced folder is read through Android documents");
+
+        let other = "content://com.android.externalstorage.documents/tree/primary%3AGames";
+        sync(&data, &mut index, other, &[]).unwrap();
+        index.save(&data).unwrap();
+        assert_eq!(count(&data), (2, 2), "an empty picked SAF folder still counts as document-backed");
+
+        assert!(forget_others(&data, &mut index, &[]));
+        index.save(&data).unwrap();
+        assert_eq!(count(&data), (0, 0), "forgotten folders return count to zero");
     }
 }

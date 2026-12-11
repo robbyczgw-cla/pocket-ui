@@ -3,10 +3,11 @@
 //! everything. `mako-notify` leaves it out only when EmulationStation is in front, and pocket-ui's `app_id` is not
 //! that, so the box landed on top of pocket-ui's own display (`osd.rs`).
 //!
-//! The config block hides the stock box on the shelf and wherever pocket-core draws its own OSD.
-//! On H700, the game mode lets through only ROCKNIX's volume notification, in a smaller box.
-//! ROCKNIX sends it on key release, with no additional volume polling or hidden-shelf redraw.
-//! Other standalone games get the regular ROCKNIX notifications.
+//! The config block hides the stock box on the shelf and wherever pocket-core draws its own OSD: over a pocket-core
+//! game volume and brightness both show pocket-ui's level bar (on H700 the volume level comes from `h700_volume`'s
+//! worker, which reads it after every key anyway).
+//! A standalone game's window can't carry our bar. On H700 such a game gets ROCKNIX's volume and brightness
+//! notifications, both in the same smaller box; elsewhere the regular ROCKNIX notifications.
 //!
 //! Config updates preserve the rest of the user's file. Mode changes run off the UI thread, and the last
 //! request wins. The daemon keeps its modes across a reload. The uninstaller removes both modes and the block.
@@ -53,7 +54,7 @@ fn block() -> String {
     format!(
         "{BEGIN} (routes ROCKNIX's OSD while pocket-ui is in front; removed by uninstall.sh)\n\
          [mode={MODE} app-name={APP_NAME}]\ninvisible=1\n\
-         [mode={GAME_VOLUME_MODE} app-name={APP_NAME} summary~=\"^Volume: [0-9]+%$\"]\n\
+         [mode={GAME_VOLUME_MODE} app-name={APP_NAME} summary~=\"^(Volume|Brightness): [0-9]+%$\"]\n\
          invisible=0\nlayer=overlay\nanchor=top-center\nformat=%s\nfont=monospace 16\nwidth=176\nheight=42\n\
          padding=6\ndefault-timeout=1000\nignore-timeout=1\n{END}\n"
     )
@@ -136,11 +137,13 @@ enum Display {
     RocknixVolume,
 }
 
+/// What shows the volume and brightness over a game. pocket-core draws both itself (one bar, one look); a standalone
+/// game gets ROCKNIX's boxes, on H700 the small one for both.
 fn game_display(hosted: bool, quiet_h700: bool) -> Display {
-    if quiet_h700 {
-        Display::RocknixVolume
-    } else if hosted {
+    if hosted {
         Display::PocketUi
+    } else if quiet_h700 {
+        Display::RocknixVolume
     } else {
         Display::Rocknix
     }
@@ -203,9 +206,10 @@ mod tests {
     #[test]
     fn h700_rocknix_uses_native_volume_and_other_games_keep_their_display() {
         let h700 = quiet_for(true, false, false);
-        for hosted in [false, true] {
-            assert_eq!(game_display(hosted, h700), Display::RocknixVolume);
-        }
+        // A pocket-core game draws volume and brightness in its own bar: no ROCKNIX box beside it (a tester saw the
+        // volume as ROCKNIX's black box and the brightness as pocket-ui's bar in the same game).
+        assert_eq!(game_display(true, h700), Display::PocketUi);
+        assert_eq!(game_display(false, h700), Display::RocknixVolume);
         assert_eq!(game_display(true, quiet_for(true, true, false)), Display::PocketUi);
         assert_eq!(game_display(true, quiet_for(true, false, true)), Display::PocketUi);
         assert_eq!(game_display(false, false), Display::Rocknix);
@@ -224,7 +228,7 @@ mod tests {
         assert!(with.starts_with(ROCKNIX_DEFAULT), "ROCKNIX's lines stay as they were");
         let hidden = "[mode=pocket-ui app-name=mako-notify]\ninvisible=1\n";
         let compact_volume = concat!(
-            "[mode=pocket-ui-game-volume app-name=mako-notify summary~=\"^Volume: [0-9]+%$\"]\n",
+            "[mode=pocket-ui-game-volume app-name=mako-notify summary~=\"^(Volume|Brightness): [0-9]+%$\"]\n",
             "invisible=0\nlayer=overlay\nanchor=top-center\nformat=%s\nfont=monospace 16\nwidth=176\nheight=42\n",
             "padding=6\ndefault-timeout=1000\nignore-timeout=1\n",
         );

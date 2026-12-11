@@ -2940,15 +2940,30 @@ mod tests {
 /// the picture in 16.16 fixed point and only over the columns the picture covers, so it costs little more than a
 /// plain blit of the same pixels (a lid swinging, a disc lying down: `insert_rig`). Nothing is made.
 pub fn blit_affine(c: &mut Canvas, p: &Pic, o: (f32, f32), u: (f32, f32), v: (f32, f32), shade: u32, clip: (i32, i32)) {
-    blit_affine_rows(c, p, o, u, v, shade, clip, (0.0, p.h as f32));
+    blit_affine_clipped(c, p, o, u, v, shade, clip, (0, c.w), (0.0, p.h as f32));
+}
+
+/// [`blit_affine`] clipped to screen columns `cols.0..cols.1` (a disk sliding into a side drive).
+#[allow(clippy::too_many_arguments)]
+pub fn blit_affine_cols(c: &mut Canvas, p: &Pic, o: (f32, f32), u: (f32, f32), v: (f32, f32), shade: u32, clip: (i32, i32), cols: (i32, i32)) {
+    blit_affine_clipped(c, p, o, u, v, shade, clip, cols, (0.0, p.h as f32));
 }
 
 /// [`blit_affine`] of the picture's rows `rows.0` to `rows.1` only (a cartridge half in a front-loader's opening: the part
 /// still outside is drawn again over the console, `insert_scene`).
 #[allow(clippy::too_many_arguments)]
 pub fn blit_affine_rows(c: &mut Canvas, p: &Pic, o: (f32, f32), u: (f32, f32), v: (f32, f32), shade: u32, clip: (i32, i32), rows: (f32, f32)) {
+    blit_affine_clipped(c, p, o, u, v, shade, clip, (0, c.w), rows);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn blit_affine_clipped(c: &mut Canvas, p: &Pic, o: (f32, f32), u: (f32, f32), v: (f32, f32), shade: u32, clip: (i32, i32), cols: (i32, i32), rows: (f32, f32)) {
     let (t_lo, t_hi) = (rows.0.max(0.0), rows.1.min(p.h as f32));
     if t_hi <= t_lo {
+        return;
+    }
+    let (col_lo, col_hi) = (cols.0.max(0), cols.1.min(c.w));
+    if col_lo >= col_hi {
         return;
     }
     let det = u.0 * v.1 - u.1 * v.0;
@@ -2976,7 +2991,7 @@ pub fn blit_affine_rows(c: &mut Canvas, p: &Pic, o: (f32, f32), u: (f32, f32), v
         let s0 = (0.5 - o.0) * ds_dx + dy * ds_dy;
         let t0 = (0.5 - o.0) * dt_dx + dy * dt_dy;
         // The columns where s stays in 0..w and t in 0..h.
-        let (mut a, mut b) = (0.0f32, c_w as f32);
+        let (mut a, mut b) = (col_lo as f32, col_hi as f32);
         for (v0, d, max) in [(s0, ds_dx, pw), (t0 - t_lo, dt_dx, t_hi - t_lo)] {
             if d.abs() < 1e-6 {
                 if v0 < 0.0 || v0 >= max {
@@ -2988,7 +3003,7 @@ pub fn blit_affine_rows(c: &mut Canvas, p: &Pic, o: (f32, f32), u: (f32, f32), v
                 b = b.min(e0.max(e1));
             }
         }
-        let (x0, x1) = ((a.ceil() as i32).max(0), (b.floor() as i32 + 1).min(c_w));
+        let (x0, x1) = ((a.ceil() as i32).max(col_lo), (b.floor() as i32 + 1).min(col_hi));
         (x0, x1, ((s0 + x0 as f32 * ds_dx) * ONE) as i64, ((t0 + x0 as f32 * dt_dx) * ONE) as i64)
     };
     if c.n() != 1 {
@@ -2997,7 +3012,10 @@ pub fn blit_affine_rows(c: &mut Canvas, p: &Pic, o: (f32, f32), u: (f32, f32), v
             return;
         }
         let spans: Vec<(i32, i32, i64, i64)> = (y0..y1).map(span).collect();
-        let (lo, hi) = spans.iter().fold((i32::MAX, i32::MIN), |(lo, hi), s| (lo.min(s.0), hi.max(s.1)));
+        let (lo, hi) = spans.iter().filter(|s| s.0 < s.1).fold((i32::MAX, i32::MIN), |(lo, hi), s| (lo.min(s.0), hi.max(s.1)));
+        if lo >= hi {
+            return;
+        }
         return cells_over(c, lo, hi, y0, y1, |col, row, bg| {
             let (x0, x1, s, t) = spans[(row - y0) as usize];
             if col < x0 || col >= x1 {

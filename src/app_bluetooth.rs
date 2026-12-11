@@ -2,13 +2,16 @@
 //! Settings > Bluetooth: the switch the quick settings have too, a search, and pairing controllers in one press.
 //! Every call into the system runs on a thread (`bluetooth::spawn`): the UI thread only hands work over and paints.
 //! A controller that connects is picked up by the pad supervisor (`pad::linux::supervise`) within a second.
+//! Headphones and speakers get Low latency (`bt_latency`): kept per device, applied by a watcher thread when they connect.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pocket_ui::bluetooth::{self, Bluetooth, Bluetoothctl, MockBluetooth, Pace, Step, SEARCH_SECS};
-use pocket_ui::bluetooth_page::{Action, BluetoothPage, Busy, Event, Snapshot};
+use pocket_ui::bluetooth_page::{Action, BluetoothPage, Busy, Event, Row, Snapshot};
+use pocket_ui::bt_latency::{self, Choices, MockProfiles, Pactl, Profiles};
 use pocket_ui::gfx::Canvas;
 use pocket_ui::kept::Kept;
 use pocket_ui::pad::Button;
@@ -39,13 +42,29 @@ pub(crate) struct BluetoothUi {
     page: Option<BluetoothPage>,
     /// On or off for the Settings list: read on a thread (`kept`), set by the page when it saw the switch.
     seen: Arc<Kept<bool>>,
+    /// Switches the codec of headphones: `pactl` where PipeWire runs, the mock beside the mock devices; `None` on the
+    /// Brick (BlueALSA, no codec choice).
+    profiles: Option<Arc<dyn Profiles>>,
+    /// The Low latency choices, shared with the watcher.
+    choices: Arc<Mutex<Choices>>,
+    data_dir: PathBuf,
 }
 
 impl BluetoothUi {
     /// `service`: the system has ROCKNIX's Bluetooth service (`system_ctl::Caps::bluetooth`).
-    pub fn load(hw: SharedHw, service: bool) -> BluetoothUi {
+    pub fn load(hw: SharedHw, service: bool, data_dir: PathBuf) -> BluetoothUi {
         let ctl = if service { Bluetoothctl::system() } else { None };
         let real = ctl.is_some();
+        let profiles: Option<Arc<dyn Profiles>> = match (real, brick_bluetooth()) {
+            (true, true) => None,
+            (true, false) => Pactl::system().map(|p| Arc::new(p) as Arc<dyn Profiles>),
+            (false, _) => Some(Arc::new(MockProfiles::new(bt_latency::demo_cards()))),
+        };
+        let choices = Arc::new(Mutex::new(Choices::load(&data_dir)));
+        // Headphones that connect by themselves (after sleep, switched on) get their choice without the page open.
+        if let (true, Some(p)) = (real, &profiles) {
+            bt_latency::watch(p.clone(), choices.clone(), bt_latency::system_links, Arc::new(AtomicBool::new(false)));
+        }
         let bt: Arc<dyn Bluetooth> = match ctl {
             Some(c) => Arc::new(c),
             // The virtual device and the desktop: an imagined room, at a believable pace.
@@ -58,6 +77,9 @@ impl BluetoothUi {
             real,
             page: None,
             seen: Kept::new("bluetooth-row"),
+            profiles,
+            choices,
+            data_dir,
         }
     }
 }
@@ -150,7 +172,8 @@ impl App {
     }
 
     pub(crate) fn open_bluetooth(&mut self) -> Option<SettingsPage> {
-        let page = BluetoothPage::new();
+        let mut page = BluetoothPage::new();
+        page.latency = self.latency_choices();
         let (alive, proxy, hw, bt) = (page.alive.clone(), self.proxy.clone(), self.bluetooth.hw.clone(), self.bluetooth.bt.clone());
         // Every call is bounded by a timeout, and the UI never waits for one.
         std::thread::spawn(move || {
@@ -167,12 +190,19 @@ impl App {
         Some(SettingsPage::Bluetooth)
     }
 
+    /// The Low latency choices for a new page, `None` where codecs can't be switched.
+    fn latency_choices(&self) -> Option<Choices> {
+        let ui = &self.bluetooth;
+        ui.profiles.as_ref().map(|_| ui.choices.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+
     fn send_bluetooth(proxy: &winit::event_loop::EventLoopProxy<UserEvent>, e: Event) {
         let _ = proxy.send_event(UserEvent::Bluetooth(e));
     }
 
     pub(crate) fn bluetooth_input(&mut self, b: Button) -> Option<SettingsPage> {
         let (proxy, hw, bt) = (self.proxy.clone(), self.bluetooth.hw.clone(), self.bluetooth.bt.clone());
+        let (profiles, choices, data_dir) = (self.bluetooth.profiles.clone(), self.bluetooth.choices.clone(), self.bluetooth.data_dir.clone());
         let Some(page) = self.bluetooth.page.as_mut() else {
             return Some(SettingsPage::List(super::settings_row("Bluetooth")));
         };
@@ -271,6 +301,24 @@ impl App {
                     },
                 );
             }
+            Action::SetLowLatency { address, on } => {
+                let Some(profiles) = profiles else { return Some(SettingsPage::Bluetooth) };
+                bluetooth::spawn(
+                    "bt-latency",
+                    move || {
+                        {
+                            let mut kept = choices.lock().unwrap_or_else(|e| e.into_inner());
+                            kept.set(&address, on);
+                            if let Err(e) = kept.save(&data_dir) {
+                                eprintln!("bluetooth audio: can't keep the choice: {e}");
+                            }
+                        }
+                        let result = bt_latency::apply_to(&*profiles, &address, on);
+                        (address, result)
+                    },
+                    move |(address, result)| Self::send_bluetooth(&proxy, Event::LowLatencySet { address, on, result }),
+                );
+            }
             Action::Forget(address) => {
                 bluetooth::spawn(
                     "bt-forget",
@@ -286,6 +334,21 @@ impl App {
     }
 
     pub(crate) fn bluetooth_event(&mut self, e: Event) {
+        // Headphones connected from the page get their Low latency choice at once (the watcher would a little later).
+        if let Event::Paired { address, result: Ok(()) } | Event::Connected { address, connected: true, result: Ok(()) } = &e {
+            let ui = self.bluetooth.get_mut();
+            let audio = ui.page.as_ref().and_then(|p| p.shown.iter().find(|d| d.address == *address)).is_some_and(|d| d.kind() == bluetooth::Kind::Audio);
+            if let (true, Some(profiles)) = (audio, ui.profiles.clone()) {
+                let (address, on) = (address.clone(), ui.choices.lock().unwrap_or_else(|e| e.into_inner()).low_latency(address));
+                bluetooth::spawn("bt-latency", move || bt_latency::apply_to(&*profiles, &address, on), |result| match result {
+                    Ok(bt_latency::Outcome::Switched(codec)) => {
+                        println!("bluetooth audio: connected headphones now play {}", codec.as_deref().map_or_else(|| "?".into(), bt_latency::codec_word))
+                    }
+                    Ok(_) => {}
+                    Err(e) => eprintln!("bluetooth audio: {e}"),
+                });
+            }
+        }
         // A forgotten controller gives up its player number (`players::Order::forget`); its button layout stays, for
         // when it is paired again. Off the UI thread, in the same serialized transaction as the other order writes.
         if let Event::Forgotten { address, result: Ok(()) } = &e {
@@ -316,8 +379,8 @@ impl App {
         self.bluetooth.loaded().and_then(|b| b.page.as_ref()).is_some_and(|p| p.busy.is_some() || p.searching.is_some())
     }
 
-    /// `--snapshot bluetooth[:off|:empty|:search|:found|:pairing|:connected|:error|:forget]` draws the page with the
-    /// mock's devices.
+    /// `--snapshot bluetooth[:off|:empty|:search|:found|:pairing|:connected|:error|:forget|:audio|:audio-off]` draws the
+    /// page with the mock's devices; `audio` has the speaker paired and connected, its Low latency switch selected.
     pub(crate) fn bluetooth_snapshot(&mut self, state: &str) -> bool {
         let Some(rest) = state.strip_prefix("bluetooth") else { return false };
         let mode = rest.trim_start_matches(':');
@@ -327,14 +390,28 @@ impl App {
             "empty" => (true, Vec::new()),
             _ => (true, room),
         };
+        let mut devices = devices;
+        if mode.starts_with("audio") {
+            if let Some(d) = devices.iter_mut().find(|d| d.label() == "JBL Flip 5") {
+                (d.paired, d.trusted, d.connected) = (true, true, true);
+            }
+        }
         let mut page = BluetoothPage::new();
+        // As in the running app: no Low latency on the Brick's own Bluetooth.
+        page.latency = (!brick_bluetooth()).then(Choices::default);
+        if mode == "audio-off" {
+            if let Some(c) = page.latency.as_mut() {
+                c.set("A0:5A:5D:11:22:33", false);
+            }
+        }
         page.event(Event::Poll(Snapshot {
             on: Some(on),
             devices,
             error: None,
         }));
         let at = |page: &mut BluetoothPage, name: &str| {
-            page.sel = 2 + page.shown.iter().position(|d| d.label() == name).unwrap_or(0);
+            let i = page.shown.iter().position(|d| d.label() == name).unwrap_or(0);
+            page.select(Row::Device(i));
         };
         match mode {
             "search" => {
@@ -371,6 +448,18 @@ impl App {
                 page.press(Button::North, Button::East, Button::South);
             }
             "found" => at(&mut page, "8BitDo Ultimate 2C Wireless"),
+            "audio" | "audio-off" => {
+                if let Some(i) = page.shown.iter().position(|d| d.label() == "JBL Flip 5") {
+                    page.select(Row::LowLatency(i));
+                }
+                if mode == "audio-off" {
+                    page.event(Event::LowLatencySet {
+                        address: "A0:5A:5D:11:22:33".into(),
+                        on: false,
+                        result: Ok(bt_latency::Outcome::Switched(Some("aac".into()))),
+                    });
+                }
+            }
             _ => {}
         }
         self.bluetooth.page = Some(page);
@@ -404,10 +493,16 @@ impl App {
             self.hits.row(Area::new(pad, y, right - pad, row), i);
             let base = y + row / 2 + pocket_ui::type_scale::mid(font);
             let device = page.device(*r);
-            let indent = if device.is_some() { mark_w } else { 0 };
+            // A device's own switch sits under its name, a step further in.
+            let indent = match r {
+                Row::Device(_) => mark_w,
+                Row::LowLatency(_) => mark_w + 28,
+                _ => 0,
+            };
             let value = page.value(*r);
             // The selected switch between its ‹ ›: Left/Right switch it (0.5.1).
-            let value = if i == page.sel && *r == pocket_ui::bluetooth_page::Row::Switch && !value.is_empty() { format!("‹ {value} ›") } else { value };
+            let switch = matches!(r, Row::Switch | Row::LowLatency(_));
+            let value = if i == page.sel && switch && !value.is_empty() { format!("‹ {value} ›") } else { value };
             let value_w = if value.is_empty() {
                 0
             } else {
@@ -536,6 +631,8 @@ impl App {
         } else if page.shown.is_empty() {
             headline(self, c, "No devices found", pal().dust);
             (vec!["Put the device in pairing mode, then select Search for devices.".into()], pal().dust)
+        } else if matches!(page.row(), Row::LowLatency(_)) {
+            (vec!["On uses the quickest codec your headphones have: aptX Low Latency, aptX or SBC. Off lets them use their best codec for music, such as LDAC or AAC. Your choice is kept for each device.".into()], pal().dust)
         } else if brick_bluetooth() {
             (vec!["Wireless pads and headphones. Connected headphones take all audio and hand it back to the speaker on disconnect.".into()], pal().dust)
         } else if page.shown.iter().any(|d| !d.paired) {

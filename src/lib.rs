@@ -12,6 +12,8 @@ pub const CONTACT: &str = contact_address!();
 pub mod core_pacing;
 pub mod perf_hint;
 pub mod ds_pad;
+/// A DS game in Android's own player over two displays: the crop, the touch, the layout options (`ds_dual`).
+pub mod ds_dual;
 pub mod ds;
 pub mod fps_line;
 /// Options → Picture → Resolution, the same on Linux and in Android's player (`render_scale`).
@@ -44,6 +46,8 @@ pub mod volume_steps;
 pub mod screenshot_name;
 /// Waking an Android handheld in a game: the game goes on, as on Linux (android/player/src/player.rs).
 pub mod android_wake;
+/// A dual-screen Android handheld's lower display during a game of our player: black, or the paused deck (docs/ANDROID-DUAL-SCREEN.md).
+pub mod lower_deck;
 #[cfg(any(target_os = "android", test))]
 #[path = "platform/android_pcm.rs"]
 mod android_pcm;

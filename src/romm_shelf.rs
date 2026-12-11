@@ -134,6 +134,14 @@ static REMOTE: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
 pub fn publish_remote(by_system: HashMap<String, Vec<PathBuf>>) {
     let set = by_system.into_values().flatten().collect();
     *REMOTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(set);
+    REMOTE_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
+static REMOTE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many times [`publish_remote`] has published: a reader that counted from it knows when to count again.
+pub fn remote_gen() -> u64 {
+    REMOTE_GEN.load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// A read of the library has published which games are not on the card.

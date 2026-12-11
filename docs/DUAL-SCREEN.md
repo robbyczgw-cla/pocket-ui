@@ -6,19 +6,32 @@ output for tests and the virtual device needs the explicit `POCKETUI_SECOND_OUTP
 its single window without it.
 
 The upper screen is pocket-ui as on every handheld, unchanged. The lower one is the **console deck** (Variant C of
-the RG DS Plus concept, chosen 02.12.2026): the console of the game the shelf rests on stands on a wooden
-table, the game's cartridge, DS card or disc stands on the table in front of it, and a strip below says where you are.
+the RG DS Plus concept): the console of the game the shelf rests on stands on a wooden
+table, the game's box and its cartridge, DS card or disc stand on the table in front of it, and an info card below says
+where you are, with its save slots at a glance (a square a slot, lit where it holds a save) and the game's trophy cup at
+its end, when it has one. The box and its medium keep the table's left part (`console_deck::Layout::lane`): however wide
+a console lies on the table (a GBA, a PSP), the box stands beside it, never left out. A screen taller than 4:3 (Android's
+lower panels, the AYN Thor's 1240x1080) gives its extra height to the card and a deeper table, the table's back edge
+higher. In Retro the card is Retro's pixel window (`retro::frame`), in the other styles a rounded card.
+
+The deck stands in the upper screen's room: in an era theme (80s, 90s, 2000s) the wall behind it is that room's wall
+(`era_room::wall`, its board at the desk's back edge), the desk is the room's wood or brushed aluminium, the era's lamp
+stands at the desk's back left and its light is baked into the wall and the desk (`era_room::light`). The other themes
+keep the page's colour behind the table, under a soft warm studio light over the box and the console (`era_room::light` on
+the page's colour, in Retro's pixel blocks under Retro). Seasons (On) adds the small wreath on the wall at Christmas and New Year and the
+snow globe on the desk in winter, never over the console, the box or the strip. All of it is painted once per size,
+theme, appearance and room light (`deck_room_kept`) and only copied afterwards.
 
 | | Upper screen | Lower screen |
 |---|---|---|
-| Home, a game | pocket-ui as on every handheld, in every look | its console on the table, its medium in front of it; the strip: its name, "Last played …, … in total" (or "Not played yet"), what its case knows (Case Knows, else the achievements line) and its save slots ("3 of 8 save slots") |
+| Home, a game | pocket-ui as on every handheld, in every look | its console on the table, its box and medium in front of it; the info card: its name, "Last played …, … in total" (or "Not played yet"), what its case knows (Case Knows, else the achievements line), and "Save slots" with a square a slot at its right end (where the card is too narrow for them, "3 of 8 save slots" in the line instead) |
 | A on that game | the shelf stays; the game's window comes as soon as it is ready (nothing is held for the start below) | the medium goes into the console's slot, the slot lights, the screen fades (Cozy 1.6 s, Quick 0.43 s, the shelf start's own clock), with the shelf start's sounds |
 | A system | as always | its console on the table, its name and how many games |
 | Any other row | as always | the table and "Choose a game: its console shows here." |
 | A game's card (X), the recent games (SELECT) | as always | that game's deck (the card's game, the switcher's card) |
 | A menu, Settings | as always | stays as it was |
 | A game | the game | off once the start below has played: `output <lower> power off` and its backlight's `bl_power` 4, back on after it |
-| The pause menu over a one-screen game | the menu as always | on: the game in its console, the slot lit (`console_deck::IN_SLOT`), the strip with a **Continue** pill (`second_screen::power_now`) |
+| The pause menu over a one-screen game | the menu as always | on: the game in its console under a soft light, the slot lit (`console_deck::IN_SLOT`), its name and play line, and a large **Continue** card while the menu's main page is in front (`console_deck::pause_layout`, `second_screen::power_now`). Our Android player's lower display adds the save slots and, for a split DS game, Swap screens (docs/ANDROID-DUAL-SCREEN.md) |
 | The game ends (Quit, or it closes) | the shelf | the eject: the medium comes up out of the slot and back onto the table (Cozy 0.9 s, Quick 0.35 s, `console_deck::eject_moment`), the screen coming up from black; then the deck at rest with the new play time |
 | DS, DSiWare | DraStic over both screens | left on for the emulator; our window goes to sway's scratchpad and comes back after (on the lower output's workspace, so the shelf above stays fullscreen) |
 | DS chosen in pocket-core (Runs on) | the game, both DS screens in one window | off, as for any one-screen game (`second_screen::running_key`) |
@@ -32,12 +45,13 @@ N64 and Dreamcast stay on ROCKNIX's emulators as on the other small chips (`Mode
 lower-panel touches never reach the shelf, quick settings or a menu above, from startup on, even before output detection
 or when the second window is unavailable (`touch::Ignored::LowerScreen`). The deck takes them (`App::second_touch`), on
 lift and only as a button would: a tap on the deck of the shelf's game opens its card above (X), a tap with a card open
-closes it (B), a tap on the pause's Continue pill resumes the game (the pill shows only while the menu's main page is in front, nothing over it); a tap never starts a game, and
+closes it (B), a tap on the pause's Continue card resumes the game (the card shows only while the menu's main page is in front, nothing over it); a tap never starts a game, and
 a dark screen, a start or eject playing, a game, Kids mode, setup or a page over the shelf drop it, and no lower touch reaches anything above (a notice's keys, skipping a start). In a DS game the touches are the emulator's. The lid sleeps through the usual lid path (`SW_LID`, docs/SLEEP.md); the screen-off and the
 brightness row move the upper panel's backlight, and the lower one follows its level (`second_screen::follow_light`).
 
 On other profiles, without an explicit testing override, no second-screen thread, output query, window or hardware
-command runs. Backlight selection and brightness mirroring are limited to the RG DS Plus profile.
+command runs. pocket-ui for Android shows the same deck on a dual-screen handheld's second display
+([ANDROID-DUAL-SCREEN.md](ANDROID-DUAL-SCREEN.md)). Backlight selection and brightness mirroring are limited to the RG DS Plus profile.
 
 ## What the device must confirm: `second_screen::Panels`
 

@@ -68,13 +68,31 @@ impl App {
     }
 
     /// The cores of our own player that are a choice beside the console's own: DS's two, armGBA on the Game Boys when the
-    /// APK has it, and mGBA beside it on Game Boy Advance, where armGBA is the default (`play_route::named_own_core`).
+    /// APK has it, mGBA beside it on Game Boy Advance where armGBA is the default, and GBA DS on Game Boy Advance
+    /// (`play_route::named_own_core`).
     pub(crate) fn phone_pocket_cores(system: &str, phone: &Phone) -> &'static [&'static str] {
-        const GBA: &[&str] = &["mgba", pocket_ui::armgba::CORE];
+        const GBA_ALL: &[&str] = &["mgba", pocket_ui::armgba::CORE, play_route::GBA_DS_CORE];
+        const GBA_ARM: &[&str] = &["mgba", pocket_ui::armgba::CORE];
+        const GBA_MGBA_DS: &[&str] = &["mgba", play_route::GBA_DS_CORE];
+        const GBA_ARM_DS: &[&str] = &[pocket_ui::armgba::CORE, play_route::GBA_DS_CORE];
+        const GBA_DS_ONLY: &[&str] = &[play_route::GBA_DS_CORE];
         if system == "nds" {
             pocket_ui::ds::CORES
-        } else if play_route::armgba_default(system) && phone.cores.contains(pocket_ui::armgba::CORE) && phone.cores.contains("mgba") {
-            GBA
+        } else if system == "gba" {
+            let (mgba, arm, gba_ds) = (
+                phone.cores.contains("mgba"),
+                phone.cores.contains(pocket_ui::armgba::CORE),
+                phone.cores.contains(play_route::GBA_DS_CORE),
+            );
+            match (mgba, arm, gba_ds) {
+                (true, true, true) => GBA_ALL,
+                (true, true, false) => GBA_ARM,
+                (true, false, true) => GBA_MGBA_DS,
+                (false, true, true) => GBA_ARM_DS,
+                (false, true, false) => pocket_ui::armgba::with_armgba(&[]),
+                (false, false, true) => GBA_DS_ONLY,
+                _ => &[],
+            }
         } else if pocket_ui::armgba::is_system(system) && phone.cores.contains(pocket_ui::armgba::CORE) {
             pocket_ui::armgba::with_armgba(&[])
         } else {

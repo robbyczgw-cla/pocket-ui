@@ -158,7 +158,7 @@ pub enum Style {
     PortableTv,
     /// A faux-wood panel with a ribbed black band on top.
     Woodgrain,
-    /// Console and Picture first (`frames_v2.rs`): a look-alike of the console with its name, filling the screen.
+    /// The Console frame (`frames_v2.rs`): a look-alike of the console with its name, filling the screen.
     V2(crate::frames_v2::Design),
 }
 
@@ -279,6 +279,8 @@ pub fn system_colour(system: &str) -> u32 {
         "settings" => 0x8a8f96,
         "favorites" => 0xd39a2c,
         "streaming" => 0x3f8f7a,
+        // The PC-98's ivory case.
+        "pc-9800" | "pc98" => 0xb5aa8f,
         _ => {
             let h = system.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
             let base = [0x8c6d5a, 0x5a7d8c, 0x7d8c5a, 0x8c5a7a, 0x5a8c7a, 0x7a5a8c];

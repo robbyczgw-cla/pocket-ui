@@ -1835,3 +1835,11 @@ fn a_disc_is_found_by_its_serial_as_screenscraper_really_answers() {
     assert_eq!(server.asked().iter().filter(|a| a.endpoint == "jeuInfos.php").count(), 1);
     assert!(crate::screenscraper_facts::load(&c.data, "psx", &game.1).is_some_and(|f| !f.synopsis.is_empty()));
 }
+
+/// NEC PC-98: its games are asked for under ScreenScraper's PC-98 (system 208, "NEC PC-9801"), by ROCKNIX's id
+/// `pc-9800` and by dArkOS's `pc98`. Without an id the box art download skipped every PC-98 game.
+#[test]
+fn pc98_games_are_asked_for_under_screenscrapers_pc98() {
+    assert_eq!(system_id("pc-9800"), Some(208));
+    assert_eq!(system_id("pc98"), Some(208));
+}

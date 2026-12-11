@@ -281,8 +281,15 @@ pub fn no_fan() -> bool {
     true
 }
 
-/// The player's pause key by its printed name (`device::pause_key` on the Linux side): Android's HOME.
+/// Android's handheld profile (`device::android_profile` on the Linux/handheld side): true on Android.
+#[cfg(all(target_os = "android", not(feature = "handheld")))]
+pub fn android_profile() -> bool {
+    true
+}
+
+/// The player's pause key by its printed name (`device::pause_key` on the Linux side): BACK on Android handhelds,
+/// HOME on Android TV.
 #[cfg(all(target_os = "android", not(feature = "handheld")))]
 pub fn pause_key() -> &'static str {
-    "HOME"
+    if crate::tv_mode::on() { "HOME" } else { "BACK" }
 }

@@ -579,6 +579,7 @@ Tour	Tour
 # --- Archives (shown in Store and update messages)
 not a valid zip file	não é um arquivo zip válido
 {s} is too big to unpack	{s} é grande demais para descompactar
+{s} is too big to unpack. Unzip the .nds file to play it.	{s} é grande demais para descompactar. Descompacte o arquivo .nds para jogar.
 the zip file is damaged	o arquivo zip está danificado
 {s} holds {n} game files. Unpack it on a computer and keep only the one you want.	{s} contém {n} arquivos de jogo. Descompacte no computador e deixe só o que você quer.
 {s} is password-protected, and pocket-core can't open it. Unpack it on a computer and copy the game file itself.	{s} tem senha, e o pocket-core não consegue abrir. Descompacte no computador e copie o arquivo do jogo.
@@ -3524,6 +3525,7 @@ Wi-Fi browsers need a code; your Tailscale devices skip it. Unencrypted on Wi-Fi
 Valid for {s} more, for one browser.	Válido por mais {s}, para um navegador.
 smooth	suave
 Tailscale	Tailscale
+Syncthing	Syncthing
 RetroAchievements	RetroAchievements
 FXAA	FXAA
 MSAA	MSAA
@@ -3711,10 +3713,10 @@ Saves changed on two devices before syncing. Pick which version to keep.	Os save
 Save conflict between devices. Pick which to keep.	Os saves mudaram em dois dispositivos. Escolha qual manter.
 Keeping…	Mantendo…
 Kept. The other version is in {s}.	Mantida. A outra versão está em {s}.
-Two save versions: {s} (+{n}). Pick in Settings › System › Advanced › Sync	Um save tem duas versões: {s} e mais {n}. Escolha em Configurações › Sistema › Avançado › Sincronizar
-Two memory card versions: {s} (+{n}). Pick in Settings › System › Advanced › Sync	Um Memory Card tem duas versões: {s} e mais {n}. Escolha em Configurações › Sistema › Avançado › Sincronizar
-Two save versions: {s}. Pick in Settings › System › Advanced › Sync	Um save tem duas versões: {s}. Escolha em Configurações › Sistema › Avançado › Sincronizar
-Two memory card versions: {s}. Pick in Settings › System › Advanced › Sync	Um Memory Card tem duas versões: {s}. Escolha em Configurações › Sistema › Avançado › Sincronizar
+Two save versions: {s} (+{n}). Pick in Settings › Connections › Syncthing	Um save tem duas versões: {s} e mais {n}. Escolha em Configurações › Conexões › Syncthing
+Two memory card versions: {s} (+{n}). Pick in Settings › Connections › Syncthing	Um Memory Card tem duas versões: {s} e mais {n}. Escolha em Configurações › Conexões › Syncthing
+Two save versions: {s}. Pick in Settings › Connections › Syncthing	Um save tem duas versões: {s}. Escolha em Configurações › Conexões › Syncthing
+Two memory card versions: {s}. Pick in Settings › Connections › Syncthing	Um Memory Card tem duas versões: {s}. Escolha em Configurações › Conexões › Syncthing
 Two save versions: {s}. Open the game's card to choose	Um save tem duas versões: {s}. Abra a ficha do jogo para escolher
 Two memory card versions: {s}. Open the game's card to choose	Um Memory Card tem duas versões: {s}. Abra a ficha do jogo para escolher
 Nothing waiting	Nada pendente
@@ -5327,6 +5329,13 @@ Dandelion	Dente-de-leão
 Ice Blue	Azul gelo
 Jungle Green	Verde selva
 Jet Black	Preto azeviche
+Arctic White	Branco ártico
+Flame Red	Vermelho chama
+Fire Orange	Laranja fogo
+Watermelon Red	Vermelho melancia
+Grape Purple	Roxo uva
+Spice Orange	Laranja especiaria
+Pearl White	Branco pérola
 View	Exibição
 Mobile	Celular
 Handheld	Portátil
@@ -5813,8 +5822,8 @@ Uploading…	Enviando…
 Not put back ({n}).	Não foi colocado de volta ({n}).
 Put back as {s}. The old one is in the backup.	Colocado de volta como {s}. O antigo está no backup.
 Put back as {s}.	Colocado de volta como {s}.
-No other Pocket is paired yet. Pair them on the Pockets themselves: Settings › Connections › Pocket Sync › Pair a Pocket.	Ainda não há outro Pocket pareado. Pareie nos próprios Pockets: Configurações › Conexões › Pocket Sync › Parear um Pocket.
-Pocket Sync is off. It keeps the saves of your Pockets in step. Turn it on at the Pocket: Settings › Connections › Pocket Sync.	O Pocket Sync está desligado. Ele mantém os saves dos seus Pockets iguais. Ligue no Pocket: Configurações › Conexões › Pocket Sync.
+No other Pocket is paired yet. Pair them on the Pockets themselves: Settings › System › Pocket Sync › Pair a Pocket.	Ainda não há outro Pocket pareado. Pareie nos próprios Pockets: Configurações › Sistema › Pocket Sync › Parear um Pocket.
+Pocket Sync is off. It keeps the saves of your Pockets in step. Turn it on at the Pocket: Settings › System › Pocket Sync.	O Pocket Sync está desligado. Ele mantém os saves dos seus Pockets iguais. Ligue no Pocket: Configurações › Sistema › Pocket Sync.
 Pocket Sync is off on this Pocket. This is how things stood when it was last on.	O Pocket Sync está desligado neste Pocket. Era assim da última vez que esteve ligado.
 Played on two Pockets before they synced. Choose the one to keep on the Pocket: open the game there.	Jogado em dois Pockets antes de sincronizarem. Escolha no Pocket qual fica: abra o jogo lá.
 Came from {s}	Veio de {s}
@@ -5877,7 +5886,7 @@ A game is running	Um jogo está rodando
 The web companion waits until it ends, so the game has the Pocket to itself. This page carries on by itself.	O companheiro web espera ele terminar, para o jogo ter o Pocket só para ele. Esta página continua sozinha.
 Pairing…	Pareando…
 Pair this browser	Parear este navegador
-On the Pocket, open Settings › System › Advanced › Web companion › Pair a browser, and type the six digits it shows.	No Pocket, abra Configurações › Sistema › Avançado › Companheiro web › Parear um navegador e digite os seis dígitos que aparecem.
+On the Pocket, open Settings › Connections › Web companion › Pair a browser, and type the six digits it shows.	No Pocket, abra Configurações › Conexões › Companheiro web › Parear um navegador e digite os seis dígitos que aparecem.
 Your own devices on Tailscale open the companion without a code, unless that is switched off on the Pocket.	Seus próprios aparelhos no Tailscale abrem o companheiro sem código, a não ser que isso esteja desligado no Pocket.
 Forget this browser? You will need a new code from the Pocket.	Esquecer este navegador? Você vai precisar de um código novo do Pocket.
 Search all games	Buscar em todos os jogos
@@ -6206,9 +6215,9 @@ ADB access is already granted.	A permissão ADB já foi concedida.
 Your handheld	Seu portátil
 Make pocket-ui part of your handheld.	Faça do pocket-ui parte do seu portátil.
 Start on the shelf	Começar na estante
-pocket-ui becomes your Home app: your handheld starts on the shelf, and Home in a game opens its pause menu. Android asks first.	O pocket-ui vira seu app de início: o portátil liga na estante, e Home num jogo abre o menu de pausa. O Android pergunta antes.
-More any time in Settings › System › Advanced › Android extras: fewer pop-ups, and a pause menu in other emulator apps.	Mais a qualquer hora em Configurações › Sistema › Avançado › Extras do Android: menos pop-ups e um menu de pausa em outros apps de emulador.
-Got a second Pocket? Settings › Connections › Pocket Sync keeps your saves the same on both.	Tem outro Pocket? Configurações › Conexões › Pocket Sync mantém seus saves iguais nos dois.
+pocket-ui becomes your Home app: your handheld starts on the shelf, and Home brings you back here. Android asks first.	O pocket-ui vira seu app de início: o portátil liga na estante, e Home traz você de volta para cá. O Android pergunta antes.
+More any time in Settings › System › Android extras: fewer pop-ups, and a pause menu in other emulator apps.	Mais a qualquer hora em Configurações › Sistema › Extras do Android: menos pop-ups e um menu de pausa em outros apps de emulador.
+Got a second Pocket? Settings › System › Pocket Sync keeps your saves the same on both.	Tem outro Pocket? Configurações › Sistema › Pocket Sync mantém seus saves iguais nos dois.
 
 
 
@@ -6296,8 +6305,8 @@ After bursting in as the rival boss of Super Mario Land 2 in 1992, Nintendo's gr
 Designed by Shigefumi Hino for Super Mario World in 1990, Mario's friendly dinosaur buddy quickly stepped into his own series with the puzzle game Yoshi on NES and Game Boy in 1991. Flutter-jumping, swallowing enemies and aiming colourful eggs give his adventures a joyful, tactile rhythm. Super Mario World 2: Yoshi's Island on Super Nintendo in 1995 made Yoshi the true star protecting Baby Mario.	Criado por Shigefumi Hino para Super Mario World em 1990, o simpático dinossauro parceiro de Mario logo ganhou sua própria série com o jogo de quebra-cabeça Yoshi para NES e Game Boy em 1991. Pulos flutuantes, engolir inimigos e mirar ovos coloridos dão às suas aventuras um ritmo alegre e tátil. Super Mario World 2: Yoshi's Island no Super Nintendo em 1995 fez de Yoshi o verdadeiro astro, protegendo o Bebê Mario.
 Nihon Falcom began Ys on Japan's NEC PC-8801 in 1987, charting the spirited travels of eager adventurer Adol Christin across ancient mysteries. Early entries stood out for brisk bump combat, letting players ram foes off-centre with effortless speed instead of mashing buttons. Rousing soundtracks by Yuzo Koshiro, Mieko Ishikawa and Hideya Nagata made music the lasting soul of the series.	A Nihon Falcom iniciou Ys no NEC PC-8801 japonês em 1987, narrando as viagens animadas do entusiasmado aventureiro Adol Christin em meio a mistérios antigos. Os primeiros títulos se destacaram pelo combate ágil por esbarrão, que deixava os jogadores atropelar inimigos de lado com velocidade e sem esforço, em vez de martelar botões. Trilhas empolgantes de Yuzo Koshiro, Mieko Ishikawa e Hideya Nagata fizeram da música a alma duradoura da série.
 Home app	App de início
-On: your handheld starts on the shelf, and Home in a game brings its pause menu. Android asks once.	Ligado: seu portátil começa na estante, e Home num jogo abre o menu de pausa. O Android pergunta uma vez.
-pocket-ui on a second device? Settings › Connections › Pocket Sync keeps your saves the same on both.	pocket-ui em outro aparelho? Configurações › Conexões › Pocket Sync sincroniza seus saves.
+On: your handheld starts on the shelf, and Home brings you back here. Android asks once.	Ligado: seu portátil começa na estante, e Home traz você de volta para cá. O Android pergunta uma vez.
+pocket-ui on a second device? Settings › System › Pocket Sync keeps your saves the same on both.	pocket-ui em outro aparelho? Configurações › Sistema › Pocket Sync sincroniza seus saves.
 Up next: your games and your handheld, then pick a look.	A seguir: seus jogos e seu portátil, depois escolha um visual.
 # ScreenScraper downloads (src/screenscraper.rs: a run's end and the credit line)
 Data and media: ScreenScraper.fr (CC BY-NC-SA 4.0)	Dados e imagens: ScreenScraper.fr (CC BY-NC-SA 4.0)
@@ -6482,6 +6491,7 @@ The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs 
 Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	Seus outros momentos salvos deste jogo são do {s}: escolha-o em Roda em para carregá-los. Seu save do jogo é compartilhado.
 Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	Seus outros momentos salvos deste jogo são de outro emulador: escolha-o em Roda em para carregá-los. Seu save do jogo é compartilhado.
 pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	O host próprio do pocket-ui com armGBA: continua de onde você parou, oito slots de save, Opções e conquistas. Os momentos salvos ficam com o emulador que os criou; os saves dentro do jogo são compartilhados.
+pocket-ui's own player with GBA DS: shows game maps and status on the second screen on dual-screen handhelds. Saved moments stay with the emulator that made them; in-game saves are shared.	O player próprio do pocket-ui com GBA DS: mostra mapas e status do jogo na segunda tela em portáteis de duas telas. Os momentos salvos ficam com o emulador que os criou; os saves dentro do jogo são compartilhados.
 # --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
 armGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	armGBA joga Game Boy Advance no player do pocket-ui e pode ser escolhido para os Game Boy. Os momentos salvos ficam com seu emulador; os saves dentro do jogo são compartilhados.
 # --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
@@ -6717,15 +6727,15 @@ Could not save: is the storage full?	Não foi possível salvar: o armazenamento 
 Stays in its folder. Storage brings it back	Fica na pasta dele. Armazenamento traz de volta
 # --- Settings 0.9: System › Advanced and Quick settings Night light
 Advanced	Avançado
-Network services, overlays, hardware tools and extra options.	Serviços de rede, sobreposições, ferramentas de hardware e mais opções.
-Boot screens, shelf space, RomM, Android extras and background running.	Telas de início, espaço na prateleira, RomM, Extras do Android e segundo plano.
+Overlays, hardware tools and extra options.	Sobreposições, ferramentas de hardware e mais opções.
+Boot screens, shelf space, RomM and background running.	Telas de início, espaço na prateleira, RomM e segundo plano.
 Off: normal screen colours. Press A or Left/Right for On or Scheduled.	Desligado: cores normais da tela. A ou Esquerda/Direita para Ligado ou Agendada.
 On: warmer, low-blue tint in menus and games. Strength: Settings › Screen & sound › Night light.	Ligado: tom mais quente e com menos azul em menus e jogos. Intensidade: Configurações › Tela e som › Luz noturna.
 Scheduled: warmer colours each evening. Hours and strength: Settings › Screen & sound › Night light.	Agendada: cores mais quentes toda noite. Horário e intensidade: Configurações › Tela e som › Luz noturna.
 Full​	Cheia
 On: warmer, low-blue tint in menus and pocket-core games. Strength: Settings › Screen & sound › Night light.	Ligado: tom mais quente e com menos azul em menus e jogos do pocket-core. Intensidade: Configurações › Tela e som › Luz noturna.
 Couldn't save Night light.	Não foi possível salvar Luz noturna.
-Boot screens, shelf space, RomM and Android extras.	Telas de início, espaço na prateleira, RomM e Extras do Android.
+Boot screens, shelf space and RomM.	Telas de início, espaço na prateleira e RomM.
 Screen colour, controllers, boot screens, shelf space and RomM.	Cor da tela, controles, telas de início, espaço na prateleira e RomM.
 Sleep is off for testing.	Suspensão desativada para testes.
 Your year on pocket-ui	Seu ano no pocket-ui
@@ -6759,8 +6769,10 @@ Set each light's colour, effect and brightness on its own under Custom LEDs.	Aju
 The essential buttons at a glance, on one page.	Os botões essenciais de relance, em uma página.
 Quick settings on the shelf; pause menu in a game.	Configurações rápidas na estante; menu de pausa em um jogo.
 Quick settings on the shelf; pause menu in a game (Back too).	Configurações rápidas na estante; menu de pausa em um jogo (também Voltar).
+Quick settings on Home; back in menus; pause menu in a game.	Configurações rápidas na tela inicial; voltar nos menus; menu de pausa em um jogo.
 Pause a game, or open quick settings on the shelf.	Pausar um jogo ou abrir as Configurações rápidas na estante.
 Pause a game, or open quick settings on the shelf. Back pauses too.	Pausar um jogo ou abrir as Configurações rápidas na estante. Voltar também pausa.
+Open quick settings on Home, or pause a game.	Abrir as Configurações rápidas na tela inicial ou pausar um jogo.
 Quick-save (R1) and quick-load (L1) in a game.	Salvamento rápido (R1) e carregamento rápido (L1) no jogo.
 Change brightness on the shelf and in a game.	Ajuste o brilho na estante e no jogo.
 Search your games. Hold it for Recent games.	Procure seus jogos. Segure para Recentes.
@@ -6828,7 +6840,7 @@ The console the game ran on, all around the game, with its name.	O console do jo
 The game as big as it gets; the console's colours and name fill the edges.	O jogo o maior possível; as cores e o nome do console preenchem as bordas.
 Frames that look like your console	Molduras com a cara do seu console
 Options › Picture › Screen frame	Opções › Imagem › Moldura de tela
-Pick Console or Picture first under Screen frame.	Escolha Console ou Imagem primeiro em Moldura de tela.
+Pick Console under Screen frame.	Escolha Console em Moldura de tela.
 Start with the standard look	Iniciar com o visual padrão
 Switch from Easy to the Shelf look and start. Everything else stays as it is.	Troca de Fácil para o visual Estante e inicia. Todo o resto fica como está.
 Couldn't change the look: {s}	Não deu para mudar o visual: {s}
@@ -6840,3 +6852,213 @@ SELECT now opens Search	SELECT agora abre Buscar
 Press SELECT on any shelf to find a game by name. Hold it for Recent games.	Aperte SELECT em qualquer prateleira para achar um jogo pelo nome. Segure para Recentes.
 SELECT on any shelf	SELECT em qualquer prateleira
 Search your games, with a press or a hold.	Procure seus jogos, com um toque ou segurando.
+# --- Bluetooth: Low latency per headphone
+Low latency	Baixa latência
+On: quicker sound for games. Off: best quality for music.	Ligado: som mais rápido para jogos. Desligado: melhor qualidade para música.
+{s} now uses {s2}.	{s} agora usa {s2}.
+{s} already uses its quickest codec ({s2}).	{s} já usa o codec mais rápido ({s2}).
+{s} already uses {s2}.	{s} já usa {s2}.
+Saved. It takes effect the next time {s} connects.	Salvo. Vale na próxima vez que {s} conectar.
+On uses the quickest codec your headphones have: aptX Low Latency, aptX or SBC. Off lets them use their best codec for music, such as LDAC or AAC. Your choice is kept for each device.	Ligado usa o codec mais rápido do seu fone: aptX Low Latency, aptX ou SBC. Desligado deixa ele usar o melhor codec para música, como LDAC ou AAC. Sua escolha fica salva para cada dispositivo.
+The sound did not switch. Disconnect the device, then connect it again.	O som não mudou. Desconecte o dispositivo e conecte de novo.
+Manual & notes	Manual e notas
+Notes	Notas
+Guide	Guia
+Read a manual, guide or write a note.	Leia o manual, um guia ou escreva uma nota.
+Manual, guide and your note.	Manual, guia e sua nota.
+Game manual and your note.	Manual do jogo e sua nota.
+Read the game manual or write a note.	Leia o manual do jogo ou escreva uma nota.
+Game guide and your note.	Guia do jogo e sua nota.
+Read the game guide or write a note.	Leia o guia do jogo ou escreva uma nota.
+Read or edit your game note.	Leia ou edite sua nota do jogo.
+That file is empty.	Esse arquivo está vazio.
+That guide is too large.	Esse guia é grande demais.
+That does not look like a text guide.	Isso não parece um guia de texto.
+That file is not a PDF.	Esse arquivo não é um PDF.
+This PDF cannot be read here.	Este PDF não pode ser lido aqui.
+This PDF has no scanned pages that can be shown here.	Este PDF não tem páginas digitalizadas que possam ser exibidas aqui.
+Could not save the guide on the Pocket.	Não foi possível salvar o guia no Pocket.
+Game note	Nota do jogo
+Next guide	Próximo guia
+No note yet. Press A to write one.	Ainda sem nota. Pressione A para escrever uma.
+Write note	Escrever nota
+Edit note	Editar nota
+Open on your phone	Abrir no celular
+Scan to read the manual, upload a guide or type notes on your phone.	Escaneie para ler o manual, enviar um guia ou digitar notas no celular.
+Add a guide	Adicionar um guia
+Could not load that guide.	Não foi possível carregar esse guia.
+Drop a .txt, .md or scanned .pdf guide here to read it on your Pocket and phone.	Solte aqui um guia .txt, .md ou .pdf digitalizado para ler no Pocket e no celular.
+Game table	Mesa de jogo
+Guide uploaded	Guia enviado
+Last played	Último jogado
+Page {n} of {m}	Página {n} de {m}
+Save note	Salvar nota
+Start a game on your Pocket to see its manual, guides and notes here.	Inicie um jogo no Pocket para ver aqui o manual, os guias e as notas.
+Upload guide (.txt, .md, .pdf)	Enviar guia (.txt, .md, .pdf)
+Write a password, boss tip or next goal…	Escreva uma senha, dica de chefe ou próximo objetivo…
+Preparing the manual…	Preparando o manual…
+This manual is too large for the Pocket (max 16 MB).	Este manual é grande demais para o Pocket (máx. 16 MB).
+This guide is too large for the Pocket (max 1 MB).	Este guia é grande demais para o Pocket (máx. 1 MB).
+Could not read this guide.	Não foi possível ler este guia.
+Original (unpatched)	Original (sem patch)
+Separate saves	Saves separados
+IPS · Separate saves	IPS · Saves separados
+BPS · Separate saves	BPS · Saves separados
+UPS · Separate saves	UPS · Saves separados
+Patch: {s}	Patch: {s}
+Fan Edition	Edição de fã
+Use	Usar
+Could not save the patch choice.	Não foi possível salvar a escolha do patch.
+This file is damaged or not a valid patch.	Este arquivo está danificado ou não é um patch válido.
+Checking patch…	Verificando patch…
+Choose an .ips, .bps or .ups patch file.	Escolha um arquivo de patch .ips, .bps ou .ups.
+Patch ready for {s}	Patch pronto para {s}
+Add a game first before uploading a patch.	Adicione um jogo antes de enviar um patch.
+Choose a console	Escolha um console
+Choose a game	Escolha um jogo
+Install patch	Instalar patch
+Choose another game	Escolher outro jogo
+Matched game: {s} ({s2})	Jogo encontrado: {s} ({s2})
+Multiple matching games found. Pick one:	Vários jogos compatíveis encontrados. Escolha um:
+No matching ROM found by checksum. Pick its console and game below.	Nenhuma ROM correspondente encontrada pelo checksum. Escolha o console e o jogo abaixo.
+Pick the console and game for this patch.	Escolha o console e o jogo para este patch.
+Patches & fan translations	Patches e traduções de fãs
+Drop an .ips, .bps or .ups patch. BPS and UPS files match their game automatically by checksum. Each patch keeps its own saves and states.	Solte um patch .ips, .bps ou .ups. Arquivos BPS e UPS encontram o jogo automaticamente pelo checksum. Cada patch mantém seus próprios saves e estados.
+Drop patch files here	Solte os arquivos de patch aqui
+{s} didn't start on pocket-core. Games with soft patches stay on pocket-core so your patch saves stay separate. Check the patch or switch to Original on the game card.	{s} não iniciou no pocket-core. Jogos com soft patches ficam no pocket-core para manter separados os saves do patch. Verifique o patch ou mude para Original no cartão do jogo.
+
+# ScreenScraper status card & Cabinet TV played-game option
+Played games on TV	Jogos jogados na TV
+For games you already played, show where you left off or the same Playing view as unplayed games.	Para jogos já jogados, mostra onde você parou ou a mesma visualização de jogo dos não jogados.
+Where you left off	Onde você parou
+ScreenScraper · Offline	ScreenScraper · Offline
+ScreenScraper · Off	ScreenScraper · Desligado
+Switched off.	Desligado.
+ScreenScraper · Paused	ScreenScraper · Em pausa
+Guest	Convidado
+ScreenScraper · Signed in as {s}	ScreenScraper · Sessão iniciada como {s}
+ScreenScraper · Guest	ScreenScraper · Convidado
+Ready to fetch real spines, labels and box art.	Pronto para baixar lombadas, rótulos e capas reais.
+Found {n}	{n} encontrados
+Today: {n} of {m}	Hoje: {n} de {m}
+Copy saves from a separate saves folder next to your games. Originals stay untouched.	Copia saves de uma pasta separada para junto dos teus jogos. Os originais ficam intactos.
+Copied 1 save. Originals stayed untouched.	1 save copiado. Os originais ficaram intactos.
+Copied {n} saves. Originals stayed untouched.	{n} saves copiados. Os originais ficaram intactos.
+Could not copy saves from the card. Check free space.	Não foi possível copiar os saves do cartão. Verifica o espaço livre.
+All card saves are already next to your games.	Todos os saves do cartão já estão junto dos teus jogos.
+No extra saves found on the card.	Nenhum save extra encontrado no cartão.
+Downloading	Baixando
+Download · {t}	Baixar · {t}
+Downloading {t}	Baixando {t}
+Download from RomM · {s}	Baixar do RomM · {s}
+Download from RomM	Baixar do RomM
+Syncing with RomM…	Sincronizando com o RomM…
+A save is waiting to go to RomM	Há um save aguardando para ir ao RomM
+Sync this game's save with RomM	Sincroniza o save deste jogo com o RomM
+Already on this Pocket · {s}	Já está neste Pocket · {s}
+Downloading from RomM · {s}	Baixando do RomM · {s}
+Save sync isn't available for this game.	A sincronização de saves não está disponível para este jogo.
+All games on this shelf are already on this Pocket.	Todos os jogos desta prateleira já estão neste Pocket.
+Free up space on this Pocket, then try again.	Libere espaço neste Pocket e tente novamente.
+Games download into their console folders without starting.	Os jogos são baixados na pasta do console sem iniciar.
+The download keeps going while you browse and pauses while you play.	O download continua enquanto você navega e pausa enquanto você joga.
+Stops after the current piece. Already downloaded games stay.	Para após o trecho atual. Os jogos já baixados ficam.
+Downloaded games stay on this Pocket and play offline.	Os jogos baixados ficam neste Pocket e funcionam offline.
+Download game	Baixar jogo
+Download all games	Baixar todos os jogos
+Keep browsing	Continuar navegando
+Stop download	Parar download
+Download complete	Download concluído
+Download stopped	Download parado
+Download finished	Download encerrado
+Starting download	Iniciando download
+This file doesn't match RomM's game.	Este arquivo não corresponde ao jogo no RomM.
+Download this shelf	Baixar esta prateleira
+A RomM download is running. Press A to view progress or stop it.	Há um download do RomM em andamento. Pressione A para ver o progresso ou parar.
+Download every RomM game on this shelf without starting them.	Baixa todos os jogos do RomM desta prateleira sem iniciá-los.
+Stopping download	Parando download
+RomM downloading	RomM baixando
+RomM {n}%	RomM {n}%
+RomM {n} / {m}	RomM {n} / {m}
+Waiting in download queue. Press A to skip this game	Na fila de download. Pressione A para pular este jogo
+Asking RomM. Press A to skip this game	Consultando o RomM. Pressione A para pular este jogo
+{s} / {s2} · Press A to skip this game	{s} / {s2} · Pressione A para pular este jogo
+Asking RomM. Press A to stop	Consultando o RomM. Pressione A para parar
+{s} / {s2} · Press A to stop	{s} / {s2} · Pressione A para parar
+Downloaded from RomM · {s}	Baixado do RomM · {s}
+Download stopped · {s}	Download parado · {s}
+Download paused for your game. It goes on after the game.	Download pausado para o seu jogo. Continua depois do jogo.
+RomM download goes on · {s}	O download do RomM continua · {s}
+Couldn't download from RomM · {s}	Não foi possível baixar do RomM · {s}
+Download stopped.	Download parado.
+Download stopped. 1 game downloaded.	Download parado. 1 jogo baixado.
+Download stopped. {n} games downloaded.	Download parado. {n} jogos baixados.
+1 game downloaded. {t}	1 jogo baixado. {t}
+{n} games downloaded. {t}	{n} jogos baixados. {t}
+Downloaded {n} of {m} games. {k} failed.	{n} de {m} jogos baixados. {k} falharam.
+No games to download.	Nenhum jogo para baixar.
+Downloaded 1 game from RomM.	1 jogo baixado do RomM.
+Downloaded {n} games from RomM.	{n} jogos baixados do RomM.
+1 game not on this Pocket · {s}	1 jogo ainda não está neste Pocket · {s}
+{n} games not on this Pocket · {s}	{n} jogos ainda não estão neste Pocket · {s}
+1 game is already here and will be skipped.	1 jogo já está aqui e será ignorado.
+{n} games are already here and will be skipped.	{n} jogos já estão aqui e serão ignorados.
+Not enough free space: needs {s} more.	Não há espaço livre suficiente: faltam {s}.
+{s} free on this Pocket.	{s} livres neste Pocket.
+Synced: Continue sent to RomM	Sincronizado: Continuar enviado para o RomM
+Synced: Continue from RomM	Sincronizado: Continuar recebido do RomM
+Synced: save sent to RomM	Sincronizado: save enviado para o RomM
+Synced: save and Continue sent	Sincronizado: save e Continuar enviados
+Synced: save from RomM	Sincronizado: save recebido do RomM
+Synced: save and Continue from RomM	Sincronizado: save e Continuar recebidos
+Synced: kept yours, RomM's is in Older saves	Sincronizado: o seu foi mantido, o do RomM está em Saves anteriores
+Synced: kept yours, RomM's is in the backup folder	Sincronizado: o seu foi mantido, o do RomM está na pasta de backup
+Synced: took RomM's save, yours is in Older saves	Sincronizado: o do RomM foi usado, o seu está em Saves anteriores
+Synced: took RomM's save, yours is in the backup folder	Sincronizado: o do RomM foi usado, o seu está na pasta de backup
+Your Continue is newer. RomM's save is in Older saves.	Seu Continuar é mais recente. O save do RomM está em Saves anteriores.
+Your Continue is newer. RomM's save is in the backup folder.	Seu Continuar é mais recente. O save do RomM está na pasta de backup.
+Couldn't sync saves. Your save here stays as it is.	Não foi possível sincronizar os saves. Seu save aqui continua como está.
+Can't sync while a game is running.	Não é possível sincronizar enquanto um jogo está em execução.
+Settings › Connections › Syncthing	Configurações › Conexões › Syncthing
+Settings › Look › Cozy extras › Played games on TV	Configurações › Visual › Extras aconchegantes › Jogos jogados na TV
+console deck and DS bottom screen below	console, cartucho e tela inferior do DS embaixo
+Shows your game's console, box and cartridge below the shelf, and both screens in DS games.	Mostra console, caixa e cartucho sob a prateleira e as duas telas do DS.
+choose what the cabinet TV shows for played games	escolher o que a TV da Vitrine mostra em jogos já jogados
+Choose whether the cabinet TV shows where you left off or a gameplay preview.	Escolha se a TV da Vitrine mostra onde você parou ou uma prévia do jogo.
+The lower screen stays dark.	A tela de baixo fica escura.
+Shows the game's console and cartridge below, and both DS screens.	Mostra o console e o cartucho embaixo, e as duas telas do DS.
+Shows your saved screenshot on the cabinet TV.	Mostra a captura salva na TV da Vitrine.
+Shows gameplay previews on the cabinet TV, like unplayed games.	Mostra prévias do jogo na TV da Vitrine, como nos jogos não jogados.
+Game Table	Mesa de jogo
+Read manuals, guides and notes in HOME › Manual & notes.	Leia manuais, guias e notas em HOME › Manual e notas.
+Pause menu (HOME) › Manual & notes	Menu de pausa (HOME) › Manual e notas
+ROM hacks & patches	ROM hacks e patches
+Switch .ips, .bps and .ups patches per game, with own saves.	Troque patches .ips, .bps e .ups por jogo, com saves separados.
+Game card › Details › Patch	Cartão do jogo › Detalhes › Patch
+RomM shelf downloads & save sync	Downloads de prateleira e sync RomM
+Download a whole shelf quietly and sync saves per game.	Baixe uma prateleira inteira em segundo plano e sincronize por jogo.
+Quick settings › Download this shelf, or Game card › Sync saves	Configurações rápidas › Baixar esta prateleira, ou Cartão › Sincronizar saves
+Ten new console colours	Dez novas cores de console
+New GBA SP, N64 and GameCube colours, plus SNES US art.	Novas cores para GBA SP, N64 e GameCube, além da arte do SNES US.
+X on a console › Left / Right	X em um console › Esquerda / Direita
+Import saves from your card	Importar saves do seu cartão
+Copy saves/<system>/ folders next to your games in one press.	Copia pastas saves/<system>/ ao lado dos jogos com um toque.
+Sharper small screens & polished frames	Telas pequenas mais nítidas e molduras polidas
+Cleaner Console frames, crisp text on 640x480 and smoother 2000s room walls.	Molduras de console limpas, texto nítido em 640x480 e paredes anos 2000 suaves.
+12h 40m · 3 saves	12h 40m · 3 saves
+CONTROLS & MAP	CONTROLES E MAPA
+Page 4 / 24	Página 4 / 24
+Boss is weak to ice.	O chefe é fraco contra gelo.
+Hidden key behind the	Chave escondida atrás da
+waterfall in stage 3.	cachoeira da fase 3.
+Read & type	Leia e digite
+on your phone	no celular
+Nintendo DS games play in WatermelonDS, which isn't installed. Get it from github.com/SapphireRhodonite/WatermelonDS (Releases), then start the game again.	Os jogos de Nintendo DS rodam no WatermelonDS, que não está instalado. Baixe-o em github.com/SapphireRhodonite/WatermelonDS (Releases) e inicie o jogo de novo.
+Bright LCD texture and fine pixel grid, sharp at any scale.	Textura LCD clara e grade fina de pixels, nítida em qualquer escala.
+Bright LCD texture and fine pixel grid, in the GBA screen's colours.	Textura LCD clara e grade fina de pixels, nas cores da tela do GBA.
+Bright LCD micro-texture with a fine pixel grid, sharp at any scale.	Microtextura LCD clara com grade fina de pixels, nítida em qualquer escala.
+SimpleTex, GBA colours	SimpleTex, cores do GBA
+A bright matte LCD micro-texture with a fine pixel grid that keeps full brightness at any scale. It adds to the picture rather than taking away.	Uma microtextura LCD fosca e clara com grade fina de pixels que mantém o brilho total em qualquer escala. Acrescenta à imagem em vez de tirar.
+Bright Trinitron CRT look with adaptive scanlines, fine RGB grille and crisp glow.	Visual CRT Trinitron brilhante com scanlines adaptativas, grade RGB fina e brilho nítido.
+Bright flat CRT with adaptive scanlines, fine RGB aperture grille and subtle phosphor glow.	CRT plano brilhante com scanlines adaptativas, grade de abertura RGB fina e brilho sutil de fósforo.
+A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertical RGB aperture grille and a subtle horizontal phosphor glow, mixed in linear light. It looks like a studio CRT monitor, not like the console's own pixels.	Visual CRT Sony Trinitron plano com scanlines adaptadas ao brilho, uma grade vertical fina de abertura RGB e um brilho horizontal sutil de fósforo, misturados em luz linear. Parece um monitor CRT de estúdio, não os pixels do próprio console.

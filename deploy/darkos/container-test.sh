@@ -568,7 +568,7 @@ run_osd() {
 # The MiniLoong Pocket 1 (docs/DARKOS.md "Turned panels"): fb0 is its 720x960 portrait panel. start.sh takes the board (it
 # refused it before), pocket-fb turns every picture a quarter anticlockwise, pocket-ui and the game see 960x720. The picture
 # turned back must show the welcome page's hint bar at the bottom right; a GBA game starts and Save & quit comes back; the
-# other boards beyond 640x480 stay refused.
+# boards whose screens the layout was never checked at stay refused.
 turned_lum() { # x0 y0 x1 y1: mean brightness of that box of the 960x720 screen, read from the 720x960 panel turned back
   python3 -I - "$@" <<'PY'
 import sys
@@ -609,8 +609,8 @@ run_turned() { # card
   check "$C: MiniLoong: no mounts left" test "$(grep -c pocket-view /proc/mounts)" = 0
   check "$C: MiniLoong: a normal end shows no failure screen" test ! -s /tmp/tty.out
   : >/tmp/tty.out; rm -rf "$P/logs"
-  PADENV="DARKOS_DEVICE=RGB30 DARKOS_MODEL='Powkiddy RGB30' DARKOS_COMPATIBLE=''" HOLD=1 es_start "$C"; wait_end
-  grep -q "RGB30's 720x720 screen is not supported" /tmp/tty.out && ok "$C: the RGB30 stays refused" || bad "$C: the RGB30 (console: $(tr -d '\033' </tmp/tty.out | head -c 200))"
+  PADENV="DARKOS_DEVICE=RG503 DARKOS_MODEL='Anbernic RG503' DARKOS_COMPATIBLE=''" HOLD=1 es_start "$C"; wait_end
+  grep -q "RG503's 960x544 screen is not supported" /tmp/tty.out && ok "$C: the RG503 stays refused" || bad "$C: the RG503 (console: $(tr -d '\033' </tmp/tty.out | head -c 200))"
 }
 
 case "$LAYOUT" in systems) card_mount /roms2 /img/roms2-exfat.img || bad "mount /roms2"; run_systems /roms2; echo "=== $FAILS failed"; [ "$FAILS" = 0 ]; exit ;; esac

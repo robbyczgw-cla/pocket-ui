@@ -56,7 +56,7 @@ pub const CODE: u64 = {
     h = fnv(h, include_bytes!("frames_more.rs"));
     h = fnv(h, include_bytes!("frames_tv.rs"));
     h = fnv(h, include_bytes!("frames_v2.rs"));
-    // The letters the Console and Picture first frames print.
+    // The letters the Console frame prints.
     h = fnv(h, include_bytes!("../assets/fonts/BarlowCondensed-SemiBold.ttf"));
     h = fnv(h, include_bytes!("frame_led.rs"));
     h = fnv(h, include_bytes!("frame_cache.rs"));

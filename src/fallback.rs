@@ -66,6 +66,17 @@ pub fn should_retry(exit_ok: bool, start: StartOutcome, quit_requested: bool, re
     !exit_ok && start == StartOutcome::NoFrame && !quit_requested && !missing_bios && !refused && !no_gpu
 }
 
+/// Like [`should_retry`], refusing RetroArch fallback whenever soft patches exist for the game: RetroArch ignores
+/// `patches/<Game>/`, ignores the player's Original choice, and writes to `Game.srm`, breaking per-patch save isolation.
+pub fn should_retry_with_patches(exit_ok: bool, start: StartOutcome, quit_requested: bool, reason: Option<&str>, has_patches: bool) -> bool {
+    !has_patches && should_retry(exit_ok, start, quit_requested, reason)
+}
+
+/// Shown when a soft-patched game fails to start on pocket-core and must not fall back to RetroArch.
+pub fn patched_not_started_notice(name: &str) -> String {
+    format!("{name} didn't start on pocket-core. Games with soft patches stay on pocket-core so your patch saves stay separate. Check the patch or switch to Original on the game card.")
+}
+
 /// pocket-core's reason when a game's core draws with the GPU and the device has no GPU driver (`soft_screen::no_gpu_driver`,
 /// the RG556 while its kernel has no render node). pocket-core says it after "The graphics couldn't start: ".
 pub const NO_GPU: &str = "this game needs the GPU, and this device has no GPU driver yet";
@@ -252,6 +263,9 @@ mod tests {
         assert!(!should_retry(false, StartOutcome::Unknown, false, None), "missing evidence is never a start failure");
         assert!(!should_retry(false, StartOutcome::NoFrame, true, None), "killed because the player chose Quit");
         assert!(!should_retry(false, StartOutcome::NoFrame, false, Some("Sega CD needs a BIOS file in roms/bios")), "RetroArch needs it too");
+        assert!(!should_retry_with_patches(false, StartOutcome::NoFrame, false, None, true), "soft-patched games must not fall back to RetroArch");
+        assert!(should_retry_with_patches(false, StartOutcome::NoFrame, false, None, false));
+        assert!(patched_not_started_notice("Chrono").contains("patch saves stay separate"));
         let zip = crate::archive::extract_rom(Path::new("/nonexistent.zip"), &[]).unwrap_err();
         assert!(should_retry(false, StartOutcome::NoFrame, false, Some(&zip)), "a zip pocket-core can't read at all may open in RetroArch");
         for refused in [

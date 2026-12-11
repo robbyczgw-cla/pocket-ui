@@ -55,7 +55,7 @@ class CorePackages(unittest.TestCase):
             finally:
                 del os.environ['ANDROID_CORE_CACHE']
             ids = {c['id'] for c in lock['cores']}
-            self.assertTrue({'ppsspp', 'melondsds', 'mupen64plus_next', 'flycast'} <= ids)
+            self.assertTrue({'ppsspp', 'melondsds', 'mupen64plus_next', 'flycast', 'gba_ds'} <= ids)
             packed = {p.name[3:-len('_libretro.so')] for p in (out / 'apk/lib/arm64-v8a').glob('lib*_libretro.so')}
             self.assertEqual(packed, ids, 'every core of the lock is in the APK')
             self.assertEqual({c['id'] for c in json.loads((out / 'apk/assets/cores.json').read_text())['cores']}, ids)

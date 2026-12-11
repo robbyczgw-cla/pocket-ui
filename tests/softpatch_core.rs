@@ -139,23 +139,27 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 #[test]
-fn a_core_that_takes_data_gets_the_patched_bytes_and_the_save_keeps_the_roms_name() {
+fn a_core_that_takes_data_gets_the_patched_bytes_and_the_save_is_isolated_by_patch_key() {
     let _l = lock();
     let s = Setup::new("data", false);
     let rom = s.roms().join("Game (USA).gb");
     std::fs::write(&rom, b"ORIGINAL").unwrap();
-    std::fs::write(s.roms().join("Game (USA).ips"), ips(0, b"PATCHED")).unwrap();
+    let patch = s.roms().join("Game (USA).ips");
+    std::fs::write(&patch, ips(0, b"PATCHED")).unwrap();
+    // Pre-existing original save must never be overwritten when the patch runs.
+    let orig_srm = s.roms().join("Game (USA).srm");
+    std::fs::write(&orig_srm, b"ORIGSAVE").unwrap();
     let core = s.load(&rom).unwrap();
     let seen = s.seen();
     assert_eq!(seen.data, b"PATCHEDL", "the core sees the patched game");
     assert_eq!(seen.path, rom, "and the game's own path");
     assert_eq!(core.patches, ["Game (USA).ips"], "for Pixel Path");
+    let expected_srm = s.roms().join(format!("{}.srm", softpatch::save_stem(&rom, &[patch])));
+    assert_eq!(core.sram_path(), expected_srm, "isolated patch SRAM path");
     drop(core);
     assert_eq!(std::fs::read(&rom).unwrap(), b"ORIGINAL", "the file on the SD card is never changed");
-    // As RetroArch: the save has the ROM file's name, patched or not.
-    assert_eq!(std::fs::read(s.roms().join("Game (USA).srm")).unwrap(), b"SAVED!!!");
-    let saves: Vec<_> = std::fs::read_dir(s.roms()).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "srm")).collect();
-    assert_eq!(saves.len(), 1, "one save, no second name for the patched game");
+    assert_eq!(std::fs::read(&orig_srm).unwrap(), b"ORIGSAVE", "the unmodified original save is untouched");
+    assert_eq!(std::fs::read(&expected_srm).unwrap(), b"SAVED!!!", "the patch wrote its own isolated save");
 }
 
 #[test]
@@ -176,7 +180,8 @@ fn a_core_that_opens_the_file_gets_a_patched_copy_that_goes_with_the_game() {
     let s = Setup::new("fullpath", true);
     let rom = s.roms().join("Game.gb");
     std::fs::write(&rom, b"ORIGINAL").unwrap();
-    std::fs::write(s.roms().join("Game.ips"), ips(4, b"FIX!")).unwrap();
+    let patch = s.roms().join("Game.ips");
+    std::fs::write(&patch, ips(4, b"FIX!")).unwrap();
     let core = s.load(&rom).unwrap();
     let seen = s.seen();
     assert!(seen.data.is_empty(), "no bytes: the core reads the file");
@@ -187,7 +192,92 @@ fn a_core_that_opens_the_file_gets_a_patched_copy_that_goes_with_the_game() {
     drop(core);
     assert!(!seen.path.exists(), "removed after the game");
     assert!(!seen.path.parent().unwrap().exists(), "with its folder");
-    assert!(s.roms().join("Game.srm").exists(), "the save is next to the ROM, under its name, not in /tmp");
+    let expected_srm = s.roms().join(format!("{}.srm", softpatch::save_stem(&rom, &[patch])));
+    assert!(expected_srm.exists(), "the isolated patch save is next to the ROM, not in /tmp");
+    assert!(!s.roms().join("Game.srm").exists(), "original save slot stays untouched");
+}
+
+#[test]
+fn original_patch_a_and_patch_b_keep_sram_and_continue_states_strictly_isolated() {
+    let _l = lock();
+    let s = Setup::new("isolate-multi", false);
+    let data_dir = s.dir.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let rom = s.roms().join("Super Mario World.sfc");
+    std::fs::write(&rom, b"BASE_ROM").unwrap();
+    let pdir = s.roms().join("patches").join("Super Mario World");
+    std::fs::create_dir_all(&pdir).unwrap();
+    let patch_a = pdir.join("Kaizo.ips");
+    let patch_b = pdir.join("German.ips");
+    std::fs::write(&patch_a, ips(0, b"KAIZ")).unwrap();
+    std::fs::write(&patch_b, ips(0, b"DEUT")).unwrap();
+
+    // 1. Original (unpatched) creates and owns `Super Mario World.srm`.
+    let orig_srm = s.roms().join("Super Mario World.srm");
+    assert!(softpatch::set_selected_choice(&data_dir, &rom, Some(softpatch::CHOICE_NONE)));
+    assert!(softpatch::active_patches(&data_dir, &rom).is_empty());
+    let core_orig = Core::load_with_patches(&s.core, &rom, &s.dir, &s.roms(), &[], &[]).unwrap();
+    assert_eq!(s.seen().data, b"BASE_ROM");
+    assert_eq!(core_orig.sram_path(), orig_srm);
+    drop(core_orig);
+    assert_eq!(std::fs::read(&orig_srm).unwrap(), b"SAVED!!!");
+    // Overwrite original save with a sentinel so we prove Patch A & Patch B never load or overwrite it.
+    std::fs::write(&orig_srm, b"KEEP_ORG").unwrap();
+
+    // 2. Patch A runs under its own deterministic key.
+    let all = softpatch::find_all(&rom);
+    let entry_a = all.iter().find(|e| e.label == "Kaizo").unwrap().clone();
+    let entry_b = all.iter().find(|e| e.label == "German").unwrap().clone();
+    assert!(softpatch::set_selected_choice(&data_dir, &rom, Some(&entry_a.id)));
+    let files_a = softpatch::active_patches(&data_dir, &rom);
+    assert_eq!(files_a, [patch_a.clone()]);
+    let core_a = Core::load_with_patches(&s.core, &rom, &s.dir, &s.roms(), &[], &files_a).unwrap();
+    assert_eq!(s.seen().data, b"KAIZ_ROM");
+    let srm_a = core_a.sram_path().to_path_buf();
+    assert_ne!(srm_a, orig_srm);
+    drop(core_a);
+    assert_eq!(std::fs::read(&srm_a).unwrap(), b"SAVED!!!");
+    std::fs::write(&srm_a, b"KEEP_P_A").unwrap();
+    assert_eq!(std::fs::read(&orig_srm).unwrap(), b"KEEP_ORG", "Patch A never overwrites Original");
+
+    // 3. Patch B runs under a second distinct deterministic key.
+    assert!(softpatch::set_selected_choice(&data_dir, &rom, Some(&entry_b.id)));
+    let files_b = softpatch::active_patches(&data_dir, &rom);
+    assert_eq!(files_b, [patch_b.clone()]);
+    let core_b = Core::load_with_patches(&s.core, &rom, &s.dir, &s.roms(), &[], &files_b).unwrap();
+    assert_eq!(s.seen().data, b"DEUT_ROM");
+    let srm_b = core_b.sram_path().to_path_buf();
+    assert_ne!(srm_b, orig_srm);
+    assert_ne!(srm_b, srm_a, "Patch A and Patch B must never share SRAM");
+    drop(core_b);
+    assert_eq!(std::fs::read(&srm_b).unwrap(), b"SAVED!!!");
+    assert_eq!(std::fs::read(&srm_a).unwrap(), b"KEEP_P_A", "Patch B never overwrites Patch A");
+    assert_eq!(std::fs::read(&orig_srm).unwrap(), b"KEEP_ORG", "Patch B never overwrites Original");
+
+    // 4. Continue state namespaces and marks are 100% isolated across Original, Patch A, and Patch B.
+    let states_root = s.dir.join("states");
+    let base_orig = pocket_ui::slots::apply_patch_key(states_root.join("snes").join("Super Mario World"), &[]);
+    let base_a = pocket_ui::slots::apply_patch_key(states_root.join("snes").join("Super Mario World"), &files_a);
+    let base_b = pocket_ui::slots::apply_patch_key(states_root.join("snes").join("Super Mario World"), &files_b);
+    assert_ne!(base_orig, base_a);
+    assert_ne!(base_orig, base_b);
+    assert_ne!(base_a, base_b);
+    std::fs::create_dir_all(base_orig.parent().unwrap()).unwrap();
+    let auto_orig = pocket_ui::slots::auto_path(&base_orig);
+    let auto_a = pocket_ui::slots::auto_path(&base_a);
+    let auto_b = pocket_ui::slots::auto_path(&base_b);
+    pocket_ui::state_file::write(&auto_orig, b"orig-moment").unwrap();
+    pocket_ui::state_file::write(&auto_a, b"patch-a-moment").unwrap();
+    pocket_ui::state_file::write(&auto_b, b"patch-b-moment").unwrap();
+    assert_eq!(pocket_ui::state_file::read(&auto_orig).unwrap(), b"orig-moment");
+    assert_eq!(pocket_ui::state_file::read(&auto_a).unwrap(), b"patch-a-moment");
+    assert_eq!(pocket_ui::state_file::read(&auto_b).unwrap(), b"patch-b-moment");
+
+    // 5. `game_files::saves_of` finds Original + Patch A + Patch B saves for this ROM.
+    let found_saves = pocket_ui::game_files::saves_of(&rom);
+    assert!(found_saves.contains(&orig_srm));
+    assert!(found_saves.contains(&srm_a));
+    assert!(found_saves.contains(&srm_b));
 }
 
 #[test]
@@ -209,4 +299,54 @@ fn a_patch_for_another_version_stops_the_start_and_says_why() {
     assert!(err.starts_with("The patch Game.bps is for another version of the game."), "{err}");
     assert_eq!(s.seen().loads, 0, "the core never got the game");
     assert!(!pocket_ui::fallback::should_retry(false, pocket_ui::fallback::StartOutcome::NoFrame, false, Some(&err)), "nor RetroArch, which would start the original");
+}
+
+#[test]
+fn pre_010_beside_rom_hack_keeps_sram_and_continue_across_upgrade() {
+    let _l = lock();
+    let s = Setup::new("pre-010-upgrade", false);
+    let data = s.dir.join("data");
+    let states = s.dir.join("states/snes");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&states).unwrap();
+
+    // 0.9 fixture: ROM + beside-ROM patch + legacy Game.srm + legacy Continue state & Mark.
+    let rom = s.roms().join("Chrono.sfc");
+    let patch = s.roms().join("Chrono.ips");
+    std::fs::write(&rom, b"ORIGINAL").unwrap();
+    std::fs::write(&patch, ips(0, b"FANHACK!")).unwrap();
+    let legacy_srm = s.roms().join("Chrono.srm");
+    std::fs::write(&legacy_srm, b"HACKSAVE").unwrap();
+
+    let legacy_base = states.join("Chrono");
+    let legacy_auto = pocket_ui::slots::auto_path(&legacy_base);
+    pocket_ui::state_file::write(&legacy_auto, b"HACK_CONT").unwrap();
+    let patches = softpatch::active_patches(&data, &rom);
+    assert_eq!(patches, [patch.clone()]);
+    let mark = pocket_ui::frozen::Mark::new_for_patches("pocket-core", "stub", &rom, &patches, None).unwrap();
+
+    // Pre-0.10 migration runs before the core loads.
+    let patched_base = pocket_ui::slots::apply_patch_key(legacy_base.clone(), &patches);
+    let outcome = softpatch::migrate_legacy(&data, &rom, "stub", &patches, Some(&s.roms()), Some((&legacy_base, &patched_base)), Some(&mark));
+    assert_eq!(outcome.saves_copied, 1);
+    assert!(outcome.states_copied >= 1);
+
+    // Core loads the patched game and reads the migrated SRAM (overwriting stub's blank "SAVED!!!" in RAM).
+    let core = Core::load_with_patches(&s.core, &rom, &s.dir, &s.roms(), &[], &patches).unwrap();
+    let patched_srm = core.sram_path().to_path_buf();
+    assert_ne!(patched_srm, legacy_srm);
+    drop(core);
+
+    // The patched game kept the player's 0.9 hack save; the hack's files left the Original's place.
+    assert_eq!(std::fs::read(&patched_srm).unwrap(), b"HACKSAVE", "patched start loaded the migrated 0.9 save");
+    assert!(!legacy_srm.exists(), "the Original no longer finds the hack's save");
+    assert_eq!(pocket_ui::state_file::read(&pocket_ui::slots::auto_path(&patched_base)).unwrap(), b"HACK_CONT");
+    assert!(pocket_ui::state_file::read(&legacy_auto).is_err(), "nor the hack's Continue");
+
+    // The Original starts with its own empty save and writes its own; the hack's stays as it was.
+    let original = Core::load_with_patches(&s.core, &rom, &s.dir, &s.roms(), &[], &[]).unwrap();
+    assert_eq!(original.sram_path(), legacy_srm.as_path());
+    drop(original);
+    assert_ne!(std::fs::read(&legacy_srm).ok().as_deref(), Some(&b"HACKSAVE"[..]), "the Original never loaded the hack's save");
+    assert_eq!(std::fs::read(&patched_srm).unwrap(), b"HACKSAVE");
 }

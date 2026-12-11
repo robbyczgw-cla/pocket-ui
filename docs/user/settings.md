@@ -18,13 +18,13 @@ Rows ending with **›** open a subpage (**A Open**); rows without **›** switc
 
 | Category | What is in it |
 |---|---|
-| **Connections** | Wi-Fi, Bluetooth, Pocket Sync. See [Connections](settings-system.md#connections) |
+| **Connections** | Wi-Fi, Bluetooth, Web companion, Remote access (SSH), Tailscale, Syncthing, PC streaming. See [Connections](settings-system.md#connections) |
 | **Look** | Layout, Appearance, Theme, Style, Text size, Motion, Game start animation, Cozy extras, Seasons. See [Look](#look) |
 | **Screen & sound** | Brightness, Volume, Night light, Lower screen (RG DS Plus only), Menu sounds, Case sounds, Mono audio. See [Screen & sound](settings-sound.md#screen--sound) |
 | **Controls** | Buttons, Haptics, Game rumble, LEDs. See [Controls](settings-sound.md#controls) |
 | **Playing** | On start, Continue where I quit, Remind me where I was, Screen frames, RetroAchievements. See [Playing](settings-playing.md#playing) |
-| **Games** | Add games, Box art & downloads, Game check, Emulators, Systems on the shelf, Curator, Photos of big moments, Screenshots, Ports & apps (Android only). See [Games](settings-playing.md#games) |
-| **System** | Back to EmulationStation (dArkOS only), Updates, Language, Home app (Android only), Sleep & power, Battery, Time, Storage, Save backup (Android only), Backup & reset, Kids mode, Advanced. See [System](settings-system.md#system) |
+| **Games** | Add games, Box art & downloads, Game check, Import saves, Emulators, Systems on the shelf, Curator, Photos of big moments, Screenshots, Ports & apps (Android only). See [Games](settings-playing.md#games) |
+| **System** | Back to EmulationStation (dArkOS only), Updates, Language, Home app (Android only), Android extras (Android only), Sleep & power, Battery, Time, Storage, Save backup (Android only), Pocket Sync, Backup & reset, Kids mode, Advanced. See [System](settings-system.md#system) |
 | **Help & tools** | Shortcuts, Manual, Tour, How you like to play, First-start setup, Report a problem, Last restart (after an unexpected restart), Licences, About. See [Help & tools](settings-system.md#help--tools) |
 
 On pocket-ui beta for dArkOS, some rows stay out of the way: Bluetooth, Remote access (SSH) and Time are configured in
@@ -181,13 +181,13 @@ toggles (**Case sounds**) live under [Screen & sound](settings-sound.md#screen--
 | **Progress from saves** | Reads your in-game saves to show real milestones on the box back, beside Continue and on Where was I? ([details](library.md#where-you-are-in-the-game)). Off hides progress and stops reading saves | On |
 | **Game connections** | Turns developer, publisher, series and genre on game cards and box backs into clickable links to matching games in your library ([Connections](library.md#connections)). Off displays them as plain text | On |
 | **Rediscover** | Surfaces games you played a year ago or haven't touched in ages inside Curator | On |
-| **Soft lamp light** | Softens the cabinet lamp's glow across the back wall, brightest above and below its shade, using fine dithering instead of harsh colour rings (Cabinet only) | Off |
 | **Lived-in shelf** | Gives Shelf rows the organic charm of a real shelf at home: occasional cases lean on neighbours, stack sideways at row ends and vary spacing naturally ([details](#lived-in-shelf)). Shelf layout | Off |
 | **GBA console** | Pick **Game Boy Advance** or **Game Boy Advance SP** across shelves, console pages and Cabinet (the SP flips open and loads cartridges into its bottom slot label-down). Persists across reboots without affecting games or emulators | Game Boy Advance |
 | **Mega Drive / Genesis** | Name the Sega console **Mega Drive** or **Genesis** on shelves, console pages and game cards. The games of all its folders (`megadrive`, `genesis`, `megadrive-japan`) share one shelf, and the Mega-CD follows the name (**Mega-CD** or **Sega CD**) ([One console, several folders](systems.md#one-console-several-folders)) | Mega Drive (Genesis in English with an American time zone) |
 | **SNES / Super Famicom** | **SNES**, **SNES (US console)** (every game goes into the US console at launch) or **Super Famicom**. The games of `snes` and `sfc` share one shelf | SNES (SNES (US console) in English with an American time zone) |
 | **NES / Famicom** | **NES** or **Famicom**. The games of `nes`, `famicom` and `fc` share one shelf | NES |
 | **PC Engine / TurboGrafx-16** | **PC Engine** or **TurboGrafx-16**. The games of `pcengine`, `tg16` and dArkOS's `turbografx` share one shelf, and the CD follows the name (**PC Engine CD** or **TurboGrafx-CD**) | PC Engine (TurboGrafx-16 in English with an American time zone) |
+| **Played games on TV** | Choose what the cabinet TV shows for games you already played: **Where you left off** (your saved screenshot) or **Playing** (the same screenshot and live view as unplayed games; Cabinet only) | Where you left off |
 
 #### Sealed new games
 
@@ -214,9 +214,11 @@ a book from a pile. Leaning and stacked boxes pre-render right after opening a r
 
 #### Console colours
 
-Several consoles offer authentic colourways: **Game Boy Advance** (Original, Milky Blue, Pink), **Game Boy Color**
-(Original, Dandelion), **Nintendo 64** (Original, Ice Blue, Jungle Green) and **GameCube** (Original, Jet Black).
+Several consoles offer authentic colourways: **Game Boy Advance** (Original, Milky Blue, Pink, Arctic White),
+**Game Boy Advance SP** (Original, Flame Red), **Game Boy Color** (Original, Dandelion, Teal), **Nintendo 64** (Original,
+Ice Blue, Jungle Green, Fire Orange, Watermelon Red, Grape Purple), **GameCube** (Original, Jet Black, Spice Orange,
+Platinum, Pearl White) and **Nintendo DS** (Original, Red).
 Open the console's page (X on the system) and press **Left/Right** on the colour line beneath its picture
 (**‹ Milky Blue ›**, or tap left/right on touchscreens). Your chosen colour updates everywhere (shelf, console page,
-cabinet TV and start/quit animations) and stays saved across reboots. *(GBA SP uses its own artwork via GBA console
-above.)*
+cabinet TV and start/quit animations) and stays saved across reboots. The Advance and the Advance SP (GBA console
+above) each keep their own colour.

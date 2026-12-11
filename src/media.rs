@@ -342,12 +342,12 @@ impl Medium {
 }
 
 /// The floppy disk an old computer's games came on, by its ROCKNIX system name: a DOS PC's, an Amiga's and an Atari ST's
-/// 3.5-inch, a Commodore 64's (its 1541 drive), an Apple II's and an X68000's 5.25-inch. None for every other system
+/// 3.5-inch, a Commodore 64's (its 1541 drive), an Apple II's, an X68000's and a PC-98's 5.25-inch. None for every other system
 /// (the CD32 is an Amiga with a disc drive; the MSX's games were mostly cartridges; the ZX Spectrum's tapes, `Game::Tape`).
 pub fn floppy_of(system: &str) -> Option<Game> {
     match system {
         "pc" | "dos" | "amiga" | "amiga500" | "amiga1200" | "atarist" => Some(Game::Floppy35),
-        "c64" | "c128" | "apple2" | "x68000" => Some(Game::Floppy525),
+        "c64" | "c128" | "apple2" | "x68000" | "pc-9800" | "pc98" => Some(Game::Floppy525),
         _ => None,
     }
 }
@@ -1317,6 +1317,12 @@ impl Game {
     /// A disc or a UMD: painted round, not from a template.
     pub fn is_round(self) -> bool {
         matches!(self, Game::Disc | Game::MiniDisc | Game::Umd)
+    }
+
+    /// A bare optical disc (CD, DVD, GD-ROM, GameCube mini disc) that spins slowly in an open game
+    /// box; floppy disks, tapes, cartridges, cards and UMDs in their shell stay still.
+    pub fn spins_in_box(self) -> bool {
+        matches!(self, Game::Disc | Game::MiniDisc)
     }
 
     /// The real thing, width x height in millimetres (a disc's diameter).

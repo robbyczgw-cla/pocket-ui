@@ -9,7 +9,6 @@ Two display options from [Options → Picture](options.md#picture), explained in
 | **None** | Plain black border around the game. |
 | **Auto** | Picks a matching console or handheld frame automatically (see table below). |
 | **Console** | The console the game ran on, all around the game, with its name printed on it. Game Boy, Game Boy Advance, PSP and DS games get a close look at the handheld on a warm desk; other handhelds get a dark handheld with a D-pad and buttons; home consoles get a CRT TV on a shelf. This frame picks the game's size itself (see below). **Game Boy model** (Game Boy and Game Boy Color only): By console, Original, Pocket or Color. |
-| **Picture first** | The game as big as Screen scaling makes it. The edges around it take the console's colours and its name, plus a power light and a small POWER label where there is room. Home consoles also show a cartridge slot (or a disc lid) on top, controller ports and switches below, and vents on wide side strips. |
 | **Ambient** | Softly bathes the border in the game's live colours (like bias lighting behind a TV), shifting smoothly as scenes change. |
 | **DMG** | Classic original Game Boy: dark bezel with one rounded corner, twin accent stripes above the screen and a working power light. **DMG colour**: grey, clear, red, yellow, green or black. Offered for Game Boy and Game Boy Color. |
 | **GB Pocket** | Slimmer Game Boy Pocket shell with tighter glass. **GB Pocket finish**: brushed silver or clear. Offered for Game Boy and Game Boy Color. |
@@ -57,11 +56,11 @@ the built-in frame instead, with the game in the middle as usual.
 **Console sizes the game itself.** It keeps room for the screen glass and the name, then makes the game as big as fits
 in that space. It uses whole-number scaling when that fills the space well, and otherwise the largest size in the
 game's shape, with Crisp keeping the pixels even. Aspect always takes the largest size, and Integer, smaller one whole
-step down. Picture first never changes the game's size: it only fills what is left.
+step down.
 
 **The power light.** DMG, GB Pocket, GBA SP, GBA, PSP, Auto's WonderSwan frame and the Game Gear/Lynx lenses feature a
 live power LED that behaves like real hardware: Game Boy and Pocket red LEDs dim at Battery low (5%, 10% on the RG Rotate, pre-alpha, at your own risk), GBA and SP turn
-from green to red, PSP blinks orange and Game Gear flashes red. Console and Picture first have the same lights. It also double-blinks briefly whenever you save a state
+from green to red, PSP blinks orange and Game Gear flashes red. Console has the same lights. It also double-blinks briefly whenever you save a state
 (manual or auto). Turn off Settings → Look → Cozy extras → **Power lights** if you prefer a steady light.
 
 **DS and the Nintendo DS.** The DS frame fits stacked dual screens (the default), placing its hinge right between them

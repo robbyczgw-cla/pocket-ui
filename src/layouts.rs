@@ -59,6 +59,7 @@ pub(crate) const TAGS: &[(&str, &[&str])] = &[
     ("A7800", &["atari7800"]),
     ("COLECO", &["colecovision"]),
     ("MSX", &["msx"]),
+    ("PC98", &["pc-9800", "pc98"]),
     ("PKM", &["pokemini"]),
     ("C64", &["c64"]),
     ("PUAE", &["amiga"]),
@@ -126,10 +127,16 @@ pub(crate) const ALIASES: &[(&str, &str)] = &[
     ("nintendowii", "wii"),
     ("wiiu", "wiiu"),
     ("nintendowiiu", "wiiu"),
+    ("cemu", "wiiu"),
     ("3ds", "3ds"),
+    ("n3ds", "3ds"),
     ("nintendo3ds", "3ds"),
+    ("new3ds", "3ds"),
+    ("newnintendo3ds", "3ds"),
     ("xbox", "xbox"),
     ("microsoftxbox", "xbox"),
+    ("ogxbox", "xbox"),
+    ("originalxbox", "xbox"),
     ("sonyplaystation2", "ps2"),
     ("sonypsp", "psp"),
     ("sonyplaystationportable", "psp"),
@@ -217,6 +224,19 @@ pub(crate) const ALIASES: &[(&str, &str)] = &[
     ("carts", "pico-8"),
     ("pico8", "pico-8"),
     ("thomson", "moto"),
+    // NEC PC-98: ROCKNIX's `pc-9800` (folder `pc98`), dArkOS's `pc98`; the first one this device has is read.
+    ("pc98", "pc-9800"),
+    ("pc98", "pc98"),
+    ("pc9801", "pc-9800"),
+    ("pc9801", "pc98"),
+    ("necpc98", "pc-9800"),
+    ("necpc98", "pc98"),
+    ("necpc9801", "pc-9800"),
+    ("necpc9801", "pc98"),
+    ("necpc9800", "pc-9800"),
+    ("necpc9800", "pc98"),
+    ("pc9800series", "pc-9800"),
+    ("pc9800series", "pc98"),
 ];
 
 /// The part of a folder name in brackets at its end: "Game Boy Advance (GBA)" → ("Game Boy Advance", Some("GBA")).
@@ -256,7 +276,7 @@ pub fn system_ids(name: &str) -> Vec<&'static str> {
     }
     // The whole name first ("Super Nintendo" as written), then the name without its tag.
     for key in [plain(name), plain(head)] {
-        if let Some((_, id)) = ALIASES.iter().find(|(alias, _)| *alias == key) {
+        for (_, id) in ALIASES.iter().filter(|(alias, _)| *alias == key) {
             add(&[id]);
         }
     }
@@ -453,9 +473,16 @@ mod tests {
         assert_eq!(system_ids("GCN"), ["gamecube"]);
         assert_eq!(system_ids("gcn"), ["gamecube"]);
         assert_eq!(system_ids("Nintendo Wii"), ["wii"]);
+        assert_eq!(system_ids("Wii U"), ["wiiu"]);
+        assert_eq!(system_ids("wii-u"), ["wiiu"]);
         assert_eq!(system_ids("Nintendo Wii U"), ["wiiu"]);
+        assert_eq!(system_ids("Cemu"), ["wiiu"]);
         assert_eq!(system_ids("Nintendo 3DS"), ["3ds"]);
+        assert_eq!(system_ids("n3ds"), ["3ds"]);
+        assert_eq!(system_ids("New Nintendo 3DS"), ["3ds"]);
         assert_eq!(system_ids("Microsoft Xbox"), ["xbox"]);
+        assert_eq!(system_ids("OG Xbox"), ["xbox"]);
+        assert_eq!(system_ids("PlayStation 2"), ["ps2"]);
         assert_eq!(system_ids("Sony PlayStation 2"), ["ps2"]);
         assert_eq!(system_ids("Sony PSP"), ["psp"]);
         assert_eq!(system_ids("Nintendo Game Boy Advance"), ["gba"]);

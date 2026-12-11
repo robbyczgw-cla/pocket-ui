@@ -572,7 +572,7 @@ impl App {
         menu.without_saving = !self.remember_quit;
         if let Some(run) = self.running.as_ref() {
             menu.cheats = CheatMenu::load(&self.data_dir, &run.system, &run.path);
-            menu.earlier = super::app_earlier::row_at_open(run, menu.saves, menu.settings.as_ref());
+            menu.earlier = super::app_earlier::row_at_open(run, menu.saves, menu.settings.as_ref(), &self.data_dir);
         }
     }
 }

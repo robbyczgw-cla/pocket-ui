@@ -24,12 +24,121 @@ public class HandheldActivity extends PocketBase {
     private native void nativeCoverPicked(String outcome);
 
     private static final int PICK_COVER = 52;
+    /** One-shot guard set when this Activity moved itself from a secondary display to the default display, preventing any loop if Android places it back. */
+    static final String EXTRA_MOVED_TO_TOP = "xyz.pocketui.app.MOVED_TO_TOP";
+    /** Process-wide latch: NativeActivity/winit::EventLoop may start at most once in `:handheld`. */
+    private static final java.util.concurrent.atomic.AtomicBoolean NATIVE_STARTED = new java.util.concurrent.atomic.AtomicBoolean(false);
+    /** True only on the single HandheldActivity instance that claimed NATIVE_STARTED. */
+    private boolean ownsNative;
     /** The game the home screen's Continue asked for (ContinueWidget, the shortcuts, ContinueTile), until the view takes it. */
     private static volatile String continueAsked;
     @Override protected void onCreate(android.os.Bundle saved) {
+        Intent in = getIntent();
         // Made again by Android with its old state (after its process ended): the start's intent is not asked again.
-        if (saved == null) noteContinue(getIntent());
+        String pendingContinue = (saved == null && in != null)
+            ? ContinueFeed.asked(in.getAction(), in.getFlags(), in.getStringExtra(ContinueFeed.EXTRA_PATH))
+            : null;
+        boolean homeLaunch = in != null && DisplayGuard.isHomeLaunch(in.getAction(), in.hasCategory(Intent.CATEGORY_HOME));
+        // Another HandheldActivity already started NativeActivity (winit::EventLoop) in this `:handheld` process
+        // (for example, Android opening a separate CATEGORY_HOME task after switching to ROLE_HOME).
+        // Never call super.onCreate(saved): NativeActivity would spawn a second android_main thread and abort in winit.
+        if (DisplayGuard.isDuplicateProcessInstance(NATIVE_STARTED.get())) {
+            restartFreshProcess(pendingContinue, homeLaunch, false, true);
+            return;
+        }
+        // Moving off a secondary display before super.onCreate avoids spinning up NativeActivity/android_main on it.
+        if (shouldMoveToMainDisplay(in) && launchOnMainDisplay(pendingContinue, homeLaunch, true)) {
+            finish();
+            overridePendingTransition(0, 0);
+            Views.endProcess(this);
+            return;
+        }
+        if (!DisplayGuard.tryClaimNativeStart(NATIVE_STARTED)) {
+            restartFreshProcess(pendingContinue, homeLaunch, false, true);
+            return;
+        }
+        ownsNative = true;
         super.onCreate(saved);
+        if (pendingContinue != null) {
+            continueAsked = pendingContinue;
+            android.util.Log.i("PocketHandheld", "continue: asked from the home screen");
+        }
+    }
+    /** Flushes the running native instance within a bounded background budget, hands off to RestartView on Display.DEFAULT_DISPLAY, and ends `:handheld` only if the handoff started. */
+    private void restartFreshProcess(String continuePath, boolean homeLaunch, boolean markMovedToTop, boolean flushNative) {
+        android.util.Log.i("PocketHandheld", "duplicate instance in :handheld (home=" + homeLaunch + "), restarting cleanly on default display");
+        if (flushNative) {
+            flushNativeBounded();
+        }
+        boolean started = launchOnMainDisplay(continuePath, homeLaunch, markMovedToTop);
+        finish();
+        overridePendingTransition(0, 0);
+        if (DisplayGuard.shouldEndProcessAfterHandoff(started)) {
+            Views.endProcess(this);
+        } else {
+            android.util.Log.w("PocketHandheld", "duplicate instance: RestartView could not start; keeping :handheld alive");
+        }
+    }
+    /** Runs nativeEnding() on a short daemon thread with a tight budget so the UI thread never blocks indefinitely. */
+    private void flushNativeBounded() {
+        boolean finished = DisplayGuard.runBounded(() -> {
+            try { nativeEnding(); } catch (Throwable t) { android.util.Log.w("PocketHandheld", "ending", t); }
+        }, DisplayGuard.NATIVE_FLUSH_BUDGET_MS, "pocket-native-flush");
+        if (!finished) {
+            android.util.Log.w("PocketHandheld", "ending: native flush exceeded " + DisplayGuard.NATIVE_FLUSH_BUDGET_MS + " ms budget, continuing");
+        }
+    }
+    private boolean shouldMoveToMainDisplay(Intent intent) {
+        int own = SecondDisplay.ownDisplayId(this);
+        boolean alreadyMoved = intent != null && intent.getBooleanExtra(EXTRA_MOVED_TO_TOP, false);
+        android.hardware.display.DisplayManager dm = (android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE);
+        android.view.Display main = dm == null ? null : dm.getDisplay(android.view.Display.DEFAULT_DISPLAY);
+        boolean defaultAvailable = main != null && main.getState() != android.view.Display.STATE_OFF;
+        boolean startAllowed = true;
+        if (android.os.Build.VERSION.SDK_INT >= 30 && defaultAvailable && own != android.view.Display.DEFAULT_DISPLAY && !alreadyMoved) {
+            android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+            Intent target = new Intent(this, HandheldActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                .putExtra(EXTRA_MOVED_TO_TOP, true);
+            if (am != null && !am.isActivityStartAllowedOnDisplay(this, android.view.Display.DEFAULT_DISPLAY, target)) {
+                android.util.Log.i("PocketHandheld", "display move: Android does not allow start on default display");
+                startAllowed = false;
+            }
+        }
+        return DisplayGuard.shouldMoveToDefault(android.os.Build.VERSION.SDK_INT, own, alreadyMoved, defaultAvailable, startAllowed);
+    }
+    /** Hands off to RestartView in the main process so :handheld exits cleanly and reopens directly on Display.DEFAULT_DISPLAY. */
+    private boolean launchOnMainDisplay(String continuePath, boolean homeLaunch, boolean markMovedToTop) {
+        int own = SecondDisplay.ownDisplayId(this);
+        Intent restart = new Intent(this, RestartView.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            .putExtra(RestartView.EXTRA_DISPLAY, android.view.Display.DEFAULT_DISPLAY);
+        if (markMovedToTop) restart.putExtra(RestartView.EXTRA_MOVED_TO_TOP, true);
+        if (continuePath != null) restart.putExtra(ContinueFeed.EXTRA_PATH, continuePath);
+        android.os.Bundle options = null;
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+            if (am != null && am.isActivityStartAllowedOnDisplay(this, android.view.Display.DEFAULT_DISPLAY, restart)) {
+                options = android.app.ActivityOptions.makeBasic().setLaunchDisplayId(android.view.Display.DEFAULT_DISPLAY).toBundle();
+            }
+        }
+        if (options != null) {
+            try {
+                startActivity(restart, options);
+                android.util.Log.i("PocketHandheld", "display move: handoff from display " + own + " to default display " + android.view.Display.DEFAULT_DISPLAY + (homeLaunch ? " (home)" : ""));
+                return true;
+            } catch (RuntimeException e) {
+                android.util.Log.w("PocketHandheld", "display move: launch with display options failed, retrying without options", e);
+            }
+        }
+        try {
+            startActivity(restart);
+            android.util.Log.i("PocketHandheld", "display move: handoff from display " + own + " to default display " + android.view.Display.DEFAULT_DISPLAY + (homeLaunch ? " (home)" : ""));
+            return true;
+        } catch (RuntimeException e) {
+            android.util.Log.w("PocketHandheld", "display move: could not start helper, staying on display " + own, e);
+            return false;
+        }
     }
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -117,8 +226,10 @@ public class HandheldActivity extends PocketBase {
      *  written, then its process ends, as the app ends on Linux. Its loop does not end with the Activity, and NativeActivity's
      *  onDestroy and any new HandheldActivity in this process would wait for it (an ANR, 12.11.2026). */
     @Override protected void onDestroy() {
-        try { nativeEnding(); } catch (Throwable t) { android.util.Log.w("PocketHandheld", "ending", t); }
-        Views.endProcess(this);
+        if (ownsNative) {
+            flushNativeBounded();
+            Views.endProcess(this);
+        }
         super.onDestroy();
     }
 
@@ -217,10 +328,76 @@ public class HandheldActivity extends PocketBase {
 
     private static final int READ_GAMES = 51;
 
+    /** The second display of a dual-screen handheld (docs/ANDROID-DUAL-SCREEN.md): the console deck in a Presentation. */
+    private SecondDisplay second;
+
+    @Override protected void onStart() {
+        super.onStart();
+        if (second == null) second = new SecondDisplay(this);
+        second.start();
+    }
+
+    @Override protected void onStop() {
+        if (second != null) second.stop();
+        super.onStop();
+    }
+
+    /** The view wants the console deck on display `id` (android/handheld/app_android_second.rs). */
+    public String secondShow(String id) {
+        SecondDisplay s = second;
+        try { return s == null ? "not started" : s.show(Integer.parseInt(id)); }
+        catch (NumberFormatException e) { return "bad display " + id; }
+    }
+
+    /** The shelf takes the pad's keys back from another display's window (android/handheld/app_android_second.rs). */
+    public String secondReclaim() {
+        SecondDisplay s = second;
+        return s == null ? "not started" : s.reclaim();
+    }
+
+    /** Another display's window took the pad's keys while this view stayed resumed (Android 10 and later). */
+    @Override public void onTopResumedActivityChanged(boolean top) {
+        super.onTopResumedActivityChanged(top);
+        if (second != null) second.topResumed(top);
+    }
+
+    /** The view wants no deck. */
+    public String secondHide() {
+        SecondDisplay s = second;
+        return s == null ? "" : s.hide();
+    }
+
+    /** The display the next game opens on, -1 for where Android puts it. */
+    public String secondGame(String id) {
+        SecondDisplay s = second;
+        try { return s == null ? "" : s.game(Integer.parseInt(id)); }
+        catch (NumberFormatException e) { return "bad display " + id; }
+    }
+
+    /** Our player's lower display for the next game: display `id` (-1: none), `mode` (lower_deck::Mode) and the paused
+     *  deck's file (android/handheld/app_android_second.rs). */
+    public String secondPlayer(String id, String mode, String picture) {
+        SecondDisplay s = second;
+        try { return s == null ? "" : s.player(Integer.parseInt(id), mode, picture); }
+        catch (NumberFormatException e) { return "bad display " + id; }
+    }
+
+    /** A game's Activity: the deck goes first, so the emulator has both displays, and it opens where the view chose. */
+    @Override protected void startGame(Intent intent) {
+        android.os.Bundle options = second == null ? null : second.handOff(intent);
+        if (options == null) startActivity(intent); else startActivity(intent, options);
+    }
+
     @Override protected void onResume() {
         super.onResume();
+        if (second != null) second.resumed(true);
         // A game in another emulator app ended (Android extras: our pause menu is only over our games, PadWatch).
         Extras.gameEnded(this);
+    }
+
+    @Override protected void onPause() {
+        if (second != null) second.resumed(false);
+        super.onPause();
     }
 
     /** "Read your games" is a sheet of the view itself (src/app_android_files.rs), no Android dialog: its A asks Android

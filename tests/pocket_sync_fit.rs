@@ -1,4 +1,4 @@
-//! Pocket Sync's pages fit (Settings → Connections → Pocket Sync, `app_pocket_sync.rs`): every state of the page (the
+//! Pocket Sync's pages fit (Settings → System → Pocket Sync, `app_pocket_sync.rs`): every state of the page (the
 //! list with each Pocket's line, pairing, typing a code, "What Pocket Sync syncs", a Pocket's own page) in every language,
 //! in Normal and Large text, on the smallest screen (the RG35XX Plus, 640x480) and the Brick's (1024x768). No line is cut
 //! short, runs past the edge or breaks inside a word; only the made-up handhelds' and games' names may end in "…" (a

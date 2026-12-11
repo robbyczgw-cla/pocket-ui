@@ -3,7 +3,7 @@
 //! See docs/H700-VOLUME.md for the dB curve, ownership, handover and hardware-test limits.
 
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -21,7 +21,63 @@ static WAKE: Mutex<Option<Sender<Message>>> = Mutex::new(None);
 
 /// A deliberate volume write. No helper I/O here.
 pub fn key_activity() {
+    *BAR.lock().unwrap_or_else(|e| e.into_inner()) = None;
     notify();
+}
+
+/// Where the level read after a volume key goes, while a game's level bar wants it (`key_activity_shown`).
+type Bar = Box<dyn Fn(u8) + Send>;
+static BAR: Mutex<Option<Bar>> = Mutex::new(None);
+/// A key arrived since the worker last handed a level to the bar: the next read is shown even when unchanged.
+static BAR_FRESH: AtomicBool = AtomicBool::new(false);
+/// The worker is in its loop and reads the level after every key.
+static POLLING: AtomicBool = AtomicBool::new(false);
+
+/// A volume key over a pocket-core game on H700, where ROCKNIX changes the volume and pocket-ui draws the level bar
+/// (`quick`). The worker already reads the level after every key (`ACTIVE_POLL`), so the bar takes it from there
+/// instead of a second poll: `show` gets the first level read after this key and then every change while the keys
+/// are in use (0 when muted). False when no worker reads the level (another UCM, not started): the caller reads it.
+pub fn key_activity_shown(show: impl Fn(u8) + Send + 'static) -> bool {
+    if !POLLING.load(Ordering::Relaxed) {
+        return false;
+    }
+    *BAR.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(show));
+    BAR_FRESH.store(true, Ordering::Relaxed);
+    notify();
+    true
+}
+
+/// The level a bar shows for what the worker read: the first read after a key, then only changes.
+#[derive(Default)]
+struct BarFeed {
+    last: Option<u8>,
+}
+
+impl BarFeed {
+    fn next(&mut self, fresh: bool, wish: Option<&Wish>) -> Option<u8> {
+        let level = wish.map(|w| if w.muted { 0 } else { w.percent })?;
+        let new = fresh || self.last != Some(level);
+        self.last = Some(level);
+        new.then_some(level)
+    }
+}
+
+/// Hands the level just read to the game's bar while the keys are in use; drops the bar once they rest.
+fn feed_bar(feed: &mut BarFeed, active: bool, wish: Option<&Wish>) {
+    feed_bar_in(&BAR, &BAR_FRESH, feed, active, wish);
+}
+
+fn feed_bar_in(slot: &Mutex<Option<Bar>>, fresh: &AtomicBool, feed: &mut BarFeed, active: bool, wish: Option<&Wish>) {
+    let mut bar = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if !active {
+        *bar = None;
+        feed.last = None;
+        return;
+    }
+    let Some(show) = bar.as_ref() else { return };
+    if let Some(level) = feed.next(fresh.swap(false, Ordering::Relaxed), wish) {
+        show(level);
+    }
 }
 
 pub fn changed() {
@@ -717,6 +773,8 @@ impl Keeper {
                 let mut last_poll = next_poll;
                 let mut active_until = next_poll;
                 let mut stop = false;
+                let mut bar = BarFeed::default();
+                POLLING.store(true, Ordering::Relaxed);
                 while !stop {
                     let now = Instant::now();
                     let revision = REVISION.load(Ordering::Relaxed);
@@ -724,6 +782,7 @@ impl Keeper {
                         cached = wish();
                         last_poll = now;
                         next_poll = now + if now < active_until { ACTIVE_POLL } else { POLL };
+                        feed_bar(&mut bar, now < active_until, cached.as_ref());
                     }
                     // After the poll: sleep's own mute, seen by it, must arrive as a repair, never as a new wish.
                     let repair = REPAIR.load(Ordering::Relaxed);
@@ -766,6 +825,8 @@ impl Keeper {
                         }
                     }
                 }
+                POLLING.store(false, Ordering::Relaxed);
+                feed_bar(&mut bar, false, None);
                 if let Some(wish) = wish() {
                     session.update_at(&mut io, wish, REVISION.load(Ordering::Relaxed), Instant::now());
                     session.restore(&mut io);
@@ -789,6 +850,33 @@ impl Drop for Keeper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A volume key over a pocket-core game: the level the worker reads after it reaches the game's bar at once, each
+    /// change follows while the keys are in use, and nothing more once they rest (`key_activity_shown`).
+    #[test]
+    fn the_level_read_after_a_volume_key_reaches_the_game_bar() {
+        let slot: Mutex<Option<Bar>> = Mutex::new(None);
+        let fresh = AtomicBool::new(false);
+        let shown = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let at = |percent, muted| Some(Wish { sink: SPEAKER.into(), percent, muted });
+        let mut feed = BarFeed::default();
+        let s = shown.clone();
+        *slot.lock().unwrap() = Some(Box::new(move |pct| s.lock().unwrap().push(pct)));
+        fresh.store(true, Ordering::Relaxed);
+        // At 100 % a Vol+ changes nothing: the bar still shows the level once.
+        for (percent, muted) in [(100, false), (100, false), (95, false), (95, false), (40, true)] {
+            feed_bar_in(&slot, &fresh, &mut feed, true, at(percent, muted).as_ref());
+        }
+        feed_bar_in(&slot, &fresh, &mut feed, true, None);
+        assert_eq!(*shown.lock().unwrap(), [100, 95, 0], "first read, then changes; muted reads 0");
+        // The keys rest: the bar is let go, a later read (a standalone game's key) shows nothing.
+        feed_bar_in(&slot, &fresh, &mut feed, false, at(50, false).as_ref());
+        assert!(slot.lock().unwrap().is_none());
+        feed_bar_in(&slot, &fresh, &mut feed, true, at(60, false).as_ref());
+        assert_eq!(shown.lock().unwrap().len(), 3);
+        // Without a running worker nobody would read the level: the caller is told so and reads it itself.
+        assert!(!key_activity_shown(|_| {}));
+    }
     const SPEAKER: &str = "alsa_output._sys_devices_platform_soc_5096000.codec_sound_card0.HiFi__Speaker__sink";
     const HEADPHONES: &str = "alsa_output._sys_devices_platform_soc_5096000.codec_sound_card0.HiFi__Headphones__sink";
     const CAPTURE: &str = include_str!("../testdata/audio/h616-muted-amixer.txt");

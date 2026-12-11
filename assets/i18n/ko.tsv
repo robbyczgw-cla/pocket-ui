@@ -579,6 +579,7 @@ Tour	둘러보기
 # --- Archives (shown in Store and update messages)
 not a valid zip file	올바른 ZIP 파일이 아님
 {s} is too big to unpack	{s} 크기가 너무 커서 풀 수 없음
+{s} is too big to unpack. Unzip the .nds file to play it.	{s} 크기가 너무 커서 풀 수 없어요. .nds 파일의 압축을 풀고 실행하세요.
 the zip file is damaged	ZIP 파일이 손상됨
 {s} holds {n} game files. Unpack it on a computer and keep only the one you want.	{s} 안에 게임 파일이 {n}개 있어요. 컴퓨터에서 압축을 풀고 원하는 파일 하나만 남기세요.
 {s} is password-protected, and pocket-core can't open it. Unpack it on a computer and copy the game file itself.	{s} 파일에 비밀번호가 걸려 있어 pocket-core가 열 수 없어요. 컴퓨터에서 압축을 풀고 게임 파일만 복사하세요.
@@ -3510,6 +3511,7 @@ Wi-Fi browsers need a code; your Tailscale devices skip it. Unencrypted on Wi-Fi
 Valid for {s} more, for one browser.	브라우저 1개용이며 {s} 더 유효해요.
 smooth	부드럽게
 Tailscale	Tailscale
+Syncthing	Syncthing
 RetroAchievements	RetroAchievements
 FXAA	FXAA
 MSAA	MSAA
@@ -3695,10 +3697,10 @@ Saves changed on two devices before syncing. Pick which version to keep.	동기�
 Save conflict between devices. Pick which to keep.	두 기기에서 세이브가 변경됐어요. 유지할 버전을 선택하세요.
 Keeping…	유지하는 중…
 Kept. The other version is in {s}.	유지했어요. 다른 버전은 {s}에 있어요.
-Two save versions: {s} (+{n}). Pick in Settings › System › Advanced › Sync	세이브에 두 버전이 있어요: {s} 외 {n}개. 설정 › 시스템 › 고급 › 동기화에서 선택하세요
-Two memory card versions: {s} (+{n}). Pick in Settings › System › Advanced › Sync	메모리 카드에 두 버전이 있어요: {s} 외 {n}개. 설정 › 시스템 › 고급 › 동기화에서 선택하세요
-Two save versions: {s}. Pick in Settings › System › Advanced › Sync	세이브에 두 버전이 있어요: {s}. 설정 › 시스템 › 고급 › 동기화에서 선택하세요
-Two memory card versions: {s}. Pick in Settings › System › Advanced › Sync	메모리 카드에 두 버전이 있어요: {s}. 설정 › 시스템 › 고급 › 동기화에서 선택하세요
+Two save versions: {s} (+{n}). Pick in Settings › Connections › Syncthing	세이브에 두 버전이 있어요: {s} 외 {n}개. 설정 › 연결 › Syncthing에서 선택하세요
+Two memory card versions: {s} (+{n}). Pick in Settings › Connections › Syncthing	메모리 카드에 두 버전이 있어요: {s} 외 {n}개. 설정 › 연결 › Syncthing에서 선택하세요
+Two save versions: {s}. Pick in Settings › Connections › Syncthing	세이브에 두 버전이 있어요: {s}. 설정 › 연결 › Syncthing에서 선택하세요
+Two memory card versions: {s}. Pick in Settings › Connections › Syncthing	메모리 카드에 두 버전이 있어요: {s}. 설정 › 연결 › Syncthing에서 선택하세요
 Two save versions: {s}. Open the game's card to choose	세이브에 두 버전이 있어요: {s}. 게임 카드에서 선택하세요
 Two memory card versions: {s}. Open the game's card to choose	메모리 카드에 두 버전이 있어요: {s}. 게임 카드에서 선택하세요
 Nothing waiting	대기 항목 없음
@@ -5334,6 +5336,13 @@ Dandelion	단델리온
 Ice Blue	아이스 블루
 Jungle Green	정글 그린
 Jet Black	제트 블랙
+Arctic White	아크틱 화이트
+Flame Red	플레임 레드
+Fire Orange	파이어 오렌지
+Watermelon Red	워터멜론 레드
+Grape Purple	그레이프 퍼플
+Spice Orange	스파이스 오렌지
+Pearl White	펄 화이트
 View	화면 모드
 Mobile	모바일
 Handheld	핸드헬드
@@ -5804,8 +5813,8 @@ Uploading…	업로드 중…
 Not put back ({n}).	복원되지 않았어요 ({n}).
 Put back as {s}. The old one is in the backup.	{s}(으)로 복원됐어요. 기존 파일은 백업에 있어요.
 Put back as {s}.	{s}(으)로 복원됐어요.
-No other Pocket is paired yet. Pair them on the Pockets themselves: Settings › Connections › Pocket Sync › Pair a Pocket.	페어링된 다른 Pocket이 없어요. 각 Pocket에서 페어링하세요: 설정 › 연결 › Pocket Sync › Pocket 페어링.
-Pocket Sync is off. It keeps the saves of your Pockets in step. Turn it on at the Pocket: Settings › Connections › Pocket Sync.	Pocket Sync가 꺼져 있어요. 여러 Pocket의 세이브를 같게 유지해 줘요. Pocket에서 켜세요: 설정 › 연결 › Pocket Sync.
+No other Pocket is paired yet. Pair them on the Pockets themselves: Settings › System › Pocket Sync › Pair a Pocket.	페어링된 다른 Pocket이 없어요. 각 Pocket에서 페어링하세요: 설정 › 시스템 › Pocket Sync › Pocket 페어링.
+Pocket Sync is off. It keeps the saves of your Pockets in step. Turn it on at the Pocket: Settings › System › Pocket Sync.	Pocket Sync가 꺼져 있어요. 여러 Pocket의 세이브를 같게 유지해 줘요. Pocket에서 켜세요: 설정 › 시스템 › Pocket Sync.
 Pocket Sync is off on this Pocket. This is how things stood when it was last on.	이 Pocket에서 Pocket Sync가 꺼져 있어요. 마지막으로 켜져 있었을 때의 상태예요.
 Played on two Pockets before they synced. Choose the one to keep on the Pocket: open the game there.	동기화 전에 두 Pocket에서 플레이했어요. Pocket에서 게임을 열어 남길 세이브를 선택하세요.
 Came from {s}	{s}에서 받음
@@ -5868,7 +5877,7 @@ A game is running	게임 실행 중
 The web companion waits until it ends, so the game has the Pocket to itself. This page carries on by itself.	게임이 Pocket을 온전히 쓸 수 있도록 웹 컴패니언은 끝날 때까지 기다려요. 끝나면 이 페이지가 자동으로 이어져요.
 Pairing…	페어링 중…
 Pair this browser	이 브라우저 페어링
-On the Pocket, open Settings › System › Advanced › Web companion › Pair a browser, and type the six digits it shows.	Pocket에서 설정 › 시스템 › 고급 › 웹 컴패니언 › 브라우저 페어링을 열고 표시되는 6자리 숫자를 입력하세요.
+On the Pocket, open Settings › Connections › Web companion › Pair a browser, and type the six digits it shows.	Pocket에서 설정 › 연결 › 웹 컴패니언 › 브라우저 페어링을 열고 표시되는 6자리 숫자를 입력하세요.
 Your own devices on Tailscale open the companion without a code, unless that is switched off on the Pocket.	Pocket에서 꺼 두지 않았다면 Tailscale의 내 기기는 코드 없이 웹 컴패니언을 열 수 있어요.
 Forget this browser? You will need a new code from the Pocket.	이 브라우저 연결을 삭제할까요? Pocket에서 새 코드를 받아야 해요.
 Search all games	모든 게임 검색
@@ -6205,9 +6214,9 @@ ADB access is already granted.	ADB 권한이 이미 부여되었습니다.
 Your handheld	내 휴대용 기기
 Make pocket-ui part of your handheld.	pocket-ui를 기기의 일부로 만들어 보세요.
 Start on the shelf	선반에서 시작
-pocket-ui becomes your Home app: your handheld starts on the shelf, and Home in a game opens its pause menu. Android asks first.	pocket-ui가 홈 앱이 돼요. 기기를 켜면 선반에서 시작하고, 게임 중 Home을 누르면 일시정지 메뉴가 열려요. Android가 먼저 물어봐요.
-More any time in Settings › System › Advanced › Android extras: fewer pop-ups, and a pause menu in other emulator apps.	더 많은 기능은 언제든 설정 › 시스템 › 고급 › Android 추가 기능에서: 팝업 줄이기, 다른 에뮬레이터 앱의 일시정지 메뉴.
-Got a second Pocket? Settings › Connections › Pocket Sync keeps your saves the same on both.	Pocket이 하나 더 있나요? 설정 › 연결 › Pocket Sync가 두 기기의 세이브를 똑같이 맞춰 줘요.
+pocket-ui becomes your Home app: your handheld starts on the shelf, and Home brings you back here. Android asks first.	pocket-ui가 홈 앱이 돼요. 기기를 켜면 선반에서 시작하고, Home을 누르면 여기로 돌아와요. Android가 먼저 물어봐요.
+More any time in Settings › System › Android extras: fewer pop-ups, and a pause menu in other emulator apps.	더 많은 기능은 언제든 설정 › 시스템 › Android 추가 기능에서: 팝업 줄이기, 다른 에뮬레이터 앱의 일시정지 메뉴.
+Got a second Pocket? Settings › System › Pocket Sync keeps your saves the same on both.	Pocket이 하나 더 있나요? 설정 › 시스템 › Pocket Sync가 두 기기의 세이브를 똑같이 맞춰 줘요.
 
 
 
@@ -6295,8 +6304,8 @@ After bursting in as the rival boss of Super Mario Land 2 in 1992, Nintendo's gr
 Designed by Shigefumi Hino for Super Mario World in 1990, Mario's friendly dinosaur buddy quickly stepped into his own series with the puzzle game Yoshi on NES and Game Boy in 1991. Flutter-jumping, swallowing enemies and aiming colourful eggs give his adventures a joyful, tactile rhythm. Super Mario World 2: Yoshi's Island on Super Nintendo in 1995 made Yoshi the true star protecting Baby Mario.	1990년 히노 시게후미가 슈퍼 마리오 월드를 위해 디자인한 마리오의 다정한 공룡 친구는 1991년 NES와 게임보이용 퍼즐 게임 요시로 곧장 자신만의 시리즈를 갖게 되었다. 버둥버둥 점프, 적 삼키기, 알록달록한 알 던지기가 그의 모험에 즐겁고 손맛 나는 리듬을 더한다. 1995년 슈퍼 닌텐도의 슈퍼 마리오 요시 아일랜드는 아기 마리오를 지키는 요시를 진정한 주인공으로 만들었다.
 Nihon Falcom began Ys on Japan's NEC PC-8801 in 1987, charting the spirited travels of eager adventurer Adol Christin across ancient mysteries. Early entries stood out for brisk bump combat, letting players ram foes off-centre with effortless speed instead of mashing buttons. Rousing soundtracks by Yuzo Koshiro, Mieko Ishikawa and Hideya Nagata made music the lasting soul of the series.	니혼 팔콤은 1987년 일본 NEC PC-8801로 이스를 시작하며, 열정 넘치는 모험가 아돌 크리스틴이 고대의 수수께끼를 따라 떠나는 활기찬 여정을 그렸다. 초기 작품은 경쾌한 몸통 박치기 전투로 돋보였는데, 버튼을 연타하는 대신 적에게 살짝 비껴 부딪히는 것만으로 힘들이지 않고 빠르게 쓰러뜨릴 수 있었다. 코시로 유조, 이시카와 미에코, 나가타 히데야의 가슴 벅찬 사운드트랙은 음악을 시리즈의 영원한 영혼으로 만들었다.
 Home app	홈 앱
-On: your handheld starts on the shelf, and Home in a game brings its pause menu. Android asks once.	켜기: 기기가 선반에서 시작하고, 게임 중 Home을 누르면 일시정지 메뉴가 열려요. Android가 한 번 물어봐요.
-pocket-ui on a second device? Settings › Connections › Pocket Sync keeps your saves the same on both.	다른 기기에도 pocket-ui가 있나요? 설정 › 연결 › Pocket Sync가 두 기기의 세이브를 똑같이 맞춰 줘요.
+On: your handheld starts on the shelf, and Home brings you back here. Android asks once.	켜기: 기기가 선반에서 시작하고, Home을 누르면 여기로 돌아와요. Android가 한 번 물어봐요.
+pocket-ui on a second device? Settings › System › Pocket Sync keeps your saves the same on both.	다른 기기에도 pocket-ui가 있나요? 설정 › 시스템 › Pocket Sync가 두 기기의 세이브를 똑같이 맞춰 줘요.
 Up next: your games and your handheld, then pick a look.	다음: 내 게임과 내 휴대용 기기, 그다음 스타일을 골라요.
 # ScreenScraper downloads (src/screenscraper.rs: a run's end and the credit line)
 Data and media: ScreenScraper.fr (CC BY-NC-SA 4.0)	데이터 및 이미지: ScreenScraper.fr (CC BY-NC-SA 4.0)
@@ -6481,6 +6490,7 @@ The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs 
 Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	이 게임의 다른 저장된 순간은 {s}용이에요. 불러오려면 실행 방식에서 선택하세요. 게임 내 세이브는 공유돼요.
 Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	이 게임의 다른 저장된 순간은 다른 에뮬레이터용이에요. 불러오려면 실행 방식에서 그 에뮬레이터를 선택하세요. 게임 내 세이브는 공유돼요.
 pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	armGBA를 쓰는 pocket-ui 자체 호스트예요. 멈춘 곳에서 계속하기, 저장 슬롯 8개, 옵션, 업적을 지원해요. 저장된 순간은 만든 에뮬레이터에 묶여 있고, 게임 내 세이브는 공유돼요.
+pocket-ui's own player with GBA DS: shows game maps and status on the second screen on dual-screen handhelds. Saved moments stay with the emulator that made them; in-game saves are shared.	GBA DS를 쓰는 pocket-ui 자체 플레이어예요. 듀얼 스크린 휴대기에서는 두 번째 화면에 게임 지도와 상태를 표시해요. 저장된 순간은 만든 에뮬레이터에 묶여 있고, 게임 내 세이브는 공유돼요.
 # --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
 armGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	armGBA는 pocket-ui 플레이어에서 Game Boy Advance를 실행하고, Game Boy에서도 고를 수 있어요. 저장된 순간은 각 에뮬레이터에 묶여 있고, 게임 내 세이브는 공유돼요.
 # --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
@@ -6716,15 +6726,15 @@ Could not save: is the storage full?	저장하지 못했습니다: 저장 공간
 Stays in its folder. Storage brings it back	폴더에 그대로 있어요. 저장 공간에서 다시 표시할 수 있어요
 # --- Settings 0.9: System › Advanced and Quick settings Night light
 Advanced	고급
-Network services, overlays, hardware tools and extra options.	네트워크 서비스, 오버레이, 하드웨어 도구 및 추가 옵션.
-Boot screens, shelf space, RomM, Android extras and background running.	부팅 화면, 선반 공간, RomM, Android 추가 기능 및 백그라운드 실행.
+Overlays, hardware tools and extra options.	오버레이, 하드웨어 도구 및 추가 옵션.
+Boot screens, shelf space, RomM and background running.	부팅 화면, 선반 공간, RomM 및 백그라운드 실행.
 Off: normal screen colours. Press A or Left/Right for On or Scheduled.	꺼짐: 기본 화면 색상. A 또는 좌/우로 켜짐·예약 전환.
 On: warmer, low-blue tint in menus and games. Strength: Settings › Screen & sound › Night light.	켜짐: 메뉴와 게임에서 따뜻한 저블루라이트 화면. 강도: 설정 › 화면 및 소리 › 야간 모드.
 Scheduled: warmer colours each evening. Hours and strength: Settings › Screen & sound › Night light.	예약: 매일 저녁 자동으로 따뜻한 화면. 시간과 강도: 설정 › 화면 및 소리 › 야간 모드.
 Full​	전체
 On: warmer, low-blue tint in menus and pocket-core games. Strength: Settings › Screen & sound › Night light.	켜짐: 메뉴와 pocket-core 게임에서 따뜻한 저블루라이트 화면. 강도: 설정 › 화면 및 소리 › 야간 모드.
 Couldn't save Night light.	야간 모드를 저장하지 못했습니다.
-Boot screens, shelf space, RomM and Android extras.	부팅 화면, 선반 공간, RomM 및 Android 추가 기능.
+Boot screens, shelf space and RomM.	부팅 화면, 선반 공간 및 RomM.
 Screen colour, controllers, boot screens, shelf space and RomM.	화면 색감, 컨트롤러, 부팅 화면, 선반 공간 및 RomM.
 Sleep is off for testing.	테스트를 위해 절전이 꺼져 있습니다.
 Your year on pocket-ui	pocket-ui에서 보낸 한 해
@@ -6758,8 +6768,10 @@ Set each light's colour, effect and brightness on its own under Custom LEDs.	LED
 The essential buttons at a glance, on one page.	핵심 버튼을 한 페이지에서 한눈에 봅니다.
 Quick settings on the shelf; pause menu in a game.	선반에서는 빠른 설정, 게임 중에는 일시정지 메뉴를 엽니다.
 Quick settings on the shelf; pause menu in a game (Back too).	선반에서는 빠른 설정, 게임 중에는 일시정지 메뉴(뒤로도 가능).
+Quick settings on Home; back in menus; pause menu in a game.	홈에서는 빠른 설정, 메뉴에서는 뒤로 가기, 게임 중에는 일시정지 메뉴.
 Pause a game, or open quick settings on the shelf.	게임을 일시정지하거나 선반에서 빠른 설정을 엽니다.
 Pause a game, or open quick settings on the shelf. Back pauses too.	게임을 일시정지하거나 선반에서 빠른 설정을 엽니다. 뒤로 버튼으로도 일시정지됩니다.
+Open quick settings on Home, or pause a game.	홈에서 빠른 설정을 열거나 게임을 일시정지합니다.
 Quick-save (R1) and quick-load (L1) in a game.	게임 중 빠른 저장(R1) 및 빠른 불러오기(L1).
 Change brightness on the shelf and in a game.	선반과 게임 중에서 화면 밝기를 조절합니다.
 Search your games. Hold it for Recent games.	게임을 검색합니다. 길게 누르면 최근 게임.
@@ -6827,7 +6839,7 @@ The console the game ran on, all around the game, with its name.	게임이 돌�
 The game as big as it gets; the console's colours and name fill the edges.	게임을 최대한 크게 보여 주고, 가장자리는 콘솔 색과 이름으로 채워요.
 Frames that look like your console	콘솔을 닮은 프레임
 Options › Picture › Screen frame	옵션 › 화면 › 화면 프레임
-Pick Console or Picture first under Screen frame.	화면 프레임에서 콘솔이나 화면 우선을 고르세요.
+Pick Console under Screen frame.	화면 프레임에서 콘솔을 고르세요.
 Start with the standard look	기본 모양으로 시작
 Switch from Easy to the Shelf look and start. Everything else stays as it is.	간편에서 선반 모양으로 바꾸고 시작해요. 나머지는 그대로예요.
 Couldn't change the look: {s}	모양을 바꿀 수 없어요: {s}
@@ -6839,3 +6851,213 @@ SELECT now opens Search	이제 SELECT로 검색이 열려요
 Press SELECT on any shelf to find a game by name. Hold it for Recent games.	어느 선반에서든 SELECT를 누르면 이름으로 게임을 찾을 수 있어요. 길게 누르면 최근 게임이에요.
 SELECT on any shelf	어느 선반에서든 SELECT
 Search your games, with a press or a hold.	짧게 누르든 길게 누르든 게임을 검색해요.
+# --- Bluetooth: Low latency per headphone
+Low latency	저지연
+On: quicker sound for games. Off: best quality for music.	켜짐: 게임 소리가 더 빨라요. 꺼짐: 음악 음질이 가장 좋아요.
+{s} now uses {s2}.	{s}: 이제 {s2} 코덱을 써요.
+{s} already uses its quickest codec ({s2}).	{s}: 이미 가장 빠른 코덱({s2})을 쓰고 있어요.
+{s} already uses {s2}.	{s}: 이미 {s2} 코덱을 쓰고 있어요.
+Saved. It takes effect the next time {s} connects.	저장했어요. {s}을(를) 다음에 연결할 때 적용돼요.
+On uses the quickest codec your headphones have: aptX Low Latency, aptX or SBC. Off lets them use their best codec for music, such as LDAC or AAC. Your choice is kept for each device.	켜짐은 헤드폰의 가장 빠른 코덱(aptX Low Latency, aptX, SBC)을 써요. 꺼짐은 LDAC나 AAC 같은 음악용 최고 코덱을 써요. 선택은 기기마다 저장돼요.
+The sound did not switch. Disconnect the device, then connect it again.	소리를 바꾸지 못했어요. 기기 연결을 끊었다가 다시 연결하세요.
+Manual & notes	설명서 및 메모
+Notes	메모
+Guide	공략 가이드
+Read a manual, guide or write a note.	설명서나 공략 가이드를 읽거나 메모를 적습니다.
+Manual, guide and your note.	설명서, 공략 가이드와 내 메모.
+Game manual and your note.	게임 설명서와 내 메모.
+Read the game manual or write a note.	게임 설명서를 읽거나 메모를 적습니다.
+Game guide and your note.	공략 가이드와 내 메모.
+Read the game guide or write a note.	공략 가이드를 읽거나 메모를 적습니다.
+Read or edit your game note.	게임 메모를 읽거나 수정합니다.
+That file is empty.	파일이 비어 있습니다.
+That guide is too large.	공략 파일이 너무 큽니다.
+That does not look like a text guide.	텍스트 공략 파일이 아닌 것 같습니다.
+That file is not a PDF.	PDF 파일이 아닙니다.
+This PDF cannot be read here.	이 PDF는 여기에서 읽을 수 없습니다.
+This PDF has no scanned pages that can be shown here.	이 PDF에는 여기에서 표시할 스캔 페이지가 없습니다.
+Could not save the guide on the Pocket.	Pocket에 공략을 저장하지 못했습니다.
+Game note	게임 메모
+Next guide	다음 가이드
+No note yet. Press A to write one.	아직 메모가 없습니다. A를 눌러 작성하세요.
+Write note	메모 작성
+Edit note	메모 편집
+Open on your phone	휴대폰에서 열기
+Scan to read the manual, upload a guide or type notes on your phone.	스캔하면 휴대폰에서 설명서 보기, 가이드 업로드, 메모 입력을 할 수 있습니다.
+Add a guide	가이드 추가
+Could not load that guide.	가이드를 불러오지 못했습니다.
+Drop a .txt, .md or scanned .pdf guide here to read it on your Pocket and phone.	.txt, .md 또는 스캔된 .pdf 가이드를 올리면 Pocket과 휴대폰에서 읽을 수 있습니다.
+Game table	게임 테이블
+Guide uploaded	가이드를 업로드했습니다
+Last played	최근 플레이
+Page {n} of {m}	{n} / {m}페이지
+Save note	메모 저장
+Start a game on your Pocket to see its manual, guides and notes here.	Pocket에서 게임을 실행하면 여기에서 설명서, 가이드, 메모를 볼 수 있습니다.
+Upload guide (.txt, .md, .pdf)	가이드 업로드 (.txt, .md, .pdf)
+Write a password, boss tip or next goal…	비밀번호, 보스 공략 또는 다음 목표를 적어 보세요…
+Preparing the manual…	설명서를 준비하는 중…
+This manual is too large for the Pocket (max 16 MB).	이 설명서는 Pocket에 너무 큽니다(최대 16 MB).
+This guide is too large for the Pocket (max 1 MB).	이 공략은 Pocket에 너무 큽니다(최대 1 MB).
+Could not read this guide.	이 공략을 읽을 수 없습니다.
+Original (unpatched)	원본 (패치 없음)
+Separate saves	별도 세이브
+IPS · Separate saves	IPS · 별도 세이브
+BPS · Separate saves	BPS · 별도 세이브
+UPS · Separate saves	UPS · 별도 세이브
+Patch: {s}	패치: {s}
+Fan Edition	팬 에디션
+Use	사용
+Could not save the patch choice.	패치 선택을 저장하지 못했습니다.
+This file is damaged or not a valid patch.	이 파일이 손상되었거나 올바른 패치가 아닙니다.
+Checking patch…	패치 확인 중…
+Choose an .ips, .bps or .ups patch file.	.ips, .bps 또는 .ups 패치 파일을 선택하세요.
+Patch ready for {s}	{s} 패치가 준비되었습니다
+Add a game first before uploading a patch.	패치를 올리기 전에 먼저 게임을 추가하세요.
+Choose a console	콘솔 선택
+Choose a game	게임 선택
+Install patch	패치 설치
+Choose another game	다른 게임 선택
+Matched game: {s} ({s2})	일치하는 게임: {s} ({s2})
+Multiple matching games found. Pick one:	일치하는 게임이 여러 개 있습니다. 하나를 선택하세요:
+No matching ROM found by checksum. Pick its console and game below.	체크섬이 일치하는 ROM을 찾지 못했습니다. 아래에서 콘솔과 게임을 선택하세요.
+Pick the console and game for this patch.	이 패치를 적용할 콘솔과 게임을 선택하세요.
+Patches & fan translations	패치 및 팬 번역
+Drop an .ips, .bps or .ups patch. BPS and UPS files match their game automatically by checksum. Each patch keeps its own saves and states.	.ips, .bps 또는 .ups 패치를 놓으세요. BPS와 UPS 파일은 체크섬으로 해당 게임을 자동으로 찾습니다. 패치마다 세이브와 상태가 따로 저장됩니다.
+Drop patch files here	패치 파일을 여기에 놓으세요
+{s} didn't start on pocket-core. Games with soft patches stay on pocket-core so your patch saves stay separate. Check the patch or switch to Original on the game card.	{s}이(가) pocket-core에서 시작되지 않았어요. 소프트 패치가 있는 게임은 패치 세이브를 분리하기 위해 pocket-core로 유지됩니다. 패치를 확인하거나 게임 카드에서 오리지널로 전환하세요.
+
+# ScreenScraper status card & Cabinet TV played-game option
+Played games on TV	플레이한 게임 TV 표시
+For games you already played, show where you left off or the same Playing view as unplayed games.	이미 플레이한 게임은 멈춘 지점을 보여 주거나 플레이하지 않은 게임과 같은 플레이 화면을 보여 줘요.
+Where you left off	멈춘 지점
+ScreenScraper · Offline	ScreenScraper · 오프라인
+ScreenScraper · Off	ScreenScraper · 꺼짐
+Switched off.	꺼져 있어요.
+ScreenScraper · Paused	ScreenScraper · 일시 중지됨
+Guest	게스트
+ScreenScraper · Signed in as {s}	ScreenScraper · {s} 로그인됨
+ScreenScraper · Guest	ScreenScraper · 게스트
+Ready to fetch real spines, labels and box art.	실제 책등, 라벨 및 표지 이미지를 받을 준비가 됐어요.
+Found {n}	{n}개 찾음
+Today: {n} of {m}	오늘: {n} / {m}
+Copy saves from a separate saves folder next to your games. Originals stay untouched.	별도의 세이브 폴더에서 게임 옆으로 세이브를 복사합니다. 원본은 그대로 유지됩니다.
+Copied 1 save. Originals stayed untouched.	세이브 1개를 복사했습니다. 원본은 그대로 유지됩니다.
+Copied {n} saves. Originals stayed untouched.	세이브 {n}개를 복사했습니다. 원본은 그대로 유지됩니다.
+Could not copy saves from the card. Check free space.	카드에서 세이브를 복사할 수 없습니다. 남은 공간을 확인하세요.
+All card saves are already next to your games.	카드의 모든 세이브가 이미 게임 옆에 있습니다.
+No extra saves found on the card.	카드에서 추가 세이브를 찾지 못했습니다.
+Downloading	다운로드 중
+Download · {t}	다운로드 · {t}
+Downloading {t}	{t} 다운로드 중
+Download from RomM · {s}	RomM에서 다운로드 · {s}
+Download from RomM	RomM에서 다운로드
+Syncing with RomM…	RomM과 동기화 중…
+A save is waiting to go to RomM	RomM에 보낼 세이브가 기다리고 있어요
+Sync this game's save with RomM	이 게임의 세이브를 RomM과 동기화해요
+Already on this Pocket · {s}	이미 이 Pocket에 있어요 · {s}
+Downloading from RomM · {s}	RomM에서 다운로드 중 · {s}
+Save sync isn't available for this game.	이 게임은 세이브 동기화를 지원하지 않아요.
+All games on this shelf are already on this Pocket.	이 선반의 모든 게임이 이미 이 Pocket에 있어요.
+Free up space on this Pocket, then try again.	이 Pocket의 공간을 비운 뒤 다시 시도해 주세요.
+Games download into their console folders without starting.	게임이 실행되지 않고 콘솔 폴더에 다운로드돼요.
+The download keeps going while you browse and pauses while you play.	선반을 둘러보는 동안 다운로드가 계속되고, 플레이 중에는 일시 정지돼요.
+Stops after the current piece. Already downloaded games stay.	현재 구간이 끝나면 멈춰요. 이미 받은 게임은 그대로 남아요.
+Downloaded games stay on this Pocket and play offline.	다운로드한 게임은 이 Pocket에 남아 오프라인으로 즐길 수 있어요.
+Download game	게임 다운로드
+Download all games	모든 게임 다운로드
+Keep browsing	계속 둘러보기
+Stop download	다운로드 중지
+Download complete	다운로드 완료
+Download stopped	다운로드 중지됨
+Download finished	다운로드 종료
+Starting download	다운로드 시작 중
+This file doesn't match RomM's game.	이 파일은 RomM의 게임과 일치하지 않아요.
+Download this shelf	이 선반 다운로드
+A RomM download is running. Press A to view progress or stop it.	RomM 다운로드가 진행 중이에요. A를 눌러 진행 상황을 보거나 중지하세요.
+Download every RomM game on this shelf without starting them.	이 선반의 모든 RomM 게임을 실행하지 않고 다운로드해요.
+Stopping download	다운로드 중지 중
+RomM downloading	RomM 다운로드 중
+RomM {n}%	RomM {n}%
+RomM {n} / {m}	RomM {n} / {m}
+Waiting in download queue. Press A to skip this game	다운로드 대기 중이에요. A로 이 게임 건너뛰기
+Asking RomM. Press A to skip this game	RomM에 요청 중이에요. A로 이 게임 건너뛰기
+{s} / {s2} · Press A to skip this game	{s} / {s2} · A로 이 게임 건너뛰기
+Asking RomM. Press A to stop	RomM에 요청 중이에요. A로 중지
+{s} / {s2} · Press A to stop	{s} / {s2} · A로 중지
+Downloaded from RomM · {s}	RomM에서 받았어요 · {s}
+Download stopped · {s}	다운로드 중지됨 · {s}
+Download paused for your game. It goes on after the game.	게임하는 동안 다운로드를 일시 정지했어요. 게임이 끝나면 계속돼요.
+RomM download goes on · {s}	RomM 다운로드를 계속해요 · {s}
+Couldn't download from RomM · {s}	RomM에서 다운로드하지 못했어요 · {s}
+Download stopped.	다운로드가 중지되었어요.
+Download stopped. 1 game downloaded.	다운로드가 중지되었어요. 게임 1개를 받았어요.
+Download stopped. {n} games downloaded.	다운로드가 중지되었어요. 게임 {n}개를 받았어요.
+1 game downloaded. {t}	게임 1개를 받았어요. {t}
+{n} games downloaded. {t}	게임 {n}개를 받았어요. {t}
+Downloaded {n} of {m} games. {k} failed.	{m}개 중 {n}개 게임을 받았어요. {k}개는 실패했어요.
+No games to download.	다운로드할 게임이 없어요.
+Downloaded 1 game from RomM.	RomM에서 게임 1개를 받았어요.
+Downloaded {n} games from RomM.	RomM에서 게임 {n}개를 받았어요.
+1 game not on this Pocket · {s}	이 Pocket에 없는 게임 1개 · {s}
+{n} games not on this Pocket · {s}	이 Pocket에 없는 게임 {n}개 · {s}
+1 game is already here and will be skipped.	게임 1개는 이미 있어서 건너뛰어요.
+{n} games are already here and will be skipped.	게임 {n}개는 이미 있어서 건너뛰어요.
+Not enough free space: needs {s} more.	여유 공간이 부족해요. {s} 더 필요해요.
+{s} free on this Pocket.	이 Pocket에 {s} 여유 공간이 있어요.
+Synced: Continue sent to RomM	동기화됨: 계속하기를 RomM에 보냈어요
+Synced: Continue from RomM	동기화됨: RomM에서 계속하기를 받았어요
+Synced: save sent to RomM	동기화됨: 세이브를 RomM에 보냈어요
+Synced: save and Continue sent	동기화됨: 세이브와 계속하기를 보냈어요
+Synced: save from RomM	동기화됨: RomM에서 세이브를 받았어요
+Synced: save and Continue from RomM	동기화됨: RomM에서 세이브와 계속하기를 받았어요
+Synced: kept yours, RomM's is in Older saves	동기화됨: 내 세이브를 유지했고 RomM 세이브는 이전 세이브에 보관했어요
+Synced: kept yours, RomM's is in the backup folder	동기화됨: 내 세이브를 유지했고 RomM 세이브는 백업 폴더에 보관했어요
+Synced: took RomM's save, yours is in Older saves	동기화됨: RomM 세이브를 가져왔고 내 세이브는 이전 세이브에 보관했어요
+Synced: took RomM's save, yours is in the backup folder	동기화됨: RomM 세이브를 가져왔고 내 세이브는 백업 폴더에 보관했어요
+Your Continue is newer. RomM's save is in Older saves.	내 계속하기가 더 최신이에요. RomM 세이브는 이전 세이브에 보관했어요.
+Your Continue is newer. RomM's save is in the backup folder.	내 계속하기가 더 최신이에요. RomM 세이브는 백업 폴더에 보관했어요.
+Couldn't sync saves. Your save here stays as it is.	세이브를 동기화하지 못했어요. 여기 있는 세이브는 그대로 유지돼요.
+Can't sync while a game is running.	게임이 실행 중일 때는 동기화할 수 없어요.
+Settings › Connections › Syncthing	설정 › 연결 › Syncthing
+Settings › Look › Cozy extras › Played games on TV	설정 › 보기 › 여유롭게 부가 기능 › 플레이한 게임 TV 표시
+console deck and DS bottom screen below	아래 화면에 콘솔과 카트리지, DS 하단 화면 표시
+Shows your game's console, box and cartridge below the shelf, and both screens in DS games.	선반 아래에 게임의 콘솔과 박스, 카트리지를 보여 주고 DS 게임에서는 두 화면을 모두 씁니다.
+choose what the cabinet TV shows for played games	플레이한 게임의 장식장 TV 화면 선택
+Choose whether the cabinet TV shows where you left off or a gameplay preview.	장식장 TV에 멈춘 지점을 보여 줄지 게임 플레이 미리보기를 보여 줄지 고릅니다.
+The lower screen stays dark.	아래 화면이 어둡게 유지됩니다.
+Shows the game's console and cartridge below, and both DS screens.	아래에 콘솔과 카트리지를 보여 주고 DS 두 화면을 씁니다.
+Shows your saved screenshot on the cabinet TV.	저장된 스크린샷을 장식장 TV에 보여 줍니다.
+Shows gameplay previews on the cabinet TV, like unplayed games.	안 해 본 게임처럼 장식장 TV에 게임 플레이 미리보기를 보여 줍니다.
+Game Table	게임 테이블
+Read manuals, guides and notes in HOME › Manual & notes.	HOME › 설명서 및 메모에서 설명서, 공략, 메모를 읽습니다.
+Pause menu (HOME) › Manual & notes	일시정지 메뉴 (HOME) › 설명서 및 메모
+ROM hacks & patches	ROM 핵 및 패치
+Switch .ips, .bps and .ups patches per game, with own saves.	게임별로 .ips, .bps, .ups 패치를 바꾸며 별도 세이브를 씁니다.
+Game card › Details › Patch	게임 카드 › 세부 정보 › 패치
+RomM shelf downloads & save sync	RomM 선반 일괄 다운로드 및 세이브 동기화
+Download a whole shelf quietly and sync saves per game.	선반 전체를 백그라운드에서 받고 게임별로 세이브를 동기화합니다.
+Quick settings › Download this shelf, or Game card › Sync saves	빠른 설정 › 이 선반 다운로드 또는 게임 카드 › 세이브 동기화
+Ten new console colours	새 콘솔 색상 10종
+New GBA SP, N64 and GameCube colours, plus SNES US art.	GBA SP, N64, GameCube 새 색상과 북미 SNES 등의 콘솔 아트를 추가했습니다.
+X on a console › Left / Right	콘솔에서 X › 왼쪽 / 오른쪽
+Import saves from your card	카드에서 세이브 가져오기
+Copy saves/<system>/ folders next to your games in one press.	한 번의 입력으로 saves/<system>/ 폴더를 게임 옆으로 복사합니다.
+Sharper small screens & polished frames	더 선명한 작은 화면과 다듬어진 프레임
+Cleaner Console frames, crisp text on 640x480 and smoother 2000s room walls.	깔끔한 콘솔 프레임, 640x480의 선명한 글꼴, 부드러운 2000년대 벽면.
+12h 40m · 3 saves	12시간 40분 · 세이브 3개
+CONTROLS & MAP	조작 및 지도
+Page 4 / 24	페이지 4 / 24
+Boss is weak to ice.	보스는 얼음 속성에 약함.
+Hidden key behind the	3스테이지 폭포 뒤에
+waterfall in stage 3.	숨겨진 열쇠가 있음.
+Read & type	폰으로 읽고 쓰기
+on your phone	휴대폰에서
+Nintendo DS games play in WatermelonDS, which isn't installed. Get it from github.com/SapphireRhodonite/WatermelonDS (Releases), then start the game again.	Nintendo DS 게임은 WatermelonDS에서 실행되지만 설치되어 있지 않습니다. github.com/SapphireRhodonite/WatermelonDS (Releases)에서 받아 게임을 다시 시작하세요.
+Bright LCD texture and fine pixel grid, sharp at any scale.	밝은 LCD 질감과 미세한 픽셀 격자, 어떤 배율에서도 선명해요.
+Bright LCD texture and fine pixel grid, in the GBA screen's colours.	밝은 LCD 질감과 미세한 픽셀 격자에 GBA 화면 색감을 적용해요.
+Bright LCD micro-texture with a fine pixel grid, sharp at any scale.	미세한 픽셀 격자가 있는 밝은 LCD 질감, 어떤 배율에서도 선명해요.
+SimpleTex, GBA colours	SimpleTex, GBA 색감
+A bright matte LCD micro-texture with a fine pixel grid that keeps full brightness at any scale. It adds to the picture rather than taking away.	어떤 배율에서도 밝기를 그대로 유지하는 밝은 무광 LCD 미세 질감과 고운 픽셀 격자예요. 화면에서 덜어내지 않고 질감을 더해 줘요.
+Bright Trinitron CRT look with adaptive scanlines, fine RGB grille and crisp glow.	밝기에 반응하는 스캔라인, 미세한 RGB 애퍼처 그릴, 또렷한 발광이 어우러진 밝은 Trinitron CRT 화면이에요.
+Bright flat CRT with adaptive scanlines, fine RGB aperture grille and subtle phosphor glow.	적응형 스캔라인, 미세한 RGB 애퍼처 그릴, 은은한 형광체 번짐이 있는 밝은 평면 CRT예요.
+A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertical RGB aperture grille and a subtle horizontal phosphor glow, mixed in linear light. It looks like a studio CRT monitor, not like the console's own pixels.	밝기에 따라 변하는 스캔라인, 미세한 세로 RGB 애퍼처 그릴, 은은한 가로 형광체 발광을 선형 광원으로 혼합한 평면 Sony Trinitron CRT 화면이에요. 콘솔 원본 픽셀이 아닌 스튜디오 CRT 모니터처럼 보여요.

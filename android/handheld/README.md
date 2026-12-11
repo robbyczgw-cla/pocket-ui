@@ -26,12 +26,14 @@ view (`PocketActivity`, `libpocket_android.so`) was removed after 0.9.
   RetroAchievements: the sign-in file and the tallies folder are the app's (`account::share_in`, `share_account`), the pages
   reach the server through Android's HTTPS (`achievements::http::system`). QA builds only: `--features ra-replay` answers
   RetroAchievements from the device (`android/player/src/ra_replay.rs`), as in the player.
+- A dual-screen handheld's second display shows the console deck in a Presentation (`app_android_second.rs`,
+  `SecondDisplay.java`, docs/ANDROID-DUAL-SCREEN.md).
 - Linux-only settings pages and quick settings rows are hidden (`device::ANDROID_HIDES`); a category left empty is not
   listed. On Linux, `POCKETUI_ANDROID_PROFILE=1` shows the same profile (tests/nav_explorer.rs walks it).
 - Android owns sleep: the Linux idle timers are off (`sleep::Sleep::build`).
 - Type at the Brick's millimetres, as pocket-ui OS: from the display Android describes (`PocketBase.displayDensity`, read at the
   start and on every configuration change; `type_scale::set_android_display`, docs/DESIGN.md "Android's handheld view").
-- Pocket Sync (Settings → Connections → Pocket Sync, Pocket-to-Pocket sync): the saves are the player's `saves/<key>/`
+- Pocket Sync (Settings → System → Pocket Sync, Pocket-to-Pocket sync): the saves are the player's `saves/<key>/`
   (`pocket_sync_layout`, `pocket_sync::Layout::android`); its service listens only while this view is in front
   (`pocket_sync_background` in `android_suspended`). docs/SYNC-OWN.md "Where the saves are".
 

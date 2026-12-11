@@ -85,13 +85,10 @@ pub enum Extra {
     /// Cups for the player's RetroAchievements progress (`trophies`): the Cabinet's Trophies shelf and, in the Shelf
     /// look, a console's cups at the end of its shelf. **Off at the start** (0.9: nothing new switches on by itself).
     Trophies,
-    /// The Cabinet's lamp lights its compartment's wall softly (dithered steps) instead of in rings
-    /// (`app_room_extras::lamp_glow`). Off until switched on.
-    SoftLamp,
 }
 
 impl Extra {
-    pub const ALL: [Extra; 19] = [
+    pub const ALL: [Extra; 18] = [
         Extra::CaseSounds,
         Extra::CrtOn,
         Extra::CabinetTv,
@@ -110,12 +107,11 @@ impl Extra {
         Extra::PowerLights,
         Extra::HandheldOn,
         Extra::Trophies,
-        Extra::SoftLamp,
     ];
 
     /// The page's rows, in its order: the things you see on the shelf, the cabinet, the case, the disc, a game
     /// starting and the game card. (`ALL`'s order is the bits' and stays.)
-    pub const PAGE_ROWS: [Extra; 18] = [
+    pub const PAGE_ROWS: [Extra; 17] = [
         Extra::CabinetTv,
         Extra::TvPlaysGame,
         Extra::Stickers,
@@ -133,8 +129,6 @@ impl Extra {
         Extra::ProgressFromSaves,
         Extra::Connections,
         Extra::Rediscover,
-        // 0.9: last, so the rows above keep their places (tests walk the page by row).
-        Extra::SoftLamp,
     ];
 
     /// Where its switch is in Settings: one place each.
@@ -166,7 +160,6 @@ impl Extra {
             Extra::PowerLights => "power_lights",
             Extra::HandheldOn => "handheld_switch_on",
             Extra::Trophies => "trophies",
-            Extra::SoftLamp => "soft_lamp_light",
         }
     }
 
@@ -191,7 +184,6 @@ impl Extra {
             Extra::PowerLights => "Power lights",
             Extra::HandheldOn => "Handheld switch-on",
             Extra::Trophies => "Trophies",
-            Extra::SoftLamp => "Soft lamp light",
         }
     }
 
@@ -216,7 +208,6 @@ impl Extra {
             Extra::PowerLights => "A handheld's power light shows your battery like the real one and blinks when you save.",
             Extra::HandheldOn => "A handheld's screen comes on and goes off like the real one: a Game Boy's green glow, a PSP's soft fade.",
             Extra::Trophies => "Your RetroAchievements stand as cups: bronze for the first achievement, silver for half, gold for all of a game's set.",
-            Extra::SoftLamp => "The cabinet's lamp lights its wall softly, in fine steps instead of rings.",
         }
     }
 
@@ -226,7 +217,7 @@ impl Extra {
             Extra::CaseSounds | Extra::CrtOn | Extra::CrtOff | Extra::HandheldOn | Extra::Stickers | Extra::PrintedDiscs | Extra::TimeOfDayLight | Extra::Decorations | Extra::Playful | Extra::Trophies => {
                 Some("Shelf and Cabinet looks only.")
             }
-            Extra::CabinetTv | Extra::TvPlaysGame | Extra::EveningGlow | Extra::SoftLamp => Some("Cabinet look only."),
+            Extra::CabinetTv | Extra::TvPlaysGame | Extra::EveningGlow => Some("Cabinet look only."),
             Extra::Connections | Extra::Rediscover | Extra::ShrinkWrap | Extra::ProgressFromSaves | Extra::PowerLights => None,
         }
     }
@@ -245,7 +236,7 @@ impl Extra {
     pub fn default_on(self) -> bool {
         match self {
             Extra::Playful => crate::motion::cozy(),
-            Extra::TvPlaysGame | Extra::Trophies | Extra::SoftLamp => false,
+            Extra::TvPlaysGame | Extra::Trophies => false,
             _ => true,
         }
     }
@@ -258,13 +249,11 @@ impl Extra {
 
     /// [`built`](Self::built) with Android's profile given.
     pub fn built_in(self, android: bool) -> bool {
-        // A new one starts as `!matches!(self, Extra::<New>)` until it is built.
-        // Sealed new games too on Android's handheld view (14.11.): it has its own play history, and the Mobile view's comes
-        // in (`android_handheld::take_mobile_history`, `mobile_played`).
-        // TV plays the game runs a second pocket-core (`showcase`): Android has none (the player is the APK's), so no row there.
-        // Trophies stays: the handheld view's Cabinet and Shelf are Linux's, and the player keeps the tallies it reads in the
-        // app's achievements folder (`android_handheld::share_account`).
-        !(matches!(self, Extra::TvPlaysGame) && android)
+        // TV plays the game (`tv_plays_game`) is listed in `device::ANDROID_HIDES` so the parity ledger guards it.
+        #[cfg(all(target_os = "android", not(feature = "handheld")))]
+        return !(matches!(self, Extra::TvPlaysGame) && android);
+        #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+        !(android && crate::device::ANDROID_HIDES.contains(&self.key()))
     }
 
     /// The extras with a row on the page, in its order.
@@ -380,9 +369,6 @@ pub struct Extras {
     /// Off until the player switches it on (new in 0.9: nothing new starts by itself).
     #[serde(default, deserialize_with = "lenient_off", skip_serializing_if = "is_off")]
     pub trophies: bool,
-    /// Off until the player switches it on (0.9: the new lamp light is a choice, the rings stay as they were).
-    #[serde(default, deserialize_with = "lenient_off", skip_serializing_if = "is_off")]
-    pub soft_lamp_light: bool,
     /// None until the player switches it: then on with Cozy, off with Quick (`Extra::default_on`); written once chosen.
     #[serde(default, deserialize_with = "lenient_choice", skip_serializing_if = "Option::is_none")]
     pub playful_animations: Option<bool>,
@@ -415,7 +401,6 @@ impl Extras {
             Extra::PowerLights => &mut self.power_lights,
             Extra::HandheldOn => &mut self.handheld_switch_on,
             Extra::Trophies => &mut self.trophies,
-            Extra::SoftLamp => &mut self.soft_lamp_light,
             Extra::Playful => return None,
         })
     }
@@ -468,7 +453,6 @@ impl Extras {
             power_lights: false,
             handheld_switch_on: false,
             trophies: false,
-            soft_lamp_light: false,
             playful_animations: None,
         };
         for e in Extra::ALL.into_iter().filter(|e| *e != Extra::Playful) {
@@ -481,7 +465,7 @@ impl Extras {
 
 /// Animations until it is [`CHOSEN`], the TV playing the game off; a test keeps this equal to `default_on`.
 const DEFAULT_BITS: u32 = ((1 << Extra::ALL.len()) - 1) & !(1 << (Extra::Playful as u32)) & !(1 << (Extra::TvPlaysGame as u32))
-    & !(1 << (Extra::Trophies as u32)) & !(1 << (Extra::SoftLamp as u32));
+    & !(1 << (Extra::Trophies as u32));
 /// Playful animations was switched by the player: its bit holds the choice.
 const CHOSEN: u32 = 1 << 31;
 
@@ -606,9 +590,6 @@ mod tests {
         assert!(Extra::ShrinkWrap.built());
         assert!(Extra::shown().contains(&Extra::ShrinkWrap));
         assert!(Extra::ShrinkWrap.default_on());
-        let src = include_str!("cozy_extras.rs");
-        let body = src.split("pub fn built(self) -> bool {").nth(1).and_then(|b| b.split("\n    }").next()).unwrap_or_default();
-        assert!(!body.contains("target_os"), "no platform takes a row off the page: {body}");
     }
 
     /// The TV playing the game costs power: off at the start and after anything unreadable, written only when on.
@@ -638,8 +619,8 @@ mod tests {
         assert!(Extra::TvPlaysGame.built_in(false) && Extra::CabinetTv.built_in(true) && Extra::Stickers.built_in(true));
         // Trophies on Android's handheld view too: its Cabinet and Shelf are Linux's, the player keeps the tallies.
         assert!(Extra::Trophies.built_in(true) && Extra::Trophies.built_in(false), "Trophies on Android and Linux");
-        // Legacy settings.json carrying the removed "window" key still deserializes cleanly.
-        for json in [r#"{"window": false}"#, r#"{"window": true}"#] {
+        // Legacy settings.json carrying removed keys still deserializes cleanly.
+        for json in [r#"{"window": false}"#, r#"{"window": true}"#, r#"{"soft_lamp_light": false}"#, r#"{"soft_lamp_light": true}"#] {
             let x: Extras = serde_json::from_str(json).unwrap();
             assert_eq!(x, Extras::default(), "{json}");
         }

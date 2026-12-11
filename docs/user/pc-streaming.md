@@ -17,10 +17,10 @@ streaming app rather than an emulator, there's **no pause menu**, no save slots 
 
 ## Pair once
 
-Pair each gaming PC once under Settings → System → Advanced → **PC streaming**:
+Pair each gaming PC once under Settings → Connections → **PC streaming**:
 
 1. Make sure your PC is awake with Sunshine (or GeForce Experience) running.
-2. On your Pocket, open Settings → System → Advanced → **PC streaming** → **Pair a PC** → A. Leave the field blank and press
+2. On your Pocket, open Settings → Connections → **PC streaming** → **Pair a PC** → A. Leave the field blank and press
    **START** to auto-discover your PC on the network, or type its hostname/IP (such as `192.168.1.20`) and press START.
 3. A large four-digit **PIN** appears on screen. Enter it on your PC, in Sunshine's web UI (`https://localhost:47990`,
    **PIN** tab) or the GeForce Experience prompt.
@@ -47,8 +47,8 @@ Select **PC streaming** on Home and press **A**. You'll see *Looking for your PC
 your PC answers. If the PC is asleep, unpaired or unreachable, you return to Home within 12 seconds with a clear note.
 
 - **Default app:** Moonlight launches *Steam* by default. Launch another app once from
-  Settings → System → Advanced → PC streaming, or set `app = Desktop` (or any app name from your PC) in `/storage/.config/moonlight/moonlight.conf`.
-- **Host PC:** uses whichever PC is selected in Settings → System → Advanced → PC streaming (most recently paired by default),
+  Settings → Connections → PC streaming, or set `app = Desktop` (or any app name from your PC) in `/storage/.config/moonlight/moonlight.conf`.
+- **Host PC:** uses whichever PC is selected in Settings → Connections → PC streaming (most recently paired by default),
   auto-discovery, or `address = <PC address>` in `moonlight.conf`.
 - **Video settings:** `moonlight.conf` also sets resolution (1240 × 1080 on the Mini V2, updated each boot), frame rate
   (60), bitrate (15 Mbit/s) and codec (`h264`). Bump `bitrate` up on fast Wi-Fi for a crisper stream.
@@ -67,7 +67,7 @@ first.
 
 ## Away from home
 
-You can stream over the internet through a VPN. The easiest setup is Tailscale under Settings → System → Advanced → [Tailscale](remote.md) (ROCKNIX's wiki also covers WireGuard:
+You can stream over the internet through a VPN. The easiest setup is Tailscale under Settings → Connections → [Tailscale](remote.md) (ROCKNIX's wiki also covers WireGuard:
 [ROCKNIX: Moonlight](https://rocknix.org/systems/moonlight/)). Once connected, put your PC's VPN address under `address`
 in `moonlight.conf`.
 
@@ -77,6 +77,6 @@ in `moonlight.conf`.
 |---|---|
 | *Couldn't start the stream*, after 12 seconds | Your PC didn't answer: verify it's awake, Sunshine (or GeForce Experience) is running and both are on the same network, or set `address` in `moonlight.conf` |
 | *Couldn't start the stream*, at once | Moonlight isn't installed or failed to launch: check `/var/log/pocket-ui.log` for `pocket-ui: no PC answered the lookup` |
-| The PC asks for a PIN again | Pairing expired or reset: re-pair in Settings → System → Advanced → PC streaming |
+| The PC asks for a PIN again | Pairing expired or reset: re-pair in Settings → Connections → PC streaming |
 | *No PC answered* while pairing | PC is off, Sunshine isn't running or discovery is blocked: type the PC's IP address directly |
 | The stream stutters | Weak Wi-Fi signal or bitrate too high: lower `bitrate` in `moonlight.conf` |

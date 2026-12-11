@@ -82,7 +82,7 @@ __attribute__((constructor)) static void stall(void) {
     let source = Sources {
         root: p.join("root"), storage: p.join("storage"), battery: p.join("battery"),
         data_dir: p.to_path_buf(), live_log: p.join("live.log"), pocket_core: p.join("no-player"),
-        out_dir: p.join("reports"), card_dir: Some(p.join("TF2/reports")),
+        out_dir: p.join("reports"), card_dir: Some(p.join("TF2/reports")), pactl: None,
     };
     let entries = report::entries(&source, &[], 0, &Stamp::at(0));
     let (_, ui_log) = entries.iter().find(|(name, _)| name == "logs/pocket-ui.log").unwrap();

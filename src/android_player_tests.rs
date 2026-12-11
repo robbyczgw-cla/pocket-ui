@@ -1005,3 +1005,200 @@ fn file_source_rule_player_preferences_and_buttons() {
         assert!(!lines.is_empty() && lines.iter().all(|l| !l.trim().is_empty()), "{label}: unnamed controls");
     }
 }
+
+// ---- A DS game split over two displays (`ds_dual`) ---------------------------------------------------------------------
+
+/// A framebuffer of `w` x `h` made current in the compositor's context (the second display's surface stands in).
+#[cfg(test)]
+fn gl_second_target(w: i32, h: i32) {
+    use glow::HasContext;
+    let lib = unsafe { libloading::Library::new("libEGL.so.1").unwrap() };
+    let get: libloading::Symbol<unsafe extern "C" fn(*const std::ffi::c_char) -> *const std::ffi::c_void> = unsafe { lib.get(b"eglGetProcAddress").unwrap() };
+    let gl = unsafe { glow::Context::from_loader_function_cstr(|n| get(n.as_ptr())) };
+    unsafe {
+        let fbo = gl.create_framebuffer().unwrap();
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+        let color = gl.create_renderbuffer().unwrap();
+        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
+        gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, w, h);
+        gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(color));
+        assert_eq!(gl.check_framebuffer_status(glow::FRAMEBUFFER), glow::FRAMEBUFFER_COMPLETE);
+    }
+}
+
+/// What a pixel of a split DS frame is: the upper screen (green, its last row yellow), the lower one (blue, its first row
+/// red), or black.
+#[cfg(test)]
+fn ds_colour(p: &[u8]) -> &'static str {
+    let near = |c: [u8; 3]| p[..3].iter().zip(c).all(|(a, b)| a.abs_diff(b) <= 8);
+    if near([0, 0xc0, 0]) { "upper" } else if near([0xff, 0xff, 0]) { "upper edge" } else if near([0, 0, 0xc0]) { "lower" } else if near([0xff, 0, 0]) { "lower edge" } else if near([0, 0, 0]) { "black" } else { "other" }
+}
+
+/// The rows of a framebuffer read bottom row first, as (top-down row, what each pixel is) for the columns asked.
+#[cfg(test)]
+fn ds_rows(rgba: &[u8], (w, h): (i32, i32), columns: &[i32]) -> Vec<Vec<&'static str>> {
+    (0..h).map(|y| {
+        let row = (h - 1 - y) as usize * w as usize * 4;
+        columns.iter().map(|&x| ds_colour(&rgba[row + x as usize * 4..row + x as usize * 4 + 4])).collect()
+    }).collect()
+}
+
+/// A DS game on a dual-screen handheld: the upper display shows the DS's upper screen and nothing of the lower one, in the
+/// rectangle the picture has there; the lower display shows exactly the lower screen, as large as it fits, black around
+/// it: on the Retroid Pocket Duo's 1280x960 filled, on the AYN Thor's 1240x1080 with bands above and below. The screens'
+/// edge rows (yellow, red) show where the cut lies: on the edge of each display's picture, never on the other display.
+#[test]
+fn a_split_ds_game_shows_each_screen_on_its_own_display_and_nothing_of_the_other() {
+    use pocket_ui::ds_dual::Half;
+    let _lock = GL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (fw, fh) = (256u32, 384u32);
+    let px = (0..fh).flat_map(|y| (0..fw).map(move |_| match y { 191 => 0xffff00, 192 => 0xff0000, y if y < 191 => 0x00c000, _ => 0x0000c0 })).collect();
+    let image = pocket_ui::image::Image { w: fw, h: fh, px };
+    let (w, h) = (1920, 1080);
+    let Some((mut gfx, _context)) = gl_player(w, h) else { return };
+    gfx.frame_in_background(false);
+    // The upper display: the DS's upper screen where Picture places one DS screen (1440x1080, centred).
+    gfx.crop = Some(Half::Top);
+    let rect = pocket_ui::touch::Area { x: 240, y: 0, w: 1440, h: 1080 };
+    let overlay = vec![0u32; (w * h) as usize];
+    gfx.present(&overlay, (w, h), (0, 0, w, h), Some((&image, rect)), true, &[], None, ((w, h), (0, 0, w, h)));
+    let rows = ds_rows(&gl_read(w, h), (w, h), &[0, 239, 240, 960, 1679, 1680, 1919]);
+    // The DS row a display row shows (nearest texel); None where it sits on the line between two rows.
+    let ds_row = |y: i32, top: i32, height: i32| {
+        let at = (y - top) as f32 + 0.5;
+        let row = at * 192.0 / height as f32;
+        (row - row.round()).abs().gt(&0.02).then_some(row.floor() as i32)
+    };
+    for (y, row) in rows.iter().enumerate() {
+        let Some(ds) = ds_row(y as i32, 0, 1080) else { continue };
+        let picture = if ds == 191 { "upper edge" } else { "upper" };
+        assert_eq!(row, &vec!["black", "black", picture, picture, picture, "black", "black"], "upper display, row {y}");
+    }
+    // The lower displays: the DS's lower screen, its first row (red) at the top of its rectangle.
+    for (size, top, bottom) in [((1280, 960), 0, 960), ((1240, 1080), 75, 1005), ((960, 720), 0, 720)] {
+        gl_second_target(size.0, size.1);
+        gfx.draw_lower(size, Some(Half::Bottom));
+        let rows = ds_rows(&gl_read(size.0, size.1), size, &[0, size.0 / 2, size.0 - 1]);
+        for (y, row) in rows.iter().enumerate() {
+            let y = y as i32;
+            let want = if y < top || y >= bottom {
+                "black"
+            } else {
+                match ds_row(y, top, bottom - top) {
+                    Some(0) => "lower edge",
+                    Some(_) => "lower",
+                    None => continue,
+                }
+            };
+            assert_eq!(row, &vec![want; 3], "lower display {size:?}, row {y}");
+        }
+    }
+    // No split picture yet (the core still changing its layout): the second display is black, not a squeezed frame.
+    let side = pocket_ui::image::Image { w: 512, h: 192, px: vec![0x00c000; 512 * 192] };
+    gl_second_target(1280, 960);
+    gfx.crop = None;
+    gfx.present(&overlay, (w, h), (0, 0, w, h), Some((&side, rect)), true, &[], None, ((w, h), (0, 0, w, h)));
+    gfx.draw_lower((1280, 960), Some(Half::Bottom));
+    assert!(ds_rows(&gl_read(1280, 960), (1280, 960), &[0, 640, 1279]).iter().flatten().all(|&p| p == "black"));
+}
+
+/// Options › Picture preview + 1:1 loupe and Options › Zoom on a dual-screen handheld (DS and GBA DS):
+/// when the dual-screen split is active, placement uses the single active screen's shape (4:3 `1440x1080` for DS,
+/// 3:2 `1620x1080` for GBA DS on a 1920x1080 upper panel, never narrow 720x1080 / 810x1080 stacked), and
+/// `render_preview` + `preview::from_screen` paint only that active half so the 1:1 loupe sits cleanly in the centre
+/// of the active screen instead of straddling the top/bottom seam. Swapping screens flips the preview to the other half.
+#[test]
+fn dual_screen_picture_preview_and_loupe_show_only_the_active_screen_for_ds_and_gba_ds() {
+    use pocket_ui::ds_dual::{self, Half};
+    let dir = pocket_ui::testutil::TestDir::new("dual-preview-loupe");
+    let window = (1920i32, 1080i32);
+    let view = (0, 0, 1920, 1080);
+
+    // 1. Placement geometry (unconditional, runs even without EGL): exact single-screen aspect while split, stacked unsplit.
+    let cases: [(&str, &str, (u32, u32), f64, (i32, i32, i32, i32), (i32, i32, i32, i32)); 2] = [
+        ("nds", "melondsds", (256, 384), 256.0 / 384.0, (240, 0, 1440, 1080), (600, 0, 720, 1080)),
+        ("gba", "gba_ds", (480, 640), 480.0 / 640.0, (150, 0, 1620, 1080), (555, 0, 810, 1080)),
+    ];
+    for &(system, core, frame_sz, av_aspect, want_split, want_unsplit) in &cases {
+        let mut settings = picture::Settings::load(&dir, system, std::path::Path::new("game.rom"), Default::default());
+        settings.set_values(&[("scaling", "aspect".into()), ("frame", "none".into())]).unwrap();
+
+        let (native, aspect, crop) = ds_dual::main_screen_geometry(core, frame_sz, av_aspect, Some(Half::Top));
+        assert_eq!(crop, Some(Half::Top), "{core}");
+        let space = settings.place(window, view, window, native, aspect, false);
+        assert_eq!(
+            (space.game.x, space.game.y, space.game.w, space.game.h),
+            want_split,
+            "{core}: split preview must place the single screen at {want_split:?}"
+        );
+
+        let (native_full, aspect_full, crop_full) = ds_dual::main_screen_geometry(core, frame_sz, av_aspect, None);
+        assert_eq!(crop_full, None, "{core} unsplit");
+        let space_full = settings.place(window, view, window, native_full, aspect_full, false);
+        assert_eq!(
+            (space_full.game.x, space_full.game.y, space_full.game.w, space_full.game.h),
+            want_unsplit,
+            "{core}: unsplit preview keeps both stacked screens at {want_unsplit:?}"
+        );
+    }
+
+    // 2. Real headless GLES `render_preview` + `preview::from_screen` (overview + 1:1 loupe) pixel check.
+    // (`gl_player` panics when `POCKET_REQUIRE_GL=1` and skips cleanly on minimal hosts without EGL.)
+    let _lock = GL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (pw, ph) = (640i32, 360i32); // exact 16:9 scaled down from 1920x1080 for fast Mesa readback
+    let pview = (0, 0, pw, ph);
+    if let Some((mut gfx, _context)) = gl_player(pw, ph) {
+        gfx.frame_in_background(false);
+
+        for &(system, core, (fw, fh), av_aspect, _, _) in &cases {
+            let mid = fh / 2;
+            let px = (0..fh)
+                .flat_map(|y| {
+                    (0..fw).map(move |_| match y {
+                        y if y == mid - 1 => 0xffff00, // last row of top screen (yellow seam)
+                        y if y == mid => 0xff0000,     // first row of bottom screen (red seam)
+                        y if y < mid => 0x00c000,      // top screen interior (green)
+                        _ => 0x0000c0,                 // bottom screen interior (blue)
+                    })
+                })
+                .collect();
+            let image = pocket_ui::image::Image { w: fw, h: fh, px };
+            gfx.system = system.to_string();
+            gfx.core = core.to_string();
+
+            let mut settings = picture::Settings::load(&dir, system, std::path::Path::new("game.rom"), Default::default());
+            settings.set_values(&[("scaling", "aspect".into()), ("frame", "none".into())]).unwrap();
+
+            for (half, want_colour, forbidden_colour) in [(Half::Top, "upper", "lower"), (Half::Bottom, "lower", "upper")] {
+                let (native, aspect, crop) = ds_dual::main_screen_geometry(core, (fw, fh), av_aspect, Some(half));
+                let space = settings.place((pw, ph), pview, (pw, ph), native, aspect, false);
+                let (rgba, drawn) = gfx
+                    .render_preview((pw, ph), pview, (&image, space.game), None, (space.size, space.view), crop)
+                    .expect("offscreen dual-screen preview");
+                assert!(drawn, "{core} {half:?}");
+
+                // Whole preview: black outside `space.game`, only the chosen half inside (never the opposite screen).
+                let mid_row = (ph as usize / 2) * (pw as usize) * 4;
+                let left_px = ds_colour(&rgba[mid_row + 4..mid_row + 8]);
+                let centre_px = ds_colour(&rgba[mid_row + (pw as usize / 2) * 4..mid_row + (pw as usize / 2) * 4 + 4]);
+                assert_eq!(left_px, "black", "{core} {half:?}: side letterbox must be black");
+                assert_eq!(centre_px, want_colour, "{core} {half:?}: centre must show {want_colour}, not seam/other screen");
+
+                // 1:1 loupe (`preview::from_screen`): dead centre of the active single screen, ZERO seam/opposite pixels!
+                let (detail, whole) = pocket_ui::preview::from_screen(&rgba, pw as u32, ph as u32, 64, 64);
+                let px_colour = |argb: u32| {
+                    let rgb = [((argb >> 16) & 0xff) as u8, ((argb >> 8) & 0xff) as u8, (argb & 0xff) as u8, 255];
+                    ds_colour(&rgb)
+                };
+                assert!(
+                    detail.px.iter().all(|&p| px_colour(p) == want_colour),
+                    "{core} {half:?}: 1:1 loupe hit seam or other screen (expected pure {want_colour})"
+                );
+                assert!(
+                    whole.px.iter().all(|&p| px_colour(p) != forbidden_colour),
+                    "{core} {half:?}: overview preview leaked {forbidden_colour} pixels from the other screen"
+                );
+            }
+        }
+    }
+}

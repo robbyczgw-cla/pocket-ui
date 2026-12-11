@@ -964,31 +964,56 @@ fn core_save_directory(core: &Path, dir: &Path) -> CString {
     CString::new(root.as_os_str().as_encoded_bytes()).unwrap_or_default()
 }
 
+/// Effective ROM extensions for frontend archive handling.
+///
+/// The Android `gba_ds` build compiles static `libmgba` with `USE_LIBZIP=OFF` and `USE_MINIZIP=OFF`
+/// (`android/cores.lock.json`), while `retro_get_system_info` still advertises `zip|7z` with
+/// `need_fullpath=true`. Stripping `zip` and `7z` here routes both archive formats through the
+/// frontend's bounded Rust extractor and `0700` fullpath staging so `.zip` launches succeed and
+/// `.7z` shares the same entry, memory, and CRC checks while keeping the original archive's save stem.
+fn effective_valid_extensions<'a>(core_id: &str, raw: &[&'a str]) -> Vec<&'a str> {
+    if core_id == crate::armgba::GBA_DS_CORE {
+        raw.iter().copied().filter(|e| !matches!(*e, "zip" | "7z")).collect()
+    } else {
+        raw.to_vec()
+    }
+}
+
 impl Core {
-    /// Loads `core_path`, initialises it and starts `rom`. SRAM is read from `save_dir/<rom stem>.srm`.
+    /// Loads `core_path`, initialises it and starts `rom` with the default discovered soft patches (if any).
+    /// SRAM is read from `save_dir/<save stem>.srm` (isolated per patch when patched).
     /// `options` are the user's saved core option values; they win over our curated defaults
     /// (`core_options::curation`) and the core's own.
     pub fn load(core_path: &Path, rom: &Path, system_dir: &Path, save_dir: &Path, options: &[(&str, &str)]) -> Result<Core, String> {
+        let patches = if rom.as_os_str().is_empty() { Vec::new() } else { crate::softpatch::find(rom) };
+        Self::load_with_patches(core_path, rom, system_dir, save_dir, options, &patches)
+    }
+
+    /// Loads `core_path`, initialises it and starts `rom` applying the exact `patches` list (empty = unpatched
+    /// original). SRAM and RTC files use `softpatch::save_stem(rom, patches)` so patched saves never overwrite the
+    /// unmodified game's saves or another patch's saves.
+    pub fn load_with_patches(core_path: &Path, rom: &Path, system_dir: &Path, save_dir: &Path, options: &[(&str, &str)], patches: &[PathBuf]) -> Result<Core, String> {
         crate::hw_render::reset();
+        let core_id = core_options::core_id(core_path);
         SHARED.with_borrow_mut(|s| {
             *s = Shared::default();
             let saved: Vec<(String, String)> = options.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-            let id = core_options::core_id(core_path);
-            let profile = if cfg!(target_os = "android") { core_options::android_curation(&id) } else { core_options::curation(&id) };
+            let id = core_id.as_str();
+            let profile = if cfg!(target_os = "android") { core_options::android_curation(id) } else { core_options::curation(id) };
             s.opts = OptionSet::new(profile, &saved);
             #[cfg(feature = "brick")]
-            crate::brick_gles::core_loading(&id);
+            crate::brick_gles::core_loading(id);
             // Linux and Android alike (Android's player has the same Resolution row, `pause_options`).
-            if crate::render_scale::row_for_core(&id) {
+            if crate::render_scale::row_for_core(id) {
                 s.opts.row_decides.extend(crate::render_scale::CORE_KEYS);
             }
             // Options → Picture → Mode 7 decides bsnes's and bsnes-hd's Mode 7 options (`mode7_hd`).
-            if matches!(id.as_str(), "bsnes" | "bsnes_hd_beta") && crate::mode7_hd::here().is_some() {
+            if matches!(id, "bsnes" | "bsnes_hd_beta") && crate::mode7_hd::here().is_some() {
                 s.opts.row_decides.extend(crate::mode7_hd::CORE_KEYS);
             }
             // Options → Picture → Widescreen decides Flycast's widescreen patches and hack (`dc_widescreen`): only where the
             // start carries the row's options (a Dreamcast game), so a NAOMI or Atomiswave game keeps the Emulator switches.
-            if crate::dc_widescreen::take_row_set(&id) {
+            if crate::dc_widescreen::take_row_set(id) {
                 s.opts.row_decides.extend(crate::dc_widescreen::CORE_KEYS);
             }
             s.trace = std::env::var_os("POCKET_CORE_TRACE").is_some();
@@ -1037,15 +1062,16 @@ impl Core {
             if SHARED.with_borrow(|s| s.trace) {
                 eprintln!("[core] {name}: extensions {exts}, need_fullpath {}, block_extract {}", info.need_fullpath, info.block_extract);
             }
-            let exts: Vec<&str> = exts.split('|').collect();
+            let raw_exts: Vec<&str> = exts.split('|').collect();
+            let exts = effective_valid_extensions(&core_id, &raw_exts);
             let archive = crate::archive::archive_type(rom);
             let unpack = !info.block_extract && archive.is_some_and(|kind| !exts.contains(&kind));
             // An empty ROM path starts the core without a game (a console's BIOS menu), for cores
             // that support it.
             let no_game = rom.as_os_str().is_empty();
-            // Soft-patching (`softpatch`): an .ips/.bps/.ups with the game's name next to it is applied before the core
-            // sees the game; one that doesn't apply stops the start with its reason, never a silent unpatched start.
-            let patches = if no_game { Vec::new() } else { crate::softpatch::find(rom) };
+            // Soft-patching (`softpatch`): active patches are applied before the core sees the game; one that doesn't
+            // apply stops the start with its reason, never a silent unpatched start.
+            let patches: &[PathBuf] = if no_game { &[] } else { patches };
             let mut prepared_copy = None;
             let mut patch_names = Vec::new();
             let temp = || {
@@ -1127,8 +1153,8 @@ impl Core {
             let mut av = AvInfo::default();
             get_av(&mut av);
 
-            // Saves keep the ROM file's name, patched or not (as RetroArch: a hack shares its base game's save).
-            let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or("game");
+            // Patched games get a deterministic patch-isolated save stem so the original and other patches stay apart.
+            let stem = crate::softpatch::save_stem(rom, patches);
             let mut core = Core {
                 lib,
                 av,
@@ -1767,6 +1793,16 @@ impl Core {
 
     /// Where this start's selected state is now (taken/retry, raw/compressed), including a rejected state. Earlier
     /// copies successful resumes; Android preserves rejected states from this exact path for Load.
+    /// Path to this session's battery save file (isolated per active patch when patched).
+    pub fn sram_path(&self) -> &Path {
+        &self.sram_path
+    }
+
+    /// Path to this session's cartridge RTC file (isolated per active patch when patched).
+    pub fn rtc_path(&self) -> &Path {
+        &self.rtc_path
+    }
+
     pub fn resumed_from(&self) -> Option<&Path> {
         self.taken.as_ref().map(|(_, p)| p.as_path())
     }
@@ -2065,6 +2101,11 @@ impl Core {
     /// Runs one emulated frame with the given joypad bits; returns the new frame (if any) and audio.
     pub fn run(&self, buttons: u16) -> (Option<Frame>, Vec<i16>, Option<AvInfo>, Option<Geometry>) {
         self.run_with(buttons, AV_ALL)
+    }
+
+    /// Pending `SET_SYSTEM_AV_INFO` or `SET_GEOMETRY` updates emitted outside `run_with` (for example during `context_reset`).
+    pub fn take_av_changes(&self) -> (Option<AvInfo>, Option<Geometry>) {
+        SHARED.with_borrow_mut(|s| (s.av_changed.take(), s.geometry_changed.take()))
     }
 
     /// Standard libretro feedback, immediately before the frame. The callback
@@ -2557,6 +2598,7 @@ bool retro_unserialize(const void *d, size_t n) {
             ("fceumm", "nes", "fds|nes|unf|unif", 1, 0, Staged),
             ("flycast", "chd", "chd|cdi|elf|cue|gdi|lst|bin|dat|zip|7z|m3u", 1, 1, ArchivePath),
             ("gambatte", "gb", "gb|gbc|dmg", 0, 0, RomBytes),
+            ("gba_ds", "gba", "gba|zip|7z", 1, 0, Staged),
             ("gearsystem", "sms", "sms|gg|sg|mv|bin|rom", 0, 0, RomBytes),
             ("genesis_plus_gx", "md", "m3u|mdx|md|smd|gen|bin|cue|iso|chd|bms|sms|gg|sg|68k|sgd", 1, 0, Staged),
             ("gpsp", "gba", "gba|bin|agb|gbz|u1", 1, 0, Staged),
@@ -2606,6 +2648,12 @@ bool retro_unserialize(const void *d, size_t n) {
                         assert_eq!(path.file_name().unwrap(), member, "{id}: the file-based core opens the member");
                         assert!(core._game_data.is_empty(), "{id}: path only");
                         assert_eq!(std::fs::read(&path).unwrap(), payload, "{id}: unpacked ROM bytes");
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let mode = std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777;
+                            assert_eq!(mode, 0o700, "{id}: staged directory must be 0700");
+                        }
                     }
                     RomBytes => {
                         assert_eq!(path, g.dir.join(member), "{id}: the path describes the member");
@@ -2639,16 +2687,72 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
             assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
             check(&rom, &member, b"Synthetic cartridge", delivery);
 
-            // gpSP and a core that supports ZIP alone still need .7z unpacked. The two
+            // gpSP, gba_ds and a core that supports ZIP alone still need .7z unpacked. The two
             // cores below either advertise .7z or explicitly require the original file.
-            if matches!(id, "gpsp" | "zip_only" | "flycast" | "dsperate") {
+            if matches!(id, "gpsp" | "zip_only" | "flycast" | "dsperate" | "gba_ds") {
                 let archive = g.dir.join("Other archive.7z");
                 std::fs::write(&archive, include_bytes!("../testdata/7z/game.7z")).unwrap();
                 let (name, payload) = crate::archive::extract_rom(&archive, &["gba"]).unwrap();
-                let expected = if matches!(id, "gpsp" | "zip_only") { Staged } else { ArchivePath };
+                let expected = if matches!(id, "gpsp" | "zip_only" | "gba_ds") { Staged } else { ArchivePath };
                 check(&archive, &name, &payload, expected);
             }
         }
+    }
+
+    /// `gba_ds` builds static libmgba without libzip/minizip while still advertising `zip|7z` and
+    /// `need_fullpath=true`. Both `.zip` and `.7z` must unpack through the frontend into private `0700`
+    /// fullpath staging and keep the exact same `.srm` save stem as an unpacked `.gba` ROM.
+    #[test]
+    fn gba_ds_unpacks_zip_and_7z_into_private_fullpath_staging_with_identical_save_stem() {
+        let _lock = globals();
+        let flags = [
+            "-DCONTENT_EXTENSIONS=\"gba|zip|7z\"",
+            "-DCONTENT_NEED_PATH=1",
+            "-DCONTENT_BLOCK_EXTRACT=0",
+        ];
+        let g = Game::built("gba-ds-archives", "srm", &flags);
+        let core_path = g.dir.join("libgba_ds_libretro.so");
+        std::fs::rename(&g.core, &core_path).unwrap();
+
+        let payload = b"Synthetic GBA cartridge payload";
+        let raw_rom = g.dir.join("Golden Sun.gba");
+        std::fs::write(&raw_rom, payload).unwrap();
+        let raw_core = Core::load(&core_path, &raw_rom, &g.dir, &g.dir, &[]).unwrap();
+        let raw_sram = raw_core.sram_path.clone();
+        assert_eq!(PathBuf::from(raw_core._game_path.to_str().unwrap()), raw_rom);
+        assert!(raw_core._game_data.is_empty());
+        drop(raw_core);
+
+        let zip_rom = g.dir.join("Golden Sun.zip");
+        std::fs::write(&zip_rom, crate::archive::tests::zip_of(&[("readme.txt", b"notes"), ("Golden Sun.gba", payload)])).unwrap();
+        let zip_core = Core::load(&core_path, &zip_rom, &g.dir, &g.dir, &[]).unwrap();
+        let staged_zip = PathBuf::from(zip_core._game_path.to_str().unwrap());
+        assert_ne!(staged_zip, zip_rom, "gba_ds must not receive the raw .zip file");
+        assert_eq!(staged_zip.file_name().unwrap(), "Golden Sun.gba");
+        assert!(zip_core._game_data.is_empty(), "need_fullpath core receives a staged path");
+        assert_eq!(std::fs::read(&staged_zip).unwrap(), payload);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(staged_zip.parent().unwrap()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "staged directory must be private 0700");
+        }
+        assert_eq!(zip_core.sram_path, raw_sram, "zipped GBA ROM must share the unpacked .gba save stem");
+        drop(zip_core);
+        assert!(!staged_zip.exists(), "staged file must be cleaned up on unload");
+
+        let sz_rom = g.dir.join("Golden Sun.7z");
+        std::fs::write(&sz_rom, include_bytes!("../testdata/7z/game.7z")).unwrap();
+        let (sz_member, sz_payload) = crate::archive::extract_rom(&sz_rom, &["gba"]).unwrap();
+        let sz_core = Core::load(&core_path, &sz_rom, &g.dir, &g.dir, &[]).unwrap();
+        let staged_sz = PathBuf::from(sz_core._game_path.to_str().unwrap());
+        assert_ne!(staged_sz, sz_rom, "gba_ds must stage .7z through the bounded Rust extractor");
+        assert_eq!(staged_sz.file_name().unwrap(), sz_member.as_str());
+        assert!(sz_core._game_data.is_empty());
+        assert_eq!(std::fs::read(&staged_sz).unwrap(), sz_payload);
+        assert_eq!(sz_core.sram_path, raw_sram, "7z GBA ROM must share the unpacked .gba save stem");
+        drop(sz_core);
+        assert!(!staged_sz.exists(), "staged 7z file must be cleaned up on unload");
     }
 
     /// Moves a file's time `secs` into the past (the time that passes between sessions).

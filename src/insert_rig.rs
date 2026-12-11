@@ -94,6 +94,11 @@ pub struct Lid {
     /// A display on its underside (the GBA SP's glass is in its lid), in `under.png`'s pixels: lit as the lid stands open.
     #[serde(default)]
     pub display: Option<Display>,
+    /// Rigid 90-degree front bend of an L-shaped front-loader door (the NES), in base art pixels: the horizontal top
+    /// strip runs from `hinge` to `bend` and the vertical front lip hangs down from `bend` along `-up`, rotating together
+    /// as one rigid piece about the single rear `hinge`.
+    #[serde(default)]
+    pub bend: Option<V>,
 }
 
 /// Where a lid's picture lands: its pixel (s, t) goes to `o + s·u + t·v` (art pixels).
@@ -153,6 +158,68 @@ impl Lid {
                 })
                 .collect(),
         )
+    }
+
+    /// The map for the vertical front lip of a rigid L-shaped front-loader door ([`Lid::bend`]) at `open` (0 shut, 1
+    /// `open_deg`). The front lip hangs down from `bend` along `-up` when shut and rotates rigidly with the top strip
+    /// about the single rear `hinge`, so the two faces stay locked at 90 degrees throughout the opening.
+    pub fn front_lip_map(self, open: f32) -> Option<LidMap> {
+        let bend = self.bend?;
+        let th = open.max(-0.02) * self.open_deg.to_radians();
+        let (sin, cos) = th.sin_cos();
+        let h0 = add(self.hinge.0, (0.0, self.tuck));
+        let h1 = add(self.hinge.1, (0.0, self.tuck));
+        let a = sub(h1, h0);
+        let f = self.front;
+        let f_now = add(mul(f, cos), mul(self.up, sin));
+        let det1 = cross(a, f);
+        let b_off = sub(bend, h0);
+        let bend_now = add(h0, add(mul(a, cross(b_off, f) / det1), mul(f_now, cross(a, b_off) / det1)));
+        let f2_orig = mul(self.up, -1.0);
+        let f2_now = add(mul(f2_orig, cos), mul(f, sin));
+        let det2 = cross(a, f2_orig);
+        let map2 = |d: V| add(mul(a, cross(d, f2_orig) / det2), mul(f2_now, cross(a, d) / det2));
+        let (u, v) = (map2((1.0, 0.0)), map2((0.0, 1.0)));
+        let o = add(bend_now, map2(sub(self.at, bend)));
+        Some(LidMap { o, u, v, under: cross(a, f2_now) * det2 < 0.0, turned: 0.0 })
+    }
+
+    /// Splits a shut L-shaped door picture (`top` or `under`, `w` wide) along the bend line into `(top_strip, front_lip)`
+    /// with a small overlap along the crease so no seam opens while turning, and trims the dark closed-state shadow line
+    /// baked into the right edge where the lid meets the console shell.
+    pub fn split_bend(self, px: &[u32], w: usize) -> Option<(Vec<u32>, Vec<u32>)> {
+        let bend = self.bend?;
+        if w == 0 {
+            return None;
+        }
+        let h0 = add(self.hinge.0, (0.0, self.tuck));
+        let h1 = add(self.hinge.1, (0.0, self.tuck));
+        let a = sub(h1, h0);
+        let a_len = a.0.hypot(a.1);
+        if a_len < 1e-3 {
+            return None;
+        }
+        let mut top_strip = vec![0u32; px.len()];
+        let mut front_lip = vec![0u32; px.len()];
+        for (i, &p) in px.iter().enumerate() {
+            if p >> 24 == 0 {
+                continue;
+            }
+            // Drop the 1-pixel closed-state shadow from the adjacent dark trim so it never dangles off the lifted lid.
+            let max_rgb = ((p >> 16) & 255).max((p >> 8) & 255).max(p & 255);
+            if max_rgb < 60 {
+                continue;
+            }
+            let at = add(self.at, ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5));
+            let dist = cross(a, sub(at, bend)) / a_len;
+            if dist <= 0.0 {
+                top_strip[i] = p;
+            }
+            if dist >= -0.15 {
+                front_lip[i] = p;
+            }
+        }
+        Some((top_strip, front_lip))
     }
 
     /// Where the lid's other face is at `open`, from the face the map shows (art pixels): the lid is a slab
@@ -720,7 +787,8 @@ fn from_disk(system: &str) -> Option<Files> {
 }
 
 /// Which rig a game goes into: a US cartridge fits the US console only; a Famicom is not an NES (a top-loader, another
-/// cartridge), so its games keep the plain animation until it has a rig of its own.
+/// cartridge), so its games, and every NES game while the NES is named Famicom (`system_art::picture_id`), keep the plain
+/// animation in the Famicom's picture until it has a rig of its own. So does the TurboGrafx-16's.
 fn rig_id(system: &str, game: Game) -> &str {
     if game == Game::SnesUs {
         "snes-us"
@@ -759,6 +827,40 @@ pub fn moving_kind(system: &str, game: Game) -> Option<Kind> {
     files(system, game).map(|f| f.rig.kind()).filter(|&kind| kind != Kind::Cart)
 }
 
+/// Whether `system`'s rig has its slot behind the console (`Rig::behind`), or `None` when the system has no rig.
+pub fn is_behind(system: &str, game: Game) -> Option<bool> {
+    let id = rig_id(system, game);
+    if std::env::var_os("POCKETUI_RIG_ASSETS").is_some() {
+        if let Some(f) = from_disk(id) {
+            return Some(f.rig.behind);
+        }
+    }
+    static TABLE: std::sync::OnceLock<Vec<(&'static [&'static str], bool)>> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        RIGS.iter()
+            .map(|r| (r.0, serde_json::from_slice::<Rig>(r.1).is_ok_and(|rig| rig.behind)))
+            .collect()
+    });
+    table.iter().find(|(names, _)| names.contains(&id)).map(|(_, behind)| *behind)
+}
+
+/// Whether `system`'s rig inserts from the console's lower edge (`Rig::bottom_slot`).
+pub fn is_bottom_slot(system: &str, game: Game) -> bool {
+    let id = rig_id(system, game);
+    if std::env::var_os("POCKETUI_RIG_ASSETS").is_some() {
+        if let Some(f) = from_disk(id) {
+            return f.rig.bottom_slot;
+        }
+    }
+    static TABLE: std::sync::OnceLock<Vec<(&'static [&'static str], bool)>> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        RIGS.iter()
+            .map(|r| (r.0, serde_json::from_slice::<Rig>(r.1).is_ok_and(|rig| rig.bottom_slot)))
+            .collect()
+    });
+    table.iter().find(|(names, _)| names.contains(&id)).is_some_and(|(_, bottom)| *bottom)
+}
+
 /// A game's rig, if its console has one.
 pub fn files(system: &str, game: Game) -> Option<Files> {
     let id = rig_id(system, game);
@@ -768,6 +870,17 @@ pub fn files(system: &str, game: Game) -> Option<Files> {
     // The console in the colour the player chose (Console page, Left/Right): the same rig, its own base picture.
     let coloured = crate::system_art::colour_rig(system).filter(|_| id == crate::system_art::picture_id(system));
     files_of(id, coloured)
+}
+
+/// Width and height of a rig's `base.png` in art pixels, read from its PNG header without decoding.
+pub fn base_size(system: &str, game: Game) -> Option<(u32, u32)> {
+    let f = files(system, game)?;
+    if f.base.len() < 24 || &f.base[0..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let w = u32::from_be_bytes(f.base[16..20].try_into().ok()?);
+    let h = u32::from_be_bytes(f.base[20..24].try_into().ok()?);
+    (w > 0 && h > 0).then_some((w, h))
 }
 
 /// The compiled-in rig `id` (a name of `RIGS`), in the colour `coloured` (its base and layers) or the original.
@@ -1214,8 +1327,31 @@ mod tests {
     }
 
     #[test]
+    fn nes_door_pivots_rigidly_on_one_hinge_without_collapsing() {
+        let f = files("nes", Game::Nes).expect("nes rig");
+        let Mech::Door(door) = f.rig.mech() else { panic!("nes: a front-loader door") };
+        let bend = door.bend.expect("nes door has a rigid front bend");
+        let (ax, ay) = sub(door.hinge.1, door.hinge.0);
+        let det0 = cross((ax, ay), mul(door.up, -1.0));
+        let bx = bend.0 - door.at.0;
+        let by = bend.1 - door.at.1;
+        for step in 0..=20 {
+            let open = step as f32 / 20.0;
+            let top_m = door.map(open);
+            let front_m = door.front_lip_map(open).expect("front lip map");
+            assert!(!front_m.under, "at open={open}: rigid front face must never flip inside out");
+            let front_area = cross(front_m.u, front_m.v) * det0.signum();
+            assert!(front_area > 0.65, "at open={open}: front face must stay full-bodied instead of collapsing ({front_area})");
+            let p_top = add(top_m.o, add(mul(top_m.u, bx), mul(top_m.v, by)));
+            let p_front = add(front_m.o, add(mul(front_m.u, bx), mul(front_m.v, by)));
+            let gap = (p_top.0 - p_front.0).hypot(p_top.1 - p_front.1);
+            assert!(gap < 0.01, "at open={open}: top strip and front lip must meet at the rigid bend (gap {gap})");
+        }
+    }
+
+    #[test]
     fn a_shut_lid_is_exactly_where_its_picture_is() {
-        let lid = Lid { at: (10.0, 20.0), hinge: ((40.0, 20.0), (90.0, 50.0)), front: (-30.0, 40.0), up: (0.0, -55.0), open_deg: 80.0, tuck: 0.0, medium_behind: false, display: None };
+        let lid = Lid { at: (10.0, 20.0), hinge: ((40.0, 20.0), (90.0, 50.0)), front: (-30.0, 40.0), up: (0.0, -55.0), open_deg: 80.0, tuck: 0.0, medium_behind: false, display: None, bend: None };
         let m = lid.map(0.0);
         for (a, b) in [(m.o, (10.0, 20.0)), (m.u, (1.0, 0.0)), (m.v, (0.0, 1.0))] {
             assert!((a.0 - b.0).abs() < 0.001 && (a.1 - b.1).abs() < 0.001, "{m:?}");

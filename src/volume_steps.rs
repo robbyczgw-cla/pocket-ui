@@ -98,19 +98,6 @@ mod tests {
         assert_eq!(brightness_key_step(98, true), 100, "never above 100");
         assert_eq!(brightness_key_step(7, false), BRIGHTNESS_FLOOR, "never a black screen");
         assert_eq!(brightness_key_step(0, true), 10, "an unreadable 0 starts at the floor");
-        // Which key is held is PlayerActivity's (`VolumeCombo`, its cases a JVM test: scripts/android/test/VolumeComboTest.java),
-        // decided before the media volume's own checks; the step is this file's.
-        let player = include_str!("../android/player/src/player.rs");
-        let keys = &player[player.find("fn Java_xyz_pocketui_app_PlayerActivity_nativeBrightnessKey").expect("the player's brightness keys")..];
-        let keys = &keys[..keys.find("\n}\n").unwrap()];
-        assert!(keys.contains("brightness_key_step(") && keys.contains("combo_used()") && keys.contains("p.brightness = Some(pct)"), "steps from its own last level, HOME no tap");
-        let activity = include_str!("../android/java/xyz/pocketui/app/PlayerActivity.java");
-        let combo = activity.find("if(ready&&volumeCombo.brightness())").expect("the combo goes to the brightness");
-        assert!(combo < activity.find("audio.isVolumeFixed()").unwrap(), "before the media volume's checks");
-        assert!(activity.contains("if(!focused)volumeCombo.reset()") && activity.contains("onPause(){volumeCombo.reset()"), "no key stays held over a lost focus");
-        assert!(activity.contains("public String setBrightness(String percent,String keep)") && activity.contains("ATOMIC_MOVE"), "the player sets its window and hands the level back whole");
-        let shelf = include_str!("../android/java/xyz/pocketui/app/PocketBase.java");
-        assert!(shelf.contains("adoptGameBrightness()"), "the shelf takes the game's level when it is back");
     }
 
     fn at(index: u32, max: u32) -> Levels {

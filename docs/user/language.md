@@ -23,7 +23,7 @@ A few things stay in English even when you switch languages:
 - **Technical details**: error output from another program or a missing library name stays verbatim, with the sentence
   around it translated.
 
-The web companion (Settings → System → Advanced → Web companion) is translated too, and its pages in your browser follow your
+The web companion (Settings → Connections → Web companion) is translated too, and its pages in your browser follow your
 handheld's language.
 
 If a line doesn't have a translation yet, pocket-ui shows the English text rather than leaving a blank space.

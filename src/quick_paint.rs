@@ -405,6 +405,10 @@ impl Sys {
                 Row::Performance => profile(Which::Performance),
                 Row::Fan => profile(Which::Fan),
                 Row::RommGames => RowView::new(Row::RommGames.label(), romm_games_value(self.romm_games)),
+                Row::RommDownload => RowView::new(
+                    Row::RommDownload.label(),
+                    self.romm_download.as_ref().map(|(label, _)| format!("{label} >")).unwrap_or_else(|| ">".into()),
+                ),
                 Row::BackToEs => RowView::new(Row::BackToEs.label(), ""),
                 Row::Apps => RowView::new(Row::Apps.label(), ">"),
             };
@@ -428,6 +432,14 @@ impl Sys {
             Row::Performance => (self.profiles.desc(Which::Performance), pal().text),
             Row::Fan => (self.profiles.desc(Which::Fan), pal().text),
             Row::RommGames => (romm_games_line(self.romm_games).to_string(), pal().text),
+            Row::RommDownload => (
+                if self.romm_download.as_ref().is_some_and(|(_, active)| *active) {
+                    "A RomM download is running. Press A to view progress or stop it.".to_string()
+                } else {
+                    "Download every RomM game on this shelf without starting them.".to_string()
+                },
+                pal().text,
+            ),
             Row::Power if self.ram_booted() => (
                 "Sleep, Restart, Power off. Note: booted from a PC, so Restart returns to Android.".to_string(),
                 pal().alert,

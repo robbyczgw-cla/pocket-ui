@@ -1992,6 +1992,140 @@ fn a_game_s_page_offers_delete_with_its_size_and_the_post_reaches_the_app() {
     assert!(rom.exists(), "the server deletes nothing itself: the App does, as the card does");
 }
 
+#[test]
+fn bps_patch_drop_matches_base_rom_by_crc32_and_installs_cleanly() {
+    let r = rig("patch-drop", false);
+    let (cookie, csrf) = r.pair();
+    let hdrs = [("Cookie", cookie.as_str()), ("X-CSRF-Token", csrf.as_str())];
+
+    // Add a second distinct GBA ROM so auto-matching must pick the exact CRC-32 match, not just the first ROM.
+    let gba_dir = r.root.join("roms/gba");
+    let rom_a = gba_dir.join("Zelda.gba");
+    let rom_b = gba_dir.join("Metroid.gba");
+    let bytes_a = b"ZELDA_ORIGINAL_ROM_DATA_1234";
+    let bytes_b = b"METROID_ORIGINAL_ROM_567890!";
+    std::fs::write(&rom_a, bytes_a).unwrap();
+    std::fs::write(&rom_b, bytes_b).unwrap();
+    // Refresh library cache via /api/uploads.
+    let up = r.req("GET", "/api/uploads", &[("Cookie", &cookie)], b"");
+    assert_eq!(up.status, 200);
+    let up_json = up.json();
+    assert!(up_json["patchSystems"].as_array().is_some_and(|a| a.iter().any(|s| s["id"] == "gba")));
+
+    // Build a valid BPS1 patch targeting `rom_b` (`Metroid.gba`).
+    let target_b = b"METROID_FAN_HACK_ROM_567890!";
+    let make_bps = |source: &[u8], target: &[u8]| -> Vec<u8> {
+        let vlv = |mut n: u64| -> Vec<u8> {
+            let mut out = Vec::new();
+            loop {
+                let x = (n & 0x7f) as u8;
+                n >>= 7;
+                if n == 0 { out.push(x | 0x80); return out; }
+                out.push(x);
+                n -= 1;
+            }
+        };
+        let mut bps = b"BPS1".to_vec();
+        bps.extend(vlv(source.len() as u64));
+        bps.extend(vlv(target.len() as u64));
+        bps.extend(vlv(0));
+        bps.extend(vlv(((target.len() as u64 - 1) << 2) | 1));
+        bps.extend_from_slice(target);
+        bps.extend_from_slice(&crc32fast::hash(source).to_le_bytes());
+        bps.extend_from_slice(&crc32fast::hash(target).to_le_bytes());
+        let own = crc32fast::hash(&bps);
+        bps.extend_from_slice(&own.to_le_bytes());
+        bps
+    };
+    let bps = make_bps(bytes_b, target_b);
+
+    // 1. Direct body match (`POST /api/patch/match?name=Redux.bps`) finds `Metroid.gba` only.
+    let m1 = r.req("POST", "/api/patch/match?name=Redux.bps", &hdrs, &bps);
+    assert_eq!(m1.status, 200, "{}", String::from_utf8_lossy(&m1.body));
+    let j1 = m1.json();
+    let matches = j1["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 1, "{j1}");
+    assert_eq!(matches[0]["id"], api::game_id(&rom_b));
+    assert_eq!(matches[0]["exact"], true);
+    let body_str = String::from_utf8_lossy(&m1.body);
+    assert!(!body_str.contains(&r.root.to_string_lossy().to_string()), "no filesystem path leaked: {body_str}");
+
+    // 2. Fast browser query match (`POST /api/patch/match?crc=...&size=...&format=bps`) finds the exact same ROM.
+    let q_match = format!("/api/patch/match?crc={:08x}&size={}&format=bps", crc32fast::hash(bytes_b), bytes_b.len());
+    let m2 = r.req("POST", &q_match, &hdrs, b"");
+    assert_eq!(m2.status, 200);
+    let j2 = m2.json();
+    assert_eq!(j2["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(j2["matches"][0]["id"], api::game_id(&rom_b));
+
+    // 3. Unknown CRC returns empty matches cleanly.
+    let m_none = r.req("POST", "/api/patch/match?crc=deadbeef&size=28&format=bps", &hdrs, b"");
+    assert_eq!(m_none.status, 200);
+    assert_eq!(m_none.json()["matches"].as_array().unwrap().len(), 0);
+
+    // 4. Corrupt patch body is refused with 400.
+    let m_bad = r.req("POST", "/api/patch/match?name=Bad.bps", &hdrs, b"BPS1_corrupt");
+    assert_eq!(m_bad.status, 400);
+
+    // 5. Upload valid BPS patch for `Metroid.gba` via `/api/upload?kind=patch`.
+    let gid = api::game_id(&rom_b);
+    let check = r.req("POST", &format!("/api/upload/check?kind=patch&game={gid}&name=Redux.bps&size={}", bps.len()), &hdrs, b"");
+    assert_eq!(check.status, 200);
+    assert_eq!(check.json()["ok"], true);
+    let uploaded = r.req("POST", &format!("/api/upload?kind=patch&game={gid}&name=Redux.bps"), &hdrs, &bps);
+    assert_eq!(uploaded.status, 200, "{}", String::from_utf8_lossy(&uploaded.body));
+    let uj = uploaded.json();
+    assert_eq!(uj["ok"], true);
+    assert_eq!(uj["patch"], "Redux");
+    let dst = gba_dir.join("patches/Metroid/Redux.bps");
+    assert_eq!(std::fs::read(&dst).unwrap(), bps, "patch stored under patches/<rom stem>/<name>");
+    // Newly uploaded patch is immediately active in softpatches.json.
+    let active = crate::softpatch::active_entry(&r.shared.data_dir, &rom_b).unwrap();
+    assert_eq!(active.label, "Redux");
+
+    // 6. Uploading a corrupt patch is refused and leaves nothing behind.
+    let bad_up = r.req("POST", &format!("/api/upload?kind=patch&game={gid}&name=Broken.bps"), &hdrs, b"NOT_A_PATCH");
+    assert_eq!(bad_up.status, 400);
+    assert!(!gba_dir.join("patches/Metroid/Broken.bps").exists(), "corrupt patch must not remain on disk");
+
+    // 7. Overwriting an existing good patch with corrupt data is refused BEFORE replacing, keeping the good patch byte-identical.
+    let bad_over = r.req("POST", &format!("/api/upload?kind=patch&game={gid}&name=Redux.bps&overwrite=1"), &hdrs, b"CORRUPT_REPLACEMENT");
+    assert_eq!(bad_over.status, 400);
+    assert_eq!(std::fs::read(&dst).unwrap(), bps, "existing valid patch must stay untouched when overwrite fails validation");
+
+    // 8. An intact patch made for another revision of the game passes every structural check (header, sizes, its own
+    //    checksum) but does not apply to this ROM: refused before it replaces the working patch, which stays selected.
+    let other_revision = make_bps(b"METROID_REV_A_ROM_DATA_9999", target_b);
+    assert!(crate::softpatch::inspect(crate::softpatch::Format::Bps, &other_revision).is_ok(), "structurally a fine BPS");
+    for path in [
+        format!("/api/upload?kind=patch&game={gid}&name=Redux.bps&overwrite=1"),
+        format!("/api/upload?kind=patch&game={gid}&name=RevA.bps"),
+    ] {
+        let wrong = r.req("POST", &path, &hdrs, &other_revision);
+        assert_eq!(wrong.status, 400, "{path}: {}", String::from_utf8_lossy(&wrong.body));
+        assert!(wrong.json()["error"].as_str().unwrap().contains("another version"), "{}", wrong.json());
+    }
+    assert_eq!(std::fs::read(&dst).unwrap(), bps, "the working patch stays byte-identical");
+    assert!(!gba_dir.join("patches/Metroid/RevA.bps").exists());
+    assert_eq!(crate::softpatch::active_entry(&r.shared.data_dir, &rom_b).unwrap().label, "Redux", "the selection stays");
+
+    // 9. The same refusal for an upload in pieces, at its last piece.
+    let start = r.req("POST", &format!("/api/upload/start?kind=patch&game={gid}&name=Redux.bps&size={}&overwrite=1", other_revision.len()), &hdrs, b"");
+    assert_eq!(start.status, 200, "{}", String::from_utf8_lossy(&start.body));
+    let id = start.json()["id"].as_str().unwrap().to_string();
+    let part = r.req("POST", &format!("/api/upload/part?id={id}&offset=0"), &hdrs, &other_revision);
+    assert_eq!(part.status, 400, "{}", String::from_utf8_lossy(&part.body));
+    assert_eq!(std::fs::read(&dst).unwrap(), bps, "pieces: the working patch stays");
+
+    // 10. A matching replacement still goes through.
+    let better = make_bps(bytes_b, b"METROID_FAN_HACK_V2_567890!");
+    let ok = r.req("POST", &format!("/api/upload?kind=patch&game={gid}&name=Redux.bps&overwrite=1"), &hdrs, &better);
+    assert_eq!(ok.status, 200, "{}", String::from_utf8_lossy(&ok.body));
+    assert_eq!(std::fs::read(&dst).unwrap(), better);
+    let leftovers: Vec<_> = walk(&r.root.join("roms")).into_iter().filter(|p| p.to_string_lossy().ends_with(".upload")).collect();
+    assert!(leftovers.is_empty(), "no temporary upload files left: {leftovers:?}");
+}
+
 #[cfg(feature = "brick")]
 #[test]
 fn the_darkos_companion_keeps_saves_and_omits_the_upload_tab() {

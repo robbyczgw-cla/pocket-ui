@@ -2,8 +2,8 @@
 # pocket-ui as a dArkOS port (prototype, docs/DARKOS.md). Written for this project; nothing here comes from dArkOS or
 # EmulationStation. Started by ../pocket-ui.sh (root, through sudo).
 #
-# 1. checks the screen (/dev/fb0: 640x480, or the turned panel of a board below), the board (device tree `model`), our
-#    programs and the system's cores
+# 1. checks the screen (/dev/fb0: 640x480, 720x720, or the turned panel of a board below), the board (device tree `model`),
+#    our programs and the system's cores
 # 2. runs the rest in a mount namespace of its own (`unshare -m`): the /storage pocket-ui and pocket-core expect is a view
 #    in /tmp, made of the system's folders plus our storage/; the player's games in /roms/<system> are bound READ ONLY.
 #    (bios/dc and bios/PPSSPP stay writable for Dreamcast memory cards and PSP fonts; the PSP memory stick is <card>/psp/ppsspp)
@@ -15,11 +15,12 @@
 # 15 s, the way dArkOS's own scripts and PortMaster print to tty1 (setfont + printf): no program of ours is needed for it.
 # Test hooks (container, docs/DARKOS.md): DARKOS_FB (a plain file as the screen), DARKOS_MODEL, DARKOS_ROMS, DARKOS_CORES,
 # DARKOS_TTY, DARKOS_RUN, DARKOS_DEVICE (dArkOS's .DEVICE name), DARKOS_ASOUND (its /etc/asound.conf), DARKOS_ALSA,
-# DARKOS_HOLD (seconds the failure screen stays, 15), DARKOS_TEST_EGL (another libEGL for the 3D cores' context: a missing one
+# DARKOS_FB_SIZE (the screen file's size, WxH), DARKOS_CHECK_ONLY (stop after the board and screen check, without sudo:
+# deploy/darkos/test-make-port.sh), DARKOS_HOLD (seconds the failure screen stays, 15), DARKOS_TEST_EGL (another libEGL for the 3D cores' context: a missing one
 # proves the fallback to dArkOS's command).
 ROOT=$(cd "$(dirname "$0")" && pwd)
 DATA=$(dirname "$ROOT")
-[ "$(id -u)" = 0 ] || exec sudo -n /bin/sh "$ROOT/start.sh" "$@"
+[ "$(id -u)" = 0 ] || [ -n "${DARKOS_CHECK_ONLY:-}" ] || exec sudo -n /bin/sh "$ROOT/start.sh" "$@"
 RUN=${DARKOS_RUN:-/tmp/pocket-ui-darkos}
 FB=${DARKOS_FB:-/dev/fb0}
 # The games folder is the one the port was copied into: /roms/ports/… → /roms, /roms2/ports/… (second card) → /roms2.
@@ -120,8 +121,19 @@ if [ "${1:-}" != --inside ]; then
   dev=${DARKOS_DEVICE:-$(tr -d '\0\r\n ' 2>/dev/null <"${ARK_HOME:-/nonexistent}/.config/.DEVICE")}
   # The R36S family runs community builds of dArkOS (dArkOSRE-R36): the device tree's model is the board and panel
   # ("R36S-V21 2024-12-18 2551", "HL-R36H-V20 ...", "G80CA-MB V1.2 ... Panel 8", "Y3506_V04 ..."), whatever `.DEVICE` says.
+  # The square ones say so at the end ("R36S Plus-V20 2025-03-18 2551", "R36S-V12 2023-08-18 R36 MAX",
+  # "GR36S-MB V1.4-2025-07-30 R36 Ultra"); a `.DEVICE` that already names one of them stays.
   case "$model" in
-    R36*|HL-R36H*|GR36S*|G80C*|Y3506*) dev=R36S ;;
+    R36*|HL-R36H*|GR36S*|G80C*|Y3506*)
+      case "$dev" in
+        R36SPLUS|R36PLUS|R36MAX|R36ULTRA) ;;
+        *) case "$model" in
+             *[Uu]ltra*|*ULTRA*) dev=R36ULTRA ;;
+             *[Mm]ax*|*MAX*) dev=R36MAX ;;
+             *[Pp]lus*|*PLUS*) dev=R36SPLUS ;;
+             *) dev=R36S ;;
+           esac ;;
+      esac ;;
   esac
   if [ -z "$dev" ]; then
     case "$model" in
@@ -141,26 +153,28 @@ if [ "${1:-}" != --inside ]; then
   # One line per board of src/darkos.rs (a test holds the two together): its screen, and REFUSE for the ones the test
   # version has no layout check for. A portrait panel used lying down (darkos::TURNED) names its own size (PANEL, what
   # fb0 is) and the quarter turn pocket-fb gives every picture (TURN; dArkOS turns its console the same way, fbcon rotate:3).
-  REFUSE= PANEL= TURN=
+  REFUSE= PANEL= TURN= EITHER=
   case "$dev" in
     RG353M) BOARD=darkos-rg353m SCREEN=640x480 ;;
     RG353V|RG353VS) BOARD=darkos-rg353v SCREEN=640x480 ;;
     RK2023) BOARD=darkos-rk2023 SCREEN=640x480 ;;
     RG503) BOARD=darkos-rg503 SCREEN=960x544 REFUSE="The RG503's 960x544 screen" ;;
-    RGB30) BOARD=darkos-rgb30 SCREEN=720x720 REFUSE="The RGB30's 720x720 screen" ;;
+    RGB30) BOARD=darkos-rgb30 SCREEN=720x720 ;;
     RGB20PRO) BOARD=darkos-rgb20pro SCREEN=1024x768 REFUSE="The RGB20 Pro's 1024x768 screen" ;;
     MINILOONG) BOARD=darkos-miniloong SCREEN=960x720 PANEL=720x960 TURN=ccw ;;
     RG351MP) BOARD=darkos-rg351mp SCREEN=640x480 ;;
     R36S) BOARD=darkos-r36s SCREEN=640x480 ;;
+    R36SPLUS|R36PLUS) BOARD=darkos-r36splus SCREEN=720x720 ;;
+    R36MAX) BOARD=darkos-r36max SCREEN=720x720 ;;
+    R36ULTRA) BOARD=darkos-r36ultra SCREEN=720x720 ;;
     G350) BOARD=darkos-g350 SCREEN=640x480 ;;
     A10MINI) BOARD=darkos-a10mini SCREEN=640x480 ;;
     RGB10) BOARD=darkos-rgb10 SCREEN=320x480 REFUSE="The RGB10's 320x480 screen" ;;
     *) BOARD=darkos-generic SCREEN= ;;
   esac
-  [ -z "$REFUSE" ] || die "$REFUSE is not supported by this test version yet." "Only 640x480 handhelds and the MiniLoong Pocket 1 for now."
-  # The size fb0 must have: the turned panel's own, else 640x480.
-  want=${PANEL:-640x480}
-  FBMODE=; [ -f "$FB" ] && FBMODE="--mode ${want}x32"
+  [ -z "$REFUSE" ] || die "$REFUSE is not supported by this test version yet." "Only 640x480 and 720x720 handhelds and the MiniLoong Pocket 1 for now."
+  # The R36 family comes with 640x480 and 720x720 panels, and an unknown board may have either: its screen picks the row.
+  case "$BOARD" in darkos-r36*|darkos-generic) EITHER=1 ;; esac
   # Some community builds report only a board-specific compatible. Fall back to the known RK3326 device keys.
   compatible=${DARKOS_COMPATIBLE-$(tr '\000' ' ' 2>/dev/null </proc/device-tree/compatible)}
   RK3326_FB_WRITE=
@@ -173,18 +187,37 @@ if [ "${1:-}" != --inside ]; then
   # What the screen really is: fbdev's mode (`U:640x480p-60`), else the width of its virtual size.
   size=$(sed -n '1s/^[^:]*:\([0-9]*x[0-9]*\).*/\1/p' /sys/class/graphics/fb0/modes 2>/dev/null)
   # No mode list: the virtual size, whose height may hold more pages than one (FBDEV_OVERALLOC) but never less than a screen.
+  # A board that comes in two sizes takes the square for a width of 720; pocket-fb checks the real height (--panel below).
   if [ -z "$size" ]; then
     vs=$(cat /sys/class/graphics/fb0/virtual_size 2>/dev/null); vw=${vs%%,*} vh=${vs#*,}
     case "$vh" in ''|*[!0-9]*) vh=0 ;; esac
-    if [ "$vh" -ge "${want#*x}" ]; then size="${vw}x${want#*x}"; else size="${vw}x${vh}"; fi
+    guess=${PANEL:-$SCREEN}
+    [ -z "$EITHER" ] || { [ "$vw" = 720 ] && guess=720x720 || guess=640x480; }
+    if [ "$vh" -ge "${guess#*x}" ]; then size="${vw}x${guess#*x}"; else size="${vw}x${vh}"; fi
   fi
-  [ -f "$FB" ] && size=$want
+  [ -f "$FB" ] && size=${DARKOS_FB_SIZE:-${PANEL:-${SCREEN:-640x480}}}
+  if [ -n "$EITHER" ]; then
+    case "$size:$BOARD" in
+      640x480:darkos-r36*) BOARD=darkos-r36s SCREEN=640x480 ;;
+      640x480:*) SCREEN=640x480 ;;
+      # A square R36 or another board whose name does not say which one it is.
+      720x720:darkos-r36s|720x720:darkos-generic) BOARD=darkos-generic-720 SCREEN=720x720 ;;
+      720x720:*) SCREEN=720x720 ;;
+    esac
+  fi
+  # The size fb0 must have: the turned panel's own, else the board's screen. A square screen's virtual size alone cannot
+  # tell 720x720 from a 720x960 panel, so pocket-fb gets the panel and refuses any other.
+  want=${PANEL:-${SCREEN:-640x480}}
+  [ "$want" != 720x720 ] || PANEL=720x720
+  need=$want; [ -z "$EITHER" ] || need="640x480 or 720x720"
+  FBMODE=; [ -f "$FB" ] && FBMODE="--mode ${want}x32"
   # What the kernel says about the screen, for the log (a player's photo of a picture that is too small or shifted needs it).
   g=/sys/class/graphics/fb0
   log "fb0: modes $(tr '\n' ' ' <$g/modes 2>/dev/null), virtual $(cat $g/virtual_size 2>/dev/null), bpp $(cat $g/bits_per_pixel 2>/dev/null), stride $(cat $g/stride 2>/dev/null), rotate $(cat $g/rotate 2>/dev/null), pan $(cat $g/pan 2>/dev/null), fbcon rotate $(cat /sys/class/graphics/fbcon/rotate 2>/dev/null)"
-  [ "$size" = "$want" ] || die "This screen is ${size:-of unknown size} pixels." "The test version needs a $want screen here."
+  [ "$size" = "$want" ] || die "This screen is ${size:-of unknown size} pixels." "The test version needs a $need screen here."
   [ -d "$CORES" ] || log "no cores folder $CORES: the shelf shows, games will not start"
   log "board $BOARD (.DEVICE ${dev:-none}, model $model), screen $size${TURN:+ turned $TURN to $SCREEN}, fb $FB, cores $CORES, roms $ROMS"
+  [ -z "${DARKOS_CHECK_ONLY:-}" ] || exit 0
   export BOARD FBMODE TURN PANEL
   # The namespace's mounts are private: nothing of them reaches the system, and they go when the last process in it ends.
   # In the background and waited for, so a TERM (a shutdown, a stopped port) reaches the inner part, which cleans up.
@@ -356,7 +389,8 @@ kd 1
 rm -f "$WAYLAND_DISPLAY" "$SWAYSOCK"
 # --take: the framebuffer's picture goes on the screen (EmulationStation has let go of it; fbdev's mode comes back).
 # A turned panel (TURN, the board's line above): pocket-fb turns every picture onto it; pocket-ui and pocket-core see the landscape screen.
-POCKET_FB_POSITIONED_WRITE=$RK3326_FB_WRITE "$ROOT/bin/pocket-fb" --wayland "$WAYLAND_DISPLAY" --ipc "$SWAYSOCK" --fb "$FB" $FBMODE ${TURN:+--turn "$TURN" --panel "$PANEL"} --take >>"$DATA/logs/pocket-fb.log" 2>&1 &
+# PANEL (a turned or a square panel): pocket-fb stops with the reason when fb0 is another size.
+POCKET_FB_POSITIONED_WRITE=$RK3326_FB_WRITE "$ROOT/bin/pocket-fb" --wayland "$WAYLAND_DISPLAY" --ipc "$SWAYSOCK" --fb "$FB" $FBMODE ${TURN:+--turn "$TURN"} ${PANEL:+--panel "$PANEL"} --take >>"$DATA/logs/pocket-fb.log" 2>&1 &
 FBPID=$!
 PIDS="$FBPID"
 log "waiting for screen bridge (pid $FBPID, up to 20 s)"

@@ -362,18 +362,26 @@ fw_zone() {
   done
   case "$z" in *zoneinfo/*) echo "${z##*zoneinfo/}" ;; *) echo UTC ;; esac
 }
-ZONE=$(head -n 1 "$STATE/timezone" 2>/dev/null)
-case "$ZONE" in *[!A-Za-z0-9/_+-]* | "") ZONE=$(fw_zone) ;; esac
-[ -f "$ZONEINFO/$ZONE" ] || { say "time zone $ZONE is not in $ZONEINFO, falling back"; ZONE=$(fw_zone); }
-[ -f "$ZONEINFO/$ZONE" ] || ZONE=UTC
-if [ -f "$ZONEINFO/$ZONE" ]; then
-  ln -s "$ZONEINFO" "$HW/usr/share/zoneinfo"
-  ln -s "../usr/share/zoneinfo/$ZONE" "$HW/etc/localtime"
-  export TZ=$ZONEINFO/$ZONE
-  say "time zone: $ZONE (zone data $ZONEINFO)"
-else
-  say "no zone data on the card or in the firmware: the clock page stays empty"
-fi
+LAST_ZONE=
+apply_zone() {
+  ZONE=$(head -n 1 "$STATE/timezone" 2>/dev/null | tr -d '\r')
+  case "$ZONE" in *[!A-Za-z0-9/_+-]* | "") ZONE=$(fw_zone) ;; esac
+  [ -f "$ZONEINFO/$ZONE" ] || { say "time zone $ZONE is not in $ZONEINFO, falling back"; ZONE=$(fw_zone); }
+  [ -f "$ZONEINFO/$ZONE" ] || ZONE=UTC
+  if [ -f "$ZONEINFO/$ZONE" ]; then
+    [ -L "$HW/usr/share/zoneinfo" ] || ln -s "$ZONEINFO" "$HW/usr/share/zoneinfo"
+    rm -f "$HW/etc/localtime"
+    ln -s "../usr/share/zoneinfo/$ZONE" "$HW/etc/localtime"
+    export TZ=$ZONEINFO/$ZONE
+    if [ "$ZONE" != "$LAST_ZONE" ]; then
+      LAST_ZONE=$ZONE
+      say "time zone: $ZONE (zone data $ZONEINFO)"
+    fi
+  elif [ -z "$LAST_ZONE" ]; then
+    say "no zone data on the card or in the firmware: the clock page stays empty"
+  fi
+}
+apply_zone
 rm -f "$STATE/ntp-synced" 2>/dev/null  # network time has not set this boot's clock yet (the timedatectl stand-in reads this)
 ln -s "$BATTERY" "$HW/sys/class/power_supply/battery"
 ln -s "${BRICK_RFKILL:-/sys/class/rfkill}" "$HW/sys/class/rfkill"
@@ -560,6 +568,7 @@ while :; do
     rc=99; started=$(date +%s)
   else
     started=$(date +%s)
+    apply_zone
     say "pocket-ui starts"
     # The black screen guard and the known-good timer watch the run (watch_ui): only a run with a picture counts.
     if [ "$stage" = safe ]; then run_ui --safe; else run_ui; fi

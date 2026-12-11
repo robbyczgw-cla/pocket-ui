@@ -21,7 +21,7 @@ use crate::game_card_model::{paint_mark, paint_stars, CardData, CardPicture, Sum
 use crate::gfx::{mix, Canvas};
 use crate::image::Image;
 use crate::library_meta::Status;
-use crate::media::Medium;
+use crate::media::{Game, Medium};
 use crate::palette::*;
 use crate::system_art::Sprite;
 use crate::text::{Face, Text};
@@ -171,6 +171,9 @@ fn nine(s: &Sprite, band: i32, k: i32, w: i32, h: i32, tint: Option<u32>) -> Pic
 /// `app_card::paint_card`), the game inside, the cover, the console's picture.
 pub struct Inputs<'a> {
     pub medium: Medium,
+    /// The actual medium inside the case (`media::Game::of`): may differ from `medium.game()` when
+    /// a generic case holds a floppy disk or cassette tape.
+    pub kind: Game,
     pub look: Look,
     /// The case's front at the height asked for (`case_height`), with its cover; None until it is made (a plain
     /// cardboard box with the cover stands in).
@@ -281,8 +284,8 @@ pub struct BoxView {
     max_scroll: i32,
     /// The frame as made last: (hull, front?, w, h, tint) and the picture.
     frames: Vec<((Hull, bool, i32, i32, Option<u32>), Pic)>,
-    /// The cardboard box's front as made last, per size and cover.
-    cart_front: Option<((i32, i32, bool, u32), Pic)>,
+    /// The cardboard box's front as made last, per size, cover, colour and Fan Edition band.
+    cart_front: Option<((i32, i32, bool, u32, bool), Pic)>,
     /// A canvas to paint a face on while the box turns.
     scratch: Vec<u32>,
     /// The face on `scratch` (back?, canvas size, the turn's start) and where it is: kept for the half of the turn it shows.
@@ -833,8 +836,9 @@ impl BoxView {
         // Inside, its right edge at the case's; open, `out` past it.
         let gx = x + cw - gw + (out as f32 * open) as i32;
         let gy = y + (ch - gh) / 2;
-        // Playful animations: a disc out of its case turns slowly for a while (`playful::spin`); a UMD stays in its shell.
-        self.spins = off.is_none() && matches!(inp.medium.game(), crate::media::Game::Disc | crate::media::Game::MiniDisc) && crate::playful::on();
+        // Playful animations: a bare optical disc turns slowly for a while (`playful::spin`);
+        // floppy disks, tapes, cartridges, cards and UMDs in their shell stay still.
+        self.spins = off.is_none() && inp.kind.spins_in_box() && crate::playful::on();
         if open > 0.0 {
             art::soft_shadow(c, gx + gw / 2 + 8, gy + 10, gw / 2, gh, 20, 0.4, (0, c.h));
             match inp.game {
@@ -843,7 +847,7 @@ impl BoxView {
                     art::blit_spun(c, pic, gx as f32 + pic.w as f32 / 2.0, gy as f32 + pic.h as f32 / 2.0, turn, (0, c.h));
                 }
                 Some(pic) => art::blit(c, pic, gx, gy, 256, (0, c.h)),
-                None if inp.medium.game() == crate::media::Game::Umd => art::umd(c, gx + gw / 2, gy + gh / 2, gh / 2, inp.look.color, c.h),
+                None if inp.kind == Game::Umd => art::umd(c, gx + gw / 2, gy + gh / 2, gh / 2, inp.look.color, c.h),
                 None => art::disc(c, gx + gw / 2, gy + gh / 2, gh / 2, inp.look.color, c.h),
             }
         }
@@ -881,7 +885,7 @@ impl BoxView {
     /// The front while the case's own is not made yet: a cardboard box with the cover in its printed frame, or a plain
     /// label with the console (never an empty place).
     fn paint_front(&mut self, c: &mut Canvas, text: &mut Text, d: &CardData, inp: &Inputs, (x, y, w, h): (i32, i32, i32, i32)) {
-        let key = (w, h, inp.cover.is_some(), inp.look.color);
+        let key = (w, h, inp.cover.is_some(), inp.look.color, d.fan_edition);
         if self.cart_front.as_ref().is_none_or(|(k, _)| *k != key) {
             let hull = Hull::CartBox;
             let mut pic = self.frame(hull, true, w, h, Some(inp.look.color)).clone();
@@ -900,6 +904,9 @@ impl BoxView {
                     }
                 }
                 None => art::plain_label(text, &mut pic, (ix, iy, iw, ih), inp.look, &d.title, inp.console),
+            }
+            if d.fan_edition {
+                crate::fan_edition::on_front(text, &mut pic, (ix, iy, iw, ih));
             }
             self.cart_front = Some((key, pic));
         }
@@ -1284,6 +1291,12 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
         text.draw(c, Face::Body, 28, rx + rkey, ry, soft, &fitted);
     }
     ry += row;
+    if let Some(p) = &d.patch {
+        text.draw(c, Face::Body, 28, rx, ry, soft, "Patch");
+        let fitted = text.fit(Face::Body, 28, p, rw);
+        text.draw_name(c, Face::Body, 28, rx + rkey, ry, ink, &fitted);
+        ry += row;
+    }
     if let Some(a) = d.achievements.as_ref().filter(|_| !d.progress_achievements) {
         text.draw(c, Face::Body, 28, rx, ry, soft, "Unlocked");
         let fitted = text.fit(Face::Body, 28, a, rw);
@@ -1417,7 +1430,7 @@ mod tests {
     #[test]
     fn a_long_screenscraper_description_leaves_the_facts_in_view() {
         let mut text = Text::builtin();
-        let inp = Inputs { medium: Medium::Gba, look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x202020, tape: false },
+        let inp = Inputs { medium: Medium::Gba, kind: Medium::Gba.game(), look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x202020, tape: false },
             front: None, game: None, cover: None, console: None, back: None, back_zoom: None, moving: &[] };
         let long = "A long description of the game, sentence after sentence. ".repeat(60);
         // The Mini V2 (1240x1080, a wide back) and the Brick (1024x768).
@@ -1451,7 +1464,7 @@ mod tests {
         let mut data = CardData { title: "A new game".into(), system: "PlayStation".into(),
             summary: Summary::Gamelist("The first description. ".repeat(80)), ..Default::default() };
         let mut pictures = Vec::new();
-        let inp = Inputs { medium: Medium::Ps1, look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x202020, tape: false },
+        let inp = Inputs { medium: Medium::Ps1, kind: Medium::Ps1.game(), look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x202020, tape: false },
             front: None, game: None, cover: None, console: None, back: None, back_zoom: None, moving: &[] };
         let render = |view: &mut BoxView, text: &mut Text, data: &CardData, pictures: &[CardPicture], n| {
             let mut px = vec![pal().void; (1280 / n * (960 / n)) as usize];
@@ -1505,7 +1518,7 @@ mod tests {
         let data = CardData { title: "A game".into(), system: system.into(),
             saves: Some(crate::game_card_model::CardSaves { system: system.into(), stripe: 0x4a7a3a, filled: vec![true, false, true, false, false, true, false, false], newest: Some(1) }),
             ..Default::default() };
-        let inp = Inputs { medium, look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x206040, tape: false }, front: None, game: None, cover, console: None, back: None, back_zoom: None, moving: &[] };
+        let inp = Inputs { medium, kind: medium.game(), look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x206040, tape: false }, front: None, game: None, cover, console: None, back: None, back_zoom: None, moving: &[] };
         let (w, h) = ((1280 / n) as u32, (960 / n) as u32);
         let mut px = vec![pal().void; (w * h) as usize];
         let mut c = Canvas::screen(&mut px, (w, h), n as u32);
@@ -1528,7 +1541,7 @@ mod tests {
     fn back_sized(medium: Medium, real: Option<&Image>, scroll: i32) -> (Vec<u32>, i32, Option<(i32, i32)>) {
         let mut text = Text::builtin();
         let data = CardData { title: "A game".into(), system: "snes".into(), summary: Summary::Gamelist("Blurb words here.".into()), ..Default::default() };
-        let inp = Inputs { medium, look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x206040, tape: false }, front: None, game: None, cover: None, console: None, back: real, back_zoom: None, moving: &[] };
+        let inp = Inputs { medium, kind: medium.game(), look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x206040, tape: false }, front: None, game: None, cover: None, console: None, back: real, back_zoom: None, moving: &[] };
         let (w, h) = (1280u32, 960u32);
         let mut px = vec![pal().void; (w * h) as usize];
         let mut c = Canvas::screen(&mut px, (w, h), 1);
@@ -1580,7 +1593,7 @@ mod tests {
         let look = Look { color: 0x304050, band: 0x8090a0, plastic: 0x206040, tape: false };
         for (w, h) in [(640u32, 480u32), (1024, 768)] {
             let mut paint = |view: &mut BoxView, back: Option<&Image>, zoom: Option<&Image>| {
-                let inp = Inputs { medium: Medium::Snes, look, front: None, game: None, cover: None, console: None, back, back_zoom: zoom, moving: &[] };
+                let inp = Inputs { medium: Medium::Snes, kind: Medium::Snes.game(), look, front: None, game: None, cover: None, console: None, back, back_zoom: zoom, moving: &[] };
                 let mut px = vec![pal().void; (w * h) as usize];
                 let mut c = Canvas::screen(&mut px, (w, h), 1);
                 for _ in 0..2 {
@@ -1712,7 +1725,7 @@ mod tests {
         // Blue Stinger: a Dreamcast disc, a long Wikipedia description and no picture for the back (dArkOS test-6).
         let data = CardData { title: "Blue Stinger".into(), system: "Dreamcast".into(),
             summary: Summary::Gamelist("Blue Stinger is a survival horror game set on Dinosaur Island. ".repeat(40)), ..Default::default() };
-        let inp = Inputs { medium, look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x202020, tape: false },
+        let inp = Inputs { medium, kind: medium.game(), look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x202020, tape: false },
             front: None, game: None, cover: None, console: None, back: None, back_zoom: None, moving: &[] };
         let (w, h) = (640u32, 480u32);
         let mut px = vec![pal().void; (w * h) as usize];
@@ -1768,7 +1781,7 @@ mod tests {
                     let mut text = Text::builtin();
                     let data = CardData { title: "Blue Stinger".into(), system: "Dreamcast".into(),
                         summary: Summary::Gamelist("Blue Stinger is a survival horror game set on Dinosaur Island. ".repeat(40)), ..Default::default() };
-                    let inp = Inputs { medium, look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x202020, tape: false },
+                    let inp = Inputs { medium, kind: medium.game(), look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x202020, tape: false },
                         front: None, game: None, cover: None, console: None, back: None, back_zoom: None, moving: &[] };
                     let mut px = vec![pal().void; 640 * 480];
                     crate::frame_clock::freeze(now - cost);
@@ -1828,7 +1841,7 @@ mod tests {
     fn turns_on((w, h, n): (u32, u32, u32), turns: usize) -> Vec<(bool, Vec<Duration>, u32)> {
         let mut text = Text::builtin();
         let (data, pictures, cover) = kirby();
-        let inp = Inputs { medium: Medium::Snes, look: Look { color: 0x6a3a8a, band: 0xd0a0e0, plastic: 0x202020, tape: false },
+        let inp = Inputs { medium: Medium::Snes, kind: Medium::Snes.game(), look: Look { color: 0x6a3a8a, band: 0xd0a0e0, plastic: 0x202020, tape: false },
             front: None, game: None, cover: Some(&cover), console: None, back: None, back_zoom: None, moving: &[] };
         let mut px = vec![pal().void; (w * h) as usize];
         crate::frame_clock::hold();
@@ -1943,7 +1956,7 @@ mod tests {
     fn a_turn_from_kept_pixels_looks_as_one_painted_afresh() {
         let mut text = Text::builtin();
         let (data, pictures, cover) = kirby();
-        let inp = Inputs { medium: Medium::Snes, look: Look { color: 0x6a3a8a, band: 0xd0a0e0, plastic: 0x202020, tape: false },
+        let inp = Inputs { medium: Medium::Snes, kind: Medium::Snes.game(), look: Look { color: 0x6a3a8a, band: 0xd0a0e0, plastic: 0x202020, tape: false },
             front: None, game: None, cover: Some(&cover), console: None, back: None, back_zoom: None, moving: &[] };
         for (w, h, n) in [(1024u32, 768u32, 1u32), (640, 480, 2)] {
             let t0 = crate::frame_clock::hold();
@@ -1969,6 +1982,75 @@ mod tests {
                 }
             }
             crate::frame_clock::thaw();
+        }
+    }
+
+    /// Bare optical discs (CD, DVD, GD-ROM, GameCube mini disc) spin slowly beside their open box;
+    /// floppy disks, cassette tapes, cartridges, game cards and UMDs in their shell never spin and
+    /// keep their full rectangular corners intact.
+    #[test]
+    fn only_bare_optical_discs_spin_in_the_open_box() {
+        crate::cozy_extras::set(crate::cozy_extras::Extras::default());
+        crate::motion::set_cozy(true);
+        crate::motion::set_level(crate::settings::Motion::Full);
+        let mut text = Text::builtin();
+        let (w, h) = (720u32, 480u32);
+        let look = Look { color: 0x2b5078, band: 0x3b6ea0, plastic: 0x242428, tape: false };
+        let data = CardData { title: "Turrican II".into(), system: "Amiga".into(), ..Default::default() };
+        let front = Pic::new(160, 220, 0xff2b_5078);
+        // Asymmetric square medium with bright right-edge corner markers (clear of the case's drop
+        // shadow): rotating or circle-clipping through `blit_spun` removes or moves them at once.
+        const CORNER_MARK: u32 = 0xffff_00ff;
+        let mut rect_medium = Pic::new(120, 120, 0xff30_3036);
+        rect_medium.fill(102, 0, 18, 18, CORNER_MARK);
+        rect_medium.fill(102, 102, 18, 18, 0xff00_ffff);
+
+        let paint_at = |medium: Medium, kind: Game, pic: &Pic, ms: u64, text: &mut Text| {
+            let mut view = BoxView::default();
+            view.age_spin(Duration::from_millis(ms));
+            let mut px = vec![pal().void; (w * h) as usize];
+            let inp = Inputs {
+                medium,
+                kind,
+                look,
+                front: Some(&front),
+                game: Some(pic),
+                cover: None,
+                console: None,
+                back: None,
+                back_zoom: None,
+                moving: &[],
+            };
+            view.paint(&mut Canvas::new(&mut px, w, h), text, &data, &[], &inp);
+            let wakes = view.spin_wake(crate::frame_clock::now()).is_some();
+            (px, wakes)
+        };
+
+        for system in [
+            "amiga", "amiga500", "amiga1200", "c64", "c128", "atarist", "dos", "pc", "msx", "msx2",
+            "apple2", "x68000", "zxspectrum", "snes", "gba", "nds", "psp",
+        ] {
+            let medium = Medium::of(system);
+            let kind = Game::of(system, "game.zip");
+            assert!(!kind.spins_in_box(), "{system} ({kind:?}): must not spin in the open box");
+            let (f0, w0) = paint_at(medium, kind, &rect_medium, 0, &mut text);
+            let (f1, w1) = paint_at(medium, kind, &rect_medium, 1500, &mut text);
+            let (f2, w2) = paint_at(medium, kind, &rect_medium, 3000, &mut text);
+            assert!(!w0 && !w1 && !w2, "{system} ({kind:?}): must not schedule spin frames");
+            assert!(f0 == f1 && f0 == f2, "{system} ({kind:?}): pixels must stay still over time");
+            let corners = f0.iter().filter(|&&p| (p & 0xffffff) == (CORNER_MARK & 0xffffff)).count();
+            assert!(corners >= 100, "{system} ({kind:?}): rectangular corners must stay unclipped ({corners} px)");
+        }
+
+        for system in ["psx", "ps2", "dreamcast", "saturn", "gamecube", "wii", "xbox", "amigacd32"] {
+            let medium = Medium::of(system);
+            let kind = Game::of(system, "game.iso");
+            assert!(kind.spins_in_box(), "{system} ({kind:?}): optical disc should spin");
+            let disc = crate::media::disc_pic(&mut text, crate::media::DiscKind::of(system), 140, look, "Ridge Racer", None);
+            let (f0, w0) = paint_at(medium, kind, &disc, 0, &mut text);
+            let (f1, w1) = paint_at(medium, kind, &disc, 1500, &mut text);
+            assert!(w0 && w1, "{system} ({kind:?}): optical disc should schedule spin frames");
+            assert!(f0 != f1, "{system} ({kind:?}): optical disc must visibly rotate between 0 ms and 1500 ms");
         }
     }
 

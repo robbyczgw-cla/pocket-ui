@@ -1258,9 +1258,19 @@ pub(crate) fn name_of(path: &Path) -> String {
     crate::library::shelf_name(&path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())
 }
 
-/// ROCKNIX's own PICO-8 entry "Splore" is an empty picture: the name starts the game browser, and an empty file is right.
+/// File names ROCKNIX's `start_pico8.sh` treats as PICO-8's Splore browser (`*splore*`, case-insensitive,
+/// in a PICO-8 extension): ROCKNIX creates an empty `Splore.png` at boot, and players also place empty
+/// `Splore.p8` or `zzzsplore.p8` files to open Splore directly.
+pub fn is_splore_name(path: &Path) -> bool {
+    let ext_ok = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png") || e.eq_ignore_ascii_case("p8"));
+    let stem_ok = path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.to_ascii_lowercase().contains("splore"));
+    ext_ok && stem_ok
+}
+
+/// ROCKNIX's PICO-8 Splore triggers (`Splore.png`, `Splore.p8`, `zzzsplore.p8`) are empty on purpose:
+/// `start_pico8.sh` starts the game browser from the file name alone.
 fn empty_on_purpose(system: &str, path: &Path) -> bool {
-    system == "pico-8" && path.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("splore"))
+    system == "pico-8" && is_splore_name(path)
 }
 
 /// The file's whole name, for a row about the name itself; painted as it is, in every language.
@@ -2166,7 +2176,10 @@ mod tests {
     #[test]
     fn rocknixs_empty_splore_entry_is_no_fault() {
         assert!(empty_on_purpose("pico-8", Path::new("/r/pico-8/Splore.png")));
+        assert!(empty_on_purpose("pico-8", Path::new("/r/pico-8/Splore.p8")));
+        assert!(empty_on_purpose("pico-8", Path::new("/r/pico-8/zzzsplore.p8")));
         assert!(!empty_on_purpose("pico-8", Path::new("/r/pico-8/Celeste.png")));
+        assert!(!empty_on_purpose("pico-8", Path::new("/r/pico-8/Celeste.p8")));
         assert!(!empty_on_purpose("gba", Path::new("/r/gba/Splore.gba")));
     }
 

@@ -31,6 +31,8 @@ pub const KEEP: usize = 3;
 pub enum Wait {
     /// Fetched from ScreenScraper now.
     Loading,
+    /// Local PDF pages are being extracted on a background thread.
+    Preparing,
     /// None after all, or none this time: the line says which.
     Failed(String),
 }
@@ -69,6 +71,11 @@ impl ManualView {
         ManualView { title: title.to_string(), pages: Vec::new(), wait: Some(Wait::Loading), page: 0, level: 0, x: 500, y: 0, decoded: Vec::new(), loaded: 0, broken: Vec::new(), swiped: false }
     }
 
+    /// Opened while a local PDF manual is being extracted on a background thread.
+    pub fn preparing(title: &str) -> ManualView {
+        ManualView { title: title.to_string(), pages: Vec::new(), wait: Some(Wait::Preparing), page: 0, level: 0, x: 500, y: 0, decoded: Vec::new(), loaded: 0, broken: Vec::new(), swiped: false }
+    }
+
     /// Opened on a manual on the card.
     pub fn new(title: &str, pages: Vec<Kept>) -> ManualView {
         let mut v = ManualView::loading(title);
@@ -81,6 +88,17 @@ impl ManualView {
         self.pages = pages;
         self.page = 0;
         self.decoded.clear();
+    }
+
+    /// Moves directly to a saved 0-based page bookmark (clamped to the manual's last page).
+    pub fn jump_to(&mut self, page: usize) {
+        if self.pages.is_empty() {
+            return;
+        }
+        self.page = page.min(self.pages.len() - 1);
+        self.level = 0;
+        self.x = 500;
+        self.y = 0;
     }
 
     pub fn failed(&mut self, why: &str) {
@@ -241,6 +259,11 @@ impl ManualView {
     }
 
     pub fn paint(&self, c: &mut Canvas, text: &mut Text, hits: &mut HitMap) {
+        self.paint_with_extra_hints(c, text, hits, &[]);
+    }
+
+    /// Paints the manual with optional additional hint pills (used by the in-game table reader).
+    pub fn paint_with_extra_hints(&self, c: &mut Canvas, text: &mut Text, hits: &mut HitMap, extra_hints: &[(&'static str, &'static str)]) {
         // Always dark, in either appearance: the scans are the light here (as a photo viewer).
         c.clear(0x101010);
         let room_h = kit::hint_bar_top(c.h);
@@ -253,13 +276,14 @@ impl ManualView {
             (Some(wait), _) => {
                 let line = match wait {
                     Wait::Loading => "Getting the manual from ScreenScraper…".to_string(),
+                    Wait::Preparing => "Preparing the manual…".to_string(),
                     Wait::Failed(why) => why.clone(),
                 };
                 centre(c, text, kit::ROW_FONT, room_h / 2 - 20, light, &self.title);
                 centre(c, text, SMALL, room_h / 2 + 30, soft, &line);
                 // Loading: how much came so far, and a bar whose bright part moves on with every piece that comes, so a
                 // slow Wi-Fi never looks frozen. The size isn't known ahead: no percent.
-                if matches!(wait, Wait::Loading) {
+                if matches!(wait, Wait::Loading | Wait::Preparing) {
                     let (bw, bh) = (c.w / 3, 8);
                     let (bx, by) = ((c.w - bw) / 2, room_h / 2 + 70);
                     c.rect(bx, by, bw, bh, 0x303030);
@@ -280,7 +304,12 @@ impl ManualView {
             },
             (None, _) => centre(c, text, SMALL, room_h / 2, soft, "This page can't be shown here"),
         }
-        let hints_x = kit::pill_hints(c, text, hits, &self.hints());
+        let mut hints = self.hints();
+        for &(k, v) in extra_hints {
+            let insert_at = hints.len().saturating_sub(1);
+            hints.insert(insert_at, (k, v));
+        }
+        let hints_x = kit::pill_hints(c, text, hits, &hints);
         // Where you are: "3 / 32", and the zoom level while zoomed, on the hint bar's line at the left: never over the
         // page (26.11.2026: a pill at the top left hid the start of a heading). Left out where the hints
         // take the whole line.

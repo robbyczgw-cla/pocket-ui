@@ -1651,4 +1651,111 @@ mod tests {
         assert_eq!(key_of_dir("Zelda"), None);
         assert_eq!(key_of_dir("Zelda [nothex000000000a]"), None);
     }
+
+    #[test]
+    fn replacement_teardown_releases_parked_gl_thread_game_lock_for_immediate_relaunch() {
+        use std::collections::VecDeque;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Condvar, Mutex,
+        };
+        use std::time::Duration;
+
+        let data = tempfile::tempdir().unwrap();
+        let queue = Arc::new((Mutex::new((VecDeque::<Box<dyn FnOnce() + Send>>::new(), false)), Condvar::new()));
+        let alive = Arc::new(AtomicBool::new(false));
+        let locked_ready = Arc::new((Mutex::new(false), Condvar::new()));
+
+        // Thread 1 models a parked GLSurfaceView GLThread holding the per-game flock in its thread-local Player.
+        let q1 = Arc::clone(&queue);
+        let alive1 = Arc::clone(&alive);
+        let ready1 = Arc::clone(&locked_ready);
+        let data1 = data.path().to_path_buf();
+        let gl1 = std::thread::spawn(move || {
+            let mut slot: Option<GameLock> = Some(try_lock_game(&data1, ZELDA).unwrap().expect("initial player acquires game lock"));
+            alive1.store(true, Ordering::Release);
+            {
+                let (m, cv) = &*ready1;
+                *m.lock().unwrap() = true;
+                cv.notify_all();
+            }
+            loop {
+                let job = {
+                    let (m, cv) = &*q1;
+                    let mut guard = m.lock().unwrap();
+                    while guard.0.is_empty() && !guard.1 {
+                        guard = cv.wait(guard).unwrap();
+                    }
+                    if let Some(job) = guard.0.pop_front() {
+                        Some(job)
+                    } else if guard.1 {
+                        None
+                    } else {
+                        continue;
+                    }
+                };
+                match job {
+                    Some(job) => {
+                        // Simulate nativeStop(): drop thread-local GameLock, clear alive flag, mark pending copy.
+                        drop(slot.take());
+                        alive1.store(false, Ordering::Release);
+                        mark_pending(&data1, ZELDA).unwrap();
+                        job();
+                    }
+                    None => break,
+                }
+            }
+        });
+
+        // Wait until parked GL thread 1 holds the flock.
+        {
+            let (m, cv) = &*locked_ready;
+            let mut started = m.lock().unwrap();
+            while !*started {
+                started = cv.wait(started).unwrap();
+            }
+        }
+        assert!(alive.load(Ordering::Acquire));
+
+        // While background PlayerActivity #1 is still parked, a second launch of the same game hits RESTORE_RUNNING (Ok(None)).
+        assert!(
+            try_lock_game(data.path(), ZELDA).unwrap().is_none(),
+            "parked background player must block duplicate lock acquisition before teardown"
+        );
+
+        // Replacement PlayerActivity #2 queues nativeStop onto parked GL thread 1 and waits for teardown.
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        let done_signal = Arc::clone(&done);
+        {
+            let (m, cv) = &*queue;
+            m.lock().unwrap().0.push_back(Box::new(move || {
+                let (dm, dcv) = &*done_signal;
+                *dm.lock().unwrap() = true;
+                dcv.notify_all();
+            }));
+            cv.notify_all();
+        }
+        {
+            let (dm, dcv) = &*done;
+            let mut finished = dm.lock().unwrap();
+            let (guard, timeout) = dcv.wait_timeout_while(finished, Duration::from_secs(2), |done| !*done).unwrap();
+            finished = guard;
+            assert!(!timeout.timed_out() && *finished, "parked GL thread must complete teardown promptly");
+        }
+        assert!(!alive.load(Ordering::Acquire), "PLAYER_ALIVE must be false once teardown finishes");
+
+        // Thread 2 (replacement PlayerActivity #2's GL thread) now immediately acquires the same game's flock.
+        let data2 = data.path().to_path_buf();
+        let gl2 = std::thread::spawn(move || lock_game(&data2, ZELDA, Duration::ZERO).unwrap());
+        let replacement_lock = gl2.join().unwrap();
+        assert!(replacement_lock.is_some(), "replacement launch must immediately acquire GameLock without RESTORE_RUNNING");
+        assert_eq!(pending(data.path()), vec![ZELDA.to_string()]);
+
+        {
+            let (m, cv) = &*queue;
+            m.lock().unwrap().1 = true;
+            cv.notify_all();
+        }
+        gl1.join().unwrap();
+    }
 }

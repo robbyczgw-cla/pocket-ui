@@ -56,7 +56,7 @@ impl Kind {
         match system {
             // Computers, ports, fantasy consoles: no medium of their own to draw.
             "ports" | "pico-8" | "pico8" | "tic-80" | "tic80" | "scummvm" | "dos" | "pc" | "openbor" | "amiga" | "c64" | "msx" | "msx2" | "zxspectrum"
-            | "amstradcpc" | "x68000" | "pc98" | "atarist" | "gameandwatch" | "arduboy" => return Kind::List,
+            | "amstradcpc" | "x68000" | "pc-9800" | "pc98" | "atarist" | "gameandwatch" | "arduboy" => return Kind::List,
             "psx" | "ps1" | "playstation" => return Kind::Card(Card::Ps1),
             "ps2" | "ps3" => return Kind::Card(Card::Ps2),
             "gamecube" | "gc" => return Kind::Card(Card::GameCube),

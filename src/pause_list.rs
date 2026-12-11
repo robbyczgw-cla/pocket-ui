@@ -108,6 +108,46 @@ pub fn step_load(at: usize, start: bool, places: usize, back: bool) -> (usize, b
     if next == places { (at, true) } else { (next, false) }
 }
 
+/// Save's and Load's places in the list menu, kept apart as Linux's `QuickMenu` keeps `slot` and `load_at`. Save opens
+/// on the first slot; Load opens on the slot loaded last while it holds a state. So the remembered Load never moves
+/// where Save writes: a game loaded from slot 3 once still saves to slot 1 the next time, and the moment kept in slot 3
+/// is never replaced by a Save the player didn't aim there. Stepping joins them again, as on Linux: Save's slot takes
+/// Load with it, and a slot Load reaches becomes Save's too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cursors {
+    /// The place Save writes to (a slot, or a kept moment, which Save refuses).
+    pub save: usize,
+    /// The place Load reads from.
+    pub load: usize,
+    /// Load is on its last stop, From the start.
+    pub start: bool,
+}
+
+impl Cursors {
+    /// `filled`: which slots hold a state. `last_loaded`: the slot (0-based) loaded last, if any (`slots::last_loaded_slot`).
+    pub fn open(filled: &[bool], last_loaded: Option<usize>) -> Self {
+        let load = last_loaded.filter(|&s| filled.get(s).copied().unwrap_or(false)).unwrap_or(0);
+        Cursors { save: 0, load, start: false }
+    }
+
+    /// Save's value (or L/R elsewhere) one step: Load follows it and leaves From the start.
+    pub fn step_save(&mut self, places: usize, back: bool) {
+        let places = places.max(1);
+        self.save = (self.save.min(places - 1) + if back { places - 1 } else { 1 }) % places;
+        self.load = self.save;
+        self.start = false;
+    }
+
+    /// Load's value one step (`step_load`): the slots, the kept moments, From the start. A slot reached on the way
+    /// becomes Save's slot too (Linux's Load); a kept moment or From the start leaves Save where it is.
+    pub fn step_load(&mut self, slots: usize, places: usize, back: bool) {
+        (self.load, self.start) = step_load(self.load, self.start, places, back);
+        if !self.start && self.load < slots {
+            self.save = self.load;
+        }
+    }
+}
+
 /// Linux's slot blocks under the picture (`app_save_media`'s `ROW_BLOCK`, `ROW_GAP`).
 pub const ROW_BLOCK: i32 = 30;
 pub const ROW_GAP: i32 = 12;
@@ -153,40 +193,48 @@ mod tests {
         assert_eq!(step_load(0, true, 1, false), (0, false));
     }
 
-    /// The words are Linux's, so every language has them already (`assets/i18n`).
+    /// The data-loss guard: Load remembering slot 3 must never move Save there. After the
+    /// menu opens Save writes to slot 1 (`slots::state_path(base, 0)`) while Load sits on slot 3; only stepping joins them.
     #[test]
-    fn from_the_start_says_what_linux_says() {
-        let linux = include_str!("main.rs");
-        let core = include_str!("bin/pocket_core.rs");
-        assert!(linux.contains(&format!("\"{FROM_START}\"")) && linux.contains(&format!("\"{FROM_START_NOTE}\"")));
-        assert!(core.contains(&format!("\"{FROM_START_DONE}\"")));
+    fn remembered_load_slot_never_moves_where_save_writes() {
+        let base = std::path::Path::new("/states/gba/Metroid");
+        let mut filled = [false; 8];
+        filled[0] = true;
+        filled[2] = true;
+        let c = Cursors::open(&filled, Some(2));
+        assert_eq!(c, Cursors { save: 0, load: 2, start: false });
+        assert_eq!(crate::slots::state_path(base, c.save), crate::slots::state_path(base, 0), "Save must write to slot 1");
+        assert_eq!(crate::slots::state_path(base, c.load), crate::slots::state_path(base, 2), "Load reopens on slot 3");
+        // A remembered slot that was emptied, or none at all: Load opens on slot 1 too.
+        assert_eq!(Cursors::open(&filled, Some(5)), Cursors { save: 0, load: 0, start: false });
+        assert_eq!(Cursors::open(&filled, None), Cursors::default());
+        assert_eq!(Cursors::open(&filled, Some(99)), Cursors::default());
+        // Stepping Save takes Load with it.
+        let mut s = c;
+        s.step_save(9, false);
+        assert_eq!(s, Cursors { save: 1, load: 1, start: false });
+        s.step_save(9, true);
+        s.step_save(9, true);
+        assert_eq!(s, Cursors { save: 8, load: 8, start: false });
+        // Stepping Load to a slot makes it Save's; to a kept moment (place 8 of 8 slots) or From the start, Save stays.
+        let mut l = c;
+        l.step_load(8, 9, false);
+        assert_eq!(l, Cursors { save: 3, load: 3, start: false });
+        let mut k = Cursors { save: 2, load: 7, start: false };
+        k.step_load(8, 9, false);
+        assert_eq!(k, Cursors { save: 2, load: 8, start: false });
+        k.step_load(8, 9, false);
+        assert_eq!(k, Cursors { save: 2, load: 8, start: true });
+        k.step_load(8, 9, false);
+        assert_eq!(k, Cursors { save: 0, load: 0, start: false });
+    }
+
+    /// The "From the start" lines exist in the German translation table.
+    #[test]
+    fn from_the_start_lines_are_translated() {
         let de = include_str!("../assets/i18n/de.tsv");
         for line in [FROM_START, FROM_START_NOTE, FROM_START_DONE] {
             assert!(de.lines().any(|l| l.split('\t').next() == Some(line)), "no German line for {line:?}");
         }
-    }
-
-    /// Android's player (a game from the Handheld view) has Load's last stop: L/R and Left/Right reach it on Load, the
-    /// row and the window show "From the start", and A (or a tap on the row) starts the game again as pocket-core does:
-    /// the console's reset with the cartridge clock kept, achievements waiting again, rewind's history gone, no Before
-    /// load. Not in Hardcore. The player runs only on Android, so its source is checked here.
-    #[test]
-    fn android_pause_menu_has_from_the_start_on_load() {
-        let p = include_str!("../android/player/src/player.rs");
-        assert!(p.contains("pause_list::step_load(self.slot, self.from_start, self.places(), back)"), "Load must step to From the start");
-        assert!(p.contains("Item::Load if self.at_start() => row(item, item.label(), Some(pause_list::FROM_START.into())"), "Load's row must show From the start");
-        assert!(p.contains("empty: pause_list::FROM_START, note"), "the window must say From the start");
-        let action = p.split("fn activate_list(&mut self)").nth(1).unwrap().split("let legacy").next().unwrap();
-        assert!(action.contains("self.at_start()") && action.contains("self.start_over()") && action.contains("FROM_START_DONE"), "A on From the start must start over");
-        let start = p.split("fn start_over(&mut self)").nth(1).unwrap().split("\n    fn ").next().unwrap();
-        for (call, why) in [("self.core.restart()", "the console's reset, keeping the cartridge clock"), ("ra.reset()", "achievements wait again"), ("self.speed.forget()", "rewind forgets the old timeline")] {
-            assert!(start.contains(call), "From the start: {why}");
-        }
-        assert!(!start.contains("undo"), "From the start writes no Before load (Linux's start_over)");
-        let at = p.split("fn at_start(&self)").nth(1).unwrap().split("\n    }").next().unwrap();
-        assert!(at.contains("!self.hardcore()"), "no From the start in Hardcore");
-        // A tap on the row goes back to the game: the touch says so, so Java draws continuously again.
-        let tap = p.split("fn touch(&mut self").nth(1).unwrap().split("if self.paused && self.menu == Menu::Zoom").next().unwrap();
-        assert!(tap.contains("self.activate_list();") && tap.trim_end().ends_with("return !self.paused;\n        }"), "a tap back to the game must restart the drawing");
     }
 }

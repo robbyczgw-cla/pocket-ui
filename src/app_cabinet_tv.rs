@@ -513,10 +513,11 @@ impl App {
             let _ = body.pic.half(fx, fy);
         }
         let (_, _, gw, gh) = body.glass;
-        let want = Want { system: system.to_string(), rom: rom.to_path_buf(), cover, w: gw, h: gh, lcd, quad: body.quad };
+        let played_mode = pocket_ui::look_settings::tv_played();
+        let want = Want { system: system.to_string(), rom: rom.to_path_buf(), cover, w: gw, h: gh, lcd, quad: body.quad, played: played_mode };
         let inline = self.cabinet.inline;
         let data_dir = self.data_dir.clone();
-        let unplayed = !self.play_evidence(rom).ever_played();
+        let allow_showcase = showcase_allowed_for(self.play_evidence(rom).ever_played(), played_mode);
         // After dark: the TV's warm light on the board, the shelves and their cases round it (`tv_glow`), under the TV.
         let glow = self.cabinet.room.tv_dark * if pocket_ui::palette::pal().is_light() { 0.5 } else { 1.0 };
         // The console beside the TV, or the handheld in its place, while the Cozy scene has it in front: dark and out.
@@ -532,8 +533,8 @@ impl App {
         tv.select(want.clone(), &data_dir, inline, now);
         // The showcase: the real game on the glass after a rest (`pocket_ui::showcase`).
         if !inline {
-            if !unplayed { tv.showcase_stop(); }
-            showcase_step_with(tv, &want, &data_dir, now, pocket_ui::showcase::enabled() && unplayed);
+            if !allow_showcase { tv.showcase_stop(); }
+            showcase_step_with(tv, &want, &data_dir, now, pocket_ui::showcase::enabled() && allow_showcase);
         }
         let mut lap = super::app_cabinet::thread_cpu();
         let pic = tv.compose(&body, now);
@@ -665,9 +666,15 @@ fn paint_hand_light(c: &mut Canvas, tv: &mut TvState, system: &str, pic: &art::P
     frame_led::paint_dot(c, x as f32 + fx * pic.w as f32, y as f32 + fy * pic.h as f32, r, look);
 }
 
+/// Whether the Cabinet's TV may play live showcase for a game with `ever_played` under `played_mode`:
+/// always for unplayed games, and for already-played games when `Played games on TV` is set to `Playing`.
+pub(crate) fn showcase_allowed_for(ever_played: bool, played_mode: pocket_ui::look_settings::TvPlayed) -> bool {
+    played_mode == pocket_ui::look_settings::TvPlayed::Playing || !ever_played
+}
+
 /// The same game on the same glass, whatever its box art: box art found while the TV plays must not restart it.
 fn same_game(a: &Want, b: &Want) -> bool {
-    a.system == b.system && a.rom == b.rom && a.w == b.w && a.h == b.h
+    a.system == b.system && a.rom == b.rom && a.w == b.w && a.h == b.h && a.played == b.played
 }
 
 /// One frame's turn of the showcase for the game on the glass: start a run after the rest, take its newest screen,
@@ -707,9 +714,11 @@ fn showcase_step_with(tv: &mut TvState, want: &Want, data_dir: &Path, now: Insta
         return;
     }
     if tv.plays.as_ref().is_none_or(|(w, _)| !same_game(w, want)) {
-        // A game already played shows the player's own last moment, as before.
+        // In Saved mode (default), a played game keeps showing the player's own last moment;
+        // in Playing mode, played games use the same live view as unplayed games.
+        let allow_with_moment = want.played == pocket_ui::look_settings::TvPlayed::Playing;
         let plays = showcase::system_plays(&want.system)
-            && pocket_ui::launch_picture::source(data_dir, &want.system, &want.rom).is_none()
+            && (allow_with_moment || pocket_ui::launch_picture::source(data_dir, &want.system, &want.rom).is_none())
             && Path::new(super::host_bin()).is_file()
             && showcase::core_for(&want.system, &want.rom).is_some();
         tv.plays = Some((want.clone(), plays));
@@ -767,11 +776,12 @@ impl App {
     pub(crate) fn paint_tv_partial(&mut self, c: &mut Canvas) {
         let now = Instant::now();
         let data_dir = self.data_dir.clone();
-        let unplayed = self.cabinet.tv.live.as_ref().is_some_and(|l| !self.play_evidence(&l.want.rom).ever_played());
+        let played_mode = pocket_ui::look_settings::tv_played();
+        let allow_showcase = self.cabinet.tv.live.as_ref().is_some_and(|l| showcase_allowed_for(self.play_evidence(&l.want.rom).ever_played(), played_mode));
         let tv = &mut self.cabinet.tv;
         let (Some((x, y)), Some(body), Some(want)) = (tv.at, tv.body.as_ref().map(|(_, b)| b.clone()), tv.live.as_ref().map(|l| l.want.clone())) else { return };
-        if !unplayed { tv.showcase_stop(); }
-        showcase_step_with(tv, &want, &data_dir, now, pocket_ui::showcase::enabled() && unplayed);
+        if !allow_showcase { tv.showcase_stop(); }
+        showcase_step_with(tv, &want, &data_dir, now, pocket_ui::showcase::enabled() && allow_showcase);
         let pic = tv.compose(&body, now);
         art::blit(c, &pic, x, y, 256, (0, c.h));
         if tv.handheld {
@@ -1351,7 +1361,7 @@ mod tests {
         std::fs::create_dir_all(&cores).unwrap();
         std::fs::write(cores.join("gambatte_libretro.so"), b"x").unwrap();
         std::env::set_var("POCKETUI_CORES", &cores);
-        let want = Want { system: "gb".into(), rom: dir.path().join("Never Played.gb"), cover: None, w: 90, h: 70, lcd: false, quad: None };
+        let want = Want { system: "gb".into(), rom: dir.path().join("Never Played.gb"), cover: None, w: 90, h: 70, lcd: false, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
         assert!(pocket_ui::showcase::core_for("gb", &want.rom).is_some(), "the test has a core to start");
         let rested = Instant::now();
         let later = rested + pocket_ui::showcase::DWELL + std::time::Duration::from_millis(100);
@@ -1376,7 +1386,7 @@ mod tests {
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
     fn timing_replacing_a_picture_at_the_same_path_refreshes_the_selected_tv() {
         let dir = tempfile::tempdir().unwrap();
-        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, quad: None };
+        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
         write_snap(dir.path(), &want, [230, 10, 10]);
         let mut tv = TvState::default();
         tv.select(want.clone(), dir.path(), true, Instant::now());
@@ -1404,7 +1414,7 @@ mod tests {
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
     fn timing_a_hidden_tv_finishes_waiting_and_has_its_picture_when_the_cabinet_returns() {
         let dir = tempfile::tempdir().unwrap();
-        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, quad: None };
+        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
         write_snap(dir.path(), &want, [20, 210, 20]);
         let mut tv = TvState::default();
         tv.select(want.clone(), dir.path(), false, Instant::now());
@@ -1434,7 +1444,7 @@ mod tests {
         // 13.11.2026 on the H700: the cover arrived 18 s into the run, the game's Want changed with it, and the TV
         // started the game over after another rest.
         let dir = tempfile::tempdir().unwrap();
-        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, quad: None };
+        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
         let mut tv = TvState::default();
         let t0 = Instant::now();
         tv.select(want.clone(), dir.path(), true, t0);
@@ -1567,7 +1577,7 @@ mod tests {
     fn tv_with_wake_callback_stays_idle_while_loading_and_wakes_on_completion() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let dir = tempfile::tempdir().unwrap();
-        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, quad: None };
+        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
         write_snap(dir.path(), &want, [20, 210, 20]);
         let wakes = std::sync::Arc::new(AtomicUsize::new(0));
         let w2 = wakes.clone();
@@ -1585,6 +1595,15 @@ mod tests {
         assert!(tv.poll(), "polling after the wake consumes the decoded screen");
         tv.select(want, dir.path(), false, Instant::now());
         assert!(tv.shown.as_ref().unwrap().1.is_some());
+    }
+
+    #[test]
+    fn played_game_showcase_follows_tv_played_setting() {
+        use pocket_ui::look_settings::TvPlayed;
+        assert!(!showcase_allowed_for(true, TvPlayed::Saved), "default Saved keeps played games on their saved spot");
+        assert!(showcase_allowed_for(true, TvPlayed::Playing), "Playing allows live showcase on played games too");
+        assert!(showcase_allowed_for(false, TvPlayed::Saved), "unplayed games still allow live showcase in Saved mode");
+        assert!(showcase_allowed_for(false, TvPlayed::Playing), "unplayed games still allow live showcase in Playing mode");
     }
 }
 

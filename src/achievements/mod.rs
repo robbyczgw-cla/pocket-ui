@@ -43,17 +43,15 @@ pub mod session;
 pub mod snapshot;
 
 use std::ffi::{c_char, CString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The directory under the data directory with everything achievements keep (tallies, the offline copy, badges).
 pub fn dir(data_dir: &Path) -> std::path::PathBuf {
     data_dir.join("achievements")
 }
 
-/// RetroAchievements' hash of the game in `rom` for `console`: the file itself, or the ROM inside a zip or 7z (the
-/// game `archive::extract_rom` picks; arcade and DOS zips are hashed as they are), patched when a patch is next to it.
-/// None when it can't be read or hashed (a broken archive, a DOS 7z, a patch that doesn't apply).
-pub fn hash_rom(console: u32, rom: &Path) -> Option<String> {
+/// RetroAchievements' hash of the game in `rom` for `console` under explicit `patches` (empty = unpatched original).
+pub fn hash_rom_with_patches(console: u32, rom: &Path, patches: &[PathBuf]) -> Option<String> {
     let archive = crate::archive::archive_type(rom);
     // rcheevos reads a DOS game's zip itself, and no 7z.
     if archive == Some("7z") && consoles::hashes_zip(console) {
@@ -64,7 +62,7 @@ pub fn hash_rom(console: u32, rom: &Path) -> Option<String> {
     // A patched game (`softpatch`) is hashed as it is played, as RetroArch hashes it: RetroAchievements knows some
     // translations and hacks by that hash, and the original's hash is never sent for a patched game. A patch that
     // doesn't apply gives no hash (the game doesn't start either).
-    let patched = if by_content { crate::softpatch::patched_content(rom) } else { None };
+    let patched = if by_content { crate::softpatch::patched_content_with(rom, patches) } else { None };
     let (name, data) = if let Some(p) = patched {
         p.ok()?
     } else if unpack {
@@ -86,6 +84,14 @@ pub fn hash_rom(console: u32, rom: &Path) -> Option<String> {
     };
     let hash = String::from_utf8_lossy(&out[..32]).into_owned();
     (ok != 0 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
+}
+
+/// RetroAchievements' hash of the game in `rom` for `console`: the file itself, or the ROM inside a zip or 7z (the
+/// game `archive::extract_rom` picks; arcade and DOS zips are hashed as they are), patched when a patch is active.
+/// None when it can't be read or hashed (a broken archive, a DOS 7z, a patch that doesn't apply).
+pub fn hash_rom(console: u32, rom: &Path) -> Option<String> {
+    let patches = crate::softpatch::find(rom);
+    hash_rom_with_patches(console, rom, &patches)
 }
 
 #[cfg(test)]

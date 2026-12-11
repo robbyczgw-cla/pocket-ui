@@ -51,6 +51,8 @@ pub(crate) enum Place {
     Conflicts,
     /// Automatic older in-game saves, over a game's card.
     SaveHistory,
+    /// RomM shelf download sheet, over the shelf or a game's card.
+    RommDownload,
     /// The game card, with its mode when it is more than shown ("Delete").
     Card(Option<&'static str>),
     /// The box, open over the card (X on a game, `game_box`).
@@ -186,6 +188,7 @@ fn card_mode(mode: &CardMode) -> Option<&'static str> {
         CardMode::Choose { .. } => Some("Choose"),
         CardMode::Delete(_) => Some("Delete"),
         CardMode::More { .. } => Some("More"),
+        CardMode::Patch { .. } => Some("Patch"),
     }
 }
 
@@ -206,6 +209,7 @@ fn pause_name(page: Page) -> String {
         Page::EmuChoice => "EmuChoice".into(),
         Page::Players => "Players".into(),
         Page::Zoom => "Zoom".into(),
+        Page::Table => "Table".into(),
         Page::PortPerf => "PortPerf".into(),
         Page::ShortcutList { sel } => format!("ShortcutList {sel}"),
         Page::QuitUnsaved { .. } => "QuitUnsaved".into(),
@@ -267,6 +271,7 @@ impl fmt::Display for Place {
             Place::Gallery => f.write_str("screenshots"),
             Place::Conflicts => f.write_str("save versions"),
             Place::SaveHistory => f.write_str("older saves"),
+            Place::RommDownload => f.write_str("romm download"),
             Place::Card(None) => f.write_str("card"),
             Place::Card(Some(mode)) => write!(f, "card:{mode}"),
             Place::Box => f.write_str("box"),
@@ -312,6 +317,7 @@ pub(crate) enum Painter {
     Gallery,
     Conflicts,
     SaveHistory,
+    RommDownload,
     Card,
     Console,
     Series,
@@ -342,6 +348,7 @@ impl Painter {
             Painter::Gallery => "gallery",
             Painter::Conflicts => "conflicts",
             Painter::SaveHistory => "save history",
+            Painter::RommDownload => "romm download",
             Painter::Card => "card",
             Painter::Console => "console",
             Painter::Series => "series",
@@ -374,6 +381,7 @@ impl Place {
             Place::Gallery => Painter::Gallery,
             Place::Conflicts => Painter::Conflicts,
             Place::SaveHistory => Painter::SaveHistory,
+            Place::RommDownload => Painter::RommDownload,
             Place::Card(_) | Place::Box => Painter::Card,
             Place::Console => Painter::Console,
             Place::Series => Painter::Series,
@@ -438,6 +446,9 @@ impl App {
         }
         if self.save_history_over_card() {
             return Place::SaveHistory;
+        }
+        if self.romm_sheet_open() && shelf {
+            return Place::RommDownload;
         }
         if let Some(open) = self.card.as_ref().filter(|_| shelf) {
             return if open.card.boxed.is_some() { Place::Box } else { Place::Card(card_mode(&open.card.mode)) };
@@ -634,6 +645,7 @@ impl App {
             Place::Gallery => self.gallery_row().hash(h),
             Place::Conflicts => self.conflicts_mark().hash(h),
             Place::SaveHistory => self.save_history_mark().hash(h),
+            Place::RommDownload => self.romm_sheet_mark().hash(h),
             Place::Card(_) | Place::Box => {
                 if let Some(open) = &self.card {
                     // The focused row too: a step between the card's rows that doesn't scroll moved the selection without

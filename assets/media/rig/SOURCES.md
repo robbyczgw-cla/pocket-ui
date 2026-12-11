@@ -176,6 +176,13 @@ Painted out with the plastic round them: the lettering, stickers and emboss as o
 `base.png` per colour, plus the layers the console has: the N64's `over.png`, the GameCube's `top.png` (lid) and `under.png` (lid underside). The rig is the original's (`n64/rig.json`, `gamecube/rig.json`, same pose, same slot, same lid), chosen by `system_art::colour_rig` in `insert_rig::files`.
 Pictures: the original rigs' own photos (Public domain, Evan-Amos, see the N64 and GameCube sections above), recoloured: the shell's plastic laid onto the plastic colour of a real console (N64 Ice Blue from a photo by Noa Kosanovic, CC BY 3.0; N64 Jungle Green by Valentin Kozin, CC BY 2.0; GameCube Jet Black from "12 Gamecubes" by Ursinx, CC BY-SA 4.0; Commons API, 2026-11-13). Only the colour distribution is taken. Details: `assets/systems/SOURCES.md`.
 
+## Console colours 4 and 5 (gba-arctic, n64-fireorange, n64-watermelon, n64-grape, gamecube-spice, gamecube-platinum, gamecube-pearl, nds-red, gbc-teal, gba-sp-flame)
+`base.png` per colour, plus the layers the console has (N64 `over.png`; GameCube `top.png` and `under.png`; Advance SP
+`over.png`, `top.png` and `under.png`). The rig is the original's (`<system>/rig.json`: same pose, same slot, same lid).
+Colours 4 come from the same method as colours 2/3; colours 5 (`n64-grape`, `gbc-teal`, `gba-sp-flame`) are existing
+files with their plastic laid onto a colour chosen by hand, pixel for pixel, no new conversion. Details and licences:
+`assets/systems/SOURCES.md`, NOTICE.md.
+
 ## neogeo, atarilynx, wonderswan (19.11.2026)
 Their consoles at the start are their pictures in `assets/systems/` (`neogeo.png`, `atarilynx.png`, `wonderswan.png`, each copied as
 `base.png`), from Evan Amos's public-domain photos with the logos painted out, converted with PixelLab (sources and licences in

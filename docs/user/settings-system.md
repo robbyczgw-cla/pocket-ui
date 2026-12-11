@@ -7,9 +7,7 @@ backups, Kids mode, this guide, Tour, tools and About. For Look and how Settings
 
 ## Connections
 
-Settings → **Connections** gathers everyday wireless and Pocket-to-Pocket connections: Wi-Fi, Bluetooth and Pocket Sync.
-Network services (Tailscale, Remote access (SSH), Sync, Web companion and PC streaming) live under Settings → System →
-[Advanced](#advanced).
+Settings → **Connections** gathers wireless connections and network services: Wi-Fi, Bluetooth, Web companion, Remote access (SSH), Tailscale, Syncthing and PC streaming (Android hides this category since Android manages radios in its own settings and does not run Linux network services).
 
 Wi-Fi always stays in sync with Quick settings: when the radio is off, old scan results hide and the first row switches
 Wi-Fi back on with A. On handhelds without Wi-Fi (such as the experimental Anbernic RG28XX and RG35XX 2024), the page
@@ -19,11 +17,15 @@ plainly states "This device has no Wi-Fi".
 |---|---|
 | **Wi-Fi** | Join networks, switch or forget saved networks, connect to hidden SSIDs and set your Wi-Fi country. See [Getting started](getting-started.md#4-connect-to-wi-fi) |
 | **Bluetooth** | Pair controllers, headphones and speakers and check live connections. See [Bluetooth](bluetooth.md) |
-| **Pocket Sync** | Sync saves directly between your Pockets using a 6-digit code, with no PC, account or cloud. Off by default. See [Your other Pockets](sync.md#your-other-pockets) |
+| **Web companion** | Browse your library, check play time and upload games from a phone or PC browser over home Wi-Fi or Tailscale. Off by default. See [Web companion](web-companion.md) |
+| **Remote access (SSH)** | Turn on temporary SSH login from a computer. See [Remote access](#remote-access-ssh) |
+| **Tailscale** | Connect your Pocket to your private Tailscale network from anywhere. See [Tailscale](remote.md) |
+| **Syncthing** | Sync saves, save states (and optionally favourites, notes and play history) via Syncthing. See [Syncthing](sync.md) |
+| **PC streaming** | Pair a gaming PC for Moonlight and launch PC games straight from your Pocket. See [PC streaming](pc-streaming.md) |
 
 ### Tailscale
 
-Settings → System → Advanced → **Tailscale** puts your Pocket on your private Tailscale network so your phone, PC and Pocket
+Settings → Connections → **Tailscale** puts your Pocket on your private Tailscale network so your phone, PC and Pocket
 can reach each other over any Wi-Fi, hotspot or mobile data. Full guide: [Tailscale](remote.md).
 
 1. Highlight **Tailscale** and press A to turn it on (stays on across reboots until you switch it off).
@@ -36,7 +38,7 @@ Tailscale only builds the tunnel; enable Remote access (SSH) as well if you want
 
 ### Remote access (SSH)
 
-Settings → System → Advanced → **Remote access (SSH)** starts **Off** by default and automatically turns back off on reboot:
+Settings → Connections → **Remote access (SSH)** starts **Off** by default and automatically turns back off on reboot:
 
 1. Press A ("Turn on remote access") to view `ssh root@<address>`, username and your Pocket's unique password.
 2. Connect from your computer with those details (the password stays consistent for this Pocket).
@@ -47,8 +49,8 @@ Handy for copying files or grabbing logs, though not needed for everyday gaming.
 
 ### Sync and PC streaming
 
-Settings → System → Advanced → **Sync** sets up Syncthing for saves, states and optional library data ([Sync](sync.md)).
-Settings → System → Advanced → **PC streaming** pairs Moonlight with your gaming PC ([PC streaming](pc-streaming.md)).
+Settings → Connections → **Syncthing** sets up Syncthing for saves, states and optional library data ([Syncthing](sync.md)).
+Settings → Connections → **PC streaming** pairs Moonlight with your gaming PC ([PC streaming](pc-streaming.md)).
 
 ## System
 
@@ -60,27 +62,24 @@ Settings → **System** covers updates, language, sleep/power, battery stats, cl
 | **Updates** | Download and install pocket-ui updates over Wi-Fi or from your SD card. See [Updates](updates.md) |
 | **Language** | Switch menus, hints and notices between **English**, **Deutsch**, **Español**, **Português (Brasil)**, **Français**, **Italiano**, **한국어**, **简体中文**, **Tiếng Việt** and **日本語**. See [Language](language.md) |
 | **Home app** | pocket-ui for Android only: **On** makes pocket-ui your handheld's Home app (Android asks once), so it starts on the shelf after switching on, and the Home button in a game brings you back to its pause menu. A on **On** opens Android's list of Home apps to choose another |
+| **Android extras** | pocket-ui for Android only, optional: more of Android with a one-time ADB grant, Shizuku or root (no pop-up notifications, no animations, screen on while charging, pocket-ui's pause menu over other emulator apps). Off until you set it up. See [Android extras](android-mvp.md#android-extras) |
 | **Sleep & power** | Screen-off timeout, sleep timer, auto-power-off after sleeping and Power button actions (shows current screen-off time, e.g. "2 min"). See [Sleep & power](#sleep--power) |
 | **Battery** | Live charge, runtime estimate, 48-hour graph and per-console battery draw. See [Battery](#battery) |
 | **Time** | Time zone search, network time sync and manual clock setup. See [Time](#time) |
 | **Storage** | Space breakdown across games, saves, states, art and hidden games (shows free space, e.g. "41.2 GB free"). On pocket-ui for Android it has only **Hidden games**. See [Storage](storage.md) |
 | **Save backup** | pocket-ui for Android only: **Export saves** writes the saves and save states of the games you play in pocket-ui (not those of other emulator apps) into one `pocket-ui-saves-<date>.zip` where you choose (Android asks), **Import saves** brings them back from one. Android deletes an app's saves when it is removed, so make one first. See [Save backup](android-mvp.md#save-backup) |
+| **Pocket Sync** | Sync saves directly between your Pockets using a 6-digit code, with no PC, account or cloud. Off by default. See [Your other Pockets](sync.md#your-other-pockets) |
 | **Backup & reset** | Back up or restore saves and settings to your SD card, or reset settings to defaults. See [Backup & reset](#backup--reset) |
 | **Kids mode** | Curated, PIN-locked shelf for kids with daily play limits and max volume (pocket-ui OS and TrimUI Brick). See [Kids mode](kids-mode.md) |
-| **Advanced** | Network services, overlays, hardware diagnostics, Shelf space, RomM, Cartridge mode, ROCKNIX tools and Android extras in one place. See [Advanced](#advanced) |
+| **Advanced** | Overlays, hardware diagnostics, Shelf space, RomM, Cartridge mode, ROCKNIX tools and background running in one place. See [Advanced](#advanced) |
 
 ### Advanced
 
-Settings → System → **Advanced** keeps power-user, network service and diagnostic options in one list so the eight top-level
+Settings → System → **Advanced** keeps power-user, overlay and diagnostic options in one list so the eight top-level
 categories stay calm and short. Nothing is removed; devices show only the rows that apply to them.
 
 | Entry | What it holds |
 |---|---|
-| **Tailscale** | Connect your Pocket to your private Tailscale network from anywhere. See [Tailscale](remote.md) |
-| **Remote access (SSH)** | Turn on temporary SSH login from a computer. See [Remote access](#remote-access-ssh) |
-| **Sync** | Sync saves, save states (and optionally favourites, notes and play history) via Syncthing. See [Sync](sync.md) |
-| **Web companion** | Browse your library, check play time and upload games from a phone or PC browser over home Wi-Fi or Tailscale. Off by default. See [Web companion](web-companion.md) |
-| **PC streaming** | Pair a gaming PC for Moonlight and launch PC games straight from your Pocket. See [PC streaming](pc-streaming.md) |
 | **Screen colour** | White balance from **Cooler 10** through **Neutral** to **Warmer 10**. Adjust live with Left/Right; press A to snap back to Neutral. Synced with [SELECT + Vol](controls-settings.md#volume-and-brightness-keys) |
 | **Controller setup** | Custom per-controller button mapping across menus and games. Pair wireless pads under Connections → [Bluetooth](bluetooth.md). See [Controller setup](settings-sound.md#controller-setup) |
 | **Test buttons** | Live button, trigger and analogue stick tester showing what each input does in menus and games. See [Test buttons](settings-sound.md#test-buttons) |
@@ -93,7 +92,6 @@ categories stay calm and short. Nothing is removed; devices show only the rows t
 | **RomM** | Connect your self-hosted RomM server via QR code (5.0+) or token code (4.8/4.9) so remote games stand on your shelf and download on first launch. Shows game count or "Not paired", plus Refresh, Download BIOS files and Unpair. See [Games from your RomM server](romm.md) |
 | **Cartridge mode** | Handhelds with a second card slot: a games card holding exactly one game starts that game when you power on, and quitting it powers off, like a cartridge console (**Shelf** in the pause menu, or holding a button such as B or SELECT at power on, opens your shelf instead): **Off** (default) or **On**. Toggle with A or Left/Right. See [Cartridge mode](#cartridge-mode) |
 | **Tools** | Launch ROCKNIX utilities: emulator menus, RetroArch, gamepad test/calibration, file manager, terminal and installed tools. See [Tools](#tools) |
-| **Android extras** | pocket-ui for Android only, optional: more of Android with a one-time ADB grant, Shizuku or root (no pop-up notifications, no animations, screen on while charging, pocket-ui's pause menu over other emulator apps). Off until you set it up. See [Android extras](android-mvp.md#android-extras) |
 | **Run in background** | pocket-ui for Android only: **On** takes pocket-ui off Android's battery optimisation (Android asks once, no USB debugging), so Android doesn't hold it back in the background, for example a download with the screen off. Android can still close it when it needs the memory. Your progress is saved every time you leave a game either way. A on **On** opens pocket-ui's App info in Android, where **App battery usage** sets it back |
 
 ### Time
@@ -226,7 +224,7 @@ live under Settings → System → [Advanced](#advanced).
 | **Report a problem** | Jumps to About with Report a problem highlighted; press A to save a diagnostic bundle into `reports` on the games share ([Report a problem](troubleshooting.md#report-a-problem)); on Android it is **Share the report** or **Copy the report**. Also available from SELECT + START held |
 | **Last restart** | Only after an unexpected restart, for 30 days: its six-character code (for example `D140AK`). Press A to read what happened, on which version and day. See [Last restart code](safe-mode.md#last-restart-code) |
 | **Licences** | Android only: pocket-ui's licence and each emulator's, with where its source is, its commit and its patches, as a page of this manual (on pocket-ui OS the texts are in `/storage/pocket-ui/licences`, named under About) |
-| **About** | Version, base OS (e.g. "pocket-ui OS 0.9.1 · built on ROCKNIX 20261001 (SM8250)" on SD images, or ROCKNIX version on add-on installs), game count, free space, IP, battery, log paths and open-source licences (`/storage/pocket-ui/licences`). Marks experimental Retroid models ([Other handhelds](other-handhelds.md#other-retroid-devices)). Includes **Report a problem** and **Open EmulationStation…** (with warning, [Safe mode](safe-mode.md#opening-rocknixs-own-menu); omitted on TrimUI Brick and Android) |
+| **About** | Version, base OS (e.g. "pocket-ui OS 0.10.0 · built on ROCKNIX 20261001 (SM8250)" on SD images, or ROCKNIX version on add-on installs), game count, free space, IP, battery, log paths and open-source licences (`/storage/pocket-ui/licences`). Marks experimental Retroid models ([Other handhelds](other-handhelds.md#other-retroid-devices)). Includes **Report a problem** and **Open EmulationStation…** (with warning, [Safe mode](safe-mode.md#opening-rocknixs-own-menu); omitted on TrimUI Brick and Android) |
 
 ### Shortcuts
 

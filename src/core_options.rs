@@ -402,6 +402,13 @@ pub fn curation(core: &str) -> Curation {
             hidden: &[],
             only: &["armgba_frame_skip", "armgba_color_correction", "armgba_gb_color_correction", "armgba_gb_screen", "armgba_bios"],
         },
+        // GBA DS (optional dual-screen GBA core): pocket-ui splits the packed 480x640 stacked frame across two displays
+        // itself rather than using the SET_VIDEO_VIEWS extension, so gbads_views stays off and hidden.
+        "gba_ds" => Curation {
+            defaults: &[("gbads_views", "disabled")],
+            hidden: &["gbads_views"],
+            only: &[],
+        },
         // NES. Removing the sprite limit stops the flicker many games show, at no cost in accuracy that anyone sees.
         "nestopia" => Curation {
             defaults: &[("nestopia_nospritelimit", "enabled")],
@@ -1526,6 +1533,7 @@ mod tests {
             ("gambatte", "gambatte_"),
             ("mgba", "mgba_"),
             ("armgba", "armgba_"),
+            ("gba_ds", "gbads_"),
             ("nestopia", "nestopia_"),
             ("snes9x", "snes9x_"),
             ("genesis_plus_gx", "genesis_plus_gx_"),

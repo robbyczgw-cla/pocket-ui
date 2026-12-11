@@ -56,12 +56,13 @@ pub fn square_panel(_w: i32, _h: i32) -> bool {
     false
 }
 
-/// The handhelds with a 720x720 panel: the RG Rotate (T618, 3.5") and the RG CubeXX (H700, 3.95"). Only sizes change there, not
-/// the canvas: the CubeXX keeps its 1440x1440 painted natively at 2:1 (docs/H700-SCALED-LAYOUT.md "CubeXX").
+/// The handhelds with a 720x720 panel: the RG Rotate (T618, 3.5"), the RG CubeXX (H700, 3.95") and the dArkOS port's
+/// square boards (`darkos::BOARDS`: the Powkiddy RGB30, the square R36 models, an unknown square board). Only sizes change
+/// there, not the canvas: 1440x1440 painted natively at 2:1 (docs/H700-SCALED-LAYOUT.md "CubeXX").
 pub fn square_720(model: Option<crate::device::Model>) -> bool {
     match model {
         Some(crate::device::Model::RgRotate) => true,
-        Some(crate::device::Model::H700(b)) => b.key == "rgcubexx",
+        Some(crate::device::Model::H700(b)) => b.key == "rgcubexx" || b.key.starts_with("darkos-") && b.screen == (720, 720),
         _ => false,
     }
 }
@@ -162,6 +163,12 @@ pub fn set_system_scale(scale: f32) {
 
 pub fn get() -> TextSize {
     SIZE.with(|s| s.get())
+}
+
+/// Whether Large text size is active and not suppressed by `unscaled` (`FIXED`).
+#[inline]
+pub fn is_large_scaled() -> bool {
+    get() == TextSize::Large && !FIXED.with(|f| f.get())
 }
 
 /// Whether type is painted larger than the design right now (Large, a density, the Brick, a system font scale).
@@ -404,6 +411,48 @@ thread_local! {
     static ANDROID_PPI: std::sync::atomic::AtomicU32 = const { std::sync::atomic::AtomicU32::new(0) };
 }
 
+/// The pixels an inch of the second display the console deck is painted for (Android's lower panel of a dual-screen
+/// handheld, `second_display::Panel::ppi`); None: the deck's type follows the shelf's screen, as on the RG DS Plus.
+pub fn set_second_ppi(ppi: Option<f32>) {
+    let bits = ppi.filter(|p| p.is_finite() && *p > 0.0).map_or(0, f32::to_bits);
+    #[cfg(not(test))]
+    SECOND_PPI.store(bits, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    SECOND_PPI.with(|d| d.store(bits, std::sync::atomic::Ordering::Relaxed));
+}
+
+/// What `set_second_ppi` set.
+pub fn second_ppi() -> Option<f32> {
+    #[cfg(not(test))]
+    let bits = SECOND_PPI.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let bits = SECOND_PPI.with(|d| d.load(std::sync::atomic::Ordering::Relaxed));
+    (bits != 0).then(|| f32::from_bits(bits))
+}
+
+/// `paint` with the type sized in the second display's millimetres (`second_ppi`) for a canvas `logical` shown on `panel`
+/// pixels of it, the shelf's own density back afterwards. Without a second display's ppi `paint` runs as it is. True as
+/// the second value when the second display's millimetres were used.
+pub fn on_second_display<R>(logical: (u32, u32), panel: (u32, u32), paint: impl FnOnce() -> R) -> (R, bool) {
+    let Some(ppi) = second_ppi() else { return (paint(), false) };
+    let before = density();
+    set_density(density_from_ppi(ppi, logical, panel));
+    let out = paint();
+    set_density(before);
+    (out, true)
+}
+
+/// The variable that gives a deck snapshot the lower panel's density as Android reports it: "xdpi,ydpi,densityDpi", e.g.
+/// the Retroid Pocket Duo's 4.5" 1280x960 "355.6,355.6,360".
+pub const SECOND_DISPLAY_ENV: &str = "POCKETUI_ANDROID_SECOND_DISPLAY";
+
+#[cfg(not(test))]
+static SECOND_PPI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(test)]
+thread_local! {
+    static SECOND_PPI: std::sync::atomic::AtomicU32 = const { std::sync::atomic::AtomicU32::new(0) };
+}
+
 static EXTERNAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The picture went to an external output (`true`) or came back to the handheld's panel (`App::display_changed`); the
@@ -417,9 +466,12 @@ pub fn external_output() -> bool {
     EXTERNAL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The Android player's library knows no handheld (`device_model.rs`): its type keeps the design.
+/// The Android player's library has no Linux model table (`device_model.rs`), so it sizes type from Android's own
+/// display density (`set_android_display`, `PocketBase.displayDensityOf`), as the handheld view does.
 #[cfg(all(target_os = "android", not(feature = "handheld")))]
-pub fn set_screen(_logical: (u32, u32), _panel: (u32, u32)) {}
+pub fn set_screen(logical: (u32, u32), panel: (u32, u32)) {
+    set_density(android_ppi().and_then(|ppi| density_from_ppi(ppi, logical, panel)));
+}
 
 #[cfg(not(test))]
 static DENSITY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -474,6 +526,33 @@ fn quarter_more(px: u32) -> u32 {
     if px >= 64 { px } else { ((px * 5 + 2) / 4).min(px + 10).min(64) }
 }
 
+/// On 2:1 small panels (`step >= 2`), Retro Departure Mono snaps each font pixel to whole screen pixels
+/// (`text::on_screen_grid`), so `Large` on body sizes (`design >= 28`) would otherwise stay at the same 1x step
+/// (8 screen px cap height) as `Normal`. Raising the scaled size to the 2x screen-grid threshold here keeps `Text`,
+/// `line()`, `row()`, and `wide()` in sync so layouts allocate matching height and column widths.
+#[inline]
+fn retro_departure_large_floor(design: u32) -> u32 {
+    if design < 28 || !is_large_scaled() {
+        return 0;
+    }
+    let step = crate::scaled_layout::step();
+    if step < 2 {
+        return 0;
+    }
+    if crate::font_style::get() != crate::font_style::FontStyle::Retro
+        || crate::font_style::effective_letters() != crate::font_style::RetroLetters::Departure
+        || crate::i18n::current() == crate::i18n::Lang::Vi
+    {
+        return 0;
+    }
+    // Minimum `px` that `on_screen_grid(px * body_scale, DEPARTURE_PIXEL, step)` rounds up to `screen = 2`.
+    let body_scale = crate::font_style::FontStyle::Retro
+        .fitted()
+        .and_then(|f| f.body.as_ref())
+        .map_or(0.818, |b| b.scale);
+    ((1.5 * step as f32) / (body_scale * crate::font_style::DEPARTURE_PIXEL)).floor() as u32 + 1
+}
+
 /// The size `Text` paints a design size `px` at.
 #[inline]
 pub fn px(px: u32) -> u32 {
@@ -482,7 +561,7 @@ pub fn px(px: u32) -> u32 {
         // Large became 15 % over Normal (`old_large_sized`): the factor enlarges these pages already, their Large was
         // never more than about a tenth over Normal, and their fixed steps are fitted at it.
         let large = get() == TextSize::Large && !FIXED.with(|f| f.get());
-        wide_px(px, if large { old_large_sized(px) } else { in_normal_sized(px) })
+        wide_px(px, if large { old_large_sized(px) } else { in_normal_sized(px) }).max(retro_departure_large_floor(px))
     } else {
         sized_px(px)
     }
@@ -541,7 +620,12 @@ fn sized_px(px: u32) -> u32 {
         let system = SYSTEM.with(|s| (px as f32 * s.get()).round() as u32);
         let normal = px.max(floor).max(in_brick_mm(px, TextSize::Normal));
         if get() == TextSize::Large {
-            grown_in(TextSize::Large, normal).max(in_brick_mm(px, TextSize::Large)).max(system).min(old_large_sized(px)).max(normal)
+            grown_in(TextSize::Large, normal)
+                .max(in_brick_mm(px, TextSize::Large))
+                .max(system)
+                .min(old_large_sized(px))
+                .max(normal)
+                .max(retro_departure_large_floor(px))
         } else {
             normal.max(system)
         }

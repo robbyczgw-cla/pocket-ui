@@ -184,6 +184,7 @@ Sega - Mega-CD - Sega CD
 NEC - PC Engine - TurboGrafx 16
 NEC - PC Engine CD - TurboGrafx-CD
 NEC - PC Engine SuperGrafx
+NEC - PC-98
 Atari - 2600
 Atari - 7800
 Atari - Lynx
@@ -586,7 +587,6 @@ boolean false
 # src/standalone.rs
 Pad1
 Analog
-Guide
 confirmClose
 saveStateWarning
 {s} = ({s}){s}
@@ -2582,7 +2582,7 @@ the save is not a plain file
 save history: {s}
 save history: RomM's version is not in the history
 RomM gives no checksum for this save
-two versions of this save wait for a choice (Settings › System › Advanced › Sync)
+two versions of this save wait for a choice (Settings › Connections › Syncthing)
 an older save restore is waiting to finish
 the backup folder can't be synced: {s}
 the save changed meanwhile
@@ -2624,6 +2624,18 @@ No compatible emulator installed
 Install and configure the emulator first
 No emulator profile
 {s} rests={s}
+
+# src/second_display.rs (Android's display table and the pad's focus: log lines, never shown)
+{s} ppi
+no second display
+built in
+second display: {s} {s} [{s}]{s}; {s}; deck {s}, games on {s}
+forced {s}
+Android's choice
+the view is not in front
+a game has it
+no deck on the second display: what is there may be used on purpose
+taken back too often just now: left where Android put it
 
 # src/second_screen.rs (sway commands, panel and device names, the panel table's log line: never shown)
 CHECK: {s} (set {s})
@@ -2706,3 +2718,66 @@ The download didn't work.
 This handheld has no system for {s}.
 This handheld has no folder for this system.
 This handheld can't start this game's files.
+
+# src/bt_latency.rs: PipeWire's profile names of the stand-in cards, codec names painted inside a sentence ({s2}),
+# and the report's system.txt lines
+mSBC
+CVSD
+Headset Head Unit (HSP/HFP, codec {s})
+High Fidelity Playback (A2DP Sink, codec {s})
+SBC-XQ
+aptX
+aptX HD
+aptX-LL
+LDAC
+pactl {s}: {s}
+Failure: No such entity ({s} {s})
+AAC-ELD
+aptX Low Latency
+sink_{s} = {s}
+not the default
+sink_{s}_codec = {s}
+sink_{s}_profile = {s}
+sink_{s}_latency = {s} (configured {s})
+sink_{s}_a2dp_codecs = {s}
+sink_{s}_low_latency = {s}
+off (switched off)
+
+# src/report.rs: system.txt's Bluetooth audio section
+no pactl here
+no Bluetooth headphones or speaker connected
+# src/spieltisch.rs, src/web/table.rs: internal I/O errors, JSON field names and HTTP cache headers.
+# src/game_table.rs, src/web/table.rs: internal I/O errors, JSON field names and HTTP cache headers.
+guide is too large
+guideLine
+activeGuide
+private, max-age=3600
+manualPage
+tooLarge
+The upload was stopped.
+The upload was cut off.
+A game is running. Upload PDF manuals after quitting the game.
+A game is running. The manual opens here after quitting the game.
+# src/web/patches.rs and patch upload API responses (English HTTP API errors and JSON field names, as src/web/api.rs).
+patchSystems
+sourceCrc
+sourceSize
+Choose a game for this patch.
+Only .ips, .bps and .ups patch files are supported.
+Could not read the uploaded patch.
+This patch makes the game too big for pocket-core.
+This game can't be soft-patched on the Pocket. Patch disc images on a computer instead.
+That game's folder is missing.
+That game's file name can't be used for patches.
+A game started before the patch could be checked. Send it again after quitting the game.
+This patch is for another version of the game. The patch you had stays.
+not a save file
+save changed while it was copied
+pocket-ui part 1\nserver {s}\nrom {s}\nfile {s} {s}\nsize {s}\nmd5 {s}
+
+# src/platform/android_hw_render.rs: internal GLES framebuffer resize diagnostics
+Core framebuffer {s}x{s} exceeds {s} pixels
+Cannot resize GLES core framebuffer ({s})
+Incomplete resized core framebuffer ({s})
+GLES core framebuffer is invalid after failed resize
+{s}; rollback to {s}x{s} failed: {s}

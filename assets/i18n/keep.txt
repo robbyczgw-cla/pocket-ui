@@ -170,6 +170,8 @@ Blue Station
 ‹ Warm ›
 ‹ Scanlines ›
 ‹ Original ›
+SimpleTex
+Trinitron
 Barlow
 Pixel
 GBA
@@ -335,6 +337,7 @@ The Guardian
 Gambatte
 gpSP
 armGBA
+GBA DS
 Nestopia
 FCEUmm
 Mesen
@@ -411,6 +414,7 @@ MAME 2015
 Flycast 2021
 DOSBox Core
 PUAE
+PC98
 PUAE 2021
 UAE4ARM
 Geolith
@@ -431,6 +435,7 @@ Amiberry
 touchHLE
 RPCS3
 Cemu
+WatermelonDS
 Supermodel
 MPlayer
 Qt
@@ -709,6 +714,7 @@ CD-i
 Xbox 360
 CD32
 Amstrad CPC
+PC-98
 Lutro
 Sega
 Atari
@@ -754,6 +760,9 @@ Anbernic RG351MP
 BatleXP G350
 A10 Mini
 Powkiddy RGB10
+R36S Plus
+R36 Max
+R36 Ultra
 dArkOS handheld
 dArkOS
 Luigi
@@ -808,7 +817,7 @@ re:^Options   xemu$
 Pokémon Crystal
 Sonic The Hedgehog
 Color
-# Console names printed on the Console and Picture first screen frames (frames_v2.rs)
+# Console names printed on the Console screen frame (frames_v2.rs)
 NEO GEO POCKET
 NEO GEO POCKET COLOR
 WONDERSWAN
@@ -847,3 +856,5 @@ GAME BOY ADVANCE
 Game Boy Pocket
 PLAYSTATION PORTABLE
 GAME GEAR
+# Android shortcut button chord (src/app_shortcuts.rs, drawn untranslated in a key pill)
+START + Vol

@@ -91,13 +91,18 @@ impl App {
         self.manuals.listed.clear();
     }
 
+    /// True when ScreenScraper is enabled and lists a manual for `(system, path)` in the loaded index.
+    pub(crate) fn game_manual_listed_for(&self, system: &str, path: &Path) -> bool {
+        if !self.game_manuals_on() {
+            return false;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { return false };
+        self.manuals.listed.get(system).is_some_and(|stems| stems.contains(stem))
+    }
+
     /// The card's "Manual" row: only for a game ScreenScraper lists a manual for.
     pub(crate) fn game_card_manual_row(&self, system: &str, path: &Path) -> Option<CuratorRow> {
-        if !self.game_manuals_on() {
-            return None;
-        }
-        let stem = path.file_stem()?.to_str()?;
-        self.manuals.listed.get(system)?.contains(stem).then(|| CuratorRow { kind: RowKind::Manual, title: "Game manual".into(), line: "The original, page by page".into() })
+        self.game_manual_listed_for(system, path).then(|| CuratorRow { kind: RowKind::Manual, title: "Game manual".into(), line: "The original, page by page".into() })
     }
 
     pub(crate) fn game_manual_open(&self) -> bool {

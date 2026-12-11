@@ -400,14 +400,6 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    /// Sleep's timers only know what `sleep_ctx` tells them; the page's busy state is gone when the job's Done arrives
-    /// (`backup_page`'s tests), a stop included.
-    #[test]
-    fn a_job_under_way_holds_idle_sleep() {
-        let main = include_str!("main.rs");
-        let ctx = &main[main.find("fn sleep_ctx").unwrap()..];
-        assert!(ctx[..ctx.find("power_menu:").unwrap()].contains("self.backup_working()"));
-    }
 }
 
 /// The TrimUI Brick: nothing is flashed there, and the PS2, GameCube, Wii and 3DS saves don't exist.

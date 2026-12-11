@@ -246,16 +246,47 @@ impl App {
         }
 
         let x = pad + NU_BTN_PAD;
-        let mut y = top + MAX as i32 * row + 58;
+        let room = (right - NU_BTN_PAD - x).max(1);
         let ask = format!("Press A on the controller for Player {}.", sel + 1);
-        self.text.draw(c, Face::Body, NU_SMALL, x, y, 0xffffff, &ask);
-        y += 46;
         let more = "One press per controller, then the next player is selected.";
-        self.text.draw(c, Face::Body, 26, x, y, 0xaaa79f, more);
+        let ask_lines = self.text.wrap_prose(Face::Body, NU_SMALL, &ask, room);
+        let mut more_lines = self.text.wrap_prose(Face::Body, 26, more, room);
+        let ask_step = pocket_ui::type_scale::line(NU_SMALL, 10);
+        let more_step = pocket_ui::type_scale::line(26, 10);
+        let rows_bottom = top + MAX as i32 * row;
+        let hints_limit = pocket_ui::kit::hint_bar_top(c.h) - 12 - pocket_ui::type_scale::px(26) as i32 / 3;
+        let (mut lead, mut gap_more, mut gap_spare) = (58, 6, 22);
+        let spare_h = if spare.is_empty() { 0 } else { more_step + gap_spare };
+        let needed = |lead: i32, gap_more: i32, more_n: usize, spare_h: i32| {
+            lead + (ask_lines.len().saturating_sub(1) as i32) * ask_step + ask_step + gap_more + (more_n.saturating_sub(1) as i32) * more_step + spare_h
+        };
+        if rows_bottom + needed(lead, gap_more, more_lines.len(), spare_h) > hints_limit {
+            lead = (pocket_ui::type_scale::px(NU_SMALL) as i32 + 12).min(lead);
+            gap_more = 2;
+            gap_spare = 10;
+            let tight_spare = if spare.is_empty() { 0 } else { more_step + gap_spare };
+            while more_lines.len() > 1 && rows_bottom + needed(lead, gap_more, more_lines.len(), tight_spare) > hints_limit {
+                more_lines = self.text.wrap_prose_at_most(Face::Body, 26, more, room, more_lines.len() - 1);
+            }
+        }
+        let mut y = rows_bottom + lead;
+        for (i, line) in ask_lines.iter().enumerate() {
+            if i > 0 {
+                y += ask_step;
+            }
+            self.text.draw(c, Face::Body, NU_SMALL, x, y, 0xffffff, line);
+        }
+        y += ask_step + gap_more;
+        for (i, line) in more_lines.iter().enumerate() {
+            if i > 0 {
+                y += more_step;
+            }
+            self.text.draw(c, Face::Body, 26, x, y, 0xaaa79f, line);
+        }
         if !spare.is_empty() {
-            y += 58;
+            y += more_step + gap_spare;
             let names: Vec<&str> = spare.iter().map(|n| n.name.as_str()).collect();
-            let waiting = self.text.fit(Face::Body, 26, &format!("Waiting for a free player: {}", names.join(", ")), right - NU_BTN_PAD - x);
+            let waiting = self.text.fit(Face::Body, 26, &format!("Waiting for a free player: {}", names.join(", ")), room);
             self.text.draw(c, Face::Body, 26, x, y, 0xaaa79f, &waiting);
         }
         self.nu_hints(c, &[("B", "Back"), ("A", "Choose")]);

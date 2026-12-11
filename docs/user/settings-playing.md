@@ -143,6 +143,7 @@ Shelf space, From EmulationStation and RomM live under Settings → System → [
 | **Add games** | System grid showing folders, file extensions and BIOS needs, plus File sharing, From your phone (Y) and unreadable-file notices. On pocket-ui for Android it shows one way, the tile **Pick a folder…** (any folder, with Android's picker): **A** opens Android's folder picker, and the folder's games stay on your shelf, also after a restart ([pocket-ui on your Android handheld](android-index.md.inc)). See [Getting started](getting-started.md#the-systems-grid) and [From your phone](phone-upload.md) |
 | **Box art & downloads** | Box art, Pictures downloads and Starter pack, plus PortMaster games (ROCKNIX/TrimUI) and optional Cheats (TrimUI). *(Previously called Extras.)* See [Box art & downloads](extras.md) |
 | **Game check** | Scans your card and reports missing BIOS files, bad zips, broken disc sheets or duplicates in plain English (press A to hide duplicates). See [Game check](game-check.md) |
+| **Import saves** | Copies in-game saves from separate `saves/<system>/` or `PSP/SAVEDATA` folders on your games card beside their matching games, without overwriting existing saves or touching the originals. See [Bringing your games](bring-your-games.md#moving-your-saves) |
 | **Emulators** | Every console with games and the emulator that plays them now: **Default · …** names the default, **No emulator yet** where nothing plays it, otherwise your choice. A opens that console's [Runs on](options.md#runs-on). The row shows how many consoles you changed. See [Emulators](#emulators) |
 | **Systems on the shelf** | Show or hide individual consoles on Home (displays "1 hidden" etc. when any console is unchecked) and optionally put **Favourites first** on each console's shelf. See [Systems on the shelf](#systems-on-the-shelf) |
 | **Curator** | Individual switches for Lens, smart shelves, Just Play, Echoes, Versions, Pixel Path and Play history. See [Curator](#curator) |
@@ -163,7 +164,7 @@ Runs on lists pocket-ui's own player and the emulator apps on your device.
 
 On pocket-ui for Android the list starts with **Pause menu in emulator apps**: **On** (pocket-ui's pause menu, with Save and
 Load, over ARMSX2, Dolphin and the other emulator apps), **On · no Save/Load** (the menu works, Save and Load need Shizuku or
-root and Android 13 or newer) or **Off**. A opens Settings › System › Advanced › **Android extras** on that switch; B
+root and Android 13 or newer) or **Off**. A opens Settings › System › **Android extras** on that switch; B
 comes back here.
 
 ### Systems on the shelf

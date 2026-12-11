@@ -296,7 +296,8 @@ fn the_first_start_says_all_of_it_on_the_brick() {
 fn pocket_sync_names_no_brick_for_the_other_handhelds() {
     let (_tmp, stub, lib) = setup();
     let mut bad = Vec::new();
-    let states = ["pockets:on", "pockets:off", "pockets:none", "pockets:what", "pockets:pair", "pockets:nobody", "pockets:code", "settings:0:2"];
+    let sync_settings = if cfg!(feature = "brick") { "settings:6:3" } else { "settings:6:6" };
+    let states = ["pockets:on", "pockets:off", "pockets:none", "pockets:what", "pockets:pair", "pockets:nobody", "pockets:code", sync_settings];
     for (screen, word) in [(BRICK, "Brick"), (SMART_PRO, "Smart Pro")] {
         for look in ["barlow", "retro"] {
             let mut sync_row = false;
@@ -315,7 +316,7 @@ fn pocket_sync_names_no_brick_for_the_other_handhelds() {
                 }
             }
             if !sync_row {
-                bad.push(format!("{} {look}: settings:0:2 shows no Pocket Sync line (the row moved?)", screen.0));
+                bad.push(format!("{} {look}: {sync_settings} shows no Pocket Sync line (the row moved?)", screen.0));
             }
         }
     }

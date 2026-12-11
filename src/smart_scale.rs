@@ -21,7 +21,7 @@ pub const ENOUGH: f32 = 0.85;
 
 /// Screen frame values that place the picture in their own window (sized by [`ENOUGH`] there), so Screen scaling's
 /// start value is not held at Integer for them.
-pub const WINDOW_FRAMES: &[&str] = &["console", "picture-first"];
+pub const WINDOW_FRAMES: &[&str] = &["console"];
 
 /// A Screen frame value that keeps Screen scaling at Integer: every frame but none and the window frames, since those
 /// frames are drawn in the border Integer leaves.
@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn a_frame_in_use_keeps_integer() {
         assert!(frame_keeps_integer("auto") && frame_keeps_integer("crt") && frame_keeps_integer("brick"));
-        assert!(!frame_keeps_integer("none") && !frame_keeps_integer("console") && !frame_keeps_integer("picture-first"));
+        assert!(!frame_keeps_integer("none") && !frame_keeps_integer("console"));
         assert_eq!(starting_on("gba", "scaling", (640, 480), true), None);
         assert_eq!(starting_on("gba", "sharpness", (640, 480), true), None);
     }

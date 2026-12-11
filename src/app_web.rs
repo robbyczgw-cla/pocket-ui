@@ -846,6 +846,32 @@ impl App {
     pub(crate) fn web_exit(&mut self) {
         self.web.stop();
     }
+
+    /// Live companion URL for the in-game table (`/table`) when the web companion is listening, else None.
+    pub(crate) fn web_table_url(&self) -> Option<String> {
+        if let Ok(url) = std::env::var("POCKETUI_SNAPSHOT_TABLE_URL") {
+            if !url.is_empty() {
+                return Some(url);
+            }
+        }
+        if !self.web.prefs.enabled || self.web.server.is_none() {
+            return None;
+        }
+        let shared = self.web.shared.as_ref()?;
+        let listening = shared.listening.lock().unwrap().clone();
+        if listening.is_empty() {
+            return None;
+        }
+        let lan = shared.lan.lock().unwrap().clone();
+        let lan_name = shared.lan_name.lock().unwrap().clone();
+        let tailnet_name = shared.tailnet_name.lock().unwrap().clone();
+        #[cfg(feature = "brick")]
+        let userspace = true;
+        #[cfg(not(feature = "brick"))]
+        let userspace = false;
+        let base = page_addresses(&listening, &lan, lan_name.as_deref(), tailnet_name.as_deref(), userspace).into_iter().next()?;
+        Some(format!("{base}/table"))
+    }
 }
 
 /// Where to open the companion, the first one large on the page and in the QR code: the Wi-Fi's address

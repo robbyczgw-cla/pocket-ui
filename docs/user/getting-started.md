@@ -120,7 +120,7 @@ Aa** at top right, **Aa Large** while it is Large). You can re-run setup later i
    **pocket-ui for Android** follows this with **Your handheld** on the same step (no extra progress dot): **Start on the
    shelf** sets pocket-ui as your Home app so your handheld boots straight to the shelf and HOME in a game opens the pause menu.
    It starts **Off**, and Android asks you to confirm once if you enable it. A note below points to
-   Settings → System → Advanced → **Android extras** for more options. The page opens focused on **Next**, so pressing A
+   Settings → System → **Android extras** for more options. The page opens focused on **Next**, so pressing A
    through first-time setup won't accidentally trigger Android's Home app prompt. When you re-run first-time setup later,
    newly detected emulator apps on **Your games** are only selected if you switch their row on.
 4. **How your games stand.** Previews each shelf layout using your own library (or sample games on an empty card). Use
@@ -149,7 +149,7 @@ page returns to normal layout setup; if the card has no
 compatible games yet, Kids Mode is skipped so you never land on an empty shelf (set it up later in Settings → System →
 Kids mode).
 
-If you have pocket-ui on a second device, **Pocket Sync** lives in Settings → Connections → Pocket Sync (the first
+If you have pocket-ui on a second device, **Pocket Sync** lives in Settings → System → Pocket Sync (the first
 start doesn't ask about it).
 
 No pad at hand? In **pocket-ui for Android** every key on the first start's hint bar is a button too, and on Your games

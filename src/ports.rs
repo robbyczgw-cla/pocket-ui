@@ -1508,9 +1508,10 @@ Passed file validation.\n  - Done.\n - PortMaster Multiverse: Cache out of date.
         assert_eq!(size_label(83_788), "81 KB");
     }
 
-    /// The real catalog, when one has been downloaded (`POCKETUI_PORTS_JSON=tmp/ports.json cargo test`):
+    /// The real catalog, when one has been downloaded (`POCKETUI_PORTS_JSON=tmp/ports.json cargo test -- --ignored`):
     /// it still parses, and about half of the arm64 ports need the player's files.
     #[test]
+    #[ignore = "requires downloaded POCKETUI_PORTS_JSON fixture"]
     fn the_real_catalog_parses_when_given() {
         let Some(path) = std::env::var_os("POCKETUI_PORTS_JSON") else { return };
         let ports = parse_catalog(&std::fs::read(path).unwrap());

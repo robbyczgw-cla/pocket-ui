@@ -22,8 +22,9 @@ them) and what pocket-ui does with it. Code: `src/layouts.rs` (names, picture fo
 **Systems.** The device's `es_systems.cfg` names the folders it reads (`/storage/roms/<id>`). Besides them pocket-ui reads every
 other folder directly in `roms/` whose **name means one of the device's systems** (`layouts::system_ids`): the tag in brackets
 (`Game Boy Advance (GBA)`: the tag decides, so `MGBA`, `SUPA` work too), the short capital names (`GBA`, `FC`, `MD`, `PS`), the
-ES-DE/Batocera ids (`genesis`, `wswan`), the long names of muOS and the usual spellings (`Sega Genesis`, `Super Nintendo`). It
-needs no setting. A folder that is a system's folder already (a link, or the same folder under another case on exFAT) is not read
+ES-DE/Batocera ids (`genesis`, `wswan`), the long names of muOS and the usual spellings (`Sega Genesis`, `Super Nintendo`). A
+name may mean two ids when ROCKNIX and dArkOS name the system apart: `nec-pc98`, `pc9801` and the tag `(PC98)` are ROCKNIX's
+`pc-9800` or dArkOS's `pc98`, whichever the device has. It needs no setting. A folder that is a system's folder already (a link, or the same folder under another case on exFAT) is not read
 twice. A folder nobody knows (`Atari Jaguar` on a device without Jaguar) stays unread and is still named by Settings → Games →
 Game check. Games found this way are listed and started like any other; the folder keeps its name.
 

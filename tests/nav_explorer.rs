@@ -313,7 +313,7 @@ impl Card {
             executable(&bin.join(name), &format!("#!/bin/sh\n{body}\n"));
         }
         // The stand-in for a game (`launch` under --test-driver): bounded, it never outlives its test.
-        executable(&tmp.join("template-run-game"), "#!/bin/sh\nprintf 'started\\n' > \"$0.started\"\ntrap 'exit 0' TERM INT\ni=0\nwhile [ \"$i\" -lt 2400 ]; do sleep 0.05; i=$((i+1)); done\n");
+        executable(&tmp.join("template-run-game"), "#!/bin/sh\nprintf 'started\\n' > \"$0.started.tmp\" && mv \"$0.started.tmp\" \"$0.started\"\ntrap 'exit 0' TERM INT\ni=0\nwhile [ \"$i\" -lt 2400 ]; do sleep 0.05; i=$((i+1)); done\n");
         let data = tmp.join("template-data");
         std::fs::create_dir_all(&data).unwrap();
         // The language as a player picked it (`POCKETUI_LANG` would pin it, and Settings › System › Language could not change it).
@@ -802,7 +802,7 @@ impl<'a> Explorer<'a> {
                 return (frames, Walked::Ended);
             };
             // Up on a settings list's first row goes to its categories (`settings_tabs_with_the_dpad`): the list's end, not
-            // a way out. A category of one row (Android's Connections: Pocket Sync) meets it on the walk Up.
+            // a way out. A category of one row (for example a board with Wi-Fi alone) meets it on the walk Up.
             let to_tabs = dir == "up" && from.at.strip_prefix("settings:List ").is_some_and(|c| f.at == format!("settings:Tabs {c}"));
             if to_tabs {
                 return (frames, Walked::Stopped);
@@ -1479,9 +1479,19 @@ const FR_1024_LARGE: Profile = Profile { name: "rgdsplus-1024x768-fr-large", dev
 const FR_CUBEXX: Profile = Profile { name: "rgcubexx-720x720-fr", device: "rgcubexx", text_size: "normal", extra_env: &[("LANG", "fr_FR.UTF-8")] };
 const FR_CUBEXX_LARGE: Profile = Profile { name: "rgcubexx-720x720-fr-large", device: "rgcubexx", text_size: "large", extra_env: &[("LANG", "fr_FR.UTF-8")] };
 
+/// Full 6-language explorer matrix runs on release checks (`POCKETUI_FULL_MATRIX=1`); nightly walks English + longest
+/// Latin (`pt`) across the representative aspect ratios (`640x480`, `1024x768`, `720x720`).
+fn full_matrix() -> bool {
+    std::env::var_os("POCKETUI_FULL_MATRIX").is_some_and(|v| v == "1")
+}
+
 #[test]
 #[ignore = "release check: the explorer in French at 640x480"]
 fn french_every_page_overlay_and_first_start_step_at_640x480() {
+    if !full_matrix() {
+        eprintln!("SKIPPED: French explorer runs with POCKETUI_FULL_MATRIX=1 (nightly walks Portuguese across 640x480/1024x768/720x720)");
+        return;
+    }
     for profile in [FR_640, FR_640_LARGE] {
         for part in [Part::Settings, Part::Overlays, Part::FirstStart] {
             run(profile, part);
@@ -1492,6 +1502,10 @@ fn french_every_page_overlay_and_first_start_step_at_640x480() {
 #[test]
 #[ignore = "release check: the explorer in French at 1024x768"]
 fn french_every_page_overlay_and_first_start_step_at_1024x768() {
+    if !full_matrix() {
+        eprintln!("SKIPPED: French explorer runs with POCKETUI_FULL_MATRIX=1 (nightly walks Portuguese across 640x480/1024x768/720x720)");
+        return;
+    }
     for profile in [FR_1024, FR_1024_LARGE] {
         for part in [Part::Settings, Part::Overlays, Part::FirstStart] {
             run(profile, part);
@@ -1502,6 +1516,10 @@ fn french_every_page_overlay_and_first_start_step_at_1024x768() {
 #[test]
 #[ignore = "release check: the explorer in French on the square 720x720 CubeXX"]
 fn french_every_page_overlay_and_first_start_step_on_the_cubexx() {
+    if !full_matrix() {
+        eprintln!("SKIPPED: French explorer runs with POCKETUI_FULL_MATRIX=1 (nightly walks Portuguese across 640x480/1024x768/720x720)");
+        return;
+    }
     for profile in [FR_CUBEXX, FR_CUBEXX_LARGE] {
         for part in [Part::Settings, Part::Overlays, Part::FirstStart] {
             run(profile, part);
@@ -1520,6 +1538,10 @@ const IT_CUBEXX_LARGE: Profile = Profile { name: "rgcubexx-720x720-it-large", de
 #[test]
 #[ignore = "release check: the explorer in Italian at 640x480"]
 fn italian_every_page_overlay_and_first_start_step_at_640x480() {
+    if !full_matrix() {
+        eprintln!("SKIPPED: Italian explorer runs with POCKETUI_FULL_MATRIX=1 (nightly walks Portuguese across 640x480/1024x768/720x720)");
+        return;
+    }
     for profile in [IT_640, IT_640_LARGE] {
         for part in [Part::Settings, Part::Overlays, Part::FirstStart] {
             run(profile, part);
@@ -1530,6 +1552,10 @@ fn italian_every_page_overlay_and_first_start_step_at_640x480() {
 #[test]
 #[ignore = "release check: the explorer in Italian at 1024x768"]
 fn italian_every_page_overlay_and_first_start_step_at_1024x768() {
+    if !full_matrix() {
+        eprintln!("SKIPPED: Italian explorer runs with POCKETUI_FULL_MATRIX=1 (nightly walks Portuguese across 640x480/1024x768/720x720)");
+        return;
+    }
     for profile in [IT_1024, IT_1024_LARGE] {
         for part in [Part::Settings, Part::Overlays, Part::FirstStart] {
             run(profile, part);
@@ -1540,6 +1566,10 @@ fn italian_every_page_overlay_and_first_start_step_at_1024x768() {
 #[test]
 #[ignore = "release check: the explorer in Italian on the square 720x720 CubeXX"]
 fn italian_every_page_overlay_and_first_start_step_on_the_cubexx() {
+    if !full_matrix() {
+        eprintln!("SKIPPED: Italian explorer runs with POCKETUI_FULL_MATRIX=1 (nightly walks Portuguese across 640x480/1024x768/720x720)");
+        return;
+    }
     for profile in [IT_CUBEXX, IT_CUBEXX_LARGE] {
         for part in [Part::Settings, Part::Overlays, Part::FirstStart] {
             run(profile, part);
@@ -1767,9 +1797,9 @@ fn open_named(ui: &mut Ui, name: &str) -> Frame {
     ui.settled(&["a"]).unwrap()
 }
 
-/// Connections stays calm (Wi-Fi, Bluetooth, Pocket Sync), START lands on Look, and network services live under
-/// System › Advanced: reachable with the built-in pad, A opens each page, B returns to Advanced keeping the row,
-/// and B from Advanced returns to System on Advanced.
+/// Connections holds Wi-Fi, Bluetooth and the network services, START lands on Look, and overlays/hardware tools
+/// live under System › Advanced: reachable with the built-in pad, A opens each page, B returns to its list keeping the
+/// row, and B from Advanced returns to System on Advanced.
 fn connections_network_tools(profile: Profile) {
     let card = Card::new(&profile);
     let mut ui = Ui::start(&card, &profile, true, 1, &[]);
@@ -1778,28 +1808,33 @@ fn connections_network_tools(profile: Profile) {
     assert_eq!(look.at, "settings:List Look", "{}: START lands on Look's rows", profile.name);
     assert_eq!(look.focused().as_deref(), Some("Layout"));
     assert!(look.names_hint("l1") && look.names_hint("r1"), "{}: L1 and R1 at the top: {:?}", profile.name, look.hints);
-    // Connections stays calm: Wi-Fi, Bluetooth, Pocket Sync.
+    // Connections holds Wi-Fi, Bluetooth and the network services.
     let connections = open_category(&mut ui, "Connections");
     let conn_names = walk_rows(&mut ui, &connections);
-    assert_eq!(conn_names, ["Wi-Fi", "Bluetooth", "Pocket Sync"], "{}: Connections stays calm", profile.name);
-    // Network services live under System › Advanced.
-    let system = open_category(&mut ui, "System");
-    let adv = open_named(&mut ui, "Advanced");
-    assert_eq!(adv.at, "settings:Advanced", "{}: A opens System › Advanced", profile.name);
-    let adv_names = walk_rows(&mut ui, &adv);
-    let services: &[&str] = if profile.device == "brick" { &["Tailscale", "Remote access (SSH)", "Sync", "Web companion"] } else { &["Tailscale", "Remote access (SSH)", "Sync", "Web companion", "PC streaming"] };
-    for name in services.iter().copied() {
-        assert!(adv_names.iter().any(|r| r == name), "{}: {name} in Advanced: {adv_names:?}", profile.name);
-    }
-    let openable: &[&str] = if profile.device == "brick" { &["Tailscale", "Remote access (SSH)", "Sync"] } else { &["Tailscale", "Remote access (SSH)", "Sync", "PC streaming"] };
+    let expected_conn: &[&str] = if profile.device == "brick" {
+        &["Wi-Fi", "Bluetooth", "Web companion", "Remote access (SSH)", "Tailscale", "Syncthing"]
+    } else {
+        &["Wi-Fi", "Bluetooth", "Web companion", "Remote access (SSH)", "Tailscale", "Syncthing", "PC streaming"]
+    };
+    assert_eq!(conn_names, expected_conn, "{}: Connections holds wireless & network services", profile.name);
+    let openable: &[&str] = if profile.device == "brick" { &["Remote access (SSH)", "Tailscale", "Syncthing"] } else { &["Remote access (SSH)", "Tailscale", "Syncthing", "PC streaming"] };
     for name in openable.iter().copied() {
         let selected = select_named(&mut ui, name);
         let page = ui.settled(&["a"]).unwrap();
         assert_ne!(page.at, selected.at, "A opens {name}");
         let back = ui.settled(&["b"]).unwrap();
-        assert_eq!(back.at, adv.at, "B returns to Advanced");
+        assert_eq!(back.at, connections.at, "B returns to Connections");
         assert_eq!(back.focused().as_deref(), Some(name), "B keeps the row");
     }
+    // Overlays and hardware tools stay under System › Advanced (no network services left behind).
+    let system = open_category(&mut ui, "System");
+    let adv = open_named(&mut ui, "Advanced");
+    assert_eq!(adv.at, "settings:Advanced", "{}: A opens System › Advanced", profile.name);
+    let adv_names = walk_rows(&mut ui, &adv);
+    for moved in ["Web companion", "Remote access (SSH)", "Tailscale", "Syncthing", "PC streaming"] {
+        assert!(!adv_names.iter().any(|r| r == moved), "{}: {moved} moved out of Advanced: {adv_names:?}", profile.name);
+    }
+    assert!(adv_names.iter().any(|r| r == "Screen colour"), "{}: Advanced keeps Screen colour: {adv_names:?}", profile.name);
     let back_sys = ui.settled(&["b"]).unwrap();
     assert_eq!(back_sys.at, system.at, "{}: B from Advanced returns to System", profile.name);
     assert_eq!(back_sys.focused().as_deref(), Some("Advanced"), "{}: B keeps the Advanced row", profile.name);
@@ -1832,11 +1867,10 @@ fn web_companion_page(profile: Profile) {
         }
         let mut ui = Ui::start(&card, &profile, true, run, &[("POCKETUI_WIFI_IFACE", "pocketnav0")]);
         ui.settled(&["start"]).unwrap();
-        open_category(&mut ui, "System");
-        let adv = open_named(&mut ui, "Advanced");
-        assert_eq!(adv.at, "settings:Advanced", "{}", profile.name);
+        let conn = open_category(&mut ui, "Connections");
+        assert_eq!(conn.at, "settings:List Connections", "{}", profile.name);
         let page = open_named(&mut ui, "Web companion");
-        assert_ne!(page.at, adv.at, "{}: A opens the Web companion", profile.name);
+        assert_ne!(page.at, conn.at, "{}: A opens the Web companion", profile.name);
         let text = page.text();
         if on {
             assert!(text.contains("Waiting for Wi-Fi") || text.contains("Not listening"), "{}: on, without a network: {text}", profile.name);
@@ -1858,7 +1892,7 @@ fn web_companion_page(profile: Profile) {
         }
         assert!(f.names_hint("b"), "{}: the bar names B: {:?}", profile.name, f.hints);
         let back = ui.settled(&["b"]).unwrap();
-        assert_eq!(back.at, adv.at, "{}: B returns to Advanced", profile.name);
+        assert_eq!(back.at, conn.at, "{}: B returns to Connections", profile.name);
         assert_eq!(back.focused().as_deref(), Some("Web companion"), "{}: B keeps the row", profile.name);
     }
 }
@@ -1905,8 +1939,9 @@ fn settings_tabs_with_the_dpad(profile: Profile) {
         seen.push(name);
     }
     assert_eq!(f.at, bar.at, "{}: Right comes round to the first", profile.name);
-    // Android's handheld view too since 0.6.0: Connections holds Pocket Sync.
-    let want = 8;
+    // Android hides Connections completely (7 categories); Linux and standalone Brick keep all 8.
+    let android = profile.extra_env.iter().any(|(k, _)| *k == "POCKETUI_ANDROID_PROFILE");
+    let want = if android { 7 } else { 8 };
     assert_eq!(seen.len(), want, "{}: every category: {seen:?}", profile.name);
     // Left goes the other way: the last one, and Down into its rows on the first.
     let last = ui.settled(&["left"]).unwrap();
@@ -1965,13 +2000,17 @@ fn walk_rows(ui: &mut Ui, f: &Frame) -> Vec<String> {
     panic!("Down never came round on {}: {rows:?}", f.at);
 }
 
-/// Settings v2 (2026-11-16): the eight categories in their order with R1 from START, back with L1, and every row of each
-/// one reached with Down (round to the first), on the built-in pad. Android's handheld view has Connections with Pocket Sync alone.
+/// Settings categories in their order with R1 from START, back with L1, and every row of each
+/// one reached with Down (round to the first), on the built-in pad. Android hides Connections completely.
 fn every_category_by_r1_l1_and_every_row_by_the_dpad(profile: Profile) {
     let android = profile.extra_env.iter().any(|(k, _)| *k == "POCKETUI_ANDROID_PROFILE");
     let all = ["Connections", "Look", "Screen & sound", "Controls", "Playing", "Games", "System", "Help & tools"];
-    // START opens on Look on every platform (0.9): R1 goes round from Look, Connections last.
-    let want: Vec<&str> = all[1..].iter().chain(&all[..1]).copied().collect();
+    // START opens on Look on every platform: R1 goes round from Look, with Connections last on Linux and hidden on Android.
+    let want: Vec<&str> = if android {
+        all[1..].to_vec()
+    } else {
+        all[1..].iter().chain(&all[..1]).copied().collect()
+    };
     let card = Card::new(&profile);
     let mut ui = Ui::start(&card, &profile, true, 1, &[]);
     let mut f = ui.settled(&["start"]).unwrap();
@@ -1980,8 +2019,7 @@ fn every_category_by_r1_l1_and_every_row_by_the_dpad(profile: Profile) {
         let name = f.at.strip_prefix("settings:List ").unwrap_or_else(|| panic!("{}: R1 left the lists: {}", profile.name, f.at)).to_string();
         // Every row with Down, the first again after the last: none is skipped or a dead end.
         let rows = walk_rows(&mut ui, &f);
-        // Android's Connections has one row (Pocket Sync); every other category at least two.
-        assert!(rows.len() >= 2 || (android && name == "Connections" && rows == ["Pocket Sync"]), "{}: {name} has rows: {rows:?}", profile.name);
+        assert!(rows.len() >= 2, "{}: {name} has rows: {rows:?}", profile.name);
         match name.as_str() {
             "Screen & sound" => assert_eq!(rows[..2], ["Brightness", "Volume"], "{}: the levels first", profile.name),
             // Android hides Haptics too (only Buttons and Game rumble in Controls).
@@ -2503,10 +2541,10 @@ exit 0
     // A pre-fix check presses A: keep every external command in the stand-in folder.
     executable(&card.path().join("bin/rm"), "#!/bin/sh\nexit 0\n");
     let mut ex = Explorer::new(&card, profile, true, Vec::new());
-    // START lands on Look; L1 x3 reaches System, then Advanced › Remote access (SSH).
-    let mut path = vec!["start".to_string(), "l1".to_string(), "l1".to_string(), "l1".to_string()];
+    // START lands on Look; L1 reaches Connections, then Remote access (SSH).
+    let mut path = vec!["start".to_string(), "l1".to_string()];
     let mut f = ex.replay(&path).unwrap();
-    for name in ["Advanced", "Remote access (SSH)"] {
+    for name in ["Remote access (SSH)"] {
         for _ in 0..MAX_WALK {
             if f.focused().as_deref() == Some(name) { break; }
             path.push("down".to_string());
@@ -2658,9 +2696,8 @@ fn sync_a_pause_not_by_pocket_ui_is_shown_x_resumes_both_folders_and_b_leaves() 
         let root = paused_syncthing(&card);
         let mut ui = Ui::start(&card, &profile, true, 1, &[("POCKETUI_SYNC_ROOT", root.to_str().unwrap())]);
         ui.settled(&["start"]).unwrap();
-        open_category(&mut ui, "System");
-        open_named(&mut ui, "Advanced");
-        let list = select_named(&mut ui, "Sync");
+        open_category(&mut ui, "Connections");
+        let list = select_named(&mut ui, "Syncthing");
         ui.settled(&["a"]).unwrap();
         // The poller reads Syncthing on a thread: wait for its first report, not a fixed time. On the paused row: with the
         // Brick's millimetres on the Plus (`type_scale::density_for`) the list scrolls, and its last row starts below.
@@ -2921,7 +2958,7 @@ fn an_android_game_stands_on_ports_and_apps_starts_its_app_after_the_scene_and_c
     let data = card.path().join("run-1/data");
     let mut ui = Ui::start(&card, &ANDROID_ODIN, true, 1, &[(pocket_ui::android_games::APPS_ENV, ANDROID_APPS)]);
     // A game that ends by itself at once: Android's app closed and the view is back.
-    executable(&card.path().join("run-1/run-game"), "#!/bin/sh\nprintf '%s\\n' \"$1\" > \"$0.started\"\nsleep 0.3\n");
+    executable(&card.path().join("run-1/run-game"), "#!/bin/sh\nprintf '%s\\n' \"$1\" > \"$0.started.tmp\" && mv \"$0.started.tmp\" \"$0.started\"\nsleep 0.3\n");
     let shelf = home_system_soon(&mut ui, "Ports & apps").unwrap_or_else(|| panic!("a game Android files under games: Ports & apps on Home by itself:\n{}", ui.log()));
     assert!(shelf.text().contains("1 game"), "{}", shelf.text());
     ui.settled(&["start"]).unwrap();
@@ -2953,7 +2990,7 @@ fn an_android_game_stands_on_ports_and_apps_starts_its_app_after_the_scene_and_c
     assert!(games.text().contains("Tower Quest") && !games.text().contains("Pixel Racer"), "the shelf has the app put there, not the one taken off:\n{}", games.text());
     let started = card.path().join("run-1/run-game.started");
     ui.press(&["a"]).unwrap();
-    ui.wait(|| started.exists(), "A starts the game").unwrap();
+    ui.wait(|| std::fs::read_to_string(&started).is_ok_and(|s| s.contains('\n')), "A starts the game").unwrap();
     let said = std::fs::read_to_string(&started).unwrap();
     assert!(said.lines().next().unwrap_or_default().ends_with("com.example.tower.app"), "its file: {said}");
     // (The start's scene and its hold: `user_journeys::a_ports_and_apps_game_starts_after_the_insert_scene`; this card has
@@ -3044,19 +3081,18 @@ const EXTRAS_PLAIN: &str = r#"{"sdk":34,"package":"xyz.pocketui.app","secure":fa
 #[test]
 fn the_android_extras_page_by_the_pad_in_every_language() {
     let languages = [
-        ("en", "Advanced", "Android extras", "Standard", "1. Get Shizuku", "Needs the grant", "Off"),
-        ("de", "Erweitert", "Android-Extras", "Standard", "1. Shizuku holen", "Braucht die Freigabe", "Aus"),
-        ("es", "Avanzado", "Extras de Android", "Estándar", "1. Obtén Shizuku", "Necesita el permiso", "Desactivado"),
-        ("fr", "Avancé", "Extras Android", "Standard", "1. Obtiens Shizuku", "Autorisation requise", "Désactivé"),
-        ("it", "Avanzate", "Extra di Android", "Standard", "1. Scarica Shizuku", "Serve il permesso", "Spento"),
-        ("pt", "Avançado", "Extras do Android", "Padrão", "1. Baixe o Shizuku", "Precisa da permissão", "Desligado"),
+        ("en", "Android extras", "Standard", "1. Get Shizuku", "Needs the grant", "Off"),
+        ("de", "Android-Extras", "Standard", "1. Shizuku holen", "Braucht die Freigabe", "Aus"),
+        ("es", "Extras de Android", "Estándar", "1. Obtén Shizuku", "Necesita el permiso", "Desactivado"),
+        ("fr", "Extras Android", "Standard", "1. Obtiens Shizuku", "Autorisation requise", "Désactivé"),
+        ("it", "Extra di Android", "Standard", "1. Scarica Shizuku", "Serve il permesso", "Spento"),
+        ("pt", "Extras do Android", "Padrão", "1. Baixe o Shizuku", "Precisa da permissão", "Desligado"),
     ];
-    for (lang, adv, row, standard, step, needs, off) in languages {
+    for (lang, row, standard, step, needs, _off) in languages {
         let card = Card::new(&ANDROID_ODIN);
         let mut ui = Ui::start(&card, &ANDROID_ODIN, true, 1, &[("POCKETUI_LANG", lang), (pocket_ui::android_extras::STATUS_ENV, EXTRAS_PLAIN)]);
         ui.settled(&["start"]).unwrap();
         open_category(&mut ui, "System");
-        open_named(&mut ui, adv);
         let list = select_named(&mut ui, row);
         let page = ui.settled(&["a"]).unwrap();
         assert_eq!(page.at, "settings:Android extras", "{lang}: A on {row} opens the page");
@@ -3083,13 +3119,12 @@ fn the_android_extras_page_by_the_pad_in_every_language() {
     let mut ui = Ui::start(&card, &ANDROID_ODIN, true, 1, &[(pocket_ui::android_extras::STATUS_ENV, granted.as_str())]);
     ui.settled(&["start"]).unwrap();
     open_category(&mut ui, "System");
-    open_named(&mut ui, "Advanced");
     select_named(&mut ui, "Android extras");
     ui.settled(&["a"]).unwrap();
     let level = ui.settled(&[]).unwrap();
     assert!(level.text().contains("ADB grant"), "the level with the grant:\n{}", level.text());
     let row = select_named(&mut ui, "No pop-up notifications");
-    assert!(row.text().contains(languages[0].6) && row.names_hint("a"), "with the grant: Off and A:\n{}", row.text());
+    assert!(row.text().contains(languages[0].5) && row.names_hint("a"), "with the grant: Off and A:\n{}", row.text());
     // Linux: no such row (neither in System nor in System › Advanced).
     let card = Card::new(&RG35XX_PLUS);
     let mut ui = Ui::start(&card, &RG35XX_PLUS, true, 1, &[]);

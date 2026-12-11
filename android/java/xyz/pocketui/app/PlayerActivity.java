@@ -16,7 +16,11 @@ public final class PlayerActivity extends Activity {
     private GLSurfaceView surface;
     private SemanticView semantics;
     private android.media.AudioFocusRequest focus;
-    private boolean ready;
+    private volatile boolean ready;
+    private volatile boolean tornDown;
+    private volatile boolean teardownStopped;
+    private volatile boolean glCreating;
+    private final PlayerSlot.Handle slotHandle = this::teardownForReplacement;
     private AlertDialog startError;
     private volatile boolean paused;
     private boolean hapticsEnabled;
@@ -92,10 +96,26 @@ public final class PlayerActivity extends Activity {
     private native String nativeCreate(String core,String rom,String system,String key,String title);
     private native String nativeTranslate(String text);
     private native int nativeFrame(int width,int height,float density,float fontScale,int left,int top,int right,int bottom,int holeLeft,int holeTop,int holeRight,int holeBottom);
-    private native boolean nativeKey(int key,boolean down,boolean controller,int device);
+    private native boolean nativeKey(int key,boolean down,boolean controller,int device,long uptimeMs);
+    private native boolean nativeSystemBack(long uptimeMs);
+    private native void nativeBackCanceled(long uptimeMs);
+    private native void nativeBackGestureProgress();
     private native boolean nativeAnalog(float x,float y,float rx,float ry,float hatX,float hatY,float lt,float rt,int device);
     private native boolean nativeTouch(int id,float x,float y,int phase);
     private native void nativeSuspend();
+    private native void nativeStop(boolean hasContext);
+    private native boolean nativeIsAlive();
+    private native void nativeFocusLost();
+    /** A dual-screen handheld's lower display (PlayerSecond, android/player/src/player_lower.rs); GL thread. */
+    private native void nativeLowerOpen(String mode,String picture);
+    private native int nativeLowerState();
+    /** The first four slots for the paused deck, their fingerprint first (lower_deck::slot_snapshot). */
+    private native String nativeLowerSlots();
+    /** What a tap on the paused deck did (lower_deck::tapped): 0 nothing, 1 Continue, 2 a slot loaded or saved, 3 swapped. */
+    /** `slots`: the fingerprint of the slots the deck showed (PlayerSecond's snapshot), so a tap acts on those. */
+    private native int nativeLowerTap(float x,float y,long slots);
+    /** The lower display while this game runs, null without one (the view names it in the launch). */
+    private PlayerSecond lower;
     private native void nativeQuietAudio();
     private native boolean nativeForeground(boolean screenWasOff);
     private final java.util.concurrent.atomic.AtomicInteger foregroundRequest = new java.util.concurrent.atomic.AtomicInteger();
@@ -104,7 +124,9 @@ public final class PlayerActivity extends Activity {
         return !android.opengl.EGL14.EGL_NO_CONTEXT.equals(android.opengl.EGL14.eglGetCurrentContext());
     }
     private void queuePlayer(Runnable event) {
-        surface.queueEvent(() -> {
+        GLSurfaceView s = surface;
+        if (s == null) return;
+        s.queueEvent(() -> {
             if (ready && hasCurrentContext()) event.run();
         });
     }
@@ -150,11 +172,75 @@ public final class PlayerActivity extends Activity {
             return gameDocument==null?"-1":Integer.toString(gameDocument.dup().detachFd());
         }catch(java.io.IOException|RuntimeException error){android.util.Log.w("PocketMvp","direct document unavailable",error);return "-1";}
     }
-    @Override protected void onDestroy(){
-        rosterHandler.removeCallbacks(rosterJob);
-        if(accessibility!=null)accessibility.removeAccessibilityStateChangeListener(accessibilityListener);
+    /** The lower display is the game's while it is in front; with the game in the background Android's or the view's. */
+    @Override protected void onStart(){super.onStart();if(!tornDown&&lower!=null)lower.start();}
+    @Override protected void onStop(){if(lower!=null)lower.stop();super.onStop();}
+    /** Another display's window took the pad's keys while the game stayed in front (PlayerSecond.topResumed). */
+    @Override public void onTopResumedActivityChanged(boolean top){super.onTopResumedActivityChanged(top);if(!tornDown&&lower!=null)lower.topResumed(top);}
+    private boolean teardownForReplacement(){
+        if(tornDown&&teardownStopped)return true;
+        android.util.Log.i("PocketMvp","player: tearing down background PlayerActivity before replacement start");
+        return teardownSession(true);
+    }
+    private boolean teardownSession(boolean finishActivity){
+        if(tornDown&&teardownStopped)return true;
+        boolean firstTeardown=!tornDown;
+        tornDown=true;
+        ready=false;
+        if(firstTeardown){
+            if(startError!=null){
+                try{startError.dismiss();}catch(RuntimeException ignored){}
+                startError=null;
+            }
+            if(lower!=null){
+                lower.stop();
+                lower=null;
+            }
+            rosterHandler.removeCallbacks(rosterJob);
+        }
+        boolean stopped=true;
+        final GLSurfaceView gl=surface;
+        if(gl!=null){
+            stopped=PlayerSlot.awaitTeardown(
+                ()->glCreating||nativeIsAlive(),
+                gl::queueEvent,
+                ()->nativeStop(hasCurrentContext()),
+                2000L
+            );
+            if(!stopped){
+                android.util.Log.w("PocketMvp","player: timed out waiting for old GL thread teardown");
+            }
+        }
+        if(stopped){
+            teardownStopped=true;
+        }
         if(gameDocument!=null){try{gameDocument.close();}catch(java.io.IOException ignored){}gameDocument=null;}
+        if(finishActivity&&!isFinishing()&&!isDestroyed()){
+            finish();
+        }
+        return stopped;
+    }
+    private void abortAfterTeardownTimeout(){
+        tornDown=true;
+        teardownStopped=true;
+        ready=false;
+        android.util.Log.e("PocketMvp","player: previous session teardown timed out; aborting start and resetting :player process");
+        finish();
+        // The stuck GL thread still holds process-wide libretro state (SHARED / core globals).
+        // Ending this isolated :player process guarantees the next launch starts cleanly.
+        android.os.Process.killProcess(android.os.Process.myPid());
+    }
+    private void resetProcessAfterDestroyTimeout(){
+        android.util.Log.e("PocketMvp","player: onDestroy teardown timed out while core is still alive; resetting :player process");
+        // Keep PlayerSlot occupied and end this isolated :player process so no later launch sees an empty slot
+        // while the stuck GL thread still holds process-wide libretro state (SHARED / core globals).
+        android.os.Process.killProcess(android.os.Process.myPid());
+    }
+    @Override protected void onDestroy(){
+        boolean stopped=teardownSession(false);
+        if(accessibility!=null)accessibility.removeAccessibilityStateChangeListener(accessibilityListener);
         super.onDestroy();
+        PlayerSlot.releaseIfStopped(slotHandle,stopped,this::resetProcessAfterDestroyTimeout);
     }
     /** RetroAchievements (`achievements::http::AndroidHttp`): one HTTPS request, one answer; worker threads only. */
     public String raRequest(String address, String post, String contentType, String userAgent) { return RaHttp.request(address, post, contentType, userAgent); }
@@ -186,6 +272,7 @@ public final class PlayerActivity extends Activity {
     private boolean fromHandheld(){try{return "handheld".equals(new org.json.JSONObject(playerSettings()).optString("pause_menu"));}catch(org.json.JSONException e){return false;}}
     public String batterySaver(){return Boolean.toString(((android.os.PowerManager)getSystemService(POWER_SERVICE)).isPowerSaveMode());}
     public String fontScale(){return Float.toString(getResources().getConfiguration().fontScale);}
+    public String displayDensity(){return PocketBase.displayDensityOf(this);}
     public String playerSettings(){String value=getIntent().getStringExtra("settings");return value==null?"":value;}
     /** A short tick for an on-screen button (the system's haptic setting decides whether it is felt). */
     public String haptic(){if(hapticsEnabled)runOnUiThread(()->getWindow().getDecorView().performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY));return "";}
@@ -273,6 +360,13 @@ public final class PlayerActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         ShippedFonts.install(this); // as PocketBase: before the native code
         super.onCreate(saved); setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        // Tear down any paused background PlayerActivity in this :player process before creating a new
+        // GLSurfaceView or PlayerSecond so core memory and the per-game flock lock are released first.
+        // If teardown times out while the old session is still alive, abort before creating a second
+        // GLThread or calling nativeCreate so process-wide libretro state (SHARED) is never shared concurrently.
+        if(!PlayerSlot.activate(slotHandle,this::abortAfterTeardownTimeout)){
+            return;
+        }
         diagnosticInput=getIntent().getBooleanExtra("diagnosticInput",false);
         orientFor("true".equals(hasGamepad()));
         getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -284,15 +378,31 @@ public final class PlayerActivity extends Activity {
         try{hapticsEnabled=new org.json.JSONObject(playerSettings()).optBoolean("haptics",false);}catch(org.json.JSONException ignored){hapticsEnabled=false;}
         immersive();
         surface=new GLSurfaceView(this); surface.setEGLContextClientVersion(3); surface.setPreserveEGLContextOnPause(true);
+        // One Presentation on Display 1 for both DS split (live EGL surface + stylus) and one-screen / pause deck + Continue.
+        lower=PlayerSecond.from(this,getIntent(),playerSettings(),
+            (x,y,slots)->{queuePlayer(()->{if(nativeLowerTap(x,y,slots)>0)surface.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);});surface.requestRender();},
+            task->{queuePlayer(task);surface.requestRender();});
         surface.setRenderer(new GLSurfaceView.Renderer() {
             public void onSurfaceCreated(GL10 unused,EGLConfig config) {
+                glCreating=true;
+                if (tornDown) {
+                    glCreating=false;
+                    return;
+                }
                 if (ready) {
+                    glCreating=false;
                     leaveLostContext();
                     return;
                 }
-                String error=nativeCreate(getIntent().getStringExtra("core"),getIntent().getStringExtra("rom"),getIntent().getStringExtra("system"),getIntent().getStringExtra("key"),getIntent().getStringExtra("title"));
+                String error;
+                try {
+                    error=nativeCreate(getIntent().getStringExtra("core"),getIntent().getStringExtra("rom"),getIntent().getStringExtra("system"),getIntent().getStringExtra("key"),getIntent().getStringExtra("title"));
+                } finally {
+                    glCreating=false;
+                }
                 ready=error.isEmpty();
                 if(ready)nativeRoster(rosterText);
+                if(ready&&lower!=null&&!lower.mode.isEmpty())nativeLowerOpen(lower.mode,lower.picture);
                 // A game from the Handheld view: no Android dialog; the shelf says why in its own notice (nativeCreate left it).
                 // Couldn't it be left (a full or broken app folder), the dialog stays: the shelf would have nothing to say.
                 if (!ready && fromHandheld() && new java.io.File(getFilesDir(),"player-start-error").isFile()) { runOnUiThread(() -> finish()); return; }
@@ -305,7 +415,7 @@ public final class PlayerActivity extends Activity {
             }
             public void onSurfaceChanged(GL10 unused,int width,int height) { }
             public void onDrawFrame(GL10 unused) {
-                if (!ready) return;
+                if (tornDown || !ready) return;
                 if (deferredSuspend) {
                     deferredSuspend = false;
                     nativeSuspend();
@@ -316,6 +426,9 @@ public final class PlayerActivity extends Activity {
                 }
                 int state=nativeFrame(surface.getWidth(),surface.getHeight(),getResources().getDisplayMetrics().density,getResources().getConfiguration().fontScale,safeLeft,safeTop,safeRight,safeBottom,holeLeft,holeTop,holeRight,holeBottom);
                 paused=state==1||state==3;
+                // Black / live DS surface while playing, the paused deck under the menu: told to the lower display only when it changes.
+                final PlayerSecond below=lower;
+                if(below!=null&&!below.mode.isEmpty()&&state!=2){final int shows=nativeLowerState();if(shows>=0){final String slots=(shows&PlayerSecond.SLOTS_CHANGED)!=0?nativeLowerSlots():null;runOnUiThread(()->below.show(shows&0xf,slots));}}
                 if (state==2) {ready=false;runOnUiThread(()->finish());}
                 else if (state==1) surface.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
                 else if (state==3) surface.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
@@ -358,7 +471,8 @@ public final class PlayerActivity extends Activity {
         semantics=new SemanticView(this);addContentView(semantics,new android.view.ViewGroup.LayoutParams(-1,-1));
         accessibility=(android.view.accessibility.AccessibilityManager)getSystemService(ACCESSIBILITY_SERVICE);
         accessibility.addAccessibilityStateChangeListener(accessibilityListener);nativeAccessibility(accessibility.isEnabled());
-        if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::backRequested);
+        if(android.os.Build.VERSION.SDK_INT>=34)PocketBase.BackCallback34.register(this,()->queuePlayer(this::nativeBackGestureProgress),this::backRequested);
+        else if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::backRequested);
     }
     public void publishSemantics(String json){runOnUiThread(()->{if(semantics!=null)semantics.publish(json);});}
     @SuppressWarnings("deprecation") private void immersive(){
@@ -366,12 +480,13 @@ public final class PlayerActivity extends Activity {
         if(android.os.Build.VERSION.SDK_INT>=30){android.view.WindowInsetsController c=getWindow().getInsetsController();if(c!=null){c.hide(android.view.WindowInsets.Type.systemBars());// Transient-bar mode suppresses edge Back until the bars are revealed on Android 15.
             c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_DEFAULT);}}
     }
-    @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(!focused)volumeCombo.reset();
+    @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(!focused){volumeCombo.reset();if(surface!=null)queuePlayer(this::nativeFocusLost);}
         if(focused)immersive();}
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int key=event.getKeyCode();
         // An F-key our pause menu meant for another emulator never reaches the game here (EmulatorKeys.strayEmulatorKey).
         if(EmulatorKeys.strayEmulatorKey(key,event.getDeviceId()))return true;
+        if(tornDown||surface==null)return super.dispatchKeyEvent(event);
         if(closeStartError(key,event))return true;
         // The volume keys step the media volume with pocket-ui's level bar over the game, as on Linux; Android's panel stays
         // away. Held, they repeat as Android repeats them. Should the game not answer (no levels), Android's own handling.
@@ -394,12 +509,15 @@ public final class PlayerActivity extends Activity {
             return true;
         }
         if(event.getRepeatCount()>0&&event.getAction()==KeyEvent.ACTION_DOWN&&!(key>=KeyEvent.KEYCODE_DPAD_UP&&key<=KeyEvent.KEYCODE_DPAD_RIGHT))return true;
+        final long uptimeMs=android.os.SystemClock.uptimeMillis();
+        if(key==KeyEvent.KEYCODE_BACK&&event.getAction()==KeyEvent.ACTION_UP&&event.isCanceled()){queuePlayer(()->nativeBackCanceled(uptimeMs));return true;}
+        if(key==KeyEvent.KEYCODE_BUTTON_MODE&&event.getAction()==KeyEvent.ACTION_UP&&event.isCanceled()){queuePlayer(this::nativeFocusLost);return true;}
         final boolean down=event.getAction()==KeyEvent.ACTION_DOWN;
         final int sources=event.getSource()|(event.getDevice()==null?0:event.getDevice().getSources());
         final boolean controller=(sources&android.view.InputDevice.SOURCE_GAMEPAD)==android.view.InputDevice.SOURCE_GAMEPAD || (sources&android.view.InputDevice.SOURCE_JOYSTICK)==android.view.InputDevice.SOURCE_JOYSTICK;
         final int device=event.getDeviceId(),scanCode=event.getScanCode();
         if(diagnosticInput&&controller)android.util.Log.i("PocketInput","key code="+key+" scan="+event.getScanCode()+" down="+down+" device="+device+" name="+(event.getDevice()==null?"":event.getDevice().getName()));
-        queuePlayer(()->{if(nativeKey(key,down,controller,device))surface.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);});surface.requestRender();return true;
+        queuePlayer(()->{if(nativeKey(key,down,controller,device,uptimeMs))surface.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);});surface.requestRender();return true;
     }
     private float axis(MotionEvent event,int axis){
         android.view.InputDevice device=event.getDevice();
@@ -407,6 +525,7 @@ public final class PlayerActivity extends Activity {
         float value=event.getAxisValue(axis);return Math.abs(value)<Math.max(.12f,range==null?0:range.getFlat())?0:Math.max(-1,Math.min(1,value));
     }
     @Override public boolean onGenericMotionEvent(MotionEvent event){
+        if(tornDown||surface==null)return super.onGenericMotionEvent(event);
         if((event.getSource()&android.view.InputDevice.SOURCE_JOYSTICK)!=0&&event.getAction()==MotionEvent.ACTION_MOVE){
             final float x=axis(event,MotionEvent.AXIS_X),y=axis(event,MotionEvent.AXIS_Y),rx=axis(event,MotionEvent.AXIS_Z),ry=axis(event,MotionEvent.AXIS_RZ),hx=axis(event,MotionEvent.AXIS_HAT_X),hy=axis(event,MotionEvent.AXIS_HAT_Y);
             // Analog L2/R2 (Android names them LTRIGGER/RTRIGGER or BRAKE/GAS); Rust turns them into buttons.
@@ -426,10 +545,13 @@ public final class PlayerActivity extends Activity {
     }
     private void backRequested(){
         if(startError!=null){startError.dismiss();finish();return;}
-        android.util.Log.i("PocketMvp","player system back");queuePlayer(()->{if(nativeKey(KeyEvent.KEYCODE_BACK,true,false,-1))surface.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);});surface.requestRender();
+        if(tornDown||surface==null)return;
+        final long uptimeMs=android.os.SystemClock.uptimeMillis();
+        android.util.Log.i("PocketMvp","player system back");
+        queuePlayer(()->{if(nativeSystemBack(uptimeMs))surface.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);});surface.requestRender();
     }
-    @Override public void onConfigurationChanged(android.content.res.Configuration config){super.onConfigurationChanged(config);surface.requestApplyInsets();surface.requestRender();}
-    @Override protected void onResume(){super.onResume();
+    @Override public void onConfigurationChanged(android.content.res.Configuration config){super.onConfigurationChanged(config);if(surface!=null){surface.requestApplyInsets();surface.requestRender();}}
+    @Override protected void onResume(){super.onResume();if(tornDown)return;if(lower!=null)lower.resumed(true);
         final boolean wake=screenWentOff;screenWentOff=false;
         foregroundRequest.set(wake ? 2 : 1);
         surface.onResume();immersive();
@@ -439,7 +561,8 @@ public final class PlayerActivity extends Activity {
         AudioManager audio=(AudioManager)getSystemService(AUDIO_SERVICE);
         focus=new android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_GAME).setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build()).setOnAudioFocusChangeListener(change->{if(change<0){queueSuspend();surface.requestRender();}}).build();audio.requestAudioFocus(focus);
     }
-    @Override protected void onPause(){volumeCombo.reset();inputs.unregisterInputDeviceListener(inputListener);
+    @Override protected void onPause(){volumeCombo.reset();if(lower!=null)lower.resumed(false);if(inputs!=null)inputs.unregisterInputDeviceListener(inputListener);
+        if(tornDown){if(focus!=null)((AudioManager)getSystemService(AUDIO_SERVICE)).abandonAudioFocusRequest(focus);super.onPause();return;}
         screenWentOff=!((android.os.PowerManager)getSystemService(POWER_SERVICE)).isInteractive();
         if(screenWentOff){wakeIntoGame();android.util.Log.i("PocketMvp","player: the screen went off");}
         // GLSurfaceView.onPause waits for the GL thread: the queued save completes before its context is parked.

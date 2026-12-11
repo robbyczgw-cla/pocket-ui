@@ -35,7 +35,8 @@ impl App {
             return None;
         }
         let own = self.own_system_for_history(system, path);
-        page::target_for_game(&own, "", path)?;
+        let patches = pocket_ui::softpatch::active_patches(&self.data_dir, path);
+        page::target_for_game_patched(&own, "", path, &patches)?;
         Some(CuratorRow {
             kind: RowKind::OlderSaves,
             title: "Older saves".into(),
@@ -58,7 +59,8 @@ impl App {
             return;
         };
         let own = self.own_system_for_history(&system, &path);
-        let Some(target) = page::target_for_game(&own, &name, &path) else { return };
+        let patches = pocket_ui::softpatch::active_patches(&self.data_dir, &path);
+        let Some(target) = page::target_for_game_patched(&own, &name, &path, &patches) else { return };
         let sram_path = target.sram_path.clone();
         self.save_history_page = Some(SaveHistoryPage::loading(target));
         let proxy = self.proxy.clone();

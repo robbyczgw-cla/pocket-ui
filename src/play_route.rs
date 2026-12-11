@@ -84,8 +84,8 @@ pub fn bundled_core(system: &str) -> Option<&'static str> {
 }
 
 /// The cores of our own player a system offers by name beside its default (DS's DSperate, armGBA on the Game Boys when the
-/// APK has it, and mGBA on Game Boy Advance where armGBA is its default): the `own:<core>` values Plays with and Runs on
-/// step through.
+/// APK has it, mGBA on Game Boy Advance where armGBA is its default, and GBA DS on Game Boy Advance): the `own:<core>`
+/// values Plays with and Runs on step through.
 pub fn named_choices(system: &str) -> Vec<String> {
     let mut v = Vec::new();
     if system == "nds" {
@@ -97,11 +97,17 @@ pub fn named_choices(system: &str) -> Vec<String> {
     if crate::armgba::is_system(system) && in_lock(crate::armgba::CORE) {
         v.push(crate::armgba::OWN_CHOICE.to_string());
     }
+    if system == "gba" && in_lock(GBA_DS_CORE) {
+        v.push(GBA_DS_CHOICE.to_string());
+    }
     v
 }
 
 /// mGBA by name for Game Boy Advance, where armGBA is its default (`armgba_default`).
 pub const MGBA_CHOICE: &str = "own:mgba";
+/// GBA DS (`kyannon/gba-ds`) by name for Game Boy Advance: optional dual-screen GBA core, never the default.
+pub const GBA_DS_CORE: &str = crate::armgba::GBA_DS_CORE;
+pub const GBA_DS_CHOICE: &str = "own:gba_ds";
 
 /// armGBA is our player's Game Boy Advance default ("armGBA ok"; the same picture and saves as mGBA in
 /// 40 games, about half its core time, device runs of 05.12.) where the APK carries it. mGBA stays the core of a game whose
@@ -131,9 +137,9 @@ pub fn own_core(system: &str, gambatte: bool) -> Option<&'static str> {
     }
 }
 
-/// Named built-in choices (DS's two cores, armGBA for the Game Boys) share the same preference map as installed apps.
+/// Named built-in choices (DS's two cores, armGBA and GBA DS for the Game Boys) share the same preference map as installed apps.
 pub fn own_choice(value:&str)->bool {
-    value==OWN || matches!(value,"own:dsperate"|"own:melondsds"|MGBA_CHOICE) || value==crate::armgba::OWN_CHOICE
+    value==OWN || matches!(value,"own:dsperate"|"own:melondsds"|MGBA_CHOICE|GBA_DS_CHOICE) || value==crate::armgba::OWN_CHOICE
 }
 
 /// The own core a named choice (`own:<core>`) picks for `system`, None for any other value or console.
@@ -143,6 +149,7 @@ pub fn named_own_core(system:&str,value:&str)->Option<&'static str> {
         ("nds","own:melondsds")=>Some("melondsds"),
         (s,v) if v==crate::armgba::OWN_CHOICE && crate::armgba::is_system(s)=>Some(crate::armgba::CORE),
         (s,MGBA_CHOICE) if armgba_default(s)=>Some("mgba"),
+        ("gba",GBA_DS_CHOICE) if in_lock(GBA_DS_CORE)=>Some(GBA_DS_CORE),
         _=>None,
     }
 }
@@ -306,7 +313,16 @@ pub fn short(label: &str, package: &str) -> String {
         }
         out.push_str(word);
     }
-    if out.is_empty() { package.to_string() } else { out }
+    if out.is_empty() || out == package {
+        match package {
+            "me.magnum.melondualds" | "me.magnum.melondualds.nightly" | "me.magnum.melondualds.playstore" => {
+                "WatermelonDS".into()
+            }
+            _ => package.into(),
+        }
+    } else {
+        out
+    }
 }
 
 /// The emulator profiles of every system the library knows: the question for `installedApps`.
@@ -406,7 +422,7 @@ mod tests {
             let gba = system == "gba";
             assert_eq!(usual == "armgba", gba, "{system}: armGBA is the default for Game Boy Advance only");
             assert_eq!(bundled_core(system), Some("mgba"), "{system}: mGBA stays the APK's core of the console");
-            assert_eq!(named_choices(system), if gba { vec!["own:mgba", "own:armgba"] } else { vec!["own:armgba"] }, "{system}");
+            assert_eq!(named_choices(system), if gba { vec!["own:mgba", "own:armgba", "own:gba_ds"] } else { vec!["own:armgba"] }, "{system}");
             let phone = Phone { cores: ["mgba".to_string(), "armgba".into(), "gambatte".into()].into(), ..Default::default() };
             assert_eq!(phone.way(system, None, None), Way::Own { core: usual.into() }, "{system}");
             assert_eq!(phone.way(system, None, Some("own:armgba")), Way::Own { core: "armgba".into() }, "{system}");
@@ -437,6 +453,31 @@ mod tests {
         assert_eq!(named_own_core("gba", "own:dsperate"), None);
     }
 
+    #[test]
+    fn gba_ds_is_an_optional_gba_choice_and_never_replaces_the_default() {
+        use super::*;
+        assert!(in_lock(GBA_DS_CORE), "the APK carries GBA DS (android/cores.lock.json)");
+        assert_eq!(bundled_core("gba"), Some("mgba"), "mGBA stays the APK's base GBA core");
+        assert_eq!(own_core("gba", false), Some("armgba"), "GBA default stays unchanged");
+        assert!(named_choices("gba").contains(&GBA_DS_CHOICE.to_string()));
+        assert!(own_choice(GBA_DS_CHOICE));
+        assert_eq!(named_own_core("gba", GBA_DS_CHOICE), Some(GBA_DS_CORE));
+        let phone = Phone { cores: ["mgba".to_string(), "armgba".into(), GBA_DS_CORE.into()].into(), ..Default::default() };
+        assert_eq!(phone.way("gba", None, None), Way::Own { core: "armgba".into() });
+        assert_eq!(phone.way("gba", None, Some(GBA_DS_CHOICE)), Way::Own { core: GBA_DS_CORE.into() });
+        assert_eq!(phone.way("gba", Some(GBA_DS_CHOICE), None), Way::Own { core: GBA_DS_CORE.into() });
+        assert_eq!(phone.way("gba", Some("own:mgba"), Some(GBA_DS_CHOICE)), Way::Own { core: "mgba".into() });
+        assert_eq!(phone.way("gba", Some(OWN), Some(GBA_DS_CHOICE)), Way::Own { core: "armgba".into() });
+        let apps = vec![PhoneApp { package: "test.gba.app".into(), label: "Installed app".into() }];
+        assert!(chosen_app(true, Some(GBA_DS_CHOICE), Some("test.gba.app"), &apps).is_none());
+        let without = Phone { cores: ["mgba".to_string(), "armgba".into()].into(), ..Default::default() };
+        assert_eq!(without.way("gba", None, Some(GBA_DS_CHOICE)), Way::NeedsCore { core: GBA_DS_CORE.into() });
+        for system in ["gb", "gbc", "nds", "snes", "psp"] {
+            assert_eq!(named_own_core(system, GBA_DS_CHOICE), None, "{system}");
+            assert!(!named_choices(system).contains(&GBA_DS_CHOICE.to_string()), "{system}");
+        }
+    }
+
     /// 05.12.2026: with armGBA the default, a game whose Continue (else slot) mGBA made keeps mGBA, so the shelf's
     /// Continue is the moment the start loads; a choice by name wins over that, and a new game starts on armGBA.
     #[test]
@@ -462,6 +503,34 @@ mod tests {
         assert_eq!(phone.way_at("gba", None, None, Some(&shared)), Way::Own { core: "armgba".into() });
         // Game Boy is no part of it: mGBA's moments there change nothing.
         assert_eq!(selected_own_core_at("gb", false, None, None, Some(&shared)), Some("mgba"));
+    }
+
+    #[test]
+    fn watermelonds_is_recognised_for_nds_with_friendly_label_and_keeps_built_in_core_as_default() {
+        use super::*;
+        assert_eq!(profile_of("nds"), Some("nds"));
+        assert!(all_profiles().split(',').any(|p| p == "nds"));
+        for pkg in ["me.magnum.melondualds", "me.magnum.melondualds.nightly", "me.magnum.melondualds.playstore"] {
+            assert_eq!(short("", pkg), "WatermelonDS", "{pkg}: empty label falls back to friendly name");
+            assert_eq!(short(pkg, pkg), "WatermelonDS", "{pkg}: raw package label falls back to friendly name");
+            assert_eq!(short("WatermelonDS (Nightly)", pkg), "WatermelonDS", "{pkg}");
+            assert_eq!(crate::consoles::emulator_name(pkg), "WatermelonDS", "{pkg}");
+            assert_eq!(crate::emu_choice::emulator_label(pkg), "WatermelonDS", "{pkg}");
+            let mut phone = Phone::from_json(&format!(
+                r#"{{"apps": {{"nds": [{{"p": "{pkg}", "l": "WatermelonDS"}}]}}, "cores": ["melondsds", "dsperate"]}}"#
+            ));
+            assert_eq!(phone.apps_for("nds"), &[PhoneApp { package: pkg.into(), label: "WatermelonDS".into() }]);
+            // Built-in melonDS DS stays default; DSperate stays selectable; WatermelonDS wins when chosen.
+            assert_eq!(phone.way("nds", None, None), Way::Own { core: "melondsds".into() }, "{pkg}");
+            assert_eq!(phone.way("nds", None, Some("own:dsperate")), Way::Own { core: "dsperate".into() }, "{pkg}");
+            assert_eq!(phone.way("nds", None, Some(pkg)), Way::App(PhoneApp { package: pkg.into(), label: "WatermelonDS".into() }), "{pkg}");
+            assert_eq!(phone.way("nds", Some(pkg), None), Way::App(PhoneApp { package: pkg.into(), label: "WatermelonDS".into() }), "{pkg}");
+            assert_eq!(phone.way("nds", Some(OWN), Some(pkg)), Way::Own { core: "melondsds".into() }, "{pkg}");
+            assert_eq!(phone.way("nds", Some("own:dsperate"), Some(pkg)), Way::Own { core: "dsperate".into() }, "{pkg}");
+            // Even when Android gives an empty label in JSON, set_installed_apps produces "WatermelonDS".
+            phone.set_installed_apps(&format!(r#"{{"nds": [{{"p": "{pkg}", "l": ""}}]}}"#));
+            assert_eq!(phone.apps_for("nds")[0].label, "WatermelonDS", "{pkg}");
+        }
     }
 
     #[test]

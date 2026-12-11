@@ -1,0 +1,5 @@
+• Dual-screen handhelds: live 3D console desk below, DS split screen, and GBA DS mode with map below
+• Reliable BACK button on Android 16: tap for Pause or Quick settings, plus BACK + R2 fast-forward and BACK + L2 quick save
+• New SimpleTex handheld shader and Trinitron TV look
+• Manual and notes reader right inside the pause menu
+• Smoother Dreamcast 3x resolution changes and instant folder setup on first start

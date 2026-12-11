@@ -17,13 +17,23 @@ use pocket_ui::timeline::{self, Entry, Kind, Name, Row};
 use super::{App, MainItem, Running};
 
 /// The row for the game the menu opens over; None: no row (not pocket-core, no save states, or Earlier off and
-/// nothing kept).
-pub(crate) fn row_at_open(run: &Running, saves: Saves, settings: Option<&GameSettings>) -> Option<Row> {
+/// nothing kept). Reopens on the last loaded Earlier state while it still exists and is loadable.
+pub(crate) fn row_at_open(run: &Running, saves: Saves, settings: Option<&GameSettings>, data_dir: &std::path::Path) -> Option<Row> {
     if !run.hosted() || saves != Saves::Slots {
         return None;
     }
-    let entries = timeline::entries(&slots::base_for_core_at(&run.system, &run.path, &run.core));
-    (settings.is_some_and(on) || !entries.is_empty()).then(|| Row::new(entries, timeline::Zone::Local))
+    let patches = pocket_ui::softpatch::active_patches(data_dir, &run.path);
+    let entries = timeline::entries(&slots::base_for_core_patched(&run.system, &run.path, &run.core, &patches));
+    (settings.is_some_and(on) || !entries.is_empty()).then(|| {
+        let mut row = Row::new(entries, timeline::Zone::Local);
+        let save_stem = pocket_ui::softpatch::save_stem(&run.path, &patches);
+        if let Some(last) = slots::last_earlier_raw(data_dir, &run.system, &save_stem).as_deref().and_then(Name::parse) {
+            if let Some(pos) = row.entries.iter().position(|e| e.name == last && !e.damaged()) {
+                row.at = pos;
+            }
+        }
+        row
+    })
 }
 
 /// Earlier states is On for this game.

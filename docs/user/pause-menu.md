@@ -63,8 +63,13 @@ Save and Load only appear when supported. For systems that rely purely on in-gam
 - **Options** tunes the current game ([Options](options.md) on pocket-ui's own player;
   [Options for PlayStation 2, GameCube, Wii and 3DS](options-big.md) on standalone emulators). On RetroArch and other
   emulators it opens [Runs on](options.md#runs-on) plus RetroArch picture/rewind settings (on pocket-ui's own player,
-  Runs on lives inside Options). Rows that open subpages (Options, Achievements, Players, Pixel Path, Zoom) end with
+  Runs on lives inside Options). Rows that open subpages (Options, Achievements, Manual & notes, Players, Pixel Path, Zoom) end with
   **›**; inline toggles show **‹ value ›** and switch with Left/Right.
+- **Manual & notes** appears automatically when the game has a manual, a local `.txt`, `.md` or `.pdf` guide beside the
+  ROM or under `guides/<system>/`, or a personal game note (and is always reachable under **Options** to start a note).
+  Flip scanned manual pages with **L1/R1** and zoom with **A**, scroll text guides with the D-pad or **L1/R1**, edit your
+  note with the on-screen keyboard, or switch to the **Phone** tab when [Web companion](web-companion.md) is on to scan a
+  QR code for `/table`. Your last page, scroll position and note are saved per game.
 - **Achievements** (pocket-ui's own player, signed into RetroAchievements) shows locked and unlocked achievements with
   progress. See [Achievements](achievements.md#the-pause-menu).
 - **Zoom** (pocket-ui's own player, under **Options**) magnifies the paused screen: [Zoom](big-text.md#zoom).

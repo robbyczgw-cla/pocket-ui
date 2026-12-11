@@ -102,4 +102,5 @@ controlling it ("smooth, Quiet" / "full speed, hot" from 78 °C / stock start te
 cluster (little, big, prime) and GPU, plus battery draw ("On the charger" when plugged in). Read-only status.
 
 On Anbernic H700 handhelds, **Battery** leaves normal game CPU clocks untouched; power saving applies to menus and idle
-only so games don't lose speed. A compact pop-up shows the new level when you release a volume key during a game.
+only so games don't lose speed. In pocket-ui's own player, volume and brightness show in the same bar as on the shelf.
+In other emulators (RetroArch and the standalone ones) a small ROCKNIX box shows both instead.

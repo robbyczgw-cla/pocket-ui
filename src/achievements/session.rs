@@ -434,7 +434,8 @@ fn send_pending(shared: &Shared) {
 fn work_loop(shared: Arc<Shared>, client: Ptr, rx: Receiver<Work>) {
     let cfg = &shared.config;
     let started = Instant::now();
-    let hash = super::hash_rom(cfg.console, &cfg.rom);
+    let patches = crate::softpatch::active_patches_for_launch(&cfg.data_dir, &cfg.rom);
+    let hash = super::hash_rom_with_patches(cfg.console, &cfg.rom, &patches);
     match &hash {
         Some(h) => {
             println!("achievements: {} hashed in {} ms: {h}", cfg.rom.display(), started.elapsed().as_millis());

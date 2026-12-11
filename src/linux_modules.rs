@@ -119,6 +119,8 @@ pub mod romm_states;
 pub mod romm_installs;
 /// BIOS files from the player's RomM server into the BIOS folder: after a game's first download and from Settings.
 pub mod romm_bios;
+/// Background RomM downloads without launching (single game and shelf batch).
+pub mod romm_download;
 /// MD5, only to compare a save with RomM's copy (RomM names saves by it).
 pub mod md5;
 /// ScreenScraper.fr: box art and the box's other faces by checksum, only in builds with pocket-ui's developer id (docs/SCREENSCRAPER.md).
@@ -129,6 +131,10 @@ pub mod screenscraper_facts;
 pub mod manual_pdf;
 /// The game's real manual on screen: a page at a time, L1/R1 to turn, A to zoom (`app_manual`).
 pub mod manual_view;
+/// Game table: per-game manual, local guides, game note and reading bookmarks.
+pub mod game_table;
+/// In-game table reader UI for the pause menu (`app_game_table`).
+pub mod game_table_view;
 /// The game's own label from ScreenScraper on the drawn cartridge or disc, cut out and kept in its own colours (`real_label`).
 pub mod real_label;
 pub mod auto_covers;
@@ -187,6 +193,7 @@ pub mod notice;
 pub mod archive;
 /// The game inside a .7z (`archive` hands it over). The browser demo has no 7z games and no 7z reader.
 #[cfg_attr(target_os = "emscripten", path = "platform/seven_zip_none.rs")] pub mod seven_zip;
+pub mod fan_edition;
 pub mod softpatch;
 pub mod dsv;
 pub mod vfs;
@@ -310,6 +317,8 @@ pub mod display_out;
 pub mod tv_mode;
 /// Two screens: the shelf on top, the selected game's box below (the RG DS Plus, Retroid's add-on; docs/DUAL-SCREEN.md).
 pub mod second_screen;
+/// Android's second display: which one, where it sits, the deck on it or not (docs/ANDROID-DUAL-SCREEN.md).
+pub mod second_display;
 /// The console deck on the lower screen: layout and the start's clock (`app_console_deck`, docs/DUAL-SCREEN.md).
 pub mod console_deck;
 /// Which handheld this is: the Mini V2 (tested) or one of its experimental SM8250 siblings (docs/DEVICES.md).
@@ -438,6 +447,8 @@ pub mod phone_upload;
 pub mod phone_upload_page;
 pub mod bluetooth;
 pub mod bluetooth_page;
+/// Bluetooth headphones: Low latency per device, the quickest A2DP codec (Settings > Bluetooth).
+pub mod bt_latency;
 pub mod perf_fan;
 /// Gentle "getting warm" notice on fanless handhelds (`perf_fan::hottest_zone`).
 pub mod warm_notice;
@@ -494,6 +505,8 @@ pub mod moonlight_page;
 pub mod backup;
 pub mod backup_page;
 pub mod backup_saves;
+/// One-button safe save importer from separate SD-card saves folders (`Settings > Games > Import saves`).
+pub mod card_save_import;
 // Settings → System → Storage: what takes the room on the card, the clean-ups, the low-space warning.
 pub mod storage;
 // Storage's Card check: read-only mount, the file system's error count and the kernel's log say something is wrong.
@@ -543,7 +556,7 @@ mod wrap_tests {
 
 
 mod library_names;
-mod look_settings;
+pub mod look_settings;
 mod text_size;
 
 

@@ -550,6 +550,21 @@ for SH in dash "busybox ash"; do
   echo "Europe/Nowhere" >"$C/pocket-ui/storage/.config/pocket-ui/timezone"
   rc=$(BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 6)
   check "bad zone name: falls back (here to UTC, the firmware's London is not in the card's data)" "[ \"\$(readlink $WORK/run/hwroot/etc/localtime)\" = ../usr/share/zoneinfo/UTC ] && grep -q 'not in .*zoneinfo' $C/pocket-ui/logs/boot.log"
+  # 5b2. Changing the zone while pocket-ui runs and restarting pocket-ui (exit 0) updates TZ for the next run.
+  make_card "$C"; rm -f "$WORK/run/restarted-once"
+  mkdir -p "$C/pocket-ui/app/zoneinfo/Europe" "$C/pocket-ui/app/zoneinfo/Asia" "$C/pocket-ui/storage/.config/pocket-ui"
+  : >"$C/pocket-ui/app/zoneinfo/Asia/Shanghai"; : >"$C/pocket-ui/app/zoneinfo/Europe/Berlin"; : >"$C/pocket-ui/app/zoneinfo/UTC"
+  echo "Asia/Shanghai" >"$C/pocket-ui/storage/.config/pocket-ui/timezone"
+  fake_pocket_ui "$C" 'echo "tz=$TZ" >>"$BRICK_TEST_LOG"
+  if [ ! -e "$BRICK_CARD/restarted-once" ]; then
+    : >"$BRICK_CARD/restarted-once"
+    echo "Europe/Berlin" >"$BRICK_CARD/pocket-ui/storage/.config/pocket-ui/timezone"
+    sleep 1
+    exit 0
+  fi
+  sleep 20'
+  rc=$(BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 6)
+  check "restart after zone change: new run inherits updated TZ and localtime" "grep -q 'tz=.*/Asia/Shanghai$' $WORK/log && grep -q 'tz=.*/Europe/Berlin$' $WORK/log && [ \"\$(readlink $WORK/run/hwroot/etc/localtime)\" = ../usr/share/zoneinfo/Europe/Berlin ]"
 
   # The release startup used to recopy ~90 MB of identical engine data without a write limit.
   # It now calls the bounded helper before UI startup; only a successful helper publishes the release marker.

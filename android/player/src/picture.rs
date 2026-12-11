@@ -157,10 +157,12 @@ impl Settings {
     }
     /// The indexes and the drawing values from the values in use.
     fn derive(&mut self) {
-        // A frame the player has no choice for draws as the one its row shows (`option_table::android_reading`).
+        // A value the player has no choice for draws as the one its row shows (`option_table::android_reading`).
         let mut values = self.effective();
-        if let Some(v) = values.get_mut("frame") {
-            *v = pocket_ui::option_table::android_reading("frame", v).to_string();
+        for key in ["scaling", "frame"] {
+            if let Some(v) = values.get_mut(key) {
+                *v = pocket_ui::option_table::android_reading(key, v).to_string();
+            }
         }
         self.video = pocket_ui::video::VideoSettings::from_values(&values);
         use pocket_ui::video::{FrameMode, Scaling};
@@ -218,10 +220,10 @@ impl Settings {
     pub fn for_game(&self) -> bool {
         self.level != pocket_ui::game_settings::Level::Console
     }
-    /// The shader variant the picture is drawn with: the Look's, the GBA screen's colours with the LCD grid.
+    /// The shader variant the picture is drawn with: the Look's, the GBA screen's colours with LCD grid or SimpleTex.
     pub fn variant(&self, system: &str) -> pocket_ui::video_program::Variant {
         let v = &self.video;
-        let lcd = v.lcd_colour && v.effect == pocket_ui::video::Effect::Grid && system == "gba";
+        let lcd = v.lcd_colour && v.effect.supports_lcd_colour() && system == "gba";
         (v.sharpness, v.effect, lcd)
     }
     /// Over the game on or off, kept as the picture's choices are.
@@ -329,9 +331,26 @@ impl Settings {
         let (w, h) = size;
         let portrait = w < h;
         let room_h = Self::room_h(size, touch);
+        let aspect = if reported.is_finite() && (0.05..20.0).contains(&reported) { reported } else { native.0 as f64 / native.1.max(1) as f64 };
+        // Console frame (`frames_v2`): place the picture inside the console's window within the room the touch pad
+        // leaves (above the pad in portrait, full height in landscape), quantized on physical pixels so integer scales
+        // stay crisp and the console frame never overlaps touch controls.
+        if self.video.frame == pocket_ui::video::FrameMode::Console && self.scaling != 2 {
+            let scaling = match self.scaling { 0 => Scaling::Aspect, _ => Scaling::Native };
+            let phys_w = physical.0.max(1) as u32;
+            let phys_room_h = ((room_h as i64 * physical.1.max(1) as i64) / h.max(1) as i64).max(1) as u32;
+            let design = pocket_ui::frames_v2::design(pocket_ui::frames_v2::Variant::Console, self.files.system(), self.video.frame_gb);
+            let r = pocket_ui::frames_v2::console_rect(design, scaling, phys_w, phys_room_h, native.0, native.1, aspect as f32);
+            let sx = w as f64 / phys_w as f64;
+            let sy = room_h as f64 / phys_room_h as f64;
+            let x = (r.x as f64 * sx).round() as i32;
+            let y = (r.y as f64 * sy).round() as i32;
+            let gw = (r.w as f64 * sx).round().max(1.0) as i32;
+            let gh = (r.h as f64 * sy).round().max(1.0) as i32;
+            return Area::new(x.clamp(0, (w - 1).max(0)), y.clamp(0, (room_h - 1).max(0)), gw.min(w.max(1)), gh.min(room_h.max(1)));
+        }
         let margin = if self.frame == 0 { 0 } else { Self::frame_margin(size, touch) };
         let (rw, rh) = ((w - margin * 2).max(1), (room_h - margin * 2).max(1));
-        let aspect = if reported.is_finite() && (0.05..20.0).contains(&reported) { reported } else { native.0 as f64 / native.1.max(1) as f64 };
         let (iw, ih) = if self.scaling == 2 { (rw, rh) } else {
             let mut ih = (rh as f64).min(rw as f64 / aspect);
             if self.scaling == 1 {
@@ -353,16 +372,20 @@ impl Settings {
     ///
     /// With the touch pad on the screen the picture keeps to the safe area, where the pad is (`rect`). With a controller
     /// (built in or attached, no touch pad) it is placed on the whole screen exactly as pocket-core places it on Linux
-    /// (`video::dest_rect`, physical pixels): the insets are gesture zones and bars a picture needs no taps in, and an
-    /// integer scale counts the screen's own lines (Odin 2 Mini, 1920x1080: GBA 6x = 1440x960, not 5x in the 1782x951
-    /// the safe area leaves). As on Linux a frame fills what the picture leaves and never makes it smaller.
+    /// (`video::VideoSettings::picture_rect`, physical pixels): `Console` places the picture inside `frames_v2::console_rect`,
+    /// every other frame uses `dest_rect` and fills only what the picture leaves.
     pub fn place(&self, window: (i32, i32), view: (i32, i32, i32, i32), logical: (i32, i32), native: (u32, u32), reported: f64, touch: bool) -> Space {
         if touch || window.0 <= 0 || window.1 <= 0 {
             return Space { size: logical, view, game: self.rect(logical, (view.2, view.3), native, reported, touch) };
         }
         let scaling = match self.scaling { 0 => Scaling::Aspect, 2 => Scaling::Fullscreen, _ => Scaling::Native };
         let aspect = if reported.is_finite() && (0.05..20.0).contains(&reported) { reported as f32 } else { 0.0 };
-        let r = dest_rect(scaling, window.0 as u32, window.1 as u32, native.0, native.1, aspect);
+        let r = if self.video.frame == pocket_ui::video::FrameMode::Console && scaling != Scaling::Fullscreen {
+            let design = pocket_ui::frames_v2::design(pocket_ui::frames_v2::Variant::Console, self.files.system(), self.video.frame_gb);
+            pocket_ui::frames_v2::console_rect(design, scaling, window.0 as u32, window.1 as u32, native.0, native.1, aspect)
+        } else {
+            dest_rect(scaling, window.0 as u32, window.1 as u32, native.0, native.1, aspect)
+        };
         Space { size: window, view: (0, 0, window.0, window.1), game: Area::new(r.x as i32, r.y as i32, r.w as i32, r.h as i32) }
     }
     /// The part of the player the frame may fill (logical pixels): above the pad on an upright phone, between the pad's two
@@ -396,6 +419,9 @@ impl Settings {
         let (x1, y1) = ((rx + rw).max(gx + gw).min(view.2), (ry + rh).max(gy + gh).min(view.3));
         let (w, h) = ((x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32);
         let hole = Rect { x: (gx - x0).max(0) as u32, y: (y1 - gy - gh).max(0) as u32, w: gw.max(1) as u32, h: gh.max(1) as u32 };
+        if hole.x == 0 && hole.y == 0 && hole.w >= w && hole.h >= h {
+            return None;
+        }
         Some(Placed { style, room: (x0, y0, w, h), hole, px: gw.max(1) as f32 / native_w.max(1) as f32 })
     }
 }

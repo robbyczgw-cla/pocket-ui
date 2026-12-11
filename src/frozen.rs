@@ -146,23 +146,27 @@ fn mix_file(path: &Path, depth: u32, whole_up_to: u64, hash: &mut u64, bytes: &m
     Some(())
 }
 
-/// What says which soft patches a start would apply now (`softpatch::find`): each one's name, size and time, in their order.
-/// Another patch makes another game, whose state the old one isn't. 0 with no patch. Nothing is read, a look at each file is
-/// all a launch pays; a patch copied back with a new time counts as another one, and the game starts fresh once.
-pub fn patch_stack(rom: &Path) -> u64 {
-    let patches = crate::softpatch::find(rom);
+/// What says which soft patches a start would apply (`patches` in order): each one's name, size and time.
+/// Another patch makes another game, whose state the old one isn't. 0 with no patch. Nothing is read, a look at each
+/// file is all a launch pays; a patch copied back with a new time counts as another one, and the game starts fresh once.
+pub fn patch_stack_of(patches: &[PathBuf]) -> u64 {
     if patches.is_empty() {
         return 0;
     }
     let mut hash = 0xcbf29ce484222325u64;
     let mut feed = |data: &[u8]| data.iter().for_each(|b| hash = (hash ^ u64::from(*b)).wrapping_mul(0x100000001b3));
-    for patch in &patches {
+    for patch in patches {
         feed(patch.file_name().map_or(&[][..], |n| n.as_encoded_bytes()));
         let (bytes, time) = rom_stamp(patch).unwrap_or((u64::MAX, u64::MAX));
         feed(&bytes.to_le_bytes());
         feed(&time.to_le_bytes());
     }
     hash | 1
+}
+
+/// [`patch_stack_of`] for the default discovered soft patches of `rom`.
+pub fn patch_stack(rom: &Path) -> u64 {
+    patch_stack_of(&crate::softpatch::find(rom))
 }
 
 /// The file's size and time; None when it can't be read.
@@ -173,17 +177,21 @@ pub fn rom_stamp(rom: &Path) -> Option<(u64, u64)> {
 
 impl Mark {
     pub fn new(emulator: &str, core: &str, rom: &Path, auto: Option<PathBuf>) -> Option<Mark> {
+        Self::new_for_patches(emulator, core, rom, &crate::softpatch::find(rom), auto)
+    }
+
+    pub fn new_for_patches(emulator: &str, core: &str, rom: &Path, patches: &[PathBuf], auto: Option<PathBuf>) -> Option<Mark> {
         let (rom_bytes, rom_mtime) = rom_stamp(rom)?;
         let rom_hash = fingerprint(rom).map_or(0, |(_, h)| h);
-        Some(Mark { emulator: emulator.into(), core: core.into(), rom_bytes, rom_mtime, rom_hash, patches: Some(patch_stack(rom)), auto })
+        Some(Mark { emulator: emulator.into(), core: core.into(), rom_bytes, rom_mtime, rom_hash, patches: Some(patch_stack_of(patches)), auto })
     }
 
     fn same_runner(&self, emulator: &str, core: &str) -> bool {
         self.emulator == emulator && self.core == core
     }
 
-    fn same_file(&self, rom: &Path) -> bool {
-        if self.patches.is_some_and(|recorded| recorded != patch_stack(rom)) {
+    fn same_file_for_patches(&self, rom: &Path, patches: &[PathBuf]) -> bool {
+        if self.patches.is_some_and(|recorded| recorded != patch_stack_of(patches)) {
             return false;
         }
         if self.rom_hash == 0 {
@@ -191,6 +199,19 @@ impl Mark {
         }
         // rom_bytes of a sheet is its own size; the hash has the rest.
         rom_stamp(rom).is_some_and(|(len, _)| len == self.rom_bytes) && fingerprint(rom).is_some_and(|(_, h)| h == self.rom_hash)
+    }
+
+    /// Whether this mark proves its session played `rom` (the same file, by size and content) under exactly `patches`,
+    /// and with `core` when one is given. A mark from before patches were recorded proves nothing about them.
+    pub fn made_with(&self, rom: &Path, patches: &[PathBuf], core: Option<&str>) -> bool {
+        self.patches == Some(patch_stack_of(patches))
+            && !core.is_some_and(|c| self.core != c)
+            && self.same_file_for_patches(rom, patches)
+    }
+
+    #[cfg(test)]
+    fn same_file(&self, rom: &Path) -> bool {
+        self.same_file_for_patches(rom, &crate::softpatch::find(rom))
     }
 }
 
@@ -202,6 +223,8 @@ pub struct Game {
     pub emulator: String,
     pub core: String,
     pub mark: Option<Mark>,
+    /// Active soft-patch files for this launch/check (empty for unpatched original).
+    pub patches: Vec<PathBuf>,
 }
 
 /// The files the next start of this game would resume from, the first that exists; empty for an emulator without a
@@ -214,7 +237,7 @@ pub fn resume_files(g: &Game) -> Vec<PathBuf> {
             return Vec::new();
         }
         // Not the state a start already gave up on (`slots::retry_auto_path`): no start loads it by itself.
-        let auto = crate::slots::auto_path(&crate::slots::base_for_core_at(&g.system, &g.path, &g.core));
+        let auto = crate::slots::auto_path(&crate::slots::base_for_core_patched(&g.system, &g.path, &g.core, &g.patches));
         return crate::slots::auto_candidates(&auto, false);
     }
     if g.emulator == "retroarch" {
@@ -232,9 +255,26 @@ pub fn resume_files(g: &Game) -> Vec<PathBuf> {
 /// Whether the game stands open: there is a moment, and it was made by what would start the game and for this file. A
 /// game from before the marks has only its state to go by, as its normal start has.
 fn current_mark(g: &Game) -> Option<Mark> {
+    // Soft-patched games keep each patch edition's states and Continue moment in its own namespace (`slots::base_for_core_patched`),
+    // so switching between Original, Patch A, and Patch B preserves each edition's own Continue mark independently.
+    #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+    if g.emulator == "pocket-core" && (!g.patches.is_empty() || !crate::softpatch::find_all(&g.path).is_empty()) {
+        let base = crate::slots::base_for_core_patched(&g.system, &g.path, &g.core, &g.patches);
+        if let Some(mut mark) = crate::frozen_phone::read_mark(&base) {
+            if mark.emulator == crate::frozen_phone::EMULATOR {
+                mark.emulator = g.emulator.clone();
+            }
+            return Some(mark);
+        }
+        // Switching back to an unpatched Original that has a pre-existing state without a sidecar mark:
+        // a recents mark from a patched run belongs to another namespace and must not invalidate Original.
+        if g.patches.is_empty() && g.mark.as_ref().is_some_and(|m| m.patches.is_some_and(|p| p != 0)) {
+            return None;
+        }
+    }
     #[cfg(not(all(target_os="android",not(feature="handheld"))))]
     if g.system=="nds"&&g.emulator=="pocket-core" {
-        let base=crate::slots::base_for_core_at(&g.system,&g.path,&g.core);
+        let base=crate::slots::base_for_core_patched(&g.system,&g.path,&g.core,&g.patches);
         if let Some(mut mark)=crate::frozen_phone::read_mark(&base) {
             if mark.emulator==crate::frozen_phone::EMULATOR {mark.emulator=g.emulator.clone();}
             return Some(mark);
@@ -249,8 +289,8 @@ fn current_mark(g: &Game) -> Option<Mark> {
     // any other the old way.
     #[cfg(not(all(target_os="android",not(feature="handheld"))))]
     if crate::armgba::is_system(&g.system) && g.emulator == "pocket-core" {
-        let base = crate::slots::base_for_core_at(&g.system, &g.path, &g.core);
-        let pocket_elsewhere = |m: &Mark| m.emulator == "pocket-core" && crate::slots::base_for_core_at(&g.system, &g.path, &m.core) != base;
+        let base = crate::slots::base_for_core_patched(&g.system, &g.path, &g.core, &g.patches);
+        let pocket_elsewhere = |m: &Mark| m.emulator == "pocket-core" && crate::slots::base_for_core_patched(&g.system, &g.path, &m.core, &g.patches) != base;
         let this_namespace = g.mark.as_ref().is_some_and(|m| m.emulator == "pocket-core" && !pocket_elsewhere(m));
         if !this_namespace {
             if let Some(mut mark) = crate::frozen_phone::read_mark(&base) {
@@ -266,7 +306,7 @@ fn current_mark(g: &Game) -> Option<Mark> {
 }
 
 pub fn is_frozen(g: &Game, files: &[PathBuf]) -> bool {
-    files.iter().any(|f| f.exists()) && current_mark(g).as_ref().is_none_or(|m| m.same_runner(&g.emulator, &g.core) && m.same_file(&g.path))
+    files.iter().any(|f| f.exists()) && current_mark(g).as_ref().is_none_or(|m| m.same_runner(&g.emulator, &g.core) && m.same_file_for_patches(&g.path, &g.patches))
 }
 
 /// The paths of the newest [`MOST`] games that stand open, of the recent games given newest first. On a thread: it looks
@@ -373,7 +413,7 @@ pub fn at_launch_with(g: &Game, shown: bool, has_state: bool) -> AtLaunch {
         // The state is another emulator's or core's, or of another file: the normal start would load it, so it is skipped
         // (and stays). A mark outlives sessions that wrote no state (`next_mark`), so this holds after a detour too.
         (Some(m), true) if !m.same_runner(&g.emulator, &g.core) => AtLaunch::Fresh(OTHER_EMULATOR),
-        (Some(m), true) if !m.same_file(&g.path) => AtLaunch::Fresh(CHANGED),
+        (Some(m), true) if !m.same_file_for_patches(&g.path, &g.patches) => AtLaunch::Fresh(CHANGED),
         (_, false) if shown => AtLaunch::Note(GONE),
         _ => AtLaunch::Normal,
     }
@@ -462,7 +502,7 @@ mod tests {
                     std::fs::write(&auto, b"state").unwrap();
                 }
                 let mark = Mark::new("emu", "core", &rom, Some(auto));
-                Game { system: "ps2".into(), path: rom, emulator: "emu".into(), core: "core".into(), mark }
+                Game { system: "ps2".into(), path: rom, emulator: "emu".into(), core: "core".into(), mark, patches: Vec::new() }
             })
             .collect();
         assert_eq!(scan(&games).len(), MOST);
@@ -531,7 +571,8 @@ mod tests {
     }
 
     fn game(emulator: &str, core: &str, path: PathBuf, mark: Option<Mark>) -> Game {
-        Game { system: "gba".into(), path, emulator: emulator.into(), core: core.into(), mark }
+        let patches = crate::softpatch::find(&path);
+        Game { system: "gba".into(), path, emulator: emulator.into(), core: core.into(), mark, patches }
     }
 
     /// A game on pocket-core whose state is at `state` (the real paths are under /storage), judged by `is_frozen`.
@@ -628,7 +669,7 @@ mod tests {
         let rom = d.join("Game.iso");
         std::fs::write(&rom, b"rom").unwrap();
         let state = d.join("SLES (ABC).99.p2s");
-        let g = |mark: Option<Mark>, emulator: &str| Game { system: "ps2".into(), path: rom.clone(), emulator: emulator.into(), core: "armsx2".into(), mark };
+        let g = |mark: Option<Mark>, emulator: &str| Game { system: "ps2".into(), path: rom.clone(), emulator: emulator.into(), core: "armsx2".into(), mark, patches: Vec::new() };
         let mark = Mark::new("armsx2", "armsx2", &rom, Some(state.clone()));
         assert_eq!(at_launch(&g(None, "armsx2"), false), AtLaunch::Normal, "never played: nothing to say");
         assert_eq!(at_launch(&g(mark.clone(), "armsx2"), true), AtLaunch::Note(GONE), "shown as frozen, the state went since");
@@ -721,12 +762,12 @@ mod tests {
         std::fs::write(&rom, b"#!/bin/sh").unwrap();
         // A port, the Xbox emulator without states, Wii U, PS3, Vita: not an emulator pocket-ui resumes.
         for (system, emulator) in [("ports", "port"), ("wiiu", "cemu"), ("ps3", "rpcs3"), ("psvita", "vita3k"), ("scummvm", "scummvm")] {
-            let g = Game { system: system.into(), path: rom.clone(), emulator: emulator.into(), core: String::new(), mark: None };
+            let g = Game { system: system.into(), path: rom.clone(), emulator: emulator.into(), core: String::new(), mark: None, patches: Vec::new() };
             assert!(resume_files(&g).is_empty(), "{system}");
             assert!(scan(std::slice::from_ref(&g)).is_empty(), "{system}");
         }
         // ARMSX2 without a mark has no name for its state yet: a normal case until a Quit told it.
-        let ps2 = Game { system: "ps2".into(), path: rom.clone(), emulator: "armsx2".into(), core: "armsx2".into(), mark: None };
+        let ps2 = Game { system: "ps2".into(), path: rom.clone(), emulator: "armsx2".into(), core: "armsx2".into(), mark: None, patches: Vec::new() };
         assert!(!is_frozen(&ps2, &resume_files(&ps2)));
         // Seven ARMSX2 games with states, the newest first: five stand open, in that order.
         let games: Vec<Game> = (0..7)
@@ -736,7 +777,7 @@ mod tests {
                 let auto = d.join(format!("g{i}.99.p2s"));
                 std::fs::write(&auto, b"s").unwrap();
                 let mark = Mark::new("armsx2", "armsx2", &path, Some(auto));
-                Game { system: "ps2".into(), path, emulator: "armsx2".into(), core: "armsx2".into(), mark }
+                Game { system: "ps2".into(), path, emulator: "armsx2".into(), core: "armsx2".into(), mark, patches: Vec::new() }
             })
             .collect();
         let found = scan(&games);

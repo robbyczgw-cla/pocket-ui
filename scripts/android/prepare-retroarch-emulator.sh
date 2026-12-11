@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 ADB="$SDK/platform-tools/adb"
-SERIAL="${ANDROID_SERIAL:-emulator-5580}"
+SERIAL="${ANDROID_SERIAL:-emulator-5590}"
 case "$SERIAL" in emulator-[0-9]*) ;; *) echo 'Refusing a non-emulator serial' >&2; exit 2;; esac
 [ "$("$ADB" -s "$SERIAL" shell getprop ro.kernel.qemu | tr -d '\r')" = 1 ] || exit 2
 [ "$#" = 2 ] || { echo 'Supply official RetroArch APK and Android ARM64 Gearsystem zip' >&2; exit 2; }

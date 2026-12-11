@@ -36,10 +36,13 @@ fn art_path(data_dir: &Path) -> PathBuf {
     data_dir.join("identify").join("case-knows-art.tsv")
 }
 
-/// Where the save of `rom` may be, in the order they are looked at.
-pub fn save_places(system: &str, rom: &Path) -> Vec<PathBuf> {
+/// Where the save of `rom` may be, in the order they are looked at (using `patches` for isolated soft-patch saves).
+pub fn save_places_for(system: &str, rom: &Path, patches: &[PathBuf]) -> Vec<PathBuf> {
     let system = crate::region_pairs::own_system(system, rom);
-    let Some(stem) = rom.file_stem().and_then(|s| s.to_str()) else { return Vec::new() };
+    if rom.file_stem().and_then(|s| s.to_str()).is_none() {
+        return Vec::new();
+    }
+    let stem = crate::softpatch::save_stem(rom, patches);
     let mut out = Vec::new();
     #[cfg(feature = "brick")]
     if let Some(dir) = std::env::var_os("POCKET_CORE_SAVE_DIR") {
@@ -64,9 +67,19 @@ pub fn save_places(system: &str, rom: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Where the save of `rom` may be, in the order they are looked at.
+pub fn save_places(system: &str, rom: &Path) -> Vec<PathBuf> {
+    save_places_for(system, rom, &[])
+}
+
 /// The newest save of `rom` that is there, with its size and time.
 pub fn save_of(system: &str, rom: &Path) -> Option<(PathBuf, (u64, u64))> {
     save_places(system, rom).into_iter().filter_map(|p| Some((stamp(&p)?, p))).max_by_key(|(at, _)| at.1).map(|(at, p)| (p, at))
+}
+
+fn save_of_for(data_dir: &Path, system: &str, rom: &Path) -> Option<(PathBuf, (u64, u64))> {
+    let patches = crate::softpatch::active_patches(data_dir, rom);
+    save_places_for(system, rom, &patches).into_iter().filter_map(|p| Some((stamp(&p)?, p))).max_by_key(|(at, _)| at.1).map(|(at, p)| (p, at))
 }
 
 fn stamp(path: &Path) -> Option<(u64, u64)> {
@@ -265,7 +278,7 @@ impl Reading {
     /// Where the player is in `rom`, from its battery save; None when it isn't a game read, has no save, or the save
     /// says nothing for sure.
     pub fn progress(&mut self, system: &str, rom: &Path) -> Option<Progress> {
-        let (save, _) = save_of(system, rom)?;
+        let (save, _) = save_of_for(&self.data_dir, system, rom)?;
         self.progress_from_save(system, rom, &save)
     }
 

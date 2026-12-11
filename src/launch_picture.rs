@@ -53,7 +53,8 @@ pub fn source(data_dir: &Path, system: &str, rom: &Path) -> Option<Source> {
 /// [`prepare_for_core`] paints it.
 pub fn source_for_core(data_dir: &Path, system: &str, rom: &Path, core: &str) -> Option<Source> {
     let system = crate::region_pairs::own_system(system, rom);
-    source_at(&crate::slots::base_for_core_at(system, rom, core), &crate::lastframe::frame_path(data_dir, system, rom))
+    let patches = crate::softpatch::active_patches(data_dir, rom);
+    source_at(&crate::slots::base_for_core_patched(system, rom, core, &patches), &crate::lastframe::frame_path(data_dir, system, rom))
 }
 
 /// How wide a raw core frame of `w` x `h` appears: the switcher's rule (handhelds square pixels, TV systems 4:3).
@@ -98,7 +99,8 @@ pub fn prepare(data_dir: &Path, system: &str, rom: &Path, hosted: Option<(video:
 }
 
 pub fn prepare_for_core(data_dir: &Path, system: &str, rom: &Path, core: &str, hosted: Option<(video::Placing, u32)>, view_w: u32, view_h: u32) -> Option<Prepared> {
-    let src = source_at(&crate::slots::base_for_core_at(system, rom, core), &crate::lastframe::frame_path(data_dir, system, rom))?;
+    let patches = crate::softpatch::active_patches(data_dir, rom);
+    let src = source_at(&crate::slots::base_for_core_patched(system, rom, core, &patches), &crate::lastframe::frame_path(data_dir, system, rom))?;
     let file = match &src {
         Source::Resume(p) | Source::Kept(p) => p,
     };

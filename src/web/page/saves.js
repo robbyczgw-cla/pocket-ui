@@ -43,7 +43,7 @@ async function savesBlock(id, box) {
     return;
   }
   const row = (label, f) => h("li", {}, h("div", { class: "save-row" },
-    h("span", { class: "name" }, label, " ", h("span", { class: "quiet small" }, f.name)),
+    h("span", { class: "name" }, f.patch ? `${label} · ${f.patch}` : label, " ", h("span", { class: "quiet small" }, f.name)),
     h("span", { class: "side quiet small" }, whenText(f.modified), " · ", size(f.bytes)),
     h("a", { class: "button dl-btn", href: fileLink(id, f.name), download: f.name }, t("Download file"))));
   const lists = [];
@@ -135,8 +135,8 @@ function pocketsPanel(p) {
   const kids = [h("h3", {}, t("Pocket Sync"))];
   if (!p.pockets.length) {
     kids.push(h("p", { class: "quiet" }, p.enabled
-      ? t("No other Pocket is paired yet. Pair them on the Pockets themselves: Settings › Connections › Pocket Sync › Pair a Pocket.")
-      : t("Pocket Sync is off. It keeps the saves of your Pockets in step. Turn it on at the Pocket: Settings › Connections › Pocket Sync.")));
+      ? t("No other Pocket is paired yet. Pair them on the Pockets themselves: Settings › System › Pocket Sync › Pair a Pocket.")
+      : t("Pocket Sync is off. It keeps the saves of your Pockets in step. Turn it on at the Pocket: Settings › System › Pocket Sync.")));
     return h("div", { class: "panel" }, kids);
   }
   if (!p.enabled) kids.push(h("p", { class: "alert small" }, t("Pocket Sync is off on this Pocket. This is how things stood when it was last on.")));

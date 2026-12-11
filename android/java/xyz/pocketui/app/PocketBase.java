@@ -38,6 +38,8 @@ abstract class PocketBase extends NativeActivity {
     /** A big game's copy bar comes once the start's picture is over (`insert_scene`: the medium is in by 1.2 s, the fade ends at 1.6 s): a window over it hides the console and the case going in. A copy done sooner shows none. */
     private static final long COPY_BAR_AFTER_MS = 1700;
     private final StickKeys stickKeys = new StickKeys();
+    /** Suppresses duplicate OnBackInvokedCallback firing after a physical KEYCODE_BACK press on Android 14+. */
+    private final BackDedupe backDedupe = new BackDedupe();
     private volatile boolean audioFocus;
     private android.media.AudioFocusRequest focusRequest;
     private volatile String launchStatus = "";
@@ -45,7 +47,35 @@ abstract class PocketBase extends NativeActivity {
 
     protected abstract boolean nativeBack();
     protected abstract void nativeConfigurationChanged();
-    private void backRequested(){android.util.Log.i(TAG,"launcher system back");nativeBack();}
+    /** API 34+ back callback isolated in its own class so API 28-33 never loads OnBackAnimationCallback. */
+    static final class BackCallback34 {
+        private BackCallback34() {}
+        static void register(android.app.Activity activity, BackDedupe dedupe, Runnable onInvoked) {
+            register(activity, dedupe::onGestureProgress, onInvoked);
+        }
+        static void register(android.app.Activity activity, Runnable onProgress, Runnable onInvoked) {
+            activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                new android.window.OnBackAnimationCallback() {
+                    @Override public void onBackProgressed(android.window.BackEvent backEvent) {
+                        onProgress.run();
+                    }
+                    @Override public void onBackInvoked() {
+                        onInvoked.run();
+                    }
+                }
+            );
+        }
+    }
+
+    private void backRequested(){
+        if(backDedupe.consumePhysicalBackDuplicate(android.os.SystemClock.uptimeMillis())){
+            android.util.Log.i(TAG,"launcher system back suppressed (duplicate of physical key)");
+            return;
+        }
+        android.util.Log.i(TAG,"launcher system back");
+        nativeBack();
+    }
     private volatile String metrics = "1,1,0,0,0,0,0";
     private String displaySeen = "";
     /** Where the window may go round a camera hole (Android 9+); the view (`HandheldActivity`) chooses. */
@@ -69,7 +99,8 @@ abstract class PocketBase extends NativeActivity {
             if(!next.equals(metrics)||!display.equals(displaySeen)){metrics=next;displaySeen=display;nativeConfigurationChanged();}
             return insets;
         });
-        if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::backRequested);
+        if(android.os.Build.VERSION.SDK_INT>=34)BackCallback34.register(this,backDedupe,this::backRequested);
+        else if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::backRequested);
         immersive();
         Awake.window(this); // the screen stays on while a download runs
         UpdateInstaller.awake = on -> { if (on) Awake.begin(); else Awake.end(); };
@@ -84,10 +115,12 @@ abstract class PocketBase extends NativeActivity {
      *  pixels as it is turned now, the panel's own pixels (its largest mode; another size: a lowered resolution) and 1 for an
      *  external display (Display.FLAG_PRESENTATION on a display other than the built-in one: HDMI, a cast). The handheld view sizes its type in that display's
      *  millimetres (the TrimUI Brick's, as pocket-ui OS on every handheld). */
-    @SuppressWarnings("deprecation") public String displayDensity() {
+    @SuppressWarnings("deprecation") public String displayDensity() { return displayDensityOf(this); }
+    /** Shared by `PocketBase` and `PlayerActivity` so the player sizes its pause menu in the display's millimetres too. */
+    @SuppressWarnings("deprecation") static String displayDensityOf(android.app.Activity activity) {
         android.util.DisplayMetrics m = new android.util.DisplayMetrics();
-        android.view.Display display = android.os.Build.VERSION.SDK_INT >= 30 ? getDisplay() : null;
-        if (display == null) display = getWindowManager().getDefaultDisplay();
+        android.view.Display display = android.os.Build.VERSION.SDK_INT >= 30 ? activity.getDisplay() : null;
+        if (display == null) display = activity.getWindowManager().getDefaultDisplay();
         display.getRealMetrics(m);
         // The panel's own pixels: its largest mode (a lowered resolution may be the active mode itself).
         android.view.Display.Mode panel = display.getMode();
@@ -157,8 +190,16 @@ abstract class PocketBase extends NativeActivity {
         // native view maps no F-key either (app_android.rs).
         if(EmulatorKeys.strayEmulatorKey(event.getKeyCode(),event.getDeviceId()))return true;
         // NativeActivity can finish on an unhandled physical Back before its legacy callback runs.
-        // Consume both halves here; gestures still arrive through OnBackInvokedDispatcher.
-        if(event.getKeyCode()==KeyEvent.KEYCODE_BACK){if(event.getAction()==KeyEvent.ACTION_DOWN&&event.getRepeatCount()==0)backRequested();return true;}
+        // Consume both halves here and record the timestamp so Android 14+'s OnBackInvokedCallback does not fire a duplicate.
+        if(event.getKeyCode()==KeyEvent.KEYCODE_BACK){
+            boolean freshPress=event.getAction()==KeyEvent.ACTION_DOWN&&event.getRepeatCount()==0;
+            backDedupe.onPhysicalBack(android.os.SystemClock.uptimeMillis(),freshPress);
+            if(freshPress){
+                android.util.Log.i(TAG,"launcher physical back");
+                nativeBack();
+            }
+            return true;
+        }
         return super.dispatchKeyEvent(event);
     }
     @Override public void onBackPressed(){backRequested();}
@@ -723,6 +764,9 @@ abstract class PocketBase extends NativeActivity {
         });
         return "OK";
     }
+    /** A game's Activity (our player or another app), when the start's scene lets it. The handheld view first hands its
+     *  second display over (`SecondDisplay.handOff`). */
+    protected void startGame(Intent intent){startActivity(intent);}
     /** The launcher's start animation (`insert.rs`): the game is made ready at once and comes when the animation lets it. */
     private final Object handOver=new Object();
     private boolean holding;
@@ -787,7 +831,7 @@ abstract class PocketBase extends NativeActivity {
         synchronized(handOver){if(!launching.compareAndSet(false,true))return "Already opening a game";turn=launchTurn;}
         Intent player=new Intent(this,PlayerActivity.class).putExtra("core",corePath(core)).putExtra("rom",path).putExtra("system",system).putExtra("key",key).putExtra("title",title).putExtra("settings",settings).addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
         if(ownsBrightness()&&storedBrightness()>=0)player.putExtra("brightness",storedBrightness()); // the level chosen on the shelf holds in the game
-        whenReleased(turn,()->{try{startActivity(player);}finally{launching.set(false);}});
+        whenReleased(turn,()->{try{startGame(player);}finally{launching.set(false);}});
         return "";
     }
     /** The handheld view's start in another emulator app (`EmulatorIntents.createForPath`): the game by its real path, when the
@@ -807,7 +851,7 @@ abstract class PocketBase extends NativeActivity {
         synchronized(handOver){if(!launching.compareAndSet(false,true))return "Already opening a game";turn=launchTurn;launchFailed=false;}
         // The playing note (with a new launch id) before the start: a pause-menu press for the game before is stale from here on.
         // Not started here is said on the shelf (`appStartFailed`), never only in the log.
-        whenReleased(turn,()->{try{if(profile.startsWith("retroarch:")&&!EmulatorIntents.readsSharedFiles(this,app)){android.util.Log.w(TAG,"launchApp: "+app+" can't read files by path");appStartFailed("files");return;}String noPath=EmulatorIntents.pathAppWouldGetUri(this,app,file);if(noPath!=null){android.util.Log.w(TAG,"launchApp: "+app+" can't read files by path ("+noPath+")");appStartFailed(noPath);return;}if(!Extras.gameStarted(this,intent.getComponent()==null?null:intent.getComponent().getPackageName())){android.util.Log.w(TAG,"launchApp: storage refused the launch note, not started");appStartFailed("storage");return;}startActivity(intent);writeSmall(last,game);}catch(Exception e){Extras.gameEnded(this);android.util.Log.w(TAG,"launchApp: "+e);appStartFailed("open");}finally{launching.set(false);}});
+        whenReleased(turn,()->{try{if(profile.startsWith("retroarch:")&&!EmulatorIntents.readsSharedFiles(this,app)){android.util.Log.w(TAG,"launchApp: "+app+" can't read files by path");appStartFailed("files");return;}String noPath=EmulatorIntents.pathAppWouldGetUri(this,app,file);if(noPath!=null){android.util.Log.w(TAG,"launchApp: "+app+" can't read files by path ("+noPath+")");appStartFailed(noPath);return;}if(!Extras.gameStarted(this,intent.getComponent()==null?null:intent.getComponent().getPackageName())){android.util.Log.w(TAG,"launchApp: storage refused the launch note, not started");appStartFailed("storage");return;}startGame(intent);writeSmall(last,game);}catch(Exception e){Extras.gameEnded(this);android.util.Log.w(TAG,"launchApp: "+e);appStartFailed("open");}finally{launching.set(false);}});
         return "";
     }
     /** The handheld view's start's scene for an Android game (Ports & apps): held as `holdLaunch`, without our player's
@@ -831,7 +875,7 @@ abstract class PocketBase extends NativeActivity {
             if(!launchCurrent(turn))return;
             if(!hasWindowFocus()&&android.os.SystemClock.uptimeMillis()<until){main.postDelayed(this,100);return;}
             // The package looked up first: the focus and the turn are checked right before the start.
-            try{if(getPackageManager().getLaunchIntentForPackage(pkg)==null){appStartFailed("missing");return;}if(!launchCurrent(turn))return;if(!hasWindowFocus()){appStartFailed("open");return;}startActivity(intent);}catch(Exception e){android.util.Log.w(TAG,"launchGameApp: "+e);appStartFailed("open");}finally{launching.set(false);}
+            try{if(getPackageManager().getLaunchIntentForPackage(pkg)==null){appStartFailed("missing");return;}if(!launchCurrent(turn))return;if(!hasWindowFocus()){appStartFailed("open");return;}startGame(intent);}catch(Exception e){android.util.Log.w(TAG,"launchGameApp: "+e);appStartFailed("open");}finally{launching.set(false);}
         }});
         return "";
     }
@@ -902,7 +946,7 @@ abstract class PocketBase extends NativeActivity {
                 Intent player=new Intent(this,PlayerActivity.class).putExtra("core",corePath(core)).putExtra("rom",rom.getAbsolutePath()).putExtra("system",system).putExtra("key",key).putExtra("title",title).putExtra("diagnosticAudio",getIntent().getBooleanExtra("diagnosticAudio",false)).putExtra("diagnosticAudioSeconds",getIntent().getIntExtra("diagnosticAudioSeconds",30)).putExtra("settings",settings).putExtra("diagnosticInput",getIntent().getBooleanExtra("diagnosticInput",false)).addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
                 if(direct)player.putExtra("rom",name).putExtra("document",document);
                 // Android refusing the player (it can't, but a throw here would end the app): the start ends, said.
-                whenReleased(turn,()->{try{startActivity(player);launching.set(false);}catch(RuntimeException e){launchError(turn,"Game couldn't start",e);launching.set(false);}});
+                whenReleased(turn,()->{try{startGame(player);launching.set(false);}catch(RuntimeException e){launchError(turn,"Game couldn't start",e);launching.set(false);}});
             }catch(GameCopy.Cancelled e){android.util.Log.i(TAG,"launch: cancelled start ended");if(launchCurrent(turn)){launchFailed=true;cancelLaunch();} // Its Cancel: back to the shelf. Home has moved on already.
             }catch(Exception e){launchError(turn,inLanguage(settings,"Game couldn't start","Das Spiel konnte nicht starten","No se pudo iniciar el juego","O jogo não pôde iniciar","Le jeu n'a pas pu démarrer","Il gioco non è partito"),e);}
         },"pocket-content").start();return "";
@@ -1021,7 +1065,7 @@ abstract class PocketBase extends NativeActivity {
                 Intent intent = EmulatorIntents.create(this, Uri.parse(document), relative, profile, preferred);
                 intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
                 whenReleased(turn, () -> {
-                    try { startActivity(intent); launchStatus = ""; android.util.Log.i(TAG, "launch profile=" + profile + " ROM=" + document); }
+                    try { startGame(intent); launchStatus = ""; android.util.Log.i(TAG, "launch profile=" + profile + " ROM=" + document); }
                     catch (Exception e) { launchStatus = e.getMessage(); launchError(turn, "Emulator couldn't start", e); }
                     finally { launching.set(false); }
                 });

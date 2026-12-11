@@ -13,7 +13,8 @@ A single generic pocket-ui OS image for handhelds powered by the Rockchip RK3566
 - **What it plays:** Nintendo DS (DSperate) and PSP (PPSSPP) run in pocket-ui's own player, while N64 and Dreamcast use
   ROCKNIX's emulators ([Systems](systems.md)).
 - **Already on dArkOS?** The [pocket-ui beta for dArkOS](device-r36s.md#pocket-ui-beta-for-darkos) runs from Ports on
-  640×480 dArkOS handhelds without needing an extra card.
+  640×480 dArkOS handhelds without needing an extra card. On the 720×720 Powkiddy RGB30 it runs as a beta we haven't
+  tried on one yet; press R3 (the right stick) for the pause menu there.
 - **Updates:** Update over Wi-Fi in Settings → System → **Updates**, or with a single zip file on the card
   ([Updates](updates.md)).
 

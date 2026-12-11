@@ -63,6 +63,19 @@ pub fn base_for_core_at(system: &str, rom: &Path, core: &str) -> PathBuf {
     for_core(base_at(system, rom), system, core)
 }
 
+/// Applies the deterministic patch isolation key (`<stem>.patch-<8hex>`) to a state base path when `patches` is
+/// non-empty, keeping each patch's save states, Continue, Before load, and Earlier history separate from the original.
+pub fn apply_patch_key(base: PathBuf, patches: &[PathBuf]) -> PathBuf {
+    let Some(key) = crate::softpatch::patch_key(patches) else { return base };
+    let Some(name) = base.file_name().and_then(|n| n.to_str()) else { return base };
+    base.with_file_name(crate::softpatch::stem_with_key(name, &key))
+}
+
+/// [`base_for_core_at`] isolated for `patches` (unchanged when `patches` is empty).
+pub fn base_for_core_patched(system: &str, rom: &Path, core: &str, patches: &[PathBuf]) -> PathBuf {
+    apply_patch_key(base_for_core_at(system, rom, core), patches)
+}
+
 /// [`for_core`] for a DS base, for tests: where a core's moments of the game at `base` live.
 #[cfg(test)]
 pub fn for_core_path_check(base: &Path, core: &str) -> PathBuf {
@@ -439,6 +452,17 @@ pub fn preview_path(state: &Path) -> PathBuf {
     with_suffix(state, ".png")
 }
 
+/// The saved picture of the save in `state` when it is that save's own: written with it (a card's clock may round it
+/// up to 2 s below the save's). An older one is a picture an earlier save left behind (the new one couldn't be written):
+/// it shows another moment, so None, as for a save without a picture. The pause menu and the lower display's deck both
+/// show a slot's picture only through this.
+pub fn own_preview(state: &Path) -> Option<PathBuf> {
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let pic = preview_path(state);
+    let (saved, painted) = (modified(state)?, modified(&pic)?);
+    (painted + std::time::Duration::from_secs(2) >= saved).then_some(pic)
+}
+
 /// When the slot was last written; None for an empty slot.
 pub fn saved_at(base: &Path, slot: usize) -> Option<SystemTime> {
     std::fs::metadata(state_path(base, slot)).and_then(|m| m.modified()).ok()
@@ -479,6 +503,55 @@ pub fn current(data_dir: &Path, system: &str, stem: &str) -> usize {
 pub fn set_current(data_dir: &Path, system: &str, stem: &str, slot: usize) {
     let file = current_file(data_dir, system, stem);
     let _ = crate::fsutil::write_atomic(&file, slot.to_string().as_bytes());
+}
+
+fn last_loaded_file(data_dir: &Path, system: &str, stem: &str) -> PathBuf {
+    data_dir.join("slots").join(system).join(format!("{stem}.load"))
+}
+
+/// Wire name of the state this game loaded last ("auto", "undo", "prev", or "1".."8"); None if never recorded.
+pub fn last_loaded_raw(data_dir: &Path, system: &str, stem: &str) -> Option<String> {
+    std::fs::read_to_string(last_loaded_file(data_dir, system, stem))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Remembers the state this game loaded last so the pause menu's Load row can reopen on it.
+pub fn set_last_loaded_raw(data_dir: &Path, system: &str, stem: &str, value: &str) {
+    let file = last_loaded_file(data_dir, system, stem);
+    let _ = crate::fsutil::write_atomic(&file, value.as_bytes());
+}
+
+/// The manual slot (0-based) this game loaded last, when the last load was a numbered slot.
+pub fn last_loaded_slot(data_dir: &Path, system: &str, stem: &str) -> Option<usize> {
+    let n = last_loaded_raw(data_dir, system, stem)?.parse::<usize>().ok()?;
+    (1..=SLOTS).contains(&n).then_some(n - 1)
+}
+
+/// Remembers a numbered slot (0-based) as the last loaded state for this game.
+pub fn set_last_loaded_slot(data_dir: &Path, system: &str, stem: &str, slot: usize) {
+    if slot < SLOTS {
+        set_last_loaded_raw(data_dir, system, stem, &(slot + 1).to_string());
+    }
+}
+
+fn last_earlier_file(data_dir: &Path, system: &str, stem: &str) -> PathBuf {
+    data_dir.join("slots").join(system).join(format!("{stem}.earlier"))
+}
+
+/// Wire name of the Earlier state this game loaded last (e.g. "earlier2", "started1").
+pub fn last_earlier_raw(data_dir: &Path, system: &str, stem: &str) -> Option<String> {
+    std::fs::read_to_string(last_earlier_file(data_dir, system, stem))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Remembers the Earlier state this game loaded last.
+pub fn set_last_earlier_raw(data_dir: &Path, system: &str, stem: &str, value: &str) {
+    let file = last_earlier_file(data_dir, system, stem);
+    let _ = crate::fsutil::write_atomic(&file, value.as_bytes());
 }
 
 /// After a load by the shortcut (HOME + L1, one button from Save's HOME + R1): what was loaded, and the way back to what
@@ -814,5 +887,20 @@ mod tests {
         untake(&auto, Some(&retry_auto_path(&auto)));
         assert_eq!(crate::state_file::read(&auto).unwrap(), b"retried");
         assert!(!retry_auto_path(&auto).exists());
+    }
+
+    #[test]
+    fn last_loaded_slot_and_earlier_remember_per_game_and_stay_isolated() {
+        let dir = TestDir::new("last-loaded-per-game");
+        assert_eq!(last_loaded_slot(&dir, "snes", "Chrono"), None);
+        assert_eq!(last_earlier_raw(&dir, "snes", "Chrono"), None);
+        set_last_loaded_slot(&dir, "snes", "Chrono", 4);
+        set_last_earlier_raw(&dir, "snes", "Chrono", "earlier3");
+        assert_eq!(last_loaded_slot(&dir, "snes", "Chrono"), Some(4));
+        assert_eq!(last_earlier_raw(&dir, "snes", "Chrono").as_deref(), Some("earlier3"));
+        // Different game or system stays isolated.
+        assert_eq!(last_loaded_slot(&dir, "snes", "Mario"), None);
+        assert_eq!(last_loaded_slot(&dir, "gba", "Chrono"), None);
+        assert_eq!(last_earlier_raw(&dir, "snes", "Mario"), None);
     }
 }

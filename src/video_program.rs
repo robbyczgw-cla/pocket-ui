@@ -34,6 +34,10 @@ pub enum Effect {
     SoftGlow,
     /// Rounded stair-steps on diagonal edges, flat pixel art left sharp (EFFECT 5).
     Smooth,
+    /// Bright handheld LCD micro-texture with a fine non-darkening pixel grid (EFFECT 6).
+    SimpleTex,
+    /// Bright, flat Sony Trinitron CRT with adaptive scanlines, fine RGB aperture grille and horizontal halation (EFFECT 7).
+    Trinitron,
 }
 
 impl Sharpness {
@@ -54,8 +58,15 @@ impl Effect {
             "crt" => Self::Crt,
             "softglow" => Self::SoftGlow,
             "smooth" => Self::Smooth,
+            "simpletex" => Self::SimpleTex,
+            "trinitron" => Self::Trinitron,
             _ => Self::None,
         }
+    }
+
+    /// Whether this effect combines with the Game Boy Advance screen's colour profile (`LCD_COLOUR`).
+    pub fn supports_lcd_colour(self) -> bool {
+        matches!(self, Self::Grid | Self::SimpleTex)
     }
 }
 
@@ -72,13 +83,13 @@ pub(crate) fn with_defines(src: &str, defines: &str) -> String {
 pub type Variant = (Sharpness, Effect, bool);
 pub const PLAIN: Variant = (Sharpness::Sharp, Effect::None, false);
 
-/// Every variant the shader has: sharpness × effect, and the LCD grid with the GBA's colours.
+/// Every variant the shader has: sharpness × effect, and the handheld LCD effects with the GBA's colours.
 pub fn all_variants() -> Vec<Variant> {
     let mut v = Vec::new();
     for sharpness in [Sharpness::Sharp, Sharpness::Crisp, Sharpness::Soft] {
-        for effect in [Effect::None, Effect::Grid, Effect::Scanlines, Effect::Crt, Effect::SoftGlow, Effect::Smooth] {
+        for effect in [Effect::None, Effect::Grid, Effect::Scanlines, Effect::Crt, Effect::SoftGlow, Effect::Smooth, Effect::SimpleTex, Effect::Trinitron] {
             v.push((sharpness, effect, false));
-            if effect == Effect::Grid {
+            if effect.supports_lcd_colour() {
                 v.push((sharpness, effect, true));
             }
         }
@@ -88,9 +99,9 @@ pub fn all_variants() -> Vec<Variant> {
 
 /// Texture filters a variant needs: (magnification, minification).
 pub fn filters((sharpness, effect, _): Variant) -> (u32, u32) {
-    // Scanlines and CRT steer the texture unit across a line (crisp) and sample between rows for a 3D core's
-    // groups of rows; the CRT's glow reads the mipmaps.
-    let mag = if sharpness != Sharpness::Sharp || matches!(effect, Effect::Scanlines | Effect::Crt) { glow::LINEAR } else { glow::NEAREST };
+    // Scanlines, CRT and Trinitron steer the texture unit across a line (crisp) and sample between rows for a 3D core's
+    // groups of rows; the CRT's glow reads the mipmaps (Trinitron uses direct horizontal taps with no mipmaps).
+    let mag = if sharpness != Sharpness::Sharp || matches!(effect, Effect::Scanlines | Effect::Crt | Effect::Trinitron) { glow::LINEAR } else { glow::NEAREST };
     let min = if effect == Effect::Crt {
         glow::LINEAR_MIPMAP_NEAREST
     } else if effect == Effect::SoftGlow {
@@ -279,8 +290,8 @@ mod tests {
     #[test]
     fn every_variant_is_listed_once() {
         let v = all_variants();
-        assert_eq!(v.len(), 3 * 6 + 3);
+        assert_eq!(v.len(), 3 * 8 + 3 * 2);
         assert!(v.contains(&PLAIN));
-        assert!(v.iter().filter(|x| x.2).all(|x| x.1 == Effect::Grid), "the GBA's colours with the LCD grid only");
+        assert!(v.iter().filter(|x| x.2).all(|x| x.1.supports_lcd_colour()), "the GBA's colours with the handheld LCD effects only");
     }
 }

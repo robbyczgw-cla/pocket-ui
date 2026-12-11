@@ -62,6 +62,9 @@ const EXTRA_SLUGS: &[(&str, &str)] = &[
     ("turbografx-cd", "pcenginecd"),
     ("sfam", "sfc"),
     ("new-nintendo-3ds", "3ds"),
+    // NEC PC-98: ROCKNIX's `pc-9800`, dArkOS's `pc98`.
+    ("pc-9800-series", "pc-9800"),
+    ("pc-9800-series", "pc98"),
 ];
 /// RomM platforms that never go on the shelf, whatever folder matches them.
 const NEVER: &[&str] = &["switch", "switch-2", "win", "win3x", "win9x", "windows-apps", "android", "ios"];
@@ -534,6 +537,11 @@ impl Entry {
         }
     }
 
+    /// The name of the file the shelf shows: the file, or the start file of a game of several files.
+    fn shelf_name(&self) -> &str {
+        self.launch.as_deref().unwrap_or(&self.file)
+    }
+
     /// The game `path` is, by its names (system folder or not): `<file>`, or `<file>/<launch>`.
     fn is_at(&self, path: &Path) -> bool {
         let name = path.file_name().and_then(|n| n.to_str());
@@ -561,12 +569,52 @@ pub struct Catalog {
     /// when its files are RomM's (`romm_saves::is_romms_file`). Lists read before 0.9 have none.
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub md5s: HashMap<u64, Vec<(String, String)>>,
+    /// [`Catalog::find`]'s index, built on the first look-up; never saved, never compared, a clone starts without one.
+    #[serde(skip)]
+    pub index: FindIndex,
+}
+
+/// [`Catalog::find`]'s index: each game's file name on the shelf (its start file for a game of several files) → the
+/// places of the games with that name, in list order. A shelf of 1,500 RomM games against a list of 12,000 asked once
+/// per game was 18 million comparisons; by name it is one look-up each. Built from the list as it is at the first
+/// look-up: a list that grew or shrank since then is searched in full instead.
+#[derive(Default)]
+pub struct FindIndex(std::sync::OnceLock<(usize, HashMap<String, Vec<usize>>)>);
+
+impl Clone for FindIndex {
+    fn clone(&self) -> Self {
+        FindIndex::default()
+    }
+}
+
+impl PartialEq for FindIndex {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for FindIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FindIndex")
+    }
 }
 
 impl Catalog {
-    /// The game of `system` at `path` (the shelf's path of a RomM game, before or after its download).
+    /// The game of `system` at `path` (the shelf's path of a RomM game, before or after its download): the first one in
+    /// the list, by name through [`FindIndex`].
     pub fn find(&self, system: &str, path: &Path) -> Option<&Entry> {
-        self.games.iter().find(|e| e.system == system && e.is_at(path))
+        let (len, by_name) = self.index.0.get_or_init(|| {
+            let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+            for (i, e) in self.games.iter().enumerate() {
+                by_name.entry(e.shelf_name().to_string()).or_default().push(i);
+            }
+            (self.games.len(), by_name)
+        });
+        if *len != self.games.len() {
+            return self.games.iter().find(|e| e.system == system && e.is_at(path));
+        }
+        let name = path.file_name()?.to_str()?;
+        by_name.get(name)?.iter().filter_map(|&i| self.games.get(i)).find(|e| e.system == system && e.is_at(path))
     }
 
     /// Games per system, for the page ("12 games in 3 systems").
@@ -641,7 +689,7 @@ pub fn system_for(slug: &str, fs_slug: &str, name: &str, systems: &[crate::libra
     if NEVER.contains(&slug) || NEVER.contains(&fs_slug) {
         return None;
     }
-    if let Some((_, id)) = EXTRA_SLUGS.iter().find(|(s, _)| *s == slug || *s == fs_slug) {
+    for (_, id) in EXTRA_SLUGS.iter().filter(|(s, _)| *s == slug || *s == fs_slug) {
         if let Some(s) = systems.iter().find(|s| s.id == *id) {
             return Some(s.id.clone());
         }
@@ -885,12 +933,30 @@ static DOWNLOADING: Mutex<()> = Mutex::new(());
 /// Downloads `entry` to `dest` (its path on the shelf, [`Entry::path_in`]), unless it is there already. The parts grow in
 /// `<system folder>/.pocket-ui-romm/`, and the next try goes on from the bytes a broken-off one left.
 pub fn download(net: &dyn Net, server: &str, token: &str, entry: &Entry, dest: &Path, progress: &Progress) -> Result<(), Failure> {
-    download_installed(net, server, token, entry, dest, progress).map(|_| ())
+    download_installed(net, server, token, entry, &[], dest, progress).map(|_| ())
+}
+
+/// What a part was begun for: the server, the game and the file, its size and RomM's MD5 of it (`md5`, from the list).
+/// A part begun for anything else (RomM replaced the game under the same id and name, another server) is never
+/// continued: its bytes and the new ones would make a file that is neither.
+fn part_stamp(server: &str, entry: &Entry, name: &str, size: u64, file_id: u64, md5: Option<&str>) -> String {
+    format!(
+        "pocket-ui part 1\nserver {}\nrom {}\nfile {file_id} {name}\nsize {size}\nmd5 {}\n",
+        server.trim_end_matches('/'),
+        entry.id,
+        md5.map_or("-".to_string(), str::to_ascii_lowercase)
+    )
+}
+
+/// The file beside a part that says what it was begun for ([`part_stamp`]).
+fn stamp_path(parts_dir: &Path, name: &str) -> PathBuf {
+    parts_dir.join(format!("{name}.part.for"))
 }
 
 /// [`download`], saying whether this call put RomM's game in place (true) or found a game there already, before or after
-/// the transfer (false: a file that appeared meanwhile is never replaced, and is no proof of RomM's game).
-pub fn download_installed(net: &dyn Net, server: &str, token: &str, entry: &Entry, dest: &Path, progress: &Progress) -> Result<bool, Failure> {
+/// the transfer (false: a file that appeared meanwhile is never replaced, and is no proof of RomM's game). `md5s` are
+/// RomM's MD5s of the game's files by name, as the list has them: a part is only continued for the same ones.
+pub fn download_installed(net: &dyn Net, server: &str, token: &str, entry: &Entry, md5s: &[(String, String)], dest: &Path, progress: &Progress) -> Result<bool, Failure> {
     // One download at a time: a start's download and an install from RomM's web page (`romm_installs`) of the same game
     // would append to the same part. The other one waits until this one ended (a start stops an install first).
     let _one = DOWNLOADING.lock().unwrap_or_else(|e| e.into_inner());
@@ -903,6 +969,21 @@ pub fn download_installed(net: &dyn Net, server: &str, token: &str, entry: &Entr
     let parts_dir = system_dir.join(PARTS_DIR).join(entry.id.to_string());
     std::fs::create_dir_all(&parts_dir).map_err(|_| Failure::CantWrite)?;
     let files: Vec<(String, u64, u64)> = if entry.parts.is_empty() { vec![(entry.file.clone(), entry.size, 0)] } else { entry.parts.iter().map(|p| (p.name.clone(), p.size, p.id)).collect() };
+    // A part left from another revision of the game (or another server) starts over, before anything is counted.
+    for (name, size, file_id) in &files {
+        let md5 = md5s.iter().find(|(n, _)| n == name).map(|(_, m)| m.as_str());
+        let stamp = part_stamp(server, entry, name, *size, *file_id, md5);
+        let at = stamp_path(&parts_dir, name);
+        if std::fs::read_to_string(&at).ok().as_deref() != Some(stamp.as_str()) {
+            let part = parts_dir.join(format!("{name}.part"));
+            match std::fs::remove_file(&part) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(Failure::CantWrite),
+            }
+            crate::fsutil::write_atomic(&at, stamp.as_bytes()).map_err(|_| Failure::CantWrite)?;
+        }
+    }
     let have = |name: &str| std::fs::metadata(parts_dir.join(format!("{name}.part"))).map_or(0, |m| m.len());
     let total: u64 = files.iter().map(|(_, s, _)| s).sum();
     let already: u64 = files.iter().map(|(n, s, _)| have(n).min(*s)).sum();
@@ -957,6 +1038,10 @@ pub fn download_installed(net: &dyn Net, server: &str, token: &str, entry: &Entr
     // All there: into place, never over a file that is there now.
     if target.exists() {
         return Ok(false);
+    }
+    // The stamps stay out of the game's place (a game in a folder takes the whole folder).
+    for (name, _, _) in &files {
+        let _ = std::fs::remove_file(stamp_path(&parts_dir, name));
     }
     if entry.launch.is_none() {
         let part = parts_dir.join(format!("{}.part", entry.file));

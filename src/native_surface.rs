@@ -38,6 +38,13 @@ impl NativeSurface {
         Ok(Self { window, canvas: rgbx::Kept::default(), size: (0, 0), geometry: None, full, waited: Duration::ZERO })
     }
 
+    /// A surface of another window than the Activity's: the second display's `Presentation` (`SecondDisplay.java`, its
+    /// SurfaceView's Surface). No TV safe area there: its canvas is the window.
+    pub fn from_window(window: NativeWindow) -> Self {
+        let full = (window.width().max(0) as u32, window.height().max(0) as u32);
+        Self { window, canvas: rgbx::Kept::default(), size: (0, 0), geometry: None, full, waited: Duration::ZERO }
+    }
+
     /// The buffers' size for a canvas of `size`: the canvas's own, or on a TV the whole window around a safe area's canvas.
     fn frame_for(&self, size: (u32, u32)) -> (u32, u32) {
         // The window the App laid this page out for (`tv_mode::note_window`, also after an in-place resize).

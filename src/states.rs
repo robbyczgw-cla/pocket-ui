@@ -31,6 +31,60 @@ pub enum Target {
     Slot(u8),
 }
 
+impl Target {
+    /// Wire representation persisted in `<data>/slots/<system>/<stem>.load` and sent to pocket-core.
+    pub fn wire(self) -> String {
+        match self {
+            Target::Auto => "auto".into(),
+            Target::Undo => "undo".into(),
+            Target::Prev => "prev".into(),
+            Target::Slot(n) => n.to_string(),
+        }
+    }
+
+    /// Parses a persisted wire name back into a [`Target`].
+    pub fn parse(s: &str) -> Option<Target> {
+        match s.trim() {
+            "auto" => Some(Target::Auto),
+            "undo" => Some(Target::Undo),
+            "prev" => Some(Target::Prev),
+            n => n.parse::<u8>().ok().filter(|&n| (1..=crate::slots::SLOTS as u8).contains(&n)).map(Target::Slot),
+        }
+    }
+}
+
+/// The state this game loaded last, if recorded.
+pub fn last_loaded(data_dir: &Path, system: &str, stem: &str) -> Option<Target> {
+    crate::slots::last_loaded_raw(data_dir, system, stem).as_deref().and_then(Target::parse)
+}
+
+/// Records the state this game loaded last so the pause menu's Load row reopens on it while it exists.
+pub fn set_last_loaded(data_dir: &Path, system: &str, stem: &str, target: Target) {
+    crate::slots::set_last_loaded_raw(data_dir, system, stem, &target.wire());
+}
+
+/// Which entry in `loads` (`StateSet::load_targets`) the pause menu's Load row opens on:
+/// the last loaded target while it is still present and loadable (for a manual slot, filled),
+/// otherwise Auto ("Where I quit"), otherwise Save's current slot, otherwise the first stop.
+pub fn initial_load_at(loads: &[Target], filled: &[bool], last: Option<Target>, save_slot: usize) -> usize {
+    if let Some(target) = last {
+        let exists = match target {
+            Target::Slot(n) => usize::from(n).checked_sub(1).is_some_and(|i| filled.get(i).copied().unwrap_or(false)),
+            Target::Auto | Target::Undo | Target::Prev => true,
+        };
+        if exists {
+            if let Some(pos) = loads.iter().position(|t| *t == target) {
+                return pos;
+            }
+        }
+    }
+    loads
+        .iter()
+        .position(|t| *t == Target::Auto)
+        .or_else(|| loads.iter().position(|t| *t == Target::Slot(save_slot as u8 + 1)))
+        .unwrap_or(0)
+}
+
 /// Where one game's states are, and which of them exist.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StateSet {
@@ -325,5 +379,56 @@ mod tests {
         assert!(!s.save_targets().contains(&Target::Prev), "Save never writes it");
         assert_eq!(chip(Target::Prev), "Previous quit");
         assert_eq!(note(Target::Prev, Some("2 days ago"), false), "Previous quit · 2 days ago");
+    }
+
+    /// Reopening the in-game Load menu lands on the last loaded slot (numbered or special) while it exists,
+    /// and falls back cleanly to Where I quit when the slot is removed or another game runs.
+    #[test]
+    fn load_reopens_on_last_loaded_slot_or_special_target_and_falls_back_cleanly() {
+        let d = dir("remember-load");
+        let data = dir("remember-load-data");
+        let s = set(&d);
+        std::fs::write(d.join("auto"), b"a").unwrap();
+        std::fs::write(d.join("prev"), b"p").unwrap();
+        std::fs::write(d.join("undo"), b"u").unwrap();
+        std::fs::write(d.join("s2"), b"2").unwrap();
+        std::fs::write(d.join("s3"), b"3").unwrap();
+        let loads = s.load_targets();
+        let filled = s.filled();
+
+        // Without any recorded load, default is Where I quit (Auto).
+        assert_eq!(loads[initial_load_at(&loads, &filled, None, 0)], Target::Auto);
+
+        // Remember numbered slot 3 even when Where I quit exists.
+        set_last_loaded(&data, "gba", "Metroid", Target::Slot(3));
+        assert_eq!(last_loaded(&data, "gba", "Metroid"), Some(Target::Slot(3)));
+        let at = initial_load_at(&loads, &filled, last_loaded(&data, "gba", "Metroid"), 0);
+        assert_eq!(loads[at], Target::Slot(3));
+
+        // Remember special slots too: Previous quit and Before load.
+        for special in [Target::Auto, Target::Prev, Target::Undo] {
+            set_last_loaded(&data, "gba", "Metroid", special);
+            let at = initial_load_at(&loads, &filled, last_loaded(&data, "gba", "Metroid"), 0);
+            assert_eq!(loads[at], special);
+        }
+
+        // Another game has no recorded load and opens cleanly on Where I quit.
+        assert_eq!(last_loaded(&data, "gba", "Zelda"), None);
+        let other_at = initial_load_at(&loads, &filled, last_loaded(&data, "gba", "Zelda"), 0);
+        assert_eq!(loads[other_at], Target::Auto);
+
+        // If the remembered numbered slot was emptied/removed, fall back to Where I quit (never an empty slot).
+        set_last_loaded(&data, "gba", "Metroid", Target::Slot(3));
+        std::fs::remove_file(d.join("s3")).unwrap();
+        let filled_after = s.filled();
+        let at = initial_load_at(&loads, &filled_after, last_loaded(&data, "gba", "Metroid"), 0);
+        assert_eq!(loads[at], Target::Auto);
+
+        // If the remembered Undo state was cleared on Quit, fall back to Where I quit.
+        set_last_loaded(&data, "gba", "Metroid", Target::Undo);
+        std::fs::remove_file(d.join("undo")).unwrap();
+        let loads_after = s.load_targets();
+        let at = initial_load_at(&loads_after, &filled_after, last_loaded(&data, "gba", "Metroid"), 0);
+        assert_eq!(loads_after[at], Target::Auto);
     }
 }

@@ -816,7 +816,7 @@ fn scan_into(dir: &Path, exts: &[String], broken: &mut Vec<BrokenDisc>) -> Vec<G
     let nested = nested_references(&games);
     for sub in folders {
         let folder = sub.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        if folder.starts_with('_') || computer_litter(folder) {
+        if folder.starts_with('_') || computer_litter(folder) || folder.eq_ignore_ascii_case(crate::softpatch::PATCHES_DIR) {
             continue;
         }
         let mut inside = scan_flat_into(&sub, exts, broken);
@@ -1169,7 +1169,8 @@ mod tests {
             let s = shelf.iter().find(|s| s.name == system).unwrap_or_else(|| panic!("{system} on the shelf"));
             assert!(s.games.iter().any(|g| g.name.contains(title)), "{system}: {:?}", s.games);
         }
-        // The class: every system that takes .zip takes .7z, but arcade sets, DOS and disc systems.
+        // The class: every system that takes .zip takes .7z, except arcade sets, DOS, and disc systems.
+        // Brick keeps DS on unpacked .nds only until DSperate's native zip cache is hardened against symlinked cache dirs.
         let discs = ["cue", "chd", "iso", "cdi", "gdi", "pbp", "m3u"];
         for s in &catalog {
             let takes = |t: &str| s.extensions.iter().any(|e| e == t);
@@ -1178,9 +1179,13 @@ mod tests {
                 assert!(takes("7z"), "{}: a cartridge system that takes .zip leaves its .7z games out", s.id);
             }
             if arcade_or_dos {
-                assert!(!takes("7z"), "{}: arcade sets and DOS games stay zips", s.id);
+                assert!(takes("zip"), "{}: expected .zip support", s.id);
+                assert!(!takes("7z"), "{}: arcade sets and DOS stay zips", s.id);
             }
         }
+        let brick_nds = catalog.iter().find(|s| s.id == "nds").expect("nds on Brick");
+        assert!(brick_nds.extensions.iter().any(|e| e == "nds"));
+        assert!(!brick_nds.extensions.iter().any(|e| e == "zip" || e == "7z"), "Brick DS stays unpacked .nds only");
     }
 
     #[test]
@@ -2089,6 +2094,31 @@ mod tests {
         assert!(super::stray_folders(&dir.join("missing"), &catalog).is_empty(), "no roms folder: nothing to report");
         // A name only matches a system this device has.
         assert!(super::system_for_folder("Dreamcast", &catalog).is_none());
+    }
+
+    /// NEC PC-98: a card from another handheld names its folder `PC-98`, `nec-pc98` or
+    /// `PC9801`. On ROCKNIX (id `pc-9800`, folder `pc98`) and on dArkOS (id and folder `pc98`) such a folder is read as the
+    /// PC-98 shelf, never left over as a stray.
+    #[test]
+    fn pc98_folders_of_other_cards_are_read_as_the_pc98() {
+        for (id, folder) in [("pc-9800", "pc98"), ("pc98", "pc98")] {
+            let dir = TestDir::new("pc98-folders");
+            let catalog = vec![SysInfo {
+                id: id.into(),
+                name: "PC-9800".into(),
+                folder: format!("roms/{folder}"),
+                path: dir.join(folder),
+                extensions: ["d88", "fdi", "hdi", "zip"].iter().map(|e| e.to_string()).collect(),
+            }];
+            put(&dir, "pc98/Own.hdi", "x");
+            put(&dir, "nec-pc98/Disk.d88", "x");
+            put(&dir, "PC9801/Disk.fdi", "x");
+            put(&dir, "NEC PC-98 (PC98)/Disk.zip", "x");
+            let foreign: Vec<(String, String)> = super::foreign_folders(&dir, &catalog).into_iter().map(|(i, p)| (i, p.file_name().unwrap().to_string_lossy().into_owned())).collect();
+            let want = [(id, "NEC PC-98 (PC98)"), (id, "nec-pc98"), (id, "PC9801")];
+            assert_eq!(foreign, want.map(|(i, f)| (i.to_string(), f.to_string())), "{id}");
+            assert!(super::stray_folders(&dir, &catalog).is_empty(), "{id}: nothing left over");
+        }
     }
 
     /// What a Mac and Windows leave on a drive they've had in them: on the shelf none of it may ever be a game.

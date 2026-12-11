@@ -234,8 +234,14 @@ pub struct Start {
 /// `rom`: the prepared copy or live descriptor alias of the document. `shown`: the shelf showed the game as frozen. Holds with the Frozen games
 /// switch off too: the switch closes the cases, it doesn't make a state load for another file.
 pub fn at_start(base: &Path, rom: &Path, core: &str, shown: bool) -> Start {
+    at_start_for_patches(base, rom, core, shown, &crate::softpatch::find(rom))
+}
+
+/// [`at_start`] for an explicit active soft-patch stack (respecting "Original (unpatched)", a secondary patch
+/// inside `patches/<stem>/`, and Android document copies whose patches live beside `settings_rom`).
+pub fn at_start_for_patches(base: &Path, rom: &Path, core: &str, shown: bool, patches: &[PathBuf]) -> Start {
     restore_kept(base);
-    let game = Game { system: String::new(), path: rom.into(), emulator: EMULATOR.into(), core: core.into(), mark: read_mark(base) };
+    let game = Game { system: String::new(), path: rom.into(), emulator: EMULATOR.into(), core: core.into(), mark: read_mark(base), patches: patches.to_vec() };
     let found: Vec<PathBuf> = files(base).into_iter().filter(|f| f.exists()).collect();
     match frozen::at_launch_with(&game, shown, !found.is_empty()) {
         AtLaunch::Normal => Start { resume: true, note: Vec::new() },
@@ -292,7 +298,7 @@ mod tests {
     }
 
     fn candidate(rom: &Path, b: &Path, key: &str) -> Candidate {
-        let game = Game { system: "gba".into(), path: rom.into(), emulator: EMULATOR.into(), core: "mgba".into(), mark: read_mark(b) };
+        let game = Game { system: "gba".into(), path: rom.into(), emulator: EMULATOR.into(), core: "mgba".into(), mark: read_mark(b), patches: Vec::new() };
         Candidate { key: key.into(), game, base: b.into(), size: std::fs::metadata(rom).map_or(-1, |m| m.len() as i64) }
     }
 
@@ -340,7 +346,7 @@ mod tests {
                     crate::state_file::write(&auto, b"existing moment").unwrap();
                     write_mark(&base, &Mark::new(EMULATOR, "fixture-core", &rom, None).unwrap());
                     let mark_bytes = std::fs::read(mark_path(&base)).unwrap();
-                    let game = Game { system: system.to_string(), path: rom.clone(), emulator: EMULATOR.into(), core: "fixture-core".into(), mark: read_mark(&base) };
+                    let game = Game { system: system.to_string(), path: rom.clone(), emulator: EMULATOR.into(), core: "fixture-core".into(), mark: read_mark(&base), patches: Vec::new() };
                     let candidate = match games.first() {
                         Some(document) => Candidate::from_game(document, game, base.clone()),
                         None => Candidate { key: format!("test:{entry}"), game, base: base.clone(), size: std::fs::metadata(&rom).unwrap().len() as i64 },
@@ -623,5 +629,52 @@ mod tests {
         assert_eq!(stand_open(&games), ["k0", "k1", "k2", "k3", "k4"]);
         assert_eq!(base(Path::new("/d"), "k", "G.v1.gba"), PathBuf::from("/d/states/k/G.v1"));
         assert_eq!(core_of(Path::new("/lib/libmgba_libretro.so")), "mgba");
+    }
+
+    #[test]
+    fn selected_patch_none_and_second_patch_preserve_continue_mark_on_android_player() {
+        let d = TestDir::new("frozen-phone-patches");
+        let data = d.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let rom_dir = d.join("roms/gba");
+        let pdir = rom_dir.join("patches/Game");
+        std::fs::create_dir_all(&pdir).unwrap();
+        let rom = rom_dir.join("Game.gba");
+        std::fs::write(&rom, vec![7u8; 20000]).unwrap();
+        // First (default) patch beside ROM, plus a second patch in patches/Game/.
+        std::fs::write(rom_dir.join("Game.ips"), b"PATCHEOF").unwrap();
+        let second = pdir.join("Second.bps");
+        std::fs::write(&second, b"BPS1_second").unwrap();
+        // Also simulate an Android content copy in a separate directory (no patches next to it).
+        let copy = staged_rom(&d, "doc1", "Game.gba");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, vec![7u8; 20000]).unwrap();
+
+        // Case 1: player chose "none" (Original unpatched) despite Game.ips sitting beside ROM.
+        crate::softpatch::set_selected_choice(&data, &rom, Some(crate::softpatch::CHOICE_NONE));
+        let active_none = crate::softpatch::active_patches(&data, &rom);
+        assert!(active_none.is_empty());
+        let base_none = slots::apply_patch_key(base(&d, "doc1", "Game.gba"), &active_none);
+        std::fs::create_dir_all(base_none.parent().unwrap()).unwrap();
+        crate::state_file::write(&slots::auto_path(&base_none), b"orig-moment").unwrap();
+        let mark_none = Mark::new_for_patches(EMULATOR, "mgba", &rom, &active_none, None).unwrap();
+        write_mark(&base_none, &mark_none);
+        let g_none = Game { system: "gba".into(), path: rom.clone(), emulator: EMULATOR.into(), core: "mgba".into(), mark: read_mark(&base_none), patches: active_none.clone() };
+        assert!(frozen::is_frozen(&g_none, &files(&base_none)), "Original choice must stay frozen");
+        assert_eq!(at_start_for_patches(&base_none, &rom, "mgba", true, &active_none), Start { resume: true, note: vec![] });
+
+        // Case 2: player chose the second patch, playing via Android document copy.
+        let all = crate::softpatch::find_all(&rom);
+        let entry_second = all.iter().find(|e| e.label == "Second").unwrap();
+        crate::softpatch::set_selected_choice(&data, &rom, Some(&entry_second.id));
+        let active_second = crate::softpatch::active_patches(&data, &rom);
+        assert_eq!(active_second, [second]);
+        let base_second = slots::apply_patch_key(base(&d, "doc1", "Game.gba"), &active_second);
+        crate::state_file::write(&slots::auto_path(&base_second), b"second-moment").unwrap();
+        let mark_second = Mark::new_for_patches(EMULATOR, "mgba", &copy, &active_second, None).unwrap();
+        write_mark(&base_second, &mark_second);
+        let g_second = Game { system: "gba".into(), path: copy.clone(), emulator: EMULATOR.into(), core: "mgba".into(), mark: read_mark(&base_second), patches: active_second.clone() };
+        assert!(frozen::is_frozen(&g_second, &files(&base_second)), "Second patch must stay frozen");
+        assert_eq!(at_start_for_patches(&base_second, &copy, "mgba", true, &active_second), Start { resume: true, note: vec![] });
     }
 }

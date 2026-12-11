@@ -71,13 +71,25 @@ final class FileAccess {
         return isNetherSX2(pkg) || (DUCKSTATION.equals(pkg) && namesOtherFiles(path));
     }
 
+    /** WatermelonDS builds (GitHub release, nightly, Play Store). */
+    static boolean isWatermelonDS(String pkg) {
+        return "me.magnum.melondualds".equals(pkg)
+            || "me.magnum.melondualds.nightly".equals(pkg)
+            || "me.magnum.melondualds.playstore".equals(pkg);
+    }
+
     /**
      * The app's name as Runs on shows it. NetherSX2 is a patched AetherSX2 and keeps its package and its label "AetherSX2", so
-     * players who installed NetherSX2 thought pocket-ui had found the old app instead (Android walk 03.12.2026). Plain Java
-     * for the JVM test.
+     * players who installed NetherSX2 thought pocket-ui had found the old app instead (Android walk 03.12.2026). WatermelonDS
+     * builds may inherit melonDS's label or fall back to their package name. Plain Java for the JVM test.
      */
     static String shownName(String pkg, String label) {
         if (FileAccess.isNetherSX2(pkg) && (label == null || label.isEmpty() || label.equals(pkg) || label.equals("AetherSX2"))) return "NetherSX2 / AetherSX2";
+        if (FileAccess.isWatermelonDS(pkg)) {
+            if (label == null || label.isEmpty() || label.equals(pkg)) return "WatermelonDS";
+            String lower = label.toLowerCase(java.util.Locale.ROOT);
+            if (lower.startsWith("melonds") || lower.startsWith("melondualds")) return "WatermelonDS";
+        }
         return label;
     }
 }

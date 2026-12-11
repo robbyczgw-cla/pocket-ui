@@ -24,8 +24,8 @@ use crate::palette::*;
 use crate::text::{Face, Text};
 use crate::touch::Area;
 
-/// The feature shown large on the first page when it is among the new ones (the 0.9 winter room).
-pub const SHOWPIECE: &[&str] = &["seasons"];
+/// The feature shown large on the first page when it is among the new ones, in priority order.
+pub const SHOWPIECE: &[&str] = &["lower_screen", "tv_played", "seasons"];
 
 /// Choices of the registry the tour names as a line only: ScreenScraper is switched on with what it sends in view, on its
 /// own page (Settings › Games › Box art & downloads, the first start's Your games).
@@ -44,6 +44,8 @@ pub const MAX_ALSO: usize = 6;
 
 /// What each value of a choice does, one short line under its pills, by feature id (the values' order).
 pub const VALUE_LINES: &[(&str, &[&str])] = &[
+    ("lower_screen", &["The lower screen stays dark.", "Shows the game's console and cartridge below, and both DS screens."]),
+    ("tv_played", &["Shows your saved screenshot on the cabinet TV.", "Shows gameplay previews on the cabinet TV, like unplayed games."]),
     ("seasons", &["Your room stays as it is.", "Only the warm lights, no decorations.", "Lights, a wreath and candles for the season."]),
     ("text_size", &["The size the menus were made for.", "Bigger menus and game info, easier to read."]),
 ];
@@ -75,7 +77,7 @@ pub fn pages(due: &[usize]) -> Vec<Page> {
     }
     let due = &due_once[..];
     let mut choices: Vec<usize> = due.iter().copied().filter(|i| is_choice(&FEATURES[*i])).collect();
-    if let Some(p) = choices.iter().position(|i| SHOWPIECE.contains(&FEATURES[*i].id)) {
+    if let Some(p) = SHOWPIECE.iter().find_map(|id| choices.iter().position(|i| FEATURES[*i].id == *id)) {
         let s = choices.remove(p);
         choices.insert(0, s);
     }
@@ -372,7 +374,7 @@ impl UpdateTour {
             text.draw(c, Face::Body, 22, px + 28, py + 14 + bh / 2 + crate::type_scale::mid(22), pal().soft, &badge);
         }
         let mut y = if ph > 0 { py + ph + 20 } else { top + 10 };
-        let (areas, _) = pills(c, text, MARGIN, y, &names(f), now, pill_h);
+        let (areas, _) = pills(c, text, MARGIN, y, &names(f), now, pill_h, w);
         push_pill_buttons(hits, &areas, now);
         crate::nav_probe::row(c, (MARGIN, y, w, pill_h));
         y += pill_h + 14 + crate::type_scale::px(note_px) as i32;
@@ -395,14 +397,17 @@ impl UpdateTour {
         let title = text.fit(Face::Title, 67, heading, w);
         text.draw(c, Face::Title, 67, MARGIN, title_y, pal().chalk, &title);
         let top = title_y + if c.h <= 768 { 32 } else { 40 };
+        let single = list.len() == 1;
         let rh = (limit - top) / list.len().max(1) as i32;
-        // The preview beside each row: a third of the width, the screen's shape, no taller than the row leaves.
-        let pw = (w * 34 / 100).min((rh - 24) * 620 / 540).max(80);
+        // The preview beside each row: a third of the width for two rows, nearly half when one choice has the page to itself.
+        let share = if single { 46 } else { 34 };
+        let pw = (w * share / 100).min((rh - 24) * 620 / 540).max(80);
         let ph = pw * 540 / 620;
         let pill_h = crate::type_scale::row(44, 24);
+        let single_offset = if single { ((limit - top - ph) / 4).clamp(0, (limit - top) / 5) } else { 0 };
         for (k, &i) in list.iter().enumerate() {
             let f = &FEATURES[i];
-            let y0 = top + k as i32 * rh;
+            let y0 = top + single_offset + k as i32 * rh;
             let now = value(f, &self.switches);
             // The preview, or for Text size the two sizes themselves, the one chosen bright: half again as wide as a screen's
             // shape, so Large's game line fits whole (RG556 QA 06.12.2026: it was left out); the row's text beside it narrower.
@@ -412,7 +417,7 @@ impl UpdateTour {
             if f.id == "text_size" {
                 paint_sizes(c, text, (bx, by, bw, ph), now);
             } else {
-                let img = self.preview(i, text, pw, ph, true).clone();
+                let img = self.preview(i, text, pw, ph, !single).clone();
                 c.blit_scaled(&img, bx, by, pw, ph);
             }
             let tfit = text.fit(Face::Title, 37, f.title, tw);
@@ -421,7 +426,8 @@ impl UpdateTour {
             y += 10;
             // As many lines as leave the pills inside the row (three at most); step down the type size before cutting with "…".
             let line = features::line_in(f, crate::device::android_profile());
-            let avail_h = y0 + rh - 16 - pill_h - 18 - y;
+            let row_end = if single { limit } else { y0 + rh };
+            let avail_h = row_end - 16 - pill_h - 18 - y;
             let mut chosen = None;
             for px in [24u32, 22, 20, 18] {
                 let step = crate::type_scale::line(px, 8);
@@ -442,16 +448,43 @@ impl UpdateTour {
                 text.draw(c, Face::Body, desc_px, MARGIN, y, pal().soft, &l);
             }
             y += 18;
-            let (areas, _) = pills(c, text, MARGIN, y, &names(f), now, pill_h);
+            let (areas, _) = pills(c, text, MARGIN, y, &names(f), now, pill_h, tw);
+            let mut row_bottom = y + pill_h;
+            if single {
+                // With one choice on the page, show the chosen value's line and Settings path under the pills if they fit.
+                let mut ny = row_bottom + 14;
+                if let Some(vl) = value_line(f, now) {
+                    let vstep = crate::type_scale::line(22, 8);
+                    let vlines = text.wrap_prose_at_most(Face::Body, 22, vl, tw, 2);
+                    if ny + vlines.len() as i32 * vstep <= limit {
+                        for l in &vlines {
+                            ny += vstep;
+                            text.draw(c, Face::Body, 22, MARGIN, ny, pal().soft, l);
+                        }
+                        row_bottom = ny;
+                        ny += 8;
+                    }
+                }
+                let place = format!("Change it later in {}.", f.place_here());
+                let pstep = crate::type_scale::line(20, 6);
+                let plines = text.wrap_prose_at_most(Face::Body, 20, &place, tw, 2);
+                if ny + plines.len() as i32 * pstep <= limit {
+                    for l in &plines {
+                        ny += pstep;
+                        text.draw(c, Face::Body, 20, MARGIN, ny, pal().quiet, l);
+                    }
+                    row_bottom = ny;
+                }
+            }
             if k == self.row {
                 push_pill_buttons(hits, &areas, now);
                 // The focus: a bar beside the whole row (title to pills), as the first start's rows have.
-                let (ft, fb) = (y0, y + pill_h);
+                let (ft, fb) = (y0, row_bottom);
                 crate::retro::pill(c, MARGIN - 28, ft + 6, 8, fb - ft - 12, 4, pal().chalk);
                 crate::nav_probe::focus(c, (MARGIN - 28, ft, w + 28, fb - ft));
             }
-            crate::nav_probe::row(c, (MARGIN, y0, w, y + pill_h - y0));
-            hits.choices.push((Area::new(MARGIN, y0, w, y + pill_h - y0), k));
+            crate::nav_probe::row(c, (MARGIN, y0, w, row_bottom - y0));
+            hits.choices.push((Area::new(MARGIN, y0, w, row_bottom - y0), k));
         }
         hits.sel = self.row;
     }
@@ -581,12 +614,22 @@ fn paint_sizes(c: &mut Canvas, text: &mut Text, (x, y, w, h): (i32, i32, i32, i3
 }
 
 /// The pills of a choice from (x, top): the values on one keycap strip, the chosen one lit. Returns each pill's area and the
-/// strip's right end.
-fn pills(c: &mut Canvas, text: &mut Text, x: i32, top: i32, names: &[&str], on: usize, h: i32) -> (Vec<Area>, i32) {
-    let px = 24;
-    let pad = 40;
-    let widths: Vec<i32> = names.iter().map(|n| text.width(Face::Body, px, n) + pad).collect();
-    let total: i32 = widths.iter().sum::<i32>() + 8;
+/// strip's right end. Steps down type size and padding when needed to stay inside `max_w`.
+fn pills(c: &mut Canvas, text: &mut Text, x: i32, top: i32, names: &[&str], on: usize, h: i32, max_w: i32) -> (Vec<Area>, i32) {
+    let tiers = [(24u32, 40i32), (24, 24), (21, 20), (18, 16)];
+    let (px, pad, widths, total) = tiers
+        .into_iter()
+        .find_map(|(px, pad)| {
+            let widths: Vec<i32> = names.iter().map(|n| text.width(Face::Body, px, n) + pad).collect();
+            let total: i32 = widths.iter().sum::<i32>() + 8;
+            (total <= max_w).then_some((px, pad, widths, total))
+        })
+        .unwrap_or_else(|| {
+            let (px, pad) = (18, 14);
+            let widths: Vec<i32> = names.iter().map(|n| text.width(Face::Body, px, n) + pad).collect();
+            let total: i32 = widths.iter().sum::<i32>() + 8;
+            (px, pad, widths, total)
+        });
     crate::retro::pill(c, x, top, total, h, h / 2, pal().keycap);
     let base = top + h / 2 + crate::type_scale::mid(px);
     let mut cx = x + 4;
@@ -636,7 +679,7 @@ mod tests {
         assert_eq!(at("your_year"), Some(0), "{:?}", also.iter().map(|i| FEATURES[*i].id).collect::<Vec<_>>());
         assert!(at("computer_media").is_some_and(|f| f >= 3), "{:?}", also.iter().map(|i| FEATURES[*i].id).collect::<Vec<_>>());
 
-        let with_armgba = [idx("seasons"), idx("trophies"), idx("text_size"), idx("your_year"), idx("tv_era"), idx("search_cue"), idx("lamp_soft"), idx("armgba"), idx("computer_media")];
+        let with_armgba = [idx("seasons"), idx("trophies"), idx("text_size"), idx("your_year"), idx("tv_era"), idx("search_cue"), idx("armgba"), idx("computer_media")];
         let also_all = pages(&with_armgba).into_iter().find_map(|p| if let Page::Also(l) = p { Some(l) } else { None }).unwrap();
         assert!(also_all.contains(&idx("armgba")) && also_all.contains(&idx("computer_media")), "{:?}", ids(&also_all));
     }
@@ -744,6 +787,76 @@ mod tests {
                 assert_eq!(names(f).len(), lines.len(), "{id}: one line per value");
             }
         }
+    }
+
+    #[test]
+    fn upgrade_from_0_9_1_to_0_10_0_shows_platform_aware_pages() {
+        use crate::look_settings::TvPlayed;
+        use crate::update::newer;
+
+        // Linux (non-Android default test profile): lower_screen stays hidden by in_this_build;
+        // tv_played leads as Showpiece, followed by all 6 Linux "Also new" entries.
+        let due_linux = features::due_all(Some("0.9.1"), "0.10.0");
+        assert!(
+            !due_linux.is_empty(),
+            "upgrading from 0.9.1 to 0.10.0 must present an update tour"
+        );
+        let linux_pages = pages(&due_linux);
+        assert_eq!(linux_pages.len(), 2, "Linux 0.10.0 tour pages: {linux_pages:?}");
+        assert_eq!(linux_pages[0], Page::Big(idx("tv_played")));
+        let Page::Also(ref linux_also) = linux_pages[1] else {
+            panic!("expected Also page on Linux: {linux_pages:?}");
+        };
+        assert_eq!(
+            ids(linux_also),
+            vec!["game_table", "rom_hacks", "romm_shelf", "console_colours_010", "import_saves", "frames_polish_010"]
+        );
+
+        // Stepping tv_played in UpdateTour changes Switches::tv_played cleanly; A changes nothing.
+        let mut tour = UpdateTour::new("0.10.0", &due_linux, Switches::default()).expect("Linux 0.10.0 tour");
+        assert_eq!(tour.switches.tv_played, TvPlayed::Saved);
+        tour.press(Button::Left);
+        assert!(tour.take_switches().is_none(), "already at default Saved");
+        tour.press(Button::Right);
+        assert_eq!(tour.take_switches().map(|s| s.tv_played), Some(TvPlayed::Playing));
+        tour.press(Button::Left);
+        assert_eq!(tour.take_switches().map(|s| s.tv_played), Some(TvPlayed::Saved));
+
+        // Android single-screen: import_saves, game_table and lower_screen are hidden; tv_played leads + 4 Also lines.
+        let android_single: Vec<usize> = features::available_in(true, false, true)
+            .filter(|(_, f)| newer(f.since, "0.9.1") && !newer(f.since, "0.10.0"))
+            .map(|(i, _)| i)
+            .collect();
+        let single_pages = pages(&android_single);
+        assert_eq!(single_pages.len(), 2, "Android single-screen pages: {single_pages:?}");
+        assert_eq!(single_pages[0], Page::Big(idx("tv_played")));
+        let Page::Also(ref android_also) = single_pages[1] else {
+            panic!("expected Also page on Android: {single_pages:?}");
+        };
+        assert_eq!(
+            ids(android_also),
+            vec!["rom_hacks", "romm_shelf", "console_colours_010", "frames_polish_010"]
+        );
+        assert!(!android_also.contains(&idx("import_saves")) && !android_also.contains(&idx("game_table")));
+
+        // Android dual-screen: lower_screen wins SHOWPIECE priority over tv_played -> 3 pages (Big, Pair, Also).
+        let mut android_dual = vec![idx("lower_screen")];
+        android_dual.extend(android_single);
+        let dual_pages = pages(&android_dual);
+        assert_eq!(dual_pages.len(), 3, "Android dual-screen pages: {dual_pages:?}");
+        assert_eq!(dual_pages[0], Page::Big(idx("lower_screen")));
+        assert_eq!(dual_pages[1], Page::Pair(vec![idx("tv_played")]));
+        let Page::Also(ref dual_also) = dual_pages[2] else {
+            panic!("expected Also page on Android dual-screen: {dual_pages:?}");
+        };
+        assert_eq!(ids(dual_also), vec!["rom_hacks", "romm_shelf", "console_colours_010", "frames_polish_010"]);
+
+        let mut dual_tour = UpdateTour::new("0.10.0", &android_dual, Switches::default()).expect("Dual-screen tour");
+        assert!(dual_tour.switches.lower_screen, "built-in dual screen starts on Game info");
+        dual_tour.press(Button::Left);
+        assert_eq!(dual_tour.take_switches().map(|s| s.lower_screen), Some(false));
+        dual_tour.press(Button::Right);
+        assert_eq!(dual_tour.take_switches().map(|s| s.lower_screen), Some(true));
     }
 }
 

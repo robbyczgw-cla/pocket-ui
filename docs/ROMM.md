@@ -44,7 +44,7 @@ never in another file, never on a command line: curl reads its whole request fro
 
 `fetch_catalog`: `GET /api/platforms`, then `GET /api/roms?platform_ids=<id>&limit=500&offset=…&with_files=true` per
 platform this Pocket has a system for. The platform's `fs_slug`, `slug` and name go through the folder names other cards
-use (`library::system_for_folder`, `layouts::system_ids`), plus a few of RomM's own (`EXTRA_SLUGS`). Never on the shelf:
+use (`library::system_for_folder`, `layouts::system_ids`), plus a few of RomM's own (`EXTRA_SLUGS`; `pc-9800-series` goes on ROCKNIX's `pc-9800` or dArkOS's `pc98`). Never on the shelf:
 Switch and PC/phone platforms (`NEVER`), files of a type the system doesn't take, a game whose folder has folders in it,
 names that aren't plain file names. They are counted (`Catalog::skipped`).
 
@@ -236,7 +236,8 @@ and RomM's own player in the browser all use the slot `autosave` and MD5.
   for it by name; shown or hidden while its file is there) has the same name in any case of letters
   (`App::romm_save_ambiguous`). One rule for twins, translations beside the original, case collisions and several
   "Disc 1.cue"; its card says "Not synced: the name isn't unique" (`romm_card_line`), and Pocket Sync keeps it. A file
-  at RomM's place that isn't RomM's (size and MD5, `romm_saves::is_romms_file`) doesn't sync either; a game the start
+  at RomM's place that isn't RomM's (size and MD5, `romm_saves::is_romms_file`, including streaming the ROM inside a
+  `.zip` or `.7z` when RomM's checksum is of the inner ROM) doesn't sync either; a game the start
   has just downloaded from RomM is RomM's for that start's sync (`SaveSync::just_downloaded`), so the save another Pocket
   left comes before the very first start too, also where RomM's checksum is of the ROM inside a zip. A DS game with a
   DraStic `.dsv` beside it doesn't sync. Memory cards and save folders

@@ -106,9 +106,9 @@ fn the_dpad_reaches_the_gba_choice_and_every_console_view_uses_the_saved_sp() {
     // Compare the pictures that contain hardware, below the live status corner.
     let pixels = |v: (i32, i32, Vec<u8>)| v.2[(v.0 * 110 * 3) as usize..].to_vec();
     let before: Vec<_> = views.iter().map(|s| pixels(shot_in(tmp.path(), &lib, &data, &stub, s, "en", "shelf"))).collect();
-    // Up wraps from the first extra to the last row; up past the four console names (`region_pairs`) to the model
-    // choice; A selects SP, immediately saved.
-    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuua", "en", "shelf");
+    // Up wraps from the first extra to the last row (Played games on TV); up past the four console names (`region_pairs`)
+    // to the model choice; A selects SP, immediately saved.
+    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuua", "en", "shelf");
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(data.join("settings.json")).unwrap()).unwrap();
     assert_eq!(saved["gba_model"], "sp", "reachable with the D-pad, under Cozy extras");
     let mut sp_views = Vec::new();
@@ -120,7 +120,7 @@ fn the_dpad_reaches_the_gba_choice_and_every_console_view_uses_the_saved_sp() {
         sp_views.push(sp);
     }
     // Right returns to the default; the same views return to their original hardware picture.
-    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuur", "en", "shelf");
+    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuur", "en", "shelf");
     for ((state, original), sp) in views.iter().zip(before).zip(sp_views) {
         let restored = pixels(shot_in(tmp.path(), &lib, &data, &stub, state, "en", "shelf"));
         if state.ends_with(":insert") {
@@ -143,10 +143,10 @@ fn the_dpad_reaches_the_gba_choice_and_every_console_view_uses_the_saved_sp() {
     for look in ["shelf", "cabinet", "split"] {
         // Paint classic first, then choose SP through the actual handler and paint again in
         // the same process. A stale cached case front must not survive that choice.
-        let warm = pixels(shot_in(tmp.path(), &lib, &data, &stub, &format!("cozy:0::uuuuua:{look}"), "en", "shelf"));
+        let warm = pixels(shot_in(tmp.path(), &lib, &data, &stub, &format!("cozy:0::uuuuuua:{look}"), "en", "shelf"));
         let cold = pixels(shot_in(tmp.path(), &lib, &data, &stub, &format!("shelf:gba:{look}"), "en", "shelf"));
         assert!(warm == cold, "{look}: choosing SP immediately replaces already-painted hardware, without a restart");
-        shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuur", "en", "shelf");
+        shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuur", "en", "shelf");
     }
 }
 
@@ -156,12 +156,12 @@ fn lived_in_shelf_lives_under_cozy_extras_and_saves() {
     let stub = wayland(tmp.path());
     let lib = library(tmp.path());
     let data = lib.join("data");
-    // Up wraps past the 4 console names and GBA console (6 Ups from row 0) to Lived-in shelf.
-    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuua", "en", "shelf");
+    // Up wraps past Played games on TV, the 4 console names and GBA console (7 Ups from row 0) to Lived-in shelf.
+    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuuua", "en", "shelf");
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(data.join("settings.json")).unwrap()).unwrap();
     assert_eq!(saved["lived_in"], true, "A on Cozy extras › Lived-in shelf turns it on and saves it");
     // Left turns it back off (omitted from settings.json, as before).
-    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuul", "en", "shelf");
+    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuuul", "en", "shelf");
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(data.join("settings.json")).unwrap()).unwrap();
     assert!(saved.get("lived_in").is_none(), "Left on Cozy extras › Lived-in shelf turns it back off: {saved}");
 }

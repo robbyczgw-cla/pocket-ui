@@ -72,10 +72,10 @@ On pocket-ui for Android it is Settings → System → **Save backup**: **Export
 
 ## Keep saves the same on two devices
 
-- **Between two Pockets:** use **Pocket Sync** (Settings → Connections → Pocket Sync). Turn it on on both handhelds and
+- **Between two Pockets:** use **Pocket Sync** (Settings → System → Pocket Sync). Turn it on on both handhelds and
   pair once with a six-digit code, with no PC or cloud needed.
 - **With a computer, phone or Syncthing:**
-  1. Connect to Wi-Fi and open Settings → System → Advanced → **Sync** → **Syncthing** (**A**).
+  1. Connect to Wi-Fi and open Settings → Connections → **Syncthing** → **Syncthing** (**A**).
   2. Install Syncthing on your computer, phone or second handheld and add this Pocket by its **Device ID** (or scan the
      QR code shown on screen).
   3. Share the "Pocket saves" and "Pocket save states" folders as walked through in

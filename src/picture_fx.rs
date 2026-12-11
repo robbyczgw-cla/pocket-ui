@@ -20,6 +20,16 @@
 //! - **LCD grid**: a gap at the start of each pixel, a fixed share of the pixel (so it grows with the scale), drawn
 //!   by how much of each output pixel it covers, in linear light. Optional for the Game Boy Advance: its screen's
 //!   colours (Pokefan531's public-domain GBA profile, darkened less than the original).
+//! - **SimpleTex**: bright handheld LCD look combining Crisp sharp-bilinear scaling, a fine non-darkening pixel grid
+//!   whose average linear transmission stays 1.0 at every integer and fractional scale, and a subtle procedural
+//!   matte-paper micro-texture in display-pixel coordinates modulated by luminance (pure black stays black). Also
+//!   combines with the Game Boy Advance screen's colours.
+//! - **Trinitron**: bright, flat high-end CRT monitor look inspired by a Sony Trinitron. Computes brightness-adaptive
+//!   trapezoid scanlines in linear light (deeper dark gaps in shadows, wider blooming beams in highlights, exact
+//!   pixel-averaged energy conservation for zero fractional-scale Moiré), luminance-aware brightness compensation so
+//!   1080p OLED panels stay vivid while pure black remains black, a fine 3-column vertical RGB aperture grille in
+//!   display-pixel coordinates (mean linear transmission 1.0 per triad), and subtle horizontal beam softness plus
+//!   single-pass horizontal phosphor halation with no mipmap overhead and no curvature or vignette.
 //! - **Soft glow**: a halo from the blurred copy (the mipmaps, one lookup at a fractional level) where it is brighter
 //!   than the pixel, scaled by the blur; otherwise the picture as it is.
 //! - **Smooth pixels**: one-texel stair-steps of diagonal edges (found in the 3x3 neighbours) get a half-texel chamfer,
@@ -62,6 +72,34 @@ pub const LCD_DARK: f32 = 0.75;
 pub const LCD_GAIN: f32 = 1.08;
 pub const LCD_FADE: (f32, f32) = (1.5, 2.5);
 
+/// SimpleTex: a fine, non-darkening LCD pixel grid paired with a procedural matte-paper micro-texture.
+/// The grid's cell gain is computed analytically from `SIMPLETEX_GAP` and `SIMPLETEX_DARK` so the mean linear
+/// transmission across every game pixel stays 1.0 (no overall dimming on OLED panels).
+pub const SIMPLETEX_GAP: f32 = 0.15;
+pub const SIMPLETEX_DARK: f32 = 0.30;
+pub const SIMPLETEX_PAPER: f32 = 0.22;
+pub const SIMPLETEX_COARSE: f32 = 0.65;
+pub const SIMPLETEX_SHADOW: f32 = 0.35;
+
+/// Trinitron: flat, bright Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertical 3-column RGB
+/// aperture grille, luminance-aware brightness compensation and subtle horizontal phosphor halation.
+/// Beam half-heights and focus edge satisfy `EDGE <= 2 * DARK` and `BRIGHT + EDGE / 2 + 0.25 < 1.0` so only two
+/// adjacent scanlines contribute and fractional scales stay free of Moiré beating.
+pub const TRINITRON_BEAM_DARK: f32 = 0.22;
+pub const TRINITRON_BEAM_BRIGHT: f32 = 0.46;
+pub const TRINITRON_BEAM_EDGE: f32 = 0.36;
+/// Horizontal beam rolloff cap for `crisp_w`: flat texel cores keep 8x8 text crisp while edges fuse organically.
+pub const TRINITRON_H_SHARP: f32 = 3.2;
+/// Subtle single-pass horizontal phosphor halation strength (linear light) and neighbour offset in source texels.
+pub const TRINITRON_HALO: f32 = 0.075;
+pub const TRINITRON_HALO_DX: f32 = 0.85;
+/// Fine 3-column vertical RGB aperture grille modulation depth (linear light) and scale fade range.
+pub const TRINITRON_MASK: f32 = 0.19;
+pub const TRINITRON_MASK_FADE: (f32, f32) = (1.2, 2.0);
+/// Luminance-aware linear brightness compensation (dark/mid-tones vs bright highlights) so OLED panels stay vivid.
+pub const TRINITRON_BOOST_DARK: f32 = 1.22;
+pub const TRINITRON_BOOST_BRIGHT: f32 = 1.08;
+
 /// Game Boy Advance screen colours: the profile's gamma, extra decoding gamma (the unlit screen's darkness; Pokefan531's profile uses
 /// 1.0, which is very dark on an OLED), overall level and the colour matrix (columns: what red, green and blue of
 /// the game become).
@@ -77,6 +115,11 @@ pub fn defines() -> String {
         "#define GAMMA {}\n#define BEAM_DARK {}\n#define BEAM_BRIGHT {}\n#define SCAN_FADE_LO {}\n#define SCAN_FADE_HI {}\n\
          #define BEAM_EDGE {}\n#define MASK {}\n#define HALO {}\n#define HALO_LINES {}\n\
          #define LCD_GAP {}\n#define LCD_DARK {}\n#define LCD_GAIN {}\n#define LCD_FADE_LO {}\n#define LCD_FADE_HI {}\n\
+         #define SIMPLETEX_GAP {}\n#define SIMPLETEX_DARK {}\n#define SIMPLETEX_PAPER {}\n#define SIMPLETEX_COARSE {}\n#define SIMPLETEX_SHADOW {}\n\
+         #define TRINITRON_BEAM_DARK {}\n#define TRINITRON_BEAM_BRIGHT {}\n#define TRINITRON_BEAM_EDGE {}\n\
+         #define TRINITRON_H_SHARP {}\n#define TRINITRON_HALO {}\n#define TRINITRON_HALO_DX {}\n\
+         #define TRINITRON_MASK {}\n#define TRINITRON_MASK_FADE_LO {}\n#define TRINITRON_MASK_FADE_HI {}\n\
+         #define TRINITRON_BOOST_DARK {}\n#define TRINITRON_BOOST_BRIGHT {}\n\
          #define SOFT_GLOW_LINES {}\n#define SOFT_GLOW_GAIN {}\n#define SMOOTH_TOL {}\n\
          #define GBA_GAMMA {}\n#define GBA_DARKEN {}\n#define GBA_LUM {}\n#define GBA_MATRIX mat3({}, {}, {}, {}, {}, {}, {}, {}, {})\n",
         f(GAMMA),
@@ -93,6 +136,22 @@ pub fn defines() -> String {
         f(LCD_GAIN),
         f(LCD_FADE.0),
         f(LCD_FADE.1),
+        f(SIMPLETEX_GAP),
+        f(SIMPLETEX_DARK),
+        f(SIMPLETEX_PAPER),
+        f(SIMPLETEX_COARSE),
+        f(SIMPLETEX_SHADOW),
+        f(TRINITRON_BEAM_DARK),
+        f(TRINITRON_BEAM_BRIGHT),
+        f(TRINITRON_BEAM_EDGE),
+        f(TRINITRON_H_SHARP),
+        f(TRINITRON_HALO),
+        f(TRINITRON_HALO_DX),
+        f(TRINITRON_MASK),
+        f(TRINITRON_MASK_FADE.0),
+        f(TRINITRON_MASK_FADE.1),
+        f(TRINITRON_BOOST_DARK),
+        f(TRINITRON_BOOST_BRIGHT),
         f(SOFT_GLOW_LINES),
         f(SOFT_GLOW_GAIN),
         f(SMOOTH_TOL),
@@ -155,10 +214,15 @@ pub fn beam_width(e: f32) -> f32 {
     BEAM_DARK + (BEAM_BRIGHT - BEAM_DARK) * t * t
 }
 
+/// Antiderivative of a trapezoid beam's edge ramp with width `edge` (0 below -edge/2, 1 above edge/2, linear between).
+fn ramp_integral_edge(t: f32, edge: f32) -> f32 {
+    let q = (t + 0.5 * edge).clamp(0.0, edge);
+    q * q / (2.0 * edge) + (t - 0.5 * edge).max(0.0)
+}
+
 /// Antiderivative of the beam's edge ramp (0 below -EDGE/2, 1 above EDGE/2, linear between).
 fn ramp_integral(t: f32) -> f32 {
-    let q = (t + 0.5 * BEAM_EDGE).clamp(0.0, BEAM_EDGE);
-    q * q / (2.0 * BEAM_EDGE) + (t - 0.5 * BEAM_EDGE).max(0.0)
+    ramp_integral_edge(t, BEAM_EDGE)
 }
 
 /// Light of a beam of half-height `w` (lines) seen by an output pixel `px_per_line` pixels a line tall whose
@@ -204,14 +268,20 @@ pub fn crisp_weight(t: f32, s: f32) -> f32 {
     ((t - 0.5) * s.max(1.0) + 0.5).clamp(0.0, 1.0)
 }
 
-/// Share of the output pixel centred at texel position `p` (texel units) that the LCD gap covers along one axis, at
-/// `s` output pixels per texel. Gaps sit at the start of each texel, `LCD_GAP` wide.
-pub fn lcd_cover(p: f32, s: f32) -> f32 {
+/// Share of the output pixel centred at texel position `p` (texel units) that an LCD gap of width `gap` covers along
+/// one axis, at `s` output pixels per texel. Gaps sit at the start of each texel.
+pub fn lcd_gap_cover(p: f32, s: f32, gap: f32) -> f32 {
     let hp = 0.5 / s;
     let (a, b) = (p - hp, p + hp);
     let k = a.floor();
     let ov = |lo: f32, hi: f32| (b.min(hi) - a.max(lo)).max(0.0);
-    ((ov(k, k + LCD_GAP) + ov(k + 1.0, k + 1.0 + LCD_GAP)) * s).min(1.0)
+    ((ov(k, k + gap) + ov(k + 1.0, k + 1.0 + gap)) * s).min(1.0)
+}
+
+/// Share of the output pixel centred at texel position `p` (texel units) that the LCD gap covers along one axis, at
+/// `s` output pixels per texel. Gaps sit at the start of each texel, `LCD_GAP` wide.
+pub fn lcd_cover(p: f32, s: f32) -> f32 {
+    lcd_gap_cover(p, s, LCD_GAP)
 }
 
 /// Light let through by the LCD grid for a pixel covering `cx` and `cy` of the gaps (0..1 each).
@@ -219,6 +289,123 @@ pub fn lcd_transmission(cx: f32, cy: f32, scale: f32) -> f32 {
     let cover = cx + cy - cx * cy;
     let fade = smoothstep(LCD_FADE.0, LCD_FADE.1, scale);
     1.0 + fade * (LCD_GAIN - 1.0 - LCD_DARK * cover * LCD_GAIN)
+}
+
+/// Non-darkening SimpleTex pixel grid transmission for gap coverages `cx`, `cy` (0..1 each) at `scale` output pixels
+/// per source texel: exact average 1.0 across every texel so the picture never dims.
+pub fn simpletex_grid(cx: f32, cy: f32, scale: f32) -> f32 {
+    let cover = cx + cy - cx * cy;
+    let fade = smoothstep(LCD_FADE.0, LCD_FADE.1, scale);
+    let avg_cover = 2.0 * SIMPLETEX_GAP - SIMPLETEX_GAP * SIMPLETEX_GAP;
+    let gain = 1.0 / (1.0 - SIMPLETEX_DARK * avg_cover);
+    1.0 + fade * (gain * (1.0 - SIMPLETEX_DARK * cover) - 1.0)
+}
+
+/// Bit-exact 2D PCG integer hash matching `paper_hash` in `src/shaders/video.frag`, returning `0.0..=1.0`.
+pub fn simpletex_hash(x: u32, y: u32) -> f32 {
+    let mut vx = x.wrapping_mul(1664525).wrapping_add(1013904223);
+    let mut vy = y.wrapping_mul(1664525).wrapping_add(1013904223);
+    vx = vx.wrapping_add(vy.wrapping_mul(1664525));
+    vy = vy.wrapping_add(vx.wrapping_mul(1664525));
+    vx ^= vx >> 16;
+    vy ^= vy >> 16;
+    vx = vx.wrapping_add(vy.wrapping_mul(1664525));
+    vx ^= vx >> 16;
+    (vx >> 8) as f32 * (1.0 / 16777215.0)
+}
+
+/// Procedural matte-paper / LCD diffuser micro-texture at output-pixel coordinates `(px, py)`, zero-mean in `[-0.5, 0.5]`.
+pub fn simpletex_grain(px: f32, py: f32) -> f32 {
+    let (hx, hy) = (px * 0.5, py * 0.5);
+    let (flx, fly) = (hx.floor(), hy.floor());
+    let (fx, fy) = (hx - flx, hy - fly);
+    let (ux, uy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let (cx, cy) = (flx.max(0.0) as u32, fly.max(0.0) as u32);
+    let n00 = simpletex_hash(cx, cy);
+    let n10 = simpletex_hash(cx.wrapping_add(1), cy);
+    let n01 = simpletex_hash(cx, cy.wrapping_add(1));
+    let n11 = simpletex_hash(cx.wrapping_add(1), cy.wrapping_add(1));
+    let top = n00 + (n10 - n00) * ux;
+    let bot = n01 + (n11 - n01) * ux;
+    let coarse = top + (bot - top) * uy - 0.5;
+    let fine = simpletex_hash(px.floor().max(0.0) as u32, py.floor().max(0.0) as u32) - 0.5;
+    SIMPLETEX_COARSE * coarse + (1.0 - SIMPLETEX_COARSE) * fine
+}
+
+/// SimpleTex applied to linear RGB `c` at gap coverages `cx`, `cy`, minimum axis scale `scale`, and output pixel
+/// coordinates `out_px`. Returns linear RGB.
+pub fn simpletex_apply(c: [f32; 3], cx: f32, cy: f32, scale: f32, out_px: [f32; 2]) -> [f32; 3] {
+    let fade = smoothstep(LCD_FADE.0, LCD_FADE.1, scale);
+    let grid = simpletex_grid(cx, cy, scale);
+    let lum = luma(c).clamp(0.0, 1.0);
+    let grain = simpletex_grain(out_px[0], out_px[1]);
+    let paper_weight = SIMPLETEX_SHADOW + (1.0 - SIMPLETEX_SHADOW) * lum.sqrt();
+    let tex = 1.0 + fade * SIMPLETEX_PAPER * grain * paper_weight;
+    c.map(|ch| ch * grid * tex)
+}
+
+/// Trinitron beam half-height (in lines) from a channel's linear intensity `lin_c` (0..1): narrow in shadows for deep
+/// scanlines, blooming wider in highlights like a real Sony Trinitron electron gun.
+pub fn trinitron_beam_width(lin_c: f32) -> f32 {
+    let t = lin_c.clamp(0.0, 1.0);
+    TRINITRON_BEAM_DARK + (TRINITRON_BEAM_BRIGHT - TRINITRON_BEAM_DARK) * t
+}
+
+/// Trinitron trapezoid beam profile averaged exactly over an output pixel `px_per_line` pixels per line tall, at
+/// distance `d` lines from the scanline's centre, for half-height `w`. Area is 1.0 at every scale and phase.
+pub fn trinitron_beam(d: f32, w: f32, px_per_line: f32) -> f32 {
+    let h = 1.0 / px_per_line.max(0.25);
+    let g = |x: f32| ramp_integral_edge(w + x, TRINITRON_BEAM_EDGE) - ramp_integral_edge(w - x, TRINITRON_BEAM_EDGE) - x;
+    (g(d + 0.5 * h) - g(d - 0.5 * h)) / h / (2.0 * w)
+}
+
+/// Subtle single-pass horizontal phosphor halation in linear light: bright neighbours spill softly into darker pixels,
+/// while flat fields and pure black stay untouched.
+pub fn trinitron_halo(c: [f32; 3], left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|i| {
+        let avg = 0.5 * (left[i] + right[i]);
+        c[i] + TRINITRON_HALO * (avg - c[i]).max(0.0) * avg
+    })
+}
+
+/// Hue-preserving linear brightness compensation for a Trinitron scanline: stronger in shadows/mid-tones to offset
+/// perceptual scanline darkening, gentler in bright highlights so skies and whites stay vivid without premature clipping.
+pub fn trinitron_boost(c: [f32; 3]) -> f32 {
+    let peak = c[0].max(c[1]).max(c[2]).clamp(0.0, 1.0);
+    TRINITRON_BOOST_DARK + (TRINITRON_BOOST_BRIGHT - TRINITRON_BOOST_DARK) * peak
+}
+
+/// Fine 3-column vertical Sony Trinitron RGB aperture grille in display-pixel coordinates, scaled so every 3-column
+/// triad averages exact neutral `[1.0, 1.0, 1.0]` at any scale.
+pub fn trinitron_mask(col: u32, scale_min: f32) -> [f32; 3] {
+    let fade = smoothstep(TRINITRON_MASK_FADE.0, TRINITRON_MASK_FADE.1, scale_min);
+    let m = TRINITRON_MASK * fade;
+    let g = 1.0 / (1.0 - (2.0 / 3.0) * m);
+    let off = (1.0 - m) * g;
+    match col % 3 {
+        0 => [g, off, off],
+        1 => [off, g, off],
+        _ => [off, off, g],
+    }
+}
+
+/// Full Trinitron CRT evaluation for an output pixel at line-space position `y`, display-pixel column `col`, vertical
+/// `px_per_line`, and minimum axis scale `scale_min`, given linear RGB line samples `c0` (line `floor(y)`) and `c1`
+/// (line `floor(y) + 1`) after horizontal halation. Returns linear RGB.
+pub fn trinitron_apply(y: f32, c0: [f32; 3], c1: [f32; 3], px_per_line: f32, col: u32, scale_min: f32) -> [f32; 3] {
+    let d0 = y - y.floor();
+    let b0 = trinitron_boost(c0);
+    let b1 = trinitron_boost(c1);
+    let scan_fade = smoothstep(SCAN_FADE.0, SCAN_FADE.1, px_per_line);
+    let mask = trinitron_mask(col, scale_min);
+    [0, 1, 2].map(|ch| {
+        let w0 = trinitron_beam_width(c0[ch]);
+        let w1 = trinitron_beam_width(c1[ch]);
+        let lit = c0[ch] * b0 * trinitron_beam(d0, w0, px_per_line) + c1[ch] * b1 * trinitron_beam(d0 - 1.0, w1, px_per_line);
+        let flat = if d0 < 0.5 { c0[ch] } else { c1[ch] };
+        let scanned = flat + (lit - flat) * scan_fade;
+        scanned * mask[ch]
+    })
 }
 
 /// Soft glow of one channel: the picture's linear light `c` plus the halo of the blurred copy's linear light `blur`:
@@ -445,6 +632,146 @@ mod tests {
         assert_eq!(lcd_transmission(1.0, 1.0, 1.0), 1.0);
         assert!((lcd_transmission(0.0, 0.0, 5.0) - LCD_GAIN).abs() < 1e-6);
         assert!(lcd_transmission(1.0, 0.0, 5.0) < 0.5);
+    }
+
+    #[test]
+    fn simpletex_grid_preserves_average_brightness_without_moire_at_fractional_scales() {
+        // Fades out below LCD_FADE.0 just like LCD grid.
+        assert_eq!(simpletex_grid(1.0, 1.0, 1.0), 1.0);
+        // Brighter cell interior than 1.0, gentler border than LCD grid.
+        assert!(simpletex_grid(0.0, 0.0, 6.0) > 1.05);
+        assert!(simpletex_grid(1.0, 0.0, 6.0) > 0.70 && simpletex_grid(1.0, 0.0, 6.0) < 0.85);
+        assert!(simpletex_grid(1.0, 0.0, 6.0) > lcd_transmission(1.0, 0.0, 6.0) + 0.35);
+
+        // Exact average linear transmission = 1.0 at integer AND fractional scales (6.75x = 1080p GBA Aspect, 4.5x = 720p).
+        for (s, texels) in [(3.0f32, 1.0f32), (4.5, 2.0), (5.0, 1.0), (6.0, 1.0), (6.75, 4.0), (7.0, 1.0)] {
+            let n = (s * texels).round() as usize;
+            let mut sum = 0.0f32;
+            for y in 0..n {
+                let cy = lcd_gap_cover((y as f32 + 0.5) / s, s, SIMPLETEX_GAP);
+                for x in 0..n {
+                    let cx = lcd_gap_cover((x as f32 + 0.5) / s, s, SIMPLETEX_GAP);
+                    sum += simpletex_grid(cx, cy, s);
+                }
+            }
+            let mean = sum / (n * n) as f32;
+            assert!((mean - 1.0).abs() < 0.005, "{s}x: mean linear transmission {mean} drifted from 1.0");
+        }
+    }
+
+    #[test]
+    fn simpletex_grain_is_zero_mean_bounded_and_keeps_black_pure() {
+        let mut sum = 0.0f64;
+        let mut sq = 0.0f64;
+        let n = 128u32;
+        for y in 0..n {
+            for x in 0..n {
+                let g = simpletex_grain(x as f32 + 0.5, y as f32 + 0.5);
+                assert!((-0.5..=0.5).contains(&g), "grain out of bounds at ({x},{y}): {g}");
+                sum += g as f64;
+                sq += (g as f64) * (g as f64);
+            }
+        }
+        let mean = sum / (n * n) as f64;
+        let std = (sq / (n * n) as f64 - mean * mean).sqrt();
+        assert!(mean.abs() < 0.01, "paper grain mean must stay near 0 (got {mean})");
+        assert!(std > 0.08 && std < 0.25, "paper grain spread must be subtle and organic (got {std})");
+        // Pure OLED black stays strictly black.
+        assert_eq!(simpletex_apply([0.0, 0.0, 0.0], 0.0, 0.0, 6.75, [42.5, 99.5]), [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn trinitron_beam_conserves_energy_beats_less_than_half_percent_and_adapts_to_brightness() {
+        // Trapezoid constraints: well-formed plateau and zero spillover past neighbouring line centres.
+        const _: () = assert!(TRINITRON_BEAM_EDGE <= 2.0 * TRINITRON_BEAM_DARK);
+        const _: () = assert!(TRINITRON_BEAM_BRIGHT + TRINITRON_BEAM_EDGE / 2.0 + 0.25 < 1.0);
+        assert!(trinitron_beam(1.0, TRINITRON_BEAM_BRIGHT, 2.0).abs() < 1e-6);
+
+        // Energy conservation at integer and fractional scales (including 1080p 240p = 4.5x, 224p = 4.821x, 4:3 Mini = 3.875x).
+        for px in [3.0, 3.875, 4.0, 4.5, 1080.0 / 224.0, 5.0] {
+            for w in [TRINITRON_BEAM_DARK, 0.30, 0.38, TRINITRON_BEAM_BRIGHT] {
+                for phase in [0.0, 0.17, 0.43, 0.71] {
+                    let h = 1.0 / px;
+                    let light: f32 = (-8..8).map(|r| trinitron_beam(phase + (r as f32 + 0.5) * h, w, px) * h).sum();
+                    assert!((light - 1.0).abs() < 1e-4, "{px} px/line, w={w}, phase={phase}: {light}");
+                }
+            }
+        }
+
+        // Fractional-scale Moiré beating stays strictly below 0.5% for mid/bright and 1% for dark beams.
+        for px in [3.875f32, 930.0 / 224.0, 4.5, 1080.0 / 224.0, 3.37, 5.4] {
+            for w in [TRINITRON_BEAM_DARK, 0.32, 0.42] {
+                let rows = 1080;
+                let sig: Vec<f32> = (0..rows)
+                    .map(|r| {
+                        let y = (r as f32 + 0.5) / px - 0.5;
+                        let d = y - y.floor();
+                        trinitron_beam(d, w, px) + trinitron_beam(d - 1.0, w, px)
+                    })
+                    .collect();
+                let mean = sig.iter().sum::<f32>() / rows as f32;
+                let mut worst = 0.0f32;
+                for k in 1..rows / 6 {
+                    let period = rows as f32 / k as f32;
+                    if [1.0, 2.0].iter().any(|m| (period / (px * m) - 1.0).abs() < 0.03) {
+                        continue;
+                    }
+                    let (mut re, mut im) = (0.0f32, 0.0f32);
+                    for (i, v) in sig.iter().enumerate() {
+                        let a = std::f32::consts::TAU * i as f32 / period;
+                        re += v * a.cos();
+                        im += v * a.sin();
+                    }
+                    worst = worst.max(2.0 * (re * re + im * im).sqrt() / rows as f32 / mean);
+                }
+                let limit = if w == TRINITRON_BEAM_DARK { 0.01 } else { 0.005 };
+                assert!(worst < limit, "Trinitron Moiré at {px} px/line w={w}: {:.2}%", worst * 100.0);
+            }
+        }
+
+        // Adaptive beam dynamics: dark lines have deep scanline gaps, mid-tones stay crisp, bright lines bloom wider
+        // while still showing a subtle Trinitron scanline modulation.
+        let gap_ratio = |e: f32| {
+            let c = [lin(e); 3];
+            let mid = trinitron_apply(0.0, c, c, 4.5, 0, 4.5)[0];
+            let gap = trinitron_apply(0.5, c, c, 4.5, 0, 4.5)[0];
+            gap / mid
+        };
+        assert!(gap_ratio(0.20) < 0.08, "dark lines must have deep scanline gaps: {}", gap_ratio(0.20));
+        assert!(gap_ratio(0.55) > gap_ratio(0.20) && gap_ratio(0.55) < 0.40, "mid-tones keep crisp Trinitron gaps: {}", gap_ratio(0.55));
+        assert!(gap_ratio(1.0) > 0.60 && gap_ratio(1.0) < 0.95, "highlights bloom wide yet keep subtle Trinitron lines: {}", gap_ratio(1.0));
+    }
+
+    #[test]
+    fn trinitron_mask_halo_and_black_preservation() {
+        // 3-column RGB aperture grille averages exact neutral white across every triad at any scale.
+        for scale in [1.0f32, 1.5, 2.0, 4.5, 5.625] {
+            let (r, g, b) = (trinitron_mask(0, scale), trinitron_mask(1, scale), trinitron_mask(2, scale));
+            for ch in 0..3 {
+                assert!(((r[ch] + g[ch] + b[ch]) / 3.0 - 1.0).abs() < 1e-6, "scale {scale} ch {ch}");
+            }
+            assert_eq!(trinitron_mask(3, scale), r);
+            if scale >= TRINITRON_MASK_FADE.1 {
+                assert!(r[0] > r[1] && g[1] > g[0] && b[2] > b[0], "R, G, B vertical phosphor stripes");
+                // Gentle luminance variation between columns (no visible harsh striping).
+                assert!((luma(g) / luma(b) - 1.0).abs() < 0.16, "luma ripple too high: {} vs {}", luma(g), luma(b));
+            }
+        }
+        assert_eq!(trinitron_mask(0, 1.0), [1.0, 1.0, 1.0], "mask fades cleanly at 1x");
+
+        // Horizontal halation: untouched on flat fields and black, gentle glow beside bright pixels.
+        assert_eq!(trinitron_halo([0.0; 3], [0.0; 3], [0.0; 3]), [0.0; 3]);
+        assert_eq!(trinitron_halo([0.5; 3], [0.5; 3], [0.5; 3]), [0.5; 3]);
+        let spill = trinitron_halo([0.0; 3], [1.0; 3], [0.0; 3]);
+        assert!(spill[0] > 0.012 && spill[0] < 0.04, "subtle horizontal phosphor glow beside bright stroke: {spill:?}");
+
+        // Pure OLED black stays strictly black across all columns and phases.
+        for col in 0..3 {
+            assert_eq!(trinitron_apply(0.25, [0.0; 3], [0.0; 3], 4.5, col, 4.5), [0.0; 3]);
+        }
+        // Brightness compensation lifts mid-tones above raw linear without lifting black.
+        assert!(trinitron_boost([0.25; 3]) > 1.15);
+        assert!(trinitron_boost([1.0; 3]) >= 1.05 && trinitron_boost([1.0; 3]) < trinitron_boost([0.25; 3]));
     }
 
     #[test]

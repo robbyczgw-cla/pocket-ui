@@ -69,7 +69,6 @@ The package has five binaries:
 | `store-tool` | `src/bin/store_tool.rs` | Signs catalogs and update lists, checks a signature (`verify`), lists the files of an update list (`list`), prints file hashes. Runs on your computer |
 | `pocket-fb` | `src/bin/pocket_fb.rs` | Only with `--features brick` ([TRIMUI-BRICK.md](../TRIMUI-BRICK.md)): Wayland and sway's IPC on a bare framebuffer |
 | `brick-egl` | `src/bin/brick_egl.rs` | Only with `--features brick`: the Brick's GPU test (`--probe`, `--panel`) |
-| `hello-pad` | `src/bin/hello_pad.rs` | A small program that shows button presses, for checking input |
 
 `cargo build` and `cargo test` also work on macOS, where the Linux-only parts (evdev input, the gamma protocol) are
 compiled out. That is enough for unit tests and for rendering screenshots.

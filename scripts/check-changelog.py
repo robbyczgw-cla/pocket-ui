@@ -25,6 +25,9 @@ The checks (findings as `FINDING<TAB>kind<TAB>CHANGELOG.md:line<TAB>what`):
               it was recorded from (sha256 of its bytes, from its "## [" line up to the next one). Fix: --restore X.Y.Z.
   duplicate   a line of a section that is not published yet ([Unreleased], a release still being cut) must occur only
               once in the whole file. Lines only inside published sections are history and not checked.
+  record      every released section below the newest one must be in scripts/changelog-published.txt once a record exists:
+              the release before the one being cut is public, and a section the record leaves out gets neither the
+              published check nor is it safe from the duplicate and vetoed checks. Fix: --record vX.Y.Z of the newest public tag.
   vetoed      a line of a section that is not published yet must not match a pattern of the vetoed list (`pattern<TAB>reason<TAB>date`
               per line, grep -iE style, `#` comments; in the older `pattern|reason|date` lines the pattern is everything before
               the last two `|`). The list is the
@@ -38,6 +41,9 @@ line the file already has is then dropped as a duplicate.
 
 Why conflict (03.12.2026): a rebase loop git-added CHANGELOG.md with its markers still in; one stray `<<<<<<< HEAD`
 line reached main (6ce919bdd) and every check was green.
+
+Why record (09.12.2026): the record still named v0.8.3 after v0.9.0 and v0.9.1 were public, so the queue's union put fifteen
+[Unreleased] lines into the published [0.9.1] unseen, and a revived copy of a reworded 0.9.1 line tripped the vetoed check.
 
 Why (20.11.2026): the merge queue unions CHANGELOG.md on conflicts. One train put nine old lines back under the
 published [0.5.1] (copies of [Unreleased] lines) and a rejected feature's line back under [Unreleased]; the gate was green.
@@ -177,6 +183,13 @@ def check(data, published, vetoed, label="CHANGELOG.md"):
     for version, want in published.items():
         if version not in names:
             findings.append(("published", 1, f"[{version}] is published but missing here"))
+    released = [name for name, _, _ in parts if name.lower() != "unreleased"]
+    if published:
+        # The newest released section may still be on its way out (cut, not tagged yet); every older one is public.
+        for name, first, _ in parts:
+            if name in released[1:] and name not in published:
+                findings.append(("record", first, f"[{name}] is released but not in the record of published sections; "
+                                 f"run `scripts/check-changelog.py --record vX.Y.Z` with the newest public tag"))
     open_lines = []          # (line number, text, section) of sections not published yet
     where = {}               # text -> [(line number, section)] over the whole file
     for name, first, body in parts:

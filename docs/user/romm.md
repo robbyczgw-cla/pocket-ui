@@ -30,8 +30,11 @@ RomM games look and feel just like games already on your card. Press A to launch
 game from RomM, once** ("3 MB / 8 MB"). As soon as the download finishes, the game starts. Press **B** to cancel anytime;
 the next launch picks up right where it left off.
 
+- **Download without starting:** open a game's card (**X** on the shelf, then **Download** in Details or in the box's **X → More** menu) to download it in the background without launching the emulator. You can keep browsing the shelf while it downloads; press **A** on the row again to stop it.
+- **Download a whole console or Favourites shelf:** while on a console shelf or on **Favourites**, tap **HOME** to open [Quick settings](quick-settings.md) and choose **Download this shelf**. pocket-ui shows how many games are missing, their total size and your free space, skips games already on this Pocket, and downloads the rest one by one in the background. Choose **Keep browsing** to return to the shelf while it finishes, or **Stop download** to cancel at any time. On the card of a game waiting in the queue, **A** skips just that game. Your handheld stays awake while the download runs. Starting a game pauses the download, and it goes on by itself when you are back on the shelf.
 - Downloaded games land in their console folder with their server filename (`roms/gba/Game.gba`). Multi-file disc games
-  (`.cue` plus tracks) download into their own folder and launch from their `.cue` or `.m3u`.
+  (`.cue` plus tracks) download into their own folder and launch from their `.cue` or `.m3u`. The first game you download
+  for a console also pulls that console's missing BIOS files from RomM.
 - Existing files on your SD card are never overwritten, and duplicates with the same filename appear only once.
 - Favourites, play time and saves work identically before and after downloading.
 - Downloaded games stay on your card even if you unpair or your server goes offline.
@@ -110,6 +113,7 @@ pairing says it once: **Saves sync with RomM.** Switch it under Settings → Sys
 - **After you quit** a RomM game, its save goes up while you are back on the shelf ("Save sent to RomM · Golden Sun").
 - **Before a RomM game starts**, pocket-ui looks for a newer save on RomM, for a few seconds at most, and the game starts
   with it ("Save from RomM · Golden Sun (RG35XX Plus)"). No answer? The game starts with the save on this Pocket.
+- **Sync one game anytime:** open a downloaded RomM game's card and choose **Sync saves** (in Details or in the box's **X → More** menu) to sync that game's in-game save and Continue state right away. The row shows the result ("Up to date", "Synced: save sent to RomM", "Synced: save from RomM", or a clear message when offline).
 - **A Pocket that never synced this game before** takes the save on RomM and keeps its own in Older saves.
 - **Played on two Pockets before they synced?** Both saves are kept and the newer one is played on: "Golden Sun: took
   RomM's save, yours is in Older saves" or "Golden Sun: kept yours, RomM's is in Older saves". The game's card →

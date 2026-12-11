@@ -581,6 +581,13 @@ pub(crate) fn swan(finish_: SwanFinish, view_w: u32, view_h: u32, game: Rect, px
 
 /// An opened clamshell's lid in metallic paint, black glass round the picture, and the hinge, a
 /// cylinder in three parts, along the bottom.
+/// When a side strip is narrow (e.g. GBA 5x integer on 1240x1080 with 16 px left/right bands), fill the whole strip
+/// with quiet dark glass instead of leaving a thin plastic sliver along the screen edge.
+fn thin_side_glass(side: f32, share: f32) -> f32 {
+    let t = smoothstep(28.0, 44.0, side);
+    side * (1.0 - t + share * t)
+}
+
 pub(crate) fn clamshell(finish_: ClamFinish, view_w: u32, view_h: u32, game: Rect, px: f32, b: [f32; 4]) -> Bezel {
     let mut canvas = Canvas::new(view_w, view_h);
     let pic = hole(game);
@@ -590,7 +597,7 @@ pub(crate) fn clamshell(finish_: ClamFinish, view_w: u32, view_h: u32, game: Rec
     let gap = if hinge_h > 0.0 { 2.0 } else { 0.0 };
     let lid = (plate.0, plate.1, plate.2, plate.3 - hinge_h - gap);
     let lb = [b[0], b[1], b[2], b[3] - hinge_h - gap];
-    let gb = glass_bands(lb, [lb[0] * 0.5, lb[1] * 0.5, lb[2] * 0.5, lb[3] * 0.55]);
+    let gb = glass_bands(lb, [thin_side_glass(lb[0], 0.5), thin_side_glass(lb[1], 0.5), lb[2] * 0.5, lb[3] * 0.55]);
     let glass = grow(pic, gb);
     let glass_r = fit([h * 0.02; 4], glass, pic, [0.0; 4], 1.5);
     let lid_r = fit([h * 0.055, h * 0.055, h * 0.012, h * 0.012], lid, glass, glass_r, 1.5);
@@ -689,7 +696,7 @@ pub(crate) fn wide(view_w: u32, view_h: u32, game: Rect, px: f32, b: [f32; 4]) -
         0.0
     };
     let main = (plate.0 + bump_h, plate.1 + bump_h, plate.2 - bump_h, plate.3);
-    let gb = glass_bands(b, [b[0] * 0.42, b[1] * 0.42, (b[2] - bump_h) * 0.38, b[3] * 0.40]);
+    let gb = glass_bands(b, [thin_side_glass(b[0], 0.42), thin_side_glass(b[1], 0.42), (b[2] - bump_h) * 0.38, b[3] * 0.40]);
     let glass = grow(pic, gb);
     let glass_r = fit([h * 0.03; 4], glass, pic, [0.0; 4], 1.5);
     // The outline: |x/a|^p + |y/b|^q = 1, flat on top and below (q high), the wings as round as the

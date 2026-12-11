@@ -26,11 +26,11 @@ Your last game sits first on Home, followed by Favourites and your consoles. The
 | **START** | Open **Settings** on the shelf. |
 | **SELECT** | **Search** your games by name. Hold it for **Recent games** to hop between games. |
 | **SELECT + START**, held 1 second | On the shelf: asks what to do: **Cancel**, **Restart pocket-ui** or **Report a problem**. |
-| **HOME** | **Quick settings** on the shelf (brightness and volume) and the **pause menu** in a game. |
+| **BACK** | **Quick settings** on Home (brightness, volume and **All apps**), back in menus, and the **pause menu** in a game. |
 | **L1 / R1** | Jump 5 entries (by letter in Cabinet), or change Settings categories. |
 | **L2 / R2** | Jump by starting letter. |
 
-**Buttons and touch:** A and B follow your handheld's controller style (change how button hints look under Settings → Controls → **Buttons**). **HOME** or **Back** opens the pause menu. Volume buttons show pocket-ui's own level bar; hold **START** or **HOME** with a volume button to change brightness on the shelf and in a game. The hints at the bottom of each page can be tapped too.
+**Buttons and touch:** A and B follow your handheld's controller style (change how button hints look under Settings → Controls → **Buttons**). **BACK** (or **HOME** on controllers that send it) opens Quick settings on Home and the pause menu in a game. Volume buttons show pocket-ui's own level bar; hold **START** with a volume button to change brightness on the shelf and in a game. The hints at the bottom of each page can be tapped too.
 
 ## On a TV
 
@@ -46,13 +46,13 @@ On Android TV and Google TV, pocket-ui opens on your shelf from the TV's apps ro
 
 ## Playing, saving and Continue
 
-Press **A** on any game to play. Tap **HOME** or **Back** to pause:
+Press **A** on any game to play. Tap **BACK** (or **HOME**) to pause:
 
 - **Continue:** back to the game (**B** or **Back** too).
 - **Save** and **Load:** eight visual save slots on pocket-ui's own player (pick with Left/Right).
 - **Earlier:** step back to automatic moments saved along the way.
 - **Options:** picture scaling and look, screen frames, controls, **Zoom**, **Screenshot** (saved to Settings → Games → **Screenshots** and the game's card), rumble and cheats.
-- **Save & quit:** keeps your spot and returns to the shelf (for separate emulator apps, save inside that app or set up Settings → System → Advanced → **Android extras** for pocket-ui's pause menu over them).
+- **Save & quit:** keeps your spot and returns to the shelf (for separate emulator apps, save inside that app or set up Settings → System → **Android extras** for pocket-ui's pause menu over them).
 
 Back on Home, your last game stands at **Continue**. Press **A** to pick up where you left off (for games played in pocket-ui's own player).
 

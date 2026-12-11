@@ -50,6 +50,11 @@ final class EmulatorIntents {
             // both package names; not yet seen on a device here, Discord #testers 05.12.2026).
             case "wiiu": return new String[][]{{"info.cemu.cemu", "info.cemu.cemu.emulation.EmulationActivity", VIEW, null},
                 {"info.cemu.Cemu", "info.cemu.Cemu.emulation.EmulationActivity", VIEW, null}};
+            // WatermelonDS: exported EmulatorActivity takes <package>.LAUNCH_ROM with intent.data and read URI permission.
+            case "nds": return new String[][]{
+                {"me.magnum.melondualds", "me.magnum.melonds.ui.emulator.EmulatorActivity", "me.magnum.melondualds.LAUNCH_ROM", null},
+                {"me.magnum.melondualds.nightly", "me.magnum.melonds.ui.emulator.EmulatorActivity", "me.magnum.melondualds.nightly.LAUNCH_ROM", null},
+                {"me.magnum.melondualds.playstore", "me.magnum.melonds.ui.emulator.EmulatorActivity", "me.magnum.melondualds.playstore.LAUNCH_ROM", null}};
             default: return new String[0][];
         }
     }

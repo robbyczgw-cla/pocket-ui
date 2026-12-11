@@ -14,19 +14,18 @@ include!("common/root.rs");
 /// The tree as the player sees it without a store catalog: category, then its rows.
 /// Power-user rows live under System › Advanced (`ADVANCED`).
 const TREE: [(&str, &[&str]); 8] = [
-    ("Connections", &["Wi-Fi", "Bluetooth", "Pocket Sync"]),
+    ("Connections", &["Wi-Fi", "Bluetooth", "Web companion", "Remote access (SSH)", "Tailscale", "Syncthing", "PC streaming"]),
     ("Look", &["Layout", "Appearance", "Theme", "Style", "Text size", "Motion", "Game start animation", "Cozy extras", "Seasons"]),
     ("Screen & sound", &["Brightness", "Volume", "Night light", "Menu sounds", "Case sounds", "Mono audio"]),
     ("Controls", &["Buttons", "Haptics", "Game rumble", "LEDs"]),
     ("Playing", &["On start", "Continue where I quit", "Remind me where I was", "Screen frames", "RetroAchievements"]),
-    ("Games", &["Add games", "Box art & downloads", "Game check", "Emulators", "Systems on the shelf", "Curator", "Photos of big moments", "Screenshots"]),
-    ("System", &["Updates", "Language", "Sleep & power", "Battery", "Time", "Storage", "Backup & reset", "Kids mode", "Advanced"]),
+    ("Games", &["Add games", "Box art & downloads", "Game check", "Import saves", "Emulators", "Systems on the shelf", "Curator", "Photos of big moments", "Screenshots"]),
+    ("System", &["Updates", "Language", "Sleep & power", "Battery", "Time", "Storage", "Pocket Sync", "Backup & reset", "Kids mode", "Advanced"]),
     ("Help & tools", &["Shortcuts", "Manual", "Tour", "How you like to play", "First-start setup", "Report a problem", "About"]),
 ];
 
 /// Rows under Settings › System › Advanced on the mock desktop profile (Linux, no H700-only Cartridge mode, no Android-only rows).
-const ADVANCED: [&str; 16] = [
-    "Tailscale", "Remote access (SSH)", "Sync", "Web companion", "PC streaming",
+const ADVANCED: [&str; 11] = [
     "Screen colour", "Controller setup", "Test buttons", "Console boot screen",
     "Over the game", "Zoom in the pause menu", "Performance & fan", "Shelf space",
     "From EmulationStation", "RomM", "Tools",
@@ -71,7 +70,7 @@ fn spanish(en: &str) -> String {
 }
 
 /// The rows of Settings → Look → Cozy extras and System → Sleep & power, in their order.
-const COZY: [&str; 24] = ["TV on the cabinet", "TV plays the game", "Stickers on cases", "Printed discs", "Playful cases", "Sealed new games", "Old-TV switch-on", "Old-TV switch-off", "Handheld switch-on", "Power lights", "Light by time of day", "Evening TV glow", "Decorations", "Trophies", "Progress from saves", "Game connections", "Rediscover", "Soft lamp light", "Lived-in shelf", "GBA console", "Mega Drive / Genesis", "SNES / Super Famicom", "NES / Famicom", "PC Engine / TurboGrafx-16"];
+const COZY: [&str; 23] = ["TV on the cabinet", "TV plays the game", "Stickers on cases", "Printed discs", "Playful cases", "Sealed new games", "Old-TV switch-on", "Old-TV switch-off", "Handheld switch-on", "Power lights", "Light by time of day", "Evening TV glow", "Decorations", "Trophies", "Progress from saves", "Game connections", "Rediscover", "Lived-in shelf", "GBA console", "Mega Drive / Genesis", "SNES / Super Famicom", "NES / Famicom", "PC Engine / TurboGrafx-16"];
 /// The GBA console's row on Cozy extras (the console names follow it).
 fn gba_row() -> usize {
     COZY.iter().position(|r| *r == "GBA console").unwrap()

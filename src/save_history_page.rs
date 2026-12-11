@@ -37,8 +37,14 @@ pub fn save_ext_for(system: &str) -> Option<&'static str> {
 /// Returns `None` for non-hosted systems (standalone emulators, ports) and systems whose cores
 /// manage their own save storage (`no_states`: ScummVM, PICO-8, TIC-80).
 pub fn target_for_game(system: &str, game_name: &str, rom_path: &std::path::Path) -> Option<Target> {
+    target_for_game_patched(system, game_name, rom_path, &[])
+}
+
+/// Like [`target_for_game`], isolating battery-save history under the active soft patch's deterministic key.
+pub fn target_for_game_patched(system: &str, game_name: &str, rom_path: &std::path::Path, patches: &[PathBuf]) -> Option<Target> {
     let save_ext = save_ext_for(system)?;
-    let rom_stem = rom_path.file_stem()?.to_str()?.to_string();
+    rom_path.file_stem()?.to_str()?;
+    let rom_stem = crate::softpatch::save_stem(rom_path, patches);
     let save_dir = {
         #[cfg(not(target_os = "android"))]
         let own = std::env::var_os("POCKET_CORE_SAVE_DIR").filter(|s| !s.is_empty()).map(|d| PathBuf::from(d).join(system));

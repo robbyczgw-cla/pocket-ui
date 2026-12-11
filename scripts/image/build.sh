@@ -7,7 +7,7 @@
 #   build.sh assemble VERSION EPOCH
 #       /w/image.img (a copy of base.img) gets the boot files from /w/sd-efi, the initramfs hooks, the notes from
 #       /w/info, and pocket-ui from /w/bin on STORAGE. EPOCH (seconds) is the time stamp of every added file.
-# FAMILY=H700, SM8550, RK3566, RK3326 or RK3576 (scripts/make-image-family.sh): that family's pins instead; strip-system works on its SYSTEM,
+# FAMILY=H700, SM8550, RK3566, RK3566A, RK3326 or RK3576 (scripts/make-image-family.sh): that family's pins instead; strip-system works on its SYSTEM,
 # and assemble takes MODEL (and no boot files from /w/sd-efi): no GRUB; on the H700 the FAT root gets dtb.img, a copy of
 # that model's tree from device_trees/, and on the RK3566 extlinux.conf names that model's tree instead of the X55's (the X55's
 # own card keeps it unchanged); the RK3576 card keeps ROCKNIX's boot files as they are (its one tree is the RG Vita Pro's). The
@@ -107,13 +107,33 @@ strip_system() {
     unzip -tq "$SYSROOT/$z" >/dev/null || die "$z is damaged after zip -d"
     echo "$z: $n entries $glob removed"
   done
+  # Defaults of the base that a pocket-ui card must not have (pins <FAMILY>_SYSTEM_DEFAULTS, e.g. RK3566A AURKNIX: its
+  # system.cfg turns SSH and Samba on, with the well-known root password): "file key=value" lines, the key's line replaced
+  # in place, the file's and its folder's times kept. Every ROCKNIX family has none.
+  if [ -n "${FAM_SYSTEM_DEFAULTS:-}" ]; then
+    echo "$FAM_SYSTEM_DEFAULTS" | while read -r f kv; do
+      [ -n "$f" ] || continue
+      k=${kv%%=*}
+      [ -f "$SYSROOT/$f" ] && grep -q "^$k=" "$SYSROOT/$f" || die "$f has no $k= line to set"
+      stamp=$(stat -c %Y "$SYSROOT/$f"); dstamp=$(stat -c %Y "$(dirname "$SYSROOT/$f")")
+      sed -i "s|^$k=.*\$|$kv|" "$SYSROOT/$f"
+      touch -d "@$stamp" "$SYSROOT/$f"; touch -d "@$dstamp" "$(dirname "$SYSROOT/$f")"
+      grep -qx "$kv" "$SYSROOT/$f" || die "$f: $kv did not take"
+      echo "$f: $kv"
+    done
+    # The loop runs in a pipe's subshell: its die only ends that; look again here.
+    for kv in $(echo "$FAM_SYSTEM_DEFAULTS" | awk 'NF { print $1 "|" $2 }'); do
+      grep -qx "${kv#*|}" "$SYSROOT/${kv%%|*}" || die "${kv%%|*}: ${kv#*|} is not set"
+    done
+  fi
   mksquashfs "$SYSROOT" "$W/SYSTEM" -comp zstd -Xcompression-level 19 -b 1048576 -no-xattrs -noappend \
     -mkfs-time "$MKFS_TIME" -processors "${SQUASH_CPUS:-4}" -quiet -no-progress >/dev/null || die "mksquashfs failed"
   rm -rf "$SYSROOT"
   unsquashfs -lln "$W/SYSTEM.orig" | sed -n 's#^\([^ ]*\) \([^ ]*\) .* squashfs-root#\1 \2 #p' | sort >/tmp/list.orig
   unsquashfs -lln "$W/SYSTEM" | sed -n 's#^\([^ ]*\) \([^ ]*\) .* squashfs-root#\1 \2 #p' | sort >/tmp/list.new
   # Everything that went: the removed paths and whatever was below them.
-  comm -23 /tmp/list.orig /tmp/list.new | sed 's#^[^ ]* [^ ]* ##' >/tmp/gone
+  # A removed link is listed with its target ("path -> target"): the path alone is compared.
+  comm -23 /tmp/list.orig /tmp/list.new | sed -e 's#^[^ ]* [^ ]* ##' -e 's# -> .*$##' >/tmp/gone
   while read -r g; do
     ok=0
     for p in $SYSTEM_REMOVE; do case $g in "/$p" | "/$p"/*) ok=1 ;; esac; done
@@ -184,21 +204,21 @@ assemble() {
     grep -qx '  FDTDIR /device_trees' "$W/extlinux.conf" && ! grep -q '^ *FDT ' "$W/extlinux.conf" || die "the Generic extlinux.conf has no FDTDIR line or an FDT line"
     dd if="$W/base-generic.img" of="$IMG" bs=512 count="$P1_START" conv=notrunc status=none
     [ "$(head -c $((P1_START * 512)) "$IMG" | md5sum | cut -d' ' -f1)" = "$RK3566_GENERIC_LOADER_MD5" ] || die "the Generic loader did not land on the image"
-  elif [ "$FAMILY" = RK3566 ]; then
-    # ROCKNIX's extlinux.conf with its one FDT line (the Powkiddy X55's tree) naming this model's tree; the rest unchanged.
+  elif [ "$FAMILY" = RK3566 ] || [ "$FAMILY" = RK3566A ]; then
+    # ROCKNIX/AURKNIX extlinux.conf with its one FDT line (the Powkiddy X55's tree) naming this model's tree; the rest unchanged.
     # The X55's own card (pins.sh is_default_fdt) keeps it byte for byte: its tree is the one that line names.
     mcopy -n -i "$FAT" "::/device_trees/$DTB_NAME.dtb" /tmp/tree.dtb
     [ "$(md5 /tmp/tree.dtb)" = "$DTB_MD5_WANT" ] || die "device_trees/$DTB_NAME.dtb is not the expected tree (md5 $DTB_MD5_WANT)"
     mcopy -n -i "$FAT" ::/extlinux/extlinux.conf /tmp/extlinux.orig
-    [ "$(md5 /tmp/extlinux.orig)" = "$RK3566_EXTLINUX_MD5" ] || die "extlinux/extlinux.conf is not ROCKNIX's (md5 $RK3566_EXTLINUX_MD5)"
-    [ "$(grep -c "^  FDT $RK3566_DEFAULT_FDT\$" /tmp/extlinux.orig)" = 1 ] || die "extlinux.conf has no single FDT $RK3566_DEFAULT_FDT line"
-    if is_default_fdt RK3566 "$MODEL"; then
-      [ "/device_trees/$DTB_NAME.dtb" = "$RK3566_DEFAULT_FDT" ] || die "$MODEL: is_default_fdt, but its tree is not $RK3566_DEFAULT_FDT"
+    [ "$(md5 /tmp/extlinux.orig)" = "$FAM_EXTLINUX_MD5" ] || die "extlinux/extlinux.conf is not the pinned base's (md5 $FAM_EXTLINUX_MD5)"
+    [ "$(grep -c "^  FDT $FAM_DEFAULT_FDT\$" /tmp/extlinux.orig)" = 1 ] || die "extlinux.conf has no single FDT $FAM_DEFAULT_FDT line"
+    if is_default_fdt "$FAMILY" "$MODEL"; then
+      [ "/device_trees/$DTB_NAME.dtb" = "$FAM_DEFAULT_FDT" ] || die "$MODEL: is_default_fdt, but its tree is not $FAM_DEFAULT_FDT"
       cp /tmp/extlinux.orig "$W/extlinux.conf"
-      cmp -s /tmp/extlinux.orig "$W/extlinux.conf" || die "extlinux.conf: the $MODEL card must keep ROCKNIX's unchanged"
+      cmp -s /tmp/extlinux.orig "$W/extlinux.conf" || die "extlinux.conf: the $MODEL card must keep the base's unchanged"
     else
-      [ "/device_trees/$DTB_NAME.dtb" != "$RK3566_DEFAULT_FDT" ] || die "$MODEL names ROCKNIX's default tree but is not is_default_fdt"
-      sed "s#^  FDT $RK3566_DEFAULT_FDT\$#  FDT /device_trees/$DTB_NAME.dtb#" /tmp/extlinux.orig >"$W/extlinux.conf"
+      [ "/device_trees/$DTB_NAME.dtb" != "$FAM_DEFAULT_FDT" ] || die "$MODEL names the base's default tree but is not is_default_fdt"
+      sed "s#^  FDT $FAM_DEFAULT_FDT\$#  FDT /device_trees/$DTB_NAME.dtb#" /tmp/extlinux.orig >"$W/extlinux.conf"
       [ "$(diff /tmp/extlinux.orig "$W/extlinux.conf" | grep -c '^[<>]')" = 2 ] || die "extlinux.conf: more than the FDT line changed"
     fi
   elif [ "$FAMILY" = RK3576 ]; then
@@ -298,7 +318,12 @@ assemble() {
     # OpenABL's Boot Loader Specification entry (no extlinux.conf or boot.scr: Retroid's u-boot would take those before GRUB).
     cp "$E/loader/entries/pocket-ui.conf" "$S/fat/loader/entries/"
   fi
-  cp /repo/deploy/image/post-flash.sh /repo/deploy/image/mount-storage.sh "$S/fat/"
+  cp /repo/deploy/image/post-flash.sh "$S/fat/"
+  if [ "$FAMILY" = RK3566A ]; then
+    cp /repo/deploy/image/mount-storage-rk3566a.sh "$S/fat/mount-storage.sh"
+  else
+    cp /repo/deploy/image/mount-storage.sh "$S/fat/mount-storage.sh"
+  fi
   # The early picture (docs/BOOT-SPLASH.md "The early picture"): post-flash.sh draws it from pocket-ui-splash/, the card's handheld
   # named under the logo (deploy/image/early-splash/cards.txt). A card without a line there is refused.
   REPO=/repo
@@ -309,6 +334,11 @@ assemble() {
   # Every card: an ArkOS/dArkOS/R36S stock games card in the second slot is used as it is (docs/SD-IMAGE.md, the hooks).
   install -m 755 /repo/deploy/image/games-card.sh "$S/storage/games-card.sh"
   install -m 644 /repo/deploy/image/rocknix-automount-games-card.conf "$S/storage/rocknix-automount-games-card.conf"
+  # RK3566A: AURKNIX's automount makes no system folders without a games partition; ROCKNIX's step after it (the script).
+  if [ "$FAMILY" = RK3566A ]; then
+    install -m 755 /repo/deploy/image/roms-internal.sh "$S/storage/roms-internal.sh"
+    install -m 644 /repo/deploy/image/rocknix-automount-roms.conf "$S/storage/rocknix-automount-roms.conf"
+  fi
   if has_games_drive "$FAMILY" "${MODEL:-}"; then
     cp /repo/deploy/image/games-first-start.sh "$S/fat/"
     install -m 755 /repo/deploy/image/games-mount.sh "$S/storage/games-mount.sh"
@@ -336,7 +366,7 @@ assemble() {
   echo "== FAT partition"
   # rocknix_abl/ holds ROCKNIX's replacement for Retroid's bootloader (abl) and scripts that flash it. This boot
   # path never uses it, and flashing it is what this setup avoids, so it is not on the card.
-  case $FAMILY in H700 | RK3566 | RK3326 | RK3576) ;; SM4450)
+  case $FAMILY in H700 | RK3566 | RK3566A | RK3326 | RK3576) ;; SM4450)
     mdeltree -i "$FAT" ::/openabl
     # The Classic trees of pins.sh SM4450_TREES stay (OpenABL starts the one its device model names); the others go.
     [ "$(echo "$SM4450_TREES" | awk 'NF { print $1 }' | sort -u | tr '\n' ' ')" = "sm4450-retroid-pocket-classic sm4450-retroid-pocket-classic-6-revq sm4450-retroid-pocket-classic-revq " ] ||
@@ -355,10 +385,15 @@ assemble() {
   fi
   printf '%s  target/SYSTEM\n' "$sysmd5" >"$S/SYSTEM.md5"
   touch -d "@$EPOCH" "$S/SYSTEM.md5" "$W/SYSTEM"
+  # Markers of the base image our card must not have (pins <FAMILY>_FAT_DROP: e.g. AURKNIX's resize_storage_10G, which would end
+  # STORAGE at 10 GiB and make a GAMES partition of the rest).
+  if [ -n "${FAM_FAT_DROP:-}" ]; then
+    for f in $FAM_FAT_DROP; do mdel -i "$FAT" "::/$f" || die "the base image has no $f to take off"; done
+  fi
   mdel -i "$FAT" ::/SYSTEM ::/SYSTEM.md5
   mcopy -m -i "$FAT" "$W/SYSTEM" ::/SYSTEM
   mcopy -m -i "$FAT" "$S/SYSTEM.md5" ::/SYSTEM.md5
-  if [ "$FAMILY" = RK3566 ] || [ "$FAMILY" = RK3326 ] || { [ "$FAMILY" = H700 ] && is_ddr3 H700 "$MODEL"; }; then
+  if [ "$FAMILY" = RK3566 ] || [ "$FAMILY" = RK3566A ] || [ "$FAMILY" = RK3326 ] || { [ "$FAMILY" = H700 ] && is_ddr3 H700 "$MODEL"; }; then
     touch -d "@$EPOCH" "$W/extlinux.conf"
     mdel -i "$FAT" ::/extlinux/extlinux.conf
     mcopy -m -i "$FAT" "$W/extlinux.conf" ::/extlinux/extlinux.conf
@@ -467,6 +502,11 @@ assemble() {
     echo "mkdir /$GAMES_UNIT"
     echo "write $S/storage/rocknix-automount-games-card.conf /$GAMES_UNIT/20-pocket-games-card.conf"
     GAMES_PATHS="/pocket-ui/games-card.sh /$GAMES_UNIT /$GAMES_UNIT/20-pocket-games-card.conf"
+    if [ "$FAMILY" = RK3566A ]; then
+      echo "write $S/storage/roms-internal.sh /pocket-ui/roms-internal.sh"
+      echo "write $S/storage/rocknix-automount-roms.conf /$GAMES_UNIT/30-pocket-roms.conf"
+      GAMES_PATHS="$GAMES_PATHS /pocket-ui/roms-internal.sh /$GAMES_UNIT/30-pocket-roms.conf"
+    fi
     if has_games_drive "$FAMILY" "${MODEL:-}"; then
       echo "write $S/storage/games-mount.sh /pocket-ui/games-mount.sh"
       echo "write $S/storage/rocknix-automount-games.conf /$GAMES_UNIT/10-pocket-games.conf"

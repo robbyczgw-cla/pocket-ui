@@ -212,7 +212,7 @@ fn card_and_info_meta_translate_experimental_note_in_all_nine_languages() {
     use pocket_ui::{game_box::{BoxView, Inputs}, game_card::Card, game_info::InfoView};
     let source = "Sega Dreamcast (experimental)";
     let look = Look { color: 0x555555, band: 0x777777, plastic: 0xaaaaaa, tape: false };
-    let inputs = Inputs { medium: Medium::of("dreamcast"), look, front: None, game: None, cover: None, console: None, back: None, back_zoom: None, moving: &[] };
+    let inputs = Inputs { medium: Medium::of("dreamcast"), kind: Medium::of("dreamcast").game(), look, front: None, game: None, cover: None, console: None, back: None, back_zoom: None, moving: &[] };
     let nine = Lang::ALL.into_iter().filter(|&l| l != Lang::En);
     for lang in nine {
         // Per-iteration thread guard ignores POCKETUI_LANG; CJK fonts in assets/fonts are required for pixel checks.

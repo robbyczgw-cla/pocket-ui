@@ -37,7 +37,8 @@ const PASSES: [&[Face]; 4] = [&[Face::BoxSide], &[Face::BoxBack, Face::SupportTe
 pub(crate) enum ScreenScraperEvent {
     /// `pass`: which of [`PASSES`] (0: the spines).
     /// `pictures`: saved so far in this pass.
-    Progress { pass: usize, done: usize, total: usize, pictures: usize, generation: u64 },
+    /// `total_found`: cumulative pictures saved across all passes of this run.
+    Progress { pass: usize, done: usize, total: usize, pictures: usize, total_found: usize, generation: u64 },
     /// `generation`: the sign-in state the run started with (`ScreenScraperUi::generation`); a run of an account signed out since
     /// says nothing of the account.
     /// `held`: games a guest's brake left for tomorrow.
@@ -106,9 +107,11 @@ impl ScreenScraperUi {
         self.spines = None;
         self.resting = false;
         self.stopped = false;
+        self.row.progress = None;
         let refused = std::mem::take(&mut self.sign_in_refused);
         if refused {
             self.row.line = None;
+            self.row.alert = false;
         }
         refused
     }
@@ -308,8 +311,16 @@ impl App {
                     continue;
                 }
                 let want = &want[..];
+                let prior_found = pictures;
                 let progress = |p: screenscraper::Progress| {
-                    let _ = proxy.send_event(UserEvent::ScreenScraper(ScreenScraperEvent::Progress { pass, done: p.done, total: p.total, pictures: p.pictures, generation }));
+                    let _ = proxy.send_event(UserEvent::ScreenScraper(ScreenScraperEvent::Progress {
+                        pass,
+                        done: p.done,
+                        total: p.total,
+                        pictures: p.pictures,
+                        total_found: prior_found + p.pictures,
+                        generation,
+                    }));
                 };
                 let mut run = None;
                 let completed = pocket_ui::background_io::job(|| {
@@ -393,14 +404,18 @@ impl App {
         self.screenscraper.row.user = None;
         self.screenscraper.row.line = None;
         self.screenscraper.row.today = (0, 0);
+        self.screenscraper.row.progress = None;
+        self.screenscraper.row.alert = false;
     }
 
     pub(crate) fn screenscraper_event(&mut self, e: ScreenScraperEvent) {
         match e {
             ScreenScraperEvent::Progress { generation, .. } if generation != self.screenscraper.generation => {}
             ScreenScraperEvent::SignedIn { generation, .. } if generation != self.screenscraper.generation => {}
-            ScreenScraperEvent::Progress { pass, done, total, pictures, .. } => {
+            ScreenScraperEvent::Progress { pass, done, total, pictures, total_found, .. } => {
                 self.screenscraper.row.line = Some(format!("Looking up {done} of {total} games…"));
+                self.screenscraper.row.progress = (total > 0).then_some(screenscraper::LiveProgress { done, total, found: total_found });
+                self.screenscraper.row.alert = false;
                 // Only once a spine came in: offline (Android's Wi-Fi check can't tell) the run ends without any, and
                 // the shelf never showed a line for it.
                 self.screenscraper.spines = (pass == 0 && (pictures > 0 || self.screenscraper.spines.is_some())).then_some((done, total));
@@ -422,6 +437,8 @@ impl App {
                 if current {
                     // A refused sign-in keeps its line: the guest's run that follows is not what the player needs to read.
                     self.screenscraper.row.line = row_line_after_run(self.screenscraper.sign_in_refused, pictures, ended);
+                    self.screenscraper.row.progress = None;
+                    self.screenscraper.row.alert = self.screenscraper.sign_in_refused || matches!(ended, Ended::Refused(_));
                     if today.1 > 0 {
                         self.screenscraper.row.today = today;
                     }
@@ -449,9 +466,11 @@ impl App {
                 if screenscraper::save_login(&self.data_dir, &login).is_err() {
                     self.screenscraper.row.user = None;
                     self.screenscraper.row.line = Some(Refusal::Unreachable.message().to_string());
+                    self.screenscraper.row.alert = true;
                 } else {
                     self.screenscraper.row.user = Some(q.user.clone()).filter(|u| !u.is_empty()).or(Some(login.user.clone()));
                     self.screenscraper.row.line = None;
+                    self.screenscraper.row.alert = false;
                     if today.1 > 0 {
                         self.screenscraper.row.today = today;
                     }
@@ -469,6 +488,8 @@ impl App {
                 self.screenscraper.sign_in_refused = why == Refusal::LoginRefused;
                 self.screenscraper.row.user = None;
                 self.screenscraper.row.line = Some(why.message().to_string());
+                self.screenscraper.row.progress = None;
+                self.screenscraper.row.alert = true;
             }
         }
         self.screenscraper_show();

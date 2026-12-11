@@ -584,6 +584,7 @@ Tour	功能导览
 # --- Archives (shown in Store and update messages)
 not a valid zip file	不是有效的 ZIP 文件
 {s} is too big to unpack	{s} 过大，无法解压
+{s} is too big to unpack. Unzip the .nds file to play it.	{s} 过大，无法解压。请先解压 .nds 文件再游玩。
 the zip file is damaged	ZIP 文件已损坏
 {s} holds {n} game files. Unpack it on a computer and keep only the one you want.	{s} 内含 {n} 个游戏文件。请在电脑上解压，仅保留需要的那一个。
 {s} is password-protected, and pocket-core can't open it. Unpack it on a computer and copy the game file itself.	{s} 已加密，pocket-core 无法打开。请在电脑上解压后直接复制游戏文件。
@@ -3527,6 +3528,7 @@ Wi-Fi browsers need a code; your Tailscale devices skip it. Unencrypted on Wi-Fi
 Valid for {s} more, for one browser.	剩余有效时间 {s}，仅供单个浏览器使用。
 smooth	平滑
 Tailscale	Tailscale
+Syncthing	Syncthing
 RetroAchievements	RetroAchievements
 FXAA	FXAA
 MSAA	MSAA
@@ -3714,10 +3716,10 @@ Saves changed on two devices before syncing. Pick which version to keep.	这些�
 Save conflict between devices. Pick which to keep.	设备间存在存档冲突，请选择要保留的版本。
 Keeping…	正在保留…
 Kept. The other version is in {s}.	已保留。另一版本已存放在 {s}。
-Two save versions: {s} (+{n}). Pick in Settings › System › Advanced › Sync	存在两个存档版本：{s}（另有 {n} 项）。请在“设置 › 系统 › 高级 › 同步”中选择
-Two memory card versions: {s} (+{n}). Pick in Settings › System › Advanced › Sync	存在两个记忆卡版本：{s}（另有 {n} 项）。请在“设置 › 系统 › 高级 › 同步”中选择
-Two save versions: {s}. Pick in Settings › System › Advanced › Sync	存在两个存档版本：{s}。请在“设置 › 系统 › 高级 › 同步”中选择
-Two memory card versions: {s}. Pick in Settings › System › Advanced › Sync	存在两个记忆卡版本：{s}。请在“设置 › 系统 › 高级 › 同步”中选择
+Two save versions: {s} (+{n}). Pick in Settings › Connections › Syncthing	存在两个存档版本：{s}（另有 {n} 项）。请在“设置 › 连接 › Syncthing”中选择
+Two memory card versions: {s} (+{n}). Pick in Settings › Connections › Syncthing	存在两个记忆卡版本：{s}（另有 {n} 项）。请在“设置 › 连接 › Syncthing”中选择
+Two save versions: {s}. Pick in Settings › Connections › Syncthing	存在两个存档版本：{s}。请在“设置 › 连接 › Syncthing”中选择
+Two memory card versions: {s}. Pick in Settings › Connections › Syncthing	存在两个记忆卡版本：{s}。请在“设置 › 连接 › Syncthing”中选择
 Two save versions: {s}. Open the game's card to choose	存在两个存档版本：{s}。请打开该游戏卡片选择
 Two memory card versions: {s}. Open the game's card to choose	存在两个记忆卡版本：{s}。请打开该游戏卡片选择
 Nothing waiting	无冲突
@@ -5357,6 +5359,13 @@ Dandelion	蒲公英黄
 Ice Blue	冰蓝
 Jungle Green	丛林绿
 Jet Black	漆黑
+Arctic White	极地白
+Flame Red	火焰红
+Fire Orange	烈焰橙
+Watermelon Red	西瓜红
+Grape Purple	葡萄紫
+Spice Orange	香料橙
+Pearl White	珍珠白
 View	视图模式
 Mobile	手机视图
 Handheld	掌机视图
@@ -5827,8 +5836,8 @@ Uploading…	正在上传…
 Not put back ({n}).	未能恢复（{n}）。
 Put back as {s}. The old one is in the backup.	已恢复为 {s}，旧文件已移入备份。
 Put back as {s}.	已恢复为 {s}。
-No other Pocket is paired yet. Pair them on the Pockets themselves: Settings › Connections › Pocket Sync › Pair a Pocket.	尚未配对其他 Pocket。请在设备上配对：设置 › 连接 › Pocket Sync › 配对 Pocket。
-Pocket Sync is off. It keeps the saves of your Pockets in step. Turn it on at the Pocket: Settings › Connections › Pocket Sync.	Pocket Sync 已关闭。它可让多台 Pocket 的存档保持同步，请在设备端开启：设置 › 连接 › Pocket Sync。
+No other Pocket is paired yet. Pair them on the Pockets themselves: Settings › System › Pocket Sync › Pair a Pocket.	尚未配对其他 Pocket。请在设备上配对：设置 › 系统 › Pocket Sync › 配对 Pocket。
+Pocket Sync is off. It keeps the saves of your Pockets in step. Turn it on at the Pocket: Settings › System › Pocket Sync.	Pocket Sync 已关闭。它可让多台 Pocket 的存档保持同步，请在设备端开启：设置 › 系统 › Pocket Sync。
 Pocket Sync is off on this Pocket. This is how things stood when it was last on.	此 Pocket 上的 Pocket Sync 已关闭，以下为上次开启时的状态。
 Played on two Pockets before they synced. Choose the one to keep on the Pocket: open the game there.	同步前两台 Pocket 均有新进度，请在 Pocket 上打开该游戏并选择要保留的存档。
 Came from {s}	接收自 {s}
@@ -5891,7 +5900,7 @@ A game is running	游戏正在运行
 The web companion waits until it ends, so the game has the Pocket to itself. This page carries on by itself.	网页助手将暂停等待游戏结束，把设备性能留给游戏。退出后此页面会自动恢复。
 Pairing…	正在配对…
 Pair this browser	配对此浏览器
-On the Pocket, open Settings › System › Advanced › Web companion › Pair a browser, and type the six digits it shows.	请在 Pocket 上打开“设置 › 系统 › 高级 › 网页助手 › 配对浏览器”，并输入显示的六位数字。
+On the Pocket, open Settings › Connections › Web companion › Pair a browser, and type the six digits it shows.	请在 Pocket 上打开“设置 › 连接 › 网页助手 › 配对浏览器”，并输入显示的六位数字。
 Your own devices on Tailscale open the companion without a code, unless that is switched off on the Pocket.	你在 Tailscale 上的自有设备可直接免码打开网页助手，除非在 Pocket 上关闭了此权限。
 Forget this browser? You will need a new code from the Pocket.	要忘记此浏览器吗？下次访问需要从 Pocket 获取新的配对码。
 Search all games	搜索全部游戏
@@ -6220,9 +6229,9 @@ ADB access is already granted.	ADB 权限已授予。
 Your handheld	你的掌机
 Make pocket-ui part of your handheld.	让 pocket-ui 成为掌机的一部分。
 Start on the shelf	开机进入书架
-pocket-ui becomes your Home app: your handheld starts on the shelf, and Home in a game opens its pause menu. Android asks first.	pocket-ui 将成为你的主屏幕应用：掌机开机即进入书架，游戏中按 Home 会打开暂停菜单。Android 会先询问你。
-More any time in Settings › System › Advanced › Android extras: fewer pop-ups, and a pause menu in other emulator apps.	更多功能随时可在“设置 › 系统 › 高级 › Android 扩展功能”中开启：更少弹窗，并在其他模拟器应用中使用暂停菜单。
-Got a second Pocket? Settings › Connections › Pocket Sync keeps your saves the same on both.	还有一台 Pocket？“设置 › 连接 › Pocket Sync”可让两台设备上的存档保持一致。
+pocket-ui becomes your Home app: your handheld starts on the shelf, and Home brings you back here. Android asks first.	pocket-ui 将成为你的主屏幕应用：掌机开机即进入书架，按 Home 会回到这里。Android 会先询问你。
+More any time in Settings › System › Android extras: fewer pop-ups, and a pause menu in other emulator apps.	更多功能随时可在“设置 › 系统 › Android 扩展功能”中开启：更少弹窗，并在其他模拟器应用中使用暂停菜单。
+Got a second Pocket? Settings › System › Pocket Sync keeps your saves the same on both.	还有一台 Pocket？“设置 › 系统 › Pocket Sync”可让两台设备上的存档保持一致。
 
 
 
@@ -6310,8 +6319,8 @@ After bursting in as the rival boss of Super Mario Land 2 in 1992, Nintendo's gr
 Designed by Shigefumi Hino for Super Mario World in 1990, Mario's friendly dinosaur buddy quickly stepped into his own series with the puzzle game Yoshi on NES and Game Boy in 1991. Flutter-jumping, swallowing enemies and aiming colourful eggs give his adventures a joyful, tactile rhythm. Super Mario World 2: Yoshi's Island on Super Nintendo in 1995 made Yoshi the true star protecting Baby Mario.	由日野重文于1990年为《超级马力欧世界》设计的马力欧的恐龙好伙伴，很快在1991年凭借NES和Game Boy上的益智游戏《耀西》拥有了自己的系列。踩空悬浮跳、吞下敌人、瞄准投掷彩色蛋，为他的冒险带来了欢快而富有手感的节奏。1995年超级任天堂上的《超级马力欧世界2 耀西岛》让耀西成为守护婴儿马力欧的真正主角。
 Nihon Falcom began Ys on Japan's NEC PC-8801 in 1987, charting the spirited travels of eager adventurer Adol Christin across ancient mysteries. Early entries stood out for brisk bump combat, letting players ram foes off-centre with effortless speed instead of mashing buttons. Rousing soundtracks by Yuzo Koshiro, Mieko Ishikawa and Hideya Nagata made music the lasting soul of the series.	日本Falcom于1987年在日本的NEC PC-8801上推出《伊苏》，讲述热血冒险家亚特鲁·克里斯汀在远古谜团中展开的精彩旅程。早期作品以轻快的撞击战斗著称，玩家无需狂按按键，只要错开中心撞向敌人，就能轻松快速地将其击倒。古代祐三、石川三惠子和永田英哉激昂的配乐，让音乐成为这个系列永恒的灵魂。
 Home app	主屏幕应用
-On: your handheld starts on the shelf, and Home in a game brings its pause menu. Android asks once.	开启：掌机开机直接进入书架，游戏中按 Home 打开暂停菜单。Android 只会询问一次。
-pocket-ui on a second device? Settings › Connections › Pocket Sync keeps your saves the same on both.	另一台设备上也有 pocket-ui？“设置 › 连接 › Pocket Sync”可让两台设备上的存档保持一致。
+On: your handheld starts on the shelf, and Home brings you back here. Android asks once.	开启：掌机开机直接进入书架，按 Home 会回到这里。Android 只会询问一次。
+pocket-ui on a second device? Settings › System › Pocket Sync keeps your saves the same on both.	另一台设备上也有 pocket-ui？“设置 › 系统 › Pocket Sync”可让两台设备上的存档保持一致。
 Up next: your games and your handheld, then pick a look.	接下来：你的游戏和你的掌机，然后选择外观。
 # ScreenScraper downloads (src/screenscraper.rs: a run's end and the credit line)
 Data and media: ScreenScraper.fr (CC BY-NC-SA 4.0)	数据和图片：ScreenScraper.fr (CC BY-NC-SA 4.0)
@@ -6496,6 +6505,7 @@ The emulated arcade CPU. Auto: the speed ROCKNIX set for this game. Lower: runs 
 Your other saved moments of this game are for {s}: choose it in Runs on to load them. Your in-game save is shared.	这个游戏的其他即时存档属于 {s}：请在“运行核心”中选择它以读取。游戏内存档是共用的。
 Your other saved moments of this game are for another emulator: choose it in Runs on to load them. Your in-game save is shared.	这个游戏的其他即时存档属于另一个模拟器：请在“运行核心”中选择它以读取。游戏内存档是共用的。
 pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. Saved moments stay with the emulator that made them; in-game saves are shared.	使用 armGBA 的 pocket-ui 自带运行核心：可从上次进度继续，支持 8 个即时存档槽位、选项和成就。即时存档仅与创建它的模拟器兼容；游戏内存档是共用的。
+pocket-ui's own player with GBA DS: shows game maps and status on the second screen on dual-screen handhelds. Saved moments stay with the emulator that made them; in-game saves are shared.	使用 GBA DS 的 pocket-ui 自带播放器：在双屏掌机的副屏上显示游戏地图与状态。即时存档仅与创建它的模拟器兼容；游戏内存档是共用的。
 # --- armGBA on Android: Settings → Plays with (android/src/plays_with_page.rs)
 armGBA plays Game Boy Advance in pocket-ui's player and is a choice for the Game Boys. Saved moments stay with their emulator; in-game saves are shared.	armGBA 在 pocket-ui 内置播放器中运行 Game Boy Advance，也可用于 Game Boy。即时存档各自独立，游戏内存档共用。
 # --- Android: the home screen's Continue asked for a game that can't start now (android/handheld/app_android.rs)
@@ -6731,15 +6741,15 @@ Could not save: is the storage full?	无法保存：存储空间是否已满？
 Stays in its folder. Storage brings it back	保留在其文件夹中，可在“存储空间”中恢复显示
 # --- Settings 0.9: System › Advanced and Quick settings Night light
 Advanced	高级
-Network services, overlays, hardware tools and extra options.	网络服务、画面覆盖层、硬件工具及其他选项。
-Boot screens, shelf space, RomM, Android extras and background running.	开机画面、书架空间、RomM、Android 扩展功能与后台运行。
+Overlays, hardware tools and extra options.	画面覆盖层、硬件工具及其他选项。
+Boot screens, shelf space, RomM and background running.	开机画面、书架空间、RomM 与后台运行。
 Off: normal screen colours. Press A or Left/Right for On or Scheduled.	关：正常屏幕色彩。按 A 或左右键切换为开或定时开启。
 On: warmer, low-blue tint in menus and games. Strength: Settings › Screen & sound › Night light.	开：菜单与游戏中启用暖色低蓝光滤镜。强度：设置 › 屏幕与声音 › 护眼模式。
 Scheduled: warmer colours each evening. Hours and strength: Settings › Screen & sound › Night light.	定时开启：每晚自动切换暖色画面。时段与强度：设置 › 屏幕与声音 › 护眼模式。
 Full​	完整
 On: warmer, low-blue tint in menus and pocket-core games. Strength: Settings › Screen & sound › Night light.	开：菜单与 pocket-core 游戏中启用暖色低蓝光滤镜。强度：设置 › 屏幕与声音 › 护眼模式。
 Couldn't save Night light.	无法保存护眼模式。
-Boot screens, shelf space, RomM and Android extras.	开机画面、书架空间、RomM 与 Android 扩展功能。
+Boot screens, shelf space and RomM.	开机画面、书架空间与 RomM。
 Screen colour, controllers, boot screens, shelf space and RomM.	屏幕色温、手柄、开机画面、书架空间与 RomM。
 Sleep is off for testing.	为测试已关闭休眠。
 Your year on pocket-ui	你在pocket-ui的一年
@@ -6773,8 +6783,10 @@ Set each light's colour, effect and brightness on its own under Custom LEDs.	在
 The essential buttons at a glance, on one page.	一页速览最常用的核心按键。
 Quick settings on the shelf; pause menu in a game.	在书架打开快捷设置；在游戏内打开暂停菜单。
 Quick settings on the shelf; pause menu in a game (Back too).	在书架打开快捷设置；在游戏内打开暂停菜单（返回键也可）。
+Quick settings on Home; back in menus; pause menu in a game.	在主页打开快捷设置；在菜单中返回；在游戏内打开暂停菜单。
 Pause a game, or open quick settings on the shelf.	暂停游戏，或在书架打开快捷设置。
 Pause a game, or open quick settings on the shelf. Back pauses too.	暂停游戏，或在书架打开快捷设置。返回键也能暂停。
+Open quick settings on Home, or pause a game.	在主页打开快捷设置，或暂停游戏。
 Quick-save (R1) and quick-load (L1) in a game.	游戏内快速存档 (R1) 和快速读档 (L1)。
 Change brightness on the shelf and in a game.	在书架和游戏内调节屏幕亮度。
 Search your games. Hold it for Recent games.	搜索游戏。长按打开最近游玩。
@@ -6842,7 +6854,7 @@ The console the game ran on, all around the game, with its name.	游戏原本的
 The game as big as it gets; the console's colours and name fill the edges.	游戏画面尽量放大，四周用主机的颜色和名字填满。
 Frames that look like your console	像你的主机一样的边框
 Options › Picture › Screen frame	选项 › 画面 › 屏幕边框
-Pick Console or Picture first under Screen frame.	在“屏幕边框”中选择“主机”或“画面优先”。
+Pick Console under Screen frame.	在“屏幕边框”中选择“主机”。
 Start with the standard look	以标准外观启动
 Switch from Easy to the Shelf look and start. Everything else stays as it is.	从简约切换到书架外观并启动。其他设置保持不变。
 Couldn't change the look: {s}	无法更改外观：{s}
@@ -6854,3 +6866,213 @@ SELECT now opens Search	SELECT 现在打开搜索
 Press SELECT on any shelf to find a game by name. Hold it for Recent games.	在任意货架上按 SELECT 可按名称查找游戏。长按打开最近游玩。
 SELECT on any shelf	在任意货架上按 SELECT
 Search your games, with a press or a hold.	短按或长按都可搜索游戏。
+# --- Bluetooth: Low latency per headphone
+Low latency	低延迟
+On: quicker sound for games. Off: best quality for music.	开：游戏声音更及时。关：音乐音质最佳。
+{s} now uses {s2}.	{s} 现在使用 {s2}。
+{s} already uses its quickest codec ({s2}).	{s} 已在使用最快的编解码器（{s2}）。
+{s} already uses {s2}.	{s} 已在使用 {s2}。
+Saved. It takes effect the next time {s} connects.	已保存。{s} 下次连接时生效。
+On uses the quickest codec your headphones have: aptX Low Latency, aptX or SBC. Off lets them use their best codec for music, such as LDAC or AAC. Your choice is kept for each device.	开启时使用耳机最快的编解码器：aptX Low Latency、aptX 或 SBC。关闭时使用最适合音乐的编解码器，例如 LDAC 或 AAC。每个设备的选择会单独保存。
+The sound did not switch. Disconnect the device, then connect it again.	未能切换声音。请断开设备，然后重新连接。
+Manual & notes	手册与笔记
+Notes	笔记
+Guide	攻略
+Read a manual, guide or write a note.	阅读说明书、攻略或写一条笔记。
+Manual, guide and your note.	说明书、攻略和你的笔记。
+Game manual and your note.	游戏说明书和你的笔记。
+Read the game manual or write a note.	阅读游戏说明书或写一条笔记。
+Game guide and your note.	游戏攻略和你的笔记。
+Read the game guide or write a note.	阅读游戏攻略或写一条笔记。
+Read or edit your game note.	阅读或编辑你的游戏笔记。
+That file is empty.	这个文件是空的。
+That guide is too large.	这份攻略文件太大了。
+That does not look like a text guide.	这看起来不像文本攻略文件。
+That file is not a PDF.	这个文件不是 PDF。
+This PDF cannot be read here.	这份 PDF 无法在这里阅读。
+This PDF has no scanned pages that can be shown here.	这份 PDF 中没有可在这里显示的扫描页面。
+Could not save the guide on the Pocket.	无法将攻略保存到 Pocket 上。
+Game note	游戏笔记
+Next guide	下一份攻略
+No note yet. Press A to write one.	还没有笔记。按 A 写一条。
+Write note	写笔记
+Edit note	编辑笔记
+Open on your phone	在手机上打开
+Scan to read the manual, upload a guide or type notes on your phone.	扫码即可在手机上阅读说明书、上传攻略或输入笔记。
+Add a guide	添加攻略
+Could not load that guide.	无法加载这份攻略。
+Drop a .txt, .md or scanned .pdf guide here to read it on your Pocket and phone.	选择 .txt、.md 或扫描版 .pdf 攻略，即可在 Pocket 和手机上阅读。
+Game table	游戏桌
+Guide uploaded	攻略已上传
+Last played	最近游玩
+Page {n} of {m}	第 {n} / {m} 页
+Save note	保存笔记
+Start a game on your Pocket to see its manual, guides and notes here.	在 Pocket 上启动游戏后，这里会显示它的说明书、攻略和笔记。
+Upload guide (.txt, .md, .pdf)	上传攻略 (.txt, .md, .pdf)
+Write a password, boss tip or next goal…	写下密码、Boss 攻略或下一个目标……
+Preparing the manual…	正在准备说明书…
+This manual is too large for the Pocket (max 16 MB).	这本说明书对 Pocket 来说太大了（最大 16 MB）。
+This guide is too large for the Pocket (max 1 MB).	这份攻略对 Pocket 来说太大了（最大 1 MB）。
+Could not read this guide.	无法读取这份攻略。
+Original (unpatched)	原版（未打补丁）
+Separate saves	独立存档
+IPS · Separate saves	IPS · 独立存档
+BPS · Separate saves	BPS · 独立存档
+UPS · Separate saves	UPS · 独立存档
+Patch: {s}	补丁：{s}
+Fan Edition	同人改版
+Use	使用
+Could not save the patch choice.	无法保存补丁选择。
+This file is damaged or not a valid patch.	此文件已损坏或不是有效的补丁。
+Checking patch…	正在检查补丁…
+Choose an .ips, .bps or .ups patch file.	请选择 .ips、.bps 或 .ups 补丁文件。
+Patch ready for {s}	{s} 的补丁已就绪
+Add a game first before uploading a patch.	请先添加游戏，再上传补丁。
+Choose a console	选择主机
+Choose a game	选择游戏
+Install patch	安装补丁
+Choose another game	选择其他游戏
+Matched game: {s} ({s2})	已匹配游戏：{s}（{s2}）
+Multiple matching games found. Pick one:	找到多个匹配的游戏，请选择一个：
+No matching ROM found by checksum. Pick its console and game below.	未按校验和找到匹配的 ROM。请在下方选择主机和游戏。
+Pick the console and game for this patch.	请为此补丁选择主机和游戏。
+Patches & fan translations	补丁与民间汉化
+Drop an .ips, .bps or .ups patch. BPS and UPS files match their game automatically by checksum. Each patch keeps its own saves and states.	拖入 .ips、.bps 或 .ups 补丁。BPS 和 UPS 会按校验和自动匹配对应游戏。每个补丁都会保留独立的存档和即时存档。
+Drop patch files here	将补丁文件拖到此处
+{s} didn't start on pocket-core. Games with soft patches stay on pocket-core so your patch saves stay separate. Check the patch or switch to Original on the game card.	{s} 无法在 pocket-core 上启动。带软补丁的游戏会保持在 pocket-core 运行，以将补丁存档分开。请检查补丁，或在游戏卡片上切换为原版。
+
+# ScreenScraper status card & Cabinet TV played-game option
+Played games on TV	已玩游戏的小电视画面
+For games you already played, show where you left off or the same Playing view as unplayed games.	对于已玩过的游戏，可显示上次停下的画面，或与未玩游戏相同的游玩视图。
+Where you left off	上次停下的位置
+ScreenScraper · Offline	ScreenScraper · 离线
+ScreenScraper · Off	ScreenScraper · 关闭
+Switched off.	已关闭。
+ScreenScraper · Paused	ScreenScraper · 已暂停
+Guest	访客
+ScreenScraper · Signed in as {s}	ScreenScraper · 已登录为 {s}
+ScreenScraper · Guest	ScreenScraper · 访客
+Ready to fetch real spines, labels and box art.	已准备好获取真实书脊、标签和封面。
+Found {n}	已找到 {n} 项
+Today: {n} of {m}	今日：{n}/{m}
+Copy saves from a separate saves folder next to your games. Originals stay untouched.	将独立存档文件夹中的存档复制到游戏旁边，原始文件保持不变。
+Copied 1 save. Originals stayed untouched.	已复制 1 个存档，原始文件保持不变。
+Copied {n} saves. Originals stayed untouched.	已复制 {n} 个存档，原始文件保持不变。
+Could not copy saves from the card. Check free space.	无法从存储卡复制存档，请检查剩余空间。
+All card saves are already next to your games.	存储卡上的所有存档均已在游戏旁边。
+No extra saves found on the card.	存储卡上未找到其他存档。
+Downloading	正在下载
+Download · {t}	下载 · {t}
+Downloading {t}	正在下载 {t}
+Download from RomM · {s}	从 RomM 下载 · {s}
+Download from RomM	从 RomM 下载
+Syncing with RomM…	正在与 RomM 同步…
+A save is waiting to go to RomM	有一个存档等待发送到 RomM
+Sync this game's save with RomM	与 RomM 同步此游戏的存档
+Already on this Pocket · {s}	已在这台 Pocket 上 · {s}
+Downloading from RomM · {s}	正在从 RomM 下载 · {s}
+Save sync isn't available for this game.	此游戏不支持存档同步。
+All games on this shelf are already on this Pocket.	此书架上的所有游戏都已在这台 Pocket 上。
+Free up space on this Pocket, then try again.	请先在这台 Pocket 上释放空间，然后再试。
+Games download into their console folders without starting.	游戏会下载到对应的主机文件夹中，不会直接启动。
+The download keeps going while you browse and pauses while you play.	浏览书架时下载会继续，玩游戏时会暂停。
+Stops after the current piece. Already downloaded games stay.	当前片段完成后停止。已下载的游戏会保留。
+Downloaded games stay on this Pocket and play offline.	已下载的游戏会保留在这台 Pocket 上，可离线游玩。
+Download game	下载游戏
+Download all games	下载全部游戏
+Keep browsing	继续浏览
+Stop download	停止下载
+Download complete	下载完成
+Download stopped	下载已停止
+Download finished	下载已结束
+Starting download	正在开始下载
+This file doesn't match RomM's game.	此文件与 RomM 上的游戏不匹配。
+Download this shelf	下载此书架
+A RomM download is running. Press A to view progress or stop it.	正在从 RomM 下载。按 A 查看进度或停止。
+Download every RomM game on this shelf without starting them.	下载此书架上的全部 RomM 游戏，不直接启动。
+Stopping download	正在停止下载
+RomM downloading	RomM 下载中
+RomM {n}%	RomM {n}%
+RomM {n} / {m}	RomM {n} / {m}
+Waiting in download queue. Press A to skip this game	正在排队下载。按 A 跳过此游戏
+Asking RomM. Press A to skip this game	正在询问 RomM。按 A 跳过此游戏
+{s} / {s2} · Press A to skip this game	{s} / {s2} · 按 A 跳过此游戏
+Asking RomM. Press A to stop	正在询问 RomM。按 A 停止
+{s} / {s2} · Press A to stop	{s} / {s2} · 按 A 停止
+Downloaded from RomM · {s}	已从 RomM 下载 · {s}
+Download stopped · {s}	下载已停止 · {s}
+Download paused for your game. It goes on after the game.	游戏期间下载已暂停，结束游戏后继续。
+RomM download goes on · {s}	继续从 RomM 下载 · {s}
+Couldn't download from RomM · {s}	无法从 RomM 下载 · {s}
+Download stopped.	下载已停止。
+Download stopped. 1 game downloaded.	下载已停止。已下载 1 款游戏。
+Download stopped. {n} games downloaded.	下载已停止。已下载 {n} 款游戏。
+1 game downloaded. {t}	已下载 1 款游戏。{t}
+{n} games downloaded. {t}	已下载 {n} 款游戏。{t}
+Downloaded {n} of {m} games. {k} failed.	已下载 {n} / {m} 款游戏，{k} 款失败。
+No games to download.	没有需要下载的游戏。
+Downloaded 1 game from RomM.	已从 RomM 下载 1 款游戏。
+Downloaded {n} games from RomM.	已从 RomM 下载 {n} 款游戏。
+1 game not on this Pocket · {s}	1 款游戏尚未在这台 Pocket 上 · {s}
+{n} games not on this Pocket · {s}	{n} 款游戏尚未在这台 Pocket 上 · {s}
+1 game is already here and will be skipped.	1 款游戏已在本地，将跳过。
+{n} games are already here and will be skipped.	{n} 款游戏已在本地，将跳过。
+Not enough free space: needs {s} more.	可用空间不足：还需 {s}。
+{s} free on this Pocket.	这台 Pocket 还有 {s} 可用空间。
+Synced: Continue sent to RomM	已同步：继续进度已发送到 RomM
+Synced: Continue from RomM	已同步：已从 RomM 获取继续进度
+Synced: save sent to RomM	已同步：存档已发送到 RomM
+Synced: save and Continue sent	已同步：存档和继续进度已发送
+Synced: save from RomM	已同步：已从 RomM 获取存档
+Synced: save and Continue from RomM	已同步：已从 RomM 获取存档和继续进度
+Synced: kept yours, RomM's is in Older saves	已同步：已保留你的存档，RomM 的存档在旧存档中
+Synced: kept yours, RomM's is in the backup folder	已同步：已保留你的存档，RomM 的存档在备份文件夹中
+Synced: took RomM's save, yours is in Older saves	已同步：已采用 RomM 的存档，你的存档在旧存档中
+Synced: took RomM's save, yours is in the backup folder	已同步：已采用 RomM 的存档，你的存档在备份文件夹中
+Your Continue is newer. RomM's save is in Older saves.	你的继续进度更新。RomM 的存档已保存在旧存档中。
+Your Continue is newer. RomM's save is in the backup folder.	你的继续进度更新。RomM 的存档已保存在备份文件夹中。
+Couldn't sync saves. Your save here stays as it is.	无法同步存档。本地存档保持不变。
+Can't sync while a game is running.	游戏运行时无法同步。
+Settings › Connections › Syncthing	设置 › 连接 › Syncthing
+Settings › Look › Cozy extras › Played games on TV	设置 › 外观 › 舒适细节 › 已玩游戏的小电视画面
+console deck and DS bottom screen below	在下方屏幕显示主机、卡带和 DS 下屏
+Shows your game's console, box and cartridge below the shelf, and both screens in DS games.	在书架下方显示游戏的主机、包装盒和卡带，玩 DS 游戏时同时使用上下双屏。
+choose what the cabinet TV shows for played games	选择书柜小电视为已玩游戏显示的画面
+Choose whether the cabinet TV shows where you left off or a gameplay preview.	选择书柜小电视显示你上次停下的画面，还是显示游戏画面预览。
+The lower screen stays dark.	下屏保持熄灭。
+Shows the game's console and cartridge below, and both DS screens.	在下方显示主机和卡带，并支持 DS 双屏游玩。
+Shows your saved screenshot on the cabinet TV.	在书柜小电视上显示你保存的截图。
+Shows gameplay previews on the cabinet TV, like unplayed games.	像未玩过的游戏一样，在书柜小电视上显示游戏预览画面。
+Game Table	游戏桌
+Read manuals, guides and notes in HOME › Manual & notes.	在 HOME › 手册与笔记中阅读手册、攻略和笔记。
+Pause menu (HOME) › Manual & notes	暂停菜单 (HOME) › 手册与笔记
+ROM hacks & patches	ROM 改版与补丁
+Switch .ips, .bps and .ups patches per game, with own saves.	按游戏切换 .ips、.bps 和 .ups 补丁，并独立保存存档。
+Game card › Details › Patch	游戏卡片 › 详情 › 补丁
+RomM shelf downloads & save sync	RomM 整架下载与存档同步
+Download a whole shelf quietly and sync saves per game.	后台下载整架游戏，并按单个游戏同步存档。
+Quick settings › Download this shelf, or Game card › Sync saves	快捷设置 › 下载此书架，或游戏卡片 › 同步存档
+Ten new console colours	十款全新主机配色
+New GBA SP, N64 and GameCube colours, plus SNES US art.	新增 GBA SP、N64 和 GameCube 配色，以及美版 SNES 外观。
+X on a console › Left / Right	在主机上按 X › 左 / 右
+Import saves from your card	从存储卡导入存档
+Copy saves/<system>/ folders next to your games in one press.	一键将 saves/<system>/ 中的存档复制到游戏旁。
+Sharper small screens & polished frames	更清晰的小屏显示与精致边框
+Cleaner Console frames, crisp text on 640x480 and smoother 2000s room walls.	更利落的主机边框、640x480 清晰字体与更柔和的 2000 年代墙面。
+12h 40m · 3 saves	12小时40分 · 3个存档
+CONTROLS & MAP	操作与地图
+Page 4 / 24	第 4 / 24 页
+Boss is weak to ice.	首领弱冰属性。
+Hidden key behind the	第3关瀑布后面
+waterfall in stage 3.	藏着一把钥匙。
+Read & type	在手机上读写
+on your phone	同步查看笔记
+Nintendo DS games play in WatermelonDS, which isn't installed. Get it from github.com/SapphireRhodonite/WatermelonDS (Releases), then start the game again.	Nintendo DS 游戏在 WatermelonDS 中运行，但它尚未安装。请从 github.com/SapphireRhodonite/WatermelonDS（Releases）获取后再重新启动游戏。
+Bright LCD texture and fine pixel grid, sharp at any scale.	明亮的 LCD 细腻质感与细密像素网格，任意缩放都清晰锐利。
+Bright LCD texture and fine pixel grid, in the GBA screen's colours.	明亮的 LCD 细腻质感与细密像素网格，并采用 GBA 屏幕色彩。
+Bright LCD micro-texture with a fine pixel grid, sharp at any scale.	明亮的 LCD 微纹理与细密像素网格，任意缩放都清晰锐利。
+SimpleTex, GBA colours	SimpleTex，GBA 色彩
+A bright matte LCD micro-texture with a fine pixel grid that keeps full brightness at any scale. It adds to the picture rather than taking away.	明亮的雾面 LCD 微纹理搭配细密像素网格，任意缩放下都保持完整亮度。它为画面增添质感而非削减细节。
+Bright Trinitron CRT look with adaptive scanlines, fine RGB grille and crisp glow.	明亮的 Trinitron 显像管效果，带自适应扫描线、细密 RGB 栅网和清透辉光。
+Bright flat CRT with adaptive scanlines, fine RGB aperture grille and subtle phosphor glow.	明亮纯平显像管，带自适应扫描线、细密 RGB 孔栅与柔和荧光粉微晕。
+A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertical RGB aperture grille and a subtle horizontal phosphor glow, mixed in linear light. It looks like a studio CRT monitor, not like the console's own pixels.	纯平 Sony Trinitron 显像管效果，将随亮度自适应的扫描线、细密纵向 RGB 孔栅与柔和横向荧光粉微晕在线性光下混合。观感近似演播室 CRT 监视器，而非主机原生像素。

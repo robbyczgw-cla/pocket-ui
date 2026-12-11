@@ -105,14 +105,14 @@ impl App {
             return Some(SettingsPage::Sync);
         }
         let Some(page) = self.sync.page.as_mut() else {
-            return Some(super::settings_back("Sync"));
+            return Some(super::settings_back("Syncthing"));
         };
         let action = page.press(b, CONFIRM, CANCEL);
         match action {
             Action::Nothing => {}
             Action::Close => {
                 self.sync.page = None;
-                return Some(super::settings_back("Sync"));
+                return Some(super::settings_back("Syncthing"));
             }
             Action::SetEnabled(on) => {
                 page.busy = Some(if on { "Turning Syncthing on" } else { "Turning Syncthing off" });
@@ -342,7 +342,7 @@ impl App {
         // Rows a little tighter than other pages' 54 px: nine of them leave room for the device ID and the web interface
         // (taller with Settings → Text size, where the list scrolls instead).
         let (pad, row, font) = (NU_PAD, pocket_ui::type_scale::row(49, 34), 34u32);
-        self.sheet_header(c, "Sync");
+        self.sheet_header(c, "Syncthing");
         let (top, right) = (pocket_ui::kit::header_bottom(c.h) + 12, c.w - pad);
         // The details under the list keep their room above the hints: with larger text (Settings → Text size) the
         // list shows fewer rows and scrolls, with a bar at the edge.

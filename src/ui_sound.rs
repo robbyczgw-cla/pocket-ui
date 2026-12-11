@@ -2397,7 +2397,7 @@ mod tests {
         assert_eq!(going_in(Game::of("psp", "game.rom"), FormFactor::of("psp")), Sound::DiscIn);
         assert_eq!(going_in(Game::of("psvita", "game.rom"), FormFactor::of("psvita")), Sound::CardIn);
         // Old computers' floppy disks and tapes, each into its drive or deck (0.9).
-        for (system, sound) in [("pc", Sound::FloppyIn), ("amiga", Sound::FloppyIn), ("atarist", Sound::FloppyIn), ("c64", Sound::Floppy525In), ("apple2", Sound::Floppy525In), ("zxspectrum", Sound::TapeIn)] {
+        for (system, sound) in [("pc", Sound::FloppyIn), ("amiga", Sound::FloppyIn), ("atarist", Sound::FloppyIn), ("c64", Sound::Floppy525In), ("apple2", Sound::Floppy525In), ("pc-9800", Sound::Floppy525In), ("zxspectrum", Sound::TapeIn)] {
             assert_eq!(going_in(Game::of(system, "game.zip"), FormFactor::of(system)), sound, "{system}");
         }
     }

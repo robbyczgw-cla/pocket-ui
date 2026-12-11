@@ -315,8 +315,8 @@ mod tests {
         let arm = &arms[arms.find("(Err(e)").expect("the Err arm")..];
         assert!(arm[..arm.find(')').unwrap() + 30].contains("said(e"), "the pause menu's errors: {}", &arm[..80]);
         // Load on an empty slot never reads the missing file: refused with the slot's line, its button grey.
-        assert!(PLAYER.contains("2 => match pocket_ui::slots::load_refusal(&self.filled_slots, self.slot)"), "Load asks first");
-        assert!(PLAYER.contains("grey: [pocket_ui::slots::load_refusal(&self.filled_slots, self.slot).is_some()"), "Load is grey");
+        assert!(PLAYER.contains("2 => match pocket_ui::slots::load_refusal(&self.filled_slots, self.load_place())"), "Load asks first");
+        assert!(PLAYER.contains("grey: [pocket_ui::slots::load_refusal(&self.filled_slots, load_place).is_some()"), "Load is grey");
         let start = &PLAYER[PLAYER.find("match Player::new(").unwrap()..];
         let start = &start[start.find("Err(e) =>").expect("the start's error")..];
         assert!(start.lines().next().unwrap().contains("said(e"), "the start dialog: {}", start.lines().next().unwrap());

@@ -44,6 +44,8 @@ device, Pixel Path, Screen frames and "Continue your last game" start Off.
 | **Big text** | As it is | As it is | Settings → Look → [Text size](settings.md#text-size) and Settings → Look → [Motion](settings.md#motion) ([Big text](big-text.md#big-text)): On sets Large text + Reduced motion (and adds [Zoom](big-text.md#zoom) to the pause menu); Off restores Normal text + Full motion |
 | **Text size** | As it is | As it is | Settings → Look → [Text size](settings.md#text-size): Normal or Large (the first start asks it on its welcome) |
 | **Seasons in your room** | As it is | As it is | Settings → Look → [Seasons](settings.md#seasons): Off, Lights only or On |
+| **Lower screen** | As it is | As it is | Settings → Screen & sound → [Lower screen](android-mvp.md#two-screens) (dual-screen handhelds only): Off or Game info |
+| **Played games on TV** | As it is | As it is | Settings → Look → Cozy extras → [Played games on TV](settings.md#cozy-extras): Where you left off or Playing |
 | **Retro** | As it is | As it is | Settings → Look → [Style](theme.md#style) → Retro (Off returns to Barlow). |
 | **Menu sounds** | As it is | As it is | Settings → Screen & sound → Menu sounds |
 | **Haptics** | As it is | As it is | Settings → Controls → Haptics |
@@ -61,15 +63,20 @@ device, Pixel Path, Screen frames and "Continue your last game" start Off.
 | **Shelves by series** | As it is | As it is | Settings → Look → Layout → Order ([Shelves by series](playing.md#shelves-by-series)): On sets By series, Off By console. After updating to 0.8.0 the card starts on Off: A keeps the order, On then A turns it on |
 
 Info-only cards that follow: **80s, 90s and 2000s rooms**, **Search and the letter jump**, **Console credits**, **Players**, **Run-ahead**, **Runs on**,
-**RetroAchievements**, **Sync**, **Tailscale**, **Tools**, **Cozy extras** (real cases, memory cards, stickers and other
+**RetroAchievements**, **Syncthing**, **Tailscale**, **Tools**, **Cozy extras** (real cases, memory cards, stickers and other
 cozy touches, each toggled individually in Settings → Look → [Cozy extras](settings.md#cozy-extras)), **Performance & fan**,
 **Settings at once** (START jumps straight into settings rows with L1/R1 switching categories; see
-[Open Settings](settings.md#open-settings)), **Your year on pocket-ui** ([Curator](curator.md#your-year-on-pocket-ui)), **The TV fits
-your console**, **Search from the top shelf**, **Game Boy Advance runs lighter** (where Game Boy Advance starts on
+[Open Settings](settings.md#open-settings)), **Your year on pocket-ui** ([Curator](curator.md#your-year-on-pocket-ui)),
+**The TV fits your console**, **Search from the top shelf**, **Game Boy Advance runs lighter** (where Game Boy Advance starts on
 [armGBA](systems.md#armgba): the TrimUI Brick and Smart Pro, Android), **Old computer games start on disk**
 ([Playing](playing.md#cozy-launch-animations)), **Frames that look like your console**
 ([Screen frame](options-screen.md#screen-frame)) and **SELECT now opens Search** (hold SELECT for Recent games; see
-[Finding a game](playing.md#finding-a-game)).
+[Finding a game](playing.md#finding-a-game)), plus **Game Table** ([Manual & notes](pause-menu.md#the-pause-menu-home)),
+**ROM hacks & patches** ([Patches](patches-msu1.md#way-1-soft-patch-on-your-pocket-recommended)),
+**RomM shelf downloads & save sync** ([RomM](romm.md#playing-a-romm-game)),
+**Ten new console colours** ([Console colours](settings.md#console-colours)),
+**Import saves from your card** ([Moving your saves](bring-your-games.md#moving-your-saves)) and
+**Sharper small screens & polished frames** ([Screen frame](options-screen.md#screen-frame)).
 
 **Real box pictures** and **Shelves by series** are not among first start's "Choose for yourself" cards: first start
 already asks for them on its own steps (ScreenScraper under Box art, Order on the look step).
@@ -88,14 +95,14 @@ It has at most three pages, and leaves out a page with nothing on it:
 
 1. **The new choice, large**: its picture (where the screen has room for it), its values as pills and one line on what
    the chosen value does. Where the picture shows the feature switched on while it is still off, it says **Preview: On**,
-   so you see what you would get. In 0.9.0 this is **Seasons in your room**
-   (Off, Lights only or On) in the Cabinet layout, where its picture is your own shelf with the choice; in the other
-   layouts the tour leaves it out (you find it in Settings → Look → Seasons), and Text size comes first.
-2. **More choices**: up to two more as rows, each with a small picture (Up/Down picks the row), for example **Text size**
-   (Normal or Large), with the two sizes side by side.
+   so you see what you would get. In 0.10.0 this is **Lower screen** (Off or Game info) on dual-screen handhelds, or
+   **Played games on TV** (Where you left off or Playing) on single-screen handhelds.
+2. **More choices**: up to two more as rows, each with a small picture (Up/Down picks the row). On dual-screen handhelds
+   in 0.10.0, **Played games on TV** appears here under **Lower screen**; on single-screen handhelds this page is skipped.
 3. **Also new**: up to six entries for what has nothing to switch, each the new thing's name with one short line on what
-   it does (in 0.9.0 for example **The TV fits your console**, **Search from the top shelf** and **A softer lamp light**).
-   Where Large text leaves too little room, it shows the names alone.
+   it does (in 0.10.0: **Game Table**, **ROM hacks & patches**, **RomM shelf downloads & save sync**, **Ten new console
+   colours**, **Import saves from your card** and **Sharper small screens & polished frames** on pocket-ui OS, or the
+   four entries that apply on Android). Where Large text leaves too little room, it shows the names alone.
 
 **Real box pictures** (ScreenScraper) is never switched on from the tour: it is a line there, and you switch it on under
 Settings → Games → Box art & downloads → [ScreenScraper](extras.md#screenscraper), where it says what it sends.

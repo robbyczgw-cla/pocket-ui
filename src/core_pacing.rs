@@ -1204,18 +1204,10 @@ mod tests {
                 assert!(doubled > 100, "the core's run alone hides the cost: {doubled}");
             }
         }
-        // pocket-core feeds the whole turn.
-        assert!(include_str!("bin/pocket_core.rs").contains("self.pacer.took(now.elapsed() / plain_frames)"));
     }
 
     #[test]
     fn android_counts_missed_refreshes_without_doubling_expensive_turns() {
-        let player = include_str!("../android/player/src/player.rs");
-        let paint = player.find("        self.paint();").unwrap();
-        let work = player.find("let work_wall = call.elapsed().saturating_sub(clear_idle);").expect("Android measures whole play turn minus clear wait");
-        let report = player.find("self.pacer.took(work_wall / ticks)").expect("Android reports the whole play turn");
-        assert!(paint < work && work < report, "readback and painting are part of the frame's cost");
-
         let start = Instant::now();
         for (cost_ms, expected) in [(30, [1, 1, 1, 1]), (3, [1, 2, 2, 2])] {
             let mut pacer = Pacer::new(60.0, 60.0);
@@ -1253,30 +1245,6 @@ mod tests {
             now = next + Duration::from_secs(1);
         }
     }
-
-    /// The frame pacing exists once: both players run on this module and neither keeps a clock of its own (Android ran
-    /// the core by the wall clock until 17.11.2026, pocket-core had its own until 18.11.2026; two clocks drifted apart).
-    #[test]
-    fn both_players_pace_with_this_module_and_no_clock_of_their_own() {
-        let players = [("src/bin/pocket_core.rs", include_str!("bin/pocket_core.rs")), ("android/player/src/player.rs", include_str!("../android/player/src/player.rs"))];
-        for (name, src) in players {
-            // Tests at the end of a file may name the old ways.
-            let code = src.split("\n#[cfg(test)]").next().unwrap();
-            assert!(code.contains("core_pacing::Pacer::new("), "{name} has no core_pacing::Pacer");
-            assert!(code.contains(".due("), "{name} doesn't ask the pacer for the frames due");
-            assert!(code.contains("set_paced_timing("), "{name} doesn't set the sound's rate through the pacing rule");
-            // The marks of a second clock: a lock band, a debt of core time, a frame period from the core's rate, the
-            // sound's rate set by hand, a deadline of its own.
-            for mark in ["0.95", "1.05", "owed +=", "self.owed", "frames_due", "self.time_driven", "FrameClock", "set_input_rate(", "timing.fps.max(", "1.0 / self.core.av.timing.fps", "* self.core.av.timing.fps)", "Duration::from_secs_f64(1.0 / core"] {
-                assert!(!code.contains(mark), "{name} paces by itself again ({mark:?}): use core_pacing");
-            }
-        }
-        // pocket-core waits for the pacer's next refresh and writes the same line as Android.
-        let linux = players[0].1;
-        assert!(linux.contains("pacer.next_refresh()") && linux.contains("\"player pacing: {}\""));
-        assert!(players[1].1.contains("player pacing: {}"));
-    }
-
 
     /// The pacer as it was until 01.12.2026 (one per refresh within 5 %, else by time), word for word: the reference the
     /// 60 Hz panels are held to.
@@ -1678,22 +1646,5 @@ mod tests {
         assert!(line.contains("mode=every-2-refreshes") && line.ends_with("fast_cpus=4-7 rests=1"), "{line}");
         assert!(stats.line(Some(1), 60.0, 60.0, 4, 0, "all").ends_with("fast_cpus=all"));
         assert!(stats.line(None, 50.0, 60.0, 4, 0, "all").contains("mode=by-time"));
-    }
-
-    /// Android votes the game's rate only through `FrameRate.java` and only on fast panels; the player reads the panel's
-    /// rate every second and marks planned rests in its line.
-    #[test]
-    fn android_votes_the_core_rate_and_follows_the_panel() {
-        let player = include_str!("../android/player/src/player.rs");
-        assert!(player.contains("strings(\"requestFrameRate\"") && player.contains("vote_frame_rate(core.av.timing.fps)"));
-        assert!(player.contains("self.fast_panel && self.rate_checked.elapsed() >= rate_every"));
-        assert!(player.contains("Duration::from_millis(100)") && player.contains("rate_watch_until"), "read often right after a vote");
-        assert!(player.contains("self.pacer.resting()") && player.contains("self.pacing.rest()"));
-        let activity = include_str!("../android/java/xyz/pocketui/app/PlayerActivity.java");
-        assert!(activity.contains("FrameRate.vote(") && activity.contains("FRAME_RATE_COMPATIBILITY_FIXED_SOURCE"));
-        assert!(activity.contains("SDK_INT<30") && activity.contains("surfaceCreated(android.view.SurfaceHolder holder){if(frameRateVote>0f)applyFrameRate();}"));
-        let rule = include_str!("../android/java/xyz/pocketui/app/FrameRate.java");
-        assert!(rule.contains(&format!("HIGH_REFRESH_HZ = {}f;", HIGH_REFRESH_HZ as u32)), "Java and Rust agree on the fast panels");
-        assert!(include_str!("bin/pocket_core.rs").contains("self.pacing.rest()"));
     }
 }

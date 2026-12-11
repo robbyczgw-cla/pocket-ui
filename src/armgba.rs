@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 
 pub const CORE: &str = "armgba";
 pub const LABEL: &str = "armGBA";
+/// Optional dual-screen Game Boy Advance core (`kyannon/gba-ds`): keeps its own moments in `.cores/gba_ds/`.
+pub const GBA_DS_CORE: &str = "gba_ds";
+pub const GBA_DS_LABEL: &str = "GBA DS";
 /// Android's Plays with / Runs on choice for armGBA (`play_route::own_choice`): launcher.json's `plays_with` and
 /// `plays_with_game` hold it where they hold an app's package, as DS's "own:dsperate".
 pub const OWN_CHOICE: &str = "own:armgba";
@@ -97,30 +100,34 @@ pub fn pocket_cores(system: &str, cores: &'static [&'static str]) -> &'static [&
     if offered(system) { with_armgba(cores) } else { cores }
 }
 
-/// The start of armGBA's files of a game: `<states>/<system>/.cores/armgba/<stem>`. The other cores keep `legacy`
-/// (`<states>/<system>/<stem>`), which armGBA never writes.
+/// The start of an isolated Game Boy core's files (`armgba`, `gba_ds`): `<states>/<system>/.cores/<core>/<stem>`.
+/// The other cores keep `legacy` (`<states>/<system>/<stem>`), which isolated cores never write.
 pub fn state_base(legacy: &Path, core: &str) -> PathBuf {
-    if core != CORE {
+    if !matches!(core, CORE | GBA_DS_CORE) {
         return legacy.to_path_buf();
     }
-    legacy.parent().unwrap_or(Path::new("")).join(".cores").join(CORE).join(legacy.file_name().unwrap_or_default())
+    legacy.parent().unwrap_or(Path::new("")).join(".cores").join(core).join(legacy.file_name().unwrap_or_default())
 }
 
-/// The other cores' start of a game's files, from armGBA's (`state_base`); None for a base that isn't armGBA's.
+/// The other cores' start of a game's files, from an isolated core's (`state_base`); None for a shared base.
 pub fn legacy_from(current: &Path) -> Option<PathBuf> {
     let namespace = current.parent()?;
-    if namespace.file_name()? != CORE || namespace.parent()?.file_name()? != ".cores" {
+    let ns_name = namespace.file_name()?.to_str()?;
+    if !matches!(ns_name, CORE | GBA_DS_CORE) || namespace.parent()?.file_name()? != ".cores" {
         return None;
     }
     Some(namespace.parent()?.parent()?.join(current.file_name()?))
 }
 
-/// Every base a game's moments may be in on this console: the shared one and armGBA's. For lists that count or move
-/// a game's moments (Game info, Restore a save, the switcher's pictures): none of them may miss armGBA's.
+/// Every base a game's moments may be in on this console: the shared one, armGBA's, and (for GBA) GBA DS's. For lists
+/// that count or move a game's moments (Game info, Restore a save, the switcher's pictures): none of them may miss one.
 pub fn bases(system: &str, legacy: &Path) -> Vec<PathBuf> {
     let mut v = vec![legacy.to_path_buf()];
     if is_system(system) {
         v.push(state_base(legacy, CORE));
+    }
+    if matches!(system, "gba" | "gbah" | "gbav") {
+        v.push(state_base(legacy, GBA_DS_CORE));
     }
     v
 }
@@ -215,32 +222,54 @@ pub const NOTE: &str = "Your other saved moments of this game are for another em
 /// [`NOTE_NAMED`] or [`NOTE`] for a start of `core` whose files begin at `current`; None when this start has a moment of
 /// its own to continue, or the other namespace has nothing.
 pub fn note_for(current: &Path, core: &str) -> Option<String> {
-    // Linux keeps a console's moments in its own folder: the folder of `current` names the console (an armGBA start
-    // finds the others from its own folder, the console isn't asked).
-    let system = if core == CORE { "" } else { current.parent()?.file_name()?.to_str()? };
+    // Linux keeps a console's moments in its own folder: the folder of `current` (or its legacy base for isolated
+    // cores) names the console.
+    let system_base = if matches!(core, CORE | GBA_DS_CORE) {
+        legacy_from(current)?
+    } else {
+        current.to_path_buf()
+    };
+    let system = system_base.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("");
     note_for_system(system, current, core)
 }
 
 /// [`note_for`] where the folder of `current` doesn't name the console: Android keeps a game's moments under its key
 /// (`frozen_phone::base`), so its player hands the console in.
 pub fn note_for_system(system: &str, current: &Path, core: &str) -> Option<String> {
-    let other = if core == CORE {
+    let isolated = matches!(core, CORE | GBA_DS_CORE);
+    let legacy = if isolated {
         legacy_from(current)?
     } else {
         // Only on its consoles.
         if !is_system(system) {
             return None;
         }
-        state_base(current, CORE)
+        current.to_path_buf()
     };
     let own = crate::slots::auto_candidates(&crate::slots::auto_path(current), true).iter().any(|p| p.is_file());
-    if own || !has_moments(&other) {
+    if own {
         return None;
     }
-    let maker = if core == CORE {
-        crate::frozen_phone::read_mark(&other).filter(|m| m.emulator == crate::frozen_phone::EMULATOR && m.core != CORE).map(|m| core_label(&m.core))
+    let mut candidates: Vec<(PathBuf, Option<&'static str>)> = Vec::new();
+    if isolated {
+        candidates.push((legacy.clone(), None));
+        if core == GBA_DS_CORE {
+            candidates.push((state_base(&legacy, CORE), Some(LABEL)));
+        } else if matches!(system, "gba" | "gbah" | "gbav") {
+            candidates.push((state_base(&legacy, GBA_DS_CORE), Some(GBA_DS_LABEL)));
+        }
     } else {
-        Some(LABEL.to_string())
+        candidates.push((state_base(&legacy, CORE), Some(LABEL)));
+        if matches!(system, "gba" | "gbah" | "gbav") {
+            candidates.push((state_base(&legacy, GBA_DS_CORE), Some(GBA_DS_LABEL)));
+        }
+    }
+    let (other, fixed_label) = candidates.into_iter().find(|(p, _)| has_moments(p))?;
+    let maker = match fixed_label {
+        Some(name) => Some(name.to_string()),
+        None => crate::frozen_phone::read_mark(&other)
+            .filter(|m| m.emulator == crate::frozen_phone::EMULATOR && m.core != core)
+            .map(|m| core_label(&m.core)),
     };
     Some(match maker {
         Some(name) => NOTE_NAMED.replace("{s}", &name),
@@ -260,6 +289,7 @@ fn core_label(core: &str) -> String {
         "mgba" => "mGBA",
         "gambatte" => "Gambatte",
         "gpsp" => "gpSP",
+        GBA_DS_CORE => GBA_DS_LABEL,
         other => other,
     }
     .to_string()
@@ -272,17 +302,18 @@ pub fn retain_mark(system: &str, current: &Path, core: &str, mark: &crate::froze
     if !is_system(system) || mark.emulator != crate::frozen_phone::EMULATOR || mark.core == core {
         return;
     }
-    let base = if mark.core == CORE {
-        state_base(current, CORE)
-    } else if core == CORE {
+    let legacy = if matches!(core, CORE | GBA_DS_CORE) {
         match legacy_from(current) {
             Some(b) => b,
             None => return,
         }
     } else {
-        // Two cores of the shared namespace (gpSP and mGBA): that one mark is the namespace's already.
-        return;
+        current.to_path_buf()
     };
+    let base = state_base(&legacy, &mark.core);
+    if base == current {
+        return;
+    }
     if crate::frozen_phone::read_mark(&base).is_none() && has_moments(&base) {
         crate::frozen_phone::write_mark(&base, mark);
     }
@@ -319,6 +350,28 @@ mod tests {
         assert_eq!(legacy_from(legacy), None);
         assert_eq!(bases("gbc", Path::new("/s/gbc/Zelda")), [PathBuf::from("/s/gbc/Zelda"), PathBuf::from("/s/gbc/.cores/armgba/Zelda")]);
         assert_eq!(bases("snes", Path::new("/s/snes/Mario")).len(), 1);
+    }
+
+    #[test]
+    fn gba_ds_moments_keep_their_own_namespace_and_never_collide_with_mgba_or_armgba() {
+        let d = crate::testutil::TestDir::new("gba-ds-namespace");
+        let legacy = d.join("gba/Metroid Fusion");
+        let arm = state_base(&legacy, CORE);
+        let gds = state_base(&legacy, GBA_DS_CORE);
+        assert_eq!(gds, d.join("gba/.cores/gba_ds/Metroid Fusion"));
+        assert_ne!(gds, arm);
+        assert_ne!(gds, legacy);
+        assert_eq!(legacy_from(&gds).as_deref(), Some(legacy.as_path()));
+        assert_eq!(bases("gba", &legacy), [legacy.clone(), arm.clone(), gds.clone()]);
+        std::fs::create_dir_all(gds.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(arm.parent().unwrap()).unwrap();
+        std::fs::write(crate::slots::auto_path(&arm), b"armgba moment").unwrap();
+        assert_eq!(note_for(&gds, GBA_DS_CORE), Some(NOTE_NAMED.replace("{s}", "armGBA")));
+        std::fs::write(crate::slots::auto_path(&gds), b"gba_ds moment").unwrap();
+        assert_eq!(note_for(&gds, GBA_DS_CORE), None);
+        std::fs::remove_file(crate::slots::auto_path(&arm)).unwrap();
+        assert_eq!(note_for(&arm, CORE), Some(NOTE_NAMED.replace("{s}", "GBA DS")));
+        assert_eq!(note_for(&legacy, "mgba"), Some(NOTE_NAMED.replace("{s}", "GBA DS")));
     }
 
     #[test]
@@ -481,7 +534,7 @@ mod tests {
         assert_eq!(own_base, state_base(&gpsp_base, CORE));
         std::fs::create_dir_all(own_base.parent().unwrap()).unwrap();
         let game = |core: &str, mark: &crate::frozen::Mark| crate::frozen::Game {
-            system: "gba".into(), path: rom.clone(), emulator: "pocket-core".into(), core: core.into(), mark: Some(mark.clone()),
+            system: "gba".into(), path: rom.clone(), emulator: "pocket-core".into(), core: core.into(), mark: Some(mark.clone()), patches: Vec::new(),
         };
         let frozen = |g: &crate::frozen::Game| crate::frozen::is_frozen(g, &crate::frozen::resume_files(g));
         // gpSP played last (a moment from before armGBA: no mark beside it).

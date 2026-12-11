@@ -26,7 +26,8 @@ setup:wifi-save-failed
 setup:wifi-portal-signin=hotel
 setup:wifi-portal-signin=email:ddddd
 settings
-settings:0:2
+settings:0:1
+settings:0:3
 settings:1:2
 settings:2:2
 settings:3:1
@@ -34,10 +35,11 @@ settings:4:3
 settings:4:4
 settings:5:6
 settings:6:2
-settings:6:8
+settings:6:6
+settings:6:9
 settings:7:2
 settings:advanced:2
-settings:advanced:11
+settings:advanced:6
 buttons:1
 about:device=flip2
 sys:quick

@@ -543,7 +543,7 @@
    "result": "assets/systems/sg-1000.png"
   },
   "pd_snes": {
-   "system": "snes",
+   "system": "snes-us",
    "endpoint": "image-to-pixelart",
    "seed": null,
    "text_guidance_scale": 8.0,
@@ -556,7 +556,7 @@
     133
    ],
    "source": "Wikimedia Commons File:SNES-Mod1-Console-Set.jpg (https://commons.wikimedia.org/wiki/File:SNES-Mod1-Console-Set.jpg), 1280 px thumbnail",
-   "result": "assets/systems/snes.png"
+   "result": "assets/systems/snes-us.png"
   },
   "pd_vectrex": {
    "system": "vectrex",
@@ -1026,6 +1026,60 @@
    "source": "Wikimedia Commons File:Sega_astro_city_candy_cab.jpg (https://commons.wikimedia.org/wiki/File:Sega_astro_city_candy_cab.jpg), The real dog god, public domain (PD-self); cut from its room, lettering, brand plate, panel print, screen reflection and a cable painted over on the photo first",
    "result": "assets/systems/arcade.png (162x252 after the cut-out)",
    "credits": 8
+  },
+  "pd_snes_region": {
+   "system": "snes",
+   "endpoint": "image-to-pixelart",
+   "api": "v2, 2026-12-09",
+   "seed": 2,
+   "text_guidance_scale": 8.0,
+   "input_size": [
+    1280,
+    607
+   ],
+   "output_size": [
+    256,
+    121
+   ],
+   "source": "Wikimedia Commons File:Nintendo-Super-Famicom-Set-FL.jpg (https://commons.wikimedia.org/wiki/File:Nintendo-Super-Famicom-Set-FL.jpg), Evan-Amos, public domain, 1280 px thumbnail; brand lettering painted over with the plastic round it first",
+   "result": "assets/systems/snes.png (238x103 after the cut-out)",
+   "candidates": "seeds 1 to 4, one generation each; the others not used"
+  },
+  "pd_famicom_region": {
+   "system": "famicom",
+   "endpoint": "image-to-pixelart",
+   "api": "v2, 2026-12-09",
+   "seed": 1,
+   "text_guidance_scale": 8.0,
+   "input_size": [
+    1280,
+    619
+   ],
+   "output_size": [
+    256,
+    124
+   ],
+   "source": "Wikimedia Commons File:Nintendo-Famicom-Console-Set-FL.jpg (https://commons.wikimedia.org/wiki/File:Nintendo-Famicom-Console-Set-FL.jpg), Evan-Amos, public domain, 1280 px thumbnail; brand lettering painted over with the plastic round it first",
+   "result": "assets/systems/famicom.png (244x108 after the cut-out)",
+   "candidates": "seeds 1 to 4, one generation each; the others not used"
+  },
+  "pd_tg16_region": {
+   "system": "tg16",
+   "endpoint": "image-to-pixelart",
+   "api": "v2, 2026-12-09",
+   "seed": 3,
+   "text_guidance_scale": 8.0,
+   "input_size": [
+    1280,
+    827
+   ],
+   "output_size": [
+    256,
+    165
+   ],
+   "source": "Wikimedia Commons File:TurboGrafx16-Console-Set.jpg (https://commons.wikimedia.org/wiki/File:TurboGrafx16-Console-Set.jpg), Evan-Amos, public domain, 1280 px thumbnail; brand lettering painted over with the plastic round it first",
+   "result": "assets/systems/tg16.png (245x150 after the cut-out and the rim)",
+   "candidates": "seeds 1 to 4, one generation each; the others not used"
   }
  }
 }

@@ -27,7 +27,9 @@
 //! called "Pokemon Emerald (USA)" here and "Emerald" there shares its save, and two different games with one name
 //! never mix. A save new here lands under this device's name for the game ([`target`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{json, Value};

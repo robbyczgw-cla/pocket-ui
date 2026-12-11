@@ -21,8 +21,8 @@ CMake and Ninja. On the Apple Silicon build host, from the checkout root:
 ```sh
 scripts/android/build-apk.sh
 scripts/android/start-emulator.sh >android/build/emulator.log 2>&1 &
-# Wait for emulator-5580: sys.boot_completed=1.
-python3 scripts/android/player-smoke.py "$HOME/Library/Android/sdk/platform-tools/adb" emulator-5580 android/build/evidence/player
+# Wait for emulator-5590: sys.boot_completed=1.
+python3 scripts/android/player-smoke.py "$HOME/Library/Android/sdk/platform-tools/adb" emulator-5590 android/build/evidence/player
 ```
 
 `build-cores.sh` fetches immutable source revisions, builds ARM64 API 26 and emits (with `ANDROID_RELEASE_SOURCES=1`) the corresponding-source archive,
@@ -43,7 +43,7 @@ Do not delete this identity. The APK is non-debuggable, version 0.2.0-android.1 
 
 Only isolated emulator serials with `ro.kernel.qemu=1` are accepted by smoke scripts. AVD name, port, display width,
 height and density can be set through `ANDROID_AVD_NAME`, `ANDROID_EMULATOR_PORT`, `ANDROID_DISPLAY_WIDTH`,
-`ANDROID_DISPLAY_HEIGHT`, `ANDROID_DISPLAY_DENSITY`. Defaults retain the dedicated 1280×720 / 240-dpi AVD on 5580.
+`ANDROID_DISPLAY_HEIGHT`, `ANDROID_DISPLAY_DENSITY`. Defaults retain the dedicated 1280×720 / 240-dpi AVD on 5590. The script refuses a port that an emulator or anything else already uses (`adb devices`, the port and the one after it).
 For the X300-sized test, use a separate name/port, 1216×2640 and 480 dpi (assumed test density); rotate it with Android
 settings and record both orientations. `-no-audio` keeps the host silent. Stop only your own emulator.
 
@@ -74,7 +74,7 @@ PSP has four face buttons and shoulders. N64 adds Z/C controls and maps touch ar
 DS playfield touches reach the core pointer interface. Pause/resume restores the Activity EGL context.
 Only quick starts are required for this development milestone:
 
-`ANDROID_CORE_CASES=psp,nds,n64 python3 scripts/android/core-smoke.py "$ANDROID_HOME/platform-tools/adb" emulator-5580 android/build/quick-heavy`
+`ANDROID_CORE_CASES=psp,nds,n64 python3 scripts/android/core-smoke.py "$ANDROID_HOME/platform-tools/adb" emulator-5590 android/build/quick-heavy`
 
 The script downloads author-hosted homebrew fixtures by pinned checksum and captures one playing/menu
 pair per core. It does not produce release bundles or PCM evidence. See CORE-LICENCES.md for the remaining

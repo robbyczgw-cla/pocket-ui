@@ -172,7 +172,7 @@ On an R36S, R36XX or similar 640×480 handheld, you can run pocket-ui in two way
 | **Wi-Fi & clock** | Clock in pocket-ui. A genuine R36S has no built-in Wi-Fi and needs a USB adapter for online features. | Set Wi-Fi, clock and Bluetooth in dArkOS. When dArkOS is online, pocket-ui uses that Wi-Fi connection. |
 | **Updates** | Single update zip on your games card ([Updates](updates.md)); Wi-Fi updates need a USB adapter on a genuine R36S. | Own update channel when dArkOS is online, or a single update zip on `EASYROMS` ([Updates](updates.md)). |
 | **Going back** | Power off and put your old card back in TF1. | Choose **Back to EmulationStation** anytime, or delete the port folder from `ports`. |
-| **Boards & clones** | Beta for genuine R36S units; the R36XX uses the same card. Other clones aren't covered. Newer screens need a panel file, picked automatically from your original card in TF2 or copied by hand from the [panel table](other-handhelds.md#r36s-beta). | dArkOS handles its own hardware: runs on 640×480 R36S, R36XX, R36H and clones already running dArkOS (720×720 Plus, Max and Ultra models aren't supported). |
+| **Boards & clones** | Beta for genuine R36S units; the R36XX uses the same card. Other clones aren't covered. Newer screens need a panel file, picked automatically from your original card in TF2 or copied by hand from the [panel table](other-handhelds.md#r36s-beta). | dArkOS handles its own hardware: runs on 640×480 R36S, R36XX, R36H and clones already running dArkOS. The 720×720 Plus, Max and Ultra models run it as a beta, not yet tested on one. |
 
 Want the full pocket-ui? Use [the card](https://pocketui.xyz/install.html#r36s). Want to keep your dArkOS setup and just try it? Use [the beta from Ports](https://pocketui.xyz/install.html#darkos).
 
@@ -193,9 +193,9 @@ Use a backup on your computer to copy your games and saves over. Access to inter
 | Way | Good for | Not for |
 |---|---|---|
 | **File sharing** (Settings → Games → Add games, X) | Everything under `roms`: games, `.srm`, `.sav`, `.rtc` next to a game, PS2 memory cards in `roms/ps2`, `bios`, `savestates`, `ports`, `PortMaster` | needs the handheld on Wi-Fi |
-| **Remote access (SSH)** (Settings → System → Advanced) | Everything, also outside `roms` | needs a computer that can log in over the network |
+| **Remote access (SSH)** (Settings → Connections) | Everything, also outside `roms` | needs a computer that can log in over the network |
 | **SD card in a computer** | Everything, but STORAGE uses Linux's ext4, which Windows and macOS cannot write | Windows and macOS without extra software |
-| **Sync** (Syncthing) | Keeping saves in step with a computer or another handheld, after the first copy ([Sync](sync.md)) | a first copy out of Android's storage: copy to your computer first |
+| **Syncthing** | Keeping saves in step with a computer or another handheld, after the first copy ([Syncthing](sync.md)) | a first copy out of Android's storage: copy to your computer first |
 | **Web companion** | Games, BIOS and PortMaster files, and a game's saves from its page | needs the handheld on Wi-Fi |
 
 Copy the games first and start each one once, so the folders exist. Use the folder names of ROCKNIX, not your

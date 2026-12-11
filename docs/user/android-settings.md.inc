@@ -7,13 +7,12 @@ Press **START** on the shelf to open Settings on **Look**. Use **L1** and **R1**
 
 | Category | What is inside |
 |---|---|
-| Connections | Sync saves directly between your handhelds with no computer needed. |
 | Look | Layout (Shelf, Easy, Split or Cabinet), appearance, colours (80s, 90s and 2000s also furnish the room behind Shelf and Cabinet), style, text size, motion, game start animation, cozy extras (including Lived-in shelf and Trophies) and Seasons. |
-| Screen & sound | Brightness and volume (matching quick settings), menu sounds, case sounds and mono audio. |
+| Screen & sound | Brightness and volume (matching quick settings), menu sounds, case sounds and mono audio. On a handheld with two screens also Lower screen: the selected game's console, box and cartridge on the second screen, in the same room as the shelf. It is on by default for a built-in second screen and off for a TV or a clip-on screen. While it is on, DS games in the built-in player use both screens, with the touch screen below. |
 | Controls | Buttons (Button symbols and Game buttons: Auto, Xbox or Nintendo, in case A and B are swapped in games) and Game rumble (global On/Off; Off overrides each game's own Rumble option). Pair external controllers in Android's settings. |
 | Playing | Remind me where I was, screen frames and RetroAchievements. |
 | Games | Add games (with **Pick a folder…** for any games folder of your own, through Android's folder picker), box art & downloads (including the starter pack), Game check, Emulators (pick the player or app per console, plus pause menu in emulator apps), Systems on the shelf, Curator, Photos of big moments, Screenshots and Ports & apps. |
-| System | Updates, Language, Home app, Storage (Hidden games to unhide titles), Save backup (export and import your saves and save states) and Advanced (console boot screen, shelf space, RomM, Android extras and Run in background). |
+| System | Updates, Language, Home app, Android extras, Storage (Hidden games to unhide titles), Save backup (export and import your saves and save states), Pocket Sync (sync saves directly between your handhelds with no computer needed) and Advanced (console boot screen, shelf space, RomM and Run in background). |
 | Help & tools | Shortcuts (essential controls on one page), this guide, the Tour, How you like to play, First-start setup, Report a problem (share or copy a diagnostic report), Licences (pocket-ui's licence and every bundled emulator's licence, source and patches) and About. |
 
 ## Emulators
@@ -23,7 +22,7 @@ it, your chosen emulator, or **No emulator yet** if nothing installed can run it
 open its **Runs on** page and pick between pocket-ui's built-in player and installed emulator apps. Choose with Left/Right,
 then pick **Save changes** › **For this console**; press **B** to return to the list.
 
-The first row is **Pause menu in emulator apps**: press **A** to jump to that switch inside Settings › System › Advanced ›
+The first row is **Pause menu in emulator apps**: press **A** to jump to that switch inside Settings › System ›
 **Android extras** (below), and **B** to come back.
 
 You can also open **Runs on** from any console page (press X on a console, then **START**) or for a single game from its
@@ -34,7 +33,7 @@ it before launching a game.
 
 > **Optional. pocket-ui works completely without this.**
 
-Settings › System › Advanced › **Android extras** lets you make pocket-ui feel even more like a dedicated handheld system.
+Settings › System › **Android extras** lets you make pocket-ui feel even more like a dedicated handheld system.
 Nothing changes until you enable a step, and every change can be undone. The top row, **Level**, shows which features are active.
 
 | Level | What you do | What it gives you | How to undo it |
@@ -83,14 +82,14 @@ lartti (tray), ottoojala (jewel case), and ryanharding95 and ewellis (DVD cases)
 
 ## Quick settings
 
-Press **HOME** on the shelf to open quick settings for brightness and volume (adjust with Left/Right). You can also hold
+Press **BACK** on Home (or **HOME** on controllers that send it) to open quick settings for brightness and volume (adjust with Left/Right). You can also hold
 **START** and press a volume button to adjust brightness on the shelf or in a game; the level you set stays when you return
 to the shelf. The last row, **All apps**, opens every app on your handheld (see below).
 
 ## All apps
 
 **All apps** lists every app on your handheld, so pocket-ui works as your Home app with the pad alone. Open it from quick
-settings (**HOME** on the shelf, then **All apps**) or with **X** on Settings → Games → **Ports & apps**. The apps you opened
+settings (**BACK** on Home, then **All apps**) or with **X** on Settings → Games → **Ports & apps**. The apps you opened
 last stand at the top. **A** opens an app, **Y** puts it on the **Ports & apps** shelf or takes it off, **X** searches by
 name with the on-screen keyboard, and **L1**/**R1** jump by letter. **B** clears a search first, then goes back.
 

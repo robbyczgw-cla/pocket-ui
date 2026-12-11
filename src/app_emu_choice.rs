@@ -541,6 +541,8 @@ impl App {
                     emu_choice::write_in_background(edits);
                     self.emu_choice_refresh_console();
                 }
+                self.cabinet.clear_fan_edition();
+                self.big_patch_changed();
                 // Saved from the question B asked (`EmuChoicePage::closing`): the page goes, as B meant.
                 if self.emu.page.as_ref().is_some_and(|(p, _)| p.closing) {
                     self.emu.page = None;

@@ -169,7 +169,7 @@ public final class ExtrasKeysTest {
             int fn = a.indexOf("public String launchApp(String path,");
             String body = fn < 0 ? "" : a.substring(fn, a.indexOf("\n    }\n", fn));
             check(body.contains("RunningGame.flags(intent.getFlags(),before,app,path0,boot)") && body.contains("game=RunningGame.after(before,app,path0,boot)")
-                && body.contains("Settings.Global.BOOT_COUNT") && body.contains("startActivity(intent);writeSmall(last,game);"),
+                && body.contains("Settings.Global.BOOT_COUNT") && body.contains("startGame(intent);writeSmall(last,game);"),
                 "launchApp: flags and the kept note come from RunningGame with the boot, the note after the start");
         } catch (java.io.IOException e) { check(false, "PocketBase.java readable: " + e); }
 
@@ -211,6 +211,14 @@ public final class ExtrasKeysTest {
         check(FileAccess.shownName("xyz.aethersx2.android", "AetherSX2").equals("NetherSX2 / AetherSX2"), "the patched app's label names NetherSX2 too");
         check(FileAccess.shownName("xyz.nethersx2.android", "NetherSX2").equals("NetherSX2"), "a label of its own stays");
         check(FileAccess.shownName("com.armsx2", "ARMSX2").equals("ARMSX2"), "other apps keep theirs");
+        for (String pkg : new String[]{"me.magnum.melondualds", "me.magnum.melondualds.nightly", "me.magnum.melondualds.playstore"}) {
+            check(FileAccess.shownName(pkg, pkg).equals("WatermelonDS"), pkg + ": raw package becomes WatermelonDS");
+            check(FileAccess.shownName(pkg, "melonDS").equals("WatermelonDS"), pkg + ": inherited melonDS label becomes WatermelonDS");
+            check(FileAccess.shownName(pkg, "melonDualDS").equals("WatermelonDS"), pkg + ": melonDualDS label becomes WatermelonDS");
+            check(FileAccess.shownName(pkg, "WatermelonDS").equals("WatermelonDS"), pkg + ": WatermelonDS label stays");
+            check(FileAccess.shownName(pkg, "").equals("WatermelonDS"), pkg + ": empty label becomes WatermelonDS");
+            check(EmulatorKeys.watched(pkg), pkg + ": watched by pause menu");
+        }
         check(FileAccess.readsPathsSurely(33, false, FileAccess.ALLOWED, false), "All files access: surely");
         check(FileAccess.readsPathsSurely(33, false, FileAccess.DEFAULT, true), "All files access by permission: surely");
         check(!FileAccess.readsPathsSurely(29, true, -1, false), "Android 10 legacy storage is a guess: not surely");
@@ -529,8 +537,10 @@ public final class ExtrasKeysTest {
             check(EmulatorKeys.stateDirs(n[0], "/storage/emulated/0").length > 0, n[0] + " has state folders");
             for (String d : EmulatorKeys.stateDirs(n[0], "/storage/emulated/0")) check(d.startsWith("/storage/emulated/0/"), d);
         }
-        // hakuX's states are kept where we don't know; Cemu has none (06.12.2026). Neither is ever "Saved".
-        java.util.List<String> unknown = java.util.Arrays.asList("com.rfandango.haku_x", "info.cemu.cemu", "info.cemu.Cemu");
+        // hakuX, Cemu and WatermelonDS (user-chosen SAF state folder): no fixed state directory, so never falsely "Saved".
+        java.util.List<String> unknown = java.util.Arrays.asList(
+            "com.rfandango.haku_x", "info.cemu.cemu", "info.cemu.Cemu",
+            "me.magnum.melondualds", "me.magnum.melondualds.nightly", "me.magnum.melondualds.playstore");
         for (String app : unknown) {
             check(EmulatorKeys.statePattern(app).equals("-") && EmulatorKeys.stateDirs(app, "/s").length == 0, app + ": folders unknown, so never \"Saved\"");
         }

@@ -1,6 +1,6 @@
 # Sync saves: Pocket Sync and Syncthing
 
-Settings → System → Advanced → **Sync** keeps your saves and save states (plus your [library data](#library-data) if you
+Settings → Connections → **Syncthing** keeps your saves and save states (plus your [library data](#library-data) if you
 turn it on) matched across your Pocket, PC, phone or another handheld. It runs on [Syncthing](https://syncthing.net),
 already built into ROCKNIX. Nothing goes through a third-party server, and nothing leaves your Pocket until you pair
 another device.
@@ -10,7 +10,7 @@ another device.
 
 ## Your other Pockets
 
-Settings → Connections → **Pocket Sync** syncs saves straight between your handhelds with no PC, no account and no
+Settings → System → **Pocket Sync** syncs saves straight between your handhelds with no PC, no account and no
 cloud. It works completely independently of Syncthing (you don't need Syncthing at all). Supported on pocket-ui OS
 (ROCKNIX), TrimUI Brick, pocket-ui beta for dArkOS (saves live in `storage/saves/<system>`), and pocket-ui for Android.
 
@@ -30,7 +30,7 @@ time both are awake. Sync never runs mid-game, and errors always speak up ("Not 
 turn Tailscale on, and pair normally. pocket-ui OS lists waiting Pockets on your tailnet; the Android app cannot scan
 your tailnet, so display the code on Android and select it from the other Pocket. Once paired, they sync from anywhere.
 
-**On Android** (pocket-ui for Android): enable Settings → Connections → **Pocket Sync** (off by default).
+**On Android** (pocket-ui for Android): enable Settings → System → **Pocket Sync** (off by default).
 It syncs saves from your ROMs folders (internal storage and SD card) only while the app is open: pulling updates when
 launched or resumed, and pushing changes after you quit a game. Nothing runs in the background. Saves for games not yet
 on Android wait safely on your other Pockets until you copy the game over. Replaced saves go into the app's backup
@@ -55,7 +55,7 @@ file contents, not filename, so "Pokemon Emerald (USA)" on one handheld and "Eme
 cleanly. Save states, Continue moments and library data are not part of Pocket Sync yet.
 
 **Played on both?** If you play the same game on two handhelds before they sync, nothing is overwritten. pocket-ui keeps
-both files and prompts you once on the game card and under Settings → System → Advanced → Sync → Two versions
+both files and prompts you once on the game card and under Settings → Connections → Syncthing → Two versions
 ([Two versions of a save](#two-versions-of-a-save)). Your chosen save then goes out to all paired Pockets, while the
 replaced copy is archived safely to `/storage/roms/sync-backups/<date>`.
 
@@ -64,7 +64,7 @@ restricted to your local network or Tailscale. Traffic itself is unencrypted (sa
 
 ## What is shared
 
-Each row of Settings → System → Advanced → **Sync** is a folder:
+Each row of Settings → Connections → **Syncthing** is a folder:
 
 | Row | Folder | What is in it |
 |---|---|---|
@@ -110,7 +110,7 @@ newer core may not load on an older one.
 ## Turn it on
 
 1. Connect to Wi-Fi (Settings → Connections → Wi-Fi).
-2. Settings → System → Advanced → **Sync**, select **Syncthing**, press **A**. It takes a few seconds. The setting survives a restart:
+2. Settings → Connections → **Syncthing**, select **Syncthing**, press **A**. It takes a few seconds. The setting survives a restart:
    Syncthing starts with the Pocket until you switch it off here.
 3. The page now shows:
    - **Status**: *Not connected* until a device is paired, then *Up to date* or *Syncing 3 files*.
@@ -157,18 +157,18 @@ this row off, Syncthing still finds new saves on its own (within about ten secon
 
 If you play the same game on two devices before they have synced, both have a newer save. Syncthing keeps both: the
 save stays with one version, and the other is put next to it as a copy named `….sync-conflict-…`. pocket-ui looks for
-these copies a little after it starts, after every game, when you open Settings → System → Advanced → **Sync**, and every
+these copies a little after it starts, after every game, when you open Settings → Connections → **Syncthing**, and every
 few minutes while you are on the shelf. It never looks while a game runs, and shows nothing then.
 
 When it finds one:
 
 - The shelf says it once, for a few seconds, and where to choose: **A save has two versions: Pokémon Emerald, open the
   game's card to choose** for one game's save. For a memory card, a save no game of your shelf owns, or several at
-  once it says **…, choose in Settings → System → Advanced → Sync** (**A memory card has two versions: Mcd001.ps2, …**,
+  once it says **…, choose in Settings → Connections → Syncthing** (**A memory card has two versions: Mcd001.ps2, …**,
   **… and 2 more, …**).
 - The game's [card](library.md#what-the-card-shows) has a row under "Your game": **Two versions of this game's save.
   Choose one…** Press **A** on it.
-- Settings → System → Advanced → **Sync** has the row **Two versions** with how many wait ("2 to choose"). **A** lists them;
+- Settings → Connections → **Syncthing** has the row **Two versions** with how many wait ("2 to choose"). **A** lists them;
   A on one opens its versions. With nothing to choose the row says **Nothing waiting** and A does nothing.
 
 The page shows each version with the time it was last changed and its size: **In use now** is the one the game loads
@@ -193,7 +193,7 @@ with more and copy the other game's save across from the backup folder in the em
 computer. Let the devices sync before you switch, and this does not happen.
 
 Wii, 3DS and GameCube `.gci` saves have no game name pocket-ui can match. They appear only in the list under
-Settings → System → Advanced → Sync, with their file name.
+Settings → Connections → Syncthing, with their file name.
 
 With Syncthing and Pocket Sync both off, or when nothing has two versions, there is no row on the card, no line on the shelf, and the
 Sync page says **Nothing waiting**.

@@ -271,9 +271,14 @@ pub use crate::fsutil::is_empty_file;
 
 /// What the player is told about a game whose file is empty (the start, the game's card); None for any other game.
 pub fn empty_game(name: &str, path: &Path) -> Option<String> {
+    // Official PICO-8 is installed: ROCKNIX's `start_pico8.sh` launches Splore for an empty trigger file
+    // (`Splore.png`, `Splore.p8`, `zzzsplore.p8`), so 0 bytes is intentional.
+    if crate::hostsys::is_installed_splore(path) {
+        return None;
+    }
     // ROCKNIX's "Splore" is no game but PICO-8's game browser, and the official PICO-8 program is not there (it is not
     // on the shelf, only a Recent entry, the search or a script can still ask for it).
-    if path.parent().and_then(Path::file_name).is_some_and(|d| d == "pico-8") && crate::hostsys::not_a_game("pico-8", path) {
+    if crate::hostsys::in_pico8_dir(path) && crate::hostsys::not_a_game("pico-8", path) {
         return Some("Splore is PICO-8's game browser, not a game, and it needs the PICO-8 program from lexaloffle.com in roms/pico-8. Your own PICO-8 games work without it.".into());
     }
     is_empty_file(path).then(|| format!("{name} can't start: its file is empty (0 bytes), so the copy didn't finish. Copy the game to the card again."))
@@ -307,12 +312,36 @@ mod tests {
         assert_eq!(empty_game("Nothing", &gone), None, "a missing file has its own message (missing_game)");
         assert_eq!(empty_game("Dir", &dir.join(".")), None, "a folder game is no empty file");
         let pico = dir.join("pico-8");
-        std::fs::create_dir_all(&pico).unwrap();
-        std::fs::write(pico.join("Splore.png"), b"").unwrap();
-        let why = empty_game("Splore", &pico.join("Splore.png")).unwrap();
-        assert!(why.contains("PICO-8") && why.contains("lexaloffle") && !why.contains("0 bytes"), "{why}");
+        let carts = pico.join("carts");
+        std::fs::create_dir_all(&carts).unwrap();
+        let splore_png = pico.join("Splore.png");
+        let splore_p8 = pico.join("Splore.p8");
+        let zzzsplore = pico.join("zzzsplore.p8");
+        let nested_splore = carts.join("zzzsplore.p8");
+        let broken_cart = pico.join("Celeste.p8");
+        for f in [&splore_png, &splore_p8, &zzzsplore, &nested_splore, &broken_cart] {
+            std::fs::write(f, b"").unwrap();
+        }
+        // Without official PICO-8, Splore triggers explain how to install PICO-8; a real empty cart still says 0 bytes.
+        for (label, f) in [("Splore", &splore_png), ("Splore", &splore_p8), ("zzzsplore", &zzzsplore), ("zzzsplore", &nested_splore)] {
+            let why = empty_game(label, f).unwrap();
+            assert!(why.contains("PICO-8") && why.contains("lexaloffle") && !why.contains("0 bytes"), "{f:?}: {why}");
+        }
+        assert!(empty_game("Celeste", &broken_cart).unwrap().contains("0 bytes"));
+        // With official PICO-8 installed in roms/pico-8/pico8_64, Splore triggers launch cleanly; real 0-byte carts still fail.
         std::fs::write(pico.join("pico8_64"), b"x").unwrap();
-        assert!(empty_game("Splore", &pico.join("Splore.png")).unwrap().contains("0 bytes"), "with PICO-8 installed it behaves as before");
+        for (label, f) in [("Splore", &splore_png), ("Splore", &splore_p8), ("zzzsplore", &zzzsplore), ("zzzsplore", &nested_splore)] {
+            assert_eq!(empty_game(label, f), None, "with pico8_64 installed {f:?} launches Splore");
+        }
+        assert!(empty_game("Celeste", &broken_cart).unwrap().contains("0 bytes"), "a real empty cart still fails");
+        // With official PICO-8 in roms/pico-8/aarch64/pico8_64 instead, Splore also launches cleanly.
+        std::fs::remove_file(pico.join("pico8_64")).unwrap();
+        std::fs::create_dir_all(pico.join("aarch64")).unwrap();
+        std::fs::write(pico.join("aarch64/pico8_64"), b"x").unwrap();
+        for (label, f) in [("Splore", &splore_png), ("Splore", &splore_p8), ("zzzsplore", &zzzsplore), ("zzzsplore", &nested_splore)] {
+            assert_eq!(empty_game(label, f), None, "with aarch64/pico8_64 installed {f:?} launches Splore");
+        }
+        assert!(empty_game("Celeste", &broken_cart).unwrap().contains("0 bytes"), "a real empty cart still fails");
     }
 
     struct Fixture {

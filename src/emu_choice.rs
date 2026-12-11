@@ -606,6 +606,7 @@ pub fn core_label(core: &str) -> String {
         "mgba" => "mGBA",
         "gpsp" => "gpSP",
         "armgba" => "armGBA",
+        "gba_ds" => "GBA DS",
         "vbam" => "VBA-M",
         "vba_next" => "VBA Next",
         "beetle_gba" => "Beetle GBA",
@@ -773,6 +774,11 @@ pub fn note(r: &Runner, system: &str) -> String {
     // armGBA keeps its own moments (`armgba`): the line says so before the player switches.
     if r.kind()==Kind::PocketCore && r.core==crate::armgba::CORE {
         return "pocket-ui's own host with armGBA: continues where you left off, eight save slots, Options and achievements. \
+             Saved moments stay with the emulator that made them; in-game saves are shared."
+            .into();
+    }
+    if r.kind()==Kind::PocketCore && r.core==crate::armgba::GBA_DS_CORE {
+        return "pocket-ui's own player with GBA DS: shows game maps and status on the second screen on dual-screen handhelds. \
              Saved moments stay with the emulator that made them; in-game saves are shared."
             .into();
     }

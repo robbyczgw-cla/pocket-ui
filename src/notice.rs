@@ -577,7 +577,7 @@ mod tests {
             (crate::frozen::CHANGED.to_string(), more::CONTINUE),
             (crate::swap_note::saturn_without_bios("YabaSanshiro"), more::BIOS),
             ("Not synced with Pocket Two: pair again".to_string(), more::POCKET_SYNC),
-            ("Two memory card versions: Zelda. Pick in Settings › System › Advanced › Sync".to_string(), more::TWO_VERSIONS),
+            ("Two memory card versions: Zelda. Pick in Settings › Connections › Syncthing".to_string(), more::TWO_VERSIONS),
             ("Couldn't reach RomM · playing this Pocket's save".to_string(), more::ROMM),
             (crate::settings::DAMAGED_NOTE.to_string(), more::TROUBLE),
             ("Could not finish restoring an older save. Check the SD card before starting.".to_string(), more::SAVES),
@@ -597,7 +597,7 @@ mod tests {
         assert_eq!(os("Not synced with BIOS Pocket: pair again"), (None, more::POCKET_SYNC));
         assert_eq!(os("3 saves not synced with Pocket Two"), (None, more::POCKET_SYNC));
         assert_eq!(os("Two save versions: Not Synced With Demo. Open the game's card to choose"), (None, more::TWO_VERSIONS));
-        assert_eq!(os("Two memory card versions: BIOS Agent. Pick in Settings › System › Advanced › Sync"), (None, more::TWO_VERSIONS));
+        assert_eq!(os("Two memory card versions: BIOS Agent. Pick in Settings › Connections › Syncthing"), (None, more::TWO_VERSIONS));
         assert_eq!(os("BIOS Agent didn't start. Its emulator crashed while loading the game."), (None, more::START_FAILED));
         assert_eq!(os("See Settings › Games › Game check"), (Some(Go::GameCheckAll), more::GAME_CHECK));
         // Android's short manual: every place has a page of it to fall back on.
