@@ -79,7 +79,7 @@ In Pokémon Crystal, you can check your badges and your team before you even sta
 - **Privacy.** On Linux and Android, you can turn off the default [anonymous device count](https://pocketui.xyz/legal.html#app-online) in **Settings → System → Updates**.
 
 See the [manual](https://pocketui.xyz/docs/index.html) or [FAQ](https://pocketui.xyz/faq.html).
-To [report a bug](https://github.com/robbyczgw-cla/pocket-ui/issues), include your model, version and steps to reproduce it.
+To [report a bug](https://github.com/robbyczgw-cla/pocket-ui/issues) or email robby@robbyczesany.com, include your model, version and steps to reproduce it.
 On Linux and Android, **Settings → Help & tools → Report a problem** collects logs for you.
 
 If pocket-ui earned a spot on your handheld, **star this repository** so you can find it again.
