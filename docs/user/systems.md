@@ -372,3 +372,16 @@ them. The console pictures stay the same; the SNES (US console) puts every SNES 
 
 Uploads over the [web companion](web-companion.md) and [from your phone](phone-upload.md) go into the main folder
 (`megadrive`, `snes`, `nes`, `pcengine`), or into the other one when only that is on your card.
+
+## All recognized systems
+
+Beyond the rated highlights above, pocket-ui recognizes over 60 systems with dedicated shelf artwork and folder mapping. Which ones are available depends on your handheld and platform (for example, pocket-ui OS shows every system with games in its `roms/` folder, TrimUI Brick includes 40 built-in systems, and Android combines the built-in player with installed standalone emulators).
+
+| Family | Systems and folders |
+|---|---|
+| Nintendo (14) | Game Boy (`gb`), Game Boy Color (`gbc`), Game Boy Advance (`gba`), Nintendo DS (`nds`), Nintendo 3DS (`3ds`), NES / Famicom (`nes`, `famicom`), Famicom Disk System (`fds`), Super Nintendo / Super Famicom (`snes`, `sfc`, `satellaview`, `sufami`), Nintendo 64 (`n64`, `n64dd`), GameCube (`gamecube`, `gc`, `gcn`), Wii (`wii`), Wii U (`wiiu`), Virtual Boy (`virtualboy`), Pokémon mini (`pokemini`) |
+| Sega (10) | Master System (`mastersystem`, `sms`), Game Gear (`gamegear`, `gg`), SG-1000 (`sg-1000`), Mega Drive / Genesis (`megadrive`, `genesis`, `megadrive-japan`), Mega-CD / Sega CD (`segacd`, `megacd`), Sega 32X (`sega32x`, `32x`), Sega Saturn (`saturn`), Dreamcast (`dreamcast`), Sega Naomi (`naomi`, `naomi2`), Atomiswave (`atomiswave`) |
+| Sony & Microsoft (7) | PlayStation (`psx`, `ps1`), PlayStation 2 (`ps2`), PlayStation 3 (`ps3`), PlayStation Portable (`psp`), PlayStation Vita (`psvita`, `vita`), Xbox (`xbox`), Xbox 360 (`xbox360`) |
+| NEC, SNK, Bandai & Arcade (12) | PC Engine / TurboGrafx-16 (`pcengine`, `tg16`), PC Engine CD / TurboGrafx-CD (`pcenginecd`, `tg16cd`), PC Engine SuperGrafx (`supergrafx`), PC-FX (`pcfx`), Neo Geo (`neogeo`), Neo Geo CD (`neocd`), Neo Geo Pocket (`ngp`), Neo Geo Pocket Color (`ngpc`), WonderSwan (`wonderswan`), WonderSwan Color (`wonderswancolor`), Arcade (`arcade`, `mame`, `fbneo`), Capcom Play System I / II / III (`cps1`, `cps2`, `cps3`) |
+| Atari & Classic Consoles (14) | Atari 2600 (`atari2600`), Atari 5200 (`atari5200`), Atari 7800 (`atari7800`), Atari 800 (`atari800`), Atari Lynx (`atarilynx`, `lynx`), Atari Jaguar (`atarijaguar`, `jaguar`), Atari ST (`atarist`), ColecoVision (`colecovision`), Intellivision (`intellivision`), Vectrex (`vectrex`), Magnavox Odyssey 2 / Videopac (`odyssey2`, `videopac`), Fairchild Channel F (`channelf`), 3DO (`3do`), Philips CD-i (`cdi`) |
+| Computers, Fantasy Consoles & More (13) | Amiga (`amiga`, `amiga600`, `amiga1200`), Amiga CD32 (`amigacd32`), Commodore 64 (`c64`), ZX Spectrum (`zxspectrum`), MSX / MSX2 (`msx`, `msx1`, `msx2`, `msx2+`), Amstrad CPC (`amstradcpc`), NEC PC-98 (`pc98`, `pc-9800`), DOS (`pc`, `dos`), ScummVM (`scummvm`), PICO-8 (`pico-8`, `pico8`), TIC-80 (`tic-80`, `tic80`), Java phone games / J2ME (`j2me`), Ports, OpenBOR & Lutro (`ports`, `openbor`, `lutro`) |
