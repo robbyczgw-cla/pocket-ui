@@ -21,7 +21,7 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 #### RomM downloads & saves
 
 - **One game** · Open a missing game's card and choose **Download** in Details or More. It goes to its console folder without launching.
-- **A whole shelf** · On a console shelf or Favourites, open Quick settings with **HOME** on pocket-ui OS or **BACK** on Android. Choose **Download this shelf**.
+- **A whole shelf** · On a console shelf or Favourites, open Quick settings (**HOME** on pocket-ui OS) and choose **Download this shelf**.
 - **Before downloading**, check the missing game count, total size and free space. Games already on your handheld are skipped.
 - **Background downloads** · Games arrive one at a time as you browse. The first for each console also fetches missing BIOS files from RomM.
 - **Queue controls** · Press **A** on a queued game's card to skip it, or stop the whole download at any time.
@@ -103,7 +103,7 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 - **Settings → Connections** on pocket-ui OS puts network services back below Wi-Fi and Bluetooth.
 - **Network services** include Web companion, Remote access (Secure Shell), Tailscale, Syncthing and PC streaming.
 - **Settings → System** now includes **Pocket Sync** on both platforms. Android adds **Android extras** there and hides the empty Connections tab.
-- **BACK on Android** opens Quick settings on Home and console shelves or pauses a game. Android 16 no longer counts one press twice.
+- **BACK on Android** opens Quick settings on Home, goes back in menus and console shelves, or pauses a game. Android 16 no longer counts one press twice.
 - **Load** remembers the last slot you loaded in the pause menu, including numbered slots, **Where I quit**, **Previous quit** and **Before load**.
 - **Earlier** remembers the last moment you loaded on that row. If a state disappears or you change games, Load returns to **Where I quit**.
 - **ScreenScraper** · A new card tops the list in **Settings → Games → Box art & downloads**. It shows sign-in status, connection and daily requests.
@@ -154,6 +154,8 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 - **Amiga** · The 3.5-inch floppy turns and slides into the right-hand drive with the metal shutter first.
 - **Commodore 64** · The 5.25-inch floppy slides in with the read window first.
 - **Game details** · Floppy disks and cassette tapes stay still on the box instead of spinning like CDs.
+
+**Thank you** to controlaltnerd, kubrick89, CRWM_ and AgenteMulder for the reports and ideas.
 
 ## [0.9.1] - 2026-12-08
 
