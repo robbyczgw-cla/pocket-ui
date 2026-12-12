@@ -36,9 +36,9 @@ Back up your saves before you start.
 - **[pocket-ui for Android](https://pocketui.xyz/install.html#android) · [0.10.0-android.1](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v0.10.0-android.1) (preview).**
   On Android 8 or later with a 64-bit ARM chip and built-in controls, install `pocket-ui-android.apk`.
   Allow file access, choose your games folder and press A to play. The app includes a player for classic consoles.
-- **[Miyoo Mini family](https://pocketui.xyz/install.html#miyoo-mini) · [pocket-ui mini 0.8.0](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/mini-v0.8.0) (early beta).**
+- **[Miyoo Mini family](https://pocketui.xyz/install.html#miyoo-mini) · [pocket-ui mini 0.9.5](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/mini-v0.9.5) (early beta).**
   Use Allium on the Mini Flip, Plus or v4, or OnionOS on the Plus or v4.
-  Unzip `pocket-ui-mini-0.8.0.zip` at the root of your card, next to `Roms`. Open **Apps → pocket-ui mini**.
+  Unzip `pocket-ui-mini-0.9.5.zip` at the root of your card, next to `Roms`. Open **Apps → pocket-ui mini**.
   The optional built-in player is off by default. To try its four save slots with screenshots, open Settings and choose **Games & player → Built-in player**.
 
 Use beta builds at your own risk. They come with no warranty.
