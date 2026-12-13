@@ -177,8 +177,8 @@ Painted out with the plastic round them: the lettering, stickers and emboss as o
 Pictures: the original rigs' own photos (Public domain, Evan-Amos, see the N64 and GameCube sections above), recoloured: the shell's plastic laid onto the plastic colour of a real console (N64 Ice Blue from a photo by Noa Kosanovic, CC BY 3.0; N64 Jungle Green by Valentin Kozin, CC BY 2.0; GameCube Jet Black from "12 Gamecubes" by Ursinx, CC BY-SA 4.0; Commons API, 2026-11-13). Only the colour distribution is taken. Details: `assets/systems/SOURCES.md`.
 
 ## Console colours 4 and 5 (gba-arctic, n64-fireorange, n64-watermelon, n64-grape, gamecube-spice, gamecube-platinum, gamecube-pearl, nds-red, gbc-teal, gba-sp-flame)
-`base.png` per colour, plus the layers the console has (N64 `over.png`; GameCube `top.png` and `under.png`; Advance SP
-`over.png`, `top.png` and `under.png`). The rig is the original's (`<system>/rig.json`: same pose, same slot, same lid).
+`base.png` per colour, plus the layers the console has (N64 `over.png`; GameCube `top.png` and `under.png`). The Advance
+SP's colours are pixel-art frames since 0.11 (see the additional console colours below). The rig is the original's (`<system>/rig.json`: same pose, same slot, same lid).
 Colours 4 come from the same method as colours 2/3; colours 5 (`n64-grape`, `gbc-teal`, `gba-sp-flame`) are existing
 files with their plastic laid onto a colour chosen by hand, pixel for pixel, no new conversion. Details and licences:
 `assets/systems/SOURCES.md`, NOTICE.md.
@@ -226,3 +226,90 @@ working files, outside the repository.
   with the Nintendo plate left out of the source area), recoloured from pink to the SP's own Pearl Blue (hue and saturation of
   `under.png`, brightness raised to the SP's top), PixelLab image-to-pixelart v2, three seeds, seed 2 kept, 3 credits. The
   derived `top.png` is CC BY-SA 3.0.
+
+## famicom, tg16, pc, segacd, neocd
+Derived from the consoles' own public-domain pixel-art pictures in `assets/systems/` (`famicom.png`, `tg16.png`, `pc.png`, `segacd.png`, `neocd.png`, sources and licences in `assets/systems/SOURCES.md`), with outer spine rims cleaned for the launch stage and mechanism layers built directly from each console's pixel grid:
+- `famicom`: `base.png` with darkened top cartridge slot recess behind the eject lever; `over.png` holds the console in front of the slot lip so the cartridge drops down behind it.
+- `tg16`: `base.png` with the front HuCard ramp and darkened mouth; `over.png` holds the upper shell and side walls around the channel so the HuCard slides in contacts first, label up.
+- `pc`: `base.png` from the IBM PS/1 picture; `over.png` holds the monitor and upper drive bezel above the 3.5-inch floppy slot so the floppy disk slides in shutter first and triggers the green drive LED.
+- `segacd`: `base.png` padded for the extended front-left motorized tray bay; `tray.png` is a pixel-art CD tray matched to the Model 1 palette; `over.png` hides the retracted tray deck behind the upper Mega Drive and Sega CD housing.
+- `neocd`: `base.png` with an open top-loading CD well, platter, laser sled, and spindle hub; `top.png` cut along the lid seam from the closed console; `under.png` in darkened lid plastic with its central magnetic clamp; `over.png` holds the front rim.
+
+## Console colours 6 (3ds-aqua, 3ds-black, nds-black, psp-white, ps2-silver)
+Pixel-registered plastic recolours of the existing rig files (`3ds/base.png`, `nds/base.png`, `psp/{front,base,top,under}.png`, `ps2/{base,over,tray}.png`) matching the shelf pictures in `assets/systems/colours/`. Each handheld variant keeps its exact display glass pixels so `insert_rig::display_mask` stays identical to the original; `psp-white` includes its own Ceramic White `front.png` and darkened underside; `ps2-silver` includes its own Satin Silver `over.png` and `tray.png`. Licences are those of the original public-domain/CC0 files they derive from.
+
+## Top-slot cartridges and CD-ROM2 (atari2600, atari7800, atarijaguar, pcenginecd, sega32x)
+- `atari2600`, `atari7800`, `atarijaguar`, `sega32x`: `base.png` is the system picture from `assets/systems/<id>.png` (Evan Amos public-domain photos, sources and licences in `assets/systems/SOURCES.md`), with `over.png` cut along the front lip of the cartridge slot so each cartridge drops behind the front shell edge. `rig.json` measures the slot and seat directly on each picture (`atarijaguar` also places the red power LED below the orange power button). No new PixelLab credits.
+- `pcenginecd`: derived from `assets/systems/pcenginecd.png` (Evan Amos, public domain). `top.png` cuts out the circular CD-ROM2 lid; `under.png` is the lid's molded dark plastic underside with a central disc clamp; `base.png` replaces the lid interior with an open CD well using the public-domain spindle and optical pickup detail from `saturn/base.png` (derived from Evan Amos's `Nintendo-GameCube-Console-FL-Open.jpg`) toned to the unit's dark charcoal-navy palette; `over.png` keeps the front lip arc of the disc well. No new PixelLab credits.
+
+## Additional console colours (dreamcast-black, gba-sp-cobalt)
+- `dreamcast-black` (Sega Sports Black): pixel-for-pixel recolour of `dreamcast` (`base.png`, `over.png`, `top.png`, `under.png`) onto matte charcoal-black plastic while preserving the open CD well spindle, optical pickup accents, and controller port recesses; uses `dreamcast/rig.json`. Public domain (derived from Evan Amos's Dreamcast and GameCube rig files).
+- `gba-sp-cobalt` (Cobalt Blue) and `gba-sp-flame` (Flame Red): the Pearl Blue SP's pixel-art frames (`gba-sp/pixel_closed.png`, `pixel_half.png`, `pixel_open.png`) with their palette recoloured by `assets/systems/tools/recolour_palette.py` (Cobalt Blue `#1B46A8`, highlight `#6B9DF5`; Flame Red `#C41E22`, highlight `#FF9A8A`; contrast 1.6). Every pixel and the outline stay the original's, so the colours use `gba-sp/rig.json` as they are. Same licence as the Pearl Blue pixel art (`assets/systems/SOURCES.md`, pixel-art console refresh).
+
+## 3do, virtualboy, pokemini, fds, supergrafx, sg-1000, colecovision, vectrex
+Each rig's `base.png` is the console's own shelf picture (`assets/systems/<id>.png`; photo, licence and conversion in
+`assets/systems/SOURCES.md`), at its size. No new PixelLab credits for the consoles. What was changed on them:
+- The pale outline the dark consoles carry on the shelf (`supergrafx`, `colecovision`, `vectrex`) removed, so they show no halo on the stage.
+- Single light pixels left on dark outlines and cables (the shelf rim's remains) given the dark colour round them.
+- Each slot opening painted in along the slot measured on the picture, in the console's darkest colour with a one pixel
+  lip of its plastic where the picture shows the slot's front edge. `over.png` is the console beyond the slot's front
+  edge (in the plane the medium moves in), so the medium goes in behind it and never shows a cut edge.
+- `3do/tray.png`: the GoldStar 3DO's disc tray. No public-domain photo of it open exists, so it is drawn in the console's
+  colours: a dark deck with the disc's round recess and spindle, the drawer front in the grey of the console's drawer. It
+  slides out of a slit painted under the drawer front, along the console's depth, and takes the disc in.
+
+How each medium goes in (checked against the consoles' manuals and their games' instructions where those say it):
+- `3do`: the disc is laid on the open tray from above, label up; the tray takes it in.
+- `virtualboy`: the Game Pak goes up into the slot under the front of the visor, contacts first; the console stands on its stand.
+- `pokemini`: the cartridge goes down into the top at the back, label to the back, as on the Game Boy; the display lights.
+- `fds`: the Disk System's Quick Disk (`assets/media/game/quickdisk.png`) slides flat into the slot in the drive's front, read
+  window first, label up, all the way in.
+- `supergrafx`: the HuCard slides flat into the slot in the front, contacts first, label up, half of it staying out.
+- `sg-1000`, `colecovision`: the cartridge goes straight down into the slot in the top, label to the front.
+- `vectrex`: the cartridge slides flat into the slot low in the right side, label up, connector first.
+
+## amiga, c64, zxspectrum, atari5200, atari800, intellivision, psvita
+Made from the systems' own public-domain pictures in `assets/systems/` (`amiga.png`, `scene/c64.png`, `zxspectrum.png`,
+`atari5200.png`, `atari800.png`, `intellivision.png`, `psvita.png`; sources and licences in `assets/systems/SOURCES.md`),
+unchanged. No new PixelLab credits. Each `base.png` is the picture as RGBA; each `over.png` is the part of the same picture
+in front of the medium, cut along the slot measured on it. Nothing is drawn.
+- `amiga`: the Amiga 500's drive is in its right side, which the picture shows edge on. The 3.5-inch disk lies flat, turned a
+  quarter round so its shutter leads, and slides in to the left; `over.png` is the right part of the machine. The drive light
+  is the lower of the two lights above the keypad. Also for the Amiga 500 and 1200 folders; the CD32's discs keep the plain start.
+- `c64`: the start's own picture, the C64 with its 1541. The 5.25-inch disk lies flat, label up, turned half round so its read
+  window leads, and goes into the slit of the drive's front; `over.png` is the drive above the slit's upper lip. The drive's
+  light comes on once the disk is in.
+- `zxspectrum`: the +2's built-in tape deck. The tape goes down into its door, the open tape edge first, and shows through the
+  door's window; `over.png` is everything below the door's top edge except that window.
+- `atari5200`: the cartridge goes straight down into the slot in the middle of the top; `over.png` is the console in front of
+  the slot's front lip. The power light is the red one at the front right.
+- `atari800`: the cartridge goes straight down into the left cartridge slot under the hatch on the top; `over.png` is the
+  computer in front of the slot. Only cartridge images (`.car`, `.rom`, `.bin`) use it; disk images and programs keep the plain start.
+- `intellivision`: the slot is in the console's right end. The cartridge lies flat, label up, its contacts towards the
+  console, and slides in along the console's length, staying out by a part of its length; `over.png` is the console behind
+  the plane of that end.
+- `psvita`: the game card goes into the slot in the top edge, left of the middle, behind the console (as the DS's), its label
+  to the front. The display lights up with the game.
+
+## ps3 and ps3-white
+Photo: [Sony-PlayStation-3-CECHA01-Console-FL.jpg](https://commons.wikimedia.org/wiki/File:Sony-PlayStation-3-CECHA01-Console-FL.jpg), Evan-Amos (Wikimedia Commons), Public domain (Commons API).
+Painted out with the surrounding plastic and chrome: the PLAYSTATION 3 lettering across the curved top, the coloured PlayStation emblem on the chrome trim and its reflection on the lower ledge, and the SONY lettering on the right front lip. The white table reflection under the left front overhang was removed from the cutout, dark tones were lifted gently so the piano-black shell reads clearly on dark shelves, and edge defringing cleared the white studio backdrop.
+`over.png` holds the console pixels above the upper lip of the front Blu-ray slot so the disc slides cleanly into the mouth and stays hidden once seated; the green power LED and blue disc LED sit on the right front indicator bar.
+`ps3-white` (Ceramic White) derives from the same cleaned public-domain photo, mapping the upper glossy shell to ceramic white while keeping the chrome fascia, dark slot, touch ledge and cooling vents unchanged.
+
+## wiiu and wiiu-white
+Photo: [Nintendo-Wii-U-Console-FL.jpg](https://commons.wikimedia.org/wiki/File:Nintendo-Wii-U-Console-FL.jpg), Evan-Amos (Wikimedia Commons), Public domain (Commons API).
+Painted out with the surrounding plastic: the embossed Nintendo oval at the rear top corner, the Wii U lettering on the lower right front face, and the small printed button captions (DISC, EJECT, POWER, SYNC), keeping the physical button icons and red Sync button intact. Dark tones were balanced for rich glossy black on dark shelves with zero white edge fringe.
+`over.png` holds the console pixels above the upper lip of the front optical slot so the disc slides cleanly inside and stays hidden once seated; the blue power LED sits on the Power button and the white disc LED sits above the Eject button.
+`wiiu-white` (Basic White) derives from the same cleaned public-domain photo, mapping the glossy shell to studio white while preserving the dark disc slot, cooling vents, rubber feet and red Sync button.
+
+## Handheld seats: behind the screen's middle, flush
+Every handheld's rig is drawn on the shelf start and on the dual-screen deck alike, in every colour (a colour of the GBA,
+the GBC, the DS, the 3DS or the PSP is its photographed rig in that colour). The seats of the cartridges and cards that go
+in at the back (`seat`, and `pixel_rig.seat` for the pixel-art frames) are measured on each picture's own screen: the
+medium's middle lies on the line down the handheld's sides through the middle of its screen (the Vita's a fifth of the
+screen's width left of it, where the PCH-1000's card slot is), and in, its top edge lies under the case's outline across
+its whole width, as a real handheld's cartridge closes with its case. The Advance SP's cartridge ends in its front slot,
+under two pixels of it showing there. `slot` moves along with each seat. Checked by `console_deck`'s
+`every_handheld_rig_and_colour_seats_its_medium_behind_the_screen_s_middle_and_flush` and
+`gba_sp_cartridge_closes_flush_with_its_front_slot`.

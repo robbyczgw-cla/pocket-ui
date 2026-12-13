@@ -56,11 +56,11 @@ Press **A** on any game to play. Tap **BACK** (or **HOME**) to pause:
 
 Back on Home, your last game stands at **Continue**. Press **A** to pick up where you left off (for games played in pocket-ui's own player).
 
-**Which emulator plays a console:** Settings › Games › **Emulators**, then **A** on the console (pocket-ui's own player or an emulator app you have installed). For one game: X on it, then START.
+**Which emulator plays a console:** Settings › Playing › **Emulators**, then **A** on the console (pocket-ui's own player or an emulator app you have installed). For one game: X on it, then START.
 
 ## Box art and ScreenScraper
 
-When online, front covers download automatically with no account. For real box spines, cartridge labels, descriptions and original manuals (plus **Real box backs** if you turn that row on), open Settings → Games → **Box art & downloads** and turn **ScreenScraper** on. It works free as a guest, or create a free account at ScreenScraper.fr and press **X** to sign in for a higher daily limit. Offline, drop PNG covers into `covers` inside each console folder (`ROMs/gba/covers/`), or open a game's card and pick **Choose cover...** to use a picture from your device.
+When online, front covers download automatically with no account. For real box spines, cartridge labels, descriptions and original manuals (plus **Real box backs** if you turn that row on), open Settings → Games → **Box art & downloads** and turn **ScreenScraper** on. It works free as a guest, or create a free account at ScreenScraper.fr and press **X** to sign in for a higher daily limit. Offline, drop PNG covers into `covers` inside each console folder (`ROMs/gba/covers/`), or on a game's card, select **Details → Artwork & match → Choose cover…** to use a picture from your device.
 
 ## Updates
 

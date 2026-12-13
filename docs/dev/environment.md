@@ -158,10 +158,10 @@ These are meant for development and tests; normal use needs none of them. On a d
 | `POCKETUI_ES_HOME=<dir>` | Where pocket-ui looks for EmulationStation's and ES-DE's `gamelists` and `downloaded_media` folders (`<dir>/.config/emulationstation`, `<dir>/.emulationstation`, `<dir>/ES-DE`; `/storage` by default): the virtual device and snapshots. The ROM folders' own `gamelist.xml` need no variable (`gamelist.rs`) |
 | `POCKETUI_TEXT_SIZE=large\|medium\|normal` | The text size whatever Settings → Look → Text size says, for snapshots and tests (`type_scale.rs`, [DESIGN.md](../DESIGN.md#text-size)) |
 | `POCKETUI_PROMPTS=nintendo\|xbox\|playstation` | The Button symbols whatever Settings → Look → Theme or Style says, for snapshots and tests (`button_prompts.rs`) |
-| `POCKETUI_COLOURS=warm\|indigo-cube\|grey-brick\|green-x\|blue-station\|eighties\|nineties\|two-thousands` | The theme whatever Settings → Look → Theme or Style says, for snapshots and tests (`palette.rs`) |
+| `POCKETUI_COLOURS=cocoa\|pea\|oled-black\|indigo-cube\|grey-brick\|green-x\|blue-station\|eighties\|nineties\|two-thousands\|firefly` | The unified theme whatever Settings → Look → Theme or Style says (`warm` accepted as alias for `cocoa`), for snapshots and tests (`palette.rs`) |
 | `POCKET_CHEATS_PARITY=<tree>:<pack>` | Release check on real data (`src/cheats.rs`, an ignored test): the unpacked `database/cht` folder and the `cht.pack` made from it must give the same cheats for every game. |
 | `POCKETUI_FONT=barlow\|pixel\|retro` | The font style whatever settings.json's `"font"` says, for snapshots and tests (`font_style.rs`, [DESIGN.md](../DESIGN.md#font-styles-srcfont_stylers)); `retro` is the whole Retro style |
-| `POCKETUI_RETRO=cocoa\|pea\|off` | Settings → Look → Style → Retro in that palette (or off) whatever settings.json says, for snapshots and tests (`retro.rs`, [RETRO-STYLE.md](../RETRO-STYLE.md)) |
+| `POCKETUI_RETRO=cocoa\|pea\|oled-black\|indigo-cube\|grey-brick\|green-x\|blue-station\|eighties\|nineties\|two-thousands\|firefly\|on\|off` | Settings → Look → Style → Retro in that theme (or off) whatever settings.json says, for snapshots and tests (`retro.rs`, [RETRO-STYLE.md](../RETRO-STYLE.md)) |
 | `POCKETUI_H700_VOLUME_OSD=1` | Set before start on an H700 handheld to keep the old display path for the volume pop-up instead of the lighter `mako_osd.rs` one; for A/B measurements only (H700-VOLUME.md) |
 | `POCKETUI_RETRO_DIGITS=lcd\|pixelify\|plain` | Retro's digits: the LCD set (default), Pixelify's own or Barlow's, for comparing snapshots (`retro::Digits`, [RETRO-STYLE.md](../RETRO-STYLE.md)) |
 | `POCKETUI_BLIP_DIR=<dir>` | The ignored test `retro_blip_table` writes the Retro menu blips as WAVs there and prints their level table (`ui_sound.rs`) |
@@ -231,6 +231,7 @@ These are meant for development and tests; normal use needs none of them. On a d
 | `POCKET_CORE_QUANTUM=<frames>` | PipeWire's quantum while a game runs (`0` keeps ROCKNIX's; default 1024 on H700, 256 elsewhere) ([HOST.md](../HOST.md)) |
 | `POCKET_CORE_QUANTUM_OWNER=pocket-ui` | Set by pocket-ui for the games it starts: pocket-core leaves putting ROCKNIX's quantum back at its end to pocket-ui (`ui_sound::game_ended`), which does it in order with the shelf's own and never under a sound ([HOST.md](../HOST.md)) |
 | `POCKET_CORE_PREFERRED_HW=<context type>` | The OpenGL context a hardware-rendered core is told to prefer, for experiments |
+| `POCKET_ANDROID_VK=0` | Disables the Android player's frontend Vulkan hardware-rendering path (`src/platform/android_vulkan.rs`) and forces OpenGL ES 3 for A/B comparison ([ANDROID-VULKAN.md](../ANDROID-VULKAN.md)) |
 | `POCKET_CORE_GPU_TIMER=1` | GL timer queries around the picture pass (scaling, sharpness, effect): pocket-core logs `gpu picture: … ms mean, median, p99` every 600 pictures ([HOST.md](../HOST.md#picture-effects-2026-10-24)) |
 | `POCKET_REQUIRE_GL=1` | `tests/picture_shaders.rs` fails instead of skipping when there is no headless GLES 3 context |
 | `POCKET_CORE_REWIND_CHECK=1` | Compare every rewound frame with the frame shown the first time ([HOST.md](../HOST.md)) |

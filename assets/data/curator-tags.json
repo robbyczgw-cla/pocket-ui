@@ -767,12 +767,12 @@
   {
    "id": "length-medium",
    "axis": "length",
-   "label": "5–15 hours"
+   "label": "5-15 hours"
   },
   {
    "id": "length-long",
    "axis": "length",
-   "label": "15–40 hours"
+   "label": "15-40 hours"
   },
   {
    "id": "length-epic",

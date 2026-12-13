@@ -85,10 +85,12 @@ pub enum Extra {
     /// Cups for the player's RetroAchievements progress (`trophies`): the Cabinet's Trophies shelf and, in the Shelf
     /// look, a console's cups at the end of its shelf. **Off at the start** (0.9: nothing new switches on by itself).
     Trophies,
+    /// Quiet OLED-dark desk clock with battery segments, dimmed 90s CRT and sleeping pet while charging idle on the shelf (`desk_dock`).
+    DeskCharge,
 }
 
 impl Extra {
-    pub const ALL: [Extra; 18] = [
+    pub const ALL: [Extra; 19] = [
         Extra::CaseSounds,
         Extra::CrtOn,
         Extra::CabinetTv,
@@ -107,11 +109,12 @@ impl Extra {
         Extra::PowerLights,
         Extra::HandheldOn,
         Extra::Trophies,
+        Extra::DeskCharge,
     ];
 
     /// The page's rows, in its order: the things you see on the shelf, the cabinet, the case, the disc, a game
     /// starting and the game card. (`ALL`'s order is the bits' and stays.)
-    pub const PAGE_ROWS: [Extra; 17] = [
+    pub const PAGE_ROWS: [Extra; 18] = [
         Extra::CabinetTv,
         Extra::TvPlaysGame,
         Extra::Stickers,
@@ -129,6 +132,8 @@ impl Extra {
         Extra::ProgressFromSaves,
         Extra::Connections,
         Extra::Rediscover,
+        // Last, so the rows above keep their places (tests walk the page by row).
+        Extra::DeskCharge,
     ];
 
     /// Where its switch is in Settings: one place each.
@@ -160,6 +165,7 @@ impl Extra {
             Extra::PowerLights => "power_lights",
             Extra::HandheldOn => "handheld_switch_on",
             Extra::Trophies => "trophies",
+            Extra::DeskCharge => "desk_charge_mode",
         }
     }
 
@@ -184,6 +190,7 @@ impl Extra {
             Extra::PowerLights => "Power lights",
             Extra::HandheldOn => "Handheld switch-on",
             Extra::Trophies => "Trophies",
+            Extra::DeskCharge => "Desk charge mode",
         }
     }
 
@@ -208,6 +215,7 @@ impl Extra {
             Extra::PowerLights => "A handheld's power light shows your battery like the real one and blinks when you save.",
             Extra::HandheldOn => "A handheld's screen comes on and goes off like the real one: a Game Boy's green glow, a PSP's soft fade.",
             Extra::Trophies => "Your RetroAchievements stand as cups: bronze for the first achievement, silver for half, gold for all of a game's set.",
+            Extra::DeskCharge => "While charging idle on the shelf, shows a dark desk clock with battery and your last game.",
         }
     }
 
@@ -218,7 +226,7 @@ impl Extra {
                 Some("Shelf and Cabinet looks only.")
             }
             Extra::CabinetTv | Extra::TvPlaysGame | Extra::EveningGlow => Some("Cabinet look only."),
-            Extra::Connections | Extra::Rediscover | Extra::ShrinkWrap | Extra::ProgressFromSaves | Extra::PowerLights => None,
+            Extra::Connections | Extra::Rediscover | Extra::ShrinkWrap | Extra::ProgressFromSaves | Extra::PowerLights | Extra::DeskCharge => None,
         }
     }
 
@@ -236,7 +244,7 @@ impl Extra {
     pub fn default_on(self) -> bool {
         match self {
             Extra::Playful => crate::motion::cozy(),
-            Extra::TvPlaysGame | Extra::Trophies => false,
+            Extra::TvPlaysGame | Extra::Trophies | Extra::DeskCharge => false,
             _ => true,
         }
     }
@@ -369,6 +377,9 @@ pub struct Extras {
     /// Off until the player switches it on (new in 0.9: nothing new starts by itself).
     #[serde(default, deserialize_with = "lenient_off", skip_serializing_if = "is_off")]
     pub trophies: bool,
+    /// Off until the player switches it on (`desk_dock`).
+    #[serde(default, deserialize_with = "lenient_off", skip_serializing_if = "is_off")]
+    pub desk_charge_mode: bool,
     /// None until the player switches it: then on with Cozy, off with Quick (`Extra::default_on`); written once chosen.
     #[serde(default, deserialize_with = "lenient_choice", skip_serializing_if = "Option::is_none")]
     pub playful_animations: Option<bool>,
@@ -401,6 +412,7 @@ impl Extras {
             Extra::PowerLights => &mut self.power_lights,
             Extra::HandheldOn => &mut self.handheld_switch_on,
             Extra::Trophies => &mut self.trophies,
+            Extra::DeskCharge => &mut self.desk_charge_mode,
             Extra::Playful => return None,
         })
     }
@@ -453,6 +465,7 @@ impl Extras {
             power_lights: false,
             handheld_switch_on: false,
             trophies: false,
+            desk_charge_mode: false,
             playful_animations: None,
         };
         for e in Extra::ALL.into_iter().filter(|e| *e != Extra::Playful) {
@@ -465,7 +478,7 @@ impl Extras {
 
 /// Animations until it is [`CHOSEN`], the TV playing the game off; a test keeps this equal to `default_on`.
 const DEFAULT_BITS: u32 = ((1 << Extra::ALL.len()) - 1) & !(1 << (Extra::Playful as u32)) & !(1 << (Extra::TvPlaysGame as u32))
-    & !(1 << (Extra::Trophies as u32));
+    & !(1 << (Extra::Trophies as u32)) & !(1 << (Extra::DeskCharge as u32));
 /// Playful animations was switched by the player: its bit holds the choice.
 const CHOSEN: u32 = 1 << 31;
 
@@ -551,7 +564,7 @@ mod tests {
         }
         let mut seen = std::collections::BTreeSet::new();
         assert!(Extra::PAGE_ROWS.iter().all(|e| seen.insert(e.key())), "no row twice");
-        assert!(Extra::PAGE_ROWS.len() < 19);
+        assert!(Extra::PAGE_ROWS.len() < 20);
         // What needs another switch says which (`Needs::note`), wherever its row is.
         assert!(Extra::ALL.iter().filter_map(|e| e.needs()).all(|n| !n.note().is_empty()));
     }

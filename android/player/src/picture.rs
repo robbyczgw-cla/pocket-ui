@@ -309,7 +309,22 @@ impl Settings {
     /// `bezel::style_for`): with its finish (`frame_pocket`, `frame_clamshell`, `frame_brick`) and the TV's cabinet
     /// (`frame_tv`). Ambient (drawn live from the picture on Linux) is none here. The same pictures Linux draws, by the same code.
     pub fn frame_style(&self, system: &str) -> Option<Style> {
+        self.frame_style_for(system, false)
+    }
+    /// Like [`frame_style`], with `split` true when a dual-screen game (DS, GBA DS or 3DS) shows one screen on the
+    /// main display: console/handheld modes draw the console's Top-Lid frame with no centre hinge, while explicit TV,
+    /// Arcade and Glow styles stay as chosen and None/Ambient stay off.
+    pub fn frame_style_for(&self, system: &str, split: bool) -> Option<Style> {
         use pocket_ui::video::FrameMode;
+        if split {
+            return match self.video.frame {
+                FrameMode::None | FrameMode::Ambient => None,
+                FrameMode::Auto | FrameMode::Console | FrameMode::Twin | FrameMode::Wide | FrameMode::Clamshell => {
+                    Some(bezel::top_lid_style(system, self.video.frame, self.video.frame_clamshell))
+                }
+                _ => self.video.fixed_style(system),
+            };
+        }
         match self.video.frame {
             FrameMode::None | FrameMode::Ambient => None,
             FrameMode::Auto => Some(bezel::style_for(system)),
@@ -328,14 +343,18 @@ impl Settings {
         ((size.0.min(Self::room_h(size, touch)) as f32 * 0.08) as i32).max(24)
     }
     pub fn rect(&self, size: (i32, i32), physical: (i32, i32), native: (u32, u32), reported: f64, touch: bool) -> Area {
+        self.rect_for(size, physical, native, reported, touch, false)
+    }
+    fn rect_for(&self, size: (i32, i32), physical: (i32, i32), native: (u32, u32), reported: f64, touch: bool, split: bool) -> Area {
         let (w, h) = size;
         let portrait = w < h;
         let room_h = Self::room_h(size, touch);
         let aspect = if reported.is_finite() && (0.05..20.0).contains(&reported) { reported } else { native.0 as f64 / native.1.max(1) as f64 };
         // Console frame (`frames_v2`): place the picture inside the console's window within the room the touch pad
         // leaves (above the pad in portrait, full height in landscape), quantized on physical pixels so integer scales
-        // stay crisp and the console frame never overlaps touch controls.
-        if self.video.frame == pocket_ui::video::FrameMode::Console && self.scaling != 2 {
+        // stay crisp and the console frame never overlaps touch controls. In dual-screen split, the Top-Lid frame fills
+        // only the space around the single screen instead of shrinking it for a full-body console silhouette.
+        if !split && self.video.frame == pocket_ui::video::FrameMode::Console && self.scaling != 2 {
             let scaling = match self.scaling { 0 => Scaling::Aspect, _ => Scaling::Native };
             let phys_w = physical.0.max(1) as u32;
             let phys_room_h = ((room_h as i64 * physical.1.max(1) as i64) / h.max(1) as i64).max(1) as u32;
@@ -375,12 +394,18 @@ impl Settings {
     /// (`video::VideoSettings::picture_rect`, physical pixels): `Console` places the picture inside `frames_v2::console_rect`,
     /// every other frame uses `dest_rect` and fills only what the picture leaves.
     pub fn place(&self, window: (i32, i32), view: (i32, i32, i32, i32), logical: (i32, i32), native: (u32, u32), reported: f64, touch: bool) -> Space {
+        self.place_for(window, view, logical, native, reported, touch, false)
+    }
+    /// Like [`place`], with `split` true when a dual-screen game shows one screen on the main display: keeps the
+    /// full single-screen geometry (`dest_rect`) so the Top-Lid frame fills the pillarboxes without shrinking the
+    /// active screen.
+    pub fn place_for(&self, window: (i32, i32), view: (i32, i32, i32, i32), logical: (i32, i32), native: (u32, u32), reported: f64, touch: bool, split: bool) -> Space {
         if touch || window.0 <= 0 || window.1 <= 0 {
-            return Space { size: logical, view, game: self.rect(logical, (view.2, view.3), native, reported, touch) };
+            return Space { size: logical, view, game: self.rect_for(logical, (view.2, view.3), native, reported, touch, split) };
         }
         let scaling = match self.scaling { 0 => Scaling::Aspect, 2 => Scaling::Fullscreen, _ => Scaling::Native };
         let aspect = if reported.is_finite() && (0.05..20.0).contains(&reported) { reported as f32 } else { 0.0 };
-        let r = if self.video.frame == pocket_ui::video::FrameMode::Console && scaling != Scaling::Fullscreen {
+        let r = if !split && self.video.frame == pocket_ui::video::FrameMode::Console && scaling != Scaling::Fullscreen {
             let design = pocket_ui::frames_v2::design(pocket_ui::frames_v2::Variant::Console, self.files.system(), self.video.frame_gb);
             pocket_ui::frames_v2::console_rect(design, scaling, window.0 as u32, window.1 as u32, native.0, native.1, aspect)
         } else {
@@ -407,7 +432,12 @@ impl Settings {
     /// ones `Graphics::present` gives the picture, the room is only inside the viewport, so a system bar, a notch or a
     /// gesture zone (the viewport's insets) is never under the frame.
     pub fn frame_plan(&self, system: &str, size: (i32, i32), view: (i32, i32, i32, i32), room: Area, game: Area, native_w: u32) -> Option<Placed> {
-        let style = self.frame_style(system)?;
+        self.frame_plan_for(system, size, view, room, game, native_w, false)
+    }
+    /// Like [`frame_plan`], with `split` true when a dual-screen game shows one screen on the main display
+    /// (`frame_style_for`).
+    pub fn frame_plan_for(&self, system: &str, size: (i32, i32), view: (i32, i32, i32, i32), room: Area, game: Area, native_w: u32, split: bool) -> Option<Placed> {
+        let style = self.frame_style_for(system, split)?;
         let (vw, vh) = (view.2.max(1) as i64, view.3.max(1) as i64);
         let (lw, lh) = (size.0.max(1) as i64, size.1.max(1) as i64);
         // The same arithmetic as `Graphics::present`'s viewports: x, y from the bottom, width, height.

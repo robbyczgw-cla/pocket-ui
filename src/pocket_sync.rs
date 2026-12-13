@@ -983,49 +983,156 @@ fn scan_keyed(k: &Keyed, crcs: &mut CrcCache) -> Vec<Entry> {
     out
 }
 
-/// CRC32 of game files by path, size and time, so a scan reads a cartridge once (a 32 MB one took 0.16 s on the
-/// RG35XX Plus, 17.11.2026).
+/// Tests: how often each game file was read for its CRC (any thread: the service answers on its own).
+#[cfg(test)]
+pub(crate) static GAME_READS: std::sync::Mutex<BTreeMap<PathBuf, u32>> = std::sync::Mutex::new(BTreeMap::new());
+
+#[cfg(test)]
+fn note_game_read(p: &Path) {
+    *GAME_READS.lock().unwrap_or_else(|e| e.into_inner()).entry(p.to_path_buf()).or_default() += 1;
+}
+
+#[cfg(not(test))]
+fn note_game_read(_: &Path) {}
+
+/// Persistent entries require a fine-grained change clock. Other mounts only share reads
+/// within a batch, and recheck the selected file from its contents at commit.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CrcCache(pub BTreeMap<String, u32>);
 
+fn game_stamp(m: &std::fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(test)]
+    if COARSE_ROM_CLOCK.with(|c| c.get()) { return m.len().to_string(); }
+    format!("{}:{}:{}:{}:{}:{}:{}", m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec())
+}
+
+fn fine_clock(file: &std::fs::File, m: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    use std::os::fd::AsRawFd;
+    if m.ino() == 0 || m.ctime_nsec() == 0 { return false; }
+    #[cfg(test)]
+    if COARSE_ROM_CLOCK.with(|c| c.get()) { return false; }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let mut fs = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    return false;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: the open file outlives fstatfs and only a successful call initializes fs.
+    unsafe {
+        if libc::fstatfs(file.as_raw_fd(), fs.as_mut_ptr()) != 0 { return false; }
+        // ext, XFS, Btrfs, tmpfs, overlayfs. FAT, exFAT, FUSE and unknown mounts are conservative.
+        matches!(fs.assume_init().f_type as u32, 0xef53 | 0x58465342 | 0x9123683e | 0x01021994 | 0x794c7630)
+            && change_tick_passed((m.ctime(), m.ctime_nsec()))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static ROM_TICK: std::cell::Cell<Option<(i64, i64)>> = const { std::cell::Cell::new(None) };
+    static COARSE_ROM_CLOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Linux can assign the same nanosecond ctime to multiple writes during one clock
+/// tick. Only hash for persistence once that tick has passed. An old file never waits.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn change_tick_passed(changed: (i64, i64)) -> bool {
+    fn tick() -> Option<(i64, i64)> {
+        #[cfg(test)]
+        if let Some(t) = ROM_TICK.with(|t| t.get()) { return Some(t); }
+        let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
+        // SAFETY: clock_gettime initializes the supplied timespec on success.
+        unsafe {
+            if libc::clock_gettime(libc::CLOCK_REALTIME_COARSE, time.as_mut_ptr()) != 0 { return None; }
+            let t = time.assume_init();
+            Some((t.tv_sec as i64, t.tv_nsec as i64))
+        }
+    }
+    for _ in 0..16 {
+        let Some(now) = tick() else { return false };
+        if now > changed { return true; }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    false
+}
+
 impl CrcCache {
     pub fn load(path: &Path) -> CrcCache {
-        let m = std::fs::read(path)
+        let mut m = std::fs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice::<BTreeMap<String, u32>>(&b).ok())
             .unwrap_or_default();
+        // Discard the old path/length/seconds format and all batch-only entries.
+        m.retain(|key, _| key.starts_with("v2|"));
         CrcCache(m)
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        crate::fsutil::write_atomic(path, serde_json::to_string(&self.0).unwrap_or_default().as_bytes())
+        let persistent: BTreeMap<_, _> = self.0.iter().filter(|(k, _)| k.starts_with("v2|")).collect();
+        crate::fsutil::write_atomic(path, &serde_json::to_vec(&persistent)?)
     }
 
-    /// The game file's CRC32; None for one larger than [`CRC_MAX`] or unreadable.
     pub fn crc(&mut self, p: &Path) -> Option<u32> {
-        let m = std::fs::metadata(p).ok()?;
-        if !m.is_file() || m.len() > CRC_MAX {
+        self.read_game(p, false)
+    }
+
+    fn read_game(&mut self, p: &Path, committing: bool) -> Option<u32> {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new().read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(p).ok()?;
+        let m = file.metadata().ok()?;
+        if !m.is_file() || m.len() > CRC_MAX { return None; }
+        let fine = fine_clock(&file, &m);
+        let scope = if fine { "v2" } else { "batch" };
+        let stamp = game_stamp(&m);
+        let key = format!("{scope}|{stamp}|{}", p.to_str()?);
+        let cached = self.0.get(&key).copied().filter(|_| fine || !committing);
+        let crc = if let Some(crc) = cached {
+            crc
+        } else {
+            let mut hash = crc32fast::Hasher::new();
+            let mut reader = (&mut file).take(m.len() + 1);
+            let mut buf = [0; 32768];
+            let mut count = 0;
+            loop {
+                let n = reader.read(&mut buf).ok()?;
+                if n == 0 { break; }
+                count += n as u64;
+                hash.update(&buf[..n]);
+            }
+            if count != m.len() { return None; }
+            note_game_read(p);
+            hash.finalize()
+        };
+        if game_stamp(&file.metadata().ok()?) != stamp || game_stamp(&std::fs::symlink_metadata(p).ok()?) != stamp {
             return None;
         }
-        let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-        let key = format!("{}|{}|{t}", p.display(), m.len());
-        if let Some(c) = self.0.get(&key) {
-            return Some(*c);
-        }
-        let c = crc32fast::hash(&std::fs::read(p).ok()?);
-        self.0.insert(key, c);
-        Some(c)
+        self.0.insert(key, crc);
+        Some(crc)
     }
 
-    /// Forget game files that are gone or changed (keeps the cache the size of the library).
+    /// Check the exact file selected by the local layout, including name fallback and an existing save.
+    fn matches_game(&mut self, layout: &Layout, rel: &str, expected: Option<u32>) -> bool {
+        let Some(expected) = expected else { return true };
+        let Some((_, stem, _)) = split_rel(rel) else { return false };
+        let Some(parent) = Path::new(rel).parent() else { return false };
+        let game = match layout.keyed() {
+            Some(k) => k.roots.iter().find_map(|root| game_named(&root.join(parent), &stem)),
+            None => game_named(&layout.roms.join(parent), &stem),
+        };
+        match game {
+            Some(path) => self.read_game(&path, true) == Some(expected),
+            // Linux can receive a save by name before its game is installed.
+            None => layout.keyed().is_none(),
+        }
+    }
+
     pub fn prune(&mut self) {
         self.0.retain(|k, _| {
-            let mut it = k.rsplitn(3, '|');
-            let (Some(t), Some(len), Some(path)) = (it.next(), it.next(), it.next()) else { return false };
-            std::fs::metadata(path).is_ok_and(|m| {
-                let mt = m.modified().ok().and_then(|x| x.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-                m.len().to_string() == len && mt.to_string() == t
-            })
+            let mut parts = k.splitn(3, '|');
+            let (Some("v2"), Some(stamp), Some(path)) = (parts.next(), parts.next(), parts.next()) else { return false };
+            std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && game_stamp(&m) == stamp)
         });
     }
 }

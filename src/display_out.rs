@@ -106,8 +106,10 @@ pub fn is_external(name: &str) -> bool {
 }
 
 /// The built-in panel's connector.
+/// `DPI-` is a parallel RGB panel as mainline Linux names it (the Anbernic H700s' panel; ROCKNIX's
+/// `0155-sun4i-set-rgb-connector-as-DSI` renames it `DSI-1`, a kernel without that patch keeps `DPI-1`).
 pub fn is_panel(name: &str) -> bool {
-    name.starts_with("DSI-") || name.starts_with("eDP-") || name.starts_with("LVDS-")
+    name.starts_with("DSI-") || name.starts_with("DPI-") || name.starts_with("eDP-") || name.starts_with("LVDS-")
 }
 
 
@@ -155,9 +157,12 @@ pub struct Tv {
 /// high, so the shelf and the menus are drawn 1:1, a 4K TV doubles it exactly, games scale by whole numbers to
 /// 1080 lines (`video::dest_rect`), and 60 Hz matches the consoles. 4K is no choice anyway: two DisplayPort lanes
 /// carry it at 30 Hz at most, and pocket-ui draws in software (four times the pixels). Without 1080p: the largest
-/// landscape mode at most 1080 lines high at about 60 Hz, then any refresh. `None` when sway lists no modes.
+/// TV mode (`sixteen_nine`, the TV's own shape) at most 1080 lines high at about 60 Hz, then at 50 Hz or more; then any
+/// other wide mode (a 16:10 monitor) at about 60 Hz, then any refresh; a 5:4 or 4:3 mode only where the screen lists
+/// no wide one (a 4:3 monitor), since a TV stretches a 4:3 signal over its whole width. `None` when sway lists no modes.
 pub fn choose_mode(modes: &[Mode]) -> Option<Mode> {
     let sixty = |m: &&Mode| (59_000..=61_000).contains(&m.mhz);
+    let fifty_up = |m: &&Mode| m.mhz >= 49_000;
     // 1920x1080 first, then the tallest, the widest, and the closest to 60.000 Hz (60 Hz over 59.94 Hz).
     let best = |c: Vec<&Mode>| -> Option<Mode> {
         c.into_iter()
@@ -168,10 +173,57 @@ pub fn choose_mode(modes: &[Mode]) -> Option<Mode> {
             .copied()
     };
     let fits = |m: &&Mode| m.h <= 1080 && m.w >= m.h;
-    best(modes.iter().filter(fits).filter(sixty).collect())
-        .or_else(|| best(modes.iter().filter(fits).filter(|m| m.mhz >= 49_000).collect()))
-        .or_else(|| best(modes.iter().filter(fits).collect()))
+    let pick = |shape: fn(&Mode) -> bool, rate: &dyn Fn(&&Mode) -> bool| best(modes.iter().filter(fits).filter(|m| shape(m)).filter(|m| rate(m)).collect());
+    // A TV's own 16:9 at a sensible refresh before any 16:10 (1280x720 over 1280x800), then the other shapes.
+    pick(sixteen_nine, &sixty)
+        .or_else(|| pick(sixteen_nine, &fifty_up))
+        .or_else(|| pick(wide, &sixty))
+        .or_else(|| pick(wide, &fifty_up))
+        .or_else(|| pick(wide, &|_| true))
+        .or_else(|| pick(|_| true, &sixty))
+        .or_else(|| pick(|_| true, &fifty_up))
+        .or_else(|| pick(|_| true, &|_| true))
         .or_else(|| modes.iter().min_by_key(|m| m.w as u64 * m.h as u64).copied())
+}
+
+/// A TV's shape: 16:9 within 1 % (1280x720, 1366x768, 1360x768, 1920x1080), at least 720 lines.
+pub fn sixteen_nine(m: &Mode) -> bool {
+    m.h >= 720 && (m.w as i64 * 9 - m.h as i64 * 16).abs() * 100 <= m.h as i64 * 16
+}
+
+/// A mode in a TV's shape: 16:9 (1280x720, 1366x768, 1920x1080) or 16:10 (1280x800, 1680x1050), at least 720 lines.
+/// DRM's 848x480 is wide but no TV picture (it is in every list a kernel makes up without an EDID).
+pub fn wide(m: &Mode) -> bool {
+    m.h >= 720 && m.w * 2 >= m.h * 3
+}
+
+/// The screen's mode list is the one the kernel makes up when it could not read the TV's EDID (a cable or adapter
+/// without the DDC wires, a TV that answers late): DRM's standard modes up to 1024x768, all 4:3 but 848x480, with
+/// 1024x768 preferred. sway then runs the TV at 1024x768, and the TV stretches that 4:3 picture over its 16:9 panel,
+/// games and their frames too; a TV switched to 4:3 by hand shows it right. Nothing in such a list is a TV's shape.
+pub fn edid_unread(modes: &[Mode]) -> bool {
+    !modes.is_empty() && modes.iter().all(|m| m.w <= 1024 && m.h <= 768)
+}
+
+/// The CEA-861 timing of a mode every HDMI TV takes (1280x720 and 1920x1080 at 60 Hz) as sway's `modeline` arguments:
+/// pixel clock in MHz, then the horizontal and the vertical display, sync start, sync end and total, and the sync
+/// polarities. For a TV whose list has none (`edid_unread`): sway sets a mode that is not listed this way.
+pub fn cea_modeline(mode: Mode) -> Option<&'static str> {
+    match (mode.w, mode.h, mode.mhz) {
+        (1280, 720, 60_000) => Some("74.25 1280 1390 1430 1650 720 725 730 750 +hsync +vsync"),
+        (1920, 1080, 60_000) => Some("148.5 1920 2008 2052 2200 1080 1084 1089 1125 +hsync +vsync"),
+        _ => None,
+    }
+}
+
+/// What a TV is asked for, and how: a mode from its list, or (`edid_unread`) the CEA timing for its lines, which is
+/// not in the list. None without modes, or when nothing in the list should change.
+pub fn tv_mode(modes: &[Mode], lines: u32) -> Option<(Mode, bool)> {
+    if edid_unread(modes) {
+        let mode = if lines == 720 { Mode { w: 1280, h: 720, mhz: 60_000 } } else { Mode { w: 1920, h: 1080, mhz: 60_000 } };
+        return Some((mode, true));
+    }
+    choose_mode_for(modes, lines).map(|m| (m, false))
 }
 
 /// The mode for a TV on a handheld that wants `lines` lines (`tv_lines`): 1280x720 at about 60 Hz where `lines` is 720
@@ -327,6 +379,8 @@ pub fn profile_change(current: Option<&str>, route: Sound) -> Option<&'static st
 pub enum Action {
     /// The TV to this mode.
     SetMode { output: String, mode: Mode },
+    /// The TV to this mode by its CEA timing (`cea_modeline`): a TV whose list has no mode in its shape (`edid_unread`).
+    SetCeaMode { output: String, mode: Mode },
     /// The focused workspace (pocket-ui, the game) to the TV.
     WorkspaceTo(String),
     /// The panel dark while the TV shows the picture (powered off, still enabled: when the TV goes, the workspace has
@@ -342,6 +396,10 @@ impl Action {
     pub fn sway_command(&self) -> String {
         match self {
             Action::SetMode { output, mode } => format!("output {output} mode {}", mode.sway_arg()),
+            Action::SetCeaMode { output, mode } => match cea_modeline(*mode) {
+                Some(line) => format!("output {output} modeline {line}"),
+                None => format!("output {output} mode --custom {}", mode.sway_arg()),
+            },
             Action::WorkspaceTo(output) => format!("move workspace to output {output}"),
             Action::PanelOff(panel) => format!("output {panel} power off"),
             Action::PanelOn { panel, transform: Some(t) } => format!("output {panel} enable power on transform {t}"),
@@ -374,11 +432,12 @@ pub fn plan_for(before: &Screens, now: &Screens, focused: Option<&str>, transfor
     let mut out = Vec::new();
     match now.tv.as_ref() {
         Some(tv) if tv.active => {
-            if let (Some(want), Some(cur)) = (choose_mode_for(&tv.modes, lines), tv.current) {
+            if let (Some((want, cea)), Some(cur)) = (tv_mode(&tv.modes, lines), tv.current) {
                 // The same size within a hertz (59.94 for 60) is no reason for another mode change: each one blanks
                 // the TV for a second or two while it syncs again.
                 if (cur.w, cur.h) != (want.w, want.h) || cur.mhz.abs_diff(want.mhz) > 1000 {
-                    out.push(Action::SetMode { output: tv.name.clone(), mode: want });
+                    let output = tv.name.clone();
+                    out.push(if cea { Action::SetCeaMode { output, mode: want } } else { Action::SetMode { output, mode: want } });
                 }
             }
             if focused.is_some_and(|f| f != tv.name) {
@@ -396,6 +455,28 @@ pub fn plan_for(before: &Screens, now: &Screens, focused: Option<&str>, transfor
                 }
             }
         }
+    }
+    out
+}
+
+/// The sizes a screen lists, for the log: `1920x1080 1280x720 …`, each size once, and a note when the list is the one
+/// the kernel makes up without the TV's EDID (`edid_unread`), which is what a report needs to tell a stretched picture.
+pub fn mode_list(modes: &[Mode]) -> String {
+    let mut sizes: Vec<(u32, u32)> = Vec::new();
+    for m in modes {
+        if !sizes.contains(&(m.w, m.h)) {
+            sizes.push((m.w, m.h));
+        }
+    }
+    let mut out = sizes.iter().take(12).map(|(w, h)| format!("{w}x{h}")).collect::<Vec<_>>().join(" ");
+    if sizes.len() > 12 {
+        out.push_str(" …");
+    }
+    if sizes.is_empty() {
+        out.push_str("no modes");
+    }
+    if edid_unread(modes) {
+        out.push_str(" (no 16:9 mode: its EDID was not read)");
     }
     out
 }
@@ -421,6 +502,10 @@ pub fn change_message(before: Option<&Tv>, now: Option<&Tv>) -> Option<&'static 
 pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(2500);
 /// Events closer together than this are one change (a plug-in is several: the output, its mode, the panel).
 pub const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
+/// How often a repair sway did not confirm is looked at again (the panel's light after unplugging above all).
+pub const REPAIR_TRIES: u32 = 5;
+/// Between two of those looks.
+pub const RETRY_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[cfg(target_os = "linux")]
 pub use watch::watch;
@@ -480,11 +565,29 @@ mod watch {
         /// The mode already asked of this TV since it came: asked once only, so a TV that lists a mode it then can't
         /// take (sway falls back and reports the old one) is not asked again at every event.
         asked: Option<(String, Mode)>,
+        /// Looks left to finish a repair sway did not confirm (the workspace not on the TV yet, the panel not back on).
+        retries: u32,
+        /// The TV went while it had the picture: the panel is owed its light until sway confirms it.
+        panel_owed: bool,
+        /// Between two of those looks.
+        pub(super) retry_every: Duration,
     }
 
     impl State {
         pub(super) fn new(settle: Duration) -> State {
-            State { screens: Screens::default(), told: None, started: false, settle, settle_until: None, lines: 1080, sound: sound_cards, asked: None }
+            State {
+                screens: Screens::default(),
+                told: None,
+                started: false,
+                settle,
+                settle_until: None,
+                lines: 1080,
+                sound: sound_cards,
+                asked: None,
+                retries: 0,
+                panel_owed: false,
+                retry_every: RETRY_EVERY,
+            }
         }
     }
 
@@ -541,28 +644,37 @@ mod watch {
         let on = |s: &Screens| s.tv.as_ref().is_some_and(|t| t.active);
         if on(&now) && !on(&before) {
             state.settle_until = Some(Instant::now() + state.settle);
+            state.retries = REPAIR_TRIES;
+            state.panel_owed = false;
         }
         if !on(&now) {
             state.settle_until = None;
             state.asked = None;
+            if on(&before) {
+                state.retries = REPAIR_TRIES;
+                state.panel_owed = true;
+            }
         }
-        let settling = state.settle_until.filter(|at| *at > Instant::now());
-        if settling.is_none() {
-            repair(path, &before, &now, state.lines, &mut state.asked);
+        let mut settling = state.settle_until.filter(|at| *at > Instant::now());
+        if settling.is_none() && !repair(path, &before, &now, state) && state.retries > 0 {
+            // Not confirmed: look again in a moment, a few times, also when sway sends no event.
+            state.retries -= 1;
+            settling = Some(Instant::now() + state.retry_every);
         }
         let tv = now.shown_tv().map(|t| Tv { sound: (state.sound)(), ..t });
         // The first look tells the UI only about a TV: a panel-only start sends nothing.
         if tv != state.told || (!state.started && tv.is_some()) {
             match (&tv, now.tv.as_ref()) {
                 (Some(t), Some(o)) => println!(
-                    "display: on {} {}x{} {:.2} Hz ({} {}), sound {}",
+                    "display: on {} {}x{} {:.2} Hz ({} {}), sound {}; it lists {}",
                     t.name,
                     t.w,
                     t.h,
                     t.mhz as f32 / 1000.0,
                     o.make,
                     o.model,
-                    if t.sound { "can go to the TV" } else { "stays on the handheld (no HDMI sound device)" }
+                    if t.sound { "can go to the TV" } else { "stays on the handheld (no HDMI sound device)" },
+                    mode_list(&o.modes)
                 ),
                 _ => println!("display: back on the panel"),
             }
@@ -575,25 +687,100 @@ mod watch {
         Next::Wait(settling)
     }
 
-    /// `plan`'s commands, sent to sway. A panel-only Pocket is not even asked where its workspace is.
-    fn repair(path: &Path, before: &Screens, now: &Screens, lines: u32, asked: &mut Option<(String, Mode)>) {
-        if now.tv.is_none() && before.tv.is_none() {
-            return;
+    /// `plan`'s commands, sent to sway, each answer read. A panel-only Pocket is not even asked where its workspace is.
+    /// There is always a lit output with the shelf: the panel goes dark only after sway confirmed that the TV shows a
+    /// picture and has the focused workspace, and after the TV went the panel is switched on until sway says it is.
+    /// True when nothing is left to do; false when sway did not confirm a step (looked at again, `REPAIR_TRIES`).
+    fn repair(path: &Path, before: &Screens, now: &Screens, state: &mut State) -> bool {
+        if now.tv.is_none() && before.tv.is_none() && !state.panel_owed {
+            return true;
         }
-        let focused = ipc::request_at(path, ipc::GET_WORKSPACES, "", control::SWAY_TIMEOUT).ok().and_then(|j| focused_output(&j));
-        let transform = std::fs::read_to_string("/sys/class/graphics/fbcon/rotate").ok().map(|r| panel_transform(&r));
-        for a in plan_for(before, now, focused.as_deref(), transform, lines) {
-            if let Action::SetMode { output, mode } = &a {
-                let this = Some((output.clone(), *mode));
-                if *asked == this {
-                    continue;
-                }
-                *asked = this;
-            }
+        let run = |a: &Action| -> bool {
             let cmd = a.sway_command();
+            // A refusal, an error or a lost answer are all a no: nothing that relies on it happens.
             let ok = ipc::request_at(path, ipc::RUN_COMMAND, &cmd, control::SWAY_TIMEOUT).is_ok_and(|r| ipc::all_succeeded(&r));
             println!("display: {cmd} ({})", if ok { "done" } else { "sway said no" });
+            ok
+        };
+        let outputs = || ipc::request_at(path, ipc::GET_OUTPUTS, "", control::SWAY_TIMEOUT).ok().map(|j| Screens::from_outputs(parse_outputs(&j)));
+        let focused = || ipc::request_at(path, ipc::GET_WORKSPACES, "", control::SWAY_TIMEOUT).ok().and_then(|j| focused_output(&j));
+        let transform = std::fs::read_to_string("/sys/class/graphics/fbcon/rotate").ok().map(|r| panel_transform(&r));
+        let lines = state.lines;
+        let mut done = true;
+        for a in plan_for(before, now, focused().as_deref(), transform, lines) {
+            match &a {
+                Action::SetMode { output, mode } | Action::SetCeaMode { output, mode } => {
+                    let this = Some((output.clone(), *mode));
+                    if state.asked == this {
+                        continue;
+                    }
+                    state.asked = this;
+                    if !run(&a) {
+                        // Refused (a modeline the TV's link can't carry): a mode the TV lists, when that is another.
+                        let tv = now.tv.as_ref();
+                        let current = tv.and_then(|t| t.current);
+                        let offered = tv.and_then(|t| choose_mode_for(&t.modes, lines)).filter(|m| m != mode && Some(*m) != current);
+                        if let Some(m) = offered {
+                            run(&Action::SetMode { output: output.clone(), mode: m });
+                        }
+                    }
+                }
+                // Its answer counts once the panel would go dark, read back from sway below.
+                Action::WorkspaceTo(_) => {
+                    run(&a);
+                }
+                Action::PanelOff(panel) => {
+                    if !tv_has_the_shelf(&outputs, &focused, &run) {
+                        println!("display: {panel} stays on (the TV did not confirm the picture)");
+                        done = false;
+                        continue;
+                    }
+                    done &= run(&a);
+                }
+                Action::PanelOn { .. } => {}
+            }
         }
+        // The TV still on: plan_for's PanelOff above was the last step. Off: the panel's light, until sway confirms it.
+        if now.tv.as_ref().is_some_and(|t| t.active) {
+            if let Some(panel) = now.panel.as_ref().filter(|p| done && !p.lit()) {
+                // The panel is dark already (ROCKNIX, or an earlier look): the shelf must be on the TV. Left on the dark
+                // panel, the panel lights again.
+                if !tv_has_the_shelf(&outputs, &focused, &run) {
+                    if focused().as_deref() == Some(panel.name.as_str()) {
+                        run(&Action::PanelOn { panel: panel.name.clone(), transform });
+                    }
+                    return false;
+                }
+            }
+            return done;
+        }
+        if !state.panel_owed {
+            return true;
+        }
+        let Some(panel) = now.panel.as_ref() else {
+            state.panel_owed = false;
+            return true;
+        };
+        if !panel.lit() {
+            run(&Action::PanelOn { panel: panel.name.clone(), transform });
+        }
+        let lit = outputs().and_then(|s| s.panel).is_some_and(|p| p.lit());
+        state.panel_owed = !lit;
+        lit
+    }
+
+    /// sway confirms that the TV shows a picture (enabled, powered, with a mode) and has the focused workspace; when the
+    /// workspace is elsewhere or unknown it is moved once more and read back.
+    fn tv_has_the_shelf(
+        outputs: &impl Fn() -> Option<Screens>,
+        focused: &impl Fn() -> Option<String>,
+        run: &impl Fn(&Action) -> bool,
+    ) -> bool {
+        let Some(tv) = outputs().and_then(|s| s.tv).filter(|t| t.lit() && t.current.is_some()) else { return false };
+        if focused().as_deref() == Some(tv.name.as_str()) {
+            return true;
+        }
+        run(&Action::WorkspaceTo(tv.name.clone())) && focused().as_deref() == Some(tv.name.as_str())
     }
 
     fn write_msg(s: &mut UnixStream, kind: u32, payload: &str) -> io::Result<()> {
@@ -749,6 +936,19 @@ mod tests {
         assert!(is_external("DP-1") && is_external("HDMI-A-1") && is_external("DisplayPort-2"));
         assert!(!is_external("DSI-1") && !is_external("HEADLESS-1") && !is_external("eDP-1"));
         assert!(is_panel("DSI-1") && is_panel("eDP-1") && !is_panel("DP-1"));
+        // A parallel RGB panel as mainline names it (an H700 kernel without ROCKNIX's rename): the panel, so it goes dark
+        // while the TV shows the picture and comes back after.
+        assert!(is_panel("DPI-1") && !is_external("DPI-1"));
+        let dpi = |json: &str| screens(&json.replace("DSI-1", "DPI-1"));
+        let mut lit = dpi(H700_TV_AT_BOOT);
+        if let Some(p) = lit.panel.as_mut() {
+            p.active = true;
+            p.power = true;
+        }
+        assert_eq!(lit.panel.as_ref().map(|p| p.name.as_str()), Some("DPI-1"));
+        assert!(plan_for(&Screens::default(), &lit, Some("HDMI-A-1"), Some(0), 1080).contains(&Action::PanelOff("DPI-1".into())));
+        let gone = dpi(UNPLUGGED_DARK);
+        assert_eq!(plan(&lit, &gone, None, Some(0)), [Action::PanelOn { panel: "DPI-1".into(), transform: Some(0) }]);
     }
 
     #[test]
@@ -844,6 +1044,81 @@ mod tests {
                   {"width":1280,"height":720,"refresh":50000},{"width":720,"height":480,"refresh":59940}],
          "current_mode":{"width":1920,"height":1080,"refresh":60000}}]"#;
 
+    /// The mode list the kernel makes up for a connected HDMI output whose EDID it could not read (`drm_add_modes_noedid`
+    /// up to 1024x768, the VESA DMT modes), as sway lists it, with sway at the preferred 1024x768: an H700 on a TV through
+    /// a cable or adapter that does not pass the EDID. ROCKNIX's 1920x1080 is not in the list, so it never took.
+    const H700_TV_EDID_UNREAD: &str = r#"[
+        {"name":"DSI-1","make":"Unknown","model":"Unknown","active":false,"power":false,"transform":"normal",
+         "modes":[{"width":640,"height":480,"refresh":60000}]},
+        {"name":"HDMI-A-1","make":"Unknown","model":"Unknown","active":true,"power":true,"transform":"normal",
+         "modes":[{"width":1024,"height":768,"refresh":60004},{"width":1024,"height":768,"refresh":70069},
+                  {"width":1024,"height":768,"refresh":75029},{"width":848,"height":480,"refresh":60000},
+                  {"width":800,"height":600,"refresh":60317},{"width":800,"height":600,"refresh":56250},
+                  {"width":800,"height":600,"refresh":72188},{"width":640,"height":480,"refresh":59940},
+                  {"width":640,"height":480,"refresh":72809},{"width":720,"height":400,"refresh":85039}],
+         "current_mode":{"width":1024,"height":768,"refresh":60004}}]"#;
+
+    /// An RG35XX SP on a 16:9 TV: games stretched over the whole TV without their frames, right only with the TV
+    /// switched to 4:3 by hand. The signal was 4:3: with the EDID unread the list holds nothing
+    /// wider, and pocket-ui kept sway's 1024x768. The TV now gets the CEA timing of its 720p (1080p on the big chips),
+    /// once, and nothing more once it runs at it; the panel stays dark and the workspace goes to the TV as before.
+    #[test]
+    fn a_tv_whose_edid_was_not_read_gets_a_16_9_cea_mode_not_4_3() {
+        let s = screens(H700_TV_EDID_UNREAD);
+        let tv = s.tv.as_ref().unwrap();
+        assert!(edid_unread(&tv.modes) && !tv.modes.iter().any(wide), "848x480 is no TV shape");
+        assert_eq!(
+            plan_for(&Screens::default(), &s, Some("DSI-1"), Some(0), 720).iter().map(Action::sway_command).collect::<Vec<_>>(),
+            ["output HDMI-A-1 modeline 74.25 1280 1390 1430 1650 720 725 730 750 +hsync +vsync", "move workspace to output HDMI-A-1"]
+        );
+        assert_eq!(
+            plan_for(&Screens::default(), &s, Some("HDMI-A-1"), Some(0), 1080).iter().map(Action::sway_command).collect::<Vec<_>>(),
+            ["output HDMI-A-1 modeline 148.5 1920 2008 2052 2200 1080 1084 1089 1125 +hsync +vsync"]
+        );
+        // The CEA timings are 60.000 Hz exactly: clock / (total width x total height).
+        for (mode, clock, total) in [(m(1280, 720, 60.0), 74.25e6, 1650.0 * 750.0), (m(1920, 1080, 60.0), 148.5e6, 2200.0 * 1125.0)] {
+            assert!(cea_modeline(mode).unwrap().starts_with(&format!("{} {} ", clock / 1e6, mode.w)));
+            assert!((clock / total - 60.0f64).abs() < 1e-9);
+        }
+        // At 720p now (sway lists the mode or not): nothing more.
+        let mut at_720 = s.clone();
+        at_720.tv.as_mut().unwrap().current = Some(m(1280, 720, 60.0));
+        assert!(plan_for(&s, &at_720, Some("HDMI-A-1"), Some(0), 720).is_empty());
+        at_720.tv.as_mut().unwrap().modes.push(m(1280, 720, 60.0));
+        assert!(plan_for(&s, &at_720, Some("HDMI-A-1"), Some(0), 720).is_empty());
+        // The log says why.
+        assert!(mode_list(&tv.modes).ends_with("(no 16:9 mode: its EDID was not read)"), "{}", mode_list(&tv.modes));
+        assert_eq!(mode_list(&[m(1920, 1080, 60.0), m(1920, 1080, 50.0), m(1280, 720, 60.0)]), "1920x1080 1280x720");
+        assert_eq!(mode_list(&[]), "no modes");
+    }
+
+    /// A TV or monitor with its EDID read keeps a picture in its own shape: a wide mode wherever it lists one (a TV
+    /// stretches a 4:3 or 5:4 signal over its whole width), and a 4:3 monitor that lists nothing wide keeps its own
+    /// largest mode, never a made-up timing.
+    #[test]
+    fn a_screen_gets_a_mode_in_its_own_shape() {
+        // An HD-ready TV: 1366x768 panel, 1280x1024 and 1024x768 in its list for computers.
+        let hd_ready = [m(1280, 1024, 60.0), m(1024, 768, 60.0), m(1366, 768, 60.0), m(1280, 720, 60.0), m(720, 576, 50.0)];
+        assert_eq!(choose_mode(&hd_ready), Some(m(1366, 768, 60.0)));
+        assert_eq!(choose_mode_for(&hd_ready, 720), Some(m(1280, 720, 60.0)));
+        assert_eq!(tv_mode(&hd_ready, 1080), Some((m(1366, 768, 60.0), false)));
+        // On a TV, 16:9 at a sensible refresh comes before 16:10: 1280x720 over 1280x800, 59.94 Hz too.
+        assert_eq!(choose_mode(&[m(1280, 800, 60.0), m(1280, 720, 59.94), m(1024, 768, 60.0)]), Some(m(1280, 720, 59.94)));
+        assert_eq!(choose_mode(&[m(1680, 1050, 60.0), m(1366, 768, 60.0)]), Some(m(1366, 768, 60.0)));
+        // 16:9 only at 24 Hz is no sensible refresh: the 16:10 mode at 60 Hz then.
+        assert_eq!(choose_mode(&[m(1280, 800, 60.0), m(1280, 720, 24.0)]), Some(m(1280, 800, 60.0)));
+        // A PAL TV: its 720p at 50 Hz over a 16:10 mode at 60 Hz.
+        assert_eq!(choose_mode(&[m(1280, 800, 60.0), m(1280, 720, 50.0)]), Some(m(1280, 720, 50.0)));
+        assert!(sixteen_nine(&m(1366, 768, 60.0)) && sixteen_nine(&m(1360, 768, 60.0)) && !sixteen_nine(&m(1280, 800, 60.0)));
+        // A 16:10 monitor without 1080p: its own 1680x1050, not 1280x1024.
+        assert_eq!(choose_mode(&[m(1280, 1024, 60.0), m(1680, 1050, 60.0), m(1024, 768, 60.0)]), Some(m(1680, 1050, 60.0)));
+        // A 4:3 monitor (EDID read, 1280x1024 is more than the kernel makes up): its largest, as before.
+        let square = [m(1280, 1024, 60.0), m(1024, 768, 60.0), m(800, 600, 60.0)];
+        assert!(!edid_unread(&square));
+        assert_eq!(tv_mode(&square, 720), Some((m(1280, 1024, 60.0), false)));
+        assert_eq!(tv_mode(&[], 720), None);
+    }
+
     #[test]
     fn small_chips_ask_a_tv_for_720p_the_others_for_1080p() {
         let s = screens(H700_TV_AT_BOOT);
@@ -916,6 +1191,39 @@ mod tests {
             asked: Vec<u32>,
             commands: Vec<String>,
             subscriber: Option<UnixStream>,
+            /// Commands starting so are refused (`"success":false`), as many times as the count says.
+            refuse: Vec<(String, usize)>,
+            /// Commands starting so get no answer at all (the connection drops), and do nothing.
+            lose: Vec<String>,
+            /// `GET_WORKSPACES` gets no answer.
+            lose_workspaces: bool,
+            /// `move workspace` answers yes and moves nothing (the reply sway gives about workspaces stays as it is).
+            stuck_workspaces: bool,
+        }
+
+        /// What sway does to its outputs for a command the watcher sends: the mode, the power, enabling.
+        fn apply(outputs: &str, cmd: &str) -> String {
+            let mut list: Vec<serde_json::Value> = serde_json::from_str(outputs).unwrap();
+            let words: Vec<&str> = cmd.split_whitespace().collect();
+            let Some(o) = list.iter_mut().find(|o| words.get(1).is_some_and(|n| o["name"] == *n)) else { return outputs.into() };
+            match words.get(2..) {
+                Some(["power", "off"]) => o["power"] = false.into(),
+                Some(["enable", "power", "on", ..]) => {
+                    o["active"] = true.into();
+                    o["power"] = true.into();
+                    if o["current_mode"].is_null() {
+                        o["current_mode"] = o["modes"][0].clone();
+                    }
+                }
+                Some(["mode", m]) => {
+                    let (size, hz) = m.split_once('@').unwrap();
+                    let (w, h) = size.split_once('x').unwrap();
+                    let mhz = (hz.trim_end_matches("Hz").parse::<f32>().unwrap() * 1000.0).round() as u64;
+                    o["current_mode"] = serde_json::json!({"width": w.parse::<u64>().unwrap(), "height": h.parse::<u64>().unwrap(), "refresh": mhz});
+                }
+                _ => {}
+            }
+            serde_json::to_string(&list).unwrap()
         }
 
         fn msg(kind: u32, body: &str) -> Vec<u8> {
@@ -953,14 +1261,25 @@ mod tests {
                                 r#"{"success":true}"#.to_string()
                             }
                             ipc::GET_OUTPUTS => s.outputs.clone(),
+                            ipc::GET_WORKSPACES if s.lose_workspaces => return,
                             ipc::GET_WORKSPACES => s.workspaces.clone(),
                             ipc::RUN_COMMAND => {
                                 let cmd = String::from_utf8(body).unwrap();
-                                // The one command whose effect the watcher reads back itself.
-                                if let Some(out) = cmd.strip_prefix("move workspace to output ") {
-                                    s.workspaces = format!(r#"[{{"focused":true,"output":"{out}"}}]"#);
+                                s.commands.push(cmd.clone());
+                                if s.lose.iter().any(|p| cmd.starts_with(p.as_str())) {
+                                    return;
                                 }
-                                s.commands.push(cmd);
+                                if let Some((_, n)) = s.refuse.iter_mut().find(|(p, n)| *n > 0 && cmd.starts_with(p.as_str())) {
+                                    *n -= 1;
+                                    let _ = c.write_all(&msg(kind, r#"[{"success":false,"error":"refused"}]"#));
+                                    continue;
+                                }
+                                if let Some(out) = cmd.strip_prefix("move workspace to output ") {
+                                    if !s.stuck_workspaces {
+                                        s.workspaces = format!(r#"[{{"focused":true,"output":"{out}"}}]"#);
+                                    }
+                                }
+                                s.outputs = apply(&s.outputs, &cmd);
                                 r#"[{"success":true}]"#.to_string()
                             }
                             _ => "[]".to_string(),
@@ -1092,6 +1411,149 @@ mod tests {
             change(&sway, H700_TV_AT_BOOT);
             std::thread::sleep(Duration::from_millis(400));
             assert_eq!(sway.lock().unwrap().commands, ["output HDMI-A-1 mode 1280x720@60.000Hz"], "one request per plug-in");
+            let _ = std::fs::remove_file(&path);
+        }
+
+        /// Starts a watcher whose UI keeps taking messages (the panel's repairs after unplugging go on), that looks again
+        /// after `retry` when sway did not confirm a step. Each message comes out of the receiver.
+        fn start_kept(path: std::path::PathBuf, lines: u32, retry: Duration) -> Receiver<Option<Tv>> {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let mut state = State::new(Duration::from_millis(30));
+                state.lines = lines;
+                state.sound = || false;
+                state.retry_every = retry;
+                let _ = listen(&path, &mut state, &move |tv: Option<Tv>| tx.send(tv).is_ok());
+            });
+            rx
+        }
+
+        /// An H700 just plugged into a TV whose EDID it could not read, with ROCKNIX doing nothing: the panel lit and
+        /// focused, sway running the TV at 800x600 from its made-up list.
+        fn h700_tv_panel_lit() -> String {
+            let mut list: Vec<serde_json::Value> = serde_json::from_str(H700_TV_EDID_UNREAD).unwrap();
+            list[0]["active"] = true.into();
+            list[0]["power"] = true.into();
+            list[0]["current_mode"] = list[0]["modes"][0].clone();
+            list[1]["current_mode"] = serde_json::json!({"width": 800, "height": 600, "refresh": 60317});
+            serde_json::to_string(&list).unwrap()
+        }
+
+        /// Plugs `h700_tv_panel_lit` in after a panel-only start, waits for the repairs to settle and gives the commands.
+        fn plug_in_h700(tag: &str, setup: impl FnOnce(&mut Sway)) -> (crate::testutil::TestDir, std::path::PathBuf, Arc<Mutex<Sway>>, Receiver<Option<Tv>>) {
+            let (dir, path, sway) = fake_sway(tag, PANEL_ONLY);
+            setup(&mut sway.lock().unwrap());
+            let rx = start_kept(path.clone(), 720, Duration::from_millis(40));
+            until("subscribed", Duration::from_secs(2), || sway.lock().unwrap().subscriber.is_some());
+            change(&sway, &h700_tv_panel_lit());
+            assert!(rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).unwrap().is_some());
+            // Settle (30 ms), the repair, then REPAIR_TRIES looks 40 ms apart at most.
+            std::thread::sleep(crate::testutil::timeout(Duration::from_millis(900)));
+            (dir, path, sway, rx)
+        }
+
+        fn panel_lit(sway: &Mutex<Sway>) -> bool {
+            screens(&sway.lock().unwrap().outputs).panel.is_some_and(|p| p.lit())
+        }
+
+        #[test]
+        fn a_refused_modeline_falls_back_to_a_listed_mode_and_the_panel_goes_dark_only_once_confirmed() {
+            let (_dir, path, sway, _rx) = plug_in_h700("refused-modeline", |s| s.refuse.push(("output HDMI-A-1 modeline".into(), usize::MAX)));
+            assert_eq!(
+                sway.lock().unwrap().commands,
+                [
+                    "output HDMI-A-1 modeline 74.25 1280 1390 1430 1650 720 725 730 750 +hsync +vsync",
+                    "output HDMI-A-1 mode 1024x768@60.004Hz",
+                    "move workspace to output HDMI-A-1",
+                    "output DSI-1 power off",
+                ],
+                "the TV's own best mode after the refusal, then the workspace, then the panel"
+            );
+            let _ = std::fs::remove_file(&path);
+        }
+
+        #[test]
+        fn the_panel_stays_lit_when_sway_does_not_confirm_the_shelf_on_the_tv() {
+            type Setup = fn(&mut Sway);
+            let cases: [(&str, Setup); 4] = [
+                ("empty-workspaces", |s| {
+                    s.workspaces = "[]".into();
+                    s.stuck_workspaces = true;
+                }),
+                ("move-refused", |s| s.refuse.push(("move workspace".into(), usize::MAX))),
+                ("move-lost", |s| s.lose.push("move workspace".into())),
+                ("workspaces-lost", |s| s.lose_workspaces = true),
+            ];
+            for (tag, setup) in cases {
+                let (_dir, path, sway, _rx) = plug_in_h700(tag, setup);
+                let s = sway.lock().unwrap();
+                assert!(!s.commands.iter().any(|c| c.ends_with("power off")), "{tag}: the panel must stay lit: {:?}", s.commands);
+                let moves = s.commands.iter().filter(|c| c.starts_with("move workspace")).count();
+                assert!((1..=2 * (REPAIR_TRIES as usize + 1)).contains(&moves), "{tag}: tried, a bounded number of times: {:?}", s.commands);
+                drop(s);
+                assert!(panel_lit(&sway), "{tag}");
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+
+        #[test]
+        fn unplugging_retries_the_panel_until_sway_confirms_it_is_lit() {
+            let (_dir, path, sway) = fake_sway("unplug-retry", H700_TV_AT_BOOT);
+            {
+                let mut s = sway.lock().unwrap();
+                s.workspaces = r#"[{"focused":true,"output":"HDMI-A-1"}]"#.into();
+                s.refuse.push(("output DSI-1 enable power on".into(), 2));
+            }
+            let rx = start_kept(path.clone(), 720, Duration::from_millis(40));
+            assert!(rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).unwrap().is_some());
+            until("720p asked for", Duration::from_secs(2), || !sway.lock().unwrap().commands.is_empty());
+            let unplugged = r#"[{"name":"DSI-1","make":"Unknown","model":"Unknown","active":false,"power":false,
+                "modes":[{"width":640,"height":480,"refresh":60000}]}]"#;
+            change(&sway, unplugged);
+            assert_eq!(rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).unwrap(), None);
+            until("the panel lit", Duration::from_secs(3), || panel_lit(&sway));
+            std::thread::sleep(Duration::from_millis(300));
+            let ons = sway.lock().unwrap().commands.iter().filter(|c| c.starts_with("output DSI-1 enable power on")).count();
+            assert_eq!(ons, 3, "two refusals, then lit, then nothing more: {:?}", sway.lock().unwrap().commands);
+            let _ = std::fs::remove_file(&path);
+        }
+
+        #[test]
+        fn unplugging_gives_up_on_the_panel_after_a_bounded_number_of_tries() {
+            let (_dir, path, sway) = fake_sway("unplug-bounded", H700_TV_AT_BOOT);
+            {
+                let mut s = sway.lock().unwrap();
+                s.workspaces = r#"[{"focused":true,"output":"HDMI-A-1"}]"#.into();
+                s.refuse.push(("output DSI-1 enable power on".into(), usize::MAX));
+            }
+            let rx = start_kept(path.clone(), 720, Duration::from_millis(20));
+            assert!(rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).unwrap().is_some());
+            until("720p asked for", Duration::from_secs(2), || !sway.lock().unwrap().commands.is_empty());
+            change(&sway, UNPLUGGED_DARK);
+            assert_eq!(rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).unwrap(), None);
+            std::thread::sleep(crate::testutil::timeout(Duration::from_millis(600)));
+            let ons = sway.lock().unwrap().commands.iter().filter(|c| c.starts_with("output DSI-1 enable power on")).count();
+            assert_eq!(ons, REPAIR_TRIES as usize + 1, "{:?}", sway.lock().unwrap().commands);
+            let _ = std::fs::remove_file(&path);
+        }
+
+        /// The same H700 on a TV whose EDID it could not read (`H700_TV_EDID_UNREAD`): sway at 1024x768, nothing wider
+        /// listed. The watcher asks for the TV's 720p by its CEA timing, once per plug-in, also when sway says no.
+        #[test]
+        fn an_h700_on_a_tv_without_its_edid_asks_for_720p_by_timing() {
+            let (_dir, path, sway) = fake_sway("h700-noedid", H700_TV_EDID_UNREAD);
+            sway.lock().unwrap().workspaces = r#"[{"focused":true,"output":"HDMI-A-1"}]"#.into();
+            let (rx, _h) = start_with(path.clone(), Duration::from_millis(50), 720, || false);
+            let tv = rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).unwrap().unwrap();
+            assert_eq!((tv.name.as_str(), tv.w, tv.h), ("HDMI-A-1", 1024, 768));
+            until("720p asked for", Duration::from_secs(2), || !sway.lock().unwrap().commands.is_empty());
+            std::thread::sleep(Duration::from_millis(100));
+            let want = ["output HDMI-A-1 modeline 74.25 1280 1390 1430 1650 720 725 730 750 +hsync +vsync"];
+            assert_eq!(sway.lock().unwrap().commands, want);
+            change(&sway, H700_TV_EDID_UNREAD);
+            until("looked again", Duration::from_secs(2), || sway.lock().unwrap().asked.iter().filter(|k| **k == ipc::GET_OUTPUTS).count() >= 2);
+            std::thread::sleep(Duration::from_millis(150));
+            assert_eq!(sway.lock().unwrap().commands, want, "one request per plug-in");
             let _ = std::fs::remove_file(&path);
         }
     }

@@ -282,6 +282,17 @@ pub struct Led {
 }
 
 impl Rig {
+    /// Held in the hands a little over the floor, its cartridge coming from below: a clamshell with its slot at its lower
+    /// edge (the GBA SP). A console with a bottom slot on its own stand (the Virtual Boy) stands on the floor.
+    pub fn held_up(&self) -> bool {
+        self.bottom_slot && self.clamshell.is_some()
+    }
+
+    /// All status lights on the console (power LED and optional disc-in LED).
+    pub fn leds(&self) -> [Option<Led>; 2] {
+        [self.led, self.led2]
+    }
+
     /// Its display: on the console's picture, or on its clamshell's lid (the GBA SP).
     pub fn any_display(&self) -> Option<Display> {
         self.display.or_else(|| self.clamshell.and_then(|l| l.display)).or(self.front_display)
@@ -404,6 +415,109 @@ pub enum Kind {
     Door,
 }
 
+/// How a registered pixel-art multi-frame rig maps `Pose` onto its keyframes (`closed`, `half`, `open`, optional `led`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PixelMode {
+    /// Lid, sliding tray, or front door driven by `pose.open` (`psx`, `gamecube`, `saturn`, `dreamcast`, `ps2`, `nes`,
+    /// `xbox`).
+    /// When `pixel_led.png` exists (`nes`), switches to it once `pose.led > 0.0` and the door is shut.
+    #[default]
+    Lid,
+    /// Clamshell handheld driven by `clamshell_open` (or waking to open on launch) (`gba-sp`, `nds`, `3ds`).
+    Clamshell,
+    /// Front-to-back UMD flip handheld driven by `pose.face` and `pose.open` (`psp`).
+    UmdFlip,
+    /// Top-loading cartridge console with 4 frames: `closed` (idle), `half` (slot flaps open), `open` (cart seated),
+    /// `led` (cart seated + power LED) (`n64`, `snes`, `megadrive`, `snes-us`, `famicom`, `mastersystem`). The game's
+    /// own cartridge stays drawn in the slot over the frames' seated stand-in (`insert_scene::paint_rig_layers`).
+    CartSeat,
+    /// Self-contained 4-frame slot-in feed: `closed` (idle), `half` (medium sliding in), `open` (seating + wake),
+    /// `led` (powered on / boot glow) (`gba`, `wii`, `ps3`, `wiiu`, `gb`, `gbc`, `gamegear`, `pcengine`).
+    SlotFeed,
+}
+
+/// Metadata for a hand-registered pixel-art multi-frame rig (`pixel_closed.png`, `pixel_half.png`, `pixel_open.png`,
+/// and optional `pixel_led.png`). All coordinates are in the pixel-art frames' native pixels (zero wobble across states).
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct PixelRig {
+    /// Animation mode mapping `Pose` onto the pixel-art keyframes.
+    #[serde(default)]
+    pub mode: PixelMode,
+    /// Where the medium seats on the pixel-art open frame (disc spindle or cartridge slot).
+    pub seat: Seat,
+    /// Spindle on the half-extended frame. Pixel trays move in discrete
+    /// steps, independently of the continuous tray in the alternate art.
+    #[serde(default)]
+    pub half_tray: Option<V>,
+    /// Power LED on the pixel-art chassis (lights up once the lid shuts or the console wakes).
+    #[serde(default)]
+    pub led: Option<Led>,
+    /// Optional handheld display on `pixel_open.png` (or `pixel_closed.png` for front-face handhelds).
+    #[serde(default)]
+    pub display: Option<Display>,
+    /// True when the medium slides behind the lower shell edge (GBA SP bottom-front slot).
+    #[serde(default)]
+    pub behind_lower: bool,
+    /// True when frame progression follows `clamshell_open` instead of `pose.open`.
+    #[serde(default)]
+    pub clamshell: bool,
+    /// True for handhelds whose display shows the game's picture on the dual-screen deck (`nds`, `3ds`, `gba`, `psp`,
+    /// `gb`, `gbc`, `gamegear`). Every handheld's rig does now (`HANDHELD_RIGS`): kept so the rigs read as they did.
+    #[serde(default)]
+    pub desk_live_screen: bool,
+}
+
+impl PixelRig {
+    /// Slot feeds use the registered centre as the mouth. The lower edge
+    /// stays outside, including on an upright drive where the disc turns.
+    pub fn flight_seat(self, game: Game, mechanism: Kind) -> Seat {
+        let mut seat = self.seat;
+        if mechanism == Kind::Door {
+            // A front-loader turns its cartridge round. The bottom of the label
+            // goes in first, so local v points into the slot instead of out.
+            seat.hover = sub(seat.at, seat.v);
+            seat.at = add(seat.at, seat.v);
+        } else if self.effective_mode() == PixelMode::CartSeat {
+            // The mouth is the centre of the painted slot. Leave the label
+            // above it and bury the connector end behind the front rim.
+            seat.at = sub(seat.at, mul(seat.v, 0.64));
+        } else if self.effective_mode() == PixelMode::SlotFeed && self.display.is_none() {
+            if game == Game::HuCard {
+                // The keyframe shows half a card. A quarter remains visible at rest.
+                seat.v = mul(seat.v, 2.0);
+            } else if seat.hover.0 > seat.at.0 {
+                (seat.u, seat.v) = (mul(seat.v, -1.0), seat.u);
+            }
+            seat.hover = add(seat.at, seat.v);
+            seat.at = sub(seat.at, mul(seat.v, 2.0 * Self::inserted_share(game) - 1.0));
+        }
+        seat
+    }
+
+    pub fn inserted_share(game: Game) -> f32 {
+        if game == Game::HuCard { 0.75 } else { 1.0 }
+    }
+
+    /// Effective animation mode, keeping legacy `clamshell: true` rigs compatible.
+    pub fn effective_mode(self) -> PixelMode {
+        if self.clamshell && self.mode == PixelMode::Lid {
+            PixelMode::Clamshell
+        } else {
+            self.mode
+        }
+    }
+}
+
+/// The registered pixel-art animation frames (`pixel_closed.png`, `pixel_half.png`, `pixel_open.png`, optional `pixel_led.png`).
+#[derive(Clone)]
+pub struct PixelFrames {
+    pub closed: Cow<'static, [u8]>,
+    pub half: Cow<'static, [u8]>,
+    pub open: Cow<'static, [u8]>,
+    pub led: Option<Cow<'static, [u8]>>,
+}
+
 /// `rig.json`: where things are on the pictures.
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub struct Rig {
@@ -416,9 +530,15 @@ pub struct Rig {
     /// Front-view handheld: the label turns away before entering its rear slot.
     #[serde(default)]
     pub label_away: bool,
-    /// A clamshell's cartridge travels in from the lower edge, connector first.
+    /// The cartridge travels in from below, connector first: a clamshell's at its lower edge (the GBA SP), the Virtual Boy's
+    /// up into the underside of its visor.
     #[serde(default)]
     pub bottom_slot: bool,
+    /// The medium lies turned in its seat (the Amiga's disk a quarter round, its shutter to the drive in the machine's
+    /// side; the 1541's turned half round, its window first): it turns in its own plane on its way there, never squeezed
+    /// through its middle.
+    #[serde(default)]
+    pub turns: bool,
     /// The display on the front of a console that turns round to its back for its game (`front.png`, the PSP): its glass,
     /// dark while it is off, lit once it has turned back (`pose_of`).
     #[serde(default)]
@@ -432,9 +552,19 @@ pub struct Rig {
     pub mouth: Option<(V, V)>,
     #[serde(default)]
     pub led: Option<Led>,
+    /// Optional second status light (e.g., disc-in indicator beside the power LED on slot-loading consoles).
+    #[serde(default)]
+    pub led2: Option<Led>,
     /// The handheld's display, which lights up with its power light (Cozy, Motion Full; `insert_scene`).
     #[serde(default)]
     pub display: Option<Display>,
+    /// Optional pixel-art multi-frame rig metadata (`pixel_closed.png`, `pixel_half.png`, `pixel_open.png`).
+    #[serde(default)]
+    pub pixel_rig: Option<PixelRig>,
+    /// True when the lower dual-screen console deck renders the system's upgraded `assets/systems/` sprite
+    /// through its dedicated `console_deck::sprite_slot` instead of this rig (`neogeo`, `atari2600`, `amiga`).
+    #[serde(default)]
+    pub desk_sprite: bool,
 }
 
 /// `lid` or `tray` in `rig.json`; neither: it goes in by itself.
@@ -450,6 +580,7 @@ pub struct MechJson {
 
 /// A rig's files: `base` the console without what moves; `over` what is in front of the medium and the tray, the same
 /// size as the base and the rest clear; `top` and `under` a lid's two sides or `top` a tray.
+#[derive(Clone)]
 pub struct Files {
     pub rig: Rig,
     /// A handheld that takes its game at its back (the PSP): its front, which turns round to the back first ([`Pose::face`]).
@@ -458,6 +589,8 @@ pub struct Files {
     pub over: Option<Cow<'static, [u8]>>,
     pub top: Option<Cow<'static, [u8]>>,
     pub under: Option<Cow<'static, [u8]>>,
+    /// Registered pixel-art animation frames (`closed`, `half`, `open`) when this rig ships pixel-art frames.
+    pub pixel_frames: Option<PixelFrames>,
 }
 
 /// The medium now, in screen pixels.
@@ -547,7 +680,7 @@ impl Rig {
         };
         // A cartridge that goes in turned around (the NES's: label up, its connector away from the player) turns on the
         // way, as the SP's does, both axes together: lerping each would squeeze it through nothing.
-        if (self.bottom_slot || self.kind() == Kind::Door) && pose.fly < 1.0 {
+        if (self.bottom_slot || self.turns || self.kind() == Kind::Door) && pose.fly < 1.0 {
             // Rotate both axes together to put the connector edge towards the SP.
             // Directly lerping opposite axes would collapse the cartridge through its centre.
             let angle = u1.1.atan2(u1.0);
@@ -604,7 +737,7 @@ pub fn turn_angle(away: bool, fly: f32) -> Option<f32> {
 /// is about 8 of 57 mm, a GBA's 8 of 57, a DS card 3.8 of 35, a Game Gear cartridge 10 of 68).
 pub fn thickness(game: Game) -> f32 {
     match game {
-        Game::Card => 0.11,
+        Game::Card | Game::Card3ds => 0.11,
         _ => 0.14,
     }
 }
@@ -614,7 +747,7 @@ pub fn label_away(system: &str) -> bool {
     matches!(
         system,
         "gb" | "gbh" | "gbc" | "gbch" | "gba" | "gbah" | "gba-sp" | "nds" | "ndsh" | "gamegear" | "ggh" | "3ds" | "n3ds" | "ngp" | "ngpc" | "atarilynx" | "lynx"
-            | "wonderswan" | "wonderswancolor"
+            | "wonderswan" | "wonderswancolor" | "pokemini"
     )
 }
 
@@ -761,6 +894,8 @@ const RIGS: &[Row] = &[
     (&["3ds"], bytes!("3ds", "rig.json"), bytes!("3ds", "base.png"), None, None, None),
     (&["nds"], bytes!("nds", "rig.json"), bytes!("nds", "base.png"), None, None, None),
     (&["wii"], bytes!("wii", "rig.json"), bytes!("wii", "base.png"), Some(bytes!("wii", "over.png")), None, None),
+    (&["ps3", "playstation3"], bytes!("ps3", "rig.json"), bytes!("ps3", "base.png"), Some(bytes!("ps3", "over.png")), None, None),
+    (&["wiiu"], bytes!("wiiu", "rig.json"), bytes!("wiiu", "base.png"), Some(bytes!("wiiu", "over.png")), None, None),
     (&["psp"], bytes!("psp", "rig.json"), bytes!("psp", "base.png"), None, Some(bytes!("psp", "top.png")), Some(bytes!("psp", "under.png"))),
     (&["pcengine"], bytes!("pcengine", "rig.json"), bytes!("pcengine", "base.png"), Some(bytes!("pcengine", "over.png")), None, None),
     (&["mastersystem"], bytes!("mastersystem", "rig.json"), bytes!("mastersystem", "base.png"), Some(bytes!("mastersystem", "over.png")), None, None),
@@ -768,6 +903,31 @@ const RIGS: &[Row] = &[
     (&["atarilynx", "lynx"], bytes!("atarilynx", "rig.json"), bytes!("atarilynx", "base.png"), None, None, None),
     (&["wonderswan", "wonderswancolor"], bytes!("wonderswan", "rig.json"), bytes!("wonderswan", "base.png"), None, None, None),
     (&["nes"], bytes!("nes", "rig.json"), bytes!("nes", "base.png"), Some(bytes!("nes", "over.png")), Some(bytes!("nes", "top.png")), Some(bytes!("nes", "under.png"))),
+    (&["famicom"], bytes!("famicom", "rig.json"), bytes!("famicom", "base.png"), Some(bytes!("famicom", "over.png")), None, None),
+    (&["tg16"], bytes!("tg16", "rig.json"), bytes!("tg16", "base.png"), Some(bytes!("tg16", "over.png")), None, None),
+    (&["pc", "dos"], bytes!("pc", "rig.json"), bytes!("pc", "base.png"), Some(bytes!("pc", "over.png")), None, None),
+    (&["segacd", "megacd"], bytes!("segacd", "rig.json"), bytes!("segacd", "base.png"), Some(bytes!("segacd", "over.png")), Some(bytes!("segacd", "tray.png")), None),
+    (&["neocd"], bytes!("neocd", "rig.json"), bytes!("neocd", "base.png"), Some(bytes!("neocd", "over.png")), Some(bytes!("neocd", "top.png")), Some(bytes!("neocd", "under.png"))),
+    (&["atari2600"], bytes!("atari2600", "rig.json"), bytes!("atari2600", "base.png"), Some(bytes!("atari2600", "over.png")), None, None),
+    (&["atari7800"], bytes!("atari7800", "rig.json"), bytes!("atari7800", "base.png"), Some(bytes!("atari7800", "over.png")), None, None),
+    (&["atarijaguar", "jaguar"], bytes!("atarijaguar", "rig.json"), bytes!("atarijaguar", "base.png"), Some(bytes!("atarijaguar", "over.png")), None, None),
+    (&["pcenginecd", "tg16cd", "turbografxcd", "tg-cd"], bytes!("pcenginecd", "rig.json"), bytes!("pcenginecd", "base.png"), Some(bytes!("pcenginecd", "over.png")), Some(bytes!("pcenginecd", "top.png")), Some(bytes!("pcenginecd", "under.png"))),
+    (&["sega32x"], bytes!("sega32x", "rig.json"), bytes!("sega32x", "base.png"), Some(bytes!("sega32x", "over.png")), None, None),
+    (&["3do"], bytes!("3do", "rig.json"), bytes!("3do", "base.png"), Some(bytes!("3do", "over.png")), Some(bytes!("3do", "tray.png")), None),
+    (&["virtualboy"], bytes!("virtualboy", "rig.json"), bytes!("virtualboy", "base.png"), Some(bytes!("virtualboy", "over.png")), None, None),
+    (&["pokemini"], bytes!("pokemini", "rig.json"), bytes!("pokemini", "base.png"), None, None, None),
+    (&["fds"], bytes!("fds", "rig.json"), bytes!("fds", "base.png"), Some(bytes!("fds", "over.png")), None, None),
+    (&["supergrafx"], bytes!("supergrafx", "rig.json"), bytes!("supergrafx", "base.png"), Some(bytes!("supergrafx", "over.png")), None, None),
+    (&["sg-1000", "sg1000"], bytes!("sg-1000", "rig.json"), bytes!("sg-1000", "base.png"), Some(bytes!("sg-1000", "over.png")), None, None),
+    (&["colecovision"], bytes!("colecovision", "rig.json"), bytes!("colecovision", "base.png"), Some(bytes!("colecovision", "over.png")), None, None),
+    (&["vectrex"], bytes!("vectrex", "rig.json"), bytes!("vectrex", "base.png"), Some(bytes!("vectrex", "over.png")), None, None),
+    (&["amiga", "amiga500", "amiga1200"], bytes!("amiga", "rig.json"), bytes!("amiga", "base.png"), Some(bytes!("amiga", "over.png")), None, None),
+    (&["c64"], bytes!("c64", "rig.json"), bytes!("c64", "base.png"), Some(bytes!("c64", "over.png")), None, None),
+    (&["zxspectrum"], bytes!("zxspectrum", "rig.json"), bytes!("zxspectrum", "base.png"), Some(bytes!("zxspectrum", "over.png")), None, None),
+    (&["atari5200"], bytes!("atari5200", "rig.json"), bytes!("atari5200", "base.png"), Some(bytes!("atari5200", "over.png")), None, None),
+    (&["atari800"], bytes!("atari800", "rig.json"), bytes!("atari800", "base.png"), Some(bytes!("atari800", "over.png")), None, None),
+    (&["intellivision"], bytes!("intellivision", "rig.json"), bytes!("intellivision", "base.png"), Some(bytes!("intellivision", "over.png")), None, None),
+    (&["psvita"], bytes!("psvita", "rig.json"), bytes!("psvita", "base.png"), None, None, None),
 ];
 
 /// Every compiled-in rig, by its first name.
@@ -778,24 +938,72 @@ pub fn rig_ids() -> impl Iterator<Item = &'static str> {
 /// The consoles that turn round from their front to their back first ([`Files::front`]).
 const FRONTS: &[(&str, &[u8])] = &[("psp", bytes!("psp", "front.png"))];
 
+/// Compiled-in registered pixel-art multi-frame rigs (`closed`, `half`, `open`, optional `led`).
+pub(crate) const PIXEL_FRAMES: &[(&str, (&[u8], &[u8], &[u8], Option<&[u8]>))] = &[
+    ("psx", (bytes!("psx", "pixel_closed.png"), bytes!("psx", "pixel_half.png"), bytes!("psx", "pixel_open.png"), None)),
+    ("gamecube", (bytes!("gamecube", "pixel_closed.png"), bytes!("gamecube", "pixel_half.png"), bytes!("gamecube", "pixel_open.png"), None)),
+    ("gba-sp", (bytes!("gba-sp", "pixel_closed.png"), bytes!("gba-sp", "pixel_half.png"), bytes!("gba-sp", "pixel_open.png"), None)),
+    ("saturn", (bytes!("saturn", "pixel_closed.png"), bytes!("saturn", "pixel_half.png"), bytes!("saturn", "pixel_open.png"), None)),
+    ("dreamcast", (bytes!("dreamcast", "pixel_closed.png"), bytes!("dreamcast", "pixel_half.png"), bytes!("dreamcast", "pixel_open.png"), None)),
+    ("ps2", (bytes!("ps2", "pixel_closed.png"), bytes!("ps2", "pixel_half.png"), bytes!("ps2", "pixel_open.png"), None)),
+    ("nds", (bytes!("nds", "pixel_closed.png"), bytes!("nds", "pixel_half.png"), bytes!("nds", "pixel_open.png"), None)),
+    ("3ds", (bytes!("3ds", "pixel_closed.png"), bytes!("3ds", "pixel_half.png"), bytes!("3ds", "pixel_open.png"), None)),
+    ("psp", (bytes!("psp", "pixel_closed.png"), bytes!("psp", "pixel_half.png"), bytes!("psp", "pixel_open.png"), None)),
+    ("nes", (bytes!("nes", "pixel_closed.png"), bytes!("nes", "pixel_half.png"), bytes!("nes", "pixel_open.png"), Some(bytes!("nes", "pixel_led.png")))),
+    ("n64", (bytes!("n64", "pixel_closed.png"), bytes!("n64", "pixel_half.png"), bytes!("n64", "pixel_open.png"), Some(bytes!("n64", "pixel_led.png")))),
+    ("snes", (bytes!("snes", "pixel_closed.png"), bytes!("snes", "pixel_half.png"), bytes!("snes", "pixel_open.png"), Some(bytes!("snes", "pixel_led.png")))),
+    ("megadrive", (bytes!("megadrive", "pixel_closed.png"), bytes!("megadrive", "pixel_half.png"), bytes!("megadrive", "pixel_open.png"), Some(bytes!("megadrive", "pixel_led.png")))),
+    ("gba", (bytes!("gba", "pixel_closed.png"), bytes!("gba", "pixel_half.png"), bytes!("gba", "pixel_open.png"), Some(bytes!("gba", "pixel_led.png")))),
+    ("wii", (bytes!("wii", "pixel_closed.png"), bytes!("wii", "pixel_half.png"), bytes!("wii", "pixel_open.png"), Some(bytes!("wii", "pixel_led.png")))),
+    ("ps3", (bytes!("ps3", "pixel_closed.png"), bytes!("ps3", "pixel_half.png"), bytes!("ps3", "pixel_open.png"), Some(bytes!("ps3", "pixel_led.png")))),
+    ("wiiu", (bytes!("wiiu", "pixel_closed.png"), bytes!("wiiu", "pixel_half.png"), bytes!("wiiu", "pixel_open.png"), Some(bytes!("wiiu", "pixel_led.png")))),
+    ("gb", (bytes!("gb", "pixel_closed.png"), bytes!("gb", "pixel_half.png"), bytes!("gb", "pixel_open.png"), Some(bytes!("gb", "pixel_led.png")))),
+    ("gbc", (bytes!("gbc", "pixel_closed.png"), bytes!("gbc", "pixel_half.png"), bytes!("gbc", "pixel_open.png"), Some(bytes!("gbc", "pixel_led.png")))),
+    ("famicom", (bytes!("famicom", "pixel_closed.png"), bytes!("famicom", "pixel_half.png"), bytes!("famicom", "pixel_open.png"), Some(bytes!("famicom", "pixel_led.png")))),
+    ("snes-us", (bytes!("snes-us", "pixel_closed.png"), bytes!("snes-us", "pixel_half.png"), bytes!("snes-us", "pixel_open.png"), Some(bytes!("snes-us", "pixel_led.png")))),
+    ("mastersystem", (bytes!("mastersystem", "pixel_closed.png"), bytes!("mastersystem", "pixel_half.png"), bytes!("mastersystem", "pixel_open.png"), Some(bytes!("mastersystem", "pixel_led.png")))),
+    ("gamegear", (bytes!("gamegear", "pixel_closed.png"), bytes!("gamegear", "pixel_half.png"), bytes!("gamegear", "pixel_open.png"), Some(bytes!("gamegear", "pixel_led.png")))),
+    ("pcengine", (bytes!("pcengine", "pixel_closed.png"), bytes!("pcengine", "pixel_half.png"), bytes!("pcengine", "pixel_open.png"), Some(bytes!("pcengine", "pixel_led.png")))),
+    ("xbox", (bytes!("xbox", "pixel_closed.png"), bytes!("xbox", "pixel_half.png"), bytes!("xbox", "pixel_open.png"), Some(bytes!("xbox", "pixel_led.png")))),
+];
+
 /// A rig from `POCKETUI_RIG_ASSETS` (module doc).
 fn from_disk(system: &str) -> Option<Files> {
     let dir = PathBuf::from(std::env::var_os("POCKETUI_RIG_ASSETS")?).join(system);
     let read = |f: &str| std::fs::read(dir.join(f)).ok().map(Cow::Owned);
     let json = read("rig.json")?;
-    Some(Files { rig: serde_json::from_slice(&json).ok()?, front: read("front.png"), base: read("base.png")?, over: read("over.png"), top: read("top.png").or_else(|| read("tray.png")), under: read("under.png") })
+    let pixel_frames = match (read("pixel_closed.png"), read("pixel_half.png"), read("pixel_open.png")) {
+        (Some(closed), Some(half), Some(open)) => Some(PixelFrames { closed, half, open, led: read("pixel_led.png") }),
+        _ => None,
+    };
+    Some(Files { rig: serde_json::from_slice(&json).ok()?, front: read("front.png"), base: read("base.png")?, over: read("over.png"), top: read("top.png").or_else(|| read("tray.png")), under: read("under.png"), pixel_frames })
 }
 
-/// Which rig a game goes into: a US cartridge fits the US console only; a Famicom is not an NES (a top-loader, another
-/// cartridge), so its games, and every NES game while the NES is named Famicom (`system_art::picture_id`), keep the plain
-/// animation in the Famicom's picture until it has a rig of its own. So does the TurboGrafx-16's.
-fn rig_id(system: &str, game: Game) -> &str {
-    if game == Game::SnesUs {
+/// Which rig a game goes into: a US SNES cartridge fits the US console only; the Famicom has its own top-loader rig
+/// (distinct from the front-loading NES), and the TurboGrafx-16 has its own HuCard rig via `system_art::picture_id`.
+/// None when the console's rig is made for another medium than the game's ([`takes`]): the CD32 shares the Amiga's
+/// picture, not its disk drive.
+pub fn rig_id(system: &str, game: Game) -> Option<&str> {
+    let id = if game == Game::SnesUs {
         "snes-us"
     } else if system == "famicom" {
         "famicom"
     } else {
         crate::system_art::picture_id(system)
+    };
+    takes(id, game).then_some(id)
+}
+
+/// Whether rig `id`'s slot takes `game`: a computer's rig is its drive, deck or cartridge slot and takes only that
+/// medium (the Amiga's drive a 3.5-inch disk, never the CD32's disc; the C64's 1541 a 5.25-inch one; the +2's deck a
+/// tape; the Atari 800's slot a cartridge, not its disk images). Every console's rig takes its games.
+pub fn takes(id: &str, game: Game) -> bool {
+    match id {
+        "amiga" => game == Game::Floppy35,
+        "c64" => game == Game::Floppy525,
+        "zxspectrum" => game == Game::Tape,
+        "atari800" => game == Game::Cart,
+        _ => true,
     }
 }
 
@@ -829,7 +1037,7 @@ pub fn moving_kind(system: &str, game: Game) -> Option<Kind> {
 
 /// Whether `system`'s rig has its slot behind the console (`Rig::behind`), or `None` when the system has no rig.
 pub fn is_behind(system: &str, game: Game) -> Option<bool> {
-    let id = rig_id(system, game);
+    let id = rig_id(system, game)?;
     if std::env::var_os("POCKETUI_RIG_ASSETS").is_some() {
         if let Some(f) = from_disk(id) {
             return Some(f.rig.behind);
@@ -846,7 +1054,7 @@ pub fn is_behind(system: &str, game: Game) -> Option<bool> {
 
 /// Whether `system`'s rig inserts from the console's lower edge (`Rig::bottom_slot`).
 pub fn is_bottom_slot(system: &str, game: Game) -> bool {
-    let id = rig_id(system, game);
+    let Some(id) = rig_id(system, game) else { return false };
     if std::env::var_os("POCKETUI_RIG_ASSETS").is_some() {
         if let Some(f) = from_disk(id) {
             return f.rig.bottom_slot;
@@ -863,7 +1071,7 @@ pub fn is_bottom_slot(system: &str, game: Game) -> bool {
 
 /// A game's rig, if its console has one.
 pub fn files(system: &str, game: Game) -> Option<Files> {
-    let id = rig_id(system, game);
+    let id = rig_id(system, game)?;
     if let Some(f) = from_disk(id) {
         return Some(f);
     }
@@ -872,22 +1080,83 @@ pub fn files(system: &str, game: Game) -> Option<Files> {
     files_of(id, coloured)
 }
 
-/// Width and height of a rig's `base.png` in art pixels, read from its PNG header without decoding.
+/// Whether `system` has a registered pixel-art multi-frame rig (`pixel_rig` in `rig.json` plus its frames).
+/// Legacy photo-cutout rigs return `false`, so the dual-screen console deck keeps its unified pixel-art look.
+pub fn is_pixel_rig(system: &str, game: Game) -> bool {
+    files(system, game).is_some_and(|f| f.rig.pixel_rig.is_some() && f.pixel_frames.is_some())
+}
+
+/// The handhelds' rigs: their display shows the game on the deck (`insert_scene::Rigged::display_frame`).
+pub const HANDHELD_RIGS: [&str; 13] = ["gb", "gbc", "gba", "gba-sp", "nds", "3ds", "gamegear", "psp", "psvita", "ngpc", "wonderswan", "atarilynx", "pokemini"];
+
+/// Whether `system` should use its rig on the lower dual-screen console deck: every multi-frame pixel-art rig,
+/// every handheld rig in every colour (with its live display lit on the deck), and every single-base layered
+/// pixel-art console rig without a dedicated desk sprite slot (`!desk_sprite`). The deck and the shelf start
+/// draw one rig, one seat and one slot for all of them.
+pub fn is_desk_pixel_rig(system: &str, game: Game) -> bool {
+    let handheld = rig_id(system, game).is_some_and(|id| HANDHELD_RIGS.contains(&id));
+    let Some(f) = files(system, game) else { return false };
+    handheld
+        || (f.rig.pixel_rig.is_some() && f.pixel_frames.is_some())
+        || (f.rig.pixel_rig.is_none() && f.rig.any_display().is_none() && !f.rig.desk_sprite)
+}
+
+/// Extra art-pixel headroom above `y = 0` of a layered rig's `base.png` needed for its hovering or seated
+/// medium and opening lid so the dual-screen console deck never clips the top edge of the panel.
+/// Multi-frame `pixel_frames` rigs already bake open-lid headroom into their canvas and return `0.0`.
+pub fn headroom_art(system: &str, game: Game, in_flight: bool) -> f32 {
+    let Some(f) = files(system, game) else { return 0.0 };
+    if f.rig.pixel_rig.is_some() && f.pixel_frames.is_some() {
+        return 0.0;
+    }
+    let s = f.rig.seat;
+    let half_h = s.u.1.abs() + s.v.1.abs();
+    let mut above = 0.0f32;
+    if in_flight {
+        above = above.max(-(s.hover.1 - half_h)).max(-(s.at.1 - half_h));
+        if let Mech::Lid(l) | Mech::Door(l) = f.rig.mech() {
+            let th = l.open_deg.to_radians();
+            let lid_top = l.hinge.0.1.min(l.hinge.1.1) + l.tuck + l.up.1 * th.sin();
+            above = above.max(-lid_top);
+        }
+    } else if f.rig.kind() == Kind::Cart {
+        above = above.max(-(s.at.1 - half_h));
+    }
+    above
+}
+
+/// Width and height of a rig's active base picture in art pixels, read from its PNG header without decoding.
 pub fn base_size(system: &str, game: Game) -> Option<(u32, u32)> {
     let f = files(system, game)?;
-    if f.base.len() < 24 || &f.base[0..8] != b"\x89PNG\r\n\x1a\n" {
+    let bytes = match (&f.rig.pixel_rig, &f.pixel_frames) {
+        (Some(_), Some(pf)) => pf.closed.as_ref(),
+        _ => f.base.as_ref(),
+    };
+    if bytes.len() < 24 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
         return None;
     }
-    let w = u32::from_be_bytes(f.base[16..20].try_into().ok()?);
-    let h = u32::from_be_bytes(f.base[20..24].try_into().ok()?);
+    let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
     (w > 0 && h > 0).then_some((w, h))
 }
 
 /// The compiled-in rig `id` (a name of `RIGS`), in the colour `coloured` (its base and layers) or the original.
 pub fn files_of(id: &str, coloured: Option<(&'static [u8], crate::system_art::RigLayers)>) -> Option<Files> {
     let r = RIGS.iter().find(|r| r.0.contains(&id))?;
-    let front = FRONTS.iter().find(|f| f.0 == r.0[0]).map(|f| Cow::Borrowed(f.1));
+    let has_colour = coloured.is_some();
     let (base, layers) = coloured.unwrap_or((r.2, Default::default()));
+    let front = layers.front.or_else(|| FRONTS.iter().find(|f| f.0 == r.0[0]).map(|f| f.1)).map(Cow::Borrowed);
+    // A colour of a pixel-art rig brings its own frames; a colour of a photo rig keeps that rig's layers.
+    let pixel_frames = match layers.pixel {
+        Some([c, h, o]) => Some(PixelFrames { closed: Cow::Borrowed(c), half: Cow::Borrowed(h), open: Cow::Borrowed(o), led: None }),
+        None if has_colour => None,
+        None => PIXEL_FRAMES.iter().find(|f| f.0 == r.0[0]).map(|(_, (c, h, o, l))| PixelFrames {
+            closed: Cow::Borrowed(c),
+            half: Cow::Borrowed(h),
+            open: Cow::Borrowed(o),
+            led: l.map(Cow::Borrowed),
+        }),
+    };
     Some(Files {
         rig: serde_json::from_slice(r.1).ok()?,
         front,
@@ -895,6 +1164,7 @@ pub fn files_of(id: &str, coloured: Option<(&'static [u8], crate::system_art::Ri
         over: layers.over.or(r.3).map(Cow::Borrowed),
         top: layers.top.or(r.4).map(Cow::Borrowed),
         under: layers.under.or(r.5).map(Cow::Borrowed),
+        pixel_frames,
     })
 }
 
@@ -954,10 +1224,13 @@ mod tests {
         }
     }
 
+    /// The rigs whose medium lies flat and slides into a slot in a front or a side seen turned (`a_cartridge_sits_in_the_middle_of_its_slot`).
+    const FLAT_IN_A_FRONT: [&str; 3] = ["fds", "supergrafx", "vectrex"];
+
     #[test]
     fn a_cartridge_sits_in_the_middle_of_its_slot() {
         for r in RIGS {
-            let f = files(r.0[0], Game::Disc).expect(r.0[0]);
+            let f = files_of(r.0[0], None).expect(r.0[0]);
             if f.rig.kind() != Kind::Cart {
                 continue;
             }
@@ -966,10 +1239,15 @@ mod tests {
             let mid = lerp(a, b, 0.5);
             // Along the slot, from its middle to the medium's: under a pixel of the art.
             let axis = sub(b, a);
-            let off = if f.rig.bottom_slot {
-                // The SP's slanted photo projects depth obliquely: follow the cartridge's
-                // depth axis to the mouth, rather than assuming perpendicular screen axes.
+            let off = if f.rig.bottom_slot || f.rig.turns || (s.flat && cross(axis, s.v).abs() > cross(axis, s.u).abs()) {
+                // Oblique front slots (SP, PS3, Wii U) and turned media (1541, Intellivision) project depth along the
+                // medium's depth axis to the mouth rather than assuming perpendicular screen axes.
                 cross(sub(s.at, mid), s.v) / cross(axis, s.v) * axis.0.hypot(axis.1)
+            } else if FLAT_IN_A_FRONT.contains(&r.0[0]) {
+                // A medium lying flat goes into a slot in a front or a side seen turned: the picture shows its way in at a
+                // slant to the slot. Where its way crosses the slot is the slot's middle.
+                let way = sub(s.at, s.hover);
+                cross(sub(s.at, mid), way) / cross(axis, way) * axis.0.hypot(axis.1)
             } else {
                 ((s.at.0 - mid.0) * axis.0 + (s.at.1 - mid.1) * axis.1) / axis.0.hypot(axis.1)
             };
@@ -1010,18 +1288,64 @@ mod tests {
             // The Neo Geo Pocket's cartridge goes into the top at the back, label to the back, like the GBA's.
             ("ngpc", Kind::Cart, true, (-1, 1), true),
             ("wii", Kind::Cart, false, (1, 1), false),
+            // Front slot-in Blu-ray / optical drives: disc slides in flat, up and right into the front mouth.
+            ("ps3", Kind::Cart, false, (1, -1), false),
+            ("wiiu", Kind::Cart, false, (1, -1), false),
             // Slid in towards the back (up and right on the picture), then pressed down: checked below.
             ("nes", Kind::Door, false, (1, -1), false),
+            // The GoldStar 3DO: the disc is laid on its tray, out of the slit under the drawer front, from above.
+            ("3do", Kind::Tray, false, (0, 1), false),
+            // The Virtual Boy's Game Pak goes up into the slot under the front of its visor, contacts first.
+            ("virtualboy", Kind::Cart, false, (0, -1), false),
+            // The Pokemon mini's cartridge goes down into its top at the back, label to the back, like the Game Boy's.
+            ("pokemini", Kind::Cart, true, (-1, 1), true),
+            // The Disk System's Quick Disk slides flat into its drive's front slot, read window first, label up.
+            ("fds", Kind::Cart, false, (1, -1), false),
+            // The SuperGrafx's HuCard slides flat into the slot in its front, contacts first, label up.
+            ("supergrafx", Kind::Cart, false, (-1, -1), false),
+            // The SG-1000's and the ColecoVision's cartridges go straight down into the slot in their top, label to the front.
+            ("sg-1000", Kind::Cart, false, (0, 1), false),
+            ("colecovision", Kind::Cart, false, (0, 1), false),
+            // The Vectrex's cartridge slides flat into the slot low in its right side, label up (its games' manuals).
+            ("vectrex", Kind::Cart, false, (-1, -1), false),
             // The AES's big cartridge goes straight down into the slot in its top, label to the front.
             ("neogeo", Kind::Cart, false, (0, 1), false),
             // The Lynx's card and the WonderSwan's cartridge go into the back from above, label to the back (manuals).
             ("atarilynx", Kind::Cart, true, (-1, 1), true),
             ("wonderswan", Kind::Cart, true, (-1, 1), true),
+            // Top-loader Famicom: straight down into the top slot, label to the front.
+            ("famicom", Kind::Cart, false, (0, 1), false),
+            // TurboGrafx-16: HuCard slides in from the front up-right on the slot ramp, contacts first, label up.
+            ("tg16", Kind::Cart, false, (1, -1), false),
+            // Retro DOS PC: 3.5-inch floppy slides straight up from the front into the drive bay, shutter first.
+            ("pc", Kind::Cart, false, (0, -1), false),
+            // Sega CD Model 1: disc drops flat onto the extended front tray.
+            ("segacd", Kind::Tray, false, (0, 1), false),
+            // Neo Geo CD top-loader: disc drops flat onto the spindle under the open lid.
+            ("neocd", Kind::Lid, false, (0, 1), false),
+            // Top-slot cartridges and the CD-ROM2 top-loading disc lid.
+            ("atari2600", Kind::Cart, false, (0, 1), false),
+            ("atari7800", Kind::Cart, false, (0, 1), false),
+            ("atarijaguar", Kind::Cart, false, (0, 1), false),
+            ("pcenginecd", Kind::Lid, false, (0, 1), false),
+            ("sega32x", Kind::Cart, false, (0, 1), false),
+            // The Amiga 500's drive is in its right side (edge on in the picture): the disk lies flat, shutter first, to the left.
+            ("amiga", Kind::Cart, false, (-1, 0), false),
+            // The 1541's slit in its front: the disk lies flat, label up, window first, away from the player (up and right).
+            ("c64", Kind::Cart, false, (1, -1), false),
+            // The +2's Datacorder: the tape goes down into its door, the open tape edge first, label to the front.
+            ("zxspectrum", Kind::Cart, false, (0, 1), false),
+            // The 5200's slot in the middle of its top and the Atari 800's under its hatch: straight down, label to the front.
+            ("atari5200", Kind::Cart, false, (0, 1), false),
+            ("atari800", Kind::Cart, false, (0, 1), false),
+            // The Intellivision's slot is in its right end: flat, label up, contacts first, along the console's length.
+            ("intellivision", Kind::Cart, false, (-1, -1), false),
+            // The Vita's card slot is in its top edge, left of the middle: down behind it, its label to the front.
+            ("psvita", Kind::Cart, true, (-1, 1), false),
         ];
         assert_eq!(expected.len(), RIGS.len(), "review hardware expectations for new rigs");
         for (system, kind, behind, direction, back) in expected {
-            let game = if system == "snes-us" { Game::SnesUs } else { Game::of(system, "test.rom") };
-            let f = files(system, game).expect(system);
+            let f = files_of(system, None).expect(system);
             let r = f.rig;
             assert_eq!(r.kind(), kind, "{system}: mechanism");
             assert_eq!(r.behind, behind, "{system}: slot at the back versus on the top/front");
@@ -1042,11 +1366,19 @@ mod tests {
                 let base = crate::system_art::decode(&f.base).unwrap();
                 let y = (a.1 + b.1) / 2.0 / base.h as f32;
                 let range = match system {
-                    "gb" | "gbc" | "gamegear" => 0.0..0.12,
+                    "gb" | "gbc" | "gamegear" | "pokemini" => 0.0..0.12,
                     "gba" => 0.0..0.30,
                     "gba-sp" => 0.65..0.90, // lower front edge; label faces the underside
                     "nds" | "3ds" => 0.35..0.65, // rear of the lower half, beside the hinge
                     "wii" => 0.30..0.65, // vertical slot on the front face
+                    "pc" => 0.55..0.75, // 3.5-inch floppy drive bay below the monitor
+                    "fds" => 0.60..0.85, // the drive's front slot under the Famicom
+                    "vectrex" => 0.70..0.90, // the side slot low on the right
+                    "supergrafx" | "colecovision" => 0.45..0.70, // the front slot on a low box; the top slot by its front edge
+                    "c64" => 0.40..0.70, // the 1541's slit, low in its front beside the C64
+                    "intellivision" => 0.45..0.80, // in its right end, half way up its side
+                    "psvita" => 0.0..0.12, // its top edge
+                    "ps3" | "wiiu" => 0.55..0.80, // horizontal slot-in drive on the front face
                     _ => 0.10..0.55, // cartridge slot on the console's upper surface
                 };
                 assert!(range.contains(&y), "{system}: slot must stay on its physical side of the photographed console ({y})");
@@ -1068,18 +1400,17 @@ mod tests {
                 let travel = sub(sub(r.seat.at, r.seat.press), r.seat.hover);
                 assert!(travel.0 * r.seat.v.0 + travel.1 * r.seat.v.1 > 0.0, "{system}: connector end must lead");
             }
-            if system == "pcengine" {
-                // A HuCard's contacts are at its picture's top: they lead, and it comes from the front (below the slot
-                // on the picture), label up.
+            if matches!(system, "pcengine" | "tg16" | "pc" | "supergrafx" | "fds" | "amiga" | "ps3" | "wiiu") {
+                // Front-entering flat media (HuCard, 3.5-inch floppy, Quick Disk, PS3 Blu-ray, Wii U disc): approach from the front (or side for Amiga), label up.
                 let travel = sub(r.seat.at, r.seat.hover);
-                assert!(travel.0 * r.seat.v.0 + travel.1 * r.seat.v.1 < 0.0, "{system}: contacts first");
+                assert!(travel.0 * r.seat.v.0 + travel.1 * r.seat.v.1 < 0.0, "{system}: front edge leads");
                 let (a, b) = r.seat.slot.unwrap();
                 assert!(cross(sub(b, a), travel) < 0.0, "{system}: from the front");
             } else if kind == Kind::Cart && system != "wii" {
                 let travel = sub(r.seat.at, r.seat.hover);
                 assert!(travel.0 * r.seat.v.0 + travel.1 * r.seat.v.1 > 0.0, "{system}: connector end must lead");
                 let (a, b) = r.seat.slot.unwrap();
-                let below = system == "gba-sp";
+                let below = matches!(system, "gba-sp" | "virtualboy");
                 assert_eq!(r.bottom_slot, below, "{system}: Nintendo's upper/bottom slot");
                 assert!(cross(sub(b, a), travel) * if below { -1.0 } else { 1.0 } > 0.0, "{system}: enter from the physical slot side");
             }
@@ -1104,7 +1435,7 @@ mod tests {
         // went in showing its label. Two lists said the same thing; now one says it and this test holds the other to it.
         for r in RIGS {
             let id = r.0[0];
-            let f = files(id, Game::Disc).expect(id);
+            let f = files_of(id, None).expect(id);
             assert_eq!(label_away(id), f.rig.label_away, "{id}: the rig's flag and `label_away` agree");
         }
     }
@@ -1132,10 +1463,12 @@ mod tests {
 
     #[test]
     fn a_handheld_s_cartridge_is_on_the_console_s_middle() {
-        // The GBA's stood 17.5 art pixels (35 on the screen) to the left of its console.
-        for system in ["gba", "gb", "gbc"] {
+        // The GBA's stood 17.5 art pixels (35 on the screen) to the left of its console. Its slot is behind its screen's
+        // middle (`console_deck`'s `every_handheld_rig_and_colour_…`): the Game Boy Color's photo is seen three-quarter,
+        // its right side beside its face, so its screen's middle is a little left of its outline's.
+        for (system, near) in [("gba", 2.0), ("gb", 2.0), ("gbc", 3.0)] {
             let off = off_body_centre(system);
-            assert!(off.abs() <= 2.0, "{system}: {off:.1} art pixels off the console's middle");
+            assert!(off.abs() <= near, "{system}: {off:.1} art pixels off the console's middle");
         }
         // The Game Gear's photo is turned and much nearer at its right: across its whole height its outline leans, so its
         // middle is measured where the slot is, over the top half of its outline.
@@ -1146,16 +1479,71 @@ mod tests {
         assert!((f.rig.seat.at.0 - middle).abs() <= 3.0, "gamegear: {} against its middle {middle}", f.rig.seat.at.0);
     }
 
+    #[test]
+    fn pixel_chassis_stays_locked_outside_the_moving_parts() {
+        for &(id, (closed, half, open, led)) in PIXEL_FRAMES {
+            // Moving lid, slot, screen and power light envelopes in the registered canvas.
+            // A clamshell reveals its entire control surface. Its feet must stay planted.
+            let fixed = |x: u32, y: u32| match id {
+                "3ds" => y >= 196,
+                "nds" => y >= 191,
+                "gba-sp" => y >= 216,
+                "psp" => y >= 151,
+                "gamecube" => y >= 133,
+                "dreamcast" => x < 97 || y >= 118,
+                "saturn" => x < 99 || y >= 128,
+                "psx" => y >= 112,
+                "ps2" => x < 87 || x > 203 || y < 72,
+                "xbox" => x < 48 || x > 128 || y < 62,
+                "ps3" => x < 108 || y < 68,
+                "wiiu" => x < 95 || y < 50,
+                "wii" => x < 123 || y >= 147,
+                "pcengine" => x < 97 || x > 184 || y >= 130,
+                "nes" => x < 87 || x > 174 || y >= 87,
+                "gb" | "gbc" => y >= 170,
+                "gba" => y >= 120,
+                "gamegear" => y >= 140,
+                "famicom" | "mastersystem" | "megadrive" | "snes" | "snes-us" | "n64" => x < 100 || y >= 96,
+                _ => panic!("missing mechanism for {id}"),
+            };
+            let base = crate::system_art::decode(closed).unwrap();
+            for frame in [half, open].into_iter().chain(led) {
+                let other = crate::system_art::decode(frame).unwrap();
+                assert_eq!((base.w, base.h), (other.w, other.h), "{id}");
+                let changed = base.px.iter().zip(&other.px).enumerate().filter(|(i, (a, b))| {
+                    a != b && fixed(*i as u32 % base.w, *i as u32 / base.w)
+                }).count();
+                assert_eq!(changed, 0, "{id}: stationary pixels changed");
+            }
+        }
+    }
+
+    #[test]
+    fn pixel_sources_have_clean_edges_before_decoding() {
+        for &(id, (closed, half, open, led)) in PIXEL_FRAMES {
+            for frame in [closed, half, open].into_iter().chain(led) {
+                crate::system_art::check_pixel_source(id, frame);
+            }
+        }
+    }
+
     /// All of a rig's pictures in memory at once, at the size they are held.
     fn bytes_held(f: &Files) -> usize {
-        let px = |d: &Option<Cow<'static, [u8]>>, k: usize| d.as_ref().and_then(|d| crate::system_art::decode(d)).map_or(0, |s| (s.w * s.h) as usize * 4 * k);
-        px(&Some(f.base.clone()), 4) + px(&f.over, 4) + px(&f.top, 1) + px(&f.under, 1)
+        // Decode the selected path at twice native size. Pixel frames replace the
+        // legacy layers and may also retain a display mask or a lit empty slot.
+        let rig = crate::insert_scene::Rigged::of_files(f.clone(), 2.0).expect("decoded rig");
+        if let Some(frames) = &f.pixel_frames {
+            let frame = crate::system_art::decode(&frames.closed).unwrap();
+            let minimum = (3 + usize::from(frames.led.is_some())) * (frame.w * frame.h) as usize * 16;
+            assert!(rig.image_bytes(false) >= minimum, "missing pixel frame storage");
+        }
+        rig.image_bytes(false)
     }
 
     #[test]
     fn every_rig_reads_and_stays_small_and_real() {
         for r in RIGS {
-            let f = files(r.0[0], Game::Disc).expect(r.0[0]);
+            let f = files_of(r.0[0], None).expect(r.0[0]);
             let base = crate::system_art::decode(&f.base).expect("base");
             for over in f.over.iter() {
                 let o = crate::system_art::decode(over).expect("over");
@@ -1259,7 +1647,7 @@ mod tests {
     fn a_cartridge_that_turns_its_label_away_has_a_rear_shell_to_show() {
         // 15.11.: the Neo Geo Pocket's cartridge went in showing its label, because it had no rear shell (`media::game_back`).
         for r in RIGS {
-            let f = files(r.0[0], Game::Disc).expect(r.0[0]);
+            let f = files_of(r.0[0], None).expect(r.0[0]);
             if f.rig.label_away {
                 let game = Game::of(if r.0[0] == "gba-sp" { "gba" } else { r.0[0] }, "x.rom");
                 assert!(crate::media::game_rear(game, 0x808080).is_some(), "{}: {game:?} turns its label away and has no rear shell", r.0[0]);
@@ -1309,8 +1697,8 @@ mod tests {
             // The way back opens the door first: it starts with it shut.
             assert!(takes_disc(system, Game::of(system, "test.nes")), "{system}");
         }
-        // A Famicom is another console with another cartridge: not the NES's rig.
-        assert!(files("famicom", Game::Nes).is_none(), "the Famicom keeps the plain animation");
+        // A Famicom is a top-loader with its own cartridge rig, never the NES's front-loading door.
+        assert_eq!(files("famicom", Game::Nes).expect("famicom rig").rig.kind(), Kind::Cart);
     }
 
     #[test]
@@ -1363,13 +1751,14 @@ mod tests {
     }
 
     /// The lid consoles and how wide their disc is against the console as the picture shows it (a 12 cm disc; the GameCube's is 8 cm).
-    const DISC_CONSOLES: [(&str, f32); 4] = [("psx", 0.46), ("saturn", 0.46), ("dreamcast", 0.62), ("gamecube", 0.365)];
+    /// `neocd` includes its controller beside the console (~0.42 of console body, ~0.30 of the full picture width).
+    const DISC_CONSOLES: [(&str, f32); 5] = [("psx", 0.46), ("saturn", 0.46), ("dreamcast", 0.62), ("gamecube", 0.365), ("neocd", 0.30)];
 
     #[test]
     fn a_disc_is_carried_flat_label_up_and_lowered_onto_its_spindle_never_held_upright() {
         // The consoles' manuals: lay the disc label side up on the spindle. Over its place it lies as it will lie in its
         // seat (a flat ellipse in the picture), not standing face-on to the player.
-        for (system, _) in DISC_CONSOLES.into_iter().chain([("ps2", 0.0), ("xbox", 0.0)]) {
+        for (system, _) in DISC_CONSOLES.into_iter().chain([("ps2", 0.0), ("xbox", 0.0), ("segacd", 0.0), ("3do", 0.0)]) {
             let r = files(system, Game::Disc).expect(system).rig;
             let kind = r.kind();
             let hover = r.medium_at((0.0, 0.0), |p| p, (90.0, 90.0), &at(kind, 900), 1.0);
@@ -1414,7 +1803,7 @@ mod tests {
     fn a_lids_underside_is_its_own_plastic_never_far_lighter_than_its_console() {
         // The underside of a lid is the console's own moulding, in shadow: the Saturn's lid is black on both sides (it
         // stood open as a pale grey slab above a black console). The GameCube's carries its grey instruction sticker.
-        for system in ["psx", "saturn", "dreamcast"] {
+        for system in ["psx", "saturn", "dreamcast", "neocd"] {
             let f = files(system, Game::Disc).expect(system);
             let (body, under) = (mean_luma(&f.base), mean_luma(f.under.as_deref().unwrap()));
             assert!(under <= body * 1.15, "{system}: underside {under:.0} against the console's {body:.0}");
@@ -1426,7 +1815,7 @@ mod tests {
         // Real lids (a PlayStation's, a Saturn's, a Dreamcast's) are hinged under their rear lip: open, the lid comes up out of
         // the console and its foot is hidden behind the wall. Across the middle third of the lid's width, the lowest point of
         // the open lid must be at or below the console's rear edge in the picture, never above it (a floating second disc).
-        for system in ["psx", "saturn", "dreamcast"] {
+        for system in ["psx", "saturn", "dreamcast", "neocd"] {
             let f = files(system, Game::Disc).expect(system);
             let Mech::Lid(lid) = f.rig.mech() else { panic!("{system}: a lid") };
             let (base, top) = (crate::system_art::decode(&f.base).unwrap(), crate::system_art::decode(f.top.as_deref().unwrap()).unwrap());
@@ -1498,14 +1887,16 @@ mod tests {
     #[test]
     fn every_displays_glass_is_found_and_its_stored_light_is_what_the_picture_gives() {
         let mut wrong = Vec::new();
-        for system in ["gb", "gbc", "gba", "gamegear", "nds", "3ds"] {
+        for system in ["gb", "gbc", "gba", "gamegear", "nds", "3ds", "psvita"] {
             let f = files(system, Game::of(system, "x.rom")).unwrap();
             let d = f.rig.display.unwrap_or_else(|| panic!("{system}: no display in rig.json"));
             let s = crate::system_art::decode(&f.base).unwrap();
             let (w, h) = (s.w as usize, s.h as usize);
             let solid = s.px.iter().filter(|p| **p >> 24 == 255).count();
             let a = display_mask(&s.px, w, h, [d.a], d.fuzz).iter().filter(|m| **m).count();
-            assert!(a > 400 && a * 4 < solid, "{system}: the glass is a part of the console ({a} of {solid})");
+            // The Vita's five-inch glass takes most of its front; every other handheld's well under a quarter.
+            let most = if system == "psvita" { 2 } else { 4 };
+            assert!(a > 400 && a * most < solid, "{system}: the glass is a part of the console ({a} of {solid})");
             if let Some(b) = d.b {
                 let only_b = display_mask(&s.px, w, h, [b], d.fuzz).iter().filter(|m| **m).count();
                 assert!(only_b > 400 && only_b * 4 < solid, "{system}: the second display ({only_b} of {solid})");
@@ -1550,7 +1941,7 @@ mod tests {
 
     #[test]
     fn a_lit_display_is_a_muted_tone_never_white() {
-        for system in ["gb", "gbc", "gba", "gamegear", "nds", "3ds"] {
+        for system in ["gb", "gbc", "gba", "gamegear", "nds", "3ds", "psvita"] {
             let lit = files(system, Game::of(system, "x.rom")).unwrap().rig.display.unwrap().lit;
             assert!([16u32, 8, 0].iter().all(|s| (lit >> s & 0xff) <= MUTED_MAX), "{system}: {lit:06x} glares");
         }
@@ -1565,5 +1956,431 @@ mod tests {
         assert!(lit[0] >> 24 == 255 && (lit[0] & 0xff) > 0xb0, "{:08x}", lit[0]);
         assert!(lit[1] >> 24 == 255, "the edge ring is lit with it");
         assert_eq!(&lit[2..], &[0, 0], "past the ring and transparent: nothing");
+    }
+    #[test]
+    fn famicom_tg16_pc_segacd_and_neocd_rigs_route_and_occlude_cleanly() {
+        // Direct, regional, and alias routing to each rig
+        {
+            let _n = crate::region_pairs::for_this_thread(&[], false);
+            assert_eq!(files("tg16", Game::HuCard).unwrap().base.as_ref(), files_of("pcengine", None).unwrap().base.as_ref(), "default region routes tg16 alias to PC Engine rig");
+        }
+        {
+            let _n = crate::region_pairs::for_this_thread(&[], true);
+            assert_eq!(files("tg16", Game::HuCard).unwrap().base.as_ref(), files_of("tg16", None).unwrap().base.as_ref(), "US default region routes tg16 alias to TG16 rig");
+            assert_ne!(files("tg16", Game::HuCard).unwrap().base.as_ref(), files_of("pcengine", None).unwrap().base.as_ref());
+        }
+        {
+            let _n = crate::region_pairs::for_this_thread(&[("nes", "famicom"), ("pcengine", "tg16")], false);
+            assert_eq!(files("nes", Game::Nes).unwrap().rig.kind(), Kind::Cart, "NES named Famicom uses Famicom top-loader");
+            assert_eq!(files("pcengine", Game::HuCard).unwrap().rig.kind(), Kind::Cart, "PC Engine named TG16 uses TG16 rig");
+            assert_eq!(files("tg16", Game::HuCard).unwrap().base.as_ref(), files_of("tg16", None).unwrap().base.as_ref(), "selected TG16 region routes tg16 alias to TG16 rig");
+            assert_ne!(files("pcengine", Game::HuCard).unwrap().base.as_ref(), files_of("pcengine", None).unwrap().base.as_ref());
+        }
+        assert_eq!(files("dos", Game::Floppy35).unwrap().base.as_ref(), files("pc", Game::Floppy35).unwrap().base.as_ref());
+        assert_eq!(files("megacd", Game::Disc).unwrap().base.as_ref(), files("segacd", Game::Disc).unwrap().base.as_ref());
+        assert_eq!(files("neocd", Game::Disc).unwrap().rig.kind(), Kind::Lid);
+
+        // Every new rig ships a non-empty over.png matching its base canvas
+        for id in ["famicom", "tg16", "pc", "segacd", "neocd"] {
+            let f = files_of(id, None).unwrap_or_else(|| panic!("{id}: missing rig"));
+            let base = crate::system_art::decode(&f.base).unwrap();
+            let over = crate::system_art::decode(f.over.as_deref().unwrap_or_else(|| panic!("{id}: missing over.png"))).unwrap();
+            assert_eq!((over.w, over.h), (base.w, base.h), "{id}: over matches base canvas");
+            assert!(over.px.iter().any(|p| *p >> 24 == 255), "{id}: over has solid pixels");
+            assert!(over.px.iter().any(|p| *p >> 24 == 0), "{id}: over leaves slot/opening transparent");
+        }
+
+        // Sega CD tray hides behind over.png above the drive bay when shut (open = 0)
+        let scd = files_of("segacd", None).unwrap();
+        let Mech::Tray(tray) = scd.rig.mech() else { panic!("segacd: expected Tray") };
+        let over = crate::system_art::decode(scd.over.as_deref().unwrap()).unwrap();
+        let tray_pic = crate::system_art::decode(scd.top.as_deref().unwrap()).unwrap();
+        let shut = scd.rig.tray_at(tray, 0.0);
+        let (mut hidden, mut above_bay) = (0usize, 0usize);
+        for ty in 0..tray_pic.h {
+            for tx in 0..tray_pic.w {
+                if tray_pic.px[(ty * tray_pic.w + tx) as usize] >> 24 != 255 {
+                    continue;
+                }
+                let bx = (shut.0 + tx as f32).round() as i32;
+                let by = (shut.1 + ty as f32).round() as i32;
+                if by < 115 && bx >= 0 && bx < over.w as i32 && by >= 0 && by < over.h as i32 {
+                    above_bay += 1;
+                    if over.px[(by as u32 * over.w + bx as u32) as usize] >> 24 == 255 {
+                        hidden += 1;
+                    }
+                }
+            }
+        }
+        assert!(above_bay > 200 && hidden == above_bay, "segacd: retracted tray deck hidden by over ({hidden}/{above_bay})");
+    }
+
+    /// 0.11, the third wave: the 3DO, Virtual Boy, Pokemon mini, Disk System, SuperGrafx, SG-1000, ColecoVision and Vectrex each
+    /// take their own medium into their own console its own way, never the plain animation, and what goes in is hidden by
+    /// the console where the console hides it.
+    #[test]
+    fn the_third_wave_of_consoles_takes_its_own_media_its_own_way() {
+        let solid = |s: &crate::system_art::Sprite, p: V| {
+            let (x, y) = (p.0.floor() as i32, p.1.floor() as i32);
+            x >= 0 && y >= 0 && x < s.w as i32 && y < s.h as i32 && s.px[(y as u32 * s.w + x as u32) as usize] >> 24 == 255
+        };
+        for (system, game, kind) in [
+            ("3do", Game::Disc, Kind::Tray),
+            ("virtualboy", Game::Cart, Kind::Cart),
+            ("pokemini", Game::Cart, Kind::Cart),
+            ("fds", Game::QuickDisk, Kind::Cart),
+            ("supergrafx", Game::HuCard, Kind::Cart),
+            ("sg-1000", Game::MasterSystem, Kind::Cart),
+            ("colecovision", Game::Cart, Kind::Cart),
+            ("vectrex", Game::Cart, Kind::Cart),
+        ] {
+            assert_eq!(Game::of(system, "x.rom"), game, "{system}: its own medium");
+            let f = files(system, game).unwrap_or_else(|| panic!("{system}: no rig, the plain animation would show"));
+            assert_eq!(f.rig.kind(), kind, "{system}");
+            let base = crate::system_art::decode(&f.base).unwrap();
+            if f.rig.behind {
+                assert!(f.over.is_none(), "{system}: a rear slot goes behind the whole console");
+                continue;
+            }
+            let over = crate::system_art::decode(f.over.as_deref().unwrap_or_else(|| panic!("{system}: nothing in front of its medium"))).unwrap();
+            assert_eq!((over.w, over.h), (base.w, base.h), "{system}");
+            assert!(over.px.iter().any(|p| *p >> 24 == 255) && over.px.iter().any(|p| *p >> 24 == 0), "{system}: over the slot, clear in front");
+            if kind == Kind::Cart {
+                // Seated, the medium's leading part is in the console: some of it under the console's front, and its trailing
+                // edge's middle never under it unless all of it goes in (the Quick Disk).
+                let s = f.rig.seat;
+                let lead = add(s.at, mul(s.v, if matches!(system, "supergrafx" | "fds") { -0.9 } else { 0.9 }));
+                assert!(solid(&over, lead), "{system}: its leading end is hidden in the console when in ({lead:?})");
+            }
+        }
+        // The Quick Disk goes all the way into its drive: every point of it seated lies under the drive's front.
+        let f = files("fds", Game::QuickDisk).unwrap();
+        let over = crate::system_art::decode(f.over.as_deref().unwrap()).unwrap();
+        let s = f.rig.seat;
+        for i in 0..=20 {
+            for j in 0..=20 {
+                let p = add(s.at, add(mul(s.u, i as f32 / 10.0 - 1.0), mul(s.v, j as f32 / 10.0 - 1.0)));
+                assert!(solid(&over, p), "fds: the seated Quick Disk shows at {p:?}");
+            }
+        }
+        // The 3DO's tray, shut, is all inside the console: under the layer in front of it.
+        let f = files("3do", Game::Disc).unwrap();
+        let Mech::Tray(tray) = f.rig.mech() else { panic!("3do: a tray") };
+        let (over, pic) = (crate::system_art::decode(f.over.as_deref().unwrap()).unwrap(), crate::system_art::decode(f.top.as_deref().unwrap()).unwrap());
+        let (shut, out) = (f.rig.tray_at(tray, 0.0), f.rig.tray_at(tray, 1.0));
+        let (mut tray_px, mut shown_out) = (0, 0);
+        for y in 0..pic.h {
+            for x in 0..pic.w {
+                if pic.px[(y * pic.w + x) as usize] >> 24 == 255 {
+                    tray_px += 1;
+                    let c = (x as f32 + 0.5, y as f32 + 0.5);
+                    assert!(solid(&over, add(shut, c)), "3do: the shut tray shows at {:?}", add(shut, c));
+                    shown_out += usize::from(!solid(&over, add(out, c)));
+                }
+            }
+        }
+        assert!(shown_out * 10 > tray_px * 8, "3do: all the way out, the tray is in front of the console ({shown_out} of {tray_px})");
+        // The Virtual Boy stands on its own stand (not held up like the SP), its Game Pak hanging under the visor before it
+        // goes up into it.
+        let r = files("virtualboy", Game::Cart).unwrap().rig;
+        assert!(r.bottom_slot && !r.held_up() && files("gba-sp", Game::Gba).unwrap().rig.held_up());
+        assert!(r.seat.hover.1 - r.seat.v.1.abs() > r.seat.slot.unwrap().0 .1, "virtualboy: under its slot before it goes in");
+    }
+
+    /// The home computers, the Atari 5200, the Intellivision and the PS Vita (0.11): their games and the medium each
+    /// slot takes, by a file of each kind.
+    const OWN_SLOTS: [(&str, &str); 7] = [
+        ("amiga", "Turrican (Europe).adf"),
+        ("c64", "Impossible Mission.d64"),
+        ("zxspectrum", "Manic Miner.tzx"),
+        ("atari5200", "Pac-Man (USA).a52"),
+        ("atari800", "Star Raiders (USA).car"),
+        ("intellivision", "Astrosmash (USA).int"),
+        ("psvita", "Gravity Rush.vpk"),
+    ];
+
+    #[test]
+    fn a_home_computer_starts_its_game_in_its_own_drive_deck_or_slot_and_only_with_the_medium_it_takes() {
+        // Each starts in its own machine's rig (not the plain animation), the Amiga 500 and 1200 folders in the Amiga's.
+        for (system, rom) in OWN_SLOTS.into_iter().chain([("amiga500", "x.adf"), ("amiga1200", "x.adf")]) {
+            let f = files(system, Game::of(system, rom)).unwrap_or_else(|| panic!("{system}: the plain animation, not its rig"));
+            let own = crate::system_art::picture_id(system);
+            assert_eq!(f.base.as_ref(), files_of(own, None).unwrap().base.as_ref(), "{system}: in its own machine");
+            assert_eq!(is_behind(system, Game::of(system, rom)), Some(f.rig.behind), "{system}");
+        }
+        // A slot takes only its medium: the CD32 shares the Amiga's picture, not its disk drive; the Atari 800's disk
+        // images and programs are no cartridge. They keep the plain start (Cozy), never a disc pushed into a drive.
+        for (system, rom) in [("amigacd32", "Banshee (Europe).cue"), ("atari800", "Archon.atr"), ("atari800", "Archon.xex")] {
+            let game = Game::of(system, rom);
+            assert!(files(system, game).is_none(), "{system} {rom}: {game:?} into the wrong slot");
+            assert_eq!(is_behind(system, game), None, "{system} {rom}");
+        }
+        assert_eq!(Game::of("atari800", "Star Raiders (USA).CAR"), Game::Cart, "a cartridge image by any case of its name");
+    }
+
+    #[test]
+    fn a_medium_in_its_drive_or_slot_is_hidden_where_it_is_inside_and_whole_before_it_goes_in() {
+        let solid = |p: &crate::system_art::Sprite, (x, y): V| x >= 0.0 && y >= 0.0 && (x as u32) < p.w && (y as u32) < p.h && p.px[(y as u32 * p.w + x as u32) as usize] >> 24 == 255;
+        // The +2's tape shows through the window in its door, as the real one does; every other medium is wholly hidden.
+        for (id, seen_through) in [("amiga", 0.0), ("c64", 0.0), ("zxspectrum", 0.4), ("atari5200", 0.0), ("atari800", 0.0), ("intellivision", 0.0), ("psvita", 0.0)] {
+            let f = files_of(id, None).unwrap();
+            let (r, s) = (f.rig, f.rig.seat);
+            let base = crate::system_art::decode(&f.base).unwrap();
+            let over = f.over.as_deref().map(|o| crate::system_art::decode(o).unwrap());
+            // A slot at the back is hidden by the whole console; one in front by what of it is in front of the slot.
+            let cover = if r.behind { &base } else { over.as_ref().unwrap_or_else(|| panic!("{id}: what is in front of its slot")) };
+            let (a, b) = s.slot.unwrap();
+            let way = cross(sub(b, a), sub(s.at, s.hover)).signum();
+            let grid = |c: V| {
+                (0..24).flat_map(move |i| (0..24).map(move |j| (-0.92 + 1.84 * i as f32 / 23.0, -0.92 + 1.84 * j as f32 / 23.0))).map(move |(k, l)| add(c, add(mul(s.u, k), mul(s.v, l))))
+            };
+            let inside: Vec<V> = grid(s.at).filter(|p| cross(sub(b, a), sub(*p, a)).signum() == way).collect();
+            assert!(inside.len() >= 24 * 24 / 3, "{id}: in its seat it is in its slot ({} of {})", inside.len(), 24 * 24);
+            let hidden = inside.iter().filter(|p| solid(cover, **p)).count() as f32 / inside.len() as f32;
+            assert!(hidden >= 1.0 - seen_through, "{id}: {:.0} % of what is inside shows", 100.0 * (1.0 - hidden));
+            if seen_through > 0.0 {
+                assert!(hidden < 1.0, "{id}: seen through its window");
+            }
+            if let (false, Some(over)) = (r.behind, over.as_ref()) {
+                // Over its slot it is wholly outside, in front of the console: nothing cuts it before it goes in.
+                let cut = grid(s.hover).filter(|p| solid(over, *p)).count();
+                assert_eq!(cut, 0, "{id}: {cut} points of it cut before it goes in");
+                // And what is in front of it is the console's own picture, pixel for pixel.
+                assert!(over.px.iter().zip(&base.px).all(|(o, b)| o >> 24 == 0 || o == b), "{id}: over is its console's picture");
+            }
+        }
+    }
+
+    /// Front slot-in optical rigs (PS3 and Wii U): both ship compiled-in with a horizontal front slot,
+    /// an `over.png` upper-shell mask that completely hides the seated disc (even during the settle bounce),
+    /// a hover position clear of the slot mouth, and dual status LEDs inside the solid console body.
+    #[test]
+    fn ps3_and_wiiu_slot_in_rigs_occlude_the_seated_disc_and_carry_dual_leds() {
+        for system in ["ps3", "wiiu"] {
+            let f = files(system, Game::Disc).unwrap_or_else(|| panic!("{system}: missing compiled-in rig"));
+            let r = f.rig;
+            assert_eq!(r.kind(), Kind::Cart, "{system}: slot-in disc uses Fixed/Cart timeline");
+            assert!(!r.behind && r.seat.flat, "{system}: front flat slot-in drive");
+            let base = crate::system_art::decode(&f.base).expect("base");
+            let over = crate::system_art::decode(f.over.as_deref().unwrap_or_else(|| panic!("{system}: needs over.png"))).expect("over");
+            assert_eq!((over.w, over.h), (base.w, base.h), "{system}: over canvas matches base");
+            let (a, b) = r.seat.slot.unwrap_or_else(|| panic!("{system}: slot endpoints"));
+            let axis = sub(b, a);
+            let s = r.seat;
+            // Hovering disc's leading edge stays strictly in front of the slot mouth (no pop when occlusion engages).
+            let hover_lead = sub(s.hover, s.v);
+            assert!(cross(axis, sub(hover_lead, a)) > 2.0, "{system}: hovering disc must sit clear in front of the slot");
+            // Seated disc (including worst-case outward settle bounce) lies 100 % behind opaque `over.png` pixels.
+            let travel = sub(s.at, s.hover);
+            let tn = travel.0.hypot(travel.1).max(1.0);
+            let out_bounce = mul(travel, -2.5 / tn);
+            let centre = add(s.at, out_bounce);
+            for deg in (0..360).step_by(10) {
+                let (sn, cs) = (deg as f32).to_radians().sin_cos();
+                let pt = add(centre, add(mul(s.u, cs * 0.96), mul(s.v, sn * 0.96)));
+                let (ix, iy) = (pt.0.round() as i32, pt.1.round() as i32);
+                assert!(ix >= 0 && iy >= 0 && ix < over.w as i32 && iy < over.h as i32, "{system}: seated disc out of canvas at {pt:?}");
+                let px = over.px[(iy as u32 * over.w + ix as u32) as usize];
+                assert_eq!(px >> 24, 255, "{system}: seated disc leaks out of over.png at {pt:?} (deg {deg})");
+            }
+            // Dual LEDs: both power and disc indicators sit on solid console pixels.
+            let led1 = r.led.unwrap_or_else(|| panic!("{system}: missing power LED"));
+            let led2 = r.led2.unwrap_or_else(|| panic!("{system}: missing disc LED"));
+            assert_ne!(led1.color, led2.color, "{system}: distinct power and disc LED colours");
+            for (tag, led) in [("led", led1), ("led2", led2)] {
+                let (ix, iy) = (led.at.0.round() as u32, led.at.1.round() as u32);
+                assert!(ix < base.w && iy < base.h, "{system} {tag}: out of bounds");
+                assert_eq!(base.px[(iy * base.w + ix) as usize] >> 24, 255, "{system} {tag}: must sit on solid console pixels");
+            }
+        }
+    }
+
+    #[test]
+    fn pixel_rigs_decode_across_all_25_consoles_and_exclude_photo_rigs() {
+        for (system, game, want_mode, want_led_frame, want_desk_rig) in [
+            ("psx", Game::Disc, PixelMode::Lid, false, true),
+            ("gamecube", Game::MiniDisc, PixelMode::Lid, false, true),
+            ("gba-sp", Game::Gba, PixelMode::Clamshell, false, true),
+            ("saturn", Game::Disc, PixelMode::Lid, false, true),
+            ("dreamcast", Game::Disc, PixelMode::Lid, false, true),
+            ("ps2", Game::Disc, PixelMode::Lid, false, true),
+            ("nds", Game::Card, PixelMode::Clamshell, false, true),
+            ("3ds", Game::Card3ds, PixelMode::Clamshell, false, true),
+            ("psp", Game::Umd, PixelMode::UmdFlip, false, true),
+            ("nes", Game::Nes, PixelMode::Lid, true, true),
+            ("n64", Game::Cart, PixelMode::CartSeat, true, true),
+            ("snes", Game::Snes, PixelMode::CartSeat, true, true),
+            ("megadrive", Game::Cart, PixelMode::CartSeat, true, true),
+            ("gba", Game::Gba, PixelMode::SlotFeed, true, true),
+            ("wii", Game::Disc, PixelMode::SlotFeed, true, true),
+            ("ps3", Game::Disc, PixelMode::SlotFeed, true, true),
+            ("wiiu", Game::Disc, PixelMode::SlotFeed, true, true),
+            ("gb", Game::Gb, PixelMode::SlotFeed, true, true),
+            ("gbc", Game::Gbc, PixelMode::SlotFeed, true, true),
+            ("gamegear", Game::GameGear, PixelMode::SlotFeed, true, true),
+            ("famicom", Game::Nes, PixelMode::CartSeat, true, true),
+            ("snes", Game::SnesUs, PixelMode::CartSeat, true, true),
+            ("mastersystem", Game::MasterSystem, PixelMode::CartSeat, true, true),
+            ("pcengine", Game::HuCard, PixelMode::SlotFeed, true, true),
+            ("xbox", Game::Disc, PixelMode::Lid, true, true),
+        ] {
+            assert!(is_pixel_rig(system, game), "{system}: must be a pixel-art rig");
+            assert_eq!(is_desk_pixel_rig(system, game), want_desk_rig, "{system}: desk pixel rig flag");
+            let f = files(system, game).expect(system);
+            let spec = f.rig.pixel_rig.expect("pixel_rig metadata");
+            let pf = f.pixel_frames.as_ref().expect("pixel_frames");
+            assert_eq!(spec.effective_mode(), want_mode, "{system}");
+            assert_eq!(pf.led.is_some(), want_led_frame, "{system}: led frame");
+            let c = crate::system_art::decode(&pf.closed).expect("closed");
+            let h = crate::system_art::decode(&pf.half).expect("half");
+            let o = crate::system_art::decode(&pf.open).expect("open");
+            assert_eq!((c.w, c.h), (h.w, h.h), "{system}: half canvas matches closed");
+            assert_eq!((c.w, c.h), (o.w, o.h), "{system}: open canvas matches closed");
+            for (tag, sp) in [("closed", &c), ("half", &h), ("open", &o)] {
+                assert!(sp.px.iter().all(|p| *p >> 24 == 0 || *p >> 24 == 255), "{system}/{tag}: binary alpha only");
+            }
+            assert_ne!(c.px, h.px, "{system}: half differs from closed");
+            assert_ne!(h.px, o.px, "{system}: open differs from half");
+            if let Some(led_bytes) = pf.led.as_deref() {
+                let l = crate::system_art::decode(led_bytes).expect("led");
+                assert_eq!((c.w, c.h), (l.w, l.h), "{system}: led canvas matches closed");
+                assert!(l.px.iter().all(|p| *p >> 24 == 0 || *p >> 24 == 255), "{system}/led: binary alpha only");
+                assert_ne!(o.px, l.px, "{system}: led differs from open");
+            }
+            let led = spec.led.expect("pixel rig LED");
+            assert!(led.at.0 >= 0.0 && led.at.0 < c.w as f32 && led.at.1 >= 0.0 && led.at.1 < c.h as f32, "{system}: LED in bounds");
+            if let Some(d) = spec.display {
+                let glass_src = if want_mode == PixelMode::UmdFlip || want_mode == PixelMode::SlotFeed { &c } else { &o };
+                let mask = display_mask(&glass_src.px, glass_src.w as usize, glass_src.h as usize, d.seeds_of(), d.fuzz);
+                assert!(mask.iter().filter(|&&on| on).count() > 500, "{system}: LCD display mask must cover screen");
+            }
+        }
+        // Consoles without multi-frame pixel_frames must not pass is_pixel_rig (which tracks 3/4-frame rigs).
+        for (system, game) in [("neogeo", Game::Cart), ("atari2600", Game::Cart), ("atari7800", Game::Cart), ("segacd", Game::Disc)] {
+            assert!(!is_pixel_rig(system, game), "{system}: single-base rig must not pass is_pixel_rig");
+        }
+    }
+
+    #[test]
+    fn all_niche_console_rigs_use_desk_rig_while_handhelds_and_sprite_slots_stay_separate() {
+        for (system, rom) in [
+            ("3do", "Road Rash.chd"),
+            ("atari5200", "Star Raiders.a52"),
+            ("atari7800", "Food Fight.a78"),
+            ("atari800", "Star Raiders.car"),
+            ("atari800", "Star Raiders.rom"),
+            ("atari800", "Star Raiders.bin"),
+            ("atarijaguar", "Tempest 2000.j64"),
+            ("c64", "Turrican.d64"),
+            ("colecovision", "Donkey Kong.col"),
+            ("fds", "Super Mario Bros 2.fds"),
+            ("intellivision", "Astrosmash.int"),
+            ("neocd", "King of Fighters 98.chd"),
+            ("pc", "Commander Keen 4.dosz"),
+            ("pcenginecd", "Rondo of Blood.chd"),
+            ("sega32x", "Knuckles Chaotix.32x"),
+            ("segacd", "Lunar.chd"),
+            ("sg-1000", "Flicky.sg"),
+            ("supergrafx", "Ghouls n Ghosts.sgx"),
+            ("tg16", "Reflectron.pce"),
+            ("vectrex", "Mine Storm.vec"),
+            ("virtualboy", "Wario Land.vb"),
+            ("zxspectrum", "Jet Set Willy.tzx"),
+        ] {
+            let game = Game::of(system, rom);
+            assert!(is_desk_pixel_rig(system, game), "{system} ({rom}): must use its real rig on the dual-screen desk");
+            let f = files(system, game).unwrap_or_else(|| panic!("{system}: missing rig files"));
+            assert!(f.rig.any_display().is_none(), "{system}: non-handheld console rig");
+            assert!(base_size(system, game).is_some(), "{system}: valid base PNG dimensions");
+        }
+        // Atari 800 disk/program images have no cartridge rig and must not claim desk rig mode.
+        for rom in ["Archon.atr", "Archon.xex"] {
+            assert!(!is_desk_pixel_rig("atari800", Game::of("atari800", rom)), "atari800 {rom}: no cartridge rig");
+        }
+        // Systems with upgraded desk sprite slots keep their system-sprite path on the desk.
+        for (system, rom) in [("neogeo", "Metal Slug.zip"), ("atari2600", "River Raid.a26"), ("amiga", "Turrican.adf")] {
+            assert!(!is_desk_pixel_rig(system, Game::of(system, rom)), "{system}: uses dedicated desk sprite slot");
+        }
+        // All 13 handhelds also share the single unified rig path on the deck and shelf.
+        for (system, rom) in [
+            ("gb", "Tetris.gb"),
+            ("gbc", "Zelda.gbc"),
+            ("gba", "Advance Wars.gba"),
+            ("nds", "Mario Kart.nds"),
+            ("3ds", "Zelda.3ds"),
+            ("gamegear", "Sonic.gg"),
+            ("psp", "Wipeout.iso"),
+            ("atarilynx", "California Games.lnx"),
+            ("ngpc", "Metal Slug.ngc"),
+            ("wonderswan", "Gunpey.ws"),
+            ("pokemini", "Pokemon Party.min"),
+            ("psvita", "Gravity Rush.vpk"),
+        ] {
+            assert!(is_desk_pixel_rig(system, Game::of(system, rom)), "{system}: handheld uses unified desk rig path");
+        }
+        assert!(is_desk_pixel_rig("gba-sp", Game::Gba), "gba-sp keeps its clamshell desk rig");
+
+        // Top-protruding layered rigs report non-zero headroom so the deck scales them without top clipping.
+        assert!(headroom_art("sega32x", Game::Cart, true) > 80.0, "sega32x hover headroom");
+        assert!(headroom_art("sega32x", Game::Cart, false) > 15.0, "sega32x seated pause headroom");
+        assert!(headroom_art("atarijaguar", Game::Cart, true) > 75.0, "atarijaguar hover headroom");
+        assert!(headroom_art("pcenginecd", Game::Disc, true) > 55.0, "pcenginecd open-lid headroom");
+        assert_eq!(headroom_art("pcenginecd", Game::Disc, false), 0.0, "pcenginecd closed pause needs no headroom");
+        assert_eq!(headroom_art("snes", Game::Snes, true), 0.0, "multi-frame pixel rigs bake headroom in canvas");
+    }
+
+    #[test]
+    fn cleaned_niche_rig_assets_have_no_bright_cutout_halo() {
+        let count_bright_outer_edge = |sp: &crate::system_art::Sprite| -> usize {
+            let (w, h) = (sp.w as usize, sp.h as usize);
+            let mut bad = 0usize;
+            for y in 0..h {
+                for x in 0..w {
+                    let p = sp.px[y * w + x];
+                    if p >> 24 < 128 {
+                        continue;
+                    }
+                    let on_outer_edge = x == 0
+                        || y == 0
+                        || x + 1 == w
+                        || y + 1 == h
+                        || sp.px[y * w + x - 1] >> 24 < 128
+                        || sp.px[y * w + x + 1] >> 24 < 128
+                        || sp.px[(y - 1) * w + x] >> 24 < 128
+                        || sp.px[(y + 1) * w + x] >> 24 < 128;
+                    if !on_outer_edge {
+                        continue;
+                    }
+                    let r = (p >> 16) & 0xff;
+                    let g = (p >> 8) & 0xff;
+                    let b = p & 0xff;
+                    if r.max(g).max(b) > 100 {
+                        bad += 1;
+                    }
+                }
+            }
+            bad
+        };
+        for id in ["atarijaguar", "pcenginecd", "sega32x"] {
+            let f = files_of(id, None).unwrap_or_else(|| panic!("{id}: missing rig"));
+            let base = crate::system_art::decode(&f.base).expect("decode base");
+            let halo = count_bright_outer_edge(&base);
+            assert_eq!(halo, 0, "{id}/base.png still has {halo} bright cutout-halo border pixels");
+            assert!(
+                !base.px.iter().any(|&p| p == 0xff8c_93a3),
+                "{id}/base.png still contains #8C93A3 shelf-outline rim pixels"
+            );
+            if id != "pcenginecd" {
+                let over = crate::system_art::decode(f.over.as_deref().unwrap()).expect("decode over");
+                assert!(
+                    !over.px.iter().any(|&p| p == 0xff8c_93a3),
+                    "{id}/over.png still contains #8C93A3 shelf-outline rim pixels"
+                );
+                assert!(
+                    over.px.iter().zip(&base.px).all(|(o, b)| o >> 24 == 0 || o == b),
+                    "{id}/over.png must remain pixel-identical to base.png wherever opaque"
+                );
+            }
+        }
     }
 }

@@ -66,9 +66,13 @@ pub enum Family {
     Dreamcast,
     /// GameCube and Wii: the disc's six-letter id at 0 ("GALE01"), checked by the disc's magic word.
     Nintendo,
+    /// Nintendo 3DS: the NCCH product code at 0x150 of partition 0 ("CTR-P-AMKP", "KTR-P-BFGE").
+    Nintendo3ds,
+    /// Nintendo DS: the 4-byte game code at 0x0C, checked by the Nintendo logo CRC at 0x15C ("NTR-IPKE", "TWL-IRBO").
+    NintendoDs,
 }
 
-/// The family of a system whose discs this reader reads a serial off; None for one it doesn't (PC Engine CD, Neo Geo
+/// The family of a system whose media this reader reads a serial off; None for one it doesn't (PC Engine CD, Neo Geo
 /// CD, 3DO: no serial on the disc; such games are looked up by their name).
 pub fn family(system: &str) -> Option<Family> {
     Some(match system {
@@ -78,6 +82,8 @@ pub fn family(system: &str) -> Option<Family> {
         "segacd" | "megacd" | "megacdjp" => Family::SegaCd,
         "dreamcast" => Family::Dreamcast,
         "gamecube" | "gc" | "wii" => Family::Nintendo,
+        "3ds" | "n3ds" => Family::Nintendo3ds,
+        "nds" => Family::NintendoDs,
         _ => return None,
     })
 }
@@ -145,6 +151,8 @@ fn serial_in(family: Family, opened: crate::disc_image::Opened) -> io::Result<Op
             let n = read_at(&mut f, 0, &mut h)?;
             nintendo_id(&h[..n])
         }
+        (Family::Nintendo3ds, Opened::Track(mut f)) => nintendo_3ds_id(&mut f)?,
+        (Family::NintendoDs, Opened::Track(mut f)) => nintendo_ds_id(&mut f)?,
         _ => None,
     })
 }
@@ -159,21 +167,83 @@ fn nintendo_id(h: &[u8]) -> Option<String> {
     id.iter().all(u8::is_ascii_alphanumeric).then(|| String::from_utf8_lossy(id).to_ascii_uppercase())
 }
 
-/// The serial of a game file of `system`: its sheets followed, its image opened, its header read. `Ok(None)`: a system
-/// or format this reader doesn't read, or a disc without a serial; an error: a file that could not be read now.
-pub fn serial_for(system: &str, rom: &Path, stop: &impl Fn() -> bool) -> io::Result<Option<String>> {
-    let Some(family) = family(system) else { return Ok(None) };
-    let Some(source) = crate::disc_image::source_of(rom, family == Family::Dreamcast, stop) else { return Ok(None) };
-    serial_from(family, rom, &source, stop)
+/// A 3DS card or CXI image's NCCH product code ("CTR-P-AMKP", "KTR-P-BFGE"): NCSD partition 0's NCCH header, or an
+/// NCCH header directly at offset 0.
+fn nintendo_3ds_id(f: &mut (impl Read + Seek)) -> io::Result<Option<String>> {
+    let mut head = [0u8; 0x200];
+    if read_at(f, 0, &mut head)? < 0x160 {
+        return Ok(None);
+    }
+    let ncch = match &head[0x100..0x104] {
+        b"NCCH" => head,
+        b"NCSD" => {
+            let part0 = u64::from(u32::from_le_bytes([head[0x120], head[0x121], head[0x122], head[0x123]])) * 0x200;
+            let mut part = [0u8; 0x200];
+            if read_at(f, part0, &mut part)? < 0x160 || &part[0x100..0x104] != b"NCCH" {
+                return Ok(None);
+            }
+            part
+        }
+        _ => return Ok(None),
+    };
+    let raw = &ncch[0x150..0x160];
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    let code = String::from_utf8_lossy(&raw[..end]).trim().to_ascii_uppercase();
+    let ok = (code.starts_with("CTR-") || code.starts_with("KTR-"))
+        && (8..=16).contains(&code.len())
+        && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && code.rsplit('-').next().is_some_and(|g| g.len() == 4 && g.bytes().all(|b| b.is_ascii_alphanumeric()));
+    Ok(ok.then_some(code))
 }
 
-fn serial_from(family: Family, rom: &Path, source: &crate::disc_image::Source, stop: &impl Fn() -> bool) -> io::Result<Option<String>> {
-    let opened = match crate::disc_image::open(source, family == Family::Dreamcast, stop) {
-        Ok(o) => o,
-        // The sheet is there but its track file is not (yet): not this game's serial, no error either.
-        Err(e) if e.kind() == io::ErrorKind::NotFound && source.path != rom => return Ok(None),
-        Err(e) => return Err(e),
-    };
+/// A Nintendo DS card image's serial ("NTR-AMCP", "TWL-IRBO"), verified by the retail Nintendo logo CRC (0xCF56 at
+/// 0x15C).
+fn nintendo_ds_id(f: &mut (impl Read + Seek)) -> io::Result<Option<String>> {
+    let mut head = [0u8; 0x160];
+    if read_at(f, 0, &mut head)? < 0x160 || head[0x15C..0x15E] != [0x56, 0xCF] {
+        return Ok(None);
+    }
+    let game = &head[0x0C..0x10];
+    if !game.iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+        return Ok(None);
+    }
+    let prefix = if head[0x12] & 0x02 != 0 { "TWL" } else { "NTR" };
+    Ok(Some(format!("{prefix}-{}", String::from_utf8_lossy(game))))
+}
+
+/// Resolves and opens the verified regular image handle a system's serial is read from: loose Nintendo 3DS and DS
+/// ROMs always use their direct file path with matching extensions (never following disc sheets); optical disc systems
+/// follow sheets strictly confined to the entry sheet's directory.
+pub fn resolve_for(family: Family, rom: &Path, stop: &impl Fn() -> bool) -> io::Result<Option<crate::disc_image::ResolvedSource>> {
+    match family {
+        Family::Nintendo3ds => crate::disc_image::resolve_direct(rom, &["3ds", "cci", "cxi", "app"], stop),
+        Family::NintendoDs => crate::disc_image::resolve_direct(rom, &["nds", "dsi"], stop),
+        _ => crate::disc_image::resolve_of(rom, family == Family::Dreamcast, stop),
+    }
+}
+
+/// Resolves the image file a system's serial is read from: loose Nintendo 3DS and DS ROMs always use their direct file
+/// path with matching extensions (never following disc sheets); optical disc systems follow sheets strictly confined to
+/// the sheet's directory.
+pub fn source_for(family: Family, rom: &Path, stop: &impl Fn() -> bool) -> Option<crate::disc_image::Source> {
+    resolve_for(family, rom, stop).ok().flatten().map(|r| r.source)
+}
+
+/// The serial of a game file of `system`: its sheets followed, its image opened once, its header read from the same
+/// verified handle. `Ok(None)`: a system or format this reader doesn't read, or a disc without a serial; an error: a
+/// file that could not be read now.
+pub fn serial_for(system: &str, rom: &Path, stop: &impl Fn() -> bool) -> io::Result<Option<String>> {
+    let Some(family) = family(system) else { return Ok(None) };
+    let Some(resolved) = resolve_for(family, rom, stop)? else { return Ok(None) };
+    serial_from_resolved(family, resolved, stop)
+}
+
+pub(crate) fn serial_from_resolved(
+    family: Family,
+    resolved: crate::disc_image::ResolvedSource,
+    stop: &impl Fn() -> bool,
+) -> io::Result<Option<String>> {
+    let opened = crate::disc_image::open_resolved(resolved, family == Family::Dreamcast, stop)?;
     match opened {
         Some(o) => serial_in(family, o).or_else(|e| if e.kind() == io::ErrorKind::Unsupported { Ok(None) } else { Err(e) }),
         None => Ok(None),
@@ -463,11 +533,16 @@ fn dir(data_dir: &Path) -> PathBuf {
     data_dir.join("identify")
 }
 
+/// The size and modification time from an already-fetched `fstat` metadata struct.
+fn stamp_meta(m: &std::fs::Metadata) -> io::Result<(u64, u64)> {
+    let mtime = m.modified()?.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    Ok((m.len(), mtime))
+}
+
 /// The size and modification time a cache line is valid for.
 fn stamp(rom: &Path) -> io::Result<(u64, u64)> {
     let m = crate::background_io::metadata(rom)?;
-    let mtime = m.modified()?.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-    Ok((m.len(), mtime))
+    stamp_meta(&m)
 }
 
 /// `<data>/identify/discs.tsv`: one line per game, `system  size  mtime  serial  path` (`-` for none), the size and
@@ -512,6 +587,12 @@ impl Cache {
     /// disc read without one, None when the cache has no valid line.
     pub fn serial(&self, rom: &Path, image: &Path) -> Option<Option<String>> {
         let at = stamp(image).ok()?;
+        self.valid(rom, at).map(|s| s.map(str::to_string))
+    }
+
+    /// Same as [`serial`], using `fstat` metadata captured from the already-opened verified file handle.
+    pub fn serial_for_meta(&self, rom: &Path, meta: &std::fs::Metadata) -> Option<Option<String>> {
+        let at = stamp_meta(meta).ok()?;
         self.valid(rom, at).map(|s| s.map(str::to_string))
     }
 
@@ -564,21 +645,32 @@ pub fn fetch_dat(dat: &str) -> Option<String> {
 /// the list on the card. Nothing is read through or downloaded, so it is quick enough for any background thread
 /// (the scan that makes the shelf, the cover download, the game card); an image changed since is caught by the next
 /// [`run_until`].
-pub fn known(data_dir: &Path, games: &[(String, PathBuf)]) -> Names {
-    let mut out = Names::new();
-    let mut cache: Option<Cache> = None;
-    let mut tables: HashMap<&'static str, Option<HashMap<String, String>>> = HashMap::new();
-    for (sys, rom) in games {
-        let Some(d) = dat(sys) else { continue };
-        let Some(serial) = cache.get_or_insert_with(|| Cache::load(data_dir)).files.get(rom).and_then(|k| k.serial.clone()) else {
-            continue;
-        };
-        let table = tables.entry(d).or_insert_with(|| load_table(data_dir, d));
-        if let Some(name) = table.as_ref().and_then(|t| t.get(&serial)) {
-            out.insert(rom.clone(), name.clone());
+/// Lazy-loaded disc serial cache and Redump tables reused across all systems of one library scan.
+#[derive(Default)]
+pub(crate) struct KnownCache {
+    cache: Option<Cache>,
+    tables: HashMap<&'static str, Option<HashMap<String, String>>>,
+}
+
+impl KnownCache {
+    pub(crate) fn lookup(&mut self, data_dir: &Path, games: &[(String, PathBuf)]) -> Names {
+        let mut out = Names::new();
+        for (sys, rom) in games {
+            let Some(d) = dat(sys) else { continue };
+            let Some(serial) = self.cache.get_or_insert_with(|| Cache::load(data_dir)).files.get(rom).and_then(|k| k.serial.as_deref()) else {
+                continue;
+            };
+            let table = self.tables.entry(d).or_insert_with(|| load_table(data_dir, d));
+            if let Some(name) = table.as_ref().and_then(|t| t.get(serial)) {
+                out.insert(rom.clone(), name.clone());
+            }
         }
+        out
     }
-    out
+}
+
+pub fn known(data_dir: &Path, games: &[(String, PathBuf)]) -> Names {
+    KnownCache::default().lookup(data_dir, games)
 }
 
 /// What a [`run_until`] did with the discs.
@@ -588,6 +680,10 @@ pub struct Named {
     pub names: Names,
     /// Images read this time.
     pub read: usize,
+    /// Paths read on this pass, including games also checked by checksum.
+    pub(crate) fresh: std::collections::HashSet<PathBuf>,
+    /// Whether any recognized disc name changed compared to what was already cached on disk.
+    pub disk_changed: bool,
     /// A system's list could not be had (offline, a failed download): its discs keep their file names until then.
     pub lists_missing: bool,
     /// A game started before the run was through; the rest waits.
@@ -617,31 +713,36 @@ pub fn run_until(
         return Named { stopped: true, ..out };
     }
     let mut cache = Cache::load(data_dir);
-    let mut fresh: std::collections::HashSet<PathBuf> = Default::default();
     let mut dirty = false;
+    let mut old_serials: HashMap<PathBuf, Option<String>> = HashMap::new();
     for (sys, rom) in &wanted {
         if stop() {
             out.stopped = true;
             break;
         }
-        // The image the serial comes from (the track a `.cue`, `.gdi` or `.m3u` names), so a changed track is read again.
+        // The image the serial comes from (the track a `.cue`, `.gdi` or `.m3u` names), opened once so metadata and
+        // header reading use the exact same verified handle.
         let Some(fam) = family(sys) else { continue };
-        let Some(source) = crate::disc_image::source_of(rom, fam == Family::Dreamcast, &stop) else { continue };
-        let Ok(at) = stamp(&source.path) else { continue };
+        let Ok(Some(resolved)) = resolve_for(fam, rom, &stop) else { continue };
+        let Ok(at) = stamp_meta(resolved.metadata()) else { continue };
         if cache.valid(rom, at).is_some() {
             continue;
         }
         // An image that can't be read now (card busy, removed) is tried again next time.
-        let serial = serial_from(fam, rom, &source, &stop);
+        let serial = serial_from_resolved(fam, resolved, &stop);
         if stop() {
             out.stopped = true;
             break;
         }
         let Ok(serial) = serial else { continue };
+        let prev = cache.files.get(rom).and_then(|k| k.serial.clone());
+        if prev != serial {
+            old_serials.entry(rom.clone()).or_insert(prev);
+        }
         cache.files.insert(rom.clone(), Known { system: sys.clone(), size: at.0, mtime: at.1, serial });
         out.read += 1;
         dirty = true;
-        fresh.insert(rom.clone());
+        out.fresh.insert(rom.clone());
     }
     out.stopped |= stop();
     if prune && !out.stopped {
@@ -659,6 +760,7 @@ pub fn run_until(
     // The lists of the systems the discs are on, fetched when missing or old; a list fetched now names its discs for
     // the first time.
     let mut tables: HashMap<&str, HashMap<String, String>> = HashMap::new();
+    let mut old_tables: HashMap<&str, Option<HashMap<String, String>>> = HashMap::new();
     let mut fetched: Vec<&str> = Vec::new();
     let mut dats: Vec<&str> = wanted.iter().filter_map(|(sys, _)| dat(sys)).collect();
     dats.sort_unstable();
@@ -676,6 +778,9 @@ pub fn run_until(
                 if table.is_none() {
                     fetched.push(d);
                 }
+                if table.as_ref() != Some(&new) {
+                    old_tables.insert(d, table);
+                }
                 table = Some(new);
             }
         }
@@ -686,16 +791,32 @@ pub fn run_until(
             None => out.lists_missing = true,
         }
     }
+    let check_diff = !old_serials.is_empty() || !old_tables.is_empty();
     for (sys, rom) in &wanted {
         if stop() {
             out.stopped = true;
             return out;
         }
         let Some(d) = dat(sys) else { continue };
-        let (Some(table), Some(Some(serial))) = (tables.get(d), cache.files.get(rom).map(|k| k.serial.clone())) else { continue };
-        if let Some(name) = table.get(&serial) {
+        let new_serial = cache.files.get(rom).and_then(|k| k.serial.as_deref());
+        let new_name = tables.get(d).and_then(|t| new_serial.and_then(|s| t.get(s)));
+        if check_diff && !out.disk_changed {
+            let prev_serial = match old_serials.get(rom) {
+                Some(prev) => prev.as_deref(),
+                None => new_serial,
+            };
+            let prev_table = match old_tables.get(d) {
+                Some(prev) => prev.as_ref(),
+                None => tables.get(d),
+            };
+            let prev_name = prev_table.and_then(|t| prev_serial.and_then(|s| t.get(s)));
+            if prev_name != new_name {
+                out.disk_changed = true;
+            }
+        }
+        if let Some(name) = new_name {
             out.names.insert(rom.clone(), name.clone());
-            if fresh.contains(rom) || fetched.contains(&d) {
+            if out.fresh.contains(rom) || fetched.contains(&d) {
                 crate::rom_id::unlist_everywhere(data_dir, sys, rom);
             }
         }
@@ -703,7 +824,7 @@ pub fn run_until(
     out
 }
 
-/// "Look up again" on the card for a disc: its serial is forgotten, so the next [`run_until`] reads the image again.
+/// "Refresh artwork" on the card for a disc: its serial is forgotten, so the next [`run_until`] reads the image again.
 pub fn forget(data_dir: &Path, rom: &Path) {
     let mut cache = Cache::load(data_dir);
     if cache.files.remove(rom).is_some() {

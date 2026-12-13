@@ -402,31 +402,25 @@ impl Renderer {
 
     /// Copies a core frame into the texture (RGB565, XRGB8888 or 0RGB1555).
     pub fn upload(&mut self, frame: &Frame) {
+        self.upload_pixels(frame.width, frame.height, frame.pitch, frame.format, &frame.data);
+    }
+
+    /// Copies borrowed pixel bytes directly into the texture without allocating a `Frame`.
+    pub fn upload_pixels(&mut self, width: u32, height: u32, pitch: usize, format: u32, raw: &[u8]) {
         let gl = &self.gl;
+        let prep = prepare_upload(width, height, pitch, format, raw);
         unsafe {
             gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-            let (bpp, internal, format, kind, swizzle) = match frame.format {
-                PIXEL_XRGB8888 => (4, glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE, 1),
-                _ => (2, glow::RGB565, glow::RGB, glow::UNSIGNED_SHORT_5_6_5, 0),
-            };
-            let converted;
-            let data: &[u8] = if frame.format == PIXEL_0RGB1555 {
-                converted = rgb1555_to_565(frame);
-                &converted
-            } else {
-                &frame.data
-            };
-            let row = if frame.format == PIXEL_0RGB1555 { frame.width as i32 } else { (frame.pitch / bpp) as i32 };
-            gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, row);
-            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, if bpp == 4 { 4 } else { 2 });
-            let size = (frame.width, frame.height, frame.format);
+            gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, prep.row_length);
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, prep.alignment);
+            let size = (width, height, format);
             if self.tex_size != size {
-                gl.tex_image_2d(glow::TEXTURE_2D, 0, internal as i32, frame.width as i32, frame.height as i32, 0, format, kind, Some(data));
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, prep.internal as i32, width as i32, height as i32, 0, prep.gl_format, prep.kind, Some(&prep.data));
                 self.tex_size = size;
             } else {
-                gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, frame.width as i32, frame.height as i32, format, kind, glow::PixelUnpackData::Slice(data));
+                gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, width as i32, height as i32, prep.gl_format, prep.kind, glow::PixelUnpackData::Slice(&prep.data));
             }
-            self.swizzle = swizzle;
+            self.swizzle = prep.swizzle;
         }
         self.mips_dirty = true;
     }
@@ -622,11 +616,40 @@ impl Renderer {
     }
 }
 
+struct UploadSpec<'a> {
+    internal: u32,
+    gl_format: u32,
+    kind: u32,
+    swizzle: i32,
+    row_length: i32,
+    alignment: i32,
+    data: std::borrow::Cow<'a, [u8]>,
+}
+
+fn prepare_upload<'a>(width: u32, height: u32, pitch: usize, format: u32, raw: &'a [u8]) -> UploadSpec<'a> {
+    let (bpp, internal, gl_format, kind, swizzle) = match format {
+        PIXEL_XRGB8888 => (4, glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE, 1),
+        _ => (2, glow::RGB565, glow::RGB, glow::UNSIGNED_SHORT_5_6_5, 0),
+    };
+    let data = if format == PIXEL_0RGB1555 {
+        std::borrow::Cow::Owned(rgb1555_slice_to_565(width, height, pitch, raw))
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    };
+    let row_length = if format == PIXEL_0RGB1555 { width as i32 } else { (pitch / bpp) as i32 };
+    let alignment = if bpp == 4 { 4 } else { 2 };
+    UploadSpec { internal, gl_format, kind, swizzle, row_length, alignment, data }
+}
+
 /// 0RGB1555 has no GL upload format; widen the 5-bit green to 6 bits and use RGB565.
 pub fn rgb1555_to_565(frame: &Frame) -> Vec<u8> {
-    let mut out = Vec::with_capacity((frame.width * frame.height * 2) as usize);
-    for y in 0..frame.height as usize {
-        let row = &frame.data[y * frame.pitch..y * frame.pitch + frame.width as usize * 2];
+    rgb1555_slice_to_565(frame.width, frame.height, frame.pitch, &frame.data)
+}
+
+fn rgb1555_slice_to_565(width: u32, height: u32, pitch: usize, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity((width * height * 2) as usize);
+    for y in 0..height as usize {
+        let row = &data[y * pitch..y * pitch + width as usize * 2];
         for px in row.chunks_exact(2) {
             let v = u16::from_le_bytes([px[0], px[1]]);
             let (r, g, b) = ((v >> 10) & 0x1f, (v >> 5) & 0x1f, v & 0x1f);
@@ -1057,5 +1080,25 @@ mod tests {
         assert_eq!(out.len(), 8);
         assert_eq!(u16::from_le_bytes([out[0], out[1]]), 0xffff);
         assert_eq!(u16::from_le_bytes([out[2], out[3]]), 0x07e0);
+    }
+
+    #[test]
+    fn xrgb_and_rgb565_upload_borrows_caller_pixels_without_copying() {
+        let xrgb = vec![0x11u8; 320 * 240 * 4];
+        let spec = prepare_upload(320, 240, 320 * 4, PIXEL_XRGB8888, &xrgb);
+        assert!(matches!(spec.data, std::borrow::Cow::Borrowed(s) if s.as_ptr() == xrgb.as_ptr()));
+        assert_eq!((spec.row_length, spec.alignment, spec.swizzle), (320, 4, 1));
+
+        let rgb565 = vec![0x22u8; 256 * 224 * 2];
+        let spec565 = prepare_upload(256, 224, 256 * 2, crate::libretro::PIXEL_RGB565, &rgb565);
+        assert!(matches!(spec565.data, std::borrow::Cow::Borrowed(s) if s.as_ptr() == rgb565.as_ptr()));
+        assert_eq!((spec565.row_length, spec565.alignment, spec565.swizzle), (256, 2, 0));
+
+        // 0RGB1555 still converts into an owned RGB565 buffer.
+        let src1555 = [0xffu8, 0x7f, 0xe0, 0x03];
+        let spec1555 = prepare_upload(2, 1, 4, PIXEL_0RGB1555, &src1555);
+        assert!(matches!(spec1555.data, std::borrow::Cow::Owned(_)));
+        assert_eq!(u16::from_le_bytes([spec1555.data[0], spec1555.data[1]]), 0xffff);
+        assert_eq!(u16::from_le_bytes([spec1555.data[2], spec1555.data[3]]), 0x07e0);
     }
 }

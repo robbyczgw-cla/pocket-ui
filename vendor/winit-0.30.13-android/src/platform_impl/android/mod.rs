@@ -512,6 +512,9 @@ impl<T: 'static> EventLoop<T> {
             },
             InputEvent::KeyEvent(key) => {
                 match key.key_code() {
+                    // NativeActivity receives keys before Activity.dispatchKeyEvent. Leave Back to the
+                    // Activity and its system callback, without also sending a pad event to the window.
+                    Keycode::Back => input_status = InputStatus::Unhandled,
                     // Flag keys related to volume as unhandled. While winit does not have a way for
                     // applications to configure what keys to flag as handled,
                     // this appears to be a good default until winit

@@ -55,6 +55,8 @@ use player_touch::touch_controls;
 #[derive(Clone, Copy, PartialEq)]
 enum Menu {
     Pause,
+    /// Confirmation before loading or overwriting a filled save slot.
+    SlotConfirm,
     Options,
     Controls,
     Recovery,
@@ -81,12 +83,19 @@ struct CoreSession {
     hw: Option<pocket_ui::hw_render::HwContext>,
 }
 impl CoreSession {
+    /// Loads and starts the core. When its Vulkan load or renderer fails after Vulkan was requested, the attempt is
+    /// torn down and a fresh instance of the core starts once more on OpenGL ES (`hw_render::start_core_with_gles_fallback`).
+    fn start(load: impl Fn() -> Result<Core, String>) -> Result<Self, String> {
+        pocket_ui::hw_render::start_core_with_gles_fallback(load, Self::new)
+    }
+
     fn new(core: Core) -> Result<Self, String> {
         let g = core.av.geometry;
-        let hw = pocket_ui::hw_render::HwContext::create(g.max_width.max(g.base_width), g.max_height.max(g.base_height))?;
+        let (init_w, init_h) = pocket_ui::hw_render::initial_dimensions(g.base_width, g.base_height, g.max_width, g.max_height);
+        let hw = pocket_ui::hw_render::HwContext::create(init_w, init_h)?;
         log::info!(
             "Android core renderer: {}",
-            if hw.is_some() { "GLES 3 (isolated EGL context)" } else { "software" }
+            hw.as_ref().map_or("software", |h| h.renderer_label())
         );
         let mut session = Self {
             core: std::mem::ManuallyDrop::new(core),
@@ -234,6 +243,7 @@ struct Player {
     card_area: Area,
     card_label: String,
     first_frame: bool,
+    opening: Option<player_video::Opening>,
     paused: bool,
     resumed: bool,
     suspended: bool,
@@ -355,10 +365,16 @@ struct Player {
     rate_watch_until: Instant,
     save_trouble: Option<pocket_ui::save_trouble::Trouble>,
     moment_failed: bool,
+    /// The core's save states are off (`state_policy::core_no_states`): what Save, Load and Quit say instead.
+    no_states: Option<&'static str>,
     timeline: pocket_ui::timeline::Timeline,
     timeline_paused: Option<Instant>,
     cheats: Option<pocket_ui::cheats::CheatMenu>,
     recovery_required: bool,
+    /// Kids Mode disables manual save-slot changes in the player as well.
+    kids_mode: bool,
+    /// Pending confirmation before loading or overwriting a filled save slot.
+    slot_confirm: Option<pocket_ui::lower_deck::SlotConfirm>,
     /// A game from the Handheld view has the handhelds' pause menu (`pause_list`): the rows under each other, the
     /// save's picture beside them, Zoom and Screenshot under Options. The Mobile view keeps its touch sheet.
     list_menu: bool,
@@ -423,6 +439,8 @@ struct Player {
     fps: pocket_ui::fps_line::Counter,
     /// Fast-forward and rewind, Linux's (`player_speed`, `play_speed`): HOME + R2, HOME + L2 held, HOME's tap.
     speed: player_speed::Speed,
+    /// Last physical pause/chord button received ("BACK" or "HOME"), so the controls help card names the real key.
+    pause_key: &'static str,
     /// This game's lock (`save_copy::lock_game`) while it plays: a restore of its saves waits until it ends. Last, so it
     /// goes after the core has written its save.
     _save_lock: pocket_ui::save_copy::GameLock,
@@ -472,7 +490,13 @@ impl Player {
         let saves = data.join("saves").join(&key);
         let states = data.join("states").join(&key);
         let downloaded_system = Path::new(core_path).parent().unwrap_or(Path::new("")).join("system");
-        let bios = if system == "psp" && downloaded_system.join("PPSSPP").is_dir() { downloaded_system } else { data.join("bios") };
+        let bios = if system == "psp" && downloaded_system.join("PPSSPP").is_dir() {
+            downloaded_system
+        } else if matches!(system.as_str(), "gamecube" | "wii") && downloaded_system.join("dolphin-emu/Sys").is_dir() {
+            downloaded_system
+        } else {
+            data.join("bios")
+        };
         for path in [&saves, &states, &bios] {
             std::fs::create_dir_all(path).map_err(|e| e.to_string())?;
         }
@@ -500,11 +524,12 @@ impl Player {
         let undo = pocket_ui::slots::undo::Undo::new(&base);
         undo.clear();
         let core_file = Path::new(core_path).file_name().and_then(|n| n.to_str());
-        // Gambatte, armGBA and GBA DS keep their options in files of their own: mGBA's stay as they were.
+        // Gambatte, armGBA, GBA DS and SwanStation keep their options in files of their own so the default cores stay untouched.
         let options_name = match core_file {
             Some("libgambatte_libretro.so") => format!("{system}-gambatte.json"),
             Some("libarmgba_libretro.so") => format!("{system}-armgba.json"),
             Some("libgba_ds_libretro.so") => format!("{system}-gba_ds.json"),
+            Some("libswanstation_libretro.so") => format!("{system}-swanstation.json"),
             _ => format!("{system}.json"),
         };
         let options_path = data.join("core-options").join(options_name);
@@ -525,7 +550,8 @@ impl Player {
                 picture::Settings::load(&data, &system, Path::new(&key), picture::mobile_start())
             }
         };
-        let scale = picture.start_resolution(pocket_ui::render_scale::here(&system), Path::new(core_path));
+        let scale_core = pocket_ui::core_options::core_id(Path::new(core_path));
+        let scale = picture.start_resolution(pocket_ui::render_scale::here_for_core(&system, &scale_core), Path::new(core_path));
         log::info!("resolution: class={:?} system={system} {}", pocket_ui::render_scale::here_class(),
             scale.as_ref().map_or("untouched".to_string(), |s| format!("{} = {}{}", s.key, s.value, if s.first { " (chosen)" } else { " (this handheld's default)" })));
         if let Some(s) = &scale {
@@ -545,7 +571,7 @@ impl Player {
         pocket_ui::dc_widescreen::place(&dc_ws, &mut selected);
         // Same missing-key defaults as Linux, below the player's saved options and resolution choice.
         pocket_ui::core_options::add_game_defaults(&mut selected, &pocket_ui::core_options::core_id(Path::new(core_path)), Path::new(rom));
-        // A dual-screen game (DS or GBA DS) that starts with a second display there: its screens stacked with no gap
+        // A dual-screen game (DS, 3DS or GBA DS) that starts with a second display there: its screens stacked with no gap
         // from the first frame, over the saved layout, which stays saved for one screen (`ds_dual::place`).
         let dual_core = pocket_ui::core_options::core_id(Path::new(core_path));
         let split_at_start = pocket_ui::ds_dual::supports(&system, &dual_core) && player_dual::chosen().is_some();
@@ -597,7 +623,7 @@ impl Player {
         if boot_core == "ppsspp" && placement.fast().is_some_and(|cpus| cpus.len() == 1) {
             placement = pocket_ui::core_pacing::Placement::new(&[]);
         }
-        let mut core = CoreSession::new(Core::load_with_patches(Path::new(core_path), Path::new(rom), &bios, &saves, &selected, &active_patches)?)?;
+        let mut core = CoreSession::start(|| Core::load_with_patches(Path::new(core_path), Path::new(rom), &bios, &saves, &selected, &active_patches))?;
         if boot_core == "ppsspp" && placement.fast().is_some_and(|cpus| cpus.len() > 1) {
             placement.keep(Instant::now());
         }
@@ -610,9 +636,10 @@ impl Player {
         // isn't loaded and goes where it can't be lost; the start says so.
         let core_id = pocket_ui::frozen_phone::core_of(Path::new(core_path));
         let start = pocket_ui::frozen_phone::at_start_for_patches(&base, Path::new(rom), &core_id, frozen, &active_patches);
-        // Only length-bounded parsers may receive shorter raw states as they are. The pinned PPSSPP adapter ignores
-        // the supplied length and reports a 128 MiB placeholder until its renderer is up: its states are padded to the
-        // size asked now instead (`state_policy`).
+        // Before the first resume: a core whose states are unsafe never sees one (`state_policy::core_no_states`). Only
+        // length-bounded parsers may receive shorter raw states as they are. The pinned PPSSPP adapter ignores the
+        // supplied length and reports a 128 MiB placeholder until its renderer is up: its states are padded to the size
+        // asked now instead (`state_policy`).
         core.apply_state_policy(&core_id);
         // Players 2 to 4 get a pad in the ports the core lists (couch co-op); a core with one port hears every pad as player 1.
         let mut pads = pocket_ui::android_pads::Pads::default();
@@ -635,8 +662,9 @@ impl Player {
         }
         note.extend(pocket_ui::frozen_phone::after_resume(&base, resume, core.resumed_from()));
         if let Some(message)=pocket_ui::ds::note_for_current(&base,&core_id) {note.push(message.into());}
-        // Switched between armGBA and another Game Boy core: where the other moments are (`armgba::note_for_system`).
+        // Switched between armGBA and another Game Boy core, or SwanStation and PCSX ReARMed: where the other moments are.
         if let Some(message)=pocket_ui::armgba::note_for_system(&system,&base,&core_id) {note.push(message.into());}
+        if let Some(message)=pocket_ui::frozen_phone::swanstation_note_for_system(&system,&base,&core_id) {note.push(message);}
         if let Some(message) = play_cards::recovery_note(&core_id, resume) {note.push(message.into());}
         let mark = pocket_ui::frozen::Mark::new_for_patches(pocket_ui::frozen_phone::EMULATOR, &core_id, Path::new(rom), &active_patches, None);
         if document.is_some() {
@@ -664,19 +692,20 @@ impl Player {
             return Err("AAudio output unavailable".into());
         }
         let options = core.options_snapshot().1;
-        log::info!(
-            "pocket-core in-app: {} {} fps={} sample_rate={} resume={resume:?}",
-            core.name,
-            core.version,
-            core.av.timing.fps,
-            core.av.timing.sample_rate
-        );
         core.frontend_current();
         let shared = core.hw.as_ref().is_some_and(|hw| hw.shared());
         let mut gfx = Graphics::new(shared)?;
         if let Some(hw) = core.hw.as_ref().filter(|_| !gfx.can_sample_shared()) {
             hw.use_cpu_capture();
         }
+        log::info!(
+            "pocket-core in-app: {} {} fps={} sample_rate={} hw=\"{}\" resume={resume:?}",
+            core.name,
+            core.version,
+            core.av.timing.fps,
+            core.av.timing.sample_rate,
+            core.hw.as_ref().map_or("software", |hw| hw.renderer_label()),
+        );
         // Linux's picture pass needs the console's native lines and whether a 3D core renders above them (scanlines).
         gfx.system = system.clone();
         gfx.core = dual.core.clone();
@@ -714,6 +743,7 @@ impl Player {
         let zoom = play_cards::Zoom::new(&system);
         // RetroAchievements, when an account is signed in: everything slow runs on the session's own threads.
         let ra = player_achievements::Achievements::start(&data, &system, Path::new(rom), &key, &core, hardcore);
+        let no_states = pocket_ui::state_policy::core_no_states(&core_id).filter(|_| core.states_off());
         Ok(Self {
             ra,
             ra_lines: Vec::new(),
@@ -758,6 +788,7 @@ impl Player {
             card_area: Area::new(0, 0, 0, 0),
             card_label: String::new(),
             first_frame: false,
+            opening: matches!(resume, pocket_ui::libretro::Resume::NoState).then(player_video::Opening::default),
             paused: false,
             resumed: matches!(resume, pocket_ui::libretro::Resume::Resumed | pocket_ui::libretro::Resume::ResumedAgain),
             suspended: false,
@@ -841,6 +872,7 @@ impl Player {
             rate_watch_until: now + Duration::from_secs(3),
             save_trouble: None,
             moment_failed: false,
+            no_states,
             timeline,
             timeline_paused: None,
             cheats: None,
@@ -875,7 +907,10 @@ impl Player {
             restore_armed: false,
             fps: Default::default(),
             speed: Default::default(),
+            pause_key: "BACK",
             recovery_required: false,
+            kids_mode: false,
+            slot_confirm: None,
             _save_lock: save_lock,
             _live: LiveFlag::claim(),
         })
@@ -909,7 +944,9 @@ impl Player {
             }
             Some(DeliveredPicture::Cpu(frame)) => {
                 self.hw_picture = None;
-                self.cpu_frame = Some(frame);
+                // The frame shown before goes back to the core for its next one (`Core::recycle`).
+                let shown_before = self.cpu_frame.replace(frame);
+                self.core.recycle(shown_before, Vec::new());
                 self.cpu_frame_seq = self.cpu_frame_seq.wrapping_add(1).max(1);
                 self.frame = None;
             }
@@ -930,6 +967,7 @@ impl Player {
     }
 
     fn state(&mut self, path: &Path) -> Result<(), String> {
+        if let Some(line) = self.no_states { return Err(line.into()); }
         if self.recovery_required { return Err(moments::RECOVERY_MESSAGE.into()); }
         self.capture_picture();
         let bytes = self.core.save_state().ok_or("This core could not save its state")?;
@@ -999,10 +1037,16 @@ impl Player {
         self.capture_picture();
         let battery = self.core.write_sram();
         self.album_finish();
-        if let Some(mark) = &self.mark {
+        if let Some(mark) = self.mark.as_ref().filter(|_| self.no_states.is_none()) {
             pocket_ui::frozen_phone::write_mark(&self.base, mark);
         }
         self.note_save_trouble(battery.err().or(self.core.save_trouble()));
+        // States off: the battery save is all there is to keep, and the next start begins the game afresh.
+        if self.no_states.is_some() {
+            self.moment_failed = false;
+            self.overlay_size = None;
+            return battery.map_err(|e| e.line().to_string());
+        }
         let moment = self.state(&path);
         if moment.is_ok() {
             pocket_ui::slots::auto_written(&path);
@@ -1029,9 +1073,12 @@ impl Player {
         self.ra.as_ref().is_some_and(|r| r.hardcore())
     }
     fn load(&mut self, path: &Path) -> Result<(), String> {
-        // Every load comes here (Load, Earlier): none in Hardcore.
+        // Every load comes here (Load, Earlier): none in Hardcore, none for a core without states.
         if self.hardcore() {
             return Err(pocket_ui::achievements::hardcore::NO_LOAD.into());
+        }
+        if let Some(line) = self.no_states {
+            return Err(line.into());
         }
         let bytes = pocket_ui::state_file::read(path).map_err(|e| e.to_string())?;
         self.capture_picture();
@@ -1245,6 +1292,7 @@ impl Player {
             audio.pause(on);
         }
         self.menu = Menu::Pause;
+        self.slot_confirm = None;
         self.row = 0;
         self.scroll = 0;
         self.swallow = None;
@@ -1360,7 +1408,11 @@ impl Player {
         !self.paused || self.hat_repeat.held()
     }
     fn back_or_pause(&mut self) {
-        if self.paused && self.from_options && self.menu == Menu::Zoom {
+        if self.paused && self.menu == Menu::SlotConfirm {
+            self.slot_confirm = None;
+            self.menu = Menu::Pause;
+            self.overlay_size = None;
+        } else if self.paused && self.from_options && self.menu == Menu::Zoom {
             // Zoom opened from Options (the list menu) goes back there, onto its row.
             self.menu = Menu::Options;
             self.nav.reset();
@@ -1422,6 +1474,11 @@ impl Player {
             self.pacing.pause();
             self.overlay_size = None;
             return true;
+        }
+        if down && key == player_speed::HOME_KEY {
+            self.pause_key = "HOME";
+        } else if down && key == player_speed::BACK_KEY && self.key_device >= 0 {
+            self.pause_key = "BACK";
         }
         // In the game, HOME (BUTTON_MODE) and physical BACK (`device >= 0`) share Linux's chord layer (`player_speed`):
         // a tap opens the pause menu when it is let go, + R2 toggles fast-forward and + L2 held rewinds.
@@ -1503,7 +1560,32 @@ impl Player {
             if !down {
                 return false;
             }
-            if matches!(key, 19..=22 | 102 | 103) {
+            if self.menu == Menu::SlotConfirm {
+                match key {
+                    19 => {
+                        if let Some(confirm) = self.slot_confirm.as_mut() {
+                            confirm.step(-1);
+                            self.sound(pocket_ui::ui_sound::Sound::Nav);
+                        }
+                    }
+                    20 => {
+                        if let Some(confirm) = self.slot_confirm.as_mut() {
+                            confirm.step(1);
+                            self.sound(pocket_ui::ui_sound::Sound::Nav);
+                        }
+                    }
+                    97 | 111 => {
+                        self.slot_confirm = None;
+                        self.menu = Menu::Pause;
+                        self.overlay_size = None;
+                        self.sound(pocket_ui::ui_sound::Sound::Back);
+                    }
+                    23 | 66 | 96 => self.execute_slot_confirm(),
+                    _ => (),
+                }
+                return !self.paused;
+            }
+            if matches!(key, 19..=22) {
                 self.sound(pocket_ui::ui_sound::Sound::Nav);
             }
             if self.list_menu && self.menu == Menu::Pause && !matches!(key, 97 | 111) {
@@ -1511,6 +1593,9 @@ impl Player {
                 return false;
             }
             if self.list_menu && self.menu == Menu::Options && !matches!(key, 97 | 111) {
+                if matches!(key, 102 | 103) {
+                    self.sound(pocket_ui::ui_sound::Sound::Nav);
+                }
                 self.key_list_options(key);
                 return false;
             }
@@ -1526,8 +1611,10 @@ impl Player {
                 }
                 // The pause sheet: the D-pad moves as the sheet looks, Left/Right on the slot change it.
                 21 | 22 if self.menu == Menu::Pause && self.row == pause_head::PICKER => {
-                    let places = self.places();
-                    self.cur.step_save(places, key == 21);
+                    if self.slot_policy().allows_slots() {
+                        let places = self.places();
+                        self.cur.step_save(places, key == 21);
+                    }
                 }
                 19..=22 if self.menu == Menu::Pause && !self.pad_places.is_empty() => {
                     let dir = match key { 19 => pause_head::Dir::Up, 20 => pause_head::Dir::Down, 21 => pause_head::Dir::Left, _ => pause_head::Dir::Right };
@@ -1541,15 +1628,25 @@ impl Player {
                 20 => self.row = (self.row + 1).min(self.rows().len().saturating_sub(1)),
                 21 | 102 => {
                     if self.menu == Menu::Pause {
-                        self.cur.step_save(self.places(), true)
+                        let allowed = self.slot_policy().allows_slots();
+                        if allowed && (key == 21 || pause_list::sheet_shoulder_allowed(self.row, pause_head::PICKER, allowed)) {
+                            if key == 102 { self.sound(pocket_ui::ui_sound::Sound::Nav); }
+                            self.cur.step_save(self.places(), true);
+                        }
                     } else {
+                        if key == 102 { self.sound(pocket_ui::ui_sound::Sound::Nav); }
                         self.change_option(-1)
                     }
                 }
                 22 | 103 => {
                     if self.menu == Menu::Pause {
-                        self.cur.step_save(self.places(), false)
+                        let allowed = self.slot_policy().allows_slots();
+                        if allowed && (key == 22 || pause_list::sheet_shoulder_allowed(self.row, pause_head::PICKER, allowed)) {
+                            if key == 103 { self.sound(pocket_ui::ui_sound::Sound::Nav); }
+                            self.cur.step_save(self.places(), false);
+                        }
                     } else {
+                        if key == 103 { self.sound(pocket_ui::ui_sound::Sound::Nav); }
                         self.change_option(1)
                     }
                 }
@@ -1581,6 +1678,51 @@ impl Player {
     fn list_paint(&mut self) -> ListPaint {
         if self.menu == Menu::Zoom {
             return ListPaint::Zoom;
+        }
+        if self.menu == Menu::SlotConfirm {
+            let policy = self.slot_policy();
+            if let Some(confirm) = self.slot_confirm.clone() {
+                if confirm.is_fresh(&self.base, policy) {
+                    let path = self.place_path(confirm.slot);
+                    let picture = self.preview(&path);
+                    let now = pocket_ui::play_time::now_secs();
+                    let rows = pocket_ui::lower_deck::ConfirmChoice::ALL
+                        .into_iter()
+                        .map(|choice| pocket_ui::pause_page::MainRow {
+                            label: choice.label().into(),
+                            icon: match choice {
+                                pocket_ui::lower_deck::ConfirmChoice::Cancel => pocket_ui::retro::Icon::Continue,
+                                pocket_ui::lower_deck::ConfirmChoice::Load => pocket_ui::retro::Icon::Load,
+                                pocket_ui::lower_deck::ConfirmChoice::Overwrite => pocket_ui::retro::Icon::Save,
+                            },
+                            enabled: true,
+                            opens: false,
+                            chip: None,
+                            widest: None,
+                            arrows: false,
+                        })
+                        .collect();
+                    let window = Some(ListWindow {
+                        picture,
+                        empty: "No picture",
+                        note: confirm.note(now),
+                        slots: false,
+                    });
+                    return ListPaint::Main {
+                        title: Some(pocket_ui::i18n::tr(&confirm.title())),
+                        rows,
+                        sel: confirm.choice.index(),
+                        window,
+                        note: None,
+                        hints: vec![("B", "Cancel"), ("A", "OK")],
+                    };
+                }
+            }
+            self.slot_confirm = None;
+            self.menu = Menu::Pause;
+            self.refresh_slots();
+            self.previews.clear();
+            self.message = pocket_ui::i18n::tr("Slots changed. Check again.");
         }
         if self.menu == Menu::Achievements {
             // Linux's Achievements page (`achievements_page::menu_rows`, `app_achievements`): the counts under the heading,
@@ -1636,6 +1778,8 @@ impl Player {
                     self.message.clone()
                 } else if self.hardcore() {
                     (if save { pocket_ui::achievements::hardcore::NO_SAVE } else { pocket_ui::achievements::hardcore::NO_LOAD }).to_string()
+                } else if let Some(line) = self.no_states {
+                    line.to_string()
                 } else if kept && save {
                     KEPT_ONLY_LOADS.to_string()
                 } else if kept {
@@ -1680,16 +1824,23 @@ impl Player {
         } else {
             match item {
                 Some(pause_list::Item::Disc) => self.disc_row.map(|d| d.note()),
+                Some(pause_list::Item::SwapScreens) => Some(pocket_ui::ds_dual::split_swap_pause_note(
+                    &self.system,
+                    &self.pad_page.mapping,
+                    pocket_ui::controls::physical_label,
+                )),
                 // Saves fail: A still tries the save and keeps the menu open if it fails instead of promising the moment.
                 Some(pause_list::Item::Quit) if !self.recovery_required && self.save_trouble.is_some() => Some("Saving fails right now. A tries again and stays here if it fails.".to_string()),
+                Some(pause_list::Item::Quit) if !self.recovery_required && self.no_states.is_some() => self.no_states.map(str::to_string),
                 Some(pause_list::Item::Quit) if !self.recovery_required => Some("Next time, A continues from this moment.".to_string()),
                 _ => None,
             }
         };
-        // Continue, Options and Save & quit: the paused game in the window, as on Linux (`pause_page::shows_game`); the
+        // Continue, Swap screens, Options and Save & quit: the paused game in the window, as on Linux (`pause_page::shows_game`); the
         // row's line goes under it, else how long this game ran (the player has no log of the day's other games).
         let kind = match item {
             Some(pause_list::Item::Continue) => pocket_ui::pause_page::RowKind::Continue,
+            Some(pause_list::Item::SwapScreens) => pocket_ui::pause_page::RowKind::Swap,
             Some(pause_list::Item::Options) => pocket_ui::pause_page::RowKind::Options,
             Some(pause_list::Item::Quit) => pocket_ui::pause_page::RowKind::Quit,
             _ => pocket_ui::pause_page::RowKind::Other,
@@ -1704,8 +1855,10 @@ impl Player {
             step = Some("Disc");
         }
         // Linux's hints (`pause_page::main_hints`) without START's quick settings and SELECT's recent games: the player
-        // has neither (Android's own Home and recent apps are those).
-        let hints = pocket_ui::pause_page::main_hints(step, item.is_some_and(pause_list::Item::opens_page), false, false);
+        // has neither (Android's own Home and recent apps are those), plus X for the live Controls & shortcuts card.
+        let mut hints = pocket_ui::pause_page::main_hints(step, item.is_some_and(pause_list::Item::opens_page), false, false);
+        let pos = hints.iter().position(|(k, _)| *k == "B").unwrap_or(hints.len());
+        hints.insert(pos, ("X", "Controls"));
         // Retro's rows' window is as wide as the widest value a row can show: Save's and Load's longest place.
         let widest_place = (0..self.places()).map(|p| place_name(p, self.filled_slots.len())).max_by_key(|t| t.chars().count());
         let rows = rows
@@ -1720,10 +1873,23 @@ impl Player {
                 pocket_ui::pause_page::MainRow { label: r.label, icon: r.item.icon(), enabled: r.enabled, opens: r.item.opens_page(), chip: r.chip, widest, arrows: r.steps }
             })
             .collect();
-        ListPaint::Main { rows, sel, window, note, hints }
+        ListPaint::Main { title: None, rows, sel, window, note, hints }
+    }
+    /// Slot-action guard shared by the pause menu and the lower display.
+    fn slot_policy(&self) -> pocket_ui::lower_deck::SlotPolicy {
+        pocket_ui::lower_deck::SlotPolicy {
+            states_allowed: self.no_states.is_none(),
+            hardcore: self.hardcore(),
+            kids: self.kids_mode,
+            recovery: self.recovery_required,
+        }
+    }
+    /// True while a supported dual-screen core is actively split across two displays.
+    pub(super) fn dual_split_active(&self) -> bool {
+        pocket_ui::ds_dual::split_swap_available(&self.system, &self.dual.core, self.dual.split.is_some(), self.raw_frame_size())
     }
     /// The list menu's rows (`pause_list`), in Linux's order (`main_items`, `QuickMenu::items`): Continue, Save, Load,
-    /// Earlier while it has a row, Disc for a game of several, Options, Achievements while signed in, Save & quit. Save
+    /// Earlier while it has a row, Disc for a game of several, Swap screens while split, Options, Achievements while signed in, Save & quit. Save
     /// and Load show the slot, Earlier how long ago its moment is, Disc which disc.
     fn list_rows(&self) -> Vec<pause_list::Row> {
         use pause_list::{Item, Row};
@@ -1742,7 +1908,9 @@ impl Player {
         let now = pocket_ui::play_time::now_secs();
         let earlier_chip = if hardcore { Some("Off in Hardcore".to_string()) } else { earlier.map(|e| pocket_ui::timeline::chip(e, now, self.earlier_row.zone)) };
         let earlier_row = self.picture.earlier_on(&self.system) || !self.earlier_row.entries.is_empty();
-        pause_list::order(earlier_row, self.disc_row.is_some(), self.ra.is_some())
+        // A core without states or Kids Mode hides Save, Load and Earlier (`pause_list::order_for`).
+        let states = self.no_states.is_none() && !self.kids_mode;
+        pause_list::order_for(states, earlier_row, self.disc_row.is_some(), self.ra.is_some(), self.dual_split_active())
             .into_iter()
             .map(|item| match item {
                 Item::Continue => row(item, item.label(), None, false, true),
@@ -1752,9 +1920,10 @@ impl Player {
                 // Earlier only while it has a row, as Linux's (`app_earlier`): switched on, or moments of it kept.
                 Item::Earlier => row(item, item.label(), earlier_chip.clone(), !hardcore && self.earlier_row.entries.len() > 1, !hardcore && self.earlier_row.loadable()),
                 Item::Disc => row(item, item.label(), self.disc_row.map(|d| d.chip()), true, true),
+                Item::SwapScreens => row(item, item.label(), None, false, true),
                 Item::Options => row(item, item.label(), None, false, true),
                 Item::Achievements => row(item, item.label(), None, false, true),
-                Item::Quit => row(item, if self.recovery_required { "Return to library" } else { item.shown(true) }, None, false, true),
+                Item::Quit => row(item, if self.recovery_required { "Return to library" } else { item.shown(self.no_states.is_none()) }, None, false, true),
             })
             .collect()
     }
@@ -1823,11 +1992,11 @@ impl Player {
         let logical = pocket_ui::scaled_layout::mobile_size((game_view.2 as u32, game_view.3 as u32), self.density);
         let (lw, lh) = (logical.0 as i32, logical.1 as i32);
         let window = (self.window.0 as i32, self.window.1 as i32);
-        let space = self.picture.place(window, game_view, (lw, lh), native, aspect, false);
-        // Split: a frame drawn round one screen would show a hinge that isn't there (same rule as `paint`).
-        let frame = if self.picture.frame != 0 && crop.is_none() {
+        let split = crop.is_some();
+        let space = self.picture.place_for(window, game_view, (lw, lh), native, aspect, false, split);
+        let frame = if self.picture.frame != 0 {
             let room = picture::Settings::frame_room(space.size, false, space.game, (0, space.size.1));
-            self.picture.frame_plan(&self.system, space.size, space.view, room, space.game, native.0)
+            self.picture.frame_plan_for(&self.system, space.size, space.view, room, space.game, native.0, split)
         } else {
             None
         };
@@ -1930,8 +2099,19 @@ impl Player {
         }
         let legacy = match item {
             pause_list::Item::Continue => 0,
+            pause_list::Item::Save if self.kids_mode => return,
+            pause_list::Item::Load if self.kids_mode => return,
             pause_list::Item::Save => 1,
             pause_list::Item::Load => 2,
+            pause_list::Item::SwapScreens => {
+                if self.swap_screens() {
+                    self.sound(pocket_ui::ui_sound::Sound::Confirm);
+                    self.message = pocket_ui::i18n::tr("Screens swapped");
+                } else {
+                    self.sound(pocket_ui::ui_sound::Sound::Error);
+                }
+                return;
+            }
             pause_list::Item::Options => 4,
             pause_list::Item::Achievements => 9,
             pause_list::Item::Quit => 8,
@@ -1949,6 +2129,7 @@ impl Player {
                 return;
             }
             pause_list::Item::Earlier => {
+                if self.kids_mode { return; }
                 let result = if self.hardcore() {
                     Err(pocket_ui::achievements::hardcore::NO_LOAD.to_string())
                 } else {
@@ -1987,45 +2168,118 @@ impl Player {
             }
         }
     }
-    /// A slot card tapped on the lower display's paused deck (`player_lower`): a slot that holds a save loads, an empty
-    /// one is saved into, through the menu's own Load and Save on that slot (Hardcore's refusal, the messages, the save's
-    /// picture flying in and the game going on after it worked, as a press of A there). False when the menu isn't on its
-    /// main page or the slot is none of the game's.
-    pub(super) fn lower_slot(&mut self, i: usize) -> bool {
+    /// A slot card tapped on the lower display's paused deck (`player_lower`): an empty slot saves right away; a filled
+    /// slot opens explicit confirmation with its preview (`Menu::SlotConfirm`) instead of loading on a single tap.
+    pub(super) fn lower_slot_tap(&mut self, i: usize, shown: u64) -> i32 {
+        use pocket_ui::lower_deck::{tapped, SlotConfirm, SlotTapOutcome};
         if !self.paused || self.menu != Menu::Pause {
-            return false;
+            return tapped::NOTHING;
         }
-        self.filled_slots = std::array::from_fn(|n| pocket_ui::slots::state_path(&self.base, n).is_file());
-        let Some(action) = pocket_ui::lower_deck::slot_action(&self.filled_slots, i) else { return false };
-        let load = action == pocket_ui::lower_deck::SlotAction::Load;
-        if load && self.list_menu {
-            self.cur.load = i;
-        } else {
-            self.cur.save = i;
+        self.refresh_slots();
+        let policy = self.slot_policy();
+        match SlotConfirm::open(&self.base, shown, i, policy) {
+            SlotTapOutcome::Ignored => {
+                log::info!("lower display: slot {} tap ignored (stale or locked)", i + 1);
+                self.previews.clear();
+                tapped::NOTHING
+            }
+            SlotTapOutcome::SaveEmpty(slot) => {
+                log::info!("lower display: saving into empty slot {}", slot + 1);
+                self.cur.save = slot;
+                self.cur.start = false;
+                self.message.clear();
+                let ok = if self.list_menu {
+                    if let Some(at) = self.list_rows().iter().position(|r| r.item == pause_list::Item::Save) {
+                        self.list_sel = at;
+                        self.activate_list();
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    self.row = 1;
+                    self.activate();
+                    self.previews.clear();
+                    self.last_ok
+                };
+                self.overlay_size = None;
+                if ok { tapped::SLOT } else { tapped::NOTHING }
+            }
+            SlotTapOutcome::ConfirmFilled(confirm) => {
+                log::info!("lower display: filled slot {} tapped; opening confirmation", confirm.slot + 1);
+                self.slot_confirm = Some(confirm);
+                self.menu = Menu::SlotConfirm;
+                self.message.clear();
+                self.previews.clear();
+                self.overlay_size = None;
+                self.sound(pocket_ui::ui_sound::Sound::Nav);
+                tapped::CONFIRM
+            }
         }
-        self.cur.start = false;
-        self.message.clear();
-        if self.list_menu {
-            let item = if load { pause_list::Item::Load } else { pause_list::Item::Save };
-            let Some(at) = self.list_rows().iter().position(|r| r.item == item) else { return false };
-            self.list_sel = at;
-            self.activate_list();
-        } else {
-            self.row = if load { 2 } else { 1 };
-            self.activate();
-            self.previews.clear();
-        }
-        self.overlay_size = None;
-        true
     }
-    /// Swap screens on the lower display's paused deck: a DS game split over two displays shows each screen on the other
-    /// display, as its layout button does while playing (`ds_pad`'s swap). False without a split.
+    /// Carries out the chosen action in `Menu::SlotConfirm` (`Cancel`, `Load`, or `Overwrite`), rechecking disk state
+    /// and policy first so a stale preview never loads or overwrites the wrong moment.
+    fn execute_slot_confirm(&mut self) {
+        use pocket_ui::lower_deck::ConfirmAction;
+        let Some(confirm) = self.slot_confirm.take() else {
+            self.menu = Menu::Pause;
+            return;
+        };
+        let action = confirm.confirm(&self.base, self.slot_policy());
+        self.menu = Menu::Pause;
+        self.overlay_size = None;
+        match action {
+            ConfirmAction::Cancelled => {
+                self.sound(pocket_ui::ui_sound::Sound::Back);
+            }
+            ConfirmAction::Stale => {
+                self.refresh_slots();
+                self.previews.clear();
+                self.sound(pocket_ui::ui_sound::Sound::Error);
+                self.message = pocket_ui::i18n::tr("Slots changed. Check again.");
+            }
+            ConfirmAction::Load(slot) => {
+                self.previews.clear();
+                let path = self.place_path(slot);
+                let res = self.load(&path);
+                if res.is_ok() {
+                    pocket_ui::slots::set_last_loaded_slot(&self.data, &self.system, &self.key, slot);
+                    if self.list_menu { self.cur.load = slot; } else { self.cur.save = slot; }
+                    self.cur.start = false;
+                    self.sound(pocket_ui::ui_sound::Sound::Confirm);
+                    self.back_to_game_saying(format!("Loaded slot {}", slot + 1));
+                } else if let Err(e) = res {
+                    self.sound(pocket_ui::ui_sound::Sound::Error);
+                    self.message = said(e, pocket_ui::save_trouble::LOAD_FAILED);
+                }
+            }
+            ConfirmAction::Overwrite(slot) => {
+                self.previews.clear();
+                let path = self.place_path(slot);
+                let res = self.state(&path);
+                if res.is_ok() {
+                    self.cur.save = slot;
+                    self.cur.start = false;
+                    self.sound(pocket_ui::ui_sound::Sound::Confirm);
+                    self.back_to_game_saying(format!("Saved to slot {}", slot + 1));
+                } else if let Err(e) = res {
+                    self.sound(pocket_ui::ui_sound::Sound::Error);
+                    self.message = said(e, pocket_ui::save_trouble::MOMENT_FAILED);
+                }
+            }
+        }
+    }
+    /// Swap screens: a DS, 3DS or GBA DS game split over two displays shows each screen on the other display. The one way for
+    /// the layout button, a 3DS's L3, the pause menu's Swap screens row and the paused deck's Swap. False without a split.
     pub(super) fn swap_screens(&mut self) -> bool {
-        if self.dual.split.is_none() {
+        if !self.dual_split_active() {
             return false;
         }
         self.dual.swapped = !self.dual.swapped;
         log::info!("player ds split: screens swapped={}", self.dual.swapped);
+        // The panel under the stylus no longer shows the touch screen: it lets go before the next core tick.
+        pocket_ui::platform::android_pointer::screens_swapped(&mut self.stylus, &mut self.stylus_finger);
+        self.core.set_pointer(None);
         self.dual_step();
         self.live_key = None;
         self.overlay_size = None;
@@ -2061,38 +2315,62 @@ impl Player {
         self.overlay_size = None;
     }
     /// The list menu's keys on its main page: Up/Down go through the rows (round), Left/Right step the slot on Save and
-    /// Load, the moment on Earlier and the disc on Disc, L/R the slot from any row, A does the row. B and Back are the
-    /// sheet's (Continue).
+    /// Load, the moment on Earlier and the disc on Disc, L/R step the slot only while Save or Load is focused, A does the
+    /// row. B and Back are the sheet's (Continue).
     fn key_list(&mut self, key: i32) {
         let rows = self.list_rows();
         let n = rows.len().max(1);
         self.list_sel = self.list_sel.min(n - 1);
         let item = rows.get(self.list_sel).map(|r| r.item);
-        if matches!(key, 19 | 20 | 21 | 22 | 102 | 103) {
-            self.message.clear();
-        }
         match key {
-            19 => self.list_sel = (self.list_sel + n - 1) % n,
-            20 => self.list_sel = (self.list_sel + 1) % n,
-            21 | 22 if item == Some(pause_list::Item::Disc) => {
-                if let Some(disc) = self.disc_row.as_mut() {
-                    disc.step(if key == 21 { -1 } else { 1 });
-                }
+            19 => {
+                self.message.clear();
+                self.list_sel = (self.list_sel + n - 1) % n;
+            }
+            20 => {
+                self.message.clear();
+                self.list_sel = (self.list_sel + 1) % n;
             }
             21 | 22 | 102 | 103 => {
+                let kind = if matches!(key, 102 | 103) { pause_list::StepKind::Shoulder } else { pause_list::StepKind::Arrow };
                 let back = matches!(key, 21 | 102);
-                let on_slots = matches!(item, Some(pause_list::Item::Save | pause_list::Item::Load));
-                if matches!(key, 21 | 22) && item == Some(pause_list::Item::Earlier) && !self.earlier_row.entries.is_empty() {
-                    self.earlier_row.step(if back { -1 } else { 1 });
-                } else if item == Some(pause_list::Item::Load) && !self.hardcore() && !self.recovery_required {
-                    // Load: the slots, the kept moments, then From the start (Linux's Load).
-                    self.cur.step_load(self.filled_slots.len(), self.places(), back);
-                } else if (on_slots || matches!(key, 102 | 103)) && self.places() > 0 {
-                    // Save, or L/R elsewhere, steps the slot, and Load follows it (Linux's Save).
-                    self.cur.step_save(self.places(), back);
+                let places = self.places();
+                let slots_allowed = self.slot_policy().allows_slots();
+                let has_earlier = !self.earlier_row.entries.is_empty();
+                let slots_len = self.filled_slots.len();
+                let effect = pause_list::step_row(
+                    &mut self.cur,
+                    item,
+                    kind,
+                    back,
+                    slots_len,
+                    places,
+                    slots_allowed,
+                    has_earlier,
+                );
+                match effect {
+                    pause_list::StepEffect::None => {}
+                    pause_list::StepEffect::Slot => {
+                        self.message.clear();
+                        if kind == pause_list::StepKind::Shoulder { self.sound(pocket_ui::ui_sound::Sound::Nav); }
+                    }
+                    pause_list::StepEffect::Earlier(delta) => {
+                        self.message.clear();
+                        self.earlier_row.step(delta);
+                    }
+                    pause_list::StepEffect::Disc(delta) => {
+                        self.message.clear();
+                        if let Some(disc) = self.disc_row.as_mut() {
+                            disc.step(delta);
+                        }
+                    }
                 }
             }
             23 | 66 | 96 => self.activate_list(),
+            99 => {
+                self.menu = Menu::Controls;
+                self.scroll = 0;
+            }
             _ => (),
         }
     }
@@ -2130,8 +2408,9 @@ impl Player {
             pause_options::Entry::Picture => {
                 // Linux's Picture rows for this console and these values (sub-rows such as the frame's finish only under their row's value).
                 let values = self.picture.values();
-                let range = pocket_ui::render_scale::here(&self.system);
-                for setting in pause_options::picture_settings(&self.system, range, &values) {
+                let range = pocket_ui::render_scale::here_for_core(&self.system, &self.dual.core);
+                let core = (!self.dual.core.is_empty()).then_some(self.dual.core.as_str());
+                for setting in pause_options::picture_settings_for(&self.system, core, range, &values) {
                     let value = pause_options::setting_value_of(setting.key, &self.system, range, &values);
                     let label = pocket_ui::option_table::label_in(setting, value, true);
                     rows.push(OptRow::new(setting.name, label, pause_options::setting_desc(setting.key, &self.system, range, &values)));
@@ -2167,7 +2446,7 @@ impl Player {
             pause_options::Entry::Controls => {
                 // Linux's Controls page (`controls::ControlsPage`, the rows `emu_menu` shows): the sticks, each button,
                 // Hold to toggle, Reset controls.
-                for (i, (name, value, desc)) in self.pad_page.rows().into_iter().enumerate() {
+                for (i, (name, value, desc)) in self.pad_page.rows_in(self.dual_split_active()).into_iter().enumerate() {
                     rows.push(OptRow::new(name, value, desc));
                     targets.push(OptTarget::Control(i));
                 }
@@ -2232,7 +2511,7 @@ impl Player {
         match self.opt_target() {
             Some(OptTarget::Picture(key)) => {
                 // Linux's next value of the row (a Look its sharpness and effect), kept as Keep for says.
-                let pairs = pause_options::setting_step(key, &self.system, pocket_ui::render_scale::here(&self.system), &self.picture.values(), delta);
+                let pairs = pause_options::setting_step(key, &self.system, pocket_ui::render_scale::here_for_core(&self.system, &self.dual.core), &self.picture.values(), delta);
                 if let Err(error) = self.picture.set_values(&pairs) { self.message = said(error, pocket_ui::save_trouble::SETTING_FAILED); }
                 self.overlay_size = None;
             }
@@ -2601,7 +2880,9 @@ impl Player {
             }
             // The slot picker: A there chooses nothing (Left/Right change the slot), and never falls to Save & quit below.
             pause_head::PICKER => return,
+            1 | 2 | 3 if self.kids_mode => return,
             1 | 2 | 3 if self.hardcore() => Err(if self.row == 1 { pocket_ui::achievements::hardcore::NO_SAVE } else { pocket_ui::achievements::hardcore::NO_LOAD }.into()),
+            1 | 2 | 3 if self.no_states.is_some() => Err(self.no_states.unwrap_or_default().into()),
             // A kept moment is the only copy of it: never written over.
             1 if self.cur.save >= self.filled_slots.len() => Err(KEPT_ONLY_LOADS.into()),
             1 => {
@@ -2609,10 +2890,22 @@ impl Player {
                 self.state(&path)
             }
             // An empty slot has nothing to load: its button is grey and says why, as Linux's Load row does.
+            // On the touch sheet (no preview beside the rows), loading a filled manual slot asks for confirmation first.
             2 => match pocket_ui::slots::load_refusal(&self.filled_slots, self.load_place()) {
                 Some(why) => Err(why),
                 None => {
                     let place = self.load_place();
+                    if !self.list_menu && place < self.filled_slots.len() {
+                        if let Some(confirm) = pocket_ui::lower_deck::SlotConfirm::open_direct(&self.base, place, self.slot_policy()) {
+                            self.slot_confirm = Some(confirm);
+                            self.menu = Menu::SlotConfirm;
+                            self.message.clear();
+                            self.previews.clear();
+                            self.overlay_size = None;
+                            self.sound(pocket_ui::ui_sound::Sound::Nav);
+                            return;
+                        }
+                    }
                     let path = self.place_path(place);
                     let res = self.load(&path);
                     // Remembered for Load's cursor only: Save still opens on its own slot (`pause_list::Cursors`).
@@ -2773,7 +3066,7 @@ impl Player {
             // thumb on the screen's edge). On the DS's touch screen the press is the stylus's (below); a double tap brings
             // the controls back on purpose. A paused game's menu takes taps as it is, the controls staying hidden.
             let (lx, ly) = self.logical_point(x, y);
-            let on_ds_screen = self.system == "nds" && self.stylus_area().is_some_and(|a| a.contains(lx, ly));
+            let on_ds_screen = pocket_ui::ds_dual::is_dual_system(&self.system) && self.stylus_area().is_some_and(|a| a.contains(lx, ly));
             match self.touch_reveal.press(Instant::now(), id, lx, ly, on_ds_screen) {
                 pocket_ui::android_pads::HiddenTouch::Stylus => {}
                 pocket_ui::android_pads::HiddenTouch::Reveal => {
@@ -2795,8 +3088,8 @@ impl Player {
             return false;
         }
         let (x, y) = self.logical_point(x, y);
-        // The list menu (a game from the Handheld view): a tap on a row does it, on a hint key does that key.
-        if self.paused && self.list_menu && (matches!(self.menu, Menu::Pause | Menu::Options | Menu::Achievements) || (self.menu == Menu::Zoom && self.from_options)) {
+        // The list menu (a game from the Handheld view) and slot confirmation: a tap on a row acts, on a hint key sends that key.
+        if self.paused && (self.menu == Menu::SlotConfirm || (self.list_menu && (matches!(self.menu, Menu::Pause | Menu::Options | Menu::Achievements) || (self.menu == Menu::Zoom && self.from_options)))) {
             // Only a finger pressed on the open menu taps it: one that was down before (on the game, the Pause pill or a
             // second finger on the touch pad) lifts without doing anything (`pause` clears `menu_drag`).
             if phase == 0 {
@@ -2812,11 +3105,27 @@ impl Player {
                         self.key(key, true);
                     }
                 } else if let Some(&(_, i)) = self.list_hits.iter().find(|(a, _)| a.contains(x, y)) {
-                    if self.menu == Menu::Achievements {
+                    if self.menu == Menu::SlotConfirm {
+                        if i < pocket_ui::lower_deck::ConfirmChoice::ALL.len() {
+                            let choice = pocket_ui::lower_deck::ConfirmChoice::from_index(i);
+                            if let Some(confirm) = self.slot_confirm.as_mut() {
+                                confirm.choice = choice;
+                            }
+                            self.execute_slot_confirm();
+                        }
+                    } else if self.menu == Menu::Achievements {
                         self.ach_sel = i;
                     } else if self.menu == Menu::Pause {
-                        self.list_sel = i;
-                        self.activate_list();
+                        let rows = self.list_rows();
+                        if self.list_sel != i && rows.get(i).is_some_and(|r| pause_list::touch_selects_first(r.item)) {
+                            // Tapping Save or Load from another row selects it first so its slot and preview show before acting.
+                            self.list_sel = i;
+                            self.message.clear();
+                            self.sound(pocket_ui::ui_sound::Sound::Nav);
+                        } else {
+                            self.list_sel = i;
+                            self.activate_list();
+                        }
                     } else if self.list_option_rows().1.get(i).is_some() {
                         self.nav.sel = i;
                         self.opt_activate();
@@ -2907,7 +3216,7 @@ impl Player {
         }
         // Hidden controls press nothing (their areas and the D-pad's circle stay from their last paint).
         let control_bits = if self.touch_visible { self.bits_at(x, y) } else { 0 };
-        if self.system == "nds" {
+        if pocket_ui::ds_dual::is_dual_system(&self.system) {
             if phase == 0 && control_bits == 0 && self.stylus_finger.is_none() && self.stylus_area().is_some_and(|a| a.contains(x, y)) {
                 self.stylus_finger = Some(id);
             }
@@ -2915,8 +3224,11 @@ impl Player {
                 let point = if phase == 2 {
                     None
                 } else if let Some(a) = self.stylus_area().filter(|_| self.gfx.crop.is_some()) {
-                    // Split: this display shows the DS's lower screen alone (`ds_dual::pointer`).
-                    pocket_ui::ds_dual::pointer(pocket_ui::ds_dual::Half::Bottom, pocket_ui::ds_dual::Rect::new(a.x, a.y, a.w, a.h), (x, y), true)
+                    // Split: this display shows the DS or 3DS lower screen alone (`ds_dual::pointer_for`).
+                    let profile = self.dual_frame_size()
+                        .and_then(pocket_ui::ds_dual::profile)
+                        .unwrap_or(if self.system == "3ds" { pocket_ui::ds_dual::DualProfile::N3ds } else { pocket_ui::ds_dual::DualProfile::Nds });
+                    pocket_ui::ds_dual::pointer_for(profile, pocket_ui::ds_dual::Half::Bottom, pocket_ui::ds_dual::Rect::new(a.x, a.y, a.w, a.h), (x, y), true)
                 } else {
                     self.stylus_area().filter(|a| a.contains(x, y)).map(|a| {
                         (
@@ -3064,7 +3376,7 @@ impl Player {
         // The handhelds' pause menu fills the panel as Linux's does (its own 30 px margins), not the safe insets Android
         // reports round the Mini V2's corners (60/48/60/64 px: the menu stood shrunk in the middle, 17.11.); only a
         // phone's camera hole is kept clear (`menu_view`, 19.11.). The game and the touch controls keep the safe insets.
-        let menu = self.paused && self.list_menu;
+        let menu = self.paused && (self.list_menu || self.menu == Menu::SlotConfirm);
         let (view, menu_top) = pocket_ui::scaled_layout::menu_view((w, h), hole);
         let view = if menu { view } else { inset };
         self.top = if menu { menu_top } else { top };
@@ -3122,7 +3434,11 @@ impl Player {
         // HOME + R2 runs several frames in one, the sound muted meanwhile. The pacer is untouched: it still says when a
         // refresh is due; only what runs in it changes.
         let rewind_held = due > 0 && self.speed.rewind_held();
-        let turn = if due > 0 { self.speed.hold.turn(rewind_held, self.picture.rewind, rewind_held && self.hardcore()) } else { Default::default() };
+        let turn = if due > 0 {
+            self.speed.hold.turn_with(rewind_held, self.picture.rewind, rewind_held && self.hardcore(), self.no_states)
+        } else {
+            Default::default()
+        };
         if let Some(line) = turn.notice {
             self.note = vec![line.to_string()];
             self.note_until = None;
@@ -3138,13 +3454,17 @@ impl Player {
         let runs = if back { due.min(1) } else { pocket_ui::play_speed::runs(ff, due) };
         if back {
             // One state back per refresh; at the oldest the picture holds.
-            if let Some(state) = self.speed.history.step_back() {
-                let _ = self.core.load_state(state);
-                let (frame, _, av, geometry) = self.core.run(0);
+            if let Some((frame, _, av, geometry)) = self.core.rewind_frame(&mut self.speed.history) {
                 self.accept_picture(frame);
                 self.apply_av_geometry(av, geometry);
                 if let Some(ra) = &mut self.ra { ra.idle(); }
                 self.speed.hold.rewound += 1;
+            } else if self.core.saves_blocked() {
+                self.recovery_required = true;
+                self.pause(true);
+                self.menu = Menu::Recovery;
+                self.note = vec![moments::RECOVERY_MESSAGE.into()];
+                self.scroll = 0;
             }
             if let Some(audio) = &mut self.audio {
                 audio.push(&vec![0; self.speed.nominal_samples]);
@@ -3162,10 +3482,16 @@ impl Player {
             // D-pad as left stick: the D-pad's presses move the stick instead (`controls::pad_input`). While HOME is down the
             // pad's buttons belong to the shortcuts, not the game (pocket-core's rule).
             let (held, pulses, stick) = if self.speed.home_held() { (0, 0, 0) } else { (self.buttons, self.pulses, self.stick_buttons) };
+            // Split over two displays: resolve the split before input handling so NDS never sends R3 or cycles layouts while split.
+            let split = self.dual_step();
             let ds = if self.speed.home_held() {
-                self.ds_pad.suppress(self.buttons | self.pulses | self.stick_buttons);
+                let raw = self.buttons | self.pulses | self.stick_buttons;
+                self.ds_pad.suppress(raw);
+                self.dual.buttons.suppress(self.pad_page.mapping.translate(raw));
                 pocket_ui::ds_pad::Frame::plain(0, self.axes)
-            } else { self.ds_pad.apply(&self.system, &self.pad_page.mapping, held | pulses | stick, self.axes) };
+            } else {
+                self.ds_pad.apply_in(&self.system, &self.pad_page.mapping, held | pulses | stick, self.axes, split)
+            };
             let (mut buttons, sticks) = pocket_ui::controls::pad_input(&self.pad_page.mapping, ds.raw, 0, 0, touch, ds.axes);
             self.core.set_analog(sticks.unwrap_or(ds.axes));
             if let Some(stylus) = ds.changed {
@@ -3173,12 +3499,8 @@ impl Player {
                 self.note = vec![pocket_ui::i18n::tr(if stylus { "Stylus mode" } else { "D-pad mode" })];
                 self.note_until = None;
             }
-            // Split over two displays: the layout options follow the second display (`ds_dual::Override`), and the layout
-            // button swaps what each display shows, not the core's layout.
-            let split = self.dual_step();
             if ds.swap && split {
-                self.dual.swapped = !self.dual.swapped;
-                log::info!("player ds split: screens swapped={}", self.dual.swapped);
+                self.swap_screens();
             } else if ds.swap {
                 for (key, value) in pocket_ui::ds_pad::swap_options(|k| self.core.option_value(k)) {
                     self.core.set_option(&key, value);
@@ -3199,9 +3521,12 @@ impl Player {
             }
             let was_held = self.held.held();
             buttons = self.held.apply(buttons,self.hold_button) | ds.buttons;
-            if split && self.system == "nds" {
-                // Held, the layout button would cycle the DS core to the next layout: none while split.
-                buttons &= !(1 << 15);
+            if let Some(profile) = pocket_ui::ds_dual::DualProfile::for_system(&self.system) {
+                let (filtered, swap) = self.dual.buttons.apply(profile, split, buttons);
+                buttons = filtered;
+                if swap {
+                    self.swap_screens();
+                }
             }
             self.diagnostic_buttons_seen |= buttons;
             if was_held != self.held.held() {self.overlay_size = None;}
@@ -3226,12 +3551,12 @@ impl Player {
             let (active, fill, low) = self.audio.as_ref().map_or((false, 0, false), pocket_ui::audio::Audio::buffer_status);
             let sounding = enable & pocket_ui::libretro::AV_AUDIO != 0;
             self.core.audio_buffer_status(active && sounding, fill, low && sounding);
-            let (frame, samples, av, geometry) = self.core.run_with(buttons, enable);
+            let (mut frame, samples, av, geometry) = self.core.run_with(buttons, enable);
             core_time += run_started.elapsed();
             pocket_ui::mark!("android-core-run", "phase=end frame={} samples={}", self.frames, samples.len() / 2);
             if last || self.core.hw.as_ref().is_some_and(|hw| hw.shared()) {
                 pocket_ui::mark!("android-picture-handoff", "phase=begin frame={}", self.frames);
-                self.accept_picture(if last { frame } else { None });
+                self.accept_picture(if last { frame.take() } else { None });
                 pocket_ui::mark!("android-picture-handoff", "phase=end frame={}", self.frames);
             }
             self.apply_av_geometry(av, geometry);
@@ -3247,6 +3572,8 @@ impl Player {
                     audio.push(&samples);
                 }
             }
+            // A frame not shown and the sound once queued: their buffers serve the next frame (`Core::recycle`).
+            self.core.recycle(frame, samples);
             self.frames += 1;
             // RetroAchievements reads the game's memory after each emulated frame (well under a millisecond).
             if let Some(ra) = &mut self.ra { ra.frame(); }
@@ -3323,8 +3650,8 @@ impl Player {
             }
         }
         // Rewind on: the refresh's state goes into the history (one per refresh, as pocket-core keeps it).
-        if self.picture.rewind && !back && ticks > 0 && self.core.save_state_into(&mut self.speed.scratch) {
-            self.speed.history.push(&self.speed.scratch);
+        if self.no_states.is_none() && self.picture.rewind && !back && ticks > 0 {
+            self.core.capture_rewind(&mut self.speed.history, &mut self.speed.scratch);
         }
         if due > 0 {
             let badge = pocket_ui::play_speed::badge(back, ff);
@@ -3409,7 +3736,7 @@ impl Player {
             self.paint_wait_us.push(clear_idle.as_micros().min(u32::MAX as u128) as u32);
             self.paint_cpu_us.push(paint_cpu.as_micros().min(u32::MAX as u128) as u32);
         }
-        if self.frames > 0 && !self.first_frame {
+        if self.opening.is_none() && self.frames > 0 && !self.first_frame {
             // The tests' end of "A or tap to the game's first frame" (the launcher logs the start).
             self.first_frame = true;
             log::info!("player first game frame");
@@ -3421,6 +3748,8 @@ impl Player {
             3
         } else if self.paused {
             1
+        } else if self.opening.is_some() {
+            4 // Keep the calm lower deck until the game has a picture.
         } else {
             0
         }
@@ -3441,6 +3770,22 @@ impl Player {
     fn control_label(&self, bit: u16) -> &'static str {
         play_cards::touch_label(&self.system, bit as usize)
     }
+    /// Active player state shared by the Controls card graphic and TalkBack text.
+    fn controls_help_state(&self) -> play_cards::ControlsState<'_> {
+        play_cards::ControlsState {
+            split: self.dual_split_active(),
+            system: &self.system,
+            game: &self.title,
+            mapping: &self.pad_page.mapping,
+            core_names: &self.control_names,
+            touch: self.touch_visible,
+            pause_key: self.pause_key,
+            ff_speed: self.picture.ff_speed,
+            rewind_on: self.picture.rewind,
+            hardcore: self.hardcore(),
+            no_states: self.no_states,
+        }
+    }
     fn semantic_nodes(&self) -> String {
         let areas: Vec<_> = if self.paused {
             let mut nodes: Vec<_> = self.hits.iter().map(|(a, i, label)| (*a, label.clone(), !self.touch_visible && *i == self.row)).collect();
@@ -3453,7 +3798,7 @@ impl Player {
                 nodes.push((Area::new(36, 150, self.logical.0 as i32 - 72, self.logical.1 as i32 - 300), self.ra_lines.iter().filter(|l| !l.is_empty()).cloned().collect::<Vec<_>>().join(". "), false));
             }
             if matches!(self.menu, Menu::Controls | Menu::Recovery) {
-                nodes.push((Area::new(36,150,self.logical.0 as i32-72,self.logical.1 as i32-300),if self.menu == Menu::Recovery {self.note.iter().map(|l|pocket_ui::i18n::tr(l)).collect::<Vec<_>>().join(". ")} else {play_cards::control_lines(&self.system,&self.title,&self.control_names,self.touch_visible).join(". ")},false));
+                nodes.push((Area::new(36,150,self.logical.0 as i32-72,self.logical.1 as i32-300),if self.menu == Menu::Recovery {self.note.iter().map(|l|pocket_ui::i18n::tr(l)).collect::<Vec<_>>().join(". ")} else {play_cards::control_lines_for(&self.controls_help_state()).join(". ")},false));
             }
             if !self.message.is_empty() {nodes.push((Area::new(40,100,self.logical.0 as i32-80,60),self.message.clone(),false));}
             nodes
@@ -3513,18 +3858,21 @@ impl Player {
     /// A finger on a surface that isn't the one this frame's split is for (it went, EGL refused it) is no stylus, and a
     /// stylus the second display held lets go.
     fn touch_lower(&mut self, generation: u64, id: i32, x: f32, y: f32, phase: i32) -> bool {
-        if self.system != "nds" {
+        if !pocket_ui::ds_dual::is_dual_system(&self.system) {
             return false;
         }
-        let shown = match (self.dual.output, self.dual.lower, self.dual_frame_size()) {
-            (Some((g, size)), Some(half), Some(frame)) if g == generation => Some((half, pocket_ui::ds_dual::fit(size, pocket_ui::ds_dual::half_size(frame)))),
-            _ => None,
+        let (profile, shown) = match (self.dual.output, self.dual.lower, self.dual_frame_size().and_then(|f| pocket_ui::ds_dual::profile(f).map(|p| (p, f)))) {
+            (Some((g, size)), Some(half), Some((profile, frame))) if g == generation => (
+                profile,
+                Some((half, pocket_ui::ds_dual::fit(size, pocket_ui::ds_dual::screen_size(frame, half)))),
+            ),
+            _ => (if self.system == "3ds" { pocket_ui::ds_dual::DualProfile::N3ds } else { pocket_ui::ds_dual::DualProfile::Nds }, None),
         };
-        self.lower_stylus(id, (x, y), phase, shown)
+        self.lower_stylus(profile, id, (x, y), phase, shown)
     }
-    /// `ds_dual::lower_touch` on the player's stylus: true when the stylus changed.
-    fn lower_stylus(&mut self, id: i32, at: (f32, f32), phase: i32, shown: Option<(pocket_ui::ds_dual::Half, pocket_ui::ds_dual::Rect)>) -> bool {
-        let (holder, event) = pocket_ui::ds_dual::lower_touch(self.stylus_finger, id, at, phase, self.paused, shown);
+    /// `ds_dual::lower_touch_for` on the player's stylus: true when the stylus changed.
+    fn lower_stylus(&mut self, profile: pocket_ui::ds_dual::DualProfile, id: i32, at: (f32, f32), phase: i32, shown: Option<(pocket_ui::ds_dual::Half, pocket_ui::ds_dual::Rect)>) -> bool {
+        let (holder, event) = pocket_ui::ds_dual::lower_touch_for(profile, self.stylus_finger, id, at, phase, self.paused, shown);
         self.stylus_finger = holder;
         let Some(point) = event else { return false };
         self.stylus.event(point);
@@ -3538,18 +3886,42 @@ impl Player {
             _ => self.game_area,
         }
     }
-    /// The game's picture size when it is two screens stacked (`ds_dual::stacked_for`).
-    fn dual_frame_size(&self) -> Option<(u32, u32)> {
+    /// The game's raw frame dimensions before split filtering.
+    fn raw_frame_size(&self) -> Option<(u32, u32)> {
         self.hw_picture
             .map(|p| p.size)
             .or_else(|| self.cpu_frame.as_ref().map(|f| (f.width, f.height)))
             .or_else(|| self.frame.as_ref().map(|p| (p.w, p.h)))
-            .filter(|&f| pocket_ui::ds_dual::stacked_for(&self.dual.core, f))
+    }
+    /// The game's picture size when it is two screens stacked (`ds_dual::stacked_for`).
+    fn dual_frame_size(&self) -> Option<(u32, u32)> {
+        self.raw_frame_size().filter(|&f| pocket_ui::ds_dual::stacked_for(&self.dual.core, f))
     }
     fn paint(&mut self) {
         palette::set_blend(if self.light { 255 } else { 0 });
+        if let Some(opening) = &mut self.opening {
+            let bypass = self.paused || self.hw_picture.is_some() || self.reminder.is_some()
+                || self.touch_visible || !self.note.is_empty() || self.level_bar.is_some();
+            if opening.waiting(Instant::now(), self.cpu_frame.as_ref(), bypass) {
+                let size = (self.view.2.max(1) as u32, self.view.3.max(1) as u32);
+                let changed = opening.paint(&mut self.pixels, &mut self.text, size, &self.system, &self.title);
+                let upload = if changed { player_graphics::Upload::All } else { player_graphics::Upload::None };
+                let panel = (size.0 as i32, size.1 as i32);
+                self.core.frontend_current();
+                self.gfx.present_frame(&self.pixels, panel, self.view, None, upload, &[], None, (panel, self.view));
+                return;
+            }
+            log::info!("player first picture: {} core ticks, {} video deliveries", self.frames, self.video_frames);
+            self.opening = None;
+            self.overlay_size = None;
+        }
+        // Keep split state current before building the pause menu rows so Swap screens reflects the live second display.
+        let dual_supported = pocket_ui::ds_dual::supports(&self.system, &self.dual.core);
+        if dual_supported && self.dual.split.is_some() != player_dual::chosen().is_some() {
+            self.dual_step();
+        }
         // The list menu's page, gathered before anything borrows the picture (`list_paint` reads the slots' pictures).
-        let list = if self.paused && self.list_menu && (matches!(self.menu, Menu::Pause | Menu::Options | Menu::Achievements) || (self.menu == Menu::Zoom && self.from_options)) { Some(self.list_paint()) } else { None };
+        let list = if self.paused && (self.menu == Menu::SlotConfirm || (self.list_menu && (matches!(self.menu, Menu::Pause | Menu::Options | Menu::Achievements) || (self.menu == Menu::Zoom && self.from_options)))) { Some(self.list_paint()) } else { None };
         let (w, h) = (self.logical.0 as i32, self.logical.1 as i32);
         // A wide screen's pages of rows are larger (`type_scale::wide_page`), as Linux's pause menu's.
         let _wide = list.as_ref().map(|_| pocket_ui::type_scale::panel(pocket_ui::type_scale::wide_page(w, h)));
@@ -3568,7 +3940,7 @@ impl Player {
             .map(|p| p.size)
             .or_else(|| self.cpu_frame.as_ref().map(|f| (f.width, f.height)))
             .or_else(|| self.frame.as_ref().map(|p| (p.w, p.h)));
-        // A dual-screen game (DS or GBA DS) split over two displays: this display places one screen, the half it shows
+        // A dual-screen game (DS, 3DS or GBA DS) split over two displays: this display places one screen, the half it shows
         // (`ds_dual`); the other display gets the other half. A frame not stacked yet shows whole, the other display black.
         let dual_supported = pocket_ui::ds_dual::supports(&self.system, &self.dual.core);
         if dual_supported && self.dual.split.is_some() != player_dual::chosen().is_some() {
@@ -3582,7 +3954,8 @@ impl Player {
         self.dual.lower = crop.map(|s| s.second());
         self.dual.output = output.filter(|_| crop.is_some());
         if crop.is_none() {
-            self.lower_stylus(-1, (0.0, 0.0), pocket_ui::ds_dual::phase::CANCEL, None);
+            let profile = if self.system == "3ds" { pocket_ui::ds_dual::DualProfile::N3ds } else { pocket_ui::ds_dual::DualProfile::Nds };
+            self.lower_stylus(profile, -1, (0.0, 0.0), pocket_ui::ds_dual::phase::CANCEL, None);
         }
         let (picture_size, aspect) = match picture_size {
             Some(size) => {
@@ -3596,20 +3969,21 @@ impl Player {
             }
             None => (None, self.core.av.geometry.aspect_ratio as f64),
         };
-        let space = picture_size.map(|size| self.picture.place(
-            (self.window.0 as i32, self.window.1 as i32), self.view, (w,h), size,
-            aspect, self.touch_visible,
+        let split = self.gfx.crop.is_some();
+        let space = picture_size.map(|size| self.picture.place_for(
+            (self.window.0 as i32, self.window.1 as i32), self.view, (w, h), size,
+            aspect, self.touch_visible, split,
         ));
         let game_rect = space.map(|s| s.game);
         let (pic_size, pic_view) = space.map_or(((w, h), self.view), |s| (s.size, s.view));
         self.gfx.variant = self.picture.variant(&self.system);
-        // Linux's frame around the picture, in the room the touch pad leaves (`picture::Settings::frame_plan`).
+        // Linux's frame around the picture, in the room the touch pad leaves (`picture::Settings::frame_plan_for`).
+        // When split across two displays, draws the console's Top-Lid frame without a stacked hinge.
         let frame_plan = match game_rect {
-            // Split: a frame drawn round one DS screen would show a hinge that isn't there.
-            Some(rect) if self.picture.frame != 0 && !self.paused && crop.is_none() => {
+            Some(rect) if self.picture.frame != 0 && !self.paused => {
                 let pad = if self.touch_visible { self.pad_extent((w, h), rect) } else { (0, pic_size.1) };
                 let room = picture::Settings::frame_room(pic_size, self.touch_visible, rect, pad);
-                picture_size.and_then(|(width, _)| self.picture.frame_plan(&self.system, pic_size, pic_view, room, rect, width))
+                picture_size.and_then(|(width, _)| self.picture.frame_plan_for(&self.system, pic_size, pic_view, room, rect, width, split))
             }
             _ => None,
         };
@@ -3748,6 +4122,7 @@ impl Player {
         let display_options = self.display_options();
         // Hardcore greys Load and Earlier in the sheet (read before the canvas holds the pixels).
         let hardcore = self.hardcore();
+        let controls_card = (self.menu == Menu::Controls).then(|| play_cards::card_for(&self.controls_help_state()));
         let selected_place_name = self.place_name(self.cur.save);
         // Load on From the start rings no slot (Linux's `on_slot`); Save keeps its ring meanwhile. On Load the ring is
         // Load's own place, on every other row Save's.
@@ -3838,12 +4213,12 @@ impl Player {
             self.option_arrows.clear();
             let mut hits = pocket_ui::touch::HitMap::default();
             match list {
-                ListPaint::Main { rows, sel, window, note, hints } => {
+                ListPaint::Main { title, rows, sel, window, note, hints } => {
                     let filled: Vec<bool> = self.filled_slots.to_vec();
                     let ring = (ring_place < filled.len() && !at_start).then_some(ring_place);
                     let strip_h = |_: i32| 28;
                     let page = pocket_ui::pause_page::MainPage {
-                        title: &self.title,
+                        title: title.as_deref().unwrap_or(&self.title),
                         battery: None,
                         // Saves that don't reach the card: Linux's line under the title (`save_trouble`).
                         trouble: self.save_trouble.map(|t| t.line()),
@@ -3939,7 +4314,11 @@ impl Player {
                 } else if self.menu == Menu::Recovery {
                     let lines:Vec<_> = self.note.iter().map(|l|pocket_ui::i18n::tr(l)).collect();
                     play_cards::paint_lines(&mut c,&mut self.text,"Recovery",&lines,self.scroll.max(0) as usize)
-                } else {play_cards::paint_controls(&mut c,&mut self.text,&self.system,&self.title,&self.control_names,self.touch_visible,self.scroll.max(0) as usize)};
+                } else if let Some(card) = controls_card.as_ref() {
+                    play_cards::paint_card(&mut c, &mut self.text, card, self.scroll.max(0) as usize)
+                } else {
+                    (Area::new(0, 0, 0, 0), 0)
+                };
                 TouchOut {hits:vec![(back,0,pocket_ui::i18n::tr("Back"))],scroll:self.scroll.min(max as i32),scroll_max:max as i32,..Default::default()}
             } else if self.menu == Menu::Zoom {
                 let back=Area::new(40,h-120,w-80,TARGET_MIN);
@@ -3994,7 +4373,7 @@ impl Player {
 const PAD_GLOW: i32 = 24;
 /// The list menu's page as gathered for one paint (`Player::list_paint`), painted by Linux's painter (`pause_page`).
 enum ListPaint {
-    Main { rows: Vec<pocket_ui::pause_page::MainRow>, sel: usize, window: Option<ListWindow>, note: Option<String>, hints: Vec<(&'static str, &'static str)> },
+    Main { title: Option<String>, rows: Vec<pocket_ui::pause_page::MainRow>, sel: usize, window: Option<ListWindow>, note: Option<String>, hints: Vec<(&'static str, &'static str)> },
     Options { rows: Vec<pocket_ui::pause_page::OptRow>, sel: usize, footer: Option<String>, heading: String, explanation: bool, picture: bool, counts: Option<String> },
     /// Options → Zoom (`open_list_zoom`).
     Zoom,
@@ -4521,6 +4900,12 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeTranslate<'loc
     })
     .resolve::<LogErrorAndDefault>()
 }
+/// Routes the player process's stderr/stdout (`eprintln!` in cores, libretro and Vulkan/GLES bridge) to logcat
+/// using the shared fault-tolerant, bounded-chunk pipe reader (`pocket_ui::stdio_log`).
+fn stdio_to_log() {
+    let _ = pocket_ui::stdio_log::install(|line| log::info!("{line}"));
+}
+
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate<'local>(
     mut env: EnvUnowned<'local>,
@@ -4533,6 +4918,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate<'local>
 ) -> JString<'local> {
     env.with_env(|env| -> jni::errors::Result<JString<'local>> {
         android_logger::init_once(android_logger::Config::default().with_tag("PocketMvp").with_max_level(log::LevelFilter::Info));
+        stdio_to_log();
         let initialized = env
             .get_java_vm()
             .map_err(|e| e.to_string())
@@ -4564,15 +4950,18 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate<'local>
             };
         }
         let extras = pref!(pocket_ui::cozy_extras::Extras, "extras");
-        pocket_ui::palette::set_colours(pref!(pocket_ui::palette::Colours, "colours"));
-        pocket_ui::font_style::set(pref!(pocket_ui::font_style::FontStyle, "font"));
-        pocket_ui::retro::set_colours(pref!(pocket_ui::retro::Colours, "retro_colours"));
+        let font = pref!(pocket_ui::font_style::FontStyle, "font");
+        let colours = serde_json::from_value::<pocket_ui::palette::Colours>(prefs["colours"].clone()).ok();
+        let retro_colours = serde_json::from_value::<pocket_ui::palette::Colours>(prefs["retro_colours"].clone()).ok();
+        pocket_ui::font_style::set(font);
+        pocket_ui::palette::set_colours(pocket_ui::palette::Colours::resolve_saved(font, colours, retro_colours));
         pocket_ui::font_style::set_retro_letters(pref!(pocket_ui::font_style::RetroLetters, "retro_letters"));
         pocket_ui::button_prompts::set(pref!(pocket_ui::button_prompts::PromptStyle, "prompts"));
         pocket_ui::motion::set_level(pref!(pocket_ui::motion::Motion, "motion"));
         pocket_ui::motion::set_cozy(prefs["cozy"].as_bool().unwrap_or(true));
         pocket_ui::cozy_extras::set(extras);
         pocket_ui::audio::set_mono(prefs["mono_audio"].as_bool().unwrap_or(false));
+        pocket_ui::second_display::set_play_on_available(prefs["play_on_available"].as_bool().unwrap_or(false));
         let core = string(env, &core);
         let rom = string(env, &rom);
         let system = string(env, &system);
@@ -4595,6 +4984,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeCreate<'local>
                     }
                     // A game from the Handheld view: its pause menu is the handhelds' (`pause_list`).
                     player.list_menu = prefs["pause_menu"].as_str() == Some("handheld");
+                    player.kids_mode = prefs["kids_mode"].as_bool().unwrap_or(false);
                     // Settings › Controls › Buttons › Game buttons (the Handheld view's settings.json): where the pads' A sits.
                     player.pads.set_game_buttons(pref!(pocket_ui::pad::android::GameButtons, "game_buttons"));
                     // Rumble as Speed, rumble, fan › Rumble says for this game (Linux's `Extras::apply_settings`), now with its
@@ -4688,19 +5078,54 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeFrame(
 
         if result == 2 {
             // The game is over and its files are whole: the launcher copies them into the player's folder (never while playing).
-            player_lower::clear();
-            if let Some(player) = slot.take() {
-                let key = player.key.clone();
-                drop(player);
-                // The game's last writes handed to the card writer are on the disk before the process may go.
-                pocket_ui::fsutil::settle();
-                if let Err(e) = pocket_ui::save_copy::mark_pending(&pocket_ui::platform::data_dir(), &key) {
-                    log::warn!("save copy: no note for the launcher: {e}");
-                }
-            }
+            teardown_player(&mut slot);
         }
         result
     })
+}
+
+/// Drops the running core and save lock cleanly, settles pending disk writes, and marks saves pending for copy-back.
+/// Idempotent: a second call after the core is already dropped is a safe no-op.
+fn teardown_player(slot: &mut Option<Player>) {
+    player_lower::clear();
+    if let Some(player) = slot.take() {
+        retire_player(player);
+    }
+}
+
+/// Drops `player` and finishes its session: the card writer's last writes on the disk, then the launcher's note to
+/// copy the saves back. `nativeIsAlive` stays true until the note is written (`player_live::retire`), so neither a
+/// replacement start nor the shelf's end message overtakes it.
+fn retire_player(player: Player) {
+    let key = player.key.clone();
+    player_live::retire(player, || note_saves(&key));
+}
+
+/// The game's last writes handed to the card writer are on the disk, and the launcher is told to copy them back.
+fn note_saves(key: &str) {
+    pocket_ui::fsutil::settle();
+    if let Err(e) = pocket_ui::save_copy::mark_pending(&pocket_ui::platform::data_dir(), key) {
+        log::warn!("save copy: no note for the launcher: {e}");
+    }
+}
+
+/// Explicitly tears down the core on the GL thread (e.g. when the secondary display disappears or the Activity is
+/// finishing) so the shelf is only notified after confirmed core teardown and save-lock release.
+#[no_mangle]
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeTeardown(_: EnvUnowned, _: JObject) {
+    PLAYER.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(p) = slot.as_mut() {
+            if !p.suspended {
+                p.suspended = true;
+                p.audio.take();
+                if let Err(e) = p.automatic() {
+                    log::error!("teardown save: {e}");
+                }
+            }
+        }
+        teardown_player(&mut slot);
+    });
 }
 /// Android has an accessibility service listening (`PlayerActivity`'s `AccessibilityManager` state): the player then
 /// publishes what is on screen (`semantic_nodes`) whenever it changes.
@@ -4885,13 +5310,39 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeStop(_: EnvUno
         }
     } else if !has_context {
         player.gfx.detach_without_context();
+        if !player.suspended {
+            // No context to save in: the shelf says the moment wasn't kept instead of showing an older one as the last.
+            no_moment_kept();
+        }
     }
-    let key = player.key.clone();
-    drop(player);
-    pocket_ui::fsutil::settle();
-    if let Err(e) = pocket_ui::save_copy::mark_pending(&pocket_ui::platform::data_dir(), &key) {
-        log::warn!("save copy: no note for the launcher: {e}");
+    retire_player(player);
+}
+
+/// The game ends without its moment saved now (no usable GL context for it): the shelf's notice says so on return
+/// (`save_trouble::take_moment`), as after a save that failed.
+fn no_moment_kept() {
+    pocket_ui::save_trouble::report_moment(&pocket_ui::platform::data_dir().join("player-save-error"), false, None);
+}
+
+/// Android replaced the player's EGL context under a running game (`PlayerActivity`'s `onSurfaceCreated` came again):
+/// called on the GL thread, now current with the replacement context. Nothing of the old context is touched again:
+/// the player's and the bridge's GL names stay with the context that is gone (`hw_render::egl_context_replaced`), the
+/// session's saves are settled and noted, and only then may `PlayerActivity` report the game ended. The moment saved
+/// when the game was suspended is the last one; without one the shelf says the moment wasn't kept.
+#[no_mangle]
+pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeContextLost(_: EnvUnowned, _: JObject) {
+    pocket_ui::hw_render::egl_context_replaced();
+    player_lower::clear();
+    let taken = PLAYER.with(|slot| slot.borrow_mut().take());
+    let Some(mut player) = taken else { return };
+    player.audio.take();
+    player.gfx.detach_without_context();
+    if !player.suspended {
+        no_moment_kept();
     }
+    // Noted before the core goes as well: its own cleanup may end the process when its context is gone with the old one.
+    note_saves(&player.key);
+    retire_player(player);
 }
 
 /// The gamepads now connected (one line each, `android_pads::Device::parse`): who plays which player.

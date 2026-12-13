@@ -157,6 +157,7 @@ pub mod save_transfer;
 pub mod save_copy;
 pub mod save_media;
 pub mod case_stickers;
+pub mod case_patina;
 pub mod shrink_wrap;
 pub mod crt_on;
 pub mod lcd_on;
@@ -195,12 +196,14 @@ pub mod zoom;
 
 pub mod layouts;
 pub mod gamelist;
+pub mod picture_loader;
 pub mod cheat_pack;
 pub mod cheats;
 
 // RetroAchievements in the APK's own player (docs/user/android-mvp.md): the same session, offline copy and pages as Linux.
 pub mod achievements;
 pub mod achievements_page;
+pub mod trophy_browser;
 /// The achievement unlock card, painted alike by pocket-core's HUD and the Android player.
 pub mod unlock_card;
 

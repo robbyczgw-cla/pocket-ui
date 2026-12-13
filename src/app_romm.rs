@@ -107,6 +107,8 @@ pub(crate) struct SaveSync {
     /// RomM's files of the game (start file first) with their sizes and MD5s: only RomM's game gets RomM's save
     /// (`romm_saves::is_romms_file`).
     files: Vec<romm_saves::GameFile>,
+    /// Exact launched ROM file hint so RomM 5.5+ save channels bind to that file when a ROM has multiple files.
+    rom_file: romm_saves::RomFileHint,
     /// Non-archive ROM extensions for this system so archive inner-MD5 verification selects the exact entry launch picks.
     wanted_exts: Vec<String>,
     server: String,
@@ -150,7 +152,7 @@ impl SaveSync {
             println!("romm: no save sync for {}: its emulator keeps its saves its own way", self.path.display());
             return romm_saves::Outcome::Same;
         };
-        let o = self.with_ctx(|ctx| romm_saves::sync_game(ctx, self.rom_id, &*place));
+        let o = self.with_ctx(|ctx| romm_saves::sync_game_for(ctx, self.rom_id, Some(&self.rom_file), &*place));
         println!("romm: save of {} (game {}): {o:?}", place.name(), self.rom_id);
         o
     }
@@ -1347,6 +1349,7 @@ impl App {
         let entry = cat.find(system, path)?;
         let (rom_id, game, server, token, device_id, gate, on) = (entry.id, entry.name.clone(), account.server.clone(), token.clone(), account.device_id.clone(), r.gate.clone(), r.on.clone());
         let files = game_files(cat, entry, path);
+        let rom_file = rom_file_hint(entry, &files);
         // Only RomM's game itself, where its download goes: another game of the card with the same file name elsewhere
         // (a subfolder, another build) is not RomM's and keeps its own save.
         let dirs = pocket_ui::library::all_systems(&self.es_systems).unwrap_or_default();
@@ -1380,6 +1383,7 @@ impl App {
             gate,
             on,
             files,
+            rom_file,
             wanted_exts,
             server,
             token,
@@ -1652,44 +1656,6 @@ impl App {
         self.romm.loaded().and_then(|r| r.fetch.as_ref()).is_some_and(|f| f.started.load(Ordering::Relaxed))
     }
 
-    /// B while it downloads: it stops at the next piece; the start ends with the note, and the part stays for the next one.
-    pub(crate) fn romm_press(&mut self, b: Button) -> bool {
-        let Some(f) = self.romm.loaded().and_then(|r| r.fetch.as_ref()).filter(|f| b == CANCEL && f.started.load(Ordering::Relaxed)) else { return false };
-        println!("romm: download stopped with B");
-        f.progress.stop.store(true, Ordering::Relaxed);
-        self.request_redraw();
-        true
-    }
-
-    /// "Getting the game from RomM", the game's name, a bar and how far; B to stop. In the dark plate of Java's load.
-    pub(crate) fn paint_romm_fetch(&mut self, c: &mut Canvas, fetch: &RommFetch) {
-        const TITLE: &str = "Getting the game from RomM, once";
-        let line = fetch.line();
-        let tw = self.text.width(Face::Body, 28, TITLE);
-        let lw = self.text.width(Face::Body, 24, &line);
-        let w = tw.max(lw).max(360).min(c.w - 2 * pocket_ui::kit::PAD);
-        let (px, small) = (pocket_ui::type_scale::px(28) as i32, pocket_ui::type_scale::px(24) as i32);
-        let h = px + 22 + 12 + 20 + small + 20;
-        let x = (c.w - w) / 2;
-        let y = pocket_ui::kit::hint_bar_top(c.h) - 24 - h;
-        let fraction = fetch.progress.fraction();
-        pocket_ui::palette::scoped(0, || {
-            c.round_rect(x - 24, y, w + 48, h + 16, 12, 0x161616);
-            let mut at = y + 12 + px * 4 / 5;
-            self.text.draw(c, Face::Body, 28, x, at, pal().chalk, TITLE);
-            at += 22;
-            c.round_rect(x, at, w, 12, 6, 0x3a3a3a);
-            let filled = (w as f32 * fraction) as i32;
-            if filled > 0 {
-                c.round_rect(x, at, filled.max(12), 12, 6, pal().chalk);
-            }
-            at += 12 + 20 + small * 4 / 5;
-            let line = self.text.fit(Face::Body, 24, &line, w);
-            self.text.draw(c, Face::Body, 24, x, at, pal().dust, &line);
-        });
-        self.paint_hint_row(c, &[("B", "Stop")]);
-    }
-
     /// Something moves on the page: a thread works, or the pairing waits for its code or the approval.
     pub(crate) fn romm_animating(&self) -> bool {
         self.romm.loaded().is_some_and(|r| {
@@ -1728,6 +1694,7 @@ impl App {
         let rows = self.card_rows(&system, &card_path);
         if let Some(open) = self.card.as_mut() {
             open.card.data.rows = rows;
+            open.card.refresh_sheet();
             if let Some(i) = open.card.focus {
                 if open.card.data.rows.is_empty() {
                     open.card.focus = None;
@@ -1805,7 +1772,7 @@ impl App {
         romm_download::room_for(path)
     }
 
-    /// A on the game card's Download row (or More → Download): starts downloading this game without launching it, or
+    /// A on the game card's Download row: starts downloading this game without launching it, or
     /// stops it if it is already downloading.
     pub(crate) fn romm_card_download(&mut self) {
         let Some((system, name, path)) = self.card.as_ref().map(|o| (o.system.clone(), o.name.clone(), o.path.clone())) else {
@@ -1851,7 +1818,7 @@ impl App {
         self.toast = Some((format!("Downloading from RomM · {}", pocket_ui::i18n::keep_name(&name)), std::time::Instant::now()));
     }
 
-    /// A on the game card's Sync saves row (or More → Sync saves): runs RomM save and Continue sync for this game only.
+    /// A on the game card's Sync saves row: runs RomM save and Continue sync for this game only.
     pub(crate) fn romm_card_sync_saves(&mut self) {
         let Some((system, path)) = self.card.as_ref().map(|o| (o.system.clone(), o.path.clone())) else {
             return;
@@ -2765,6 +2732,21 @@ fn romm_split(cat: &Catalog, es: &Path, games: Vec<(String, PathBuf)>) -> (usize
     let mut here = pocket_ui::romm_shelf::files_on_card(&system_dirs);
     here.extend(games.into_iter().filter(|(_, p)| !far.contains(p)));
     (on_card, remote, here)
+}
+
+pub(crate) fn rom_file_hint(entry: &Entry, files: &[romm_saves::GameFile]) -> romm_saves::RomFileHint {
+    let file_id = match &entry.launch {
+        Some(start) => entry.parts.iter().find(|p| p.name == *start && p.id > 0).map(|p| p.id),
+        None => None,
+    };
+    let file_name = Some(entry.launch.as_deref().unwrap_or(&entry.file).to_string());
+    let start = files.first();
+    romm_saves::RomFileHint {
+        file_id,
+        file_name,
+        size: start.and_then(|f| f.size),
+        md5: start.and_then(|f| f.md5.clone()),
+    }
 }
 
 pub(crate) fn game_files(cat: &Catalog, entry: &Entry, path: &Path) -> Vec<romm_saves::GameFile> {

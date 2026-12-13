@@ -126,7 +126,7 @@ impl Loader {
     pub fn of(system: &str, game: Game) -> Loader {
         match game {
             Game::Card | Game::Card3ds => Loader::Card,
-            Game::Umd | Game::Floppy35 | Game::Floppy525 | Game::Tape => Loader::Slide,
+            Game::Umd | Game::Floppy35 | Game::Floppy525 | Game::Tape | Game::QuickDisk => Loader::Slide,
             Game::Disc | Game::MiniDisc => match system {
                 "gamecube" | "gc" | "psx" | "ps1" | "playstation" | "saturn" | "dreamcast" | "segacd" | "megacd" | "pcenginecd" | "tg-cd"
                 | "neogeocd" | "pcfx" => Loader::Lid,

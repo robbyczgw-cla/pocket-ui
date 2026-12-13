@@ -191,6 +191,10 @@ pub struct Settings {
     /// on, so a handheld docked to a TV keeps the shelf where it is. Only On is written.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
     pub second_screen_external: bool,
+    /// Settings > Screen & sound > Lower screen: show the selected game's RetroAchievements panel on the lower screen
+    /// (falling back to the 3D console desk when a game has no achievements). False/unset keeps the 3D console desk.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
+    pub second_screen_achievements: bool,
     /// Settings > Screen & sound > Mono audio (`audio::set_mono`): mix left and right channels into one mono signal in
     /// pocket-core and the app's own sounds. Off unless switched on; only On is written.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
@@ -210,16 +214,16 @@ pub struct Settings {
     /// (`pad::android::GameButtons`); Auto (the pad's identity) when unset.
     #[serde(default, deserialize_with = "lenient")]
     pub game_buttons: crate::pad::android::GameButtons,
-    /// Settings > Look → Theme (`palette::Colours`; the row was called Colours until 0.9.1); Warm when unset.
+    /// Settings > Look → Theme (`palette::Colours`, shared across Barlow and Retro); Cocoa when unset.
     #[serde(default, deserialize_with = "lenient")]
     pub colours: crate::palette::Colours,
-    /// Settings > Look → Style: Barlow or Pixel type, or Retro (`font_style`, `retro`); Barlow when unset, wrong
+    /// Settings > Look → Style: Barlow or Retro (`font_style`, `retro`); Barlow when unset, wrong
     /// or from before it.
     #[serde(default, deserialize_with = "lenient")]
     pub font: crate::font_style::FontStyle,
-    /// The Retro style's palette (`retro::Colours`), the Theme row's choice while Style is Retro (also an era room); Cocoa when unset.
-    #[serde(default, deserialize_with = "lenient")]
-    pub retro_colours: crate::retro::Colours,
+    /// Read, never written: legacy separate Retro theme key, migrated into `colours` on load when `font` is Retro.
+    #[serde(default, deserialize_with = "lenient", skip_serializing)]
+    pub retro_colours: Option<crate::palette::Colours>,
     /// The Retro style's letters (`font_style::RetroLetters`), the Style row's "Retro" or "Retro Pixelify"; Departure Mono
     /// when unset, also for whoever had Retro on before the choice (0.3.2).
     #[serde(default, deserialize_with = "lenient")]
@@ -227,6 +231,8 @@ pub struct Settings {
     /// Settings → Look → Cozy extras → GBA console. Only the hardware picture changes.
     #[serde(default, deserialize_with = "lenient")]
     pub gba_model: crate::system_art::GbaModel,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "crate::room_props::Pet::is_cat")]
+    pub companion: crate::room_props::Pet,
     /// Settings → Look → Cozy extras → Played games on TV (`look_settings::TvPlayed`): saved spot by default; only Playing is written.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "crate::look_settings::TvPlayed::is_saved")]
     pub tv_played: crate::look_settings::TvPlayed,
@@ -295,10 +301,6 @@ pub struct Settings {
     /// once: a player who had turned it off gets Quick (`Settings::animations_or_default`).
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
     pub no_launch_animation: bool,
-    /// The game card opens as a page instead of the game's box (`game_box`): SELECT on the card switches, and the
-    /// choice is kept here; unset is the box.
-    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
-    pub details_page: bool,
     /// Easy showed its one line about an open case ("Open means your moment is waiting"): once ever, never again.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
     pub open_case_told: bool,
@@ -385,6 +387,9 @@ impl Settings {
                 s.theme = Theme::Big;
             } else {
                 s.retired_look = s.theme == Theme::Split && retired_look(&path);
+            }
+            if let Some(legacy) = s.retro_colours.take() {
+                s.colours = crate::palette::Colours::resolve_saved(s.font, Some(s.colours), Some(legacy));
             }
             s
         }).unwrap_or_else(|| {
@@ -553,20 +558,23 @@ pub fn cartridge(data_dir: &Path) -> bool {
     fsutil::read_json_or_backup::<Only>(&data_dir.join(FILE)).unwrap_or_default().cartridge
 }
 
-/// Settings → Look → Style, Retro's palette and its letters alone (pocket-core's overlays paint with them, `retro`): read
-/// once at a game's start; Barlow, Cocoa and Departure Mono when the file or a field is missing.
-pub fn style(data_dir: &Path) -> (crate::font_style::FontStyle, crate::retro::Colours, crate::font_style::RetroLetters) {
+/// Settings → Look → Style, active theme and Retro letters alone (pocket-core's overlays paint with them, `retro`):
+/// read once at a game's start; Barlow, Cocoa and Departure Mono when the file or a field is missing.
+pub fn style(data_dir: &Path) -> (crate::font_style::FontStyle, crate::palette::Colours, crate::font_style::RetroLetters) {
     #[derive(serde::Deserialize, Default)]
     struct Only {
         #[serde(default, deserialize_with = "lenient")]
         font: crate::font_style::FontStyle,
         #[serde(default, deserialize_with = "lenient")]
-        retro_colours: crate::retro::Colours,
+        colours: Option<crate::palette::Colours>,
+        #[serde(default, deserialize_with = "lenient")]
+        retro_colours: Option<crate::palette::Colours>,
         #[serde(default, deserialize_with = "lenient")]
         retro_letters: crate::font_style::RetroLetters,
     }
     let only = std::fs::read(data_dir.join(FILE)).ok().and_then(|b| serde_json::from_slice::<Only>(&b).ok()).unwrap_or_default();
-    (only.font, only.retro_colours, only.retro_letters)
+    let colours = crate::palette::Colours::resolve_saved(only.font, only.colours, only.retro_colours);
+    (only.font, colours, only.retro_letters)
 }
 
 #[cfg(test)]
@@ -600,15 +608,17 @@ mod tests {
             moment_in_play: true,
             second_screen_off: true,
             second_screen_external: true,
+            second_screen_achievements: true,
             mono_audio: true,
             big_shelf: false,
             button_layout: crate::button_layout::ButtonLayout::Xbox,
             prompts: crate::button_prompts::PromptStyle::PlayStation,
             colours: crate::palette::Colours::GreyBrick,
             font: crate::font_style::FontStyle::Barlow,
-            retro_colours: crate::retro::Colours::Pea,
+            retro_colours: None,
             retro_letters: crate::font_style::RetroLetters::Pixelify,
             gba_model: crate::system_art::GbaModel::Sp,
+            companion: crate::room_props::Pet::Maltese,
             tv_played: crate::look_settings::TvPlayed::Playing,
             console_colours: [("gba".to_string(), "pink".to_string())].into(),
             console_names: [("megadrive".to_string(), "genesis".to_string())].into(),
@@ -628,7 +638,6 @@ mod tests {
             over_game: crate::over_game::Level::Sensors,
             animations: Some(Animations::Quick),
             no_launch_animation: false,
-            details_page: true,
             open_case_told: true,
             year_told: 2026,
             extras: crate::cozy_extras::Extras { cabinet_tv: false, ..Default::default() },
@@ -685,17 +694,64 @@ mod tests {
     }
 
     #[test]
-    fn the_colours_are_kept_and_warm_when_unset_or_wrong() {
+    fn the_colours_are_kept_and_cocoa_when_unset_or_wrong() {
         use crate::palette::Colours;
         let d = dir("colours");
         std::fs::write(d.join(FILE), br#"{"theme": "cabinet"}"#).unwrap();
-        assert_eq!(Settings::load(&d).colours, Colours::Warm, "a settings.json from before them");
+        assert_eq!(Settings::load(&d).colours, Colours::Cocoa, "a settings.json from before them");
         std::fs::write(d.join(FILE), br#"{"theme": "cabinet", "colours": "purple"}"#).unwrap();
         let s = Settings::load(&d);
-        assert_eq!((s.colours, s.theme), (Colours::Warm, Theme::Cabinet), "a wrong value costs nothing else");
+        assert_eq!((s.colours, s.theme), (Colours::Cocoa, Theme::Cabinet), "a wrong value costs nothing else");
         chosen().save(&d);
         assert_eq!(Settings::load(&d).colours, Colours::GreyBrick);
-        assert!(std::fs::read_to_string(d.join(FILE)).unwrap().contains(r#""colours": "grey-brick""#));
+        let written = std::fs::read_to_string(d.join(FILE)).unwrap();
+        assert!(written.contains(r#""colours": "grey-brick""#));
+        assert!(!written.contains("retro_colours"), "legacy retro_colours is no longer written");
+    }
+
+    #[test]
+    fn legacy_settings_colours_and_retro_colours_migrate_cleanly() {
+        use crate::font_style::{FontStyle, RetroLetters};
+        use crate::palette::Colours;
+        let d = dir("colours-migration");
+
+        // Legacy Barlow default ("warm") maps to Cocoa without breaking anything else.
+        std::fs::write(d.join(FILE), br#"{"font": "barlow", "colours": "warm", "retro_colours": "pea", "theme": "cabinet"}"#).unwrap();
+        let s = Settings::load(&d);
+        assert_eq!((s.font, s.colours, s.theme), (FontStyle::Barlow, Colours::Cocoa, Theme::Cabinet));
+        assert_eq!(style(&d), (FontStyle::Barlow, Colours::Cocoa, RetroLetters::Departure));
+
+        // Legacy Barlow with a chosen colour theme keeps that theme even if an old retro_colours key sits beside it.
+        std::fs::write(d.join(FILE), br#"{"font": "barlow", "colours": "indigo-cube", "retro_colours": "cocoa"}"#).unwrap();
+        let s = Settings::load(&d);
+        assert_eq!((s.font, s.colours), (FontStyle::Barlow, Colours::IndigoCube));
+        assert_eq!(style(&d), (FontStyle::Barlow, Colours::IndigoCube, RetroLetters::Departure));
+
+        // Legacy Retro with "colours": "warm" and "retro_colours": "pea" preserves Pea on upgrade.
+        std::fs::write(d.join(FILE), br#"{"font": "retro", "colours": "warm", "retro_colours": "pea"}"#).unwrap();
+        let s = Settings::load(&d);
+        assert_eq!((s.font, s.colours), (FontStyle::Retro, Colours::Pea));
+        assert_eq!(style(&d), (FontStyle::Retro, Colours::Pea, RetroLetters::Departure));
+
+        // Legacy Retro with "colours": "indigo-cube" and "retro_colours": "cocoa" preserves what Retro showed (Cocoa).
+        std::fs::write(d.join(FILE), br#"{"font": "retro", "colours": "indigo-cube", "retro_colours": "cocoa"}"#).unwrap();
+        let s = Settings::load(&d);
+        assert_eq!((s.font, s.colours), (FontStyle::Retro, Colours::Cocoa));
+
+        // Saving writes the unified "colours" key only; reloading in Retro reads "colours" directly.
+        Settings { font: FontStyle::Retro, colours: Colours::IndigoCube, ..chosen() }.save(&d);
+        let written = std::fs::read_to_string(d.join(FILE)).unwrap();
+        assert!(written.contains(r#""colours": "indigo-cube""#), "{written}");
+        assert!(!written.contains("retro_colours"), "{written}");
+        let reloaded = Settings::load(&d);
+        assert_eq!((reloaded.font, reloaded.colours), (FontStyle::Retro, Colours::IndigoCube));
+        assert_eq!(style(&d), (FontStyle::Retro, Colours::IndigoCube, RetroLetters::Pixelify));
+
+        // Corrupt legacy retro_colours falls back to valid colours rather than losing the player's theme.
+        std::fs::write(d.join(FILE), br#"{"font": "retro", "colours": "firefly", "retro_colours": "bogus"}"#).unwrap();
+        let s = Settings::load(&d);
+        assert_eq!((s.font, s.colours), (FontStyle::Retro, Colours::Firefly));
+        assert_eq!(style(&d), (FontStyle::Retro, Colours::Firefly, RetroLetters::Departure));
     }
 
     #[test]
@@ -731,6 +787,26 @@ mod tests {
         let s = Settings::load(&d);
         assert_eq!(s.gba_model, GbaModel::Advance);
         assert!(s.onboarded);
+    }
+
+    #[test]
+    fn companion_defaults_to_cat_and_round_trips_every_pet() {
+        use crate::room_props::Pet;
+        let d = crate::testutil::TestDir::new("companion");
+        for json in [r#"{"onboarded":true}"#, r#"{"onboarded":true,"companion":"future"}"#] {
+            std::fs::write(d.join(FILE), json).unwrap();
+            let saved = Settings::load(&d);
+            assert!(saved.onboarded);
+            assert_eq!(saved.companion, Pet::Cat);
+        }
+        let mut settings = Settings::load(&d);
+        for (pet, key) in [(Pet::JackRussell, Some("jack_russell")), (Pet::Maltese, Some("maltese")), (Pet::Off, Some("off")), (Pet::Cat, None)] {
+            settings.companion = pet;
+            settings.save(&d);
+            let json: serde_json::Value = serde_json::from_slice(&std::fs::read(d.join(FILE)).unwrap()).unwrap();
+            assert_eq!(json.get("companion"), key.map(serde_json::Value::from).as_ref());
+            assert_eq!(Settings::load(&d).companion, pet);
+        }
     }
 
     #[test]
@@ -1216,6 +1292,12 @@ mod tests {
         assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("second_screen_external"), "off is not written");
         Settings { second_screen_external: true, ..chosen() }.save(&d);
         assert!(Settings::load(&d).second_screen_external);
+        // Optional Lower screen Achievements mode: unset/false defaults to Console desk (Game info) and is omitted.
+        Settings { second_screen_achievements: false, ..chosen() }.save(&d);
+        assert!(!Settings::load(&d).second_screen_achievements);
+        assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("second_screen_achievements"));
+        Settings { second_screen_achievements: true, ..chosen() }.save(&d);
+        assert!(Settings::load(&d).second_screen_achievements);
     }
 
     #[test]

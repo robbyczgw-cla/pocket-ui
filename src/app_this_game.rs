@@ -1,4 +1,4 @@
-//! Part of the pocket-ui binary: the "This game" page (`pocket_ui::this_game_page`) over a game's card.
+//! Part of the pocket-ui binary: the "Game options" page (`pocket_ui::this_game_page`) over a game's card.
 //!
 //! START on the card opens it (one press); "Runs on" inside it is the emulator page (`app_emu_choice`), drawn over it.
 //! The page reads the card's game once when it opens (the settings files and, for a standalone emulator, system.cfg:
@@ -21,7 +21,7 @@ use super::{App, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD, NU_SMALL};
 impl App {
     /// What plays the game at `path` now, as the page's subject: the console, the resolved emulator, whether pocket-core
     /// could host the system.
-    fn this_game_subject(&self, system: &str, name: &str, path: &Path) -> Option<Subject> {
+    pub(crate) fn this_game_subject(&self, system: &str, name: &str, path: &Path) -> Option<Subject> {
         let sys = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, &system))?;
         let hosted = self.emu_hostable(sys, path);
         let runner = self.resolve_runner(sys, Some(path), std::path::Path::new(super::host_bin()).exists()).runner;
@@ -48,7 +48,9 @@ impl App {
             pocket_ui::ui_sound::refuse();
             return;
         };
-        self.this_game = Some(ThisGamePage::new(subject, &self.data_dir, Files::default()));
+        let mut page = ThisGamePage::new(subject, &self.data_dir, Files::default());
+        page.set_patch(self.patch_option(&system, &path));
+        self.this_game = Some(page);
         println!("this game: page for {system} opened in {:?}", started.elapsed());
     }
 
@@ -63,10 +65,15 @@ impl App {
     }
 
     pub(crate) fn this_game_input(&mut self, b: Button) {
+        if self.card.as_ref().is_some_and(|o| matches!(o.card.mode, pocket_ui::game_card::Mode::Patch { .. })) {
+            self.card_input(b);
+            return;
+        }
         let Some(page) = self.this_game.as_mut() else { return };
         match page.press(b, CONFIRM, CANCEL) {
             Action::Nothing => {}
             Action::Close => self.this_game = None,
+            Action::Patch => self.open_patch_picker_for_card(),
             Action::RunsOn => {
                 let Some(open) = self.card.as_ref() else { return };
                 let (system, name, path) = (open.system.clone(), open.name.clone(), open.path.clone());
@@ -92,6 +99,12 @@ impl App {
         }
         c.clear(pal().void);
         self.paint_this_game_page(c, &page);
+        if let Some(open) = self.card.as_ref() {
+            if matches!(open.card.mode, pocket_ui::game_card::Mode::Patch { .. }) {
+                open.card.paint_sheet(c, &mut self.text);
+                open.card.sheet_targets(&mut self.hits);
+            }
+        }
         self.this_game = Some(page);
     }
 
@@ -102,7 +115,7 @@ impl App {
         let title = self.text.fit(Face::Title, 50, &page.subject.name, c.w - 2 * pad - 2 * NU_BTN_PAD - 330);
         self.text.draw(c, Face::Title, 50, pad + NU_BTN_PAD, pocket_ui::kit::header_title(c.h), pal().chalk, &title);
         let sub = match page.mode {
-            Mode::List => format!("This game · {}", page.subject.system_name),
+            Mode::List => format!("Game options · {}", page.subject.system_name),
             Mode::Picture(_) => format!("Picture · {}", page.subject.system_name),
             Mode::Controls(_) => format!("Controls · {}", page.subject.system_name),
             Mode::SpeedShortcuts(_) => format!("Speed & shortcuts · {}", page.subject.system_name),
@@ -157,7 +170,7 @@ impl App {
             self.hits.row(Area::new(pad, y, right - pad, row), k);
             let base = y + row / 2 + pocket_ui::type_scale::mid(font);
             let selected = k == sel;
-            let value_w = if value.is_empty() { 0 } else { self.text.width(Face::Body, font, value) + 60 };
+            let value_w = if value.is_empty() { 0 } else { (self.text.width(Face::Body, font, value) + 60).min((right - pad) / 2) };
             // Sharpness and Effect stand a step in under the Look (Custom).
             let step_in = if indents.get(k).copied().unwrap_or(false) { 36 } else { 0 };
             let name = self.text.fit(Face::Body, font, name, right - pad - 2 * NU_BTN_PAD - value_w - step_in);
@@ -236,7 +249,7 @@ impl App {
             Mode::List => match page.row() {
                 Row::Setting(_) | Row::Standalone(_) => &[("B", "Back"), ("< >", "Change")],
                 Row::Reset => &[("B", "Back"), ("A", "Reset")],
-                Row::Picture | Row::SpeedShortcuts | Row::Controls | Row::RunsOn => &[("B", "Back"), ("A", "Open")],
+                Row::Picture | Row::SpeedShortcuts | Row::Controls | Row::RunsOn | Row::Patch => &[("B", "Back"), ("A", "Open")],
             },
         };
         self.nu_hints(c, hints);
@@ -264,6 +277,7 @@ impl App {
             subject.emu = pocket_ui::emu_settings::options_emu(&system, e, "");
         }
         let mut page = ThisGamePage::new(subject, &self.data_dir, Files::default());
+        page.set_patch(self.patch_option(&system, &path));
         for (k, v) in sets.into_iter().filter(|(k, _)| k != "emu") {
             page.demo_set(&k, &v);
         }

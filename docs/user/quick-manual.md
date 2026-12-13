@@ -44,7 +44,7 @@ Press **A** on any game to play. Tap **HOME** (**MENU** on Brick and H700, **FN*
 
 Back on Home, your last game stands at **Continue**. Press **A** to pick up where you left off (where save states are supported).
 
-**Which emulator plays a console:** Settings › Games › [Emulators](settings-playing.md#emulators), then **A** on the console. The same page also opens with START on a console page; for one game: X on it, then START.
+**Which emulator plays a console:** Settings › Playing › [Emulators](settings-playing.md#emulators), then **A** on the console. The same page also opens with START on a console page; for one game: X on it, then START.
 
 ![The pause menu: Continue, Save, Load, Options and Save & quit](pictures/pause-menu.webp)
 

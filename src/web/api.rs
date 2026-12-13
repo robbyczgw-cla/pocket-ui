@@ -169,6 +169,7 @@ pub struct Ctx {
 /// An upload in pieces of the upload page: the file, what its end does (`kind`), and who started it (only that
 /// browser or device adds to it).
 pub struct PieceUpload {
+    progress: super::transfer::Upload,
     part: files::Partial,
     kind: String,
     owner: String,
@@ -1133,6 +1134,19 @@ fn validate_patch_tmp(ctx: &Ctx, target: &Path, tmp: &Path, rom: Option<&Path>) 
     })
 }
 
+fn progress(ctx: &Ctx, req: &Request, path: &Path, size: u64) -> super::transfer::Upload {
+    let system = match req.query("kind") {
+        Some("rom") => req.query("system").unwrap_or("").to_string(),
+        Some("patch") => {
+            let lib = ctx.library();
+            lib.game(req.query("game").unwrap_or("")).map(|(s, _)| lib.systems[s].name.clone()).unwrap_or_default()
+        }
+        Some("bios") => "BIOS".into(),
+        _ => "Ports".into(),
+    };
+    super::transfer::Upload::begin(&ctx.shared, path, &system, size)
+}
+
 fn upload(ctx: &Ctx, req: &Request, body: &mut impl BufRead) -> Response {
     let Some(len) = req.content_length else {
         return Response::error(411, "The browser did not say how large the file is.");
@@ -1150,13 +1164,18 @@ fn upload(ctx: &Ctx, req: &Request, body: &mut impl BufRead) -> Response {
     let (wait, abort) = (|| ctx.shared.playing(), || ctx.stopped.load(Ordering::Relaxed));
     let is_patch = req.query("kind") == Some("patch");
     let gate = files::Gate { wait: &wait, abort: &abort, no_programs: req.query("kind") == Some("port") };
-    match files::receive_checked(body, &t, &ctx.roots.uploads, len, overwrite, &gate, |tmp| {
+    let progress = progress(ctx, req, &t, len);
+    let mut reader = progress.reader(body, 0);
+    match files::receive_checked(&mut reader, &t, &ctx.roots.uploads, len, overwrite, &gate, |tmp| {
         if is_patch {
             validate_patch_tmp(ctx, &t, tmp, patch_rom.as_ref().map(|(rom, _)| rom.as_path()))?;
         }
         Ok(())
     }) {
-        Ok(w) => uploaded(ctx, req.query("kind").unwrap_or(""), &t, &w, patch_rom.as_ref()),
+        Ok(w) => {
+            progress.saved();
+            uploaded(ctx, req.query("kind").unwrap_or(""), &t, &w, patch_rom.as_ref())
+        }
         Err(e) => Response::json(e.status(), &json!({ "ok": false, "error": e.message() })),
     }
 }
@@ -1226,7 +1245,8 @@ fn upload_start(ctx: &Ctx, req: &Request, who: &Principal) -> Response {
         Ok(p) => p,
         Err(e) => return refused(&e),
     };
-    let id = ctx.pieces.add(PieceUpload { part, kind, owner, save: None, patch_rom });
+    let progress = progress(ctx, req, &t, size);
+    let id = ctx.pieces.add(PieceUpload { progress, part, kind, owner, save: None, patch_rom });
     println!("web: upload in pieces started ({size} bytes)");
     Response::json(200, &json!({ "ok": true, "id": id, "piece": files::PIECE, "path": shown(ctx, &t) }))
 }
@@ -1242,7 +1262,8 @@ fn saves_upload_start(ctx: &Ctx, req: &Request, who: &Principal) -> Response {
         Ok(s) => s,
         Err(r) => return r,
     };
-    let id = ctx.pieces.add(PieceUpload { part, kind: "save".into(), owner, save: Some(save), patch_rom: None });
+    let progress = super::transfer::Upload::begin(&ctx.shared, &save.target, &save.system, size);
+    let id = ctx.pieces.add(PieceUpload { progress, part, kind: "save".into(), owner, save: Some(save), patch_rom: None });
     println!("web: putting a save back in pieces ({size} bytes)");
     Response::json(200, &json!({ "ok": true, "id": id, "piece": files::PIECE }))
 }
@@ -1272,11 +1293,14 @@ fn upload_part(ctx: &Ctx, req: &Request, body: &mut impl BufRead, who: &Principa
     // A game file's piece waits while a game runs; a save's ends the put-back (its saves are the game's now), also
     // when a game started and ended since its last piece (`saves::PieceSave::stopped`).
     let added = {
-        let PieceUpload { part, save, .. } = &mut *up;
+        let PieceUpload { part, save, progress, .. } = &mut *up;
         let save = save.as_ref();
         let (wait, abort) = (|| save.is_none() && ctx.shared.playing(), || ctx.stopped.load(Ordering::Relaxed) || save.is_some_and(|s| s.stopped(ctx)));
         let gate = files::Gate { wait: &wait, abort: &abort, no_programs: false };
-        part.append(body, offset, len, &gate)
+        let result = part.append(&mut progress.reader(body, offset), offset, len, &gate);
+        // A short piece is rolled back before the browser retries it.
+        if matches!(result, Err(Refused::Short)) { progress.record(part.received()); }
+        result
     };
     match added {
         Ok(()) if !up.part.complete() => Response::json(200, &json!({ "ok": true, "received": up.part.received() })),
@@ -1284,6 +1308,7 @@ fn upload_part(ctx: &Ctx, req: &Request, body: &mut impl BufRead, who: &Principa
             ctx.pieces.remove(id);
             let PieceUpload { part, save, .. } = &mut *up;
             let done = super::saves::end_pieces(ctx, part, save.as_ref().unwrap());
+            if done.status == 200 { up.progress.saved(); }
             drop(up);
             done
         }
@@ -1297,6 +1322,7 @@ fn upload_part(ctx: &Ctx, req: &Request, body: &mut impl BufRead, who: &Principa
                 }
                 Ok(())
             });
+            if done.is_ok() { up.progress.saved(); }
             drop(up);
             match done {
                 Ok(w) => uploaded(ctx, &kind, &t, &w, patch_rom.as_ref()),

@@ -220,27 +220,24 @@ fn closing_the_sheet_without_a_change_shows_the_case_as_it_is() {
     assert_eq!(differs(&at_40.2, &end.2), 0);
 }
 
-/// The way a player puts a sticker on in the Shelf look, by the keys alone: the card opens as the box, SELECT turns to its
-/// page, Down to the Stickers row, A opens the sheet, A puts Completed on, B closes it. The card goes back to the box and
-/// the sticker lands on the case there, at the H700's 640x480, the Brick's 1024x768 and 1280x720. Brick night check
-/// 14.11.2026: the sheet is only on the page, and closing it there showed no press at all (it played only in the box).
+/// Leaving the sticker sheet keeps the grid open and animates the change on its case.
 #[test]
-fn a_sticker_put_on_from_the_box_lands_on_the_case_back_in_the_box() {
+fn a_sticker_lands_on_the_preview_when_the_sheet_closes() {
     let w = World::new("walk");
     for size in ["640x480", "1024x768", "1280x720"] {
         // Down to the Stickers row, as many presses as the page needs.
-        let downs = (1..=12).find(|n| w.walk(COZY, GAME, &format!("S{}a", "d".repeat(*n)), size, None).1.contains("page=Stickers"));
+        let downs = (1..=12).find(|n| w.walk(COZY, GAME, &format!("Sua{}a", "d".repeat(*n)), size, None).1.contains("page=Stickers"));
         let downs = downs.unwrap_or_else(|| panic!("{size}: the Stickers row is not reached from the box"));
-        let keys = format!("S{}aab", "d".repeat(downs));
+        let keys = format!("Sua{}aabb", "d".repeat(downs));
         let (first, out) = w.walk(COZY, GAME, &keys, size, Some(0));
-        assert!(out.contains("walk box=true page=none"), "{size}: the sheet closed, back in the box: {out}");
+        assert!(out.contains("walk box=false page=none"), "{size}: the sheet closed, back in details: {out}");
         let (early, _) = w.walk(COZY, GAME, &keys, size, Some(60));
         let (after, _) = w.walk(COZY, GAME, &keys, size, None);
         assert!(differs(&first, &after) > 300, "{size}: the sticker is on the case at the end, not as the press begins");
         assert!(differs(&early, &first) > 200, "{size}: nothing moves 60 ms into the press");
         assert!(differs(&early, &after) > 100, "{size}: 60 ms in, it is not yet where it sits");
         // Nothing changed on the sheet: the page stays, as before.
-        let (_, out) = w.walk(COZY, GAME, &format!("S{}ab", "d".repeat(downs)), size, None);
+        let (_, out) = w.walk(COZY, GAME, &format!("Sua{}abb", "d".repeat(downs)), size, None);
         assert!(out.contains("walk box=false page=none"), "{size}: no change, the page stays: {out}");
     }
 }

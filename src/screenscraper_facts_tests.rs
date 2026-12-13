@@ -46,7 +46,7 @@ fn an_empty_card_gets_every_fact_and_the_text_with_its_source() {
     let mut d = CardData::default();
     assert!(fill_card(&mut d, &fixture(), "de", "Farm Days (Europe)", &[]));
     assert_eq!(d.year, Some(2004));
-    assert_eq!(d.players.as_deref(), Some("1–4 players"));
+    assert_eq!(d.players.as_deref(), Some("1-4 players"));
     let facts: Vec<(&str, &str)> = d.facts.iter().map(|(k, v)| (*k, v.as_str())).collect();
     assert_eq!(facts, [("Released", "JP/US 2003 · EU/FR 2004"), ("Developer", "Field Works"), ("Publisher", "Barn & Co"), ("Genre", "Simulation"), ("Community rating", "18 of 20 on ScreenScraper")]);
     assert_eq!(d.scores, None, "named apart from reviews and from the player's own rating");

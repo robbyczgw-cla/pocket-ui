@@ -35,8 +35,9 @@ pub(crate) struct GamelistUi {
     pub read_once: bool,
     /// `auto_covers` asked before the first read was through and waits for it.
     covers_waiting: bool,
-    /// The cover file found for a game (None: there is none), looked for once per game.
-    covers: std::cell::RefCell<HashMap<PathBuf, Option<PathBuf>>>,
+    /// The cover file found for a game, and a better one passed over with the reason (`gamelist::choose_cover`),
+    /// looked for once per game.
+    covers: std::cell::RefCell<HashMap<PathBuf, pocket_ui::gamelist::CoverChoice>>,
     /// A read is running (on its thread).
     loading: Arc<AtomicBool>,
     /// A read was asked for while one ran: the running one reads once more when it is through, so a folder written
@@ -179,17 +180,46 @@ impl App {
     }
 
     /// The cover a gamelist, ES-DE's picture folders or the folders beside the games (`layouts`) have for the game, for a game pocket-ui has no cover of its own
-    /// for. Looked for once per game (a few `stat`s); a picture over `gamelist::COVER_MAX_BYTES` is passed over.
+    /// for. Looked for once per game (a few `stat`s and header reads); a picture over `gamelist::COVER_MAX_BYTES`, one
+    /// with more pixels than the device decodes and one that can't be read are passed over for the next.
     pub(crate) fn gamelist_cover(&self, system: &str, rom: &Path) -> Option<PathBuf> {
+        self.gamelist_cover_choice(system, rom).file
+    }
+
+    fn gamelist_cover_choice(&self, system: &str, rom: &Path) -> pocket_ui::gamelist::CoverChoice {
         if self.gamelist.index.is_empty() {
-            return None;
+            return Default::default();
         }
         if let Some(found) = self.gamelist.covers.borrow().get(rom) {
             return found.clone();
         }
-        let found = pocket_ui::gamelist::usable_cover(self.gamelist.index.cover_candidates(system, rom));
+        let found = pocket_ui::gamelist::choose_cover(self.gamelist.index.cover_candidates(system, rom));
         self.gamelist.covers.borrow_mut().insert(rom.to_path_buf(), found.clone());
         found
+    }
+
+    /// The game card's line about a cover file the shelf passed over: which file, what it is and how to fix it
+    /// (`picture_loader::Refusal::advice`). Only on the card, never while the shelf scrolls. None when the game shows
+    /// its own box art, or the best picture found beside it or in a gamelist is used.
+    pub(crate) fn card_cover_note(&self, system: &str, rom: &Path) -> Option<String> {
+        let own = pocket_ui::covers::active_cover_path(&self.data_dir, system, rom);
+        let (file, why) = if pocket_ui::background_io::exists(&own) {
+            // pocket-ui's own box art (downloaded or chosen): only when the loader could not show it.
+            (own.clone(), pocket_ui::picture_loader::refused(&own)?)
+        } else {
+            let choice = self.gamelist_cover_choice(system, rom);
+            match (choice.refused, choice.file) {
+                (Some(refused), _) => refused,
+                // A file the loader refused after all (damaged past its header) is said too.
+                (None, Some(file)) => {
+                    let why = pocket_ui::picture_loader::refused(&file)?;
+                    (file, why)
+                }
+                (None, None) => return None,
+            }
+        };
+        let name = file.file_name()?.to_string_lossy().into_owned();
+        Some(why.advice(&name))
     }
 
     /// What the gamelists hold for the games on the shelf, against the player's Favorites and ratings.

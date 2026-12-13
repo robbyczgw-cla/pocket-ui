@@ -128,26 +128,24 @@ impl Outline {
         let (w, h) = (shape.w, shape.h);
         let (wu, hu) = (w as usize, h as usize);
         let mut rows = Vec::with_capacity(hu);
-        let mut cols = vec![(h, -1i32); wu];
-        for y in 0..h {
-            let row = &shape.px[y as usize * wu..(y as usize + 1) * wu];
-            let mut a = w;
-            let mut b = -1i32;
-            for (x, &p) in row.iter().enumerate() {
-                if p >> 24 >= 128 {
-                    let xi = x as i32;
-                    if a == w {
-                        a = xi;
-                    }
-                    b = xi;
-                    let c = &mut cols[x];
-                    if c.0 == h {
-                        c.0 = y;
-                    }
-                    c.1 = y;
-                }
+        for y in 0..hu {
+            let row = &shape.px[y * wu..(y + 1) * wu];
+            if let Some(a) = row.iter().position(|&p| p >> 24 >= 128) {
+                let b = row.iter().rposition(|&p| p >> 24 >= 128).unwrap();
+                rows.push((a as i32, b as i32));
+            } else {
+                rows.push((w, -1));
             }
-            rows.push((a, b));
+        }
+        let mut cols = Vec::with_capacity(wu);
+        for x in 0..wu {
+            let top = (0..hu).find(|&y| shape.px[y * wu + x] >> 24 >= 128);
+            if let Some(c0) = top {
+                let c1 = (c0..hu).rev().find(|&y| shape.px[y * wu + x] >> 24 >= 128).unwrap();
+                cols.push((c0 as i32, c1 as i32));
+            } else {
+                cols.push((h, -1));
+            }
         }
         Self { w, h, rows, cols }
     }
@@ -268,6 +266,18 @@ pub fn wrap(p: &mut Pic, unit: f32, seed: u64, glare: Glare) {
     p.changed();
 }
 
+/// Copies `src` with its film applied in a single pass, avoiding a separate full-buffer clone before blending.
+pub fn wrap_cloned(src: &Pic, unit: f32, seed: u64, glare: Glare) -> Pic {
+    let mask = film(src, unit, seed, glare);
+    let len = src.px.len().min(mask.len());
+    let mut out = Vec::with_capacity(src.px.len());
+    coat_pixels_into(&src.px[..len], &mask[..len], &mut out);
+    if len < src.px.len() {
+        out.extend_from_slice(&src.px[len..]);
+    }
+    Pic::of(src.w, src.h, out)
+}
+
 /// Four pixels together on x86-64's baseline SSE2. Its packed 16-bit products cover the full blend (at most
 /// 255*255); the scalar packed red/blue products in `coated` need 32-bit multiplies, which SSE2 cannot do in four
 /// lanes. LLVM emulates those with multiple products and shuffles, adding work to every newly selected Easy
@@ -315,6 +325,51 @@ fn coat_pixels(pixels: &mut [u32], mask: &[u8]) {
     for (d, a) in pixels[done..len].iter_mut().zip(&mask[done..len]) {
         *d = coated(*d, *a);
     }
+}
+
+fn coat_pixels_into(src_px: &[u32], mask: &[u8], out: &mut Vec<u32>) {
+    let len = src_px.len().min(mask.len());
+    out.reserve(len);
+    #[cfg(not(target_arch = "x86_64"))]
+    let done = 0;
+    #[cfg(target_arch = "x86_64")]
+    let done = {
+        use std::arch::x86_64::*;
+        let mut done = 0;
+        let base = out.len();
+        let dst = out.spare_capacity_mut();
+        // SAFETY: SSE2 is part of x86-64. `out.reserve(len)` ensures `dst.len() >= len`, each load/store
+        // covers four pixels inside `src_px`/`dst`, and `set_len(base + done)` exposes only written elements.
+        unsafe {
+            let zero = _mm_setzero_si128();
+            let one = _mm_set1_epi16(1);
+            let full = _mm_set1_epi16(255);
+            let rgb = _mm_set1_epi32(0x00ff_ffff);
+            let film = _mm_unpacklo_epi8(_mm_set1_epi32(FILM as i32), zero);
+            let film255 = _mm_mullo_epi16(film, full);
+            while done + 4 <= len {
+                let src = _mm_loadu_si128(src_px.as_ptr().add(done).cast());
+                let solid = _mm_srai_epi32::<31>(src);
+                let alpha = _mm_cvtsi32_si128(i32::from_ne_bytes(mask[done..done + 4].try_into().unwrap()));
+                let alpha = _mm_unpacklo_epi8(alpha, zero);
+                let alpha = _mm_unpacklo_epi16(alpha, alpha);
+                let lo = _mm_and_si128(_mm_unpacklo_epi32(alpha, alpha), _mm_unpacklo_epi32(solid, solid));
+                let hi = _mm_and_si128(_mm_unpackhi_epi32(alpha, alpha), _mm_unpackhi_epi32(solid, solid));
+                let blend = |p, a| {
+                    let q = _mm_add_epi16(film255, _mm_mullo_epi16(_mm_sub_epi16(p, film), _mm_sub_epi16(full, a)));
+                    _mm_mulhi_epu16(_mm_add_epi16(q, one), _mm_set1_epi16(257))
+                };
+                let lo = blend(_mm_unpacklo_epi8(src, zero), lo);
+                let hi = blend(_mm_unpackhi_epi8(src, zero), hi);
+                let res = _mm_or_si128(_mm_and_si128(_mm_packus_epi16(lo, hi), rgb), _mm_andnot_si128(rgb, src));
+                _mm_storeu_si128(dst.as_mut_ptr().add(done).cast(), res);
+                done += 4;
+            }
+            out.set_len(base + done);
+        }
+        done
+    };
+    out.extend(src_px[done..len].iter().zip(&mask[done..len]).map(|(&d, &a)| coated(d, a)));
 }
 
 /// Exactly `mix` with the film, keeping the case's alpha. Branchless, with red and blue in parallel: the compiler
@@ -652,5 +707,17 @@ mod tests {
         use crate::ui_sound::{hit_at, is_case_sound, Sound};
         assert_eq!(hit_at(Sound::WrapTear), RIP, "the tear's sound starts with the tear and cracks at the rip");
         assert!(is_case_sound(Sound::WrapTear), "Case sounds off keeps it quiet too");
+    }
+
+    #[test]
+    fn wrap_cloned_matches_in_place_wrap() {
+        for (w, h, glare) in [(37, 51, Glare::Front), (23, 81, Glare::Spine)] {
+            let src = case(w, h, 0x3b6d9c);
+            let mut in_place = src.clone();
+            wrap(&mut in_place, 1.5, 42, glare);
+            let single_pass = wrap_cloned(&src, 1.5, 42, glare);
+            assert_eq!((single_pass.w, single_pass.h), (in_place.w, in_place.h));
+            assert_eq!(single_pass.px, in_place.px, "{w}x{h} single-pass wrap differs from in-place wrap");
+        }
     }
 }

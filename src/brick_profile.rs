@@ -186,11 +186,17 @@ pub fn board_at(root: &Path) -> Board {
     board_from(&fb, || bytes)
 }
 
+static LEGACY_FKEYS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 // The real Brick also advertises dummy X/Y/RX/RY axes and KEY_F1/F2: capability bitmaps cannot prove sticks.
 // Only a verified plain Brick may turn thumb codes into destructive F-key shortcuts. Pro evidence wins even
 // over an old POCKETUI_DEVICE=brick override; an unknown identity remains safe.
 pub(crate) fn legacy_input_fkeys() -> bool {
-    legacy_input_fkeys_at(board(), Path::new("/"))
+    legacy_input_fkeys_cached(&LEGACY_FKEYS, board(), Path::new("/"))
+}
+
+fn legacy_input_fkeys_cached(slot: &std::sync::OnceLock<bool>, board: Option<Board>, root: &Path) -> bool {
+    *slot.get_or_init(|| legacy_input_fkeys_at(board, root))
 }
 
 fn legacy_input_fkeys_at(board: Option<Board>, root: &Path) -> bool {
@@ -611,5 +617,27 @@ mod tests {
     fn only_its_own_pad_crosses_x_and_y() {
         assert!(is_pad("TRIMUI Player1") && is_pad(" TRIMUI Player1 "));
         assert!(!is_pad("Xbox Wireless Controller") && !is_pad("sunxi-keyboard"));
+    }
+
+    #[test]
+    fn legacy_input_fkeys_caches_mainui_identity_after_first_probe() {
+        let d = TestDir::new("legacy-fkeys-cache");
+        let main_ui = d.join("usr/trimui/bin/MainUI");
+        std::fs::create_dir_all(main_ui.parent().unwrap()).unwrap();
+        std::fs::write(&main_ui, "Trimui Brick").unwrap();
+
+        let slot = std::sync::OnceLock::new();
+        assert!(legacy_input_fkeys_cached(&slot, Some(Board::Brick), &d));
+
+        // Remove MainUI from the synthetic root: repeated evdev opens must reuse the cached decision
+        // instead of re-reading MainUI from flash on every device open.
+        std::fs::remove_file(&main_ui).unwrap();
+        assert!(!legacy_input_fkeys_at(Some(Board::Brick), &d), "uncached probe reflects removal");
+        for _ in 0..20 {
+            assert!(
+                legacy_input_fkeys_cached(&slot, Some(Board::Brick), &d),
+                "cached probe must not re-read MainUI after first check"
+            );
+        }
     }
 }

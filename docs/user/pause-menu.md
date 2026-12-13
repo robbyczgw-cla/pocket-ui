@@ -117,6 +117,10 @@ The game sees the drive open and close, as on the console. A short note over the
 example "Disc 2 of 3". If the emulator can't tell which disc is in, the line beside the menu only says which one A
 puts in.
 
+The menu goes back to the game only once the emulator confirms the new disc is in. If it refuses a step or doesn't
+confirm the disc, the menu stays open, the Disc row shows the disc that is really in the drive, and the line says
+"Disc 2 didn't go in". Press **A** to try the same disc again, or leave the menu to play on with the disc that is in.
+
 ## Battery in this game
 
 The line at the right of the menu's title is the battery charge in percent ("83%"), "Charging" on the charger, or

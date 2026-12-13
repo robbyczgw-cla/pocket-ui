@@ -45,7 +45,7 @@ Launch the game normally. Your original ROM stays untouched; the active patch ap
 - Stack multiple patches using `Game Name.ips`, `Game Name.ips1`, `Game Name.ips2`, etc., applied in order (no gaps in numbering, or later files are skipped).
 - Works with `.zip` ROMs too: match the archive name (`Game Name.zip` + `Game Name.ips` or `patches/Game Name/`).
 - Patch files and `patches/` folders stay hidden from your shelf automatically.
-- **Switching between Original and patches:** open the game card (or press **X → More → Patch** on the box) and choose **Patch** to pick between **Original (unpatched)** and any installed patch.
+- **Switching between Original and patches:** press **START** on the game card and choose **ROM patch** to pick between **Original (unpatched)** and any installed patch.
 - **Fan Edition artwork:** patched games without a custom cover carry a subtle **Fan Edition** collector's band on the case and game card so they stand out cleanly on the shelf. Adding a custom cover replaces the band with your own art.
 - The game card lists **Patch: …** under "Your game", and [Pixel Path](pause-menu.md) displays **Patched: …** at the emulator stage.
 

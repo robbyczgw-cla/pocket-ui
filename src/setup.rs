@@ -1676,7 +1676,7 @@ fn ways_for(wifi: bool) -> Vec<Way> {
 
 /// The first start's "Your games" without games, on a handheld with Wi-Fi and a second card slot. A computer can't read
 /// this card's STORAGE part, and Windows offers to format it: that is the warning, not "put them in the roms folder".
-const FOUND_WIFI_SLOT_WAY: &str = "Copy over Wi-Fi from a PC or phone, or use a second SD card. If Windows asks to format the card, click Cancel.";
+const FOUND_WIFI_SLOT_WAY: &str = "Send them over Wi-Fi from a phone or computer, or use a second SD card. If Windows asks to format this card, click Cancel.";
 /// The first start's heading. "Your Pocket" is the Linux handheld's name for the device; on Android the app welcomes you
 /// (the Odin 2 Mini's first start said "Welcome to your Pocket", 13.11.).
 pub fn welcome_title(android: bool) -> &'static str {
@@ -1723,7 +1723,7 @@ fn android_way(cards_seen: usize) -> &'static str {
     }
 }
 /// The same on a handheld with Wi-Fi and one slot.
-const FOUND_WIFI_WAY: &str = "Copy over Wi-Fi from a PC or phone. If you plug the card into a PC and Windows asks to format it, click Cancel.";
+const FOUND_WIFI_WAY: &str = "Send them over Wi-Fi from a phone or computer. Using the card in a computer? If Windows asks to format it, click Cancel.";
 
 /// What the first start's "Your games" says when there are no games, for the first way that applies. A pure function of the
 /// device, so a test can walk every kind of device (K1 of the UX review: "the same folders" was said to cards a computer
@@ -5691,7 +5691,7 @@ impl Setup {
                 let label_w = ["Language", "Text size", "For a child"].iter().map(|l| text.width(Face::Body, 24, l)).max().unwrap_or(0);
                 let top = below.max(470 - 40 + dy.min(0)) + 40;
                 let lang_note = if self.language_previewing() {
-                    "Previewing. Confirm to keep, or restore."
+                    "Just a preview. Keep it, or switch back."
                 } else {
                     "You can change it later in Settings."
                 };
@@ -5699,7 +5699,7 @@ impl Setup {
                 self.paint_text_size(c, text, top + pill_h() + 15, label_w);
                 // Kids Mode: only the wish; its steps come after your games.
                 if kids_offered() {
-                    let line = if self.kids_wanted { "For a child: Kids Mode is set up after your games." } else { "A simple shelf for a child, set up after your games." };
+                    let line = if self.kids_wanted { "Kids Mode is set up right after your games." } else { "A simple shelf for a child, set up after your games." };
                     pill_row(c, text, top + 2 * (pill_h() + 15), "For a child", &["Off", "On"], usize::from(self.kids_wanted), line, label_w);
                 }
                 // The row Left/Right change: a bar in the margin beside it.
@@ -6200,7 +6200,7 @@ impl Setup {
         let (title, sub) = if games > 0 || looking {
             ("Your games", "Your games, lined up in their real boxes.")
         } else {
-            ("Add your games", "Add your games and see them lined up in their real boxes.")
+            ("Add your games", "They'll line up on the shelf in their real boxes.")
         };
         let step = crate::type_scale::line(28, 10);
         let rows = self.found_rows();
@@ -7389,15 +7389,11 @@ impl Setup {
                 let on = crate::font_style::FontStyle::ALL.iter().position(|f| *f == now).unwrap_or(0);
                 pill_row(c, text, top, "Style", &names, on, now.blurb(), label_w)
             }
-            // Eight sets (Retro: its own five) are too many pills for a small screen: the one in use, Left/Right step on.
+            // Eleven unified themes are too many pills for a small screen: show the active one, Left/Right step on.
             LookRow::Colours => {
-                let (name, blurb) = if crate::retro::on() {
-                    (crate::retro::colours().label(), crate::retro::colours().blurb())
-                } else {
-                    (crate::palette::colours().label(), crate::palette::colours().blurb())
-                };
-                let shown = format!("‹ {name} ›");
-                pill_row(c, text, top, "Theme", &[shown.as_str()], 0, blurb, label_w)
+                let theme = crate::palette::colours();
+                let shown = format!("‹ {} ›", theme.label());
+                pill_row(c, text, top, "Theme", &[shown.as_str()], 0, theme.blurb(), label_w)
             }
         }
     }
@@ -7636,7 +7632,7 @@ impl Setup {
     /// The welcome's Text size row under the language: Normal / Large (L2 on every stage).
     fn paint_text_size(&self, c: &mut Canvas, text: &mut Text, top: i32, label_w: i32) {
         let on = self.large_text();
-        let blurb = if on { "Bigger menus and game info, on every page." } else { "Bigger menus and game info. L2 on every page." };
+        let blurb = if on { "Bigger menus and game info, on every page." } else { "Bigger menus and game info. L2 switches it during setup." };
         pill_row(c, text, top, "Text size", &["Normal", "Large"], usize::from(on), blurb, label_w);
     }
 

@@ -27,7 +27,8 @@
    ]
   ]
  },
- "behind": true, "label_away": true,
+ "behind": true,
+ "label_away": true,
  "led": {
   "at": [
    71.0,
@@ -35,5 +36,48 @@
   ],
   "color": 16722458
  },
- "display": {"a": [110,70], "lit": 11579539}
+ "display": {
+  "a": [
+   110,
+   70
+  ],
+  "lit": 11579539
+ },
+ "pixel_rig": {
+  "mode": "slot_feed",
+  "desk_live_screen": true,
+  "seat": {
+   "at": [
+    59.0,
+    90.75
+   ],
+   "u": [
+    33.3,
+    6.8
+   ],
+   "v": [
+    0.0,
+    39.0
+   ],
+   "hover": [
+    59.0,
+    0.75
+   ]
+  },
+  "led": {
+   "at": [
+    14.5,
+    103.5
+   ],
+   "color": 16722458
+  },
+  "display": {
+   "a": [
+    58.0,
+    121.0
+   ],
+   "fuzz": 16,
+   "lit": 11579539
+  }
+ }
 }

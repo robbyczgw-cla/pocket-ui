@@ -326,6 +326,30 @@ int pocket_rc_award_request(const char* username, const char* token, uint32_t ac
   return hand_over(rc_api_init_award_achievement_request(&request, &params), &request, sink, userdata);
 }
 
+int pocket_rc_game_sets_request(const char* username, const char* token, uint32_t game_id, const char* hash,
+                                pocket_rc_request_sink sink, void* userdata) {
+  rc_api_fetch_game_sets_request_t params;
+  rc_api_request_t request;
+  memset(&params, 0, sizeof(params));
+  params.username = username;
+  params.api_token = token;
+  params.game_id = game_id;
+  params.game_hash = (hash && *hash) ? hash : NULL;
+  return hand_over(rc_api_init_fetch_game_sets_request(&request, &params), &request, sink, userdata);
+}
+
+int pocket_rc_user_unlocks_request(const char* username, const char* token, uint32_t game_id, int hardcore,
+                                   pocket_rc_request_sink sink, void* userdata) {
+  rc_api_fetch_user_unlocks_request_t params;
+  rc_api_request_t request;
+  memset(&params, 0, sizeof(params));
+  params.username = username;
+  params.api_token = token;
+  params.game_id = game_id;
+  params.hardcore = hardcore ? 1 : 0;
+  return hand_over(rc_api_init_fetch_user_unlocks_request(&request, &params), &request, sink, userdata);
+}
+
 static void error_text(const rc_api_response_t* response, int result, char* error, size_t error_size) {
   const char* text = (response && response->error_message && *response->error_message) ? response->error_message : rc_error_str(result);
   if (error && error_size) {
@@ -422,6 +446,71 @@ int pocket_rc_award_response(const char* body, size_t length, int status, char* 
   if (result != RC_OK)
     error_text(&response.response, result, error, error_size);
   rc_api_destroy_award_achievement_response(&response);
+  return result;
+}
+
+typedef void (*pocket_rc_game_info_sink)(void* userdata, uint32_t game_id, const char* title);
+typedef void (*pocket_rc_set_entry_sink)(void* userdata, uint32_t id, uint32_t points, uint32_t category, uint32_t type,
+                                         const char* title, const char* description, const char* badge_name);
+
+int pocket_rc_game_sets_response(const char* body, size_t length, int status, pocket_rc_game_info_sink info_sink,
+                                 pocket_rc_set_entry_sink entry_sink, void* userdata, char* error, size_t error_size) {
+  rc_api_fetch_game_sets_response_t response;
+  rc_api_server_response_t server;
+  uint32_t s, i;
+  int result;
+  server.body = body;
+  server.body_length = length;
+  server.http_status_code = status;
+  memset(&response, 0, sizeof(response));
+  result = rc_api_process_fetch_game_sets_server_response(&response, &server);
+  if (result == RC_OK && !response.response.succeeded)
+    result = RC_API_FAILURE;
+  if (result == RC_OK) {
+    if (info_sink)
+      info_sink(userdata, response.id, response.title);
+    for (s = 0; s < response.num_sets; ++s) {
+      const rc_api_achievement_set_definition_t* set = &response.sets[s];
+      if (set->type != RC_ACHIEVEMENT_SET_TYPE_CORE)
+        continue;
+      for (i = 0; i < set->num_achievements; ++i) {
+        const rc_api_achievement_definition_t* a = &set->achievements[i];
+        if (a->category != RC_ACHIEVEMENT_CATEGORY_CORE)
+          continue;
+        entry_sink(userdata, a->id, a->points, a->category, a->type, a->title, a->description, a->badge_name);
+      }
+    }
+  }
+  else {
+    error_text(&response.response, result, error, error_size);
+  }
+  rc_api_destroy_fetch_game_sets_response(&response);
+  return result;
+}
+
+typedef void (*pocket_rc_unlock_sink)(void* userdata, uint32_t achievement_id);
+
+int pocket_rc_user_unlocks_response(const char* body, size_t length, int status, pocket_rc_unlock_sink sink,
+                                    void* userdata, char* error, size_t error_size) {
+  rc_api_fetch_user_unlocks_response_t response;
+  rc_api_server_response_t server;
+  uint32_t i;
+  int result;
+  server.body = body;
+  server.body_length = length;
+  server.http_status_code = status;
+  memset(&response, 0, sizeof(response));
+  result = rc_api_process_fetch_user_unlocks_server_response(&response, &server);
+  if (result == RC_OK && !response.response.succeeded)
+    result = RC_API_FAILURE;
+  if (result == RC_OK) {
+    for (i = 0; i < response.num_achievement_ids; ++i)
+      sink(userdata, response.achievement_ids[i]);
+  }
+  else {
+    error_text(&response.response, result, error, error_size);
+  }
+  rc_api_destroy_fetch_user_unlocks_response(&response);
   return result;
 }
 

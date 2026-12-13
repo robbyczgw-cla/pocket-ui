@@ -31,15 +31,56 @@ pub fn base(data: &Path, key: &str, name: &str) -> PathBuf {
     data.join("states").join(key).join(Path::new(name).file_stem().unwrap_or_default())
 }
 
-/// The chosen DS core keeps its own moments, beside the legacy namespace; so does armGBA.
+/// SwanStation keeps its own moments apart from PCSX ReARMed's legacy namespace, while sharing `.srm` memory cards.
+pub const SWANSTATION_CORE: &str = "swanstation";
+
+/// The start of SwanStation's files of a game: `<states>/<system>/.cores/swanstation/<stem>`.
+/// PCSX ReARMed keeps `legacy` (`<states>/<system>/<stem>`), untouched byte for byte.
+pub fn swanstation_state_base(legacy: &Path, core: &str) -> PathBuf {
+    if core != SWANSTATION_CORE {
+        return legacy.to_path_buf();
+    }
+    legacy.parent().unwrap_or(Path::new("")).join(".cores").join(SWANSTATION_CORE).join(legacy.file_name().unwrap_or_default())
+}
+
+/// PCSX ReARMed's start of a game's files, from SwanStation's (`swanstation_state_base`); None otherwise.
+pub fn swanstation_legacy_from(current: &Path) -> Option<PathBuf> {
+    let namespace = current.parent()?;
+    if namespace.file_name()? != SWANSTATION_CORE || namespace.parent()?.file_name()? != ".cores" {
+        return None;
+    }
+    Some(namespace.parent()?.parent()?.join(current.file_name()?))
+}
+
+/// Start note when switching between SwanStation and PCSX ReARMed on PlayStation and only the other core has moments.
+pub fn swanstation_note_for_system(system: &str, current: &Path, core: &str) -> Option<String> {
+    if system != "psx" {
+        return None;
+    }
+    let (other, maker) = if core == SWANSTATION_CORE {
+        (swanstation_legacy_from(current)?, "PCSX ReARMed")
+    } else if core == "pcsx_rearmed" {
+        (swanstation_state_base(current, SWANSTATION_CORE), "SwanStation")
+    } else {
+        return None;
+    };
+    let own = slots::auto_candidates(&slots::auto_path(current), true).iter().any(|p| p.is_file());
+    if own || !crate::armgba::has_moments(&other) {
+        return None;
+    }
+    Some(crate::armgba::NOTE_NAMED.replace("{s}", maker))
+}
+
+/// The chosen DS core keeps its own moments, beside the legacy namespace; so do armGBA and SwanStation.
 pub fn base_for_core(data:&Path,key:&str,name:&str,core:&str)->PathBuf {
     namespace(&base(data,key,name),core)
 }
 
-/// Where `core` keeps a game's moments, from the shared start of its files: DSperate's and armGBA's apart
-/// (`ds::state_base`, `armgba::state_base`), every other core's where they always were.
+/// Where `core` keeps a game's moments, from the shared start of its files: DSperate's, armGBA's and SwanStation's apart
+/// (`ds::state_base`, `armgba::state_base`, `swanstation_state_base`), every other core's where they always were.
 pub fn namespace(legacy:&Path,core:&str)->PathBuf {
-    crate::armgba::state_base(&crate::ds::state_base(legacy,core),core)
+    let base = crate::armgba::state_base(&crate::ds::state_base(legacy,core),core);
+    swanstation_state_base(&base,core)
 }
 
 /// The fallback copy of the document; direct sessions have only short-lived descriptor aliases.
@@ -676,5 +717,27 @@ mod tests {
         let g_second = Game { system: "gba".into(), path: copy.clone(), emulator: EMULATOR.into(), core: "mgba".into(), mark: read_mark(&base_second), patches: active_second.clone() };
         assert!(frozen::is_frozen(&g_second, &files(&base_second)), "Second patch must stay frozen");
         assert_eq!(at_start_for_patches(&base_second, &copy, "mgba", true, &active_second), Start { resume: true, note: vec![] });
+    }
+
+    #[test]
+    fn swanstation_moments_live_apart_from_pcsx_rearmed_and_note_switches() {
+        let d = TestDir::new("frozen-phone-swanstation");
+        let pcsx = base_for_core(&d, "psxkey", "Crash.chd", "pcsx_rearmed");
+        let swan = base_for_core(&d, "psxkey", "Crash.chd", SWANSTATION_CORE);
+        assert_eq!(pcsx, base(&d, "psxkey", "Crash.chd"));
+        assert_eq!(swan, d.join("states/psxkey/.cores/swanstation/Crash"));
+        assert_eq!(swanstation_legacy_from(&swan).as_deref(), Some(pcsx.as_path()));
+        assert_eq!(swanstation_legacy_from(&pcsx), None);
+        std::fs::create_dir_all(pcsx.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(swan.parent().unwrap()).unwrap();
+        assert_eq!(swanstation_note_for_system("psx", &swan, SWANSTATION_CORE), None);
+        crate::state_file::write(&slots::auto_path(&pcsx), b"pcsx moment").unwrap();
+        assert_eq!(swanstation_note_for_system("psx", &swan, SWANSTATION_CORE), Some(crate::armgba::NOTE_NAMED.replace("{s}", "PCSX ReARMed")));
+        crate::state_file::write(&slots::auto_path(&swan), b"swan moment").unwrap();
+        assert_eq!(swanstation_note_for_system("psx", &swan, SWANSTATION_CORE), None);
+        std::fs::remove_file(slots::auto_path(&pcsx)).unwrap();
+        assert_eq!(swanstation_note_for_system("psx", &pcsx, "pcsx_rearmed"), Some(crate::armgba::NOTE_NAMED.replace("{s}", "SwanStation")));
+        assert_eq!(swanstation_note_for_system("gba", &pcsx, "pcsx_rearmed"), None);
+        assert_eq!(crate::state_file::read(&slots::auto_path(&swan)).unwrap(), b"swan moment");
     }
 }

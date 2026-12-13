@@ -106,9 +106,9 @@ fn the_dpad_reaches_the_gba_choice_and_every_console_view_uses_the_saved_sp() {
     // Compare the pictures that contain hardware, below the live status corner.
     let pixels = |v: (i32, i32, Vec<u8>)| v.2[(v.0 * 110 * 3) as usize..].to_vec();
     let before: Vec<_> = views.iter().map(|s| pixels(shot_in(tmp.path(), &lib, &data, &stub, s, "en", "shelf"))).collect();
-    // Up wraps from the first extra to the last row (Played games on TV); up past the four console names (`region_pairs`)
+    // Up wraps from the first extra to the last row (Companion), then past Played games on TV and the four console names (`region_pairs`)
     // to the model choice; A selects SP, immediately saved.
-    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuua", "en", "shelf");
+    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuuua", "en", "shelf");
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(data.join("settings.json")).unwrap()).unwrap();
     assert_eq!(saved["gba_model"], "sp", "reachable with the D-pad, under Cozy extras");
     let mut sp_views = Vec::new();
@@ -120,7 +120,7 @@ fn the_dpad_reaches_the_gba_choice_and_every_console_view_uses_the_saved_sp() {
         sp_views.push(sp);
     }
     // Right returns to the default; the same views return to their original hardware picture.
-    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuur", "en", "shelf");
+    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuuur", "en", "shelf");
     for ((state, original), sp) in views.iter().zip(before).zip(sp_views) {
         let restored = pixels(shot_in(tmp.path(), &lib, &data, &stub, state, "en", "shelf"));
         if state.ends_with(":insert") {
@@ -143,10 +143,10 @@ fn the_dpad_reaches_the_gba_choice_and_every_console_view_uses_the_saved_sp() {
     for look in ["shelf", "cabinet", "split"] {
         // Paint classic first, then choose SP through the actual handler and paint again in
         // the same process. A stale cached case front must not survive that choice.
-        let warm = pixels(shot_in(tmp.path(), &lib, &data, &stub, &format!("cozy:0::uuuuuua:{look}"), "en", "shelf"));
+        let warm = pixels(shot_in(tmp.path(), &lib, &data, &stub, &format!("cozy:0::uuuuuuua:{look}"), "en", "shelf"));
         let cold = pixels(shot_in(tmp.path(), &lib, &data, &stub, &format!("shelf:gba:{look}"), "en", "shelf"));
         assert!(warm == cold, "{look}: choosing SP immediately replaces already-painted hardware, without a restart");
-        shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuur", "en", "shelf");
+        shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuuur", "en", "shelf");
     }
 }
 
@@ -156,12 +156,12 @@ fn lived_in_shelf_lives_under_cozy_extras_and_saves() {
     let stub = wayland(tmp.path());
     let lib = library(tmp.path());
     let data = lib.join("data");
-    // Up wraps past Played games on TV, the 4 console names and GBA console (7 Ups from row 0) to Lived-in shelf.
-    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuuua", "en", "shelf");
+    // Up wraps past Companion, Played games on TV, the four console names and GBA console to Lived-in shelf.
+    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuuuua", "en", "shelf");
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(data.join("settings.json")).unwrap()).unwrap();
     assert_eq!(saved["lived_in"], true, "A on Cozy extras › Lived-in shelf turns it on and saves it");
     // Left turns it back off (omitted from settings.json, as before).
-    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuuul", "en", "shelf");
+    shot_in(tmp.path(), &lib, &data, &stub, "cozy:0::uuuuuuuul", "en", "shelf");
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(data.join("settings.json")).unwrap()).unwrap();
     assert!(saved.get("lived_in").is_none(), "Left on Cozy extras › Lived-in shelf turns it back off: {saved}");
 }
@@ -209,4 +209,53 @@ fn switching_an_extra_on_the_page_is_saved_and_takes_the_tv_off_the_cabinet() {
     assert_eq!(extras(&data), serde_json::json!({"case_stickers": false, "tv_plays_game": true}));
     shot(&tmp, &lib, &data, &stub, "cozy:1::a", "en");
     assert_eq!(extras(&data), serde_json::json!({"case_stickers": false}));
+}
+
+#[test]
+fn companion_follows_the_saved_choice_on_both_shelves_and_both_desks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = wayland(tmp.path());
+    let lib = library(tmp.path());
+    let data = lib.join("data");
+    let file = data.join("settings.json");
+    std::fs::write(&file, r#"{"onboarded":true,"colours":"firefly","motion":"off","seasons":"off"}"#).unwrap();
+    let saved = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&file).unwrap()).unwrap();
+    let render = |state: &str| {
+        let (w, h, rgb) = shot(tmp.path(), &lib, &data, &stub, state, "en");
+        // Ignore the live status corner and the cases on the left.
+        let (left, top) = match state {
+            "desk-charge" => (w / 2, h / 4),
+            s if s.starts_with("second:") => (w * 3 / 4, h / 5),
+            _ => (w / 4, h / 2),
+        };
+        rgb.chunks_exact(3 * w as usize).skip(top as usize)
+            .flat_map(|line| line[3 * left as usize..].chunks_exact(3))
+            .map(|px| [px[0], px[1], px[2]]).collect::<Vec<_>>()
+    };
+    let views = ["shelf:gbc:shelf:games:0", "shelf:gb:cabinet:games:0", "desk-charge", "second:game:gb:zelda:device=rgdsplus"];
+    let cat = views.map(render);
+    shot(tmp.path(), &lib, &data, &stub, "cozy:0::ur", "en");
+    assert_eq!(saved()["companion"], "jack_russell");
+    let terrier = views.map(render);
+    shot(tmp.path(), &lib, &data, &stub, "cozy:0::ua", "en");
+    assert_eq!(saved()["companion"], "maltese");
+    let maltese = views.map(render);
+    for (i, view) in views.iter().enumerate() {
+        for (a, b) in [(&cat[i], &terrier[i]), (&cat[i], &maltese[i]), (&terrier[i], &maltese[i])] {
+            let pixels = a.iter().zip(b).filter(|(p, q)| p != q).count();
+            assert!(pixels > 100, "{view}: only {pixels} different pixels");
+        }
+    }
+    // Decorations hides the pet without losing the choice. Left changes it while hidden.
+    shot(tmp.path(), &lib, &data, &stub, "cozy:12::a", "en");
+    assert_eq!(saved()["companion"], "maltese");
+    assert_eq!(saved()["extras"]["decorations"], false);
+    let hidden = views.map(render);
+    shot(tmp.path(), &lib, &data, &stub, "cozy:0::ul", "en");
+    assert_eq!(saved()["companion"], "jack_russell");
+    for (i, view) in views.iter().enumerate() {
+        assert!(hidden[i] == render(view), "{view}: a hidden companion is still visible");
+    }
+    shot(tmp.path(), &lib, &data, &stub, "cozy:0::ul", "en");
+    assert!(saved().get("companion").is_none());
 }

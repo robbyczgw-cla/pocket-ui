@@ -92,7 +92,7 @@ impl EmuMenu {
         Some(EmuMenu { file, values, mapping, system: system.to_string(), browse: None })
     }
 
-    /// The Controls page for a game that is not running ("This game" on the shelf): the standard button names, the
+    /// The Controls page for a game that is not running ("Game options" on the shelf): the standard button names, the
     /// mapping from the saved `ctl.*` values. There is no snapshot of the core's own names before the game runs.
     pub fn offline(system: &str, settings: &GameSettings) -> EmuMenu {
         let mapping = Mapping::from_values(system, &settings.values);

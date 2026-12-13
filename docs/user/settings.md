@@ -8,7 +8,8 @@ straight onto **Look**, with live values on the right and a short description of
 Across the top sits a bar of icons for all eight categories (showing the active category's name beside its icon) framed
 by **L1** and **R1**: tap L1/R1 to flip categories (wrapping at the ends), or tap an icon on touchscreens. Prefer the
 D-pad? Press **Up** from the top row to focus the icon bar, move **Left/Right** to switch categories, then **Down** or
-**A** to drop into its rows. Press **B** to return straight to where you came from. On tighter layouts (like Large text
+**A** to drop into its rows. Press **X** anywhere in Settings to open **Shortcuts** (pressing **B** returns to the exact
+row you came from). Press **B** to return straight to where you came from. On tighter layouts (like Large text
 in German or on the TrimUI Brick), category names sit cleanly above a slim icon row.
 
 Rows ending with **›** open a subpage (**A Open**); rows without **›** switch right in place with **Left/Right** or
@@ -19,13 +20,13 @@ Rows ending with **›** open a subpage (**A Open**); rows without **›** switc
 | Category | What is in it |
 |---|---|
 | **Connections** | Wi-Fi, Bluetooth, Web companion, Remote access (SSH), Tailscale, Syncthing, PC streaming. See [Connections](settings-system.md#connections) |
-| **Look** | Layout, Appearance, Theme, Style, Text size, Motion, Game start animation, Cozy extras, Seasons. See [Look](#look) |
-| **Screen & sound** | Brightness, Volume, Night light, Lower screen (RG DS Plus only), Menu sounds, Case sounds, Mono audio. See [Screen & sound](settings-sound.md#screen--sound) |
-| **Controls** | Buttons, Haptics, Game rumble, LEDs. See [Controls](settings-sound.md#controls) |
-| **Playing** | On start, Continue where I quit, Remind me where I was, Screen frames, RetroAchievements. See [Playing](settings-playing.md#playing) |
-| **Games** | Add games, Box art & downloads, Game check, Import saves, Emulators, Systems on the shelf, Curator, Photos of big moments, Screenshots, Ports & apps (Android only). See [Games](settings-playing.md#games) |
+| **Look** | Layout, Appearance, Style, Theme, Text size, Motion, Game start animation, Cozy extras, Seasons. See [Look](#look) |
+| **Screen & sound** | Brightness, Volume, Night light, Lower screen (two-screen handhelds), Menu sounds, Case sounds, Mono audio. See [Screen & sound](settings-sound.md#screen--sound) |
+| **Controls** | Buttons, Controller setup, Test buttons, Haptics, Game rumble, LEDs. See [Controls](settings-sound.md#controls) |
+| **Playing** | Emulators, On start, Continue where I quit, Remind me where I was, Screen frames, Photos of big moments, RetroAchievements. See [Playing](settings-playing.md#playing) |
+| **Games** | Shelf space, RomM, Add games, Box art & downloads, Game check, Import saves, Systems on the shelf, Hidden games (Android only), Curator, Screenshots, Ports & apps (Android only). See [Games](settings-playing.md#games) |
 | **System** | Back to EmulationStation (dArkOS only), Updates, Language, Home app (Android only), Android extras (Android only), Sleep & power, Battery, Time, Storage, Save backup (Android only), Pocket Sync, Backup & reset, Kids mode, Advanced. See [System](settings-system.md#system) |
-| **Help & tools** | Shortcuts, Manual, Tour, How you like to play, First-start setup, Report a problem, Last restart (after an unexpected restart), Licences, About. See [Help & tools](settings-system.md#help--tools) |
+| **Help & tools** | Shortcuts, Manual, Tour, How you like to play, First-start setup, Organize multi-disc games, Report a problem, Last restart (after an unexpected restart), Licences, About. See [Help & tools](settings-system.md#help--tools) |
 
 On pocket-ui beta for dArkOS, some rows stay out of the way: Bluetooth, Remote access (SSH) and Time are configured in
 dArkOS itself; Tailscale, Sync, RomM and Screen frames aren't available in that port yet; Wi-Fi displays your dArkOS
@@ -57,8 +58,8 @@ press **L2** during first start.
 |---|---|
 | **Layout** | Pick Shelf, Easy, Split or Cabinet with a live preview of your own games, and the **Order** of your shelves: **By console** (default) or **By series**. See [Choose a look](#choose-a-look) and [Shelves by series](playing.md#shelves-by-series) |
 | **Appearance** | **Dark** (default), **Light** or **Automatic** (follows time of day). Switch with A or Left/Right. See [Appearance](#appearance) |
-| **Theme** | Colours across every screen: Warm, Indigo Cube, Grey Brick, Green X, Blue Station, 80s, 90s or 2000s (the last three with their own room behind the shelves). In Retro style: Cocoa, Pea, 80s, 90s or 2000s. See [Theme and style](theme.md) |
-| **Style** | Crisp Barlow font, or **Retro** (pixel fonts, frames, icons, palettes and blip sounds; **Retro Pixelify** uses rounder pixel letters). See [Theme and style](theme.md#style) |
+| **Style** | Crisp Barlow font, or **Retro** (pixel fonts, frames, icons, pixel selection bars and blip sounds; **Retro Pixelify** uses rounder pixel letters). Keeping your Theme intact when switching. See [Theme and style](theme.md#style) |
+| **Theme** | Colours across every screen in both Barlow and Retro: Cocoa (default), Pea, OLED Black, Indigo Cube, Grey Brick, Green X, Blue Station, plus four full rooms (80s, 90s, 2000s and Firefly). See [Theme and style](theme.md) |
 | **Text size** | **Normal** (default) or **Large** for easier reading. See [Text size](#text-size) |
 | **Motion** | **Full** (default), **Reduced** or **Off** to dial back or disable UI movement. See [Motion](#motion) |
 | **Game start animation** | **Cozy**: watch cartridges and discs slide into your console (and back out on Quit) with gentler transitions. **Quick**: launch straight in with minimal animation. Defaults to Cozy in Shelf and Cabinet, Quick elsewhere. See [Game start animation](#game-start-animation) |
@@ -88,15 +89,15 @@ Settings → Look → **Appearance** applies across every layout (switch with A 
 
 The pause menu, power menu and in-game overlays always stay dark so they look right over gameplay.
 
-### Theme
-
-Settings → Look → **Theme** changes the colours of every page live, or the whole room with 80s, 90s and 2000s. See
-[Theme and style](theme.md#theme).
-
 ### Style
 
-Settings → Look → **Style** switches between Barlow, Retro and Retro Pixelify live. See
+Settings → Look → **Style** switches between Barlow, Retro and Retro Pixelify live while keeping your active theme. See
 [Theme and style](theme.md#style).
+
+### Theme
+
+Settings → Look → **Theme** changes the colours of every page live, or the whole room with 80s, 90s, 2000s and Firefly,
+with the exact same eleven choices in both Barlow and Retro. See [Theme and style](theme.md#theme).
 
 ### Text size
 
@@ -181,6 +182,7 @@ toggles (**Case sounds**) live under [Screen & sound](settings-sound.md#screen--
 | **Progress from saves** | Reads your in-game saves to show real milestones on the box back, beside Continue and on Where was I? ([details](library.md#where-you-are-in-the-game)). Off hides progress and stops reading saves | On |
 | **Game connections** | Turns developer, publisher, series and genre on game cards and box backs into clickable links to matching games in your library ([Connections](library.md#connections)). Off displays them as plain text | On |
 | **Rediscover** | Surfaces games you played a year ago or haven't touched in ages inside Curator | On |
+| **Desk charge mode** | Shows an OLED-dark desk clock with battery segments, dimmed 90s CRT and sleeping pet after two idle minutes on the shelf while charging. Press a button to return | Off |
 | **Lived-in shelf** | Gives Shelf rows the organic charm of a real shelf at home: occasional cases lean on neighbours, stack sideways at row ends and vary spacing naturally ([details](#lived-in-shelf)). Shelf layout | Off |
 | **GBA console** | Pick **Game Boy Advance** or **Game Boy Advance SP** across shelves, console pages and Cabinet (the SP flips open and loads cartridges into its bottom slot label-down). Persists across reboots without affecting games or emulators | Game Boy Advance |
 | **Mega Drive / Genesis** | Name the Sega console **Mega Drive** or **Genesis** on shelves, console pages and game cards. The games of all its folders (`megadrive`, `genesis`, `megadrive-japan`) share one shelf, and the Mega-CD follows the name (**Mega-CD** or **Sega CD**) ([One console, several folders](systems.md#one-console-several-folders)) | Mega Drive (Genesis in English with an American time zone) |
@@ -188,6 +190,7 @@ toggles (**Case sounds**) live under [Screen & sound](settings-sound.md#screen--
 | **NES / Famicom** | **NES** or **Famicom**. The games of `nes`, `famicom` and `fc` share one shelf | NES |
 | **PC Engine / TurboGrafx-16** | **PC Engine** or **TurboGrafx-16**. The games of `pcengine`, `tg16` and dArkOS's `turbografx` share one shelf, and the CD follows the name (**PC Engine CD** or **TurboGrafx-CD**) | PC Engine (TurboGrafx-16 in English with an American time zone) |
 | **Played games on TV** | Choose what the cabinet TV shows for games you already played: **Where you left off** (your saved screenshot) or **Playing** (the same screenshot and live view as unplayed games; Cabinet only) | Where you left off |
+| **Companion** | Pick **Off**, a **Cat**, **Jack Russell** or **Maltese** with Left or Right. Your pet naps on Firefly shelves with room, by the record player in Desk charge mode and on the lower desk, and in your year in review. **Off** hides only the pet: plants, lamps and candles stay. Turn off **Decorations** to hide every decoration and keep your choice. | Cat |
 
 #### Sealed new games
 

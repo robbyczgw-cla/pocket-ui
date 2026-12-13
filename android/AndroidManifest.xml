@@ -58,7 +58,8 @@
             <!-- Offered as the home screen: Android asks the player at the Home button; nothing is set by the app. -->
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.HOME" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>
         </activity-alias>
-        <activity android:name=".PlayerActivity" android:process=":player" android:theme="@style/PlayerTheme" android:screenOrientation="fullSensor" android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale" android:exported="false" android:enableOnBackInvokedCallback="true" />
+        <!-- Inherit the launcher orientation until orientFor applies the controller, phone or square-panel rule. -->
+        <activity android:name=".PlayerActivity" android:process=":player" android:theme="@style/PlayerTheme" android:screenOrientation="behind" android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale" android:exported="false" android:enableOnBackInvokedCallback="true" />
         <!-- The handheld view hands a game's file to another emulator app through this (RomProvider.authority: <package>.roms). -->
         <provider android:name=".RomProvider" android:authorities="xyz.pocketui.app.roms" android:exported="false" android:grantUriPermissions="true" />
         <service android:name=".PlayerWarm" android:process=":player" android:exported="false" />

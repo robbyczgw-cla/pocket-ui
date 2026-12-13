@@ -1339,6 +1339,10 @@ within 2 ms of it at p99. Screenshots: `screenshots/play-pc-*` / `play-ra-*` / `
 - **PSP saves**: standalone PPSSPP and the core both use `roms/psp/PSP/SAVEDATA`. Since 0.8.1 every PSP game gets that memory stick (`hostsys::psp_memory_stick`), also one in a subfolder (`roms/psp/Lumines/`) or on a read-only ArkOS card in TF2, unless pocket-core already saved in the game's own folder (`PSP/SAVEDATA` not empty).
 
 ### NDS: layout and touch
+- **Blow into mic** maps to RetroPad L3 on Linux and Android. melonDS DS plays its built-in sample
+  (`melonds_mic_input=blow`, `melonds_mic_input_active=hold`). DSperate requests libretro microphone v1
+  when a game samples the mic. `libretro/ds_mic.rs` returns signed mono noise while L3 is down and silence
+  otherwise. Neither path opens a physical microphone.
 - Core: melonDS DS (`melondsds`), software renderer with its threaded renderer and JIT (the defaults). Runs
   with the built-in BIOS/firmware; no DS BIOS is on the device. `melonds` (old core) and `desmume` were not
   needed.

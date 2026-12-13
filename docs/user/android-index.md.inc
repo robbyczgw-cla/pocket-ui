@@ -47,7 +47,7 @@ pocket-ui for Android has one view, made for handhelds with a built-in pad or a 
 be tapped too. If you used the touch-first Mobile view of earlier versions, the update
 opens here with your games folder, your choices (language, light or dark, look, colours, letters, text size, button
 symbols, motion, Cozy extras), favourites, case stickers, play history, saves and save states, your emulator app choices
-(Settings → Games → **Emulators**) and your Android games. Covers come back by the game's name. There is nothing to do.
+(Settings → Playing → **Emulators**) and your Android games. Covers come back by the game's name. There is nothing to do.
 
 ## Pages
 

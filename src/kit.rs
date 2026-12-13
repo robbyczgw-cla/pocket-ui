@@ -757,7 +757,13 @@ pub fn selection(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
 pub fn selection_striped(c: &mut Canvas, x: i32, y: i32, w: i32, h: i32, stripe: u32) {
     selection(c, x, y, w, h);
     let bar = (h - 8) / 2;
-    c.round_rect(x + 12, y + h / 2 - bar / 2, 6, bar, 3, stripe);
+    let top = y + h / 2 - bar / 2;
+    if crate::retro::on() {
+        // Keep the stripe between the bevel and the cursor.
+        c.rect(x + crate::retro::U, top, crate::retro::U, bar, stripe);
+    } else {
+        c.round_rect(x + 12, top, 6, bar, 3, stripe);
+    }
 }
 
 /// A list row in the Settings style: the name `BTN_PAD` in, on the selection's paper when selected. Returns its text
@@ -783,6 +789,20 @@ pub fn chevron(c: &mut Canvas, tip: i32, mid: i32, h: i32, right: bool, color: u
 fn angle(c: &mut Canvas, (tip, mid): (i32, i32), h: i32, right: bool, color: u32, name: &str, r: i32) {
     let half = (h / 2 - r).max(1);
     let reach = half * 2 / 3;
+    let w = reach + 2 * r + 1;
+    crate::text::boxes::area(c, (if right { tip - w } else { tip }, mid - h / 2, w, h), name);
+    if crate::retro::on() {
+        // An odd number of steps keeps both arms identical around the tip.
+        let step = ((h + 3 * c.n()) / (7 * c.n())).max(1) * c.n();
+        let arm = ((h / step - 1) / 2).clamp(1, 4);
+        let stroke = (2 * r + 1).min(w);
+        for k in -arm..=arm {
+            let dx = k.abs() * (w - stroke) / arm;
+            let x = if right { tip - stroke + 1 - dx } else { tip + dx };
+            c.rect(x, mid - step / 2 + k * step, stroke, step, color);
+        }
+        return;
+    }
     // A disc per step down each stroke, all of them one shape: each disc as its rows (as `Canvas::disc` paints them),
     // painted once (gfx::Canvas::fill_rects), so the discs' soft edges don't pile up where they overlap.
     let mut rows = Vec::new();
@@ -797,8 +817,6 @@ fn angle(c: &mut Canvas, (tip, mid): (i32, i32), h: i32, right: bool, color: u32
         }
     }
     c.fill_rects(&rows, color);
-    let w = reach + 2 * r + 1;
-    crate::text::boxes::area(c, (if right { tip - w } else { tip }, mid - h / 2, w, h), name);
 }
 
 /// How a row's value reads (`row_value`): its words, and its marks.
@@ -1026,7 +1044,7 @@ mod tests {
         let mut text = Text::new();
         let bars: &[&[(&str, &str)]] = &[
             &[("A", "Check closely"), ("SELECT", "More about this"), ("B", "Close")],
-            &[("A", "Play"), ("B", "Back"), ("X", "More"), ("START", "This game"), ("L1 R1", "Scroll")],
+            &[("A", "Play"), ("B", "Back"), ("X", "More"), ("START", "Game options"), ("L1 R1", "Scroll")],
             &[("X", "Add games"), ("B", "Look around"), ("START", "Settings"), ("A", "Find games")],
             &[("START", "Quick settings"), ("SELECT", "Recent games"), ("B", "Back"), ("A", "OK")],
             &[("B", "Back"), ("A", "Games"), ("X", "Credits"), ("Y", "Sources"), ("START", "Runs on")],
@@ -1085,7 +1103,7 @@ mod tests {
             assert_eq!(shown.last(), Some(&("A", "Open")), "A stands last");
         }
         // Never worse than four: on a screen with room for the four alone, they keep their type and spacing.
-        let long = [("A", "Play"), ("B", "Back"), ("START", "This game"), ("X", "More"), ("< >", "Turn over"), ("SELECT", "Page")];
+        let long = [("A", "Play"), ("B", "Back"), ("START", "Game options"), ("X", "More"), ("< >", "Turn over"), ("SELECT", "Page")];
         let core = top_hints(&long, MAX_HINTS);
         for w in [700, 800, 958] {
             let all = pill_layout(&mut text, (w, 768), &long);
@@ -1209,6 +1227,38 @@ mod tests {
         assert!(lit.iter().any(|(x, y)| *x >= 28 && *y == 20), "the point at the right, on the middle line");
     }
 
+    #[test]
+    fn retro_hint_keys_keep_clear_of_the_frame() {
+        use crate::font_style::{for_this_thread, FontStyle, RetroLetters};
+        use crate::type_scale::TextSize;
+        let mut text = Text::builtin().following_font();
+        text.set_translate(false);
+        for letters in [RetroLetters::Departure, RetroLetters::Pixelify] {
+            let _style = for_this_thread(FontStyle::Retro, letters);
+            for size in [TextSize::Normal, TextSize::Large] {
+                type_scale::set(size);
+                for panel in [(640, 480), (720, 720), (960, 720), (1024, 768), (1280, 720), (1920, 1080), (2560, 1600)] {
+                    let logical = crate::scaled_layout::logical_size(panel);
+                    crate::scaled_layout::set_step(logical, panel);
+                    let n = crate::scaled_layout::native_divisor(panel).unwrap_or(1);
+                    let canvas = (logical.0 / n, logical.1 / n);
+                    let mut pixels = vec![pal().void; (canvas.0 * canvas.1) as usize];
+                    let mut c = Canvas::screen(&mut pixels, canvas, n);
+                    let (left, _) = paint_bar(&mut c, &mut text, &[("B", "Back"), ("A", "Open")]);
+                    let key = hint_key(c.h);
+                    let top = hint_bar_top(c.h) + (hint_h(c.h) - key) / 2;
+                    let edge = |y: i32| (y + c.n() / 2) / c.n() * c.n();
+                    let span = left + key / 2..c.w - PAD - key / 2;
+                    assert!(span.clone().any(|x| c.get(x, top + key / 2) != pal().pill));
+                    for y in [edge(top) - c.n(), edge(top + key)] {
+                        assert!(span.clone().all(|x| c.get(x, y) == pal().pill),
+                            "{panel:?} {letters:?} {size:?}: no clear line between keys and rim");
+                    }
+                }
+            }
+        }
+    }
+
     /// The TrimUI Brick's hand test (17.11.2026, Retro Cocoa, dark): L1, R1 and "< >" were blank white keys, MENU and START pale ones,
     /// dark pixel letters lost in the light cap's glow. Every key cap the pages ask for (`pal().chip`, `pal().pill`, as
     /// both hint bars, Settings' category row and the manual do), in every set of colours, Retro's too, dark and light,
@@ -1262,8 +1312,7 @@ mod tests {
                 }
             }
         }
-        crate::palette::set_colours(crate::palette::Colours::Warm);
-        crate::retro::set_colours(crate::retro::Colours::Cocoa);
+        crate::palette::set_colours(crate::palette::Colours::Cocoa);
         assert!(faults.is_empty(), "{} key caps don't read:\n{}", faults.len(), faults.join("\n"));
     }
 
@@ -1323,8 +1372,7 @@ mod tests {
                 }
             }
         }
-        crate::palette::set_colours(crate::palette::Colours::Warm);
-        crate::retro::set_colours(crate::retro::Colours::Cocoa);
+        crate::palette::set_colours(crate::palette::Colours::Cocoa);
         assert!(faults.is_empty(), "{} halved key caps don't read:\n{}", faults.len(), faults.join("\n"));
     }
 

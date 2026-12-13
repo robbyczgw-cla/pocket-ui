@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 #[cfg(test)]
 use std::ffi::{c_int,c_long,c_ulong,c_void};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 static MONO: AtomicBool = AtomicBool::new(false);
 
@@ -304,6 +304,8 @@ pub struct Audio {
     route: Option<crate::audio_route::Keeper>,
     /// Tells the writer thread to end (`Drop`), and hears when it has, with the stream closed.
     stop: Arc<std::sync::atomic::AtomicBool>,
+    /// Wakes the writer thread immediately when `paused`, `held`, or `stop` changes.
+    wake: Arc<(Mutex<()>, Condvar)>,
     ended: std::sync::mpsc::Receiver<()>,
     writer_finished: Arc<std::sync::atomic::AtomicBool>,
     diagnostics: Arc<crate::audio_diagnostics::Diagnostics>,
@@ -496,7 +498,11 @@ const STOP_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 impl Drop for Audio {
     fn drop(&mut self) {
         // The writer thread used to outlive this: waiting forever for the prefill, or writing silence.
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::SeqCst);
+        {
+            let _g = self.wake.0.lock().unwrap_or_else(|e| e.into_inner());
+            self.wake.1.notify_all();
+        }
         let _ = self.ended.recv_timeout(STOP_WAIT);
         let pw = self.pw_stats.as_mut().map(|s| s.finish());
         println!("audio session {}", self.diagnostics_value(pw));
@@ -591,6 +597,8 @@ impl Audio {
         #[cfg(feature = "brick")]
         let (hold, closed_ack) = (held.clone(), closed.clone());
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let wake = Arc::new((Mutex::new(()), Condvar::new()));
+        let writer_wake = wake.clone();
         let (ended_tx, ended) = std::sync::mpsc::channel();
         let playing = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let writer_finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -629,7 +637,16 @@ impl Audio {
                     if stopped() {
                         return;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    let guard = writer_wake.0.lock().unwrap_or_else(|e| e.into_inner());
+                    if !stopped() {
+                        #[cfg(feature = "brick")]
+                        let woke = hold.load(Ordering::Acquire);
+                        #[cfg(not(feature = "brick"))]
+                        let woke = false;
+                        if !woke {
+                            let _ = writer_wake.1.wait_timeout(guard, std::time::Duration::from_millis(2));
+                        }
+                    }
                 }
                 crate::trace::step("audio: route wait ended");
                 // The server swallows data at wire speed until its own buffer is full (about 100 ms on this
@@ -671,7 +688,7 @@ impl Audio {
                 #[cfg(feature = "brick")]
                 let mut on_bt = fl.as_ref().is_some_and(|r| r.bluetooth.load(Ordering::Relaxed));
                 #[cfg(feature = "brick")]
-                let mut next_try = std::time::Instant::now();
+                let next_try = std::cell::Cell::new(std::time::Instant::now());
                 // Back from a suspend (`hold`): the closed stream is replaced on the route of now, which may have changed meanwhile.
                 #[cfg(feature = "brick")]
                 let reopen_now = std::cell::Cell::new(false);
@@ -680,22 +697,23 @@ impl Audio {
                     let want = Route::ring(&fl);
                     let bt = fl.as_ref().is_some_and(|r| r.bluetooth.load(Ordering::Relaxed));
                     let moved = bt != on_bt;
-                    if (sink.ring().is_some_and(|r| r != want) || moved || reopen_now.get()) && std::time::Instant::now() >= next_try {
-                        reopen_now.set(false);
+                    if (sink.ring().is_some_and(|r| r != want) || moved || reopen_now.get()) && std::time::Instant::now() >= next_try.get() {
                         if let Some(mut new) = reopen(want) {
+                            reopen_now.set(false);
                             new.observe(writer_diagnostics.clone());
                             println!("audio: {want:?} buffer ({} ms){}", want.us() / 1000, if moved { if bt { ", to the headphones" } else { ", to the speaker" } } else { "" });
                             *sink = new;
                             on_bt = bt;
                             // A native PCM starts its hardware clock on these
                             // writes. Leave it prepared across the startup queue
-                            // wait; the prefill below runs just before game PCM.
-                            // Pulse/BlueALSA still link before that wait.
-                            if !before_queue || !sink.is_native_brick_pcm() {
+                            // wait or while still paused; prefill runs once play
+                            // resumes. Pulse/BlueALSA still link right away.
+                            let keep_prepared = sink.is_native_brick_pcm() && (before_queue || p.load(Ordering::Acquire));
+                            if !keep_prepared {
                                 prefill(sink);
                             }
                         } else {
-                            next_try = std::time::Instant::now() + std::time::Duration::from_millis(500);
+                            next_try.set(std::time::Instant::now() + std::time::Duration::from_millis(500));
                         }
                     }
                 };
@@ -715,12 +733,28 @@ impl Audio {
                     if stopped() {
                         return;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    let guard = writer_wake.0.lock().unwrap_or_else(|e| e.into_inner());
+                    if !stopped() {
+                        #[cfg(feature = "brick")]
+                        let woke = hold.load(Ordering::Acquire);
+                        #[cfg(not(feature = "brick"))]
+                        let woke = false;
+                        if !woke {
+                            let _ = writer_wake.1.wait_timeout(guard, std::time::Duration::from_millis(2));
+                        }
+                    }
                 }
                 // Prime immediately before consuming PCM: doing this before the queue waits
                 // lets a newly running server drain its silence and burst-read the first PCM.
-                prefill(&mut sink);
-                crate::trace::step("audio: stream primed");
+                // If sleep (`hold`) arrived before the first sample, skip priming so the stream closes at once.
+                #[cfg(feature = "brick")]
+                let held_before_start = hold.load(Ordering::Acquire);
+                #[cfg(not(feature = "brick"))]
+                let held_before_start = false;
+                if !held_before_start {
+                    prefill(&mut sink);
+                    crate::trace::step("audio: stream primed");
+                }
                 started.store(true, Ordering::Relaxed);
                 health.state.store(1, Ordering::Relaxed);
                 let start = std::time::Instant::now();
@@ -741,17 +775,33 @@ impl Audio {
                         sink.close();
                         closed_ack.store(true, Ordering::Release);
                         crate::trace::step("audio: closed for sleep");
-                        while hold.load(Ordering::Acquire) && !stopped() {
-                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        {
+                            let mut guard = writer_wake.0.lock().unwrap_or_else(|e| e.into_inner());
+                            while hold.load(Ordering::Acquire) && !stopped() {
+                                guard = writer_wake.1.wait(guard).unwrap_or_else(|e| e.into_inner());
+                            }
                         }
                         closed_ack.store(false, Ordering::Release);
                         if stopped() {
                             break;
                         }
                         reopen_now.set(true);
+                        next_try.set(std::time::Instant::now());
                         fit(&mut sink, false);
                         was_paused = true;
                         crate::trace::step("audio: open again after sleep");
+                        // A freshly reopened native Brick PCM is already prepared with its clock stopped:
+                        // if the game woke into the pause menu, park immediately instead of starting and draining it.
+                        if p.load(Ordering::Acquire) && sink.is_native_brick_pcm() {
+                            health.state.store(2, Ordering::Relaxed);
+                            let mut guard = writer_wake.0.lock().unwrap_or_else(|e| e.into_inner());
+                            while p.load(Ordering::Acquire) && !hold.load(Ordering::Acquire) && !stopped() {
+                                guard = writer_wake.1.wait(guard).unwrap_or_else(|e| e.into_inner());
+                            }
+                            if !hold.load(Ordering::Acquire) && !stopped() {
+                                prefill(&mut sink);
+                            }
+                        }
                         // Paused still (or refilling): the loop goes on writing silence at once, so the new ring never runs dry.
                         continue;
                     }
@@ -832,6 +882,18 @@ impl Audio {
                             Some(mut new) => {
                                 new.observe(writer_diagnostics.clone());
                                 sink = new;
+                                // Prime the fresh backend ring and refill/fade in cleanly so PipeWire/ALSA
+                                // cannot drain the software queue at wire speed right after a suspend/restart.
+                                was_paused = true;
+                                started.store(false, Ordering::Relaxed);
+                                #[cfg(feature = "brick")]
+                                let skip_prefill = p.load(Ordering::Acquire) && sink.is_native_brick_pcm();
+                                #[cfg(not(feature = "brick"))]
+                                let skip_prefill = false;
+                                if !skip_prefill {
+                                    prefill(&mut sink);
+                                }
+                                health.writer_progress(&q);
                             }
                             None => return,
                         }
@@ -850,8 +912,9 @@ impl Audio {
                         // No PCM clock runs while the menu does work. The stream
                         // stays open/prepared; resume uses the same small buffer
                         // and fade-in, and sleep/stop remain independently visible.
-                        while p.load(Ordering::Relaxed) && !hold.load(Ordering::Acquire) && !stopped() {
-                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        let mut guard = writer_wake.0.lock().unwrap_or_else(|e| e.into_inner());
+                        while p.load(Ordering::Acquire) && !hold.load(Ordering::Acquire) && !stopped() {
+                            guard = writer_wake.1.wait(guard).unwrap_or_else(|e| e.into_inner());
                         }
                     }
                 }
@@ -898,6 +961,7 @@ impl Audio {
             backend,
             route,
             stop,
+            wake,
             ended,
             writer_finished,
             diagnostics,
@@ -939,7 +1003,9 @@ impl Audio {
     /// Silences the output while the game is paused (pause menu); the stream itself keeps running.
     pub fn pause(&self, on: bool) {
         crate::mark!("audio-pause", "{on}");
-        self.paused.store(on, std::sync::atomic::Ordering::Relaxed);
+        self.paused.store(on, Ordering::SeqCst);
+        let _g = self.wake.0.lock().unwrap_or_else(|e| e.into_inner());
+        self.wake.1.notify_all();
     }
 
     /// The Brick before its suspend: the writer closes the stream (`on`; true once it has, within `STOP_WAIT`), and
@@ -947,7 +1013,11 @@ impl Audio {
     #[cfg(feature = "brick")]
     pub fn hold(&self, on: bool) -> bool {
         crate::mark!("audio-hold", "{on}");
-        self.held.store(on, Ordering::Release);
+        self.held.store(on, Ordering::SeqCst);
+        {
+            let _g = self.wake.0.lock().unwrap_or_else(|e| e.into_inner());
+            self.wake.1.notify_all();
+        }
         if !on {
             return true;
         }
@@ -2550,6 +2620,186 @@ mod tests {
         out = None;
         assert!(out.is_none());
         assert_eq!(closed(), before + 1);
+    }
+
+    #[test]
+    fn reopen_after_stream_failure_primes_buffer_and_avoids_underrun_storm() {
+        struct ReopenState {
+            writes: usize,
+            silence_before_pcm: usize,
+            first_pcm: Option<Vec<i16>>,
+        }
+        static REOPEN_LOCK: Mutex<()> = Mutex::new(());
+        static REOPEN_STATE: Mutex<Option<Arc<Mutex<ReopenState>>>> = Mutex::new(None);
+        unsafe extern "C" fn fail_after_playing(stream: *mut c_void, data: *const c_void, bytes: usize, _: *mut c_int) -> c_int {
+            let count = unsafe { &*stream.cast::<AtomicUsize>() };
+            let pcm = unsafe { std::slice::from_raw_parts(data.cast::<i16>(), bytes / 2) };
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            if pcm.iter().any(|&s| s != 0) && count.fetch_add(1, Ordering::SeqCst) >= 3 {
+                return -1;
+            }
+            0
+        }
+        unsafe extern "C" fn free_counter(stream: *mut c_void) {
+            drop(unsafe { Box::from_raw(stream.cast::<AtomicUsize>()) });
+        }
+        unsafe extern "C" fn fresh_server_write(stream: *mut c_void, data: *const c_void, bytes: usize, _: *mut c_int) -> c_int {
+            let state = unsafe { &*stream.cast::<Arc<Mutex<ReopenState>>>() };
+            let pcm = unsafe { std::slice::from_raw_parts(data.cast::<i16>(), bytes / 2) };
+            let fast = {
+                let mut st = state.lock().unwrap();
+                st.writes += 1;
+                if st.first_pcm.is_none() {
+                    if pcm.iter().any(|&s| s != 0) {
+                        st.first_pcm = Some(pcm.to_vec());
+                    } else {
+                        st.silence_before_pcm += 1;
+                    }
+                }
+                // Fresh PipeWire/ALSA ring absorbs its initial ~40 ms at wire speed before pacing.
+                st.writes <= 8
+            };
+            if !fast {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            0
+        }
+        unsafe extern "C" fn free_state(stream: *mut c_void) {
+            drop(unsafe { Box::from_raw(stream.cast::<Arc<Mutex<ReopenState>>>()) });
+        }
+        fn reopen_fresh(_: Ring) -> Option<Sink> {
+            let st = REOPEN_STATE.lock().unwrap().as_ref()?.clone();
+            Some(Sink::Pulse {
+                _lib: None,
+                stream: Box::into_raw(Box::new(st)).cast(),
+                write: fresh_server_write,
+                latency: fake_latency,
+                free: free_state,
+                observation: Default::default(),
+            })
+        }
+        let _guard = REOPEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let state = Arc::new(Mutex::new(ReopenState { writes: 0, silence_before_pcm: 0, first_pcm: None }));
+        *REOPEN_STATE.lock().unwrap() = Some(state.clone());
+        let initial = Sink::Pulse {
+            _lib: None,
+            stream: Box::into_raw(Box::new(AtomicUsize::new(0))).cast(),
+            write: fail_after_playing,
+            latency: fake_latency,
+            free: free_counter,
+            observation: Default::default(),
+        };
+        let mut audio = Audio::start(initial, 48000.0, false, None, reopen_fresh);
+        let frame = vec![4000i16; 800 * 2];
+        // Prime initial stream, trigger failure on the 4th playing chunk, then feed steady 60 Hz frames.
+        for _ in 0..35 {
+            audio.push(&frame);
+            std::thread::sleep(std::time::Duration::from_millis(16));
+            if state.lock().unwrap().first_pcm.is_some() {
+                break;
+            }
+        }
+        // Keep feeding a few more frames after recovery so any post-reopen underrun would surface.
+        for _ in 0..8 {
+            audio.push(&frame);
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        let diag = audio.diagnostics();
+        drop(audio);
+        *REOPEN_STATE.lock().unwrap() = None;
+        let st = state.lock().unwrap();
+        assert!(st.first_pcm.is_some(), "reopened stream must resume real game PCM");
+        assert!(st.silence_before_pcm >= 8, "reopened stream must prime wire-speed buffer with silence first (got {} silent chunks)", st.silence_before_pcm);
+        let first = st.first_pcm.as_ref().unwrap();
+        assert_eq!(&first[..2], &[0, 0], "reopened playback must fade in from zero");
+        assert_eq!(diag["queue"]["playing_underruns"], 0, "reopening after a stream failure must not cause an underrun storm: {diag}");
+    }
+
+    #[cfg(feature = "brick")]
+    #[test]
+    fn brick_early_hold_skips_prefill_and_paused_wake_keeps_native_pcm_prepared() {
+        struct NativeMock {
+            writes: Arc<AtomicUsize>,
+            drains: Arc<AtomicUsize>,
+            opens: Arc<AtomicUsize>,
+            chunks: Arc<Mutex<Vec<Vec<i16>>>>,
+        }
+        static NATIVE_LOCK: Mutex<()> = Mutex::new(());
+        static NATIVE_NEXT: Mutex<Option<Arc<NativeMock>>> = Mutex::new(None);
+        unsafe extern "C" fn writei(p: *mut c_void, samples: *const c_void, n: c_ulong) -> c_long {
+            let m = unsafe { &*p.cast::<Arc<NativeMock>>() };
+            m.writes.fetch_add(1, Ordering::SeqCst);
+            let slice = unsafe { std::slice::from_raw_parts(samples.cast::<i16>(), n as usize * 2) };
+            m.chunks.lock().unwrap().push(slice.to_vec());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            n as c_long
+        }
+        unsafe extern "C" fn drain(p: *mut c_void) -> c_int {
+            unsafe { (&*p.cast::<Arc<NativeMock>>()).drains.fetch_add(1, Ordering::SeqCst) };
+            0
+        }
+        unsafe extern "C" fn prepare(_: *mut c_void) -> c_int { 0 }
+        unsafe extern "C" fn close(p: *mut c_void) -> c_int {
+            drop(unsafe { Box::from_raw(p.cast::<Arc<NativeMock>>()) });
+            0
+        }
+        fn make_sink(m: Arc<NativeMock>) -> Sink {
+            m.opens.fetch_add(1, Ordering::SeqCst);
+            Sink::Alsa {
+                _lib: None,
+                pcm: Box::into_raw(Box::new(m)).cast(),
+                writei,
+                recover: fake_recover,
+                delay: fake_delay,
+                close,
+                ring: Ring::Short,
+                observation: crate::platform::audio_backend::Observation::with_native_pause(drain, prepare),
+            }
+        }
+        fn reopen_native(_: Ring) -> Option<Sink> {
+            Some(make_sink(NATIVE_NEXT.lock().unwrap().as_ref()?.clone()))
+        }
+        let _guard = NATIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let first_mock = Arc::new(NativeMock {
+            writes: Arc::new(AtomicUsize::new(0)),
+            drains: Arc::new(AtomicUsize::new(0)),
+            opens: Arc::new(AtomicUsize::new(0)),
+            chunks: Arc::new(Mutex::new(Vec::new())),
+        });
+        let wake_mock = Arc::new(NativeMock {
+            writes: Arc::new(AtomicUsize::new(0)),
+            drains: Arc::new(AtomicUsize::new(0)),
+            opens: Arc::new(AtomicUsize::new(0)),
+            chunks: Arc::new(Mutex::new(Vec::new())),
+        });
+        *NATIVE_NEXT.lock().unwrap() = Some(wake_mock.clone());
+        let mut audio = Audio::start(make_sink(first_mock.clone()), 48000.0, false, None, reopen_native);
+        // Sleep arrives immediately before any game samples arrive.
+        audio.pause(true);
+        assert!(audio.hold(true), "early hold must close stream promptly");
+        assert_eq!(first_mock.writes.load(Ordering::SeqCst), 0, "early sleep before first sample must not prefill the closing PCM");
+        // Wake while still paused (Brick real-sleep wake enters the pause menu).
+        audio.hold(false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while wake_mock.opens.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(wake_mock.opens.load(Ordering::SeqCst), 1, "reopened on wake");
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert_eq!(wake_mock.writes.load(Ordering::SeqCst), 0, "reopened native PCM must stay prepared without writing silence while paused");
+        assert_eq!(wake_mock.drains.load(Ordering::SeqCst), 0, "no drain needed when native PCM never started its clock");
+        // Resume play: wakes immediately via condvar, primes, and fades in game audio.
+        audio.pause(false);
+        for _ in 0..10 {
+            audio.push(&vec![1500i16; 800 * 2]);
+            std::thread::sleep(std::time::Duration::from_millis(16));
+        }
+        assert!(audio.playing.load(Ordering::Relaxed), "game audio resumed cleanly after unpausing");
+        let chunks = wake_mock.chunks.lock().unwrap();
+        let first_sound = chunks.iter().find(|c| c.iter().any(|&s| s != 0)).expect("resumed PCM written");
+        assert_eq!(&first_sound[..2], &[0, 0], "resumed PCM fades in smoothly");
+        drop(audio);
+        *NATIVE_NEXT.lock().unwrap() = None;
     }
 }
 

@@ -89,13 +89,18 @@ pub(crate) fn read_picked(file: &Path) -> Result<Vec<u8>, Refused> {
 }
 
 impl App {
-    /// The card's "Choose cover…" and, with a chosen cover, "Reset to automatic": Android's handheld view only (Linux
-    /// chooses in the web companion). Before "Delete from the card" and "Hide from the shelf".
+    /// Refresh downloaded art on either platform. Android also has a local picture picker.
     pub(crate) fn card_cover_rows(&self, system: &str, path: &Path) -> Vec<CuratorRow> {
-        if !pocket_ui::device::android_profile() {
-            return Vec::new();
+        let mut rows = Vec::new();
+        let scraper = self.screenscraper.row.on && !self.art_off && pocket_ui::screenscraper::available();
+        if crate::app_identify::can_look_up(system, scraper) {
+            rows.push(CuratorRow { kind: RowKind::RefreshArtwork, title: "Look up artwork again".into(), line: String::new() });
         }
-        let mut rows = vec![CuratorRow { kind: RowKind::ChooseCover, title: CHOOSE_TITLE.into(), line: CHOOSE_LINE.into() }];
+        rows.push(CuratorRow { kind: RowKind::MatchGame, title: "Wrong game? Choose another".into(), line: String::new() });
+        if !pocket_ui::device::android_profile() {
+            return rows;
+        }
+        rows.push(CuratorRow { kind: RowKind::ChooseCover, title: CHOOSE_TITLE.into(), line: CHOOSE_LINE.into() });
         if custom::existing(&self.data_dir, system, path).is_some() {
             rows.push(CuratorRow { kind: RowKind::ResetCover, title: RESET_TITLE.into(), line: RESET_LINE.into() });
         }
@@ -162,17 +167,7 @@ impl App {
     pub(crate) fn card_reset_cover(&mut self) {
         let Some((system, path)) = self.card.as_ref().map(|o| (o.system.clone(), o.path.clone())) else { return };
         let said = self.set_custom_cover(&system, &path, None).map(|()| RESET_DONE).map_err(|e| e.on_card());
-        let done = said.is_ok();
         self.cover_said(said);
-        // The reset row is gone: the focus stays on the cover's rows ("Choose cover…"), never on the row after it
-        // ("Hide from the shelf"), where a second A would take the game off the shelf.
-        if done {
-            if let Some(open) = self.card.as_mut() {
-                if let Some(i) = open.card.data.rows.iter().position(|r| r.kind == RowKind::ChooseCover) {
-                    open.card.focus_row(i);
-                }
-            }
-        }
     }
 
     fn cover_said(&mut self, said: Result<&str, String>) {

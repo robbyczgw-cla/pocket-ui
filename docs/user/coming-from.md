@@ -80,7 +80,7 @@ default, so the saves stay compatible. The full list is on [Systems](systems.md)
 ### Runs on: RetroArch
 
 Every other system and anything you choose yourself plays on RetroArch (cartridge games packed as `.zip` or `.7z` open directly in pocket-core). START on a game's card opens
-This game with [Runs on](options.md#runs-on), where you can pick RetroArch for one game or a whole console, or go back to what ROCKNIX
+Game options with [Runs on](options.md#runs-on), where you can pick RetroArch for one game or a whole console, or go back to what ROCKNIX
 used. This is the same setting ROCKNIX's own menu uses, in the same file, so a choice you made there is used here.
 
 - A game on RetroArch keeps using its own files: the save next to the game, the state `<game>.state` in

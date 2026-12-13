@@ -15,8 +15,8 @@ import android.view.WindowManager;
  *  `nativeTouch`). Which display and whether at all is decided in Rust (`pocket_ui::second_display`); this class only does
  *  what it is told, on the UI thread.
  *
- *  A game takes both displays: `handOff` dismisses the deck right before the game's Activity starts and names the display
- *  for it. The view going to the background dismisses it too (`stop`); its start lists the displays again and the view
+ *  The built-in player takes over the deck's display when its own window is ready.
+ *  External emulators get the display at launch. The view going to the background dismisses it too (`stop`); its start lists the displays again and the view
  *  asks for the deck again. The natives are in libpocket_handheld (android/handheld/app_android_second.rs), loaded by
  *  HandheldActivity before this class is used. */
 final class SecondDisplay implements DisplayManager.DisplayListener {
@@ -26,14 +26,74 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
     private static final String FORCE_PROP = "debug.pocketui.second";
 
     static native void nativeDisplays(String table, String make, String model, String force, int ownDisplay);
-    static native void nativeSurface(android.view.Surface surface, int w, int h);
-    static native void nativeSurfaceGone();
+    /** `presentation`: the deck window's own number ({@link #presentations}), so a late report of an earlier window
+     *  never replaces or empties the surface of the one shown now (`second_display::SurfaceSlot`). */
+    static native void nativeSurface(android.view.Surface surface, int w, int h, int presentation);
+    static native void nativeSurfaceGone(int presentation);
     static native void nativeTouch(int action, float x, float y);
     static native void nativeFocusLost(boolean resumed, boolean deck);
 
+    /** App-internal, unexported Messenger protocol between `PlayerActivity` (`:player`) and `SecondDisplay` (`:handheld`). */
+    static final int MSG_PLAYER_STARTED = 1;
+    static final int MSG_PLAYER_ENDED = 2;
+    /** Sent first, before `PlayerActivity` takes `:player` over: the process watch for the launch (`KEY_PROCESS_BINDER`). */
+    static final int MSG_PLAYER_ATTACHED = 3;
+    static final String KEY_LAUNCH_ID = "launchId";
+    static final String KEY_SESSION_TOKEN = "sessionToken";
+    static final String KEY_TASK_ID = "taskId";
+    static final String KEY_DISPLAY_ID = "displayId";
+    static final String KEY_PROCESS_BINDER = "processBinder";
+    static final String KEY_REASON = "reason";
+
+    interface SessionListener {
+        void onSecondaryPlayerEnded(long launchId);
+    }
+
+    /** Prepared secondary-display launch derived from a fresh clone of the caller's intent (never mutates base intent). */
+    static final class SecondaryLaunch {
+        final Intent intent;
+        final android.os.Bundle options;
+        final DisplayGuard.LaunchTicket ticket;
+        final boolean ours;
+
+        SecondaryLaunch(Intent intent, android.os.Bundle options, DisplayGuard.LaunchTicket ticket, boolean ours) {
+            this.intent = intent;
+            this.options = options;
+            this.ticket = ticket;
+            this.ours = ours;
+        }
+    }
+
     private final android.app.Activity activity;
+    private final SessionListener sessionListener;
     private final DisplayManager displays;
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final java.security.SecureRandom rng = new java.security.SecureRandom();
+    /** Concrete session coordinator shared with `HandheldActivity` (launchId, token, taskId, deck lock). */
+    final DisplayGuard.SecondarySession session = new DisplayGuard.SecondarySession();
+    private android.os.IBinder linkedBinder;
+    private android.os.IBinder.DeathRecipient linkedDeath;
+    /** Unexported Binder channel passed only into our non-exported `PlayerActivity` launch intents. */
+    private final android.os.Messenger sessionMessenger = new android.os.Messenger(
+        new android.os.Handler(android.os.Looper.getMainLooper(), msg -> {
+            android.os.Bundle data = msg.getData();
+            if (data == null) return true;
+            long launchId = data.getLong(KEY_LAUNCH_ID, 0L);
+            String token = data.getString(KEY_SESSION_TOKEN);
+            if (msg.what == MSG_PLAYER_STARTED) {
+                int taskId = data.getInt(KEY_TASK_ID, -1);
+                int displayId = data.getInt(KEY_DISPLAY_ID, -1);
+                android.os.IBinder binder = data.getBinder(KEY_PROCESS_BINDER);
+                onPlayerStarted(launchId, token, taskId, displayId, binder);
+            } else if (msg.what == MSG_PLAYER_ATTACHED) {
+                onPlayerAttached(launchId, token, data.getBinder(KEY_PROCESS_BINDER));
+            } else if (msg.what == MSG_PLAYER_ENDED) {
+                String reason = data.getString(KEY_REASON, "ended");
+                completeSecondarySession(launchId, token, reason);
+            }
+            return true;
+        })
+    );
     /** The deck's Presentation, while shown. */
     private Deck deck;
     /** The display the view wants the deck on (-1: none), kept while the view is in the background. */
@@ -45,18 +105,98 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
     private volatile String playerMode = "", playerPicture = "";
     /** Our player is taking the display over: the deck (faded to black by now) stays until the view stops, so nothing of
      *  Android's shows there between the two. */
-    private boolean keepForPlayer;
+    private final DisplayGuard.DeckHandoff handoff = new DisplayGuard.DeckHandoff();
     private boolean started;
     private String lastTable = "";
     private int lastOwnDisplay = -1;
     /** Presentations Android took away by itself (its display's size changed) that were shown again, in a row. */
     private int reshown;
+    /** Deck windows made so far: each one's number goes with its surface reports. */
+    private int presentations;
     /** The view is resumed, and its window is the one that gets the pad's keys (`onTopResumedActivityChanged`). */
     private boolean resumed, top = true;
 
-    SecondDisplay(android.app.Activity activity) {
+    SecondDisplay(android.app.Activity activity, SessionListener sessionListener) {
         this.activity = activity;
+        this.sessionListener = sessionListener;
         this.displays = (DisplayManager) activity.getSystemService(android.content.Context.DISPLAY_SERVICE);
+    }
+
+    void destroy() {
+        unlinkDeath();
+    }
+
+    private String nextToken() {
+        byte[] bytes = new byte[16];
+        rng.nextBytes(bytes);
+        StringBuilder sb = new StringBuilder(32);
+        for (byte b : bytes) {
+            sb.append(Character.forDigit((b >>> 4) & 0xf, 16));
+            sb.append(Character.forDigit(b & 0xf, 16));
+        }
+        return sb.toString();
+    }
+
+    private void onPlayerStarted(long launchId, String token, int taskId, int displayId, android.os.IBinder binder) {
+        if (!session.onStarted(launchId, token, taskId, displayId)) {
+            android.util.Log.i(TAG, "second display: ignored stale/foreign player start (launchId=" + launchId + ")");
+            return;
+        }
+        android.util.Log.i(TAG, "second display: secondary player started (launchId=" + launchId + ", taskId=" + taskId + ", display=" + displayId + ")");
+        watch(launchId, token, binder);
+    }
+
+    /** The launch's `PlayerActivity` reached `:player`, before it takes the process over: its death ends the session. */
+    private void onPlayerAttached(long launchId, String token, android.os.IBinder binder) {
+        if (!session.onAttached(launchId, token)) {
+            android.util.Log.i(TAG, "second display: ignored stale/foreign player watch (launchId=" + launchId + ")");
+            return;
+        }
+        watch(launchId, token, binder);
+    }
+
+    /** Watches `binder`'s process for the session `launchId` (once per binder: the start's report keeps the attach's). */
+    private void watch(long launchId, String token, android.os.IBinder binder) {
+        if (binder == null || binder == linkedBinder) return;
+        unlinkDeath();
+        final android.os.IBinder.DeathRecipient death = () -> ui.post(() -> completeSecondarySessionFromDeath(launchId, token, "player process ended"));
+        try {
+            binder.linkToDeath(death, 0);
+            linkedBinder = binder;
+            linkedDeath = death;
+        } catch (android.os.RemoteException e) {
+            completeSecondarySessionFromDeath(launchId, token, "player process already dead");
+        }
+    }
+
+    private void unlinkDeath() {
+        android.os.IBinder b = linkedBinder;
+        android.os.IBinder.DeathRecipient d = linkedDeath;
+        linkedBinder = null;
+        linkedDeath = null;
+        if (b != null && d != null) {
+            try { b.unlinkToDeath(d, 0); } catch (RuntimeException ignored) {}
+        }
+    }
+
+    /** Unified idempotent completion for confirmed native core teardown (`MSG_PLAYER_ENDED`). */
+    void completeSecondarySession(long launchId, String token, String reason) {
+        if (!session.onEnded(launchId, token)) return;
+        finishSecondarySession(launchId, reason);
+    }
+
+    /** Unified idempotent completion for confirmed `:player` process death (`linkToDeath`). */
+    void completeSecondarySessionFromDeath(long launchId, String token, String reason) {
+        if (!session.onProcessDied(launchId, token)) return;
+        finishSecondarySession(launchId, reason);
+    }
+
+    private void finishSecondarySession(long launchId, String reason) {
+        unlinkDeath();
+        android.util.Log.i(TAG, "second display: secondary player session " + launchId + " ended (" + reason + ")");
+        if (sessionListener != null) {
+            sessionListener.onSecondaryPlayerEnded(launchId);
+        }
     }
 
     /** The view is in front (onStart): listen, and list the displays now. */
@@ -71,7 +211,7 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
     void stop() {
         if (displays == null || !started) return;
         started = false;
-        keepForPlayer = false;
+        handoff.reserve(-1);
         displays.unregisterDisplayListener(this);
         dismiss("the view went to the background");
     }
@@ -132,6 +272,9 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
     @Override public void onDisplayChanged(int id) { report(false); }
     @Override public void onDisplayRemoved(int id) {
         if (deck != null && deck.getDisplay().getDisplayId() == id) dismiss("its display went");
+        if (session.onDisplayRemoved(id)) {
+            android.util.Log.i(TAG, "second display: display " + id + " removed while secondary session " + session.activeLaunchId() + " active");
+        }
         report(false);
     }
 
@@ -177,6 +320,7 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
     /** The view wants the deck on display `id` (`app_android_second`). "" or why not. */
     String show(int id) {
         ui.post(() -> {
+            handoff.reserve(-1);
             wanted = id;
             reshown = 0;
             open();
@@ -185,11 +329,11 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
     }
 
     /** The view wants no deck (no second display, switched off, a game). While our player takes the display over, the
-     *  deck stays black until the view stops (`handOff`). */
+     *  deck stays black until the view stops (`stop`). */
     String hide() {
         ui.post(() -> {
             wanted = -1;
-            if (keepForPlayer) return;
+            if (deck != null && handoff.covers(deck.getDisplay().getDisplayId())) return;
             dismiss("the view asked");
         });
         return "";
@@ -206,11 +350,14 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
         playerPicture = picture == null ? "" : picture;
         playerMode = mode == null ? "" : mode;
         playerDisplay = id;
+        // Posted in order with show/hide from the same native event loop. Waiting for
+        // prepareTopLaunch here would leave Android's secondary launcher exposed.
+        ui.post(() -> handoff.reserve(id));
         return "";
     }
 
     private void open() {
-        if (!started || wanted < 0) return;
+        if (!started || wanted < 0 || session.isDeckLocked()) return;
         int own = ownDisplayId(activity);
         if (!DisplayGuard.canPresentOn(own, wanted)) {
             android.util.Log.w(TAG, "second display: refusing to open deck on activity's own display " + wanted);
@@ -221,7 +368,7 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
         dismiss("another display");
         Display d = displays.getDisplay(wanted);
         if (d == null) { android.util.Log.w(TAG, "second display: display " + wanted + " is gone"); return; }
-        Deck made = new Deck(activity, d);
+        Deck made = new Deck(activity, d, ++presentations);
         made.setOnDismissListener(x -> {
             if (deck != made) return;
             deck = null;
@@ -248,47 +395,97 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
         catch (RuntimeException e) { android.util.Log.w(TAG, "second display: dismiss", e); }
     }
 
-    /** Right before a game's Activity starts (UI thread): the deck goes so the emulator has both displays, and the game's
-     *  launch options name its display when the view chose one (`second_display::Plan::game`). A display Android doesn't
-     *  allow, or an Activity that would join this view's task (it can't be on another display), opens where Android puts it. */
-    android.os.Bundle handOff(Intent intent) {
-        // Our player takes the lower display over (PlayerSecond): told which, and the deck stays black under it until the
-        // view stops, or a few seconds when the player never comes.
-        int lower = playerDisplay;
+    /**
+     * Pre-checks and prepares a secondary-display launch from an unmodified clone of `baseIntent`.
+     * Returns null when the launch should run on the shelf's default display instead (single screen, `Play on: Top`,
+     * missing/off target display, or Android refusing `isActivityStartAllowedOnDisplay`).
+     */
+    SecondaryLaunch prepareSecondaryLaunch(Intent baseIntent) {
         int own = ownDisplayId(activity);
-        boolean ours = intent.getComponent() != null && PlayerActivity.class.getName().equals(intent.getComponent().getClassName());
-        if (ours && DisplayGuard.canPresentOn(own, lower) && displays != null && displays.getDisplay(lower) != null) {
-            intent.putExtra(PlayerSecond.DISPLAY, lower).putExtra(PlayerSecond.MODE, playerMode).putExtra(PlayerSecond.PICTURE, playerPicture);
-            keepForPlayer = deck != null;
-            ui.postDelayed(() -> {
-                if (!keepForPlayer) return;
-                keepForPlayer = false;
-                if (wanted < 0) dismiss("the player didn't take the display over");
-            }, 5000);
-        } else {
-            dismiss("a game starts");
-        }
+        boolean ours = baseIntent.getComponent() != null && PlayerActivity.class.getName().equals(baseIntent.getComponent().getClassName());
         int id = gameDisplay;
-        if (id < 0 || displays == null || displays.getDisplay(id) == null) return null;
-        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) == 0) {
-            android.util.Log.i(TAG, "second display: the game opens in this view's task, on its display");
-            return null;
-        }
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
+        Display targetDisplay = (id >= 0 && displays != null) ? displays.getDisplay(id) : null;
+        boolean targetAvailable = DisplayGuard.isDisplayUsable(
+            targetDisplay != null,
+            targetDisplay != null ? targetDisplay.getState() : DisplayGuard.DISPLAY_STATE_OFF
+        );
+        boolean hasNewTask = (baseIntent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0;
+        boolean startAllowed = true;
+        if (targetAvailable && (ours || hasNewTask) && android.os.Build.VERSION.SDK_INT >= 29) {
+            Intent probe = ours
+                ? new Intent(baseIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+                : new Intent(baseIntent);
             android.app.ActivityManager am = activity.getSystemService(android.app.ActivityManager.class);
-            if (am == null || !am.isActivityStartAllowedOnDisplay(activity, id, intent)) {
+            if (am == null || !am.isActivityStartAllowedOnDisplay(activity, id, probe)) {
                 android.util.Log.i(TAG, "second display: Android doesn't allow the game on display " + id);
-                return null;
+                startAllowed = false;
             }
         }
+        if (!DisplayGuard.canLaunchGameOnDisplay(android.os.Build.VERSION.SDK_INT, own, id, targetAvailable, startAllowed, ours || hasNewTask)) {
+            return null;
+        }
+        handoff.reserve(-1);
+        dismiss("a game starts on display " + id);
+        Intent launchIntent = new Intent(baseIntent);
+        DisplayGuard.LaunchTicket ticket = null;
+        if (ours) {
+            ticket = session.begin(id, nextToken());
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+            launchIntent.putExtra(PlayerActivity.EXTRA_SECONDARY_DISPLAY, id);
+            launchIntent.putExtra(PlayerActivity.EXTRA_RETURN_DISPLAY, own >= 0 ? own : Display.DEFAULT_DISPLAY);
+            launchIntent.putExtra(PlayerActivity.EXTRA_LAUNCH_ID, ticket.launchId);
+            launchIntent.putExtra(PlayerActivity.EXTRA_SESSION_TOKEN, ticket.token);
+            launchIntent.putExtra(PlayerActivity.EXTRA_SESSION_MESSENGER, sessionMessenger);
+        }
         android.util.Log.i(TAG, "second display: the game opens on display " + id);
-        return android.app.ActivityOptions.makeBasic().setLaunchDisplayId(id).toBundle();
+        android.os.Bundle options = android.app.ActivityOptions.makeBasic().setLaunchDisplayId(id).toBundle();
+        return new SecondaryLaunch(launchIntent, options, ticket, ours);
+    }
+
+    /** Aborts a prepared secondary launch that failed inside `startActivity(intent, options)` before fallback to top. */
+    void launchAborted(DisplayGuard.LaunchTicket ticket) {
+        if (ticket != null) {
+            session.onLaunchAborted(ticket.launchId);
+        }
+    }
+
+    /**
+     * Prepares a complete normal top-display launch on a clean `topIntent` (used both for normal top launches and for
+     * pre-check / runtime fallbacks): attaches `PlayerSecond` extras and keeps the deck black when a lower panel is present.
+     */
+    void prepareTopLaunch(Intent topIntent) {
+        int own = ownDisplayId(activity);
+        boolean ours = topIntent.getComponent() != null && PlayerActivity.class.getName().equals(topIntent.getComponent().getClassName());
+        int lower = playerDisplay;
+        if (ours && DisplayGuard.canPresentOn(own, lower) && displays != null && displays.getDisplay(lower) != null) {
+            topIntent.putExtra(PlayerSecond.DISPLAY, lower).putExtra(PlayerSecond.MODE, playerMode).putExtra(PlayerSecond.PICTURE, playerPicture);
+            long ticket = handoff.reserve(lower);
+            ui.postDelayed(() -> {
+                if (handoff.expire(ticket) && wanted < 0) dismiss("the player didn't take the display over");
+            }, 5000);
+        } else {
+            handoff.reserve(-1);
+            dismiss("a game starts");
+        }
+    }
+
+    /** Cleans up deck and session state when even the top-screen fallback `startActivity` throws. */
+    void launchFailedCleanup() {
+        handoff.reserve(-1);
+        unlinkDeath();
+        long active = session.activeLaunchId();
+        if (active != 0) session.onLaunchAborted(active);
+        if (wanted < 0) dismiss("game launch failed");
     }
 
     /** The deck's window: one SurfaceView, black behind it, never focusable, no system bars. */
     private static final class Deck extends android.app.Presentation implements SurfaceHolder.Callback, View.OnTouchListener {
-        Deck(android.content.Context outer, Display display) {
+        /** This window's number among the deck windows (`nativeSurface`). */
+        private final int presentation;
+
+        Deck(android.content.Context outer, Display display, int presentation) {
             super(outer, display);
+            this.presentation = presentation;
             // The pad's keys stay with the shelf's window; touches on this one still come (not FLAG_NOT_TOUCHABLE).
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
             getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK));
@@ -319,11 +516,11 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
 
         @Override public void surfaceCreated(SurfaceHolder holder) {}
         @Override public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
-            try { nativeSurface(holder.getSurface(), w, h); } catch (Throwable e) { android.util.Log.w(TAG, "second display: surface", e); }
+            try { nativeSurface(holder.getSurface(), w, h, presentation); } catch (Throwable e) { android.util.Log.w(TAG, "second display: surface", e); }
         }
         @Override public void surfaceDestroyed(SurfaceHolder holder) {
             // Returns once a frame being painted into it has ended: nothing paints into it afterwards.
-            try { nativeSurfaceGone(); } catch (Throwable e) { android.util.Log.w(TAG, "second display: surface gone", e); }
+            try { nativeSurfaceGone(presentation); } catch (Throwable e) { android.util.Log.w(TAG, "second display: surface gone", e); }
         }
 
         @Override public boolean onTouch(View v, MotionEvent e) {

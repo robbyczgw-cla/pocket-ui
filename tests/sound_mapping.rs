@@ -103,8 +103,8 @@ fn the_ritual_uses_the_games_medium_for_every_packaged_system_and_extension() {
                         Nes if lid => Sound::NesSlide,
                         Disc | MiniDisc | Umd if lid => Sound::DiscDrop,
                         Disc | MiniDisc | Umd => Sound::DiscIn,
-                        // Old computers' floppy disks and tapes (0.9): their drive's or deck's own sound.
-                        Floppy35 => Sound::FloppyIn,
+                        // Old computers' floppy disks, Quick Disks and tapes: their drive's or deck's own sound.
+                        Floppy35 | QuickDisk => Sound::FloppyIn,
                         Floppy525 => Sound::Floppy525In,
                         Tape => Sound::TapeIn,
                         _ => Sound::CartIn,
@@ -130,7 +130,7 @@ fn the_ritual_uses_the_games_medium_for_every_packaged_system_and_extension() {
 #[test]
 fn media_without_a_new_recording_keep_the_same_cues() {
     for (system, file, insert, remove) in [
-        ("fds", "game.fds", Sound::CartIn, Some(Sound::CartOut)),
+        ("fds", "game.fds", Sound::FloppyIn, None),
         ("64dd", "game.ndd", Sound::CartIn, Some(Sound::CartOut)),
         ("wii", "game.wbfs", Sound::DiscIn, None),
         ("pspminis", "game.pbp", Sound::CardIn, Some(Sound::CardOut)),

@@ -128,6 +128,22 @@ public final class BackDedupeTest {
         rewindNoRepeats.systemBackCallback(22080);
         check(rewindNoRepeats.fired == 2, "edge-swipe after no-repeat 2000 ms hold must still fire, got " + rewindNoRepeats.fired);
 
+        BackDedupe launcher = new BackDedupe();
+        int depth = 3;
+        for (long time : new long[]{30000, 30080, 30160}) {
+            if (launcher.launcherKey(time, true, 0, false)) depth--;
+            if (launcher.launcherKey(time + 15, true, 1, false)) depth--;
+            if (launcher.launcherKey(time + 30, false, 0, false)) depth--;
+            if (launcher.launcherCallback(time + 32)) depth--;
+        }
+        check(depth == 0, "three quick taps return exactly three levels");
+        launcher.onGestureProgress();
+        check(launcher.launcherCallback(30200), "a new gesture works immediately");
+        check(!launcher.launcherKey(31000, true, 0, false), "a down is not a completed navigation");
+        check(launcher.launcherCallback(32000), "system committed a held key before release");
+        check(!launcher.launcherKey(32001, false, 0, false), "release cannot commit again");
+        check(!launcher.launcherKey(33000, true, 0, false)
+            && !launcher.launcherKey(33030, false, 0, true), "cancelled Back keeps the page");
         System.out.println("BackDedupeTest ok");
     }
 }

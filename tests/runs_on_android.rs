@@ -140,19 +140,20 @@ fn a_core_on_the_phone_has_no_download_row_and_a_downloaded_one_none_either() {
 }
 
 #[test]
-fn a_closed_channel_says_coming_soon_and_offers_no_key_that_does_nothing() {
+fn a_closed_channel_explains_the_alternative_on_runs_on_without_a_dead_download() {
     let card = Card::new();
-    let (words, hints, _, _) = card.look(&format!("emu:psp:{PSP_GAME}:1"), "en", BARE);
-    assert!(words.contains("Download") && words.contains("Not available here"), "{words}");
-    // No emulator app for PSP on this phone: the page says so, and promises none (Odin 2 Mini 13.11.: "An emulator app on this
-    // device can play it" with no app installed).
-    assert!(words.contains("This version of pocket-ui can't play this system, and no emulator app on this device plays it."), "{words}");
-    assert!(!words.contains("can play it"), "{words}");
+    let state = format!("emu:psp:{PSP_GAME}");
+    let (words, hints, focus, rows) = card.look(&state, "en", BARE);
+    assert_eq!(rows, ["Runs on", "Save changes"], "{words}");
+    assert_eq!(focus.as_deref(), Some("Runs on"));
+    assert!(words.contains("no emulator app on this device plays it") && !words.contains("can play it"), "{words}");
     assert_eq!(hints, [("B".to_string(), "Back".to_string())], "{words}");
-    // With PPSSPP on the phone the line names it and where to choose it.
+
     let with_app = BARE.replace(r#""apps": {}"#, r#""apps": {"psp": [{"p": "org.ppsspp.ppsspp", "l": "PPSSPP"}]}"#);
-    let (words, _, _, _) = card.look(&format!("emu:psp:{PSP_GAME}:1"), "en", &with_app);
-    assert!(words.contains("This version of pocket-ui can't download this system. PPSSPP on this device plays it: choose it under Runs on."), "{words}");
+    let (words, _, focus, rows) = card.look(&state, "en", &with_app);
+    assert_eq!(rows, ["Runs on", "Save changes"], "{words}");
+    assert_eq!(focus.as_deref(), Some("Runs on"));
+    assert!(words.contains("Press Left to choose PPSSPP") && !words.contains("Not available here"), "{words}");
 }
 
 #[test]
@@ -228,8 +229,8 @@ fn german_and_spanish_have_the_new_words() {
 #[test]
 fn the_games_page_names_the_phones_ways_on_its_runs_on_row() {
     let card = Card::new();
-    // The last row of "This game" is Runs on: what it says is the phone's, not ROCKNIX's emulators.
-    let words = card.words(&format!("this-game:psp:{PSP_GAME}:99"), "en", ODIN);
+    // The first row of "Game options" is Runs on: what it says is the phone's, not ROCKNIX's emulators.
+    let words = card.words(&format!("this-game:psp:{PSP_GAME}"), "en", ODIN);
     assert!(words.contains("Runs on") && words.contains("in pocket-ui"), "{words}");
     assert!(words.contains("Which way plays this game: pocket-ui's own player or another emulator app on this device."), "{words}");
     assert!(!words.contains("pocket-core, RetroArch or another"), "{words}");
@@ -467,4 +468,23 @@ fn gba_ds_is_selectable_for_gba_console_and_per_game_while_keeping_default() {
     card.mobile_chose(r#"{"theme": "Big", "plays_with": {"gba": "own:gba_ds"}}"#);
     let words = card.words("emu:gba", "en", &mgba_and_ds);
     assert!(words.contains("Runs on ‹ pocket-ui · GBA DS ›") && !words.contains("Download"), "{words}");
+}
+
+#[test]
+fn swanstation_is_selectable_on_psx_and_keeps_pcsx_rearmed_as_default() {
+    let card = Card::new();
+    let phone = ODIN.replace("\"pcsx_rearmed\",", "\"pcsx_rearmed\", \"swanstation\",");
+    let words = card.words(&format!("emu:psx:{PSX_GAME}"), "en", &phone);
+    assert!(words.contains("Runs on ‹ Default (pocket-ui · PCSX ReARMed) ›") && !words.contains("Download"), "{words}");
+    let words = card.words("emulators", "en", &phone);
+    assert!(words.contains("Default · PCSX ReARMed in pocket-ui"), "{words}");
+    card.mobile_chose(r#"{"theme": "Big", "plays_with": {"psx": "own:swanstation"}}"#);
+    let words = card.words("emu:psx", "en", &phone);
+    assert!(words.contains("Runs on ‹ pocket-ui · SwanStation ›") && !words.contains("Download"), "{words}");
+    let words = card.words(&format!("emu:psx:{PSX_GAME}"), "en", &phone);
+    assert!(words.contains("Runs on ‹ Default (pocket-ui · SwanStation) ›"), "{words}");
+    // A phone without SwanStation keeps the plain player label without asking for a download.
+    card.mobile_chose(r#"{"theme": "Big"}"#);
+    let words = card.words(&format!("emu:psx:{PSX_GAME}"), "en", ODIN);
+    assert!(words.contains("Runs on ‹ Default (pocket-ui player) ›") && !words.contains("Download"), "{words}");
 }

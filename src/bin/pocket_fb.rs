@@ -661,6 +661,9 @@ fn damaged_rows(body: &[u8]) -> Option<(u32, u32)> {
 
 struct Client {
     stream: UnixStream,
+    /// Cached peer PID from `SO_PEERCRED` at accept time (avoids per-frame getsockopt syscalls
+    /// and remains available in `drop_dead` after the client disconnects).
+    pid: Option<i32>,
     objects: HashMap<u32, Obj>,
     pools: Vec<Option<Pool>>,
     surfaces: HashMap<u32, Surface>,
@@ -684,7 +687,8 @@ fn wl_string(body: &[u8], at: usize) -> Option<String> {
 impl Client {
     fn new(stream: UnixStream) -> Client {
         stream.set_nonblocking(true).ok();
-        Client { stream, objects: HashMap::from([(1, Obj::Display)]), pools: Vec::new(), surfaces: HashMap::new(), input: Vec::new(), fds: Vec::new(), output: Vec::new(), serial: 0, dead: false }
+        let pid = peer_pid(&stream);
+        Client { stream, pid, objects: HashMap::from([(1, Obj::Display)]), pools: Vec::new(), surfaces: HashMap::new(), input: Vec::new(), fds: Vec::new(), output: Vec::new(), serial: 0, dead: false }
     }
 
     fn send(&mut self, obj: u32, opcode: u16, payload: &[u8]) {
@@ -1010,11 +1014,11 @@ impl Server {
         let t = Instant::now();
         std::thread::sleep(self.slow_paint);
         let mut lost = None;
-        let gain = match (self.tint, peer_pid(&c.stream)) {
+        let gain = match (self.tint, c.pid) {
             (Some((pid, m)), Some(p)) if p == pid => m,
             _ => pocket_ui::brick_gl::NO_GAIN,
         };
-        let by_picture = self.picture_pid.is_some() && self.picture_pid == peer_pid(&c.stream) && c.surfaces.get(&surface).is_some_and(|s| s.app_id != "pocket-ui") && self.picture.as_ref().is_some_and(brick_picture::Layer::active);
+        let by_picture = self.focus_uses_picture() && self.picture.as_ref().is_some_and(brick_picture::Layer::active);
         match self.gl.as_mut() {
             // A game with shaders or a frame: pocket-core's renderer draws its picture at the picture's own size, on the screen.
             Some(gl) if !self.fb.blanked && by_picture => {
@@ -1091,6 +1095,15 @@ impl Server {
         self.fb.restore_pan();
     }
 
+    /// Whether the currently focused surface belongs to the game owning `pocket_picture`.
+    fn focus_uses_picture(&self) -> bool {
+        let Some((key, surface)) = self.focus else { return false };
+        let Some(c) = self.clients.get(&key) else { return false };
+        self.picture_pid.is_some()
+            && self.picture_pid == c.pid
+            && c.surfaces.get(&surface).is_some_and(|s| s.app_id != "pocket-ui")
+    }
+
     /// One frame of the GPU's own animation, if one runs: waits for the flip, so the loop goes at the screen's rate meanwhile.
     fn animate(&mut self) {
         let Some(a) = self.anim.as_mut() else { return };
@@ -1099,6 +1112,7 @@ impl Server {
             return;
         };
         if self.fb.blanked {
+            self.anim = None;
             return;
         }
         let now = Instant::now();
@@ -1145,10 +1159,13 @@ impl Server {
         for key in dead {
             if let Some(c) = self.clients.remove(&key) {
                 // The game that asked for shaders is gone: nothing draws its pictures any more.
-                if self.picture_pid.is_some() && self.picture_pid == peer_pid(&c.stream) {
+                if self.picture_pid.is_some() && self.picture_pid == c.pid {
                     self.picture_pid = None;
                     if let Some(layer) = self.picture.as_mut() {
                         layer.clear();
+                    }
+                    if let Some((_, _, hud)) = self.hud.as_mut() {
+                        hud.show_texts(Default::default());
                     }
                 }
             }
@@ -1169,7 +1186,7 @@ impl Server {
     /// sway's GET_TREE, as much of it as `control::focused_in` and `standalone` read.
     fn tree(&self) -> String {
         let nodes: Vec<_> = self.windows().into_iter().map(|(k, s, con, app)| {
-            let pid = if (k, s) == NATIVE_PORT { self.native_port.map(|p| p.0) } else { self.clients.get(&k).and_then(|c| peer_pid(&c.stream)) };
+            let pid = if (k, s) == NATIVE_PORT { self.native_port.map(|p| p.0) } else { self.clients.get(&k).and_then(|c| c.pid) };
             serde_json::json!({"type": "con", "id": con, "app_id": app, "pid": pid, "focused": self.focus == Some((k, s)), "visible": self.focus == Some((k, s)), "nodes": [], "floating_nodes": []})
         }).collect();
         serde_json::json!({"type": "root", "id": 1, "nodes": [{"type": "output", "name": "FB-0", "nodes": [{"type": "workspace", "name": "1", "nodes": nodes, "floating_nodes": []}], "floating_nodes": []}], "floating_nodes": []}).to_string()
@@ -1256,6 +1273,9 @@ impl Server {
             ("output", _) => {
                 if action.ends_with("power off") {
                     self.fb.blank(true);
+                    self.anim = None;
+                    self.next_page = None;
+                    self.cross_next = false;
                 } else if action.ends_with("power on") {
                     self.fb.blank(false);
                     self.paint();
@@ -1381,8 +1401,9 @@ impl Server {
         eprintln!("pocket-fb: picture for {}: {}", request.system, request.values.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "));
         layer.set(request);
         self.picture_pid = self.ipc_pid;
-        // The picture on show is drawn again with the new settings at once, as the menu changes them.
-        if self.focus.is_some() && !self.fb.blanked {
+        // Redraw immediately only when the focused surface belongs to this picture game
+        // (avoids stalling pocket-ui with a VSync swap during launch or pause-menu edits).
+        if self.focus_uses_picture() && !self.fb.blanked {
             self.paint();
         }
         true
@@ -1412,6 +1433,10 @@ impl Server {
             _ => false,
         }
     }
+}
+
+fn poll_timeout_ms(animating: bool, blanked: bool) -> libc::c_int {
+    if animating && !blanked { 0 } else { 1000 }
 }
 
 /// The three kinds of criteria control.rs uses: `con_id=N`, `app_id="name"`, `app_id="^(?!name$).*"`. `class` never matches, there is no X here.
@@ -2107,8 +2132,9 @@ fn run() -> Result<(), String> {
             polls.push(libc::pollfd { fd: s.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         }
         // SAFETY: `polls` is a live array of that length.
-        // While the GPU animates the loop doesn't wait: the swap in `animate` paces it.
-        let n = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as _, if server.anim.is_some() { 0 } else { 1000 }) };
+        // While the GPU animates on a lit screen the loop doesn't wait: the swap in `animate` paces it.
+        let timeout = poll_timeout_ms(server.anim.is_some(), server.fb.blanked);
+        let n = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as _, timeout) };
         if n <= 0 {
             server.drop_dead();
             server.animate();
@@ -2463,5 +2489,102 @@ mod native_capture_tests {
         // SAFETY: one initialized pixel; this framebuffer stores red in its low byte.
         let rgb = unsafe { native_rgb(source.memory(), 1, 1, 0, 4, Format::Bits32 { r: 0, g: 8, b: 16, alpha: 0 }) };
         assert_eq!(rgb, [255, 0, 0]);
+    }
+}
+
+#[cfg(test)]
+mod compositor_tests {
+    use super::*;
+
+    fn test_server(dir: &std::path::Path) -> Server {
+        let fb_path = dir.join("fb0");
+        std::fs::write(&fb_path, vec![0u8; 16 * 16 * 4]).unwrap();
+        let fb = Fb::open(fb_path.to_str().unwrap(), Some((16, 16, 32)), false, false, false, false, Turn::None).unwrap();
+        Server {
+            fb,
+            clients: HashMap::new(),
+            focus: None,
+            next_con: 100,
+            next_client: 0,
+            frames: 0,
+            copy: Duration::ZERO,
+            worst: Duration::ZERO,
+            upload: Duration::ZERO,
+            present: Duration::ZERO,
+            uploads: 0,
+            uploaded_rows: 0,
+            slow_paint: Duration::ZERO,
+            gl: None,
+            gl_to_file: false,
+            pace: Pace::default(),
+            anim: None,
+            next_page: None,
+            cross_next: false,
+            picture: None,
+            picture_pid: None,
+            shown_by_picture: false,
+            ipc_pid: None,
+            hud: None,
+            native_port: None,
+            tint: None,
+            cpu: CpuCopy::default(),
+        }
+    }
+
+    #[test]
+    fn blanking_cancels_gpu_animation_and_returns_idle_poll_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path());
+        server.anim = Some(Anim::new(Moving::Cross(Instant::now())));
+        server.cross_next = true;
+        assert_eq!(poll_timeout_ms(server.anim.is_some(), server.fb.blanked), 0);
+
+        assert!(server.run_action(None, "output * power off"));
+        assert!(server.fb.blanked);
+        assert!(server.anim.is_none(), "power off must stop active GPU animation");
+        assert!(server.next_page.is_none());
+        assert!(!server.cross_next);
+        assert_eq!(
+            poll_timeout_ms(server.anim.is_some(), server.fb.blanked),
+            1000,
+            "blanked screen must not busy-spin poll with timeout 0"
+        );
+        // Even if an animation somehow lingered while blanked, poll must still sleep.
+        assert_eq!(poll_timeout_ms(true, true), 1000);
+    }
+
+    #[test]
+    fn picture_focus_skips_ui_and_cached_pid_cleans_up_dead_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = test_server(dir.path());
+
+        let (ui_srv, _ui_peer) = UnixStream::pair().unwrap();
+        let mut ui = Client::new(ui_srv);
+        ui.surfaces.insert(10, Surface { app_id: "pocket-ui".into(), configured: true, current: Some(1), toplevel: Some(11), con: 101, ..Surface::default() });
+        server.clients.insert(1, ui);
+
+        let (game_srv, game_peer) = UnixStream::pair().unwrap();
+        let mut game = Client::new(game_srv);
+        let game_pid = game.pid.expect("Client::new must cache peer PID");
+        assert_eq!(game_pid, std::process::id() as i32);
+        game.surfaces.insert(20, Surface { app_id: "pocket-core".into(), configured: true, toplevel: Some(21), con: 102, ..Surface::default() });
+        server.clients.insert(2, game);
+
+        server.picture_pid = Some(game_pid);
+
+        // Focused on pocket-ui (Cozy launch or pause menu): pocket_picture must NOT treat it as the picture game.
+        server.focus = Some((1, 10));
+        assert!(!server.focus_uses_picture(), "pocket-ui surface must not trigger picture repaint");
+
+        // Focused on pocket-core: picture path applies.
+        server.focus = Some((2, 20));
+        assert!(server.focus_uses_picture(), "game surface owned by picture_pid must use picture path");
+
+        // Close peer socket and mark dead: drop_dead still cleans up picture_pid via cached Client::pid.
+        drop(game_peer);
+        server.clients.get_mut(&2).unwrap().dead = true;
+        server.drop_dead();
+        assert_eq!(server.picture_pid, None, "dead picture game must clear picture_pid");
+        assert_eq!(server.focus, Some((1, 10)), "focus falls back to pocket-ui");
     }
 }

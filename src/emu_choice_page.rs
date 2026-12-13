@@ -42,8 +42,14 @@ pub struct PhoneSubject {
     /// The emulator apps that take the system: package and the name the phone shows.
     pub labels: Vec<(String, String)>,
     /// pocket-ui's own player for the system: its core, whether it is on the phone, what the download is. None where the
-    /// own player has no core for the system (PS2, GameCube and Wii, 3DS, Xbox).
+    /// own player has no core for the system (PS2, Xbox, Wii U).
     pub own: Option<OwnCore>,
+    /// Optional download cores (`azahar`, `dolphin`): installed standalone apps stay the default until the player chooses
+    /// our core (`play_route::app_first`).
+    pub app_first: bool,
+    /// Dual-screen Android handheld: current `Play on` value (Top screen / Lower screen), `None` on single-screen
+    /// devices or Linux. Hidden for dual-screen split systems (`second_display::is_split_system`).
+    pub play_on: Option<crate::second_display::PlayOn>,
 }
 
 /// The Download row's line while this version has no download channel: an emulator app on the phone that takes the system is named,
@@ -56,6 +62,18 @@ pub fn closed_line(labels: &[(String, String)]) -> String {
     }
 }
 
+/// The notice when a game's saved way is our player with a core this version can't get (`Phone::unreachable_choice`).
+pub const UNAVAILABLE_NOTICE: &str = "This game's saved way can't play here in this version. Choose another one under Runs on.";
+
+/// Runs on's line for a choice of our own player that this version can't keep (a saved `own:azahar` / `own:dolphin`
+/// whose core is neither on the phone nor offered): the way back, never a dead Download row.
+pub fn unavailable_line(labels: &[(String, String)]) -> String {
+    match labels.first() {
+        Some((_, app)) => format!("pocket-ui's own player can't play this system in this version. Press Left to choose {app} or the default, then Save changes."),
+        None => "pocket-ui's own player can't play this system in this version, and no emulator app on this device plays it. Install one, then choose it here.".to_string(),
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OwnCore {
     pub core: String,
@@ -63,7 +81,8 @@ pub struct OwnCore {
     pub name: String,
     pub size: u64,
     pub present: bool,
-    /// The channel has an address; without one a download core reads "Not available here".
+    /// The channel has an address and offers this core. Without it a core that isn't on the phone is no choice at all:
+    /// the page offers neither it nor a Download row (`EmuChoicePage::own_unavailable`).
     pub channel_open: bool,
 }
 
@@ -83,6 +102,8 @@ pub enum Row {
     RunsOn,
     /// Android: adds our player's core for this system; only while our player is the way and its core is not there.
     Download,
+    /// Dual-screen Android handheld: play single-screen games on the top or lower display (`second_display::PlayOn`).
+    PlayOn,
     /// An entry of `RA_SETTINGS`.
     Ra(usize),
     /// The pause menu of a RetroArch game: its HOME shortcuts (`shortcut_list`), a page of the App's.
@@ -136,8 +157,8 @@ pub enum Action {
     Shortcuts,
 }
 
-/// `EmuChoicePage::mark`: the selection, the mode, the runner and the RetroArch values.
-pub type Mark = (usize, Mode, String, Vec<(&'static str, String)>);
+/// `EmuChoicePage::mark`: the selection, the mode, the runner, `Play on`, and the RetroArch values.
+pub type Mark = (usize, Mode, String, crate::second_display::PlayOn, Vec<(&'static str, String)>);
 
 pub struct EmuChoicePage {
     pub subject: Subject,
@@ -151,6 +172,10 @@ pub struct EmuChoicePage {
     /// The values on screen.
     pub runner: Runner,
     pub ra: HashMap<&'static str, String>,
+    /// Dual-screen Android `Play on` value on screen and its last saved value.
+    pub play_on: crate::second_display::PlayOn,
+    play_on_saved: crate::second_display::PlayOn,
+    pending_play_on_save: Option<(SaveChoice, crate::second_display::PlayOn)>,
     pub sel: usize,
     pub mode: Mode,
     /// Shown after a save ("Saved for this game.").
@@ -167,6 +192,7 @@ pub struct EmuChoicePage {
 impl EmuChoicePage {
     /// `installed`: whether ROCKNIX can start a pair here (`emu_choice::installed` with the real file system).
     pub fn new(subject: Subject, cfg: Cfg, shipped: Cfg, installed: impl Fn(&Runner) -> bool) -> EmuChoicePage {
+        let initial_play_on = subject.phone.as_ref().and_then(|p| p.play_on).unwrap_or_default();
         let mut page = EmuChoicePage {
             subject,
             cfg,
@@ -175,6 +201,9 @@ impl EmuChoicePage {
             default: Runner::default(),
             runner: Runner::default(),
             ra: HashMap::new(),
+            play_on: initial_play_on,
+            play_on_saved: initial_play_on,
+            pending_play_on_save: None,
             sel: 0,
             mode: Mode::List,
             note: None,
@@ -182,10 +211,13 @@ impl EmuChoicePage {
             shortcuts: false,
             closing: false,
         };
+        // A phone's own core that is neither on it nor offered (an optional download core while this version has no
+        // download channel) is never a choice: only a saved choice still shows it, with the way back (`own_unavailable`).
+        let own_gone = page.own_unavailable();
         page.choices = emu_choice::choices(&page.ctx(page.subject.fell_back))
             .into_iter()
             .map(|r| {
-                let ok = installed(&r);
+                let ok = installed(&r) && !(own_gone && r.is_pocket_core());
                 (r, ok)
             })
             .collect();
@@ -203,7 +235,7 @@ impl EmuChoicePage {
             file_ok: s.file_ok,
             fell_back,
             default_override: s.default_override.as_ref().map(|(e, c)| (e.as_str(), c.as_str())),
-            rocknix_first: crate::hostsys::rocknix_first(&s.system),
+            rocknix_first: s.phone.as_ref().map_or_else(|| crate::hostsys::rocknix_first(&s.system), |p| p.app_first),
         }
     }
 
@@ -261,6 +293,9 @@ impl EmuChoicePage {
         if self.download_offered() {
             v.push(Row::Download);
         }
+        if self.play_on_offered() {
+            v.push(Row::PlayOn);
+        }
         if self.runner.kind() == Kind::RetroArch {
             v.extend(
                 RA_SETTINGS
@@ -277,9 +312,48 @@ impl EmuChoicePage {
         v
     }
 
-    /// Android: our player is what plays now and its core is not on the phone: the page says so in a row of its own.
+    /// Dual-screen Android handheld: `Play on` shows for single-screen systems/cores only (hidden on Linux,
+    /// single-screen Android, DS, 3DS, and GBA on GBA DS).
+    pub fn play_on_offered(&self) -> bool {
+        let Some(phone) = &self.subject.phone else { return false };
+        if phone.play_on.is_none() {
+            return false;
+        }
+        let core = (!self.runner.core.is_empty()).then_some(self.runner.core.as_str());
+        !crate::second_display::is_split_system(&self.subject.system, core)
+    }
+
+    /// Pending `Play on` write emitted alongside `Action::Save`, taken once by the App.
+    pub fn take_play_on_save(&mut self) -> Option<(SaveChoice, crate::second_display::PlayOn)> {
+        self.pending_play_on_save.take()
+    }
+
+    /// Synchronises `Play on` with the real persisted value after the host writes it; surfaces write failures instead of
+    /// keeping a stale optimistic value.
+    pub fn sync_play_on(&mut self, stored: crate::second_display::PlayOn, write_ok: bool) {
+        self.play_on = stored;
+        self.play_on_saved = stored;
+        if let Some(phone) = self.subject.phone.as_mut() {
+            if phone.play_on.is_some() {
+                phone.play_on = Some(stored);
+            }
+        }
+        if !write_ok {
+            self.note = Some("Couldn't save the screen choice.".to_string());
+            self.closing = false;
+        }
+    }
+
+    /// Android: our player is what plays now, its core is not on the phone and the download channel offers it: the page
+    /// says so in a row of its own. Without an offer there is no row at all, only Runs on's way back (`own_unavailable`).
     pub fn download_offered(&self) -> bool {
-        self.runner.is_pocket_core() && self.subject.phone.as_ref().and_then(|p| p.own.as_ref()).is_some_and(|o| !o.present)
+        self.runner.is_pocket_core() && self.subject.phone.as_ref().and_then(|p| p.own.as_ref()).is_some_and(|o| !o.present && o.channel_open)
+    }
+
+    /// Android: our player's core for this system is neither on the phone nor offered by an open download channel
+    /// (Azahar or Dolphin while this version ships no download address). Our player is then no choice on this page.
+    pub fn own_unavailable(&self) -> bool {
+        self.subject.phone.as_ref().and_then(|p| p.own.as_ref()).is_some_and(|o| !o.present && !o.channel_open)
     }
 
     pub fn row(&self) -> Row {
@@ -307,6 +381,7 @@ impl EmuChoicePage {
         match row {
             Row::RunsOn => "Runs on",
             Row::Download => "Download",
+            Row::PlayOn => "Play on",
             Row::Ra(i) => RA_SETTINGS[i].name,
             Row::Shortcuts => crate::shortcut_list::TITLE,
             Row::Save => "Save changes",
@@ -316,15 +391,8 @@ impl EmuChoicePage {
     pub fn runner_label(&self, r: &Runner) -> String {
         if let Some(phone) = &self.subject.phone {
             return match phone.labels.iter().find(|(package, _)| *package == r.emulator) {
-                // DS and, where the APK carries multiple GBA/GB cores (armGBA, GBA DS), each built-in core says its name.
-                _ if r.is_pocket_core()
-                    && !r.core.is_empty()
-                    && (self.subject.system == "nds"
-                        || self.subject.pocket_cores.contains(&crate::armgba::CORE)
-                        || self.subject.pocket_cores.contains(&crate::armgba::GBA_DS_CORE)) =>
-                {
-                    format!("pocket-ui · {}", emu_choice::core_label(&r.core))
-                }
+                // Consoles with named built-in cores (DS, PlayStation with SwanStation, Game Boys with armGBA / GBA DS, optional Azahar / Dolphin): each says its name.
+                _ if r.is_pocket_core() && !r.core.is_empty() && (self.subject.system=="nds" || !self.subject.pocket_cores.is_empty()) => format!("pocket-ui · {}",emu_choice::core_label(&r.core)),
                 _ if r.is_pocket_core() => "pocket-ui player".to_string(),
                 Some((_, name)) => name.clone(),
                 None => emu_choice::emulator_label(&r.emulator),
@@ -348,6 +416,7 @@ impl EmuChoicePage {
                 s.value_label(self.ra.get(s.key).map_or(s.unset, String::as_str))
             }
             Row::Download => self.download_value(),
+            Row::PlayOn => self.play_on.label().to_string(),
             Row::Shortcuts | Row::Save => ">".to_string(),
         }
     }
@@ -374,7 +443,9 @@ impl EmuChoicePage {
                 let choice = if self.runner.emulator.is_empty() {
                     return [what, closed_line(&self.subject.phone.as_ref().map_or(&[][..], |p| &p.labels[..]))];
                 } else if self.runner.is_pocket_core() {
-                    if self.download_offered() {
+                    if self.own_unavailable() {
+                        return [what, unavailable_line(self.subject.phone.as_ref().map_or(&[][..], |p| &p.labels[..]))];
+                    } else if self.download_offered() {
                         "This system is not installed yet. Choose Download now to add it on Wi-Fi."
                     } else if self.runner.core == crate::armgba::GBA_DS_CORE {
                         return [what, emu_choice::note(&self.runner, &self.subject.system)];
@@ -392,6 +463,17 @@ impl EmuChoicePage {
                     "Adds this system to pocket-ui's own player. It downloads on unmetered Wi-Fi.".to_string(),
                     if open { "This system is not installed yet. Choose Download now to add it on Wi-Fi.".to_string() } else { closed_line(self.subject.phone.as_ref().map_or(&[][..], |p| &p.labels[..])) },
                 ]
+            }
+            Row::PlayOn => {
+                let what = match self.subject.game {
+                    Some(_) => "Which display plays this game on a dual-screen handheld.",
+                    None => "Which display plays this console's games on a dual-screen handheld.",
+                };
+                let choice = match self.play_on {
+                    crate::second_display::PlayOn::Top => crate::option_table::PLAY_ON_TOP,
+                    crate::second_display::PlayOn::Lower => crate::option_table::PLAY_ON_LOWER,
+                };
+                [what.to_string(), choice.to_string()]
             }
             Row::RunsOn => {
                 let what = match self.subject.game {
@@ -466,7 +548,9 @@ impl EmuChoicePage {
     /// Changes on screen that aren't saved yet.
     pub fn unsaved(&self) -> bool {
         let (runner, ra) = self.in_use();
-        runner != self.runner || (self.runner.kind() == Kind::RetroArch && ra != self.ra)
+        runner != self.runner
+            || (self.runner.kind() == Kind::RetroArch && ra != self.ra)
+            || (self.play_on_offered() && self.play_on != self.play_on_saved)
     }
 
     /// The values Left/Right step through on a RetroArch row: its choices, the presets found on the Pocket for the
@@ -526,6 +610,11 @@ impl EmuChoicePage {
                 let now = self.ra.get(key).cloned().unwrap_or_default();
                 if let Some(v) = walk(&self.ra_values(i), &now) {
                     self.ra.insert(key, v);
+                }
+            }
+            Row::PlayOn => {
+                if delta != 0 {
+                    self.play_on = self.play_on.toggle();
                 }
             }
             Row::Download | Row::Shortcuts | Row::Save => {}
@@ -589,6 +678,16 @@ impl EmuChoicePage {
                         self.cfg.apply(&edits);
                         if clear_fallback {
                             self.subject.fell_back = false;
+                        }
+                        if self.play_on_offered() {
+                            if choice == SaveChoice::Defaults {
+                                self.pending_play_on_save = Some((SaveChoice::Defaults, crate::second_display::PlayOn::Top));
+                                self.play_on = crate::second_display::PlayOn::Top;
+                                self.play_on_saved = crate::second_display::PlayOn::Top;
+                            } else if self.play_on != self.play_on_saved {
+                                self.pending_play_on_save = Some((choice, self.play_on));
+                                self.play_on_saved = self.play_on;
+                            }
                         }
                         self.reload();
                         self.mode = Mode::List;
@@ -738,7 +837,7 @@ impl EmuChoicePage {
                 }
                 let note = if unreadable {
                     "Saved the emulator for this game. ROCKNIX can't read RetroArch settings for this file name; save them for the console instead."
-                } else if own {
+                } else if own || (self.play_on_offered() && self.play_on != self.play_on_saved) {
                     "Saved for this game."
                 } else {
                     "Nothing differs from the console's settings: the game uses those."
@@ -767,7 +866,7 @@ impl EmuChoicePage {
     pub fn mark(&self) -> Mark {
         let mut ra: Vec<(&'static str, String)> = self.ra.iter().map(|(k, v)| (*k, v.clone())).collect();
         ra.sort();
-        (self.sel, self.mode, format!("{}/{}", self.runner.emulator, self.runner.core), ra)
+        (self.sel, self.mode, format!("{}/{}", self.runner.emulator, self.runner.core), self.play_on, ra)
     }
 }
 
@@ -1166,6 +1265,8 @@ mod tests {
             phone: Some(PhoneSubject {
                 labels: vec![("org.ppsspp.ppsspp".into(), "PPSSPP".into()), ("org.ppsspp.ppssppgold".into(), "PPSSPP Gold".into())],
                 own: Some(OwnCore { core: "ppsspp".into(), name: "PSP".into(), size: 18_600_000, present, channel_open }),
+                app_first: false,
+                play_on: None,
             }),
         };
         EmuChoicePage::new(subject, Cfg::parse(cfg), Cfg::default(), |r| !r.is_pocket_core() || present)
@@ -1277,11 +1378,76 @@ mod tests {
         assert_eq!(p.rows(), [Row::RunsOn, Row::Save]);
         assert!(p.row() == Row::Save || p.row() == Row::RunsOn);
         assert!(p.note.as_deref().is_some_and(|n| n.starts_with("System installed")));
-        // A closed channel: the row says so and A does nothing.
+        // A closed channel: no dead Download row at all, and A does nothing.
         let mut closed = phone_page(false, false, "");
-        press(&mut closed, Button::Down);
-        assert_eq!(closed.value(Row::Download), "Not available here");
+        assert_eq!(closed.rows(), [Row::RunsOn, Row::Save]);
         assert_eq!((closed.download_ready(), press(&mut closed, Button::East)), (false, Action::Nothing));
+    }
+
+    /// 0.11: Azahar and Dolphin are optional download cores, and this version ships no download address
+    /// (`android/core-channel.url`). A fresh APK offered "pocket-ui · Azahar" in Runs on and a Download row reading "Not
+    /// available here". Now our player is only a choice where its core is on the phone (a test build) or really offered;
+    /// an installed app stays the way, and a saved own choice explains the way back instead of a dead row.
+    fn optional_core_page(system: &str, core: &str, present: bool, channel_open: bool, apps: &[(&str, &str)], cfg: &str) -> EmuChoicePage {
+        let subject = Subject {
+            system: system.into(),
+            system_name: system.into(),
+            game: None,
+            emulators: apps.iter().map(|(p, _)| app(p)).collect(),
+            pocket_core: Some(core.into()),
+            pocket_cores: if core == "azahar" { &["azahar"] } else { &["dolphin"] },
+            default_override: None,
+            file_ok: true,
+            fell_back: false,
+            phone: Some(PhoneSubject {
+                labels: apps.iter().map(|(p, l)| (p.to_string(), l.to_string())).collect(),
+                own: Some(OwnCore { core: core.into(), name: String::new(), size: 0, present, channel_open }),
+                app_first: !present && !channel_open || !apps.is_empty(),
+                play_on: None,
+            }),
+        };
+        // The host's own test (`App::open_emu_choice`) is left out on purpose: the page alone must not offer the core.
+        EmuChoicePage::new(subject, Cfg::parse(cfg), Cfg::default(), |_| true)
+    }
+
+    #[test]
+    fn phone_an_optional_core_nobody_offers_is_no_choice_and_a_saved_one_explains_the_way_back() {
+        for (system, core) in [("3ds", "azahar"), ("gamecube", "dolphin"), ("wii", "dolphin")] {
+            let app_pkg = if core == "azahar" { ("org.azahar_emu.azahar", "Azahar") } else { ("org.dolphinemu.dolphinemu", "Dolphin") };
+            // An installed app, no channel: the app is the default and the only way; Right finds nothing of ours.
+            let mut p = optional_core_page(system, core, false, false, &[app_pkg], "");
+            assert_eq!(p.runner.emulator, app_pkg.0, "{system}");
+            assert_eq!(p.rows(), [Row::RunsOn, Row::Save], "{system}: no Download row");
+            assert!(!p.changes(Row::RunsOn), "{system}: nothing to step to");
+            press(&mut p, Button::Right);
+            assert!(!p.runner.is_pocket_core(), "{system}: our player is not offered");
+            // A saved own choice from a build that had the core: shown, explained, and Left leads back to the app.
+            let saved = format!("{system}.emulator=pocket-core\n{system}.core={core}");
+            let mut p = optional_core_page(system, core, false, false, &[app_pkg], &saved);
+            assert!(p.runner.is_pocket_core(), "{system}: the saved choice is visible");
+            assert_eq!(p.rows(), [Row::RunsOn, Row::Save], "{system}: still no dead Download row");
+            let words = p.describe(Row::RunsOn).join(" ");
+            assert!(words.contains("can't play this system in this version") && words.contains(app_pkg.1), "{system}: {words}");
+            assert!(!words.contains("Download now") && !words.contains("Not available"), "{system}: {words}");
+            press(&mut p, Button::Left);
+            assert_eq!(p.runner.emulator, app_pkg.0, "{system}: Left goes back to the app");
+            assert!(p.unsaved(), "{system}: and Save changes keeps it");
+            // No app either: the line says what is missing.
+            let p = optional_core_page(system, core, false, false, &[], &saved);
+            let words = p.describe(Row::RunsOn).join(" ");
+            assert!(words.contains("no emulator app on this device"), "{system}: {words}");
+            // A test build with the core already on the phone keeps it as a full choice.
+            let mut p = optional_core_page(system, core, true, false, &[app_pkg], "");
+            assert!(p.changes(Row::RunsOn), "{system}: a present core is a choice");
+            press(&mut p, Button::Right);
+            assert!(p.runner.is_pocket_core(), "{system}");
+            assert_eq!(p.rows(), [Row::RunsOn, Row::Save], "{system}: present, nothing to download");
+            // An open channel that offers it: a choice with its Download row.
+            let mut p = optional_core_page(system, core, false, true, &[app_pkg], "");
+            press(&mut p, Button::Right);
+            assert!(p.runner.is_pocket_core(), "{system}");
+            assert_eq!(p.rows(), [Row::RunsOn, Row::Download, Row::Save], "{system}");
+        }
     }
 
     #[test]
@@ -1331,6 +1497,8 @@ mod tests {
             phone: Some(PhoneSubject {
                 labels: phone.apps_for("nds").iter().map(|a| (a.package.clone(), a.label.clone())).collect(),
                 own: Some(OwnCore { core: "melondsds".into(), name: "Nintendo DS".into(), size: 0, present: true, channel_open: false }),
+                app_first: false,
+                play_on: None,
             }),
         };
         let mut p = EmuChoicePage::new(subject, Cfg::default(), Cfg::default(), |_| true);
@@ -1366,6 +1534,8 @@ mod tests {
             phone: Some(PhoneSubject {
                 labels: Vec::new(),
                 own: Some(OwnCore { core: "armgba".into(), name: String::new(), size: 0, present: true, channel_open: false }),
+                app_first: false,
+                play_on: None,
             }),
         };
         let mut p = EmuChoicePage::new(subject, Cfg::default(), Cfg::default(), |_| true);
@@ -1400,6 +1570,8 @@ mod tests {
                 phone: Some(PhoneSubject {
                     labels: Vec::new(),
                     own: Some(OwnCore { core: "armgba".into(), name: String::new(), size: 0, present: true, channel_open: false }),
+                    app_first: false,
+                    play_on: None,
                 }),
             },
             Cfg::default(),
@@ -1412,5 +1584,236 @@ mod tests {
         let edits_console = save(&mut p_console, SaveChoice::Console);
         assert!(edits_console.contains(&("gba.emulator".into(), Some("pocket-core".into()))), "{edits_console:?}");
         assert!(edits_console.contains(&("gba.core".into(), Some("gba_ds".into()))), "{edits_console:?}");
+    }
+
+    #[test]
+    fn phone_psx_keeps_pcsx_rearmed_default_and_offers_swanstation_by_name() {
+        let phone = crate::play_route::Phone::from_json(
+            r#"{"apps": {"psx": [{"p": "com.github.stenzek.duckstation", "l": "DuckStation"}]}, "cores": ["pcsx_rearmed", "swanstation"]}"#,
+        );
+        let subject = Subject {
+            system: "psx".into(),
+            system_name: "PlayStation".into(),
+            game: Some(("Crash Bandicoot".into(), "Crash.chd".into())),
+            emulators: phone.apps_for("psx").iter().map(|a| app(&a.package)).collect(),
+            pocket_core: phone.own_core("psx").map(str::to_string),
+            pocket_cores: &["pcsx_rearmed", "swanstation"],
+            default_override: None,
+            file_ok: true,
+            fell_back: false,
+            phone: Some(PhoneSubject {
+                labels: phone.apps_for("psx").iter().map(|a| (a.package.clone(), a.label.clone())).collect(),
+                own: Some(OwnCore { core: "pcsx_rearmed".into(), name: "PlayStation".into(), size: 0, present: true, channel_open: false }),
+                app_first: false,
+                play_on: None,
+            }),
+        };
+        let mut p = EmuChoicePage::new(subject, Cfg::default(), Cfg::default(), |_| true);
+        assert_eq!(p.value(Row::RunsOn), "Default (pocket-ui · PCSX ReARMed)");
+        press(&mut p, Button::Right);
+        assert_eq!(p.value(Row::RunsOn), "pocket-ui · SwanStation");
+        assert_eq!(p.runner, Runner::new(emu_choice::POCKET_CORE, "swanstation"));
+        let (game_edits, _, _) = p.edits(SaveChoice::Game);
+        assert!(game_edits.contains(&("psx[\"Crash.chd\"].emulator".into(), Some(emu_choice::POCKET_CORE.into()))), "{game_edits:?}");
+        assert!(game_edits.contains(&("psx[\"Crash.chd\"].core".into(), Some("swanstation".into()))), "{game_edits:?}");
+        let (console_edits, _, _) = p.edits(SaveChoice::Console);
+        assert!(console_edits.contains(&("psx.emulator".into(), Some(emu_choice::POCKET_CORE.into()))), "{console_edits:?}");
+        assert!(console_edits.contains(&("psx.core".into(), Some("swanstation".into()))), "{console_edits:?}");
+        press(&mut p, Button::Right);
+        assert_eq!(p.value(Row::RunsOn), "DuckStation");
+        assert_eq!(p.runner, Runner::new("com.github.stenzek.duckstation", ""));
+    }
+
+    #[test]
+    fn phone_3ds_and_dolphin_keep_standalone_default_and_offer_downloadable_built_in_core() {
+        for (system, sys_name, file, pkg, app_label, core, core_label_str, offer_name, offer_size) in [
+            ("3ds", "Nintendo 3DS", "Kart7.3ds", "org.azahar_emu.azahar", "Azahar", "azahar", "pocket-ui · Azahar", "Nintendo 3DS", 12_000_000u64),
+            ("gamecube", "GameCube", "Melee.rvz", "org.dolphinemu.dolphinemu", "Dolphin Emulator", "dolphin", "pocket-ui · Dolphin", "GameCube / Wii", 10_000_000u64),
+            ("wii", "Wii", "Galaxy.rvz", "org.dolphinemu.dolphinemu", "Dolphin Emulator", "dolphin", "pocket-ui · Dolphin", "GameCube / Wii", 10_000_000u64),
+        ] {
+            let pocket_cores: &'static [&'static str] = if core == "azahar" { &["azahar"] } else { &["dolphin"] };
+            let subject = Subject {
+                system: system.into(),
+                system_name: sys_name.into(),
+                game: Some((file.into(), file.into())),
+                emulators: vec![app(pkg)],
+                pocket_core: Some(core.into()),
+                pocket_cores,
+                default_override: None,
+                file_ok: true,
+                fell_back: false,
+                phone: Some(PhoneSubject {
+                    labels: vec![(pkg.into(), app_label.into())],
+                    own: Some(OwnCore { core: core.into(), name: offer_name.into(), size: offer_size, present: false, channel_open: true }),
+                    app_first: true,
+                    play_on: None,
+                }),
+            };
+            let mut p = EmuChoicePage::new(subject, Cfg::default(), Cfg::default(), |_| true);
+            assert_eq!(p.value(Row::RunsOn), format!("Default ({app_label})"), "{system}");
+            assert_eq!(p.rows(), [Row::RunsOn, Row::Save], "{system}: no download row while standalone app is selected");
+            press(&mut p, Button::Right);
+            assert_eq!(p.value(Row::RunsOn), core_label_str, "{system}");
+            assert_eq!(p.rows(), [Row::RunsOn, Row::Download, Row::Save], "{system}: download row appears for optional core");
+            let (edits, _, _) = p.edits(SaveChoice::Console);
+            assert!(edits.contains(&(format!("{system}.emulator"), Some(emu_choice::POCKET_CORE.into()))), "{system}: {edits:?}");
+            assert!(edits.contains(&(format!("{system}.core"), Some(core.into()))), "{system}: {edits:?}");
+        }
+    }
+
+    #[test]
+    fn phone_play_on_row_shows_only_on_dual_screen_and_hides_for_split_systems_and_gba_ds() {
+        use crate::second_display::PlayOn;
+        // Single-screen Android (`play_on: None`): no Play on row.
+        let single = Subject {
+            system: "snes".into(),
+            system_name: "Super Nintendo".into(),
+            game: None,
+            emulators: Vec::new(),
+            pocket_core: Some("snes9x".into()),
+            pocket_cores: &[],
+            file_ok: true,
+            fell_back: false,
+            default_override: None,
+            phone: Some(PhoneSubject {
+                labels: Vec::new(),
+                own: Some(OwnCore { core: "snes9x".into(), name: String::new(), size: 0, present: true, channel_open: false }),
+                app_first: false,
+                play_on: None,
+            }),
+        };
+        let p_single = EmuChoicePage::new(single, Cfg::default(), Cfg::default(), |_| true);
+        assert!(!p_single.rows().contains(&Row::PlayOn), "single-screen Android hides Play on");
+
+        // Dual-screen Android on SNES: Play on row appears, toggles Top <-> Lower, marks unsaved, emits save choice.
+        let dual_snes = Subject {
+            system: "snes".into(),
+            system_name: "Super Nintendo".into(),
+            game: None,
+            emulators: Vec::new(),
+            pocket_core: Some("snes9x".into()),
+            pocket_cores: &[],
+            file_ok: true,
+            fell_back: false,
+            default_override: None,
+            phone: Some(PhoneSubject {
+                labels: Vec::new(),
+                own: Some(OwnCore { core: "snes9x".into(), name: String::new(), size: 0, present: true, channel_open: false }),
+                app_first: false,
+                play_on: Some(PlayOn::Top),
+            }),
+        };
+        let mut p = EmuChoicePage::new(dual_snes, Cfg::default(), Cfg::default(), |_| true);
+        assert_eq!(p.rows(), [Row::RunsOn, Row::PlayOn, Row::Save]);
+        assert_eq!(p.value(Row::PlayOn), "Top screen");
+        assert!(!p.unsaved());
+        press(&mut p, Button::Down);
+        assert_eq!(p.row(), Row::PlayOn);
+        press(&mut p, Button::Right);
+        assert_eq!(p.value(Row::PlayOn), "Lower screen");
+        assert!(p.unsaved());
+        let _ = save(&mut p, SaveChoice::Console);
+        assert_eq!(p.take_play_on_save(), Some((SaveChoice::Console, PlayOn::Lower)));
+        assert!(!p.unsaved());
+
+        // Dual-screen Android on NDS: Play on is hidden even when play_on is Some.
+        let dual_nds = Subject {
+            system: "nds".into(),
+            system_name: "Nintendo DS".into(),
+            game: None,
+            emulators: Vec::new(),
+            pocket_core: Some("melondsds".into()),
+            pocket_cores: crate::ds::CORES,
+            file_ok: true,
+            fell_back: false,
+            default_override: None,
+            phone: Some(PhoneSubject {
+                labels: Vec::new(),
+                own: Some(OwnCore { core: "melondsds".into(), name: String::new(), size: 0, present: true, channel_open: false }),
+                app_first: false,
+                play_on: Some(PlayOn::Top),
+            }),
+        };
+        let p_nds = EmuChoicePage::new(dual_nds, Cfg::default(), Cfg::default(), |_| true);
+        assert!(!p_nds.rows().contains(&Row::PlayOn), "NDS must hide Play on");
+
+        // Dual-screen Android on GBA: Play on is visible on armGBA and disappears dynamically when switching to GBA DS!
+        let dual_gba = Subject {
+            system: "gba".into(),
+            system_name: "Game Boy Advance".into(),
+            game: None,
+            emulators: Vec::new(),
+            pocket_core: Some("armgba".into()),
+            pocket_cores: &["mgba", "armgba", "gba_ds"],
+            file_ok: true,
+            fell_back: false,
+            default_override: None,
+            phone: Some(PhoneSubject {
+                labels: Vec::new(),
+                own: Some(OwnCore { core: "armgba".into(), name: String::new(), size: 0, present: true, channel_open: false }),
+                app_first: false,
+                play_on: Some(PlayOn::Top),
+            }),
+        };
+        let mut p_gba = EmuChoicePage::new(dual_gba, Cfg::default(), Cfg::default(), |_| true);
+        assert!(p_gba.rows().contains(&Row::PlayOn), "GBA on armGBA offers Play on");
+        while p_gba.value(Row::RunsOn) != "pocket-ui · GBA DS" {
+            press(&mut p_gba, Button::Right);
+        }
+        assert!(!p_gba.rows().contains(&Row::PlayOn), "switching GBA to GBA DS hides Play on");
+    }
+
+    #[test]
+    fn untouched_game_play_on_override_is_not_written_as_console_default_on_emulator_change() {
+        use crate::second_display::PlayOn;
+        // Game with existing per-game `Play on = Lower` override on a dual-screen Android handheld.
+        let subject = Subject {
+            system: "snes".into(),
+            system_name: "Super Nintendo".into(),
+            game: Some(("Super Metroid".into(), "Super Metroid.sfc".into())),
+            emulators: Vec::new(),
+            pocket_core: Some("snes9x".into()),
+            pocket_cores: &["snes9x", "bsnes"],
+            file_ok: true,
+            fell_back: false,
+            default_override: None,
+            phone: Some(PhoneSubject {
+                labels: vec![("com.retroarch".into(), "RetroArch".into())],
+                own: Some(OwnCore { core: "snes9x".into(), name: String::new(), size: 0, present: true, channel_open: false }),
+                app_first: false,
+                play_on: Some(PlayOn::Lower),
+            }),
+        };
+        let mut p = EmuChoicePage::new(subject, Cfg::default(), Cfg::default(), |_| true);
+        assert_eq!(p.value(Row::PlayOn), "Lower screen");
+        // Change ONLY the emulator (Runs on), leave Play on untouched, save "For this console".
+        assert_eq!(p.row(), Row::RunsOn);
+        press(&mut p, Button::Right);
+        assert!(p.unsaved());
+        let _ = save(&mut p, SaveChoice::Console);
+        assert_eq!(p.take_play_on_save(), None, "untouched game Play on override must NOT become console default");
+
+        // Explicitly changing Play on emits the save target.
+        while p.row() != Row::PlayOn {
+            press(&mut p, Button::Down);
+        }
+        assert_eq!(p.row(), Row::PlayOn);
+        press(&mut p, Button::Right);
+        assert_eq!(p.value(Row::PlayOn), "Top screen");
+        let _ = save(&mut p, SaveChoice::Game);
+        assert_eq!(p.take_play_on_save(), Some((SaveChoice::Game, PlayOn::Top)));
+
+        // Write failure reloads the real stored value and surfaces an error note (and prevents closing).
+        p.closing = true;
+        p.sync_play_on(PlayOn::Lower, false);
+        assert_eq!(p.play_on, PlayOn::Lower);
+        assert_eq!(p.value(Row::PlayOn), "Lower screen");
+        assert!(!p.closing, "failed write must keep page open so the error note is visible");
+        assert!(p.note.as_deref().is_some_and(|n| n.contains("Couldn't save")), "{:?}", p.note);
+
+        // Restore defaults explicitly requests clearing Play on even when already Top.
+        p.sync_play_on(PlayOn::Top, true);
+        let _ = save(&mut p, SaveChoice::Defaults);
+        assert_eq!(p.take_play_on_save(), Some((SaveChoice::Defaults, PlayOn::Top)));
     }
 }

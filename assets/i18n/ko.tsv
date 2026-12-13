@@ -1010,7 +1010,7 @@ All games	모든 게임
 under {n} hours	{n}시간 미만
 any length	길이 무관
 {n}+ hours	{n}시간 이상
-{n}–{m} hours	{n}~{m}시간
+{n}-{m} hours	{n}~{m}시간
 Pick	선택
 Show	표시
 Clear	지우기
@@ -1238,7 +1238,7 @@ Sample game 2 · Sample game 3 · Sample game 4	샘플 게임 2 · 샘플 게임
 Runs on pocket-ui's own host	pocket-ui 자체 호스트에서 실행
 Saves: {n} slots, played {n2} h	저장: 슬롯 {n}개, {n2}시간 플레이
 Saves: none yet	저장: 아직 없음
-1–2 players	1~2인
+1-2 players	1~2인
 Racing	레이싱
 A made-up game, to show what the card holds.	카드 구성을 보여 주기 위한 예시 게임이에요.
 Couch co-op · Short sessions	로컬 협동 · 짧은 세션
@@ -1266,7 +1266,7 @@ On: the next start continues from this moment.	켜짐: 다음 시작 시 이 순
 Off: only the game's own saves are kept.	꺼짐: 게임 내 세이브만 유지돼요.
 Fast-forward speed	빨리감기 속도
 Fan	팬
-Cuts 1–2 frames of input lag by predicting ahead.	게임이 버튼 입력에 1~2프레임 더 빨리 반응해요.
+Cuts 1-2 frames of input lag by predicting ahead.	게임이 버튼 입력에 1~2프레임 더 빨리 반응해요.
 Auto-disables if a game can't keep full speed.	게임 속도가 따라가지 못하면 자동으로 꺼져요.
 Which emulator plays this console's games.	이 콘솔의 게임을 실행할 에뮬레이터예요.
 Which emulator plays each console's games. For one game: X on it, then START.	콘솔마다 게임을 실행할 에뮬레이터예요. 게임 하나만: 그 게임에서 X, 그다음 START.
@@ -1333,7 +1333,7 @@ Console history, hardware specs and family tree, linked straight to your games.	
 X on a console page (X on a system on Home)	콘솔 페이지에서 X (홈의 시스템에서 X)
 Up to 4 players in pocket-ui's player; each new controller joins as the next player.	pocket-ui 플레이어에서 최대 4인 플레이: 새 컨트롤러를 연결할 때마다 다음 플레이어로 참여해요.
 Pause menu (HOME) › Players	일시정지 메뉴 (HOME) › 플레이어
-Shaves 1–2 frames off input lag on lighter consoles.	가벼운 콘솔에서 버튼 입력에 1~2프레임 더 빠르게 반응해요.
+Shaves 1-2 frames off input lag on lighter consoles.	가벼운 콘솔에서 버튼 입력에 1~2프레임 더 빠르게 반응해요.
 Pause menu › Options › Speed, rumble, fan	일시정지 메뉴 › 옵션 › 속도, 진동, 팬
 Pick the emulator per console or per game, plus RetroArch picture settings.	콘솔이나 개별 게임을 실행할 에뮬레이터와 RetroArch 자체 화면 설정을 골라요.
 START on a game card or a console page	게임 카드나 콘솔 페이지에서 START
@@ -1416,13 +1416,13 @@ These games aren't on this Pocket any more.	이 게임들은 이제 이 Pocket�
 {t}, in your library	{t}, 라이브러리에 있음
 Facts: Wikidata, CC0	정보: Wikidata, CC0
 Wrong game? Choose another	게임이 다른가요? 다시 선택
-Wrong pictures? Look up again	이미지가 다른가요? 다시 찾기
+Refresh artwork	이미지 새로고침
 Which game is this?	어떤 게임인가요?
 by {s}	{s} 제작
 , part of the {s} series	, {s} 시리즈
 
 # --- Game facts (gamedb)
-{n}–{m} players	{n}~{m}인
+{n}-{m} players	{n}~{m}인
 1 player	1인
 {n} players	{n}인
 Single-player	싱글 플레이
@@ -1676,7 +1676,7 @@ This system update would break pocket-ui ({s} is missing: pocket-ui can't open i
 Starting {s}	{s} 시작 중
 Looking for your PC	PC 찾는 중
 No games yet	아직 게임 없음
-Copy games into /storage/roms/<system> and restart.	게임을 /storage/roms/<system> 폴더에 복사하고 재시작하세요.
+Copy your games into /storage/roms, one folder per system, then restart.	/storage/roms에 시스템별 폴더를 만들어 게임을 복사한 뒤 재시작하세요.
 Play your PC's games over Wi-Fi with Moonlight	Moonlight로 Wi-Fi를 통해 PC 게임을 플레이해요
 Find any game by its name, typos and all	오타가 있어도 이름으로 게임을 찾을 수 있어요
 {n} you starred	별표한 게임 {n}개
@@ -3011,8 +3011,8 @@ frantic pace	숨 가쁜 템포
 short sessions	짧은 플레이
 long sessions	긴 플레이
 under 5 hours	5시간 미만
-5–15 hours	5~15시간
-15–40 hours	15~40시간
+5-15 hours	5~15시간
+15-40 hours	15~40시간
 40+ hours	40시간 이상
 endless	무한 플레이
 easy-going	가벼운 난이도
@@ -3587,7 +3587,7 @@ Starter pack	스타터 팩
 A few free games to start with, downloaded to this handheld.	바로 시작할 수 있는 무료 게임 몇 가지를 이 기기로 다운로드해요.
 Get the starter pack	스타터 팩 받기
 Grab a few free games and start playing now.	바로 플레이할 수 있는 무료 게임 몇 가지를 받아 보세요.
-Or add your own: Settings › Games › Add games (phone, file sharing).	직접 복사할 수도 있어요: 설정 › 게임 › 게임 추가에서 방법(휴대폰, 파일 공유)을 확인하세요.
+Or bring your own from a phone or computer with Add games.	게임 추가로 휴대폰이나 컴퓨터에서 직접 가져올 수도 있어요.
 Needs Wi-Fi. Connect in Settings › Connections › Wi-Fi first.	Wi-Fi가 필요해요. 먼저 설정 › 연결 › Wi-Fi에서 연결하세요.
 {n} free homebrew games, shared by their creators.	제작자가 공유한 무료 홈브루 게임 {n}개예요.
 Get all games	모든 게임 받기
@@ -4281,7 +4281,7 @@ Look​	보기
 Help & tools	도움말 및 도구
 Shelf, Cabinet, Minimal, Cards or Split, with a live preview.	선반, 진열장, 미니멀, 카드, 분할을 실시간 미리보기로 선택해요.
 Dark, Light, or Automatic by the time of day.	다크, 라이트 또는 시간대별 자동이에요.
-Pick a colour set or a full 80s, 90s or 2000s room. Left/right changes it.	색상이나 80년대, 90년대, 2000년대 방 전체를 골라요. 왼쪽/오른쪽으로 바꿔요.
+Press left or right for colours, Firefly or an 80s, 90s or 2000s room.	왼쪽/오른쪽으로 색상, 반딧불이, 80년대, 90년대, 2000년대 방을 골라요.
 Which systems are on Home. Their games stay either way.	홈에 표시할 시스템이에요. 숨겨도 게임은 그대로 유지돼요.
 Full: selections glide. Reduced: only fades. Off: nothing moves.	전체: 선택이 부드럽게 이동해요. 줄이기: 페이드만 적용돼요. 끄기: 움직임이 없어요.
 Which button confirms, and how the buttons look in the hints.	확인 버튼과 안내에 표시되는 버튼 모양이에요.
@@ -4899,20 +4899,20 @@ The update's core or data file is damaged. Nothing was changed.	업데이트의 
 How your games stand: Shelf, Easy, Split or Cabinet, with a live preview.	게임 배치 방식: 선반, 간편, 분할, 진열장 중 실시간 미리보기로 골라요.
 First-start setup	초기 설정
 Language, Wi-Fi, your games and the look again, step by step. Your games and saves stay.	언어, Wi-Fi, 게임, 보기를 차근차근 다시 설정해요. 게임과 세이브는 그대로 남아요.
-Copy over Wi-Fi from a PC or phone, or use a second SD card. If Windows asks to format the card, click Cancel.	Wi-Fi로 컴퓨터나 휴대폰에서 복사하거나 보조 SD 카드를 쓰세요. Windows가 카드 포맷을 물으면 취소를 누르세요.
-Copy over Wi-Fi from a PC or phone. If you plug the card into a PC and Windows asks to format it, click Cancel.	Wi-Fi로 컴퓨터나 휴대폰에서 복사하세요. 카드를 컴퓨터에 꽂았을 때 Windows가 포맷을 물으면 취소를 누르세요.
+Send them over Wi-Fi from a phone or computer, or use a second SD card. If Windows asks to format this card, click Cancel.	휴대폰이나 컴퓨터에서 Wi-Fi로 보내거나 보조 SD 카드를 쓰세요. Windows가 이 카드의 포맷을 물으면 취소를 누르세요.
+Send them over Wi-Fi from a phone or computer. Using the card in a computer? If Windows asks to format it, click Cancel.	휴대폰이나 컴퓨터에서 Wi-Fi로 보내세요. 카드를 컴퓨터에 꽂았을 때 Windows가 포맷을 물으면 취소를 누르세요.
 Pop the card into a computer and copy games to the Roms folder, one folder per system.	카드를 컴퓨터에 꽂고 Roms 폴더 안에 시스템별 폴더로 게임을 복사하세요.
 Fetches real box art in the background while online. Only the game's title is sent.	온라인 상태에서 백그라운드로 각 게임의 실제 케이스를 찾아요. 게임 이름만 전송돼요.
 Up next: your games, then pick a look.	다음은 게임, 그다음은 마음에 드는 보기예요.
 Up next: time zone, your games, then pick a look.	다음은 시간대, 게임, 그리고 마음에 드는 보기예요.
 Up next: Wi-Fi, your games, then pick a look.	다음은 Wi-Fi, 게임, 그리고 마음에 드는 보기예요.
-For a child: Kids Mode is set up after your games.	아이용: 게임을 추가한 뒤 키즈 모드를 설정해요.
+Kids Mode is set up right after your games.	게임을 추가한 바로 다음에 키즈 모드를 설정해요.
 Not for a child	아이용 아님
 For a child…	아이용…
 Aa  On	Aa  켜짐
 Aa	Aa
 Your games, lined up in their real boxes.	실제 케이스 그대로 선반에 나란히 놓여요.
-Add your games and see them lined up in their real boxes.	게임을 넣으면 실제 케이스 그대로 선반에 나란히 놓여요.
+They'll line up on the shelf in their real boxes.	실제 케이스 그대로 선반에 나란히 놓여요.
 Looking for your games{s}	게임을 찾는 중{s}
 Found 1 game	게임 1개 찾음
 Found {s} games	게임 {s}개 찾음
@@ -5218,9 +5218,9 @@ Invalid Android core package	잘못된 Android 코어 패키지
 Invalid Android core archive	잘못된 Android 코어 아카이브
 Core checksum does not match	코어 체크섬 불일치
 Core source reference does not match	코어 소스 참조 불일치
-Missing PSP system files	PSP 시스템 파일 누락
-Invalid PSP system file	잘못된 PSP 시스템 파일
-PSP system file checksum does not match	PSP 시스템 파일 체크섬 불일치
+Missing system files for this core	이 코어의 시스템 파일 누락
+Invalid system file for this core	이 코어의 시스템 파일이 잘못됨
+System file checksum for this core does not match	이 코어의 시스템 파일 체크섬 불일치
 The Android update list is invalid. Nothing was installed.	Android 업데이트 목록이 올바르지 않아요. 아무것도 설치되지 않았어요.
 Cancel download	다운로드 취소
 Optional systems. Wi-Fi only. You can add them later in Extras.	선택 시스템이에요. Wi-Fi 전용이며 나중에 부가 기능에서 추가할 수 있어요.
@@ -5338,11 +5338,17 @@ Jungle Green	정글 그린
 Jet Black	제트 블랙
 Arctic White	아크틱 화이트
 Flame Red	플레임 레드
+Sega Sports Black	세가 스포츠 블랙
+Cobalt Blue	코발트 블루
 Fire Orange	파이어 오렌지
 Watermelon Red	워터멜론 레드
 Grape Purple	그레이프 퍼플
 Spice Orange	스파이스 오렌지
 Pearl White	펄 화이트
+Aqua Blue	아쿠아 블루
+Cosmo Black	코스모 블랙
+Ceramic White	세라믹 화이트
+Satin Silver	새틴 실버
 View	화면 모드
 Mobile	모바일
 Handheld	핸드헬드
@@ -5442,8 +5448,8 @@ Waiting for a network	네트워크를 기다리는 중
 Other browsers need a code; your Tailscale devices skip it. Pauses while gaming.	다른 브라우저는 코드가 필요하지만, 본인 Tailscale 기기는 코드 없이 접속해요. 게임 실행 중에는 일시정지돼요.
 Every browser needs a code. Pauses while gaming.	본인 브라우저를 포함해 모든 브라우저에 코드가 필요해요. 게임 실행 중에는 일시정지돼요.
 RetroAchievements needs the internet; this handheld has no Wi-Fi.	RetroAchievements에는 인터넷이 필요하지만 이 핸드헬드에는 Wi-Fi가 없어요.
-Or add your own: Settings › Games › Add games.	직접 복사할 수도 있어요. 설정 › 게임 › 게임 추가에서 방법을 확인하세요.
-Or copy your own into ROMs (one folder per system) via USB or file manager. See Settings › Games › Add games.	USB나 파일 관리자로 ROMs 폴더에 시스템별 폴더를 만들어 직접 복사할 수도 있어요. 설정 › 게임 › 게임 추가에 폴더 목록이 있어요.
+Or bring your own: Add games shows how.	직접 가져올 수도 있어요. 방법은 게임 추가에서 볼 수 있어요.
+Or bring your own from any folder on this device with Add games.	게임 추가로 이 기기의 어느 폴더에서든 직접 가져올 수도 있어요.
 No Wi-Fi	Wi-Fi 없음
 No Wi-Fi here: put box art from a scraper on your computer in a covers folder beside the games, named like each game (roms/gba/covers/Game.png).	Wi-Fi가 없어요. 컴퓨터 스크래퍼로 받은 표지를 게임 옆 covers 폴더에 게임 이름과 같게 넣으세요(roms/gba/covers/Game.png).
 This handheld has no Wi-Fi, so file sharing can't copy them. Copy them to the folder above the way you add games (Settings › Games › Add games).	이 핸드헬드에는 Wi-Fi가 없어 파일 공유로 복사할 수 없어요. 게임을 추가할 때와 같은 방법으로 위 폴더에 복사하세요(설정 › 게임 › 게임 추가).
@@ -5623,9 +5629,9 @@ Deleting pictures	이미지 삭제 중
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	내 RomM 서버의 게임을 선반에 올려요. 각 게임은 처음 실행할 때 다운로드돼요.
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	RomM 서버에 연결할 수 없어요. Wi-Fi와 서버가 켜져 있는지 확인하세요.
 That address answers, but not as a RomM server. Check the address.	응답은 있지만 RomM 서버가 아니에요. 주소를 확인하세요.
-RomM doesn't accept this Pocket any more. Pair it again in Settings › System › Advanced › RomM.	RomM이 이 Pocket을 더 이상 허용하지 않아요. 설정 › 시스템 › 고급 › RomM에서 다시 페어링하세요.
+RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	RomM이 이 Pocket을 더 이상 허용하지 않아요. 설정 › 게임 › RomM에서 다시 페어링하세요.
 Your RomM account may not do this. Ask the server's owner for access.	이 RomM 계정에는 권한이 없어요. 서버 관리자에게 접근 권한을 요청하세요.
-RomM doesn't have this game any more. Refresh the list in Settings › System › Advanced › RomM.	RomM에 이 게임이 더 이상 없어요. 설정 › 시스템 › 고급 › RomM에서 목록을 새로고침하세요.
+RomM doesn't have this game any more. Refresh the list in Settings › Games › RomM.	RomM에 이 게임이 더 이상 없어요. 설정 › 게임 › RomM에서 목록을 새로고침하세요.
 This RomM is older than 5.0 and can't pair by QR code. Choose Pair with a code.	이 RomM은 5.0 미만이라 QR 코드로 페어링할 수 없어요. '코드로 페어링'을 선택하세요.
 RomM didn't accept that code. Codes work once and for 5 minutes: make a new one.	RomM이 코드를 거부했어요. 코드는 5분간 한 번만 쓸 수 있으니 새로 만드세요.
 The pairing was declined in RomM.	RomM에서 페어링이 거절됐어요.
@@ -5764,7 +5770,7 @@ Badge {n}	배지 {n}
 Agahnim beaten	Agahnim 격파
 No photos yet. When your save shows a new badge, a boss beaten or a new level, a photo of that moment lands here.	아직 사진이 없어요. 세이브에서 새 배지, 보스 격파, 새 레벨이 확인되면 그 순간의 사진이 여기에 모여요.
 No photos yet. pocket-ui takes them for games whose save it can read, and this one isn't among them yet.	아직 사진이 없어요. pocket-ui가 세이브를 읽을 수 있는 게임에서 자동으로 찍는데, 이 게임은 아직 지원되지 않아요.
-No photos yet. Photos of big moments are off: Settings › Games.	아직 사진이 없어요. 특별한 순간 사진이 꺼져 있어요: 설정 › 게임.
+No photos yet. Photos of big moments are off: Settings › Playing.	아직 사진이 없어요. 특별한 순간 사진이 꺼져 있어요: 설정 › 플레이.
 No photos yet. They come from your saves, and Progress from saves is off: Settings › Look › Cozy extras.	아직 사진이 없어요. 세이브에서 만들어지는데, '세이브 진행도 표시'가 꺼져 있어요: 설정 › 보기 › 여유롭게 부가 기능.
 New	신규
 Also in play	플레이 중에도
@@ -5991,7 +5997,7 @@ Download game ZIP	게임 ZIP 다운로드
 {n} album photos	사진첩 사진 {n}장
 Showing the newest {n} of {n2}.	{n2}개 중 최신 {n}개를 표시해요.
 No album photos yet. Big moments from your saves land here automatically.	아직 사진첩 사진이 없어요. 세이브의 특별한 순간이 여기에 자동으로 담겨요.
-No album photos yet. Photos of big moments is off on the Pocket (Settings › Games › Photos of big moments).	아직 사진첩 사진이 없어요. Pocket에서 '특별한 순간 사진'이 꺼져 있어요 (설정 › 게임 › 특별한 순간 사진).
+No album photos yet. Photos of big moments is off on the Pocket (Settings › Playing › Photos of big moments).	아직 사진첩 사진이 없어요. Pocket에서 '특별한 순간 사진'이 꺼져 있어요 (설정 › 플레이 › 특별한 순간 사진).
 No album photos for this game yet.	이 게임의 사진첩 사진이 아직 없어요.
 No screenshots yet. Press HOME + A during a game to take one.	아직 스크린샷이 없어요. 게임 중 HOME + A를 눌러 찍으세요.
 No screenshots for this game yet. Press HOME + A during a game to take one.	이 게임의 스크린샷이 아직 없어요. 게임 중 HOME + A를 눌러 찍으세요.
@@ -6546,7 +6552,7 @@ Off: your saves stay on this Pocket.	꺼짐: 세이브가 이 Pocket에만 남�
 Saves sync with RomM after you play. Switch it off above anytime.	플레이 후 세이브가 RomM과 동기화돼요. 위에서 언제든 끌 수 있어요.
 1 save will go to RomM with the next sync.	다음 동기화 때 세이브 1개를 RomM에 보내요.
 {n} saves will go to RomM with the next sync.	다음 동기화 때 세이브 {n}개를 RomM에 보내요.
-Can't sync saves · Pair again in Settings › System › Advanced › RomM	세이브를 동기화할 수 없어요 · 설정 › 시스템 › 고급 › RomM에서 다시 페어링하세요
+Can't sync saves · Pair again in Settings › Games › RomM	세이브를 동기화할 수 없어요 · 설정 › 게임 › RomM에서 다시 페어링하세요
 Couldn't reach RomM · playing this Pocket's save	RomM에 연결할 수 없어요 · 이 Pocket의 세이브로 플레이해요
 Couldn't reach RomM · {s} goes up with the next sync	RomM에 연결할 수 없어요 · {s}은(는) 다음 동기화 때 올려요
 {s} couldn't sync · your save here stays as it is	{s} 동기화 실패 · 여기 있는 세이브는 그대로예요
@@ -6697,7 +6703,7 @@ In the Cabinet look, press Up on the top shelf to search.	진열장 모습에서
 Home: Up on the top shelf	홈: 맨 위 선반에서 위
 Aa  Large	Aa  크게
 Bigger menus and game info, on every page.	더 큰 메뉴와 게임 정보, 모든 페이지에서.
-Bigger menus and game info. L2 on every page.	더 큰 메뉴와 게임 정보. 어느 페이지에서나 L2.
+Bigger menus and game info. L2 switches it during setup.	더 큰 메뉴와 게임 정보. 설정 중에는 L2로 바꿀 수 있어요.
 Change it later in {t}.	나중에 {t}에서 바꿀 수 있어요.
 Preview: {t}	미리 보기: {t}
 Two more choices	선택 두 가지 더
@@ -6714,7 +6720,7 @@ Game Boy Advance runs lighter	게임보이 어드밴스가 더 가벼워졌어�
 Lighter than mGBA, with the same picture and in-game saves.	mGBA보다 가볍고, 화면과 게임 내 세이브는 그대로예요.
 Settings › Look › Text size	설정 › 보기 › 글자 크기
 Settings › Look › Layout › Cabinet	설정 › 보기 › 레이아웃 › 진열장
-Settings › Games › Emulators › Game Boy Advance	설정 › 게임 › 에뮬레이터 › Game Boy Advance
+Settings › Playing › Emulators › Game Boy Advance	설정 › 플레이 › 에뮬레이터 › Game Boy Advance
 Old computer games start on disk	옛날 컴퓨터는 플로피로 시작해요
 Disks slide into the drive, ZX Spectrum tapes into the deck.	플로피는 드라이브로, ZX Spectrum 테이프는 데크로 들어가요.
 Settings › Look › Game start animation	설정 › 보기 › 게임 시작 애니메이션
@@ -6726,16 +6732,16 @@ Could not save: is the storage full?	저장하지 못했습니다: 저장 공간
 Stays in its folder. Storage brings it back	폴더에 그대로 있어요. 저장 공간에서 다시 표시할 수 있어요
 # --- Settings 0.9: System › Advanced and Quick settings Night light
 Advanced	고급
-Overlays, hardware tools and extra options.	오버레이, 하드웨어 도구 및 추가 옵션.
-Boot screens, shelf space, RomM and background running.	부팅 화면, 선반 공간, RomM 및 백그라운드 실행.
+Overlays, performance, boot screens and extra tools.	오버레이, 성능, 부팅 화면 및 추가 도구.
+Console boot screens and background running.	콘솔 부팅 화면 및 백그라운드 실행.
 Off: normal screen colours. Press A or Left/Right for On or Scheduled.	꺼짐: 기본 화면 색상. A 또는 좌/우로 켜짐·예약 전환.
 On: warmer, low-blue tint in menus and games. Strength: Settings › Screen & sound › Night light.	켜짐: 메뉴와 게임에서 따뜻한 저블루라이트 화면. 강도: 설정 › 화면 및 소리 › 야간 모드.
 Scheduled: warmer colours each evening. Hours and strength: Settings › Screen & sound › Night light.	예약: 매일 저녁 자동으로 따뜻한 화면. 시간과 강도: 설정 › 화면 및 소리 › 야간 모드.
 Full​	전체
 On: warmer, low-blue tint in menus and pocket-core games. Strength: Settings › Screen & sound › Night light.	켜짐: 메뉴와 pocket-core 게임에서 따뜻한 저블루라이트 화면. 강도: 설정 › 화면 및 소리 › 야간 모드.
 Couldn't save Night light.	야간 모드를 저장하지 못했습니다.
-Boot screens, shelf space and RomM.	부팅 화면, 선반 공간 및 RomM.
-Screen colour, controllers, boot screens, shelf space and RomM.	화면 색감, 컨트롤러, 부팅 화면, 선반 공간 및 RomM.
+Console boot screens.	콘솔 부팅 화면.
+Screen colour, boot screens and zoom in the pause menu.	화면 색감, 부팅 화면 및 일시정지 메뉴 확대.
 Sleep is off for testing.	테스트를 위해 절전이 꺼져 있습니다.
 Your year on pocket-ui	pocket-ui에서 보낸 한 해
 Your year in review, card by card, in Curator.	카드 한 장씩 보는 한 해 돌아보기. Curator에서.
@@ -6807,7 +6813,7 @@ Last restart {s}: {t} on {s2} (version {s3}). Share this code when you report a 
 pocket-ui stopped unexpectedly	pocket-ui가 예기치 않게 종료됨
 the device shut down unexpectedly	기기가 예기치 않게 꺼짐
 a game stopped unexpectedly	게임이 예기치 않게 종료됨
-Previewing. Confirm to keep, or restore.	미리 보기 중입니다. 확인으로 적용하거나 복원합니다.
+Just a preview. Keep it, or switch back.	미리 보기예요. 그대로 쓰거나 이전 언어로 돌아가세요.
 Your 4 buttons	기본 버튼 4개
 Everything you need to play and get around.	게임하고 둘러보는 데 필요한 전부입니다.
 Open, pick, or start a game.	열기, 선택, 게임 시작.
@@ -7061,3 +7067,236 @@ A bright matte LCD micro-texture with a fine pixel grid that keeps full brightne
 Bright Trinitron CRT look with adaptive scanlines, fine RGB grille and crisp glow.	밝기에 반응하는 스캔라인, 미세한 RGB 애퍼처 그릴, 또렷한 발광이 어우러진 밝은 Trinitron CRT 화면이에요.
 Bright flat CRT with adaptive scanlines, fine RGB aperture grille and subtle phosphor glow.	적응형 스캔라인, 미세한 RGB 애퍼처 그릴, 은은한 형광체 번짐이 있는 밝은 평면 CRT예요.
 A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertical RGB aperture grille and a subtle horizontal phosphor glow, mixed in linear light. It looks like a studio CRT monitor, not like the console's own pixels.	밝기에 따라 변하는 스캔라인, 미세한 세로 RGB 애퍼처 그릴, 은은한 가로 형광체 발광을 선형 광원으로 혼합한 평면 Sony Trinitron CRT 화면이에요. 콘솔 원본 픽셀이 아닌 스튜디오 CRT 모니터처럼 보여요.
+PC Engine CD needs a BIOS. Put syscard3.pce in a selected folder, then run Game check.	PC Engine CD에는 BIOS가 필요해요. 선택한 폴더에 syscard3.pce를 넣고 게임 점검을 실행하세요.
+PC Engine CD needs a BIOS: put syscard3.pce in ROMs/bios.	PC Engine CD에는 BIOS가 필요해요: syscard3.pce를 ROMs/bios에 넣으세요.
+PC Engine CD needs a BIOS: put syscard3.pce in a folder named bios beside your games.	PC Engine CD에는 BIOS가 필요해요: syscard3.pce를 게임 옆의 bios 폴더에 넣으세요.
+Famicom Disk System needs a BIOS. Put disksys.rom in a selected folder, then run Game check.	Famicom Disk System에는 BIOS가 필요해요. 선택한 폴더에 disksys.rom을 넣고 게임 점검을 실행하세요.
+Famicom Disk System needs a BIOS: put disksys.rom in ROMs/bios.	Famicom Disk System에는 BIOS가 필요해요: disksys.rom을 ROMs/bios에 넣으세요.
+Famicom Disk System needs a BIOS: put disksys.rom in a folder named bios beside your games.	Famicom Disk System에는 BIOS가 필요해요: disksys.rom을 게임 옆의 bios 폴더에 넣으세요.
+Play on	플레이 화면
+Top screen	위 화면
+Which display plays this game on a dual-screen handheld.	듀얼 스크린 휴대기기에서 이 게임을 표시할 화면을 선택합니다.
+Which display plays this console's games on a dual-screen handheld.	듀얼 스크린 휴대기기에서 이 콘솔의 게임을 표시할 화면을 선택합니다.
+Which display this game plays on (dual-screen handhelds).\nTop screen: the upper display (default).\nLower screen: plays on the lower display. Applies on next launch.	이 게임을 표시할 화면(듀얼 스크린 휴대기기).\n위 화면: 상단 디스플레이(기본값).\n아래 화면: 하단 디스플레이에서 플레이합니다. 다음 실행 시 적용됩니다.
+Plays on the upper display. Takes effect the next time the game starts.	위 화면에서 플레이합니다. 다음에 게임을 시작할 때 적용됩니다.
+Plays on the lower display. Takes effect the next time the game starts.	아래 화면에서 플레이합니다. 다음에 게임을 시작할 때 적용됩니다.
+
+# --- Per-game achievements browser & dual-screen trophy panel
+Below the shelf: the game's console and cartridge, its achievements, or off. DS games use both screens.	선반 아래에 게임 콘솔과 카트리지, 도전 과제 또는 끄기를 표시합니다. DS 게임은 두 화면을 모두 사용합니다.
+{n} more · Offline, showing cached list	{n}개 더 있음 · 오프라인, 캐시된 목록
+{n} more achievements · Open game card to browse all	도전 과제 {n}개 더 있음 · 게임 카드에서 전체 보기
+Open game card to browse all achievements	게임 카드를 열어 모든 도전 과제 보기
+1 pt	1점
+{n} pts	{n}점
+{n} of 1 achievement · {m}% · {k} of {n2} pts	도전 과제 1개 중 {n}개 · {m}% · {k}/{n2}점
+{n} of {m} achievements · {k}% · {n2} of {m2} pts	도전 과제 {m}개 중 {n}개 · {k}% · {n2}/{m2}점
+Mastered · {n} of {m} achievements	마스터 · 도전 과제 {m}개 중 {n}개
+Browse this game's achievements	이 게임의 도전 과제 보기
+Sign in under Settings to track achievements	설정에서 로그인하여 도전 과제 추적
+Filter	필터
+Locked	잠김
+Offline, showing cached list	오프라인, 캐시된 목록 표시 중
+Mastered (Hardcore)	마스터 (하드코어)
+Mastered	마스터
+Sign in under Settings › Playing › RetroAchievements to browse and unlock achievements for your games.	설정 › 플레이 › RetroAchievements에서 로그인하여 게임의 도전 과제를 확인하고 달성하세요.
+Loading achievements…	도전 과제 불러오는 중…
+Fetching this game's achievement list from RetroAchievements.	RetroAchievements에서 이 게임의 도전 과제 목록을 가져오는 중입니다.
+No achievements for this game	이 게임의 도전 과제 없음
+RetroAchievements has no achievement set for this version of the game.	RetroAchievements에 이 버전의 도전 과제 세트가 없습니다.
+Couldn't reach RetroAchievements and no cached list is saved yet. Connect to Wi-Fi and press Y to refresh.	RetroAchievements에 연결할 수 없고 저장된 목록도 없습니다. Wi-Fi에 연결한 뒤 Y를 눌러 새로고침하세요.
+Every achievement of this game is unlocked.	이 게임의 모든 도전 과제를 달성했습니다.
+No unlocked achievements yet.	아직 달성한 도전 과제가 없습니다.
+No achievements for this game.	이 게임의 도전 과제가 없습니다.
+Next to unlock	다음 달성 목표
+Unlocked achievements	달성한 도전 과제
+OLED Black	OLED 블랙
+True black for OLED screens, with warm ivory ink.	OLED 화면을 위한 순수 블랙과 따뜻한 아이보리 글씨.
+Multi-disc games	멀티디스크 게임
+Organize multi-disc games	멀티디스크 게임 정리
+Group loose multi-disc games into .m3u playlists so each shows once on the shelf.	흩어진 멀티디스크 게임을 .m3u 목록으로 묶어 선반에 하나씩만 표시합니다.
+Looking for multi-disc games{s}	멀티디스크 게임 찾는 중{s}
+Creating .m3u playlists{s}	.m3u 목록 만드는 중{s}
+Could not scan ROM folders	ROM 폴더를 스캔할 수 없습니다
+{n} could not be written.	{n}개를 저장하지 못했습니다.
+Multi-disc games organized	멀티디스크 게임 정리 완료
+Folders are read-only	폴더가 읽기 전용입니다
+Allow All files access in Android settings so pocket-ui can create .m3u playlists next to your discs.	Android 설정에서 모든 파일 접근을 허용하면 pocket-ui가 디스크 옆에 .m3u 목록을 만들 수 있습니다.
+All multi-disc games are organized	모든 멀티디스크 게임이 정리되었습니다
+No loose multi-disc sets were found. Games with an existing .m3u playlist are already grouped.	정리되지 않은 멀티디스크 세트가 없습니다. 이미 .m3u 목록이 있는 게임은 묶여 있습니다.
+Create .m3u	.m3u 만들기
+Your disc files stay where they are. Read-only folders were skipped.	디스크 파일은 그대로 유지됩니다. 읽기 전용 폴더는 건너뛰었습니다.
+Your disc files stay where they are. Existing .m3u playlists are untouched.	디스크 파일은 그대로 유지됩니다. 기존 .m3u 목록은 건드리지 않습니다.
+Not every disc of this set is here.	이 세트의 디스크가 모두 있지 않습니다.
+A disc of this set is missing a track file.	이 세트의 디스크에 트랙 파일이 없습니다.
+A file name of this set can't go into a playlist.	이 세트의 파일 이름은 재생 목록에 넣을 수 없습니다.
+More than one disc has its own saves, so the discs stay apart.	여러 디스크에 각자 저장 데이터가 있어 따로 둡니다.
+A later disc has its own saves, so the discs stay apart.	뒤쪽 디스크에 저장 데이터가 있어 따로 둡니다.
+Another game or its saves already use this name.	다른 게임이나 그 저장 데이터가 이미 이 이름을 씁니다.
+This folder holds other games too, so its discs stay apart.	이 폴더에 다른 게임도 있어 디스크를 따로 둡니다.
+Some sets were left as they are	일부 세트는 그대로 두었습니다
+1 more set was left as it is.	1개 세트를 더 그대로 두었습니다.
+{n} more sets were left as they are.	{n}개 세트를 더 그대로 두었습니다.
+This is a PC Engine CD game. It starts from a folder named pcenginecd.	PC 엔진 CD 게임입니다. pcenginecd라는 폴더에서 시작됩니다.
+Move it with its tracks into a pcenginecd folder, then run Game check again.	트랙과 함께 pcenginecd 폴더로 옮긴 뒤 게임 점검을 다시 실행하세요.
+Found 1 multi-disc game in 1 system.	1개 시스템에서 멀티디스크 게임 1개를 찾았습니다.
+Found {n} multi-disc games in 1 system.	1개 시스템에서 멀티디스크 게임 {n}개를 찾았습니다.
+Found {n} multi-disc games across {m} systems.	{m}개 시스템에서 멀티디스크 게임 {n}개를 찾았습니다.
+No playlists were created.	생성된 목록이 없습니다.
+Created 1 playlist in 1 system. Refreshing your shelf.	1개 시스템에 목록 1개를 만들었습니다. 선반을 새로 고칩니다.
+Created {n} playlists in 1 system. Refreshing your shelf.	1개 시스템에 목록 {n}개를 만들었습니다. 선반을 새로 고칩니다.
+Created {n} playlists across {m} systems. Refreshing your shelf.	{m}개 시스템에 목록 {n}개를 만들었습니다. 선반을 새로 고칩니다.
+{s} · {n} discs	{s} · 디스크 {n}장
+Basic White	베이직 화이트
+Couldn't save the screen choice.	화면 선택을 저장할 수 없습니다.
+Desk charge mode	데스크 충전 모드
+While charging idle on the shelf, shows a dark desk clock with battery and your last game.	충전 중 대기할 때 어두운 탁상 시계, 배터리, 마지막 게임을 표시합니다.
+BATTERY · {s}%	배터리 · {s}%
+BATTERY	배터리
+USB-C · Full	USB-C · 완충
+USB-C · Charging	USB-C · 충전 중
+READY TO CONTINUE	이어하기 준비됨
+FULL · 100%	완충 · 100%
+CHARGING · {s}%	충전 중 · {s}%
+CHARGING	충전 중
+DESK MODE	데스크 모드
+Press any button to return	아무 버튼이나 눌러 돌아가기
+Starting Bluetooth	Bluetooth 시작 중
+Waiting for the Bluetooth adapter to get ready. This can take a few seconds after reboot.	Bluetooth 어댑터가 준비되기를 기다리는 중입니다. 재부팅 후 몇 초 걸릴 수 있습니다.
+Select + Start	Select + Start
+Opens the pause menu in games and Quick settings on Home. Select + Start works on controllers without a Home button.	게임에서는 일시정지 메뉴를, 홈에서는 빠른 설정을 엽니다. Select + Start는 홈 버튼이 없는 컨트롤러에서 작동합니다.
+Waiting for Bluetooth adapter	Bluetooth 어댑터 대기 중
+The Bluetooth chip is still starting up. This can take a few minutes after reboot on some handhelds. This screen updates by itself when it is ready.	Bluetooth 칩이 아직 시작 중입니다. 일부 핸드헬드에서는 재부팅 후 몇 분 걸릴 수 있습니다. 준비되면 이 화면이 자동으로 새로고침됩니다.
+Bluetooth is not ready	블루투스가 준비되지 않았습니다
+It did not get ready within 3 minutes. Select Search for devices to try again, or switch Bluetooth off and on.	3분 안에 준비되지 않았습니다. 기기 검색을 선택해 다시 시도하거나 블루투스를 껐다가 켜세요.
+{s} is not shown: {s2} MB, covers can be up to 1 MB.	{s}은(는) 표시되지 않아요: {s2} MB예요. 표지는 1 MB까지 돼요.
+Save it under 1 MB, as JPEG for example.	1 MB 미만으로 저장하세요. 예를 들어 JPEG로요.
+{s} is not shown: {n} x {n2} pixels ({s2} MP), this device reads up to {s3} MP.	{s}은(는) 표시되지 않아요: {n} x {n2} 픽셀({s2} MP)이에요. 이 기기는 {s3} MP까지 읽어요.
+Resize it to {n} x {n2} pixels or smaller.	{n} x {n2} 픽셀 이하로 줄이세요.
+{s} is not shown: it can't be read.	{s}은(는) 표시되지 않아요: 읽을 수 없어요.
+Save it again as PNG or JPEG.	PNG나 JPEG로 다시 저장하세요.
+Screen layout is on {s}: tap to swap the screens, hold to show the next layout.	화면 레이아웃은 {s}에 있어요: 짧게 누르면 화면을 바꾸고, 길게 누르면 다음 레이아웃이에요.
+Screen layout has no button: {s} shows the next layout.	화면 레이아웃에 버튼이 없어요: {s}로 다음 레이아웃을 봐요.
+Screen layout has no button.	화면 레이아웃에 버튼이 없어요.
+Give a button Screen layout to swap the screens with a tap.	짧게 눌러 화면을 바꾸려면 버튼에 화면 레이아웃을 지정하세요.
+It shows the next Nintendo DS layout.	다음 Nintendo DS 레이아웃을 보여줘요.
+Couldn't reach RetroAchievements. Check this device's internet connection in Android's settings. Unlocks are kept and sent at the next online start.	RetroAchievements에 연결하지 못했어요. Android 설정에서 이 기기의 인터넷 연결을 확인하세요. 업적은 보관되었다가 다음에 온라인으로 시작할 때 전송돼요.
+Couldn't reach RetroAchievements. Check Wi-Fi under Settings › Connections › Wi-Fi. Unlocks are kept and sent at the next online start.	RetroAchievements에 연결하지 못했어요. 설정 › 연결 › Wi-Fi에서 Wi-Fi를 확인하세요. 업적은 보관되었다가 다음에 온라인으로 시작할 때 전송돼요.
+Can't reach RetroAchievements	RetroAchievements 연결 불가
+RetroAchievements didn't accept your sign-in any more. Sign in again under Settings › Playing › RetroAchievements.	RetroAchievements가 더 이상 로그인을 받아 주지 않아요. 설정 › 플레이 › RetroAchievements에서 다시 로그인하세요.
+Can't read the game	게임을 읽을 수 없음
+pocket-ui couldn't read this game's file to identify it. Check that the file is complete, then start the game again.	pocket-ui가 이 게임 파일을 읽지 못해 게임을 확인할 수 없었어요. 파일이 완전한지 확인한 뒤 게임을 다시 시작하세요.
+Can't identify this disc	이 디스크를 확인할 수 없음
+Connect this device to the internet in Android's settings first, then sign in.	먼저 Android 설정에서 이 기기를 인터넷에 연결한 뒤 로그인하세요.
+Disc {n} didn't go in, disc {m} is still in. A tries again.	디스크 {n}을(를) 넣지 못했어요. 디스크 {m}이(가) 그대로 있어요. A로 다시 시도해요.
+Disc {n} didn't go in. A tries again.	디스크 {n}을(를) 넣지 못했어요. A로 다시 시도해요.
+This game's saved way can't play here in this version. Choose another one under Runs on.	이 게임에 저장된 실행 방식은 이 버전에서 여기서 쓸 수 없어요. 실행 방식에서 다른 것을 고르세요.
+pocket-ui's own player can't play this system in this version. Press Left to choose {s} or the default, then Save changes.	이 버전의 pocket-ui 자체 플레이어는 이 시스템을 실행할 수 없어요. 왼쪽을 눌러 {s} 또는 기본값을 고른 뒤 변경 사항 저장을 누르세요.
+pocket-ui's own player can't play this system in this version, and no emulator app on this device plays it. Install one, then choose it here.	이 버전의 pocket-ui 자체 플레이어는 이 시스템을 실행할 수 없고, 이 기기의 에뮬레이터 앱도 지원하지 않아요. 앱을 설치한 뒤 여기서 고르세요.
+Your game on the table below	아래 테이블 위의 내 게임
+The lower screen shows the selected game on a table with its console and box. It plays on the upper screen.	아래 화면에 고른 게임이 본체와 상자와 함께 테이블 위에 보여요. 플레이는 위 화면에서 해요.
+Achievements on the game card	게임 카드의 업적
+Press X on a game and choose Achievements to browse its whole list, also before you play.	게임에서 X를 누르고 업적을 고르면, 플레이하기 전에도 전체 목록을 볼 수 있어요.
+Game card (X) › Achievements	게임 카드 (X) › 업적
+Shows the selected game's achievements.	선택한 게임의 도전 과제를 표시합니다.
+Blow into mic	마이크에 불기
+Hold to blow into the DS microphone.	길게 눌러 DS 마이크에 바람을 붑니다.
+Files saved: {n}	저장한 파일: {n}개
+Save here	여기에 저장
+Load · {n}	불러오기 · {n}
+Overwrite	덮어쓰기
+Load slot {n}?	슬롯 {n}을 불러올까요?
+Saved {t}. Replaces your current progress.	{t} 저장됨. 현재 진행 상태를 덮어씁니다.
+Replaces your current progress.	현재 진행 상태를 덮어씁니다.
+Replaces the save in slot {n}.	슬롯 {n}의 저장을 덮어씁니다.
+Slots changed. Check again.	슬롯이 바뀌었어요. 다시 확인해 주세요.
+Screens swapped	화면이 바뀌었어요
+Swap top and bottom displays.	위쪽과 아래쪽 화면을 바꿔요.
+Swap top and bottom displays. Also tap {s} in play.	위쪽과 아래쪽 화면을 바꿔요. 게임 중 {s}을 짧게 눌러도 돼요.
+Swap top and bottom displays. Also press {s} in play.	위쪽과 아래쪽 화면을 바꿔요. 게임 중 {s}을 눌러도 돼요.
+Screen layout is on {s}: tap to swap the two displays, or use Swap screens in the pause menu.	화면 레이아웃은 {s}에 있어요: 짧게 누르면 두 화면을 바꾸고, 일시정지 메뉴의 화면 바꾸기도 쓸 수 있어요.
+Screen layout has no button. Use Swap screens in the pause menu, or assign Screen layout to a button.	화면 레이아웃에 버튼이 없어요. 일시정지 메뉴에서 화면 바꾸기를 쓰거나 버튼에 지정해 주세요.
+Press {s} to swap the two displays, or use Swap screens in the pause menu.	{s}을 눌러 두 화면을 바꾸거나 일시정지 메뉴의 화면 바꾸기를 쓰세요.
+Use Swap screens in the pause menu to swap the two displays.	일시정지 메뉴의 화면 바꾸기로 두 화면을 바꿀 수 있어요.
+Tap to swap the two displays.	짧게 누르면 두 화면을 바꿔요.
+Press to swap the two displays.	누르면 두 화면을 바꿔요.
+{s} is off while screens are split.	화면이 나뉘어 있을 때는 {s}이 꺼져 있어요.
+Open Settings. Press X there for Shortcuts.	설정을 엽니다. 거기서 X를 누르면 단축키가 열립니다.
+Fast-forward (R2) and hold to rewind (L2) in a game.	게임에서 빨리감기(R2)와 길게 눌러 되감기(L2).
+Fast-forward (R2) and hold to rewind (L2) in the built-in player.	내장 플레이어에서 빨리감기(R2)와 길게 눌러 되감기(L2).
+Game card and details.	게임 카드와 상세 정보.
+Stays in its folder. Hidden games brings it back	폴더에 그대로 있어요. 숨긴 게임에서 다시 표시할 수 있어요
+Hidden: {s}. Settings › Games › Hidden games brings it back.	숨김: {s}. 설정 › 게임 › 숨긴 게임에서 다시 표시할 수 있어요.
+Hidden. Settings › Games › Hidden games brings it back.	숨겨졌어요. 설정 › 게임 › 숨긴 게임에서 되돌릴 수 있어요.
+Hold BACK + L2	BACK + L2 길게 누르기
+Rewind is off. Switch it on under Options › Speed & rumble.	되감기가 꺼져 있어요. 옵션 › 속도 및 진동에서 켜세요.
+Hardcore: save states and rewind are off.	하드코어: 세이브 스테이트와 되감기가 꺼져 있어요.
+Game options	게임 옵션
+Artwork & match	이미지 및 게임 정보
+Look up artwork again	이미지 다시 검색
+ROM patch	ROM 패치
+Reset game options	게임 옵션 초기화
+Game options · {s}	게임 옵션 · {s}
+Firefly	반딧불이
+Cherry wood and a cabin by the lake.	벚나무 선반과 호숫가 오두막.
+Try the lakeside cabin in one of 11 themes shared by Retro and Barlow.	호숫가 오두막 등 11가지 테마를 Retro와 Barlow에서 모두 써 보세요.
+Turn it on in Cozy extras to see a clock while charging.	여유롭게 부가 기능에서 켜면 충전 중에 시계가 표시됩니다.
+See 60 redrawn consoles and new PC-98 artwork.	새로 그린 콘솔 60종과 PC-98 그림을 만나 보세요.
+See 60 redrawn consoles on your shelf.	선반에서 새로 그린 콘솔 60종을 만나 보세요.
+On the game card, press START to pick an emulator or Y to set your status.	게임 카드에서 START로 에뮬레이터를, Y로 진행 상태를 선택하세요.
+Group all discs into one game under Help & tools.	도움말 및 도구에서 여러 디스크를 게임 하나로 묶으세요.
+Hold L3 to blow into the Nintendo DS microphone.	L3를 길게 눌러 닌텐도 DS 마이크에 바람을 불어넣으세요.
+Keep Web companion open to see upload progress and speed in MB/s.	웹 컴패니언을 열어 두면 업로드 진행률과 속도(MB/s)가 표시됩니다.
+Play 32X, PC Engine CD and Famicom Disk System games in the app.	앱에서 32X, PC Engine CD, 패미컴 디스크 시스템 게임을 즐기세요.
+Check the slot number before you confirm a load or overwrite.	불러오거나 덮어쓰기 전에 슬롯 번호를 확인하세요.
+Game details	게임 세부 정보
+3D Box	3D 케이스
+Play & options	플레이 및 설정
+Manual & media	설명서 및 미디어
+Remove from Favourites	즐겨찾기에서 제거
+Companion	반려동물
+Cat	고양이
+Jack Russell	잭 러셀
+Maltese	말티즈
+Choose a pet for the Firefly shelves and the desk.	반딧불이 선반과 책상에서 함께할 반려동물을 고르세요.
+Turn on Decorations to see your pet.	반려동물을 보려면 장식을 켜세요.
+RomM's save channel is in Hardcore mode	RomM 저장 채널이 하드코어 모드입니다
+RomM's current save snapshot has no battery save	현재 RomM 저장 스냅샷에 게임 내 저장 파일이 없습니다
+RomM's current save snapshot has an invalid save id	현재 RomM 저장 스냅샷의 저장 ID가 올바르지 않습니다
+RomM's current save file is missing on the server	현재 저장 파일이 RomM 서버에 없습니다
+RomM's current save is empty	현재 RomM 저장 파일이 비어 있습니다
+RomM's current save uses a format this Pocket can't install directly	현재 RomM 저장 파일은 이 Pocket에 직접 설치할 수 없는 형식입니다
+No pet on your shelves or the desk. Your other decorations stay.	선반과 책상에 반려동물이 없어요. 다른 장식은 그대로예요.
+Room companion	방의 반려동물
+a pet on your shelves and desk	선반과 책상의 반려동물
+Pick a pet for your Firefly shelves and desk, or none at all.	반딧불이 선반과 책상에서 함께할 반려동물을 고르거나 없앨 수 있어요.
+Firefly theme	반딧불이 꾸미기
+a lakeside cabin theme	호숫가 오두막 꾸미기
+Cherry wood shelves by a lake full of fireflies, in Retro and Barlow.	반딧불이 가득한 호숫가의 체리목 선반, Retro와 Barlow 모두에서.
+Keep current	지금 그대로
+a calm clock while charging	충전 중 차분한 시계
+A calm bedside clock while your handheld charges.	기기를 충전하는 동안 차분한 머리맡 시계가 돼요.
+Game Details & 3D Box	게임 세부 정보와 3D 케이스
+Press X for five clean cards, or SELECT or tap the box to spin it in 3D.	X를 누르면 깔끔한 카드 5장, SELECT를 누르거나 케이스를 탭하면 3D로 돌려 볼 수 있어요.
+Game card (X)	게임 카드 (X)
+60 pixel-art consoles & 9 new colours	픽셀 아트 콘솔 60종과 새 색상 9가지
+Unified pixel-art consoles, polished launch animations and nine new colour variants.	통일된 픽셀 아트 콘솔, 다듬은 실행 애니메이션, 새 색상 9가지.
+RomM 5.5.2 save sync	RomM 5.5.2 세이브 동기화
+Native save channels and conflict-safe snapshots under Saves.	세이브에서 기본 세이브 채널과 충돌에 안전한 스냅숏을 써요.
+Game card › Saves › Sync saves	게임 카드 › 세이브 › 세이브 동기화
+Dual-screen console table	듀얼 스크린 콘솔 테이블
+Every console and handheld now uses its animated rig on the lower screen.	이제 모든 콘솔과 휴대용 기기가 아래 화면에서 움직이는 모습으로 나와요.
+Browse a game's full achievement list under Info, even before playing.	정보에서 게임을 하기 전에도 전체 업적 목록을 볼 수 있어요.
+Game card (X) › Info › Achievements	게임 카드 (X) › 정보 › 업적
+Organize multi-disc games & DS mic	멀티디스크 게임 정리와 DS 마이크
+Group multi-disc games under Help & tools, and hold L3 to blow into the DS mic.	도움말 및 도구에서 멀티디스크 게임을 묶고, L3를 길게 눌러 DS 마이크에 불어요.
+No pet. Your plants, lamps and candles stay.	반려동물 없음. 화분, 램프, 촛불은 그대로예요.
+A tabby cat naps on your Firefly shelves and desk.	줄무늬 고양이가 반딧불이 선반과 책상에서 낮잠을 자요.
+A Jack Russell naps on your Firefly shelves and desk.	잭 러셀이 반딧불이 선반과 책상에서 낮잠을 자요.
+A Maltese naps on your Firefly shelves and desk.	말티즈가 반딧불이 선반과 책상에서 낮잠을 자요.
+Your theme stays as it is.	꾸미기는 그대로예요.
+Cherry wood shelves by a lake full of fireflies.	반딧불이 가득한 호숫가의 체리목 선반.
+Your shelf stays as it is while charging.	충전 중에도 선반은 그대로예요.
+Settings › Look › Cozy extras › Companion	설정 › 보기 › 여유롭게 부가 기능 › 반려동물
+Settings › Look › Cozy extras › Desk charge mode	설정 › 보기 › 여유롭게 부가 기능 › 데스크 충전 모드
+Settings › Help & tools › Organize multi-disc games	설정 › 도움말 및 도구 › 멀티디스크 게임 정리
+Settings › Screen & sound › Lower screen	설정 › 화면 및 소리 › 아래 화면

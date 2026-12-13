@@ -1936,7 +1936,7 @@ mod tests {
     #[test]
     fn a_focused_manual_link_stays_readable_in_every_appearance_and_retro_palette() {
         let schemes: Vec<_> = crate::palette::Colours::ALL.iter().map(|c| c.scheme())
-            .chain([&crate::retro::COCOA, &crate::retro::PEA]).collect();
+            .chain(crate::palette::Colours::ALL.iter().map(|&c| crate::retro::scheme(c))).collect();
         for scheme in schemes {
             for p in [&scheme.dark, &scheme.light] {
                 let ink = p.pick(0xf2efe8, 0x1a1916);

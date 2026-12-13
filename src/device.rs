@@ -725,8 +725,8 @@ pub fn set_android_second_display(found: bool) {
 /// EmulationStation's gamelists, the backup to the card and the button test (it reads Linux's input devices).
 pub const ANDROID_HIDES: &[&str] = &["leds", "haptics", "sync", "tailscale", "tools", "perf_fan", "radios", "time", "sleep",
     // Updates stays (since 0.5.0-android.9): its look and install are Android's own list and installer (`app_update_hint`).
-    // Storage stays (0.8.3) with Hidden games only (`storage_page::ANDROID_ROWS`).
-    "web", "pc_streaming", "night_light", "screen_colour", "battery", "gamelist", "backup", "test_buttons",
+    // Storage (SD-card sizes and clean-ups) stays on Linux; Android exposes Hidden games directly under Settings › Games.
+    "storage", "web", "pc_streaming", "night_light", "screen_colour", "battery", "gamelist", "backup", "test_buttons",
     // Report a problem stays (0.8.3): Android's handheld view shares or copies the report as the Mobile view does (`app_report`).
     // What only pocket-core's pause menu and overlay have: the Android player's menu has Zoom always, one Save & quit, its own
     // Over the game (Off/FPS, Options in the game, kept with its picture choices: no default here), no Pixel Path line and no run-ahead.
@@ -788,8 +788,8 @@ pub fn hides_in(key: &str, sticks: bool, nextui_owned: bool, android: bool) -> b
         return true;
     }
     // System → Home app, System → Android extras, System → Save backup, System → Run in
-    // background and Games → Ports & apps are Android's alone.
-    if key == "android_games" || key == "android_home" || key == "android_extras" || key == "android_saves" || key == "android_background" || key == "android_licences" {
+    // background, Games → Hidden games and Games → Ports & apps are Android's alone.
+    if key == "android_games" || key == "android_hidden_games" || key == "android_home" || key == "android_extras" || key == "android_saves" || key == "android_background" || key == "android_licences" {
         return !android;
     }
     // Settings → System → Back to EmulationStation is dArkOS's alone (src/darkos.rs).

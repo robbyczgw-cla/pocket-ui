@@ -238,7 +238,7 @@ for w in $WITH; do
     if [ ! -s "$f" ] || ! grep -q '^steps=' "$f"; then echo "pre-release: $st RED (its part $f never arrived)"; RED="$RED $st"; DONE="$DONE $st:red"
     elif [ "$(rv "$f" kind)" != pre-release-part ] || [ "$(rv "$f" commit)" != "$COMMIT" ] || [ "$(rv "$f" tree)" != "$TREEH" ]; then
         echo "pre-release: $st RED (its part $f is not a part of commit $(printf %.12s "$COMMIT") tree $(printf %.12s "$TREEH"))"; RED="$RED $st"; DONE="$DONE $st:red"
-    elif [ "$ps" != ok ] && [ "$ps" != warn ] && [ "$ps" != skipped ]; then
+    elif [ "$(rv "$f" result)" != ok ] || { [ "$ps" != ok ] && { [ "$st" != bookkeeping ] || [ "$ps" != warn ]; }; }; then
         echo "pre-release: $st RED (part $f: $(rv "$f" steps); logs $(rv "$f" logs))"; RED="$RED $st"; DONE="$DONE $st:red"
     else echo "pre-release: $st $ps from its part on $(rv "$f" host) ($(rv "$f" wall) s, waited $(( $(date +%s) - t0 )) s)"; DONE="$DONE $st:$ps@$(rv "$f" host)"
         [ "$ps" != warn ] || WARN="$WARN $st"; fi

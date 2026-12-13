@@ -28,11 +28,18 @@ def git(p,*args):return subprocess.check_output(['git','-C',str(p),*args])
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
 def load_alignments(binary):
     return [int(m,16)for m in re.findall(r'^\s*LOAD\s.*\s(0x[0-9a-fA-F]+)\s*$',subprocess.check_output([str(tools/'llvm-readelf'),'-lW',str(binary)],text=True),re.M)]
-def archive(src,dest,prefix,dependencies=()):
+def archive(src,dest,prefix,dependencies=(),extra_files=()):
     # Git's tracked list excludes build outputs; recurse into pinned submodules if a future core needs them.
     files=[]
+    seen=set()
     for base,namespace in [(src,''),*[(p,'third-party/'+p.name+'/')for p in dependencies]]:
-        files.extend((base,namespace,raw)for raw in git(base,'ls-files','--recurse-submodules','-z').split(b'\0')if raw)
+        for raw in git(base,'ls-files','--recurse-submodules','-z').split(b'\0'):
+            if raw:
+                key=(namespace,raw)
+                if key not in seen:seen.add(key);files.append((base,namespace,raw))
+    for rel in extra_files:
+        raw=os.fsencode(rel)
+        if ('',raw)not in seen:seen.add(('',raw));files.append((src,'',raw))
     # Never leave a truncated tarball looking complete after a failed write; a retry must rebuild it.
     part=dest.with_name(dest.name+'.part')
     try:
@@ -68,9 +75,6 @@ for core in lock['cores']:
     if subprocess.run(['git','-C',str(src),'cat-file','-e',rev+'^{commit}'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
         run(['git','-C',src,'fetch','--depth','1',core['source']+'.git',rev])
     run(['git','-C',src,'checkout','--detach','-q',rev])
-    # Optional path list skips unrelated standalone UI/renderer dependencies. Gitlinks pin every selected revision.
-    if(src/'.gitmodules').exists() and core.get('submodules',None)!=[]:
-        run(['git','-C',src,'submodule','update','--init','--recursive','--depth','1',*core.get('submodules',[])])
     cached_files={}
     for raw in git(src,'diff','--name-only','-z').split(b'\0'):
         if raw:
@@ -79,16 +83,38 @@ for core in lock['cores']:
     patches=[]
     for item in core.get('patches',[]):
         patch=ROOT/item['path'];assert sha(patch)==item['sha256'],'Changed recorded core patch'
-        if subprocess.run(['git','-C',str(src),'apply','--reverse','--check',str(patch)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:run(['git','-C',src,'apply','--reverse',patch])
         patches.append(patch)
-    assert subprocess.run(['git','-C',str(src),'diff','--quiet','HEAD','--']).returncode==0,f'Modified core source: {cid}; refusing to label it as the pinned revision'
+    # Reverse previously applied patches in reverse order before updating submodules so stacked patches peel cleanly on rebuilds.
+    for patch in reversed(patches):
+        if subprocess.run(['git','-C',str(src),'apply','--reverse','--check',str(patch)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode==0:run(['git','-C',src,'apply','--reverse',patch])
+    # Optional path list skips unrelated standalone UI/renderer dependencies. Gitlinks pin every selected revision.
+    if(src/'.gitmodules').exists() and core.get('submodules',None)!=[]:
+        run(['git','-C',src,'submodule','update','--init','--recursive','--depth','1',*core.get('submodules',[])])
+    # Optional pinned submodule revisions (e.g. advancing a wrapper's engine submodule to a vetted commit).
+    for sub_rel,sub_spec in core.get('submodule_revisions',{}).items():
+        sub=src/sub_rel;sub_rev=sub_spec['revision']
+        if subprocess.run(['git','-C',str(sub),'cat-file','-e',sub_rev+'^{commit}'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:
+            run(['git','-C',sub,'fetch','--depth','1',sub_spec['source']+'.git',sub_rev])
+        run(['git','-C',sub,'checkout','--detach','-q',sub_rev])
+        assert git(sub,'rev-parse','HEAD').decode().strip()==sub_rev,f'Unpinned submodule revision: {cid}/{sub_rel}'
+        assert subprocess.run(['git','-C',str(sub),'diff','--quiet','HEAD','--']).returncode==0,f'Modified core submodule: {cid}/{sub_rel}'
+    extra_dests=[]
+    for item in core.get('extra_files',[]):
+        src_file=ROOT/item['src'];assert sha(src_file)==item['sha256'],'Changed recorded core extra file'
+        rel=Path(item['dest']);assert not rel.is_absolute()and'..'not in rel.parts
+        dest_file=src/rel;dest_file.parent.mkdir(parents=True,exist_ok=True)
+        raw_bytes=src_file.read_bytes()
+        if not dest_file.is_file()or dest_file.read_bytes()!=raw_bytes:dest_file.write_bytes(raw_bytes)
+        extra_dests.append(rel.as_posix())
+    assert subprocess.run(['git','-C',str(src),'diff','--quiet','--ignore-submodules=all','HEAD','--']).returncode==0,f'Modified core source: {cid}; refusing to label it as the pinned revision'
     for patch in patches:run(['git','-C',src,'apply',patch])
     for p,(content,stat)in cached_files.items():
         if p.is_file()and p.read_bytes()==content:os.utime(p,ns=(stat.st_atime_ns,stat.st_mtime_ns))
     # No build folder (the builder's home) in the cores' strings; scripts/check-binary-paths.sh checks the packaged .so files.
     prefix=f"-ffile-prefix-map={ROOT}=/pocket-ui -ffile-prefix-map={Path.home()}=/home-build"
     os.environ['SOURCE_DATE_EPOCH']=git(src,'show','-s','--format=%ct',rev).decode().strip()
-    patch_suffix='-'+hashlib.sha256(b''.join(p.read_bytes()for p in patches)).hexdigest()[:12]if patches else''
+    fingerprint=b''.join(p.read_bytes()for p in patches)+b''.join((ROOT/e['src']).read_bytes()for e in core.get('extra_files',[]))+json.dumps(core.get('submodule_revisions',{}),sort_keys=True).encode()
+    patch_suffix='-'+hashlib.sha256(fingerprint).hexdigest()[:12]if(patches or extra_dests or core.get('submodule_revisions'))else''
     source=out/'corresponding-source'/f'{cid}-{rev}{patch_suffix}.tar.gz'
     notices=[]
     inline=[];seen_comments=set()
@@ -147,6 +173,8 @@ for core in lock['cores']:
     source_files=[]
     for base in [src,*dependencies]:
         source_files.extend((base,raw)for raw in git(base,'ls-files','--recurse-submodules','-z').split(b'\0')if raw)
+    for rel in extra_dests:
+        source_files.append((src,os.fsencode(rel)))
     for base,raw in source_files:
         if not raw:continue
         relative=os.fsdecode(raw);p=base/relative
@@ -167,23 +195,32 @@ for core in lock['cores']:
     evidence=[{'path':p,'sha256':sha(src/p)}for p in core['evidence']]
     source_evidence={}
     if os.environ.get('ANDROID_RELEASE_SOURCES')=='1':
-        if not source.exists():archive(src,source,f'{cid}-{rev}',dependencies)
+        if not source.exists():archive(src,source,f'{cid}-{rev}',dependencies,extra_dests)
         source_evidence={'corresponding_source':source.name,'source_sha256':sha(source)}
     dest=out/'lib'/f'lib{cid}_libretro.so';shutil.copyfile(binary,dest)
     run([tools/'llvm-strip','--strip-unneeded',dest])
     # Fail if the build silently produced a host binary or depends on an unbundled C++ runtime.
     elf=subprocess.check_output([str(tools/'llvm-readelf'),'-h','-d',str(dest)],text=True)
     assert 'AArch64'in elf and 'libc++_shared.so'not in elf,f'Invalid ARM64 self-contained core: {cid}'
+    if cid=='dsperate':
+        # DSperate must dlopen libvulkan at runtime (never DT_NEEDED) so devices without Vulkan still load it cleanly,
+        # and must be built with Vulkan 3D raster headers enabled (never silently dropped by CMake).
+        assert 'libvulkan.so'not in elf,'DSperate must dlopen libvulkan.so at runtime, not link it directly'
+        cache_txt=(out/'build'/cid/'CMakeCache.txt').read_text(errors='replace')
+        assert re.search(r'^DSPERATE_VULKAN:BOOL=ON$',cache_txt,re.M),'DSperate built without Vulkan 3D raster'
+        assert b'dsperate_gpu3d_scale'in dest.read_bytes(),'DSperate binary missing dsperate_gpu3d_scale option'
     aligns=load_alignments(dest)
     assert aligns and min(aligns)>=16384,f'Core {cid} is not aligned for 16 KB pages (LOAD alignments {[hex(a)for a in aligns]})'
     system_assets={}
-    if cid=='ppsspp':
+    system_asset_dirs={'ppsspp':'assets','dolphin':'Data/Sys'}
+    if cid in system_asset_dirs:
+        asset_root=system_asset_dirs[cid]
         assets=[]
-        for raw in sorted(git(src,'ls-files','-z','assets').split(b'\0')):
+        for raw in sorted(git(src,'ls-files','-z',asset_root).split(b'\0')):
             if not raw:continue
             p=src/os.fsdecode(raw)
-            if p.is_file():assets.append({'path':p.relative_to(src/'assets').as_posix(),'sha256':sha(p),'bytes':p.stat().st_size})
-        assert assets,'Missing PPSSPP system assets'
+            if p.is_file():assets.append({'path':p.relative_to(src/asset_root).as_posix(),'sha256':sha(p),'bytes':p.stat().st_size})
+        assert assets,f'Missing {cid} system assets in {asset_root}'
         system_assets={'system_assets':assets}
     manifest.append({**core,'sha256':sha(dest),'bytes':dest.stat().st_size,'notices':notices,'evidence':evidence,**source_evidence,**system_assets})
 built_ids=[c['id']for c in manifest]

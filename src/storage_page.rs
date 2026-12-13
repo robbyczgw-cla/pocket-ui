@@ -823,17 +823,17 @@ mod tests {
 
 #[cfg(test)]
 mod android_storage_tests {
-    /// Android's handheld view offers Hide from the shelf on a game's card ("Storage brings it back"), but hid the Storage
-    /// page until 0.8.3: a hidden game could never come back there. The page is shown with Hidden games, and only that.
+    /// Android's handheld view hides SD-card Storage (`device::ANDROID_HIDES`) and exposes Hidden games directly under
+    /// Settings › Games, opening straight into the Hidden games list and closing cleanly on Back.
     #[test]
     fn android_s_handheld_view_opens_hidden_games_directly_and_closes_on_back() {
         use super::{Action, StoragePage, View};
-        assert!(!crate::device::ANDROID_HIDES.contains(&"storage"), "Settings › System › Storage is shown on Android");
+        assert!(crate::device::ANDROID_HIDES.contains(&"storage"), "SD-card Storage is hidden on Android; Hidden games lives in Games");
         assert_eq!(super::ANDROID_ROWS, [super::Row::Hidden]);
         let roots = crate::storage::Roots { roms: "/r".into(), data: "/d".into(), backups: "/b".into(), history: "/h".into() };
         let hidden = vec![super::HiddenGame { name: "Demo".into(), system: "GBA".into(), path: "/r/gba/Demo.gba".into(), there: true }];
         let mut p = StoragePage::new_for(roots, Vec::new(), hidden, crate::storage::now(), true);
-        assert_eq!(p.view, View::Hidden, "Android skips the single-row Storage menu and opens Hidden games directly");
+        assert_eq!(p.view, View::Hidden, "Android opens Hidden games directly");
         assert_eq!(p.press(crate::pad::Button::South, crate::pad::Button::East, crate::pad::Button::South), Action::Close, "Back closes Hidden games directly on Android");
     }
 

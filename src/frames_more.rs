@@ -9,7 +9,7 @@
 //! (`Handheld`). Six have a power light (`frame_led`), which is painted live over the cached frame, as the light of
 //! the handheld each is shaped after (`frame_led::Model`).
 
-use crate::bezel::{bands, classic, noise, sd_round_rect, smoothstep, Bezel, BrickColour, ClamFinish, SlimFinish, Style, SwanFinish, WatchFinish};
+use crate::bezel::{bands, classic, noise, sd_round_rect, smoothstep, Bezel, BrickColour, ClamFinish, SlimFinish, Style, SwanFinish, TopLid, TopLidFinish, WatchFinish};
 use crate::frame_led::{Model, Spot};
 use crate::frames::{add, glass_bands, grow, hole, lambert, mix, normal, scale, specular, vnoise, Box4, Canvas, Rgb, LIGHT};
 use crate::video::Rect;
@@ -1198,6 +1198,237 @@ pub(crate) fn goggles(view_w: u32, view_h: u32, game: Rect, px: f32, b: [f32; 4]
         Some((c, cover))
     });
     canvas.done(game)
+}
+
+// --- Dual-screen Top Lid (DS, GBA DS, 3DS) ---------------------------------------------------------
+
+/// The upper lid of a dual-screen handheld (DS Lite, GBA DS, 3DS) framing a single split screen:
+/// a dark OLED-refined satin/brushed shell with gently rounded top corners and tighter hinge-side
+/// bottom corners, a recessed bevelled inner screen bezel, symmetric side speaker dot grilles that
+/// adapt cleanly to narrow pillarboxes, and a subtle live power LED. Never draws a centre hinge.
+pub(crate) fn top_lid(lid: TopLid, view_w: u32, view_h: u32, game: Rect, px: f32, b: [f32; 4]) -> Bezel {
+    let mut canvas = Canvas::new(view_w, view_h);
+    let pic = hole(game);
+    let plate = grow(pic, b);
+    let h = game.h as f32;
+
+    let (finish_, is_3ds, is_ds) = match lid {
+        TopLid::Ds(f) => (f, false, true),
+        TopLid::GbaDs(f) => (f, false, false),
+        TopLid::N3ds(f) => (f, true, false),
+    };
+    let mat = match finish_ {
+        TopLidFinish::Onyx => Material::new([0.135, 0.140, 0.155], Surface::Satin, 0.12),
+        TopLidFinish::Titanium => Material::new([0.195, 0.202, 0.218], Surface::Brushed, 0.11),
+        TopLidFinish::Graphite => Material::new([0.148, 0.152, 0.166], Surface::Satin, 0.13),
+        TopLidFinish::Indigo => Material::new([0.155, 0.142, 0.260], Surface::Matte, 0.11),
+        TopLidFinish::Platinum => Material::new([0.295, 0.300, 0.315], Surface::Satin, 0.14),
+        TopLidFinish::Cobalt => Material::new([0.110, 0.158, 0.325], Surface::Satin, 0.14),
+        TopLidFinish::FlameRed => Material::new([0.335, 0.082, 0.078], Surface::Satin, 0.14),
+        TopLidFinish::Cosmo => Material::new([0.112, 0.118, 0.134], Surface::Satin, 0.15),
+    };
+
+    // Tight, sleek bevelled inner screen bezel hugging the LCD opening on every side that has room.
+    let inner_side = |m: f32| {
+        if m < 4.0 {
+            0.0
+        } else if m < 22.0 {
+            (m * 0.32).min(m - 2.0).max(2.0)
+        } else {
+            let cap = if is_3ds { h * 0.011 } else { h * 0.015 };
+            let share = if is_3ds { 0.16 } else { 0.12 };
+            (m * share).min(cap).clamp(6.0, 18.0)
+        }
+    };
+    let inner_vert = |m: f32| {
+        if m < 4.0 {
+            0.0
+        } else {
+            (m * 0.28).min(h * 0.015).clamp(4.0, 16.0).min(m - 2.0)
+        }
+    };
+    let gb = [inner_side(b[0]), inner_side(b[1]), inner_vert(b[2]), inner_vert(b[3])];
+    let glass = grow(pic, gb);
+    let glass_r = if gb[2] >= 3.0 || gb[3] >= 3.0 {
+        fit([h * 0.014; 4], glass, pic, [0.0; 4], 1.5)
+    } else {
+        [0.0; 4]
+    };
+
+    // Clamshell top-lid silhouette: softer top corners, tighter bottom corners toward the hinge.
+    // Never cuts into the screen or inner bezel even when top/bottom bands are zero (16:9 Aspect).
+    let lid_corner = |side: f32, vert: f32, inner_s: f32, top_corner: bool| {
+        if side < 6.0 && vert < 6.0 {
+            return 0.0;
+        }
+        let want_h = h * if top_corner { 0.036 } else { 0.017 };
+        if vert >= 4.0 {
+            let cap = corner_max(side, vert, 4.0);
+            want_h.min(cap).min(if top_corner { h * 0.055 } else { h * 0.022 })
+        } else {
+            let safe = (side - inner_s - 5.0).max(0.0);
+            let frac = if top_corner { 0.42 } else { 0.22 };
+            safe.min(side * frac).min(want_h)
+        }
+    };
+    let lid_r = [
+        lid_corner(b[0], b[2], gb[0], true),
+        lid_corner(b[1], b[2], gb[1], true),
+        lid_corner(b[1], b[3], gb[1], false),
+        lid_corner(b[0], b[3], gb[0], false),
+    ];
+    let lid_sd = move |x: f32, y: f32| sd_rr4(x, y, plate, lid_r);
+
+    let side_min = b[0].min(b[1]);
+    let rim = if side_min >= 6.0 {
+        (side_min * 0.16).clamp(5.0, 16.0)
+    } else {
+        let thin = b.iter().copied().filter(|&v| v >= 2.0).fold(f32::MAX, f32::min);
+        if thin < f32::MAX { (thin * 0.35).clamp(3.0, 12.0) } else { 6.0 }
+    };
+
+    // Usable cheek width on each side between outer bevel and inner screen frame.
+    let cheek_l = (glass.0 - plate.0 - rim - 6.0).max(0.0);
+    let cheek_r = (plate.2 - glass.2 - rim - 6.0).max(0.0);
+    let cheek = cheek_l.min(cheek_r);
+    let lx = (plate.0 + rim * 0.4 + glass.0) * 0.5;
+    let rx = (glass.2 + plate.2 - rim * 0.4) * 0.5;
+    let sy = pic.1 + h * 0.50;
+
+    // Speaker dot offsets (in grid units), dot pitch and dot radius per console and available width.
+    let speaker_spec: Option<(f32, f32, &'static [(f32, f32)])> = {
+        const DS_3X2: &[(f32, f32)] = &[(-1.0, -0.5), (0.0, -0.5), (1.0, -0.5), (-1.0, 0.5), (0.0, 0.5), (1.0, 0.5)];
+        const N3DS_5: &[(f32, f32)] = &[(-1.0, -1.0), (1.0, -1.0), (0.0, 0.0), (-1.0, 1.0), (1.0, 1.0)];
+        const SLIM_3: &[(f32, f32)] = &[(0.0, -1.0), (0.0, 0.0), (0.0, 1.0)];
+        if is_3ds {
+            if cheek >= 52.0 {
+                let pitch = (h * 0.0145).clamp(7.5, 17.0).min(cheek * 0.20);
+                Some((pitch, (pitch * 0.22).clamp(1.7, 3.6), N3DS_5))
+            } else if cheek >= 24.0 {
+                let pitch = (h * 0.013).clamp(7.0, 14.5);
+                Some((pitch, (pitch * 0.22).clamp(1.7, 2.9).min(cheek * 0.13), SLIM_3))
+            } else {
+                None
+            }
+        } else if cheek >= 42.0 {
+            let scale_h = if is_ds { 0.0175 } else { 0.0152 };
+            let pitch = (h * scale_h).clamp(8.0, 21.0).min(cheek * 0.23);
+            Some((pitch, (pitch * 0.24).clamp(1.9, 4.4), DS_3X2))
+        } else if cheek >= 22.0 {
+            let pitch = (h * 0.0125).clamp(6.5, 13.5);
+            Some((pitch, (pitch * 0.21).clamp(1.6, 2.7).min(cheek * 0.13), SLIM_3))
+        } else {
+            None
+        }
+    };
+
+    // Subtle rubber lid bumper cushions near top corners, aligned cleanly on the cheek axis (DS / GBA DS).
+    let bumpers = (!is_3ds && cheek >= 62.0).then(|| {
+        let by = pic.1 + h * 0.082;
+        let br = (h * 0.0048).clamp(2.8, 5.6);
+        ([(lx, by), (rx, by)], br)
+    });
+
+    // Live power LED on the lower-right lid cheek (just above the hinge), sized from display height so it stays
+    // jewel-like across DS (256x192), GBA DS (480x320) and 3DS (400x240) regardless of internal render scale.
+    let mut led_r = (h * 0.0038).clamp(2.5, 4.4);
+    if cheek_r < 48.0 {
+        led_r = led_r.min((cheek_r * 0.085).max(2.2));
+    }
+    let led_y = pic.3 - h * 0.085;
+    let led = (cheek_r >= led_r * 5.0)
+        .then(|| led_if(Spot { x: rx, y: led_y, r: led_r }, &lid_sd, pic))
+        .flatten()
+        .or_else(|| {
+            // Fallback for narrow horizontal-only bands (e.g. 3:2 on 4:3): subtle LED on the bottom/top lip.
+            (b[2] >= led_r * 5.0)
+                .then(|| led_if(Spot { x: pic.2 - (pic.2 - pic.0) * 0.06, y: (plate.1 + glass.1) * 0.5, r: led_r }, &lid_sd, pic))
+                .flatten()
+        });
+
+    // Tiny unlit companion status lens beside the DS power LED when there is ample cheek width.
+    let companion_pip = (is_ds && cheek_r >= 82.0)
+        .then(|| {
+            let spot = led?;
+            let px_c = spot.x - spot.r * 3.8;
+            (px_c > glass.2 + 8.0 && lid_sd(px_c, spot.y) < -spot.r * 2.5).then_some((px_c, spot.y, spot.r * 0.72))
+        })
+        .flatten();
+
+    let hh = Handheld {
+        pic,
+        px: (h / 192.0).clamp(2.0, 6.0).min(px.max(2.0)),
+        plate,
+        body: &lid_sd,
+        rim,
+        mat,
+        glass,
+        glass_r,
+        glass_tone: if is_3ds { [0.032, 0.034, 0.040] } else { [0.042, 0.044, 0.050] },
+        glass_gloss: if is_3ds { 1.35 } else { 1.0 },
+        wall: None,
+        bosses: Vec::new(),
+        boss_r: 0.0,
+    };
+
+    hh.paint(&mut canvas, game, |x, y, mut c, on| {
+        if on != On::Body {
+            return c;
+        }
+        // Symmetric recessed speaker dot grilles with micro-chamfer catchlight along each hole's lower edge.
+        if let Some((pitch, dr, dots)) = speaker_spec {
+            if (y - sy).abs() <= pitch * 1.6 + dr + 3.0 {
+                for sx in [lx, rx] {
+                    if (x - sx).abs() > pitch * 1.6 + dr + 3.0 {
+                        continue;
+                    }
+                    for &(gx, gy) in dots {
+                        let (hx, hy) = (sx + gx * pitch, sy + gy * pitch);
+                        let dx = x - hx;
+                        let dy = y - hy;
+                        let dh = (dx * dx + dy * dy).sqrt();
+                        if dh > dr + 2.2 {
+                            continue;
+                        }
+                        let bore = 1.0 - smoothstep(dr - 0.65, dr + 0.65, dh);
+                        let lower = (dy / dh.max(0.25)).max(0.0);
+                        let rim_hi = (-((dh - (dr + 0.55)) / 0.85).powi(2)).exp() * lower;
+                        let upper_sh = (-((dh - (dr + 0.45)) / 0.85).powi(2)).exp() * (-dy / dh.max(0.25)).max(0.0);
+                        c = scale(c, 1.0 - 0.18 * upper_sh);
+                        c = mix(c, [0.014, 0.015, 0.018], bore);
+                        c = add(c, add(scale(mat.base, 0.22 * rim_hi), [0.026 * rim_hi; 3]));
+                    }
+                }
+            }
+        }
+        // Subtle matte rubber lid bumpers near the top corners (DS / GBA DS).
+        if let Some((pts, br)) = bumpers {
+            for (bx, by) in pts {
+                let d = ((x - bx).powi(2) + (y - by).powi(2)).sqrt();
+                if d < br + 2.0 {
+                    let cov = 1.0 - smoothstep(br - 0.6, br + 0.6, d);
+                    let ring = (-((d - br) / 0.8).powi(2)).exp();
+                    c = scale(c, 1.0 - 0.22 * ring);
+                    let pad = scale(mat.base, 0.58);
+                    let dome = 0.90 + 0.18 * (-(y - by) / br.max(1.0)).clamp(-1.0, 1.0);
+                    c = mix(c, scale(pad, dome), cov);
+                }
+            }
+        }
+        // Subtle unlit companion status lens beside the DS power LED.
+        if let Some((cx, cy, cr)) = companion_pip {
+            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+            if d < cr + 2.0 {
+                let cov = 1.0 - smoothstep(cr - 0.5, cr + 0.5, d);
+                let ring = (-((d - (cr + 0.4)) / 0.7).powi(2)).exp();
+                c = scale(c, 1.0 - 0.25 * ring);
+                c = mix(c, [0.028, 0.032, 0.036], cov);
+            }
+        }
+        c
+    });
+
+    finish(canvas, game, led, Model::GreenToRed)
 }
 
 #[cfg(test)]

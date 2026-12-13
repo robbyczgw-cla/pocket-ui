@@ -4,7 +4,7 @@ Pause menu → **Options** lets you dial in visuals, controls, cheats, shortcuts
 playing. This page covers games running in pocket-ui's own player ([Systems](systems.md#on-pocket-uis-own-host)).
 PlayStation 2, GameCube, Wii and 3DS have their own compact Options ([Options for PlayStation 2, GameCube, Wii and
 3DS](options-big.md)), while RetroArch and standalone emulators open [Runs on](#runs-on). Want to tweak a game before
-launching it? Press START on its card for [This game](#this-game).
+launching it? Press START on its card for [Game options](#game-options).
 
 | Entry | What it holds |
 |---|---|
@@ -36,6 +36,12 @@ not dimmed behind it as on the other pages):
 The preview has the same size for every console: the list shows up to four rows (fewer with larger text) and scrolls when a
 console has more. Under it, a short explanation of the value you have chosen. Updates live on every press (or shows
 "No picture" if unavailable).
+
+### Play on
+
+On a dual-screen Android handheld, **Play on** lets you choose **Top screen** (the default) or **Lower screen**
+for the next launch. You can choose a screen for a whole console or just one game. Changing the screen for one
+game leaves its other picture settings alone. Games that use both screens together skip this choice.
 
 ### Screen scaling
 
@@ -188,11 +194,17 @@ Pause menu → Options → **Controls** customises in-game controls per game or 
 - **Button rows** (A, B, X, Y, L1, R1, L2, R2, L3, R3, Select, Start, D-pad): map each physical button to any console
   input or **None**. Stepping through a row changes only that button; the input it ends on swaps with the button that
   had it.
+- **Blow into mic (Nintendo DS):** Hold **L3** (press the left stick in) while a game asks you to blow.
+  If your handheld has no L3, assign **Blow into mic** to another button under **Pause → Options → Controls**.
+  Both DSperate and melonDS DS simulate the sound without recording you.
 - **Nintendo DS actions:** bind **Stylus mode** or **Screen layout** to any button (saved per game or console on Linux
   and Android). On stickless handhelds, **L2** toggles Stylus mode (D-pad moves pointer, DS A touches/drags; release held
   directions when toggling) and **R2** taps to swap screens (top/bottom or top-only/bottom-only) or holds to cycle
   layouts. Handhelds with sticks (like the TrimUI Brick Pro) keep L2 and R2 as they are and steer the stylus with the
-  right stick; give Stylus mode or Screen layout a button yourself there.
+  right stick; R2 touches, and pressing the right stick in (**R3**) shows the next layout. To swap the screens with a
+  tap there, give **Screen layout** a button under Pause → Options → Controls. The first line of that page says which
+  button has Screen layout now, and the R3 row says that it shows the next layout. A press shorter than 0.4 seconds
+  swaps the screens, a longer one shows the next layout, even when you let go just after that point.
 - **Hold to toggle** ([details](big-text.md#hold-to-toggle)), **Reset controls** and **Controller setup**
   ([per-controller mapping](controls-settings.md#controller-setup)).
 
@@ -303,12 +315,12 @@ You can choose a different emulator here.
 
 Choose which emulator runs a game or console. The ways to this page:
 
-- **Every platform (pocket-ui OS, TrimUI Brick, pocket-ui for Android):** Settings › Games ›
+- **Every platform (pocket-ui OS, TrimUI Brick, pocket-ui for Android):** Settings › Playing ›
   [Emulators](settings-playing.md#emulators), every console in one list; A on a console opens its Runs on. This is the
   main way.
 - **A whole console, from the shelf:** X on the console opens its console page, then **START** (its hint bar says
   **START Runs on**). In the Cabinet, which has no console to select: X on a game, **X More** › **Console page**, then START.
-- **One game:** X on the game opens its card, **START** (**This game**), then **Runs on**.
+- **One game:** X on the game opens its card, **START** (**Game options**), then **Runs on**.
 - **In a running game (pocket-ui OS and TrimUI Brick):** Pause → Options → **Runs on**; for a game in RetroArch or a
   standalone emulator, Pause → **Options** opens this page straight away. PS2, GameCube, Wii and 3DS games: use the card's
   START instead.
@@ -352,20 +364,20 @@ Because emulator changes take effect on next launch, press **Save changes** (**F
 **Restore defaults**) to commit. Choices sync with ROCKNIX's own Emulator setting (`AUTO` = pocket-core). Filenames with
 special characters (`[`, `*`, `$`) save at the console level.
 
-## This game
+## Game options
 
-Press **START** on any game card or box to configure it right from the shelf before launching. Settings are grouped the
-same way as Pause → Options (on pocket-ui for Android the page shows **Picture**, **Controls** and **Runs on**, the
-settings Android's player uses):
+Press **START** on a game card or open **Game options** under **Your game** in Details.
+**Runs on** comes first. On Android, the other main groups are **Picture** and **Controls**.
 
 | Row | What it holds |
 |---|---|
+| **Runs on** | Emulator selection ([Runs on](#runs-on); B returns here). |
 | **Picture** | Opens [Picture](#picture) settings for this game: Screen scaling, Look (Sharpness & Effect under Custom), Screen frame (+ colour/finish), Screen orientation, Resolution (N64/PSP/Dreamcast/PS1/DS), Mode 7 (SNES) and Widescreen (Dreamcast), previewed once in-game. |
 | **Controls** | Button remapping and stick/D-pad options ([Controls](#controls)). |
 | **Speed & shortcuts** | Opens [Speed, rumble, fan](#speed-rumble-fan) (Fast-forward speed, Rewind, Earlier states, Over the game, Rumble, Performance, Fan, Run-ahead) and all [Shortcuts](#shortcuts) (Save state, Load state, Change slot, Fast-forward, Rewind, Screenshot, Over the game, Zoom). |
-| **Runs on** | Emulator selection ([Runs on](#runs-on); B returns here). |
+| **ROM patch** | Choose the original game or a [patch](patches-msu1.md) when patches are available. |
 | **Resolution** and emulator rows | [Options](options-big.md) for PS2, GameCube, Wii, 3DS and Xbox (applied next launch). |
-| **Use the console's settings** | Clears this game's override so it inherits its console defaults again (shown only when customised). |
+| **Reset game options** | Clears this game's override so it inherits its console defaults again (shown only when customised). |
 
 Changes save immediately to **this game's** settings, sharing the exact same file as Pause → Options with **Keep for →
 This game**.

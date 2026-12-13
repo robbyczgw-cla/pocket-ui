@@ -22,6 +22,10 @@ public class HandheldActivity extends PocketBase {
     private native void nativeEnding();
     /** "Choose cover…" on a game's card (src/app_cover_pick.rs): picked, cancelled, too-big, no-picker or failed. */
     private native void nativeCoverPicked(String outcome);
+    /** `PlayerActivity` launched on a secondary display (`Play on: Lower screen`) finished core teardown and acknowledged `launchId`. */
+    private native void nativePlayerEnded(long launchId);
+    /** Actual display/task launch outcome reported to Rust (`app_android.rs`), keeping fallback and error paths in sync. */
+    private native void nativeLaunchRoute(boolean secondary, long launchId, boolean failed, String error);
 
     private static final int PICK_COVER = 52;
     /** One-shot guard set when this Activity moved itself from a secondary display to the default display, preventing any loop if Android places it back. */
@@ -142,6 +146,8 @@ public class HandheldActivity extends PocketBase {
     }
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        // Never trust an exported Activity intent to terminate a running game session: secondary player teardown is
+        // acknowledged exclusively over the app-internal unexported Messenger with per-launch id & token.
         noteContinue(intent);
     }
     private static void noteContinue(Intent intent) {
@@ -226,6 +232,7 @@ public class HandheldActivity extends PocketBase {
      *  written, then its process ends, as the app ends on Linux. Its loop does not end with the Activity, and NativeActivity's
      *  onDestroy and any new HandheldActivity in this process would wait for it (an ANR, 12.11.2026). */
     @Override protected void onDestroy() {
+        if (second != null) second.destroy();
         if (ownsNative) {
             flushNativeBounded();
             Views.endProcess(this);
@@ -333,8 +340,21 @@ public class HandheldActivity extends PocketBase {
 
     @Override protected void onStart() {
         super.onStart();
-        if (second == null) second = new SecondDisplay(this);
+        if (second == null) second = new SecondDisplay(this, this::onSecondaryPlayerEnded);
         second.start();
+    }
+
+    private void onSecondaryPlayerEnded(long launchId) {
+        try { nativePlayerEnded(launchId); }
+        catch (Throwable t) { android.util.Log.w("PocketHandheld", "player ended (" + launchId + ")", t); }
+        if (second != null) {
+            second.reclaim();
+        }
+    }
+
+    private void notifyLaunchRoute(boolean secondary, long launchId, boolean failed, String error) {
+        try { nativeLaunchRoute(secondary, launchId, failed, error == null ? "" : error); }
+        catch (Throwable t) { android.util.Log.w("PocketHandheld", "launch route", t); }
     }
 
     @Override protected void onStop() {
@@ -358,7 +378,93 @@ public class HandheldActivity extends PocketBase {
     /** Another display's window took the pad's keys while this view stayed resumed (Android 10 and later). */
     @Override public void onTopResumedActivityChanged(boolean top) {
         super.onTopResumedActivityChanged(top);
+        if (top && second != null && second.session.isActive()) {
+            int expectedTask = second.session.activeTaskId();
+            DisplayGuard.TaskQuery concrete = expectedTask >= 0 ? queryTaskAlive(expectedTask) : DisplayGuard.TaskQuery.MISSING;
+            DisplayGuard.TaskQuery any = expectedTask < 0 ? queryAnyPlayerTask() : DisplayGuard.TaskQuery.MISSING;
+            DisplayGuard.TopResumeDecision decision = second.session.onTopResumed(concrete, any);
+            if (decision == DisplayGuard.TopResumeDecision.REFOCUS_PLAYER) {
+                refocusPlayerTask(expectedTask);
+                return;
+            }
+            if (decision == DisplayGuard.TopResumeDecision.KEEP_DARK) {
+                return;
+            }
+        }
         if (second != null) second.topResumed(top);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int taskIdOf(android.app.ActivityManager.RecentTaskInfo info) {
+        if (info == null) return -1;
+        return android.os.Build.VERSION.SDK_INT >= 29 ? info.taskId : info.id;
+    }
+
+    private DisplayGuard.TaskQuery queryTaskAlive(int expectedTaskId) {
+        if (expectedTaskId < 0) return DisplayGuard.TaskQuery.MISSING;
+        try {
+            android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+            if (am == null) return DisplayGuard.TaskQuery.FAILED;
+            for (android.app.ActivityManager.AppTask task : am.getAppTasks()) {
+                android.app.ActivityManager.RecentTaskInfo info = task.getTaskInfo();
+                if (info != null && taskIdOf(info) == expectedTaskId) {
+                    return DisplayGuard.TaskQuery.ALIVE;
+                }
+            }
+            return DisplayGuard.TaskQuery.MISSING;
+        } catch (RuntimeException e) {
+            android.util.Log.w("PocketHandheld", "queryTaskAlive", e);
+            return DisplayGuard.TaskQuery.FAILED;
+        }
+    }
+
+    private DisplayGuard.TaskQuery queryAnyPlayerTask() {
+        try {
+            android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+            if (am == null) return DisplayGuard.TaskQuery.FAILED;
+            for (android.app.ActivityManager.AppTask task : am.getAppTasks()) {
+                android.app.ActivityManager.RecentTaskInfo info = task.getTaskInfo();
+                if (info != null && info.topActivity != null && PlayerActivity.class.getName().equals(info.topActivity.getClassName())) {
+                    return DisplayGuard.TaskQuery.ALIVE;
+                }
+            }
+            return DisplayGuard.TaskQuery.MISSING;
+        } catch (RuntimeException e) {
+            android.util.Log.w("PocketHandheld", "queryAnyPlayerTask", e);
+            return DisplayGuard.TaskQuery.FAILED;
+        }
+    }
+
+    /** Whether a tracked secondary-display `PlayerActivity` session is active (awaiting confirmed teardown or process death). */
+    public String isPlayerRunning() {
+        SecondDisplay s = second;
+        if (s != null && s.session.isActive()) {
+            return "true";
+        }
+        return Boolean.toString(queryAnyPlayerTask() == DisplayGuard.TaskQuery.ALIVE);
+    }
+
+    /** Moves the tracked secondary-display `PlayerActivity` task back to front so an accidental tap on the darkened top
+     *  display never steals gamepad focus from the game on the lower screen. */
+    private void refocusPlayerTask(int expectedTaskId) {
+        try {
+            android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+            if (am == null) return;
+            for (android.app.ActivityManager.AppTask task : am.getAppTasks()) {
+                android.app.ActivityManager.RecentTaskInfo info = task.getTaskInfo();
+                if (info == null) continue;
+                boolean match = expectedTaskId >= 0
+                    ? taskIdOf(info) == expectedTaskId
+                    : (info.topActivity != null && PlayerActivity.class.getName().equals(info.topActivity.getClassName()));
+                if (match) {
+                    task.moveToFront();
+                    android.util.Log.i("PocketHandheld", "second display: returned pad focus to lower-screen player (task " + taskIdOf(info) + ")");
+                    return;
+                }
+            }
+        } catch (RuntimeException e) {
+            android.util.Log.w("PocketHandheld", "second display: could not refocus lower-screen player", e);
+        }
     }
 
     /** The view wants no deck. */
@@ -382,10 +488,39 @@ public class HandheldActivity extends PocketBase {
         catch (NumberFormatException e) { return "bad display " + id; }
     }
 
-    /** A game's Activity: the deck goes first, so the emulator has both displays, and it opens where the view chose. */
-    @Override protected void startGame(Intent intent) {
-        android.os.Bundle options = second == null ? null : second.handOff(intent);
-        if (options == null) startActivity(intent); else startActivity(intent, options);
+    /** A game's Activity: tries the chosen secondary display on a cloned intent (leaving `baseIntent` untouched);
+     *  any pre-check rejection or runtime `startActivity` error falls back cleanly to a complete normal top-display
+     *  launch with `PlayerSecond` prepared and reports the actual display/task result (or double failure) to Rust. */
+    @Override protected void startGame(Intent baseIntent) {
+        SecondDisplay.SecondaryLaunch sec = second == null ? null : second.prepareSecondaryLaunch(baseIntent);
+        if (sec != null) {
+            try {
+                startActivity(sec.intent, sec.options);
+                notifyLaunchRoute(sec.ours, sec.ticket != null ? sec.ticket.launchId : 0L, false, "");
+                return;
+            } catch (RuntimeException e) {
+                android.util.Log.w("PocketHandheld", "second display: launch on target display failed, preparing complete top-screen fallback", e);
+                if (second != null) second.launchAborted(sec.ticket);
+            }
+        }
+        Intent topIntent = new Intent(baseIntent);
+        if (second != null) second.prepareTopLaunch(topIntent);
+        try {
+            startActivity(topIntent);
+            notifyLaunchRoute(false, 0L, false, "");
+        } catch (RuntimeException e) {
+            android.util.Log.w("PocketHandheld", "second display: top-screen launch failed", e);
+            if (second != null) second.launchFailedCleanup();
+            notifyLaunchRoute(false, 0L, true, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            throw e;
+        }
+    }
+
+    /** Package changes since boot, including changes while the native window was starting. */
+    public String packageGeneration() {
+        if (android.os.Build.VERSION.SDK_INT < 26) return "";
+        android.content.pm.ChangedPackages changes = getPackageManager().getChangedPackages(0);
+        return Integer.toString(changes == null ? 0 : changes.getSequenceNumber());
     }
 
     @Override protected void onResume() {

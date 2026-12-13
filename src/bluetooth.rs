@@ -20,7 +20,7 @@
 //! waits for one.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -239,6 +239,126 @@ pub enum Step {
     Connecting,
     Disconnecting,
     Forgetting,
+}
+
+/// Whether a raw BlueZ/bluetoothctl error means the daemon or HCI adapter is still starting
+/// or temporarily unpowered, rather than a permanent device-level failure.
+pub fn is_not_ready(raw: &str) -> bool {
+    [
+        "No default controller",
+        "NotReady",
+        "Waiting to connect to bluetoothd",
+        "timed out",
+        "org.freedesktop.DBus.Error.ServiceUnknown",
+        "org.freedesktop.DBus.Error.NoReply",
+        NOT_POWERED,
+    ]
+    .iter()
+    .any(|w| raw.contains(w))
+}
+
+/// Whether BlueZ has no registered HCI adapter yet (for example a slow UART Bluetooth chip like
+/// RTL8821CS still loading its firmware after reboot).
+pub fn is_no_controller(raw: &str) -> bool {
+    raw.contains("No default controller")
+}
+
+/// Said while BlueZ lists its stored pairings but the adapter did not confirm `Powered: yes` yet. Counts as not ready.
+pub const NOT_POWERED: &str = "Bluetooth adapter is not powered yet";
+
+/// One look at BlueZ. Its stored pairings are listed even while the adapter is still off or starting, so `devices`
+/// and `error` are separate: the list can show while `error` says the adapter is not usable yet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Polled {
+    pub devices: Vec<Device>,
+    pub error: Option<String>,
+}
+
+/// Polls BlueZ devices, proactively attempting adapter recovery (`ready`) once when BlueZ reports
+/// that the controller is not ready yet (e.g. soft-blocked rfkill or unpowered adapter after boot/toggle).
+pub fn poll_devices(bt: &dyn Bluetooth) -> Result<Vec<Device>, String> {
+    let polled = poll_devices_recovering(bt, false);
+    match polled.error {
+        None => Ok(polled.devices),
+        Some(e) => Err(e),
+    }
+}
+
+/// Like `poll_devices`. With `confirm_power` (the page opened, Bluetooth was switched on, or an earlier look was not
+/// ready) it also asks `ready`, which switches the adapter on, even when `devices()` already lists stored pairings:
+/// the adapter counts as usable only once `ready` succeeds. Until then the list comes with a not-ready `error`.
+pub fn poll_devices_recovering(bt: &dyn Bluetooth, confirm_power: bool) -> Polled {
+    match bt.devices() {
+        Ok(devices) => {
+            let error = if confirm_power { bt.ready().err().map(not_powered) } else { None };
+            Polled { devices, error }
+        }
+        Err(e) if is_not_ready(&e) => match bt.ready() {
+            Ok(()) => match bt.devices() {
+                Ok(devices) => Polled { devices, error: None },
+                Err(e) => Polled { devices: Vec::new(), error: Some(e) },
+            },
+            Err(_) => Polled { devices: Vec::new(), error: Some(e) },
+        },
+        Err(e) => Polled { devices: Vec::new(), error: Some(e) },
+    }
+}
+
+/// A failed power-on while BlueZ already answers is still the adapter starting, whatever words it used.
+fn not_powered(e: String) -> String {
+    if is_not_ready(&e) {
+        e
+    } else {
+        format!("{NOT_POWERED}: {e}")
+    }
+}
+
+/// Unblocks any soft-blocked Bluetooth rfkill switch (never cycles an unblocked switch, and never
+/// touches rfkill on the standalone Brick whose XR829 combo chip drops firmware if rfkill is toggled).
+pub fn unblock_bluetooth_rfkill() -> bool {
+    #[cfg(feature = "brick")]
+    if crate::device::brick() && crate::brick_profile::standalone() {
+        return false;
+    }
+    unblock_bluetooth_rfkill_in(Path::new("/sys/class/rfkill"), true)
+}
+
+fn unblock_bluetooth_rfkill_in(rfkill_dir: &Path, use_rfkill_cmd: bool) -> bool {
+    let Ok(entries) = std::fs::read_dir(rfkill_dir) else { return false };
+    let mut blocked = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !entry.file_name().to_string_lossy().starts_with("rfkill") {
+            continue;
+        }
+        let kind = std::fs::read_to_string(p.join("type")).unwrap_or_default();
+        if kind.trim() != "bluetooth" {
+            continue;
+        }
+        let soft = std::fs::read_to_string(p.join("soft")).unwrap_or_default();
+        let hard = std::fs::read_to_string(p.join("hard")).unwrap_or_default();
+        if soft.trim() == "1" && hard.trim() != "1" {
+            blocked.push(p);
+        }
+    }
+    if blocked.is_empty() {
+        return false;
+    }
+    let mut unblocked = false;
+    if use_rfkill_cmd {
+        if proc::status_with_timeout(Command::new("rfkill").args(["unblock", "bluetooth"]), SHORT)
+            .is_ok_and(|s| s.success())
+        {
+            unblocked = true;
+        }
+    }
+    for p in blocked {
+        let still_soft = std::fs::read_to_string(p.join("soft")).unwrap_or_default();
+        if still_soft.trim() == "1" && std::fs::write(p.join("soft"), "0\n").is_ok() {
+            unblocked = true;
+        }
+    }
+    unblocked
 }
 
 /// What `bluetoothctl` printed when something failed ("Failed to pair: org.bluez.Error.AuthenticationFailed"),
@@ -464,14 +584,30 @@ fn expect(out: Result<String, String>, success: &[&str]) -> Result<(), String> {
 
 impl Bluetooth for Bluetoothctl {
     fn ready(&self) -> Result<(), String> {
-        let out = self.run(&["show"], ASK)?;
-        if out.contains("No default controller") {
-            return Err(out);
+        let power_up = |show: &str| -> Result<(), String> {
+            if show.contains("Powered: yes") {
+                return Ok(());
+            }
+            let _ = unblock_bluetooth_rfkill();
+            expect(self.run(&["power", "on"], SHORT), &["succeeded", "Powered: yes"])
+        };
+        match self.run(&["show"], ASK) {
+            Ok(out) if !out.contains("No default controller") => power_up(&out),
+            other => {
+                let err = match other {
+                    Ok(out) => out.trim().to_string(),
+                    Err(e) => e,
+                };
+                if is_not_ready(&err) && unblock_bluetooth_rfkill() {
+                    if let Ok(out) = self.run(&["show"], ASK) {
+                        if !out.contains("No default controller") {
+                            return power_up(&out);
+                        }
+                    }
+                }
+                Err(err)
+            }
         }
-        if out.contains("Powered: yes") {
-            return Ok(());
-        }
-        expect(self.run(&["power", "on"], SHORT), &["succeeded"])
     }
 
     fn devices(&self) -> Result<Vec<Device>, String> {
@@ -791,6 +927,90 @@ mod tests {
     fn junk_lines_and_broken_addresses_are_left_out() {
         let out = "Device ZZ:00:5E:00:53:01 Fake\nDevice 00:00:5E Short\nAgent registered\n[bluetooth]# Device\nDevice 00:00:5e:00:53:01 lower case\n\u{1b}[0;94m[CHG]\u{1b}[0m Device 00:00:5E:00:53:01 Connected: yes\n";
         assert_eq!(parse_devices(out), [("00:00:5E:00:53:01".to_string(), Some("lower case".to_string()))]);
+    }
+
+    #[test]
+    fn poll_devices_recovers_not_ready_adapter_via_ready() {
+        struct DelayedAdapter {
+            powered: AtomicBool,
+            ready_calls: std::sync::atomic::AtomicUsize,
+        }
+        impl Bluetooth for DelayedAdapter {
+            fn ready(&self) -> Result<(), String> {
+                self.ready_calls.fetch_add(1, Ordering::SeqCst);
+                self.powered.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+            fn devices(&self) -> Result<Vec<Device>, String> {
+                if !self.powered.load(Ordering::SeqCst) {
+                    return Err("No default controller available".into());
+                }
+                Ok(vec![Device {
+                    address: "00:00:5E:00:53:17".into(),
+                    name: Some("SNES Controller".into()),
+                    paired: true,
+                    trusted: true,
+                    connected: true,
+                    ..Device::default()
+                }])
+            }
+            fn info(&self, _: &str) -> Option<Device> { None }
+            fn scan(&self, _: u64, _: &AtomicBool) -> Result<(), String> { Ok(()) }
+            fn pair(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn trust(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn connect(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn disconnect(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn remove(&self, _: &str) -> Result<(), String> { Ok(()) }
+        }
+        let bt = DelayedAdapter {
+            powered: AtomicBool::new(false),
+            ready_calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let list = poll_devices(&bt).expect("poll_devices must call ready() and recover on the same poll");
+        assert_eq!(bt.ready_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].label(), "SNES Controller");
+
+        // When recovering from a prior No default controller poll where devices() now lists cached pairings,
+        // poll_devices_recovering still calls ready() once to power on the newly attached HCI adapter.
+        let list2 = poll_devices_recovering(&bt, true);
+        assert_eq!(list2.error, None, "recovered poll succeeds");
+        assert_eq!(bt.ready_calls.load(Ordering::SeqCst), 2, "ready() powers on the newly appeared adapter");
+        assert_eq!(list2.devices.len(), 1);
+    }
+
+    #[test]
+    fn unblock_bluetooth_rfkill_only_clears_soft_blocked_bluetooth_switches() {
+        let dir = TestDir::new("bt-rfkill-unblock");
+        let make = |name: &str, kind: &str, soft: &str, hard: &str| {
+            let p = dir.join(name);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::write(p.join("type"), format!("{kind}\n")).unwrap();
+            std::fs::write(p.join("soft"), format!("{soft}\n")).unwrap();
+            std::fs::write(p.join("hard"), format!("{hard}\n")).unwrap();
+        };
+        make("rfkill0", "wlan", "1", "0");
+        make("rfkill1", "bluetooth", "1", "0");
+        make("rfkill2", "bluetooth", "1", "1");
+
+        assert!(unblock_bluetooth_rfkill_in(&dir, false));
+        assert_eq!(std::fs::read_to_string(dir.join("rfkill0/soft")).unwrap().trim(), "1", "wlan untouched");
+        assert_eq!(std::fs::read_to_string(dir.join("rfkill1/soft")).unwrap().trim(), "0", "soft-blocked bt unblocked");
+        assert_eq!(std::fs::read_to_string(dir.join("rfkill2/soft")).unwrap().trim(), "1", "hard-blocked bt untouched");
+        assert!(!unblock_bluetooth_rfkill_in(&dir, false), "second call does nothing once unblocked");
+    }
+
+    #[test]
+    fn is_not_ready_recognizes_bluez_startup_errors() {
+        for msg in [
+            "No default controller available",
+            "Failed to start discovery: org.bluez.Error.NotReady",
+            "Waiting to connect to bluetoothd...",
+            "bluetoothctl devices: timed out",
+        ] {
+            assert!(is_not_ready(msg), "{msg}");
+        }
+        assert!(!is_not_ready("Failed to pair: org.bluez.Error.AuthenticationFailed"));
     }
 
     #[test]
@@ -1117,6 +1337,37 @@ esac"#;
         let err = pair_trust_connect(&bt, "98:B6:E9:12:34:56", quick(), &mut |_| {}).unwrap_err();
         assert!(err.contains("pairing mode first"), "{err}");
         bt.remove("4C:B9:9B:0A:1B:2C").unwrap();
+    }
+
+    #[test]
+    fn stored_pairings_while_the_adapter_is_off_keep_the_recovery_going() {
+        // BlueZ lists its stored pairings at once, while `show` still says `Powered: no` and switching on fails twice.
+        let dir = TestDir::new("bt-powered-no-state");
+        let tries = dir.join("power-tries");
+        let script = FAKE.replace(
+            "  *) echo \"Invalid command\"; exit 1 ;;",
+            &format!(
+                "  \"show\") if [ -f {t}.ok ]; then echo 'Controller 00:00:5E:00:53:FF'; echo '\tPowered: yes'; else echo 'Controller 00:00:5E:00:53:FF'; echo '\tPowered: no'; fi ;;\n  \"power on\") echo x >> {t}; if [ $(wc -l < {t}) -ge 3 ]; then touch {t}.ok; echo 'Changing power on succeeded'; else echo 'Failed to set power on: org.bluez.Error.Failed'; exit 1; fi ;;\n  *) echo \"Invalid command\"; exit 1 ;;",
+                t = tries.display()
+            ),
+        );
+        let (_dir, prog, log) = fake_bluetoothctl("powered-no", &script);
+        let bt = Bluetoothctl::with(&prog, None);
+        for attempt in 1..=2 {
+            let polled = poll_devices_recovering(&bt, true);
+            assert_eq!(polled.devices.len(), 7, "the stored list shows while the adapter starts (try {attempt})");
+            let error = polled.error.unwrap_or_else(|| panic!("try {attempt}: a listed store is not a powered adapter"));
+            assert!(is_not_ready(&error), "a failed power-on stays a calm not-ready state: {error}");
+        }
+        let polled = poll_devices_recovering(&bt, true);
+        assert_eq!((polled.devices.len(), polled.error), (7, None), "ready once the adapter confirms Powered: yes");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().filter(|l| *l == "power on").count(), 3, "{calls}");
+        // A plain look (nothing to recover) never switches anything.
+        let before = std::fs::read_to_string(&log).unwrap().lines().count();
+        assert_eq!(poll_devices_recovering(&bt, false).error, None);
+        let after = std::fs::read_to_string(&log).unwrap();
+        assert!(!after.lines().skip(before).any(|l| l == "show" || l == "power on"), "{after}");
     }
 
     #[test]

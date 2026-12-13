@@ -23,6 +23,7 @@ trap 'exit 143' TERM INT HUP
 check() { if eval "$2"; then ok "$1"; else bad "$1: $2"; fi; }
 
 if python3 "$ROOT/scripts/test-brickpro.py"; then ok "Brick Pro identity and inputd suspend handshake"; else bad "Brick Pro regression tests"; fi
+if python3 "$ROOT/scripts/test-brick-ssh.py"; then ok "Brick stock SSH detection, shutdown, handover, and boot guard"; else bad "Brick stock SSH regression tests"; fi
 for suite in runtime launch exec lifecycle archive; do
   if python3 "$ROOT/scripts/test-brick-portmaster-$suite.py"; then ok "PortMaster $suite"; else bad "PortMaster $suite regression tests"; fi
 done
@@ -350,13 +351,13 @@ run_updater() { # shell card seconds -> exit code; the environment moves every p
   BRICK_BATTERY=$WORK/bat BRICK_RFKILL=$WORK/rfk BRICK_NO_MOUNT=1 BRICK_NO_POWEROFF=1 BRICK_SHOW_FOR=${SHOW_FOR_TEST:-1} BRICK_FB_BYTES=64 BRICK_FB_MODE=8x2x32 \
   BRICK_FW_ZONEINFO=$WORK/zoneinfo BRICK_FW_LOCALTIME=$WORK/fw-localtime BRICK_NTPD=$WORK/no-ntpd BRICK_NTP_DELAY=0 \
   BRICK_MODEL_FILE=$WORK/etc-model BRICK_DT=$WORK/dt BRICK_CPUINFO=$WORK/cpuinfo BRICK_I2C3=$WORK/i2c-3 \
-  BRICK_AMIXER=$WORK/amixer BRICK_SPEAKER=$WORK/mute BRICK_PRINTK=$WORK/printk BRICK_PIDOF=${BRICK_PIDOF:-$WORK/no-pidof} BRICK_KILLALL=${BRICK_KILLALL:-true} \
+  BRICK_AMIXER=$WORK/amixer BRICK_SPEAKER=$WORK/mute BRICK_PRINTK=$WORK/printk BRICK_PIDOF=${BRICK_PIDOF:-$WORK/no-pidof} BRICK_KILLALL=${BRICK_KILLALL:-true} BRICK_SSH_PROC=${BRICK_SSH_PROC:-$WORK/no-ssh-proc} \
   setsid timeout "$limit" $sh "$c/${ENTRY:-.tmp_update/updater}" >"$WORK/out" 2>&1 &
   pid=$!; wait "$pid"; rc=$?
   kill -TERM -- "-$pid" 2>/dev/null     # whatever the updater left running (bridge, daemons) was started by this run
   echo $rc
 }
-mkdir -p "$WORK/fbsys" "$WORK/bat" "$WORK/rfk"; echo 55 >"$WORK/bat/capacity"; echo Discharging >"$WORK/bat/status"
+mkdir -p "$WORK/fbsys" "$WORK/bat" "$WORK/rfk" "$WORK/no-ssh-proc"; echo 55 >"$WORK/bat/capacity"; echo Discharging >"$WORK/bat/status"
 # The card's helpers ask pidof whether wpa_supplicant and udhcpc run; this computer's own (a build machine on Wi-Fi) must not answer.
 printf '#!/bin/sh\nexit 1\n' >"$WORK/no-pidof"; chmod +x "$WORK/no-pidof"
 # Fake firmware zone data (two zones): the card's own pocket-ui/app/zoneinfo wins when it is there (check 5c puts one on the card).
@@ -1043,10 +1044,10 @@ if [ -z "$DB" ] && command -v zig >/dev/null 2>&1; then
   BRICK_JOBS=2 nice -n 19 "$ROOT/scripts/brick-remote-parts.sh" --dropbear x86_64-linux-musl "$WORK/db" >"$WORK/db.log" 2>&1 && DB=$WORK/db/bin/dropbearmulti
 fi
 if [ -n "$DB" ] && [ -x "$DB" ] && command -v sshpass >/dev/null 2>&1 && command -v ssh >/dev/null 2>&1; then
-  R=$WORK/remote; mkdir -p "$R/app/bin" "$R/data/storage/.config/pocket-ui/remote" "$R/run"
+  R=$WORK/remote; mkdir -p "$R/app/bin" "$R/data/storage/.config/pocket-ui/remote" "$R/run" "$R/proc"
   cp "$DB" "$R/app/bin/dropbearmulti"
   PORT=$((20000 + $$ % 20000))
-  export BRICK_APP=$R/app BRICK_DATA=$R/data BRICK_RUN=$R/run BRICK_SSH_PORT=$PORT BRICK_STATE=$R/data/storage/.config/pocket-ui
+  export BRICK_APP=$R/app BRICK_DATA=$R/data BRICK_RUN=$R/run BRICK_SSH_PORT=$PORT BRICK_STATE=$R/data/storage/.config/pocket-ui BRICK_SSH_PROC=$R/proc
   SSHO="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -p $PORT"
   pwlogin() { sshpass -p "$1" ssh $SSHO -o PubkeyAuthentication=no -o PreferredAuthentications=password "$USER@127.0.0.1" "${2:-true}"; }
   check "no password made yet: dropbear starts for keys only and refuses every password" "$HW/brick-ssh start && ! pwlogin 'otter-cedar-lamp-315' 2>/dev/null"
@@ -1066,7 +1067,7 @@ if [ -n "$DB" ] && [ -x "$DB" ] && command -v sshpass >/dev/null 2>&1 && command
   SESSION=$!; sleep 2
   check "switching off stops the listener and ends an open session" "$HW/systemctl stop sshd && ! $HW/systemctl is-active --quiet sshd && sleep 1 && ! kill -0 $SESSION 2>/dev/null && ! pwlogin otter-cedar-lamp-315 2>/dev/null && [ ! -e $R/run/ssh/keys.pid ]"
   kill $SESSION 2>/dev/null; wait $SESSION 2>/dev/null
-  unset BRICK_APP BRICK_DATA BRICK_RUN BRICK_SSH_PORT; export BRICK_STATE=$S/state
+  unset BRICK_APP BRICK_DATA BRICK_RUN BRICK_SSH_PORT BRICK_SSH_PROC; export BRICK_STATE=$S/state
 else
   echo "skip Remote access (needs zig or BRICK_TEST_DROPBEAR, sshpass, ssh)"
 fi

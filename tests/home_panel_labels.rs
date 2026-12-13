@@ -33,7 +33,7 @@ fn every_console_keeps_its_identity_on_a_narrow_curator_title_card() {
             "psx" => "PS1", "psp" => "PSP", "3do" => "3DO", "atari2600" => "2600", "atari5200" => "5200", "atari7800" => "7800",
             "atari800" => "800", "atarijaguar" => "Jaguar", "atarilynx" => "Lynx", "colecovision" => "CV", "dreamcast" => "DC",
             "gamecube" => "GC", "gamegear" => "GG", "intellivision" => "INTV", "mastersystem" => "SMS", "megadrive" => "MD",
-            "neocd" => "Neo CD", "neogeo" => "Neo Geo", "pcengine" => "PCE", "pokemini" => "POKEMINI", "psvita" => "PS Vita",
+            "neocd" => "Neo CD", "neogeo" => "Neo Geo", "pc-9800" => "PC-98", "pcengine" => "PCE", "pokemini" => "POKEMINI", "psvita" => "PS Vita",
             "saturn" => "Saturn", "segacd" => "Sega CD", "supergrafx" => "SGX", "virtualboy" => "VB", "wonderswan" => "WS", "zxspectrum" => "ZX",
             _ => "",
         };

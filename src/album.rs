@@ -425,8 +425,8 @@ pub const EMPTY: &str = "No photos yet. When your save shows a new badge, a boss
 pub const EMPTY_UNREAD: &str = "No photos yet. pocket-ui takes them for games whose save it can read, and this one isn't among them yet.";
 /// An empty case while Cozy extras → Progress from saves is off (no save is read).
 pub const EMPTY_NO_SAVES: &str = "No photos yet. They come from your saves, and Progress from saves is off: Settings › Look › Cozy extras.";
-/// An empty case while Settings → Games → Photos of big moments is off.
-pub const EMPTY_OFF: &str = "No photos yet. Photos of big moments are off: Settings › Games.";
+/// An empty case while Settings → Playing → Photos of big moments is off.
+pub const EMPTY_OFF: &str = "No photos yet. Photos of big moments are off: Settings › Playing.";
 
 /// What the open case shows: the photos lying in it, one held up close, or the question before one is thrown away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

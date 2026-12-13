@@ -17,6 +17,8 @@ enum Say {
     Json(u16, String),
     /// A picture (`mediaJeu`).
     Png,
+    /// Raw bytes for a picture (`mediaJeu`, e.g., a transparent/hollow PNG).
+    Bytes(Vec<u8>),
     /// A text instead of the picture (`NOMEDIA`).
     Text(&'static str),
     /// A PNG cut after its header: its size reads, its picture doesn't.
@@ -99,10 +101,21 @@ impl Server {
 fn png_bytes() -> Vec<u8> {
     let mut out = Vec::new();
     {
-        let mut enc = png::Encoder::new(&mut out, 2, 2);
+        let mut enc = png::Encoder::new(&mut out, 16, 16);
         enc.set_color(png::ColorType::Rgb);
         enc.set_depth(png::BitDepth::Eight);
-        enc.write_header().unwrap().write_image_data(&[200; 12]).unwrap();
+        enc.write_header().unwrap().write_image_data(&[200; 16 * 16 * 3]).unwrap();
+    }
+    out
+}
+
+fn transparent_png_bytes() -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, 16, 16);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&[0; 16 * 16 * 4]).unwrap();
     }
     out
 }
@@ -124,6 +137,10 @@ impl Net for Server {
         match self.ask(url) {
             Say::Png => {
                 std::fs::write(part, png_bytes()).unwrap();
+                Fetched::Done
+            }
+            Say::Bytes(b) => {
+                std::fs::write(part, b).unwrap();
                 Fetched::Done
             }
             Say::Text(t) => {
@@ -353,7 +370,8 @@ fn a_game_is_asked_for_by_its_checksum_and_its_pictures_land_on_the_card() {
     let server = Server::usual();
     let clock = FakeClock::default();
     let r = run(&server, &clock, &c, std::slice::from_ref(&game), &Face::ALL, &never);
-    assert_eq!(r, Run { asked: 1, found: 1, pictures: 8, no_checksum: 0, held: 0, ended: Ended::Done });
+    // Preferred support-texture succeeds, so secondary support-2D is skipped (7 pictures, not 8).
+    assert_eq!(r, Run { asked: 1, found: 1, pictures: 7, no_checksum: 0, held: 0, ended: Ended::Done });
     let asked = server.asked();
     assert_eq!(server.endpoints()[..2], ["ssuserInfos.php", "jeuInfos.php"]);
     let crc = crate::rom_id::checksums("gba", &game.1).unwrap().unwrap().crc;
@@ -368,15 +386,19 @@ fn a_game_is_asked_for_by_its_checksum_and_its_pictures_land_on_the_card() {
         assert_eq!(a.query["output"], "json");
         assert_eq!((a.query["ssid"].as_str(), a.query["sspassword"].as_str()), ("player", "p&w d"), "the login with every request");
     }
-    // The ROM is European: the European box, back and label; what has no European one, its fallback.
-    assert_eq!(server.media(), ["box-2D(eu)", "ss(wor)", "sstitle(wor)", "box-2D-back(eu)", "box-2D-side(us)", "box-texture(jp)", "support-2D(wor)", "support-texture(eu)"]);
+    // The ROM is European: the European box, back and preferred label; what has no European one, its fallback.
+    assert_eq!(server.media(), ["box-2D(eu)", "ss(wor)", "sstitle(wor)", "box-2D-back(eu)", "box-2D-side(us)", "box-texture(jp)", "support-texture(eu)"]);
     for a in asked.iter().filter(|a| a.endpoint == "mediaJeu.php") {
         assert_eq!((a.query["jeuid"].as_str(), a.query["systemeid"].as_str(), a.query["outputformat"].as_str()), ("19512", "12", "png"));
         assert!(a.query["maxwidth"].parse::<u32>().unwrap() <= 2048);
     }
     for f in Face::ALL {
         let p = path(&c.data, f, "gba", &game.1);
-        assert!(crate::image::png_size(&p).is_some(), "{f:?} at {}", p.display());
+        if f == Face::Support {
+            assert!(!p.exists(), "secondary support-2D skipped when preferred support-texture succeeded");
+        } else {
+            assert!(crate::image::png_size(&p).is_some(), "{f:?} at {}", p.display());
+        }
         assert!(!p.with_extension("part").exists());
     }
     // Shown by the library as it is: the cover is the one the shelf reads.
@@ -1472,6 +1494,34 @@ fn an_arcade_set_is_asked_for_by_its_set_name_alone() {
     }
 }
 
+/// Flycast's and Supermodel's boards are romsets too (a player's Atomiswave folder got nothing): asked for by the set's
+/// name under ScreenScraper's own board (Atomiswave 53, NAOMI 56, Model 3 55), never by the zip's checksum, and never for
+/// the boards' BIOS sets. The pictures stay under the card's folder id.
+#[test]
+fn atomiswave_naomi_and_model3_sets_are_asked_for_by_set_name_under_their_board() {
+    let c = card("flycast-boards");
+    let games = [
+        c.game("atomiswave", "dolphin.zip", &[1; 64]),
+        c.game("naomi", "mvsc2.zip", &[2; 64]),
+        c.game("model3", "scud.zip", &[3; 64]),
+        c.game("atomiswave", "awbios.zip", &[4; 64]),
+        c.game("naomi", "naomi.zip", &[5; 64]),
+    ];
+    let server = Server::usual();
+    let clock = FakeClock::default();
+    let r = run(&server, &clock, &c, &games, &[Face::Cover], &never);
+    assert_eq!((r.asked, r.found, r.no_checksum), (3, 3, 2), "{r:?}");
+    let asked: Vec<Asked> = server.asked().into_iter().filter(|a| a.endpoint == "jeuInfos.php").collect();
+    let said: Vec<(&str, &str)> = asked.iter().map(|a| (a.query["romnom"].as_str(), a.query["systemeid"].as_str())).collect();
+    assert_eq!(said, [("dolphin.zip", "53"), ("mvsc2.zip", "56"), ("scud.zip", "55")]);
+    assert!(asked.iter().all(|a| !a.query.contains_key("crc")), "no zip checksum");
+    for (sys, rom) in &games[..3] {
+        let file = path(&c.data, Face::Cover, sys, rom);
+        assert_eq!(file.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()), Some(sys.as_str()), "kept under the folder's id");
+        assert!(crate::image::png_size(&file).is_some(), "{sys}");
+    }
+}
+
 #[test]
 fn arcade_files_that_cant_be_found_by_name_cost_no_request() {
     let c = card("arcade-hopeless");
@@ -1767,12 +1817,14 @@ fn the_disc_with_a_serial_goes_before_the_ones_without() {
 
 #[test]
 fn look_up_again_takes_screenscrapers_part_of_the_game_away() {
-    // "Wrong pictures? Look up again" left a wrong match's spine, back, labels and facts behind.
+    // "Refresh artwork" left a wrong match's spine, back, labels and facts behind.
     let c = card("forget-all");
     let game = c.game("gba", "Test Quest (Europe).gba", &[7; 64]);
     let faces = [Face::BoxSide, Face::BoxBack, Face::Support, Face::SupportTexture];
     let clock = FakeClock::default();
     run(&Server::usual(), &clock, &c, std::slice::from_ref(&game), &faces, &never);
+    // Fetch the secondary support face explicitly too so forget_all is proven to clean up both support files.
+    run(&Server::usual(), &clock, &c, std::slice::from_ref(&game), &[Face::Support], &never);
     for f in faces {
         assert!(path(&c.data, f, "gba", &game.1).exists(), "{f:?}");
     }
@@ -1842,4 +1894,183 @@ fn a_disc_is_found_by_its_serial_as_screenscraper_really_answers() {
 fn pc98_games_are_asked_for_under_screenscrapers_pc98() {
     assert_eq!(system_id("pc-9800"), Some(208));
     assert_eq!(system_id("pc98"), Some(208));
+}
+
+/// Builds a minimal NCSD (.3ds) image whose partition 0 NCCH header carries `product_code` at 0x150.
+fn ncsd_3ds(product_code: &str) -> Vec<u8> {
+    let mut img = vec![0u8; 0x600];
+    img[0x100..0x104].copy_from_slice(b"NCSD");
+    // Partition 0 at 1 * 0x200 = 0x200.
+    img[0x120..0x124].copy_from_slice(&1u32.to_le_bytes());
+    img[0x300..0x304].copy_from_slice(b"NCCH");
+    let b = product_code.as_bytes();
+    img[0x350..0x350 + b.len()].copy_from_slice(b);
+    img
+}
+
+/// Builds a minimal Nintendo DS header with `game_code` at 0x0C and the retail Nintendo logo CRC (0xCF56) at 0x15C.
+fn nds_header(game_code: &str, dsi: bool) -> Vec<u8> {
+    let mut img = vec![0u8; 0x200];
+    img[0x0C..0x10].copy_from_slice(&game_code.as_bytes()[..4]);
+    img[0x12] = if dsi { 0x02 } else { 0x00 };
+    img[0x15C..0x15E].copy_from_slice(&[0x56, 0xCF]);
+    img
+}
+
+#[test]
+fn nintendo_3ds_is_found_by_ncch_serial_and_gets_spine_and_preferred_label_only() {
+    let c = card("3ds-serial");
+    let game = disc(&c, "3ds", "Mario Kart 7 (Europe).3ds", &ncsd_3ds("CTR-P-AMKP"));
+    let server = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => Say::Json(200, disc_found(17, "LNA-CTR-AMKP-EUR", "Mario Kart 7")),
+        _ => Say::Png,
+    });
+    let clock = FakeClock::default();
+    let r = run(&server, &clock, &c, std::slice::from_ref(&game), &[Face::BoxSide, Face::SupportTexture, Face::Support], &never);
+    assert_eq!((r.asked, r.found, r.no_checksum, r.ended), (1, 1, 0, Ended::Done), "{r:?}");
+    let ask = server.asked().into_iter().find(|a| a.endpoint == "jeuInfos.php").unwrap();
+    assert_eq!((ask.query["serialnum"].as_str(), ask.query["romtype"].as_str(), ask.query["systemeid"].as_str()), ("CTR-P-AMKP", "rom", "17"));
+    // 3DS prefers support-texture; once saved and usable, support-2D is NOT downloaded (exact request count = 4).
+    assert_eq!(server.media(), ["box-2D-side(us)", "support-texture(eu)"]);
+    assert_eq!(server.asked().len(), 4, "exact requests: ssuserInfos + jeuInfos + box-2D-side + support-texture");
+    for f in [Face::BoxSide, Face::SupportTexture] {
+        assert!(crate::image::png_size(&path(&c.data, f, "3ds", &game.1)).is_some(), "{f:?}");
+    }
+    assert!(!path(&c.data, Face::Support, "3ds", &game.1).exists(), "secondary support-2D must not be fetched");
+    // A repeat run sends zero requests because the preferred support label satisfies the support slot.
+    let again = Server::new(|a, _| panic!("unexpected repeat request: {} {:?}", a.endpoint, a.query));
+    let r2 = run(&again, &clock, &c, std::slice::from_ref(&game), &[Face::BoxSide, Face::SupportTexture, Face::Support], &never);
+    assert_eq!((r2.asked, r2.pictures), (0, 0));
+    assert_eq!(disc::serial_region("3ds", "CTR-P-AMKP"), Some("eu"));
+    assert_eq!(disc::serial_region("3ds", "CTR-P-AQEE"), Some("us"));
+    assert_eq!(disc::serial_region("3ds", "CTR-P-AREJ"), Some("jp"));
+}
+
+#[test]
+fn support_label_fallback_downloads_secondary_only_when_preferred_is_missing_or_unusable() {
+    let clock = FakeClock::default();
+
+    // Case 1: Cartridge whose preferred support-texture returns 404 falls back to support-2D.
+    let c1 = card("support-fallback-404");
+    let g1 = c1.game("gba", "Test Quest (Europe).gba", &[7; 64]);
+    let s1 = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => Say::Json(200, FOUND.into()),
+        "mediaJeu.php" if a.query["media"].starts_with("support-texture") => Say::Status(404),
+        _ => Say::Png,
+    });
+    let r1 = run(&s1, &clock, &c1, std::slice::from_ref(&g1), &[Face::SupportTexture, Face::Support], &never);
+    assert_eq!(s1.media(), ["support-texture(eu)", "support-2D(wor)"]);
+    assert_eq!(s1.asked().len(), 4, "ssuserInfos + jeuInfos + 404 support-texture + fallback support-2D");
+    assert_eq!(r1.pictures, 1);
+    assert!(path(&c1.data, Face::Support, "gba", &g1.1).exists());
+
+    // Case 2: Cartridge whose preferred support-texture is an unusable empty transparent PNG falls back to support-2D.
+    let c2 = card("support-fallback-hollow");
+    let g2 = c2.game("gba", "Test Quest (Europe).gba", &[7; 64]);
+    let s2 = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => Say::Json(200, FOUND.into()),
+        "mediaJeu.php" if a.query["media"].starts_with("support-texture") => Say::Bytes(transparent_png_bytes()),
+        _ => Say::Png,
+    });
+    let r2 = run(&s2, &clock, &c2, std::slice::from_ref(&g2), &[Face::SupportTexture, Face::Support], &never);
+    assert_eq!(s2.media(), ["support-texture(eu)", "support-2D(wor)"]);
+    assert_eq!(r2.pictures, 2);
+    assert!(path(&c2.data, Face::Support, "gba", &g2.1).exists());
+
+    // Case 3: Round disc whose preferred support-2D is 404 falls back to support-texture in the same pass.
+    let c3 = card("disc-support-fallback-404");
+    let g3 = disc(&c3, "psx", "SLES_556.73.bin", &crate::disc_serial::test_image(PS1_CNF, 2352));
+    let s3 = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => Say::Json(200, disc_found(57, "SLES-55673", "Disc Game")),
+        "mediaJeu.php" if a.query["media"].starts_with("support-2D") => Say::Status(404),
+        _ => Say::Png,
+    });
+    let r3 = run(&s3, &clock, &c3, std::slice::from_ref(&g3), &[Face::SupportTexture, Face::Support], &never);
+    assert_eq!(s3.media(), ["support-2D(wor)", "support-texture(eu)"]);
+    assert_eq!(r3.pictures, 1);
+    assert!(path(&c3.data, Face::SupportTexture, "psx", &g3.1).exists());
+
+    // Case 4: Non-intended systems (e.g. DOS) and non-DS oversized files do not trigger serial/name fallback requests.
+    let c4 = card("fallback-scope-guard");
+    let dos_game = disc(&c4, "dos", "Doom.exe", &[1u8; 32]);
+    let s4 = Server::new(|a, _| panic!("non-intended system must not send requests: {} {:?}", a.endpoint, a.query));
+    let r4 = run(&s4, &clock, &c4, std::slice::from_ref(&dos_game), &[Face::BoxSide], &never);
+    assert_eq!((r4.asked, r4.no_checksum), (0, 1));
+    assert_eq!(s4.asked().len(), 0);
+}
+
+#[test]
+fn nintendo_3ds_container_without_ncch_header_is_found_by_name() {
+    let c = card("3ds-cia");
+    let game = disc(&c, "3ds", "Legend of Zelda, The - Ocarina of Time 3D (USA).cia", &[0u8; 64]);
+    let server = Server::new(|a, _| match a.endpoint.as_str() {
+        "ssuserInfos.php" => Say::Json(200, USER.into()),
+        "jeuInfos.php" => Say::Json(200, disc_found(17, "", "The Legend of Zelda: Ocarina of Time 3D")),
+        _ => Say::Png,
+    });
+    let clock = FakeClock::default();
+    let r = run(&server, &clock, &c, std::slice::from_ref(&game), &[Face::BoxSide, Face::Support], &never);
+    assert_eq!((r.asked, r.found, r.pictures, r.no_checksum), (1, 1, 2, 0), "{r:?}");
+    let ask = server.asked().into_iter().find(|a| a.endpoint == "jeuInfos.php").unwrap().query;
+    assert_eq!((ask["romtype"].as_str(), ask["systemeid"].as_str()), ("rom", "17"));
+    assert!(!ask.contains_key("serialnum") && !ask.contains_key("romtaille"));
+}
+
+#[test]
+fn nds_header_serial_and_region_are_read_for_large_cartridge_fallback() {
+    let c = card("nds-serial");
+    let (_, rom) = disc(&c, "nds", "Pokemon - HeartGold Version (USA).nds", &nds_header("IPKE", false));
+    let (_, dsi) = disc(&c, "nds", "Pokemon - Black Version (Europe).nds", &nds_header("IRBP", true));
+    assert_eq!(crate::disc_serial::serial_for("nds", &rom, &|| false).unwrap().as_deref(), Some("NTR-IPKE"));
+    assert_eq!(crate::disc_serial::serial_for("nds", &dsi, &|| false).unwrap().as_deref(), Some("TWL-IRBP"));
+    assert_eq!(disc::serial_region("nds", "NTR-IPKE"), Some("us"));
+    assert_eq!(disc::serial_region("nds", "TWL-IRBP"), Some("eu"));
+    assert_eq!(disc::nintendo_game_code("nds", "NTR-IPKE").as_deref(), Some("IPKE"));
+    assert_eq!(disc::rom_type("nds"), "rom");
+}
+
+#[test]
+fn every_major_system_has_screenscraper_lookup_spine_and_real_label_target() {
+    let mut text = crate::text::Text::new();
+    let look = crate::cabinet_art::Look { color: 0x203050, band: 0x506080, plastic: 0x606060, tape: false };
+    let sample_spine = crate::image::Image { w: 64, h: 400, px: vec![0x2080d0; 64 * 400] };
+    for (sys, rom) in [
+        ("3ds", "Mario Kart 7 (Europe).3ds"),
+        ("n3ds", "Mario Kart 7 (Europe).3ds"),
+        ("nds", "Mario Kart DS (Europe).nds"),
+        ("gba", "Metroid Fusion (USA).gba"),
+        ("gb", "Tetris (World).gb"),
+        ("gbc", "Pokemon Crystal (USA).gbc"),
+        ("nes", "Super Mario Bros. (World).nes"),
+        ("snes", "Super Metroid (USA).sfc"),
+        ("n64", "Super Mario 64 (USA).z64"),
+        ("megadrive", "Sonic the Hedgehog (USA).md"),
+        ("genesis", "Sonic the Hedgehog (USA).md"),
+        ("mastersystem", "Alex Kidd (Europe).sms"),
+        ("gamegear", "Sonic Chaos (USA).gg"),
+        ("psx", "Ridge Racer (USA).chd"),
+        ("ps2", "Gran Turismo 4 (USA).iso"),
+        ("gamecube", "Super Smash Bros. Melee (USA).rvz"),
+        ("wii", "Super Mario Galaxy (USA).rvz"),
+        ("dreamcast", "Sonic Adventure (USA).chd"),
+        ("saturn", "Sega Rally (USA).chd"),
+        ("psp", "Patapon (USA).iso"),
+        ("xbox", "Halo (USA).iso"),
+    ] {
+        assert!(system_id(sys).is_some(), "{sys}: missing ScreenScraper system_id");
+        assert!(
+            crate::rom_id::dat_name(sys).is_some() || disc::is_disc(sys) || crate::arcade_names::is_arcade(sys),
+            "{sys}: silently skipped by ScreenScraper (no checksum, disc/card, or arcade lookup)"
+        );
+        let m = crate::media::Medium::of(sys);
+        let fallback = crate::media::spine(&mut text, m, 1.0, look, "Test Game");
+        assert!(fallback.w > 0 && fallback.h > 0, "{sys}: fallback spine failed");
+        let real = crate::media::photo_spine(m, 1.0, look, &sample_spine);
+        assert!(real.is_some(), "{sys}: real photo_spine failed");
+        assert!(crate::real_label::Target::of(sys, rom).is_some(), "{sys}: missing real_label Target");
+    }
 }

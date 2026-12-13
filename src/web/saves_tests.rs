@@ -215,6 +215,8 @@ fn putting_a_save_back_backs_up_the_one_it_replaces_first() {
     assert_eq!(std::fs::read(&srm).unwrap(), b"battery");
     assert!(backups(&r).is_empty());
     let a = up("name=x.srm&replace=1", b"newer");
+    let status = r.shared.transfer(std::time::Instant::now()).0.unwrap();
+    assert!(status.finished && status.name == format!("{GAME}.srm"));
     assert_eq!(a.status, 200, "{}", String::from_utf8_lossy(&a.body));
     assert_eq!(a.json()["replaced"], true);
     assert_eq!(std::fs::read(&srm).unwrap(), b"newer");
@@ -324,6 +326,8 @@ fn a_save_put_back_in_pieces_takes_its_place_only_after_the_last_piece_with_the_
     let up = s.id(&format!("id={id}&name=Emerald.srm&replace=1"), 12);
     assert_eq!(leftovers(&r).len(), 1, "the temporary file, in the uploads folder");
     let a = s.part(&up, 0, b"abcd");
+    let status = r.shared.transfer(std::time::Instant::now()).0.unwrap();
+    assert_eq!((&*status.system, status.name, status.bytes, status.saved), ("GBA", format!("{GAME}.srm"), 4, 0));
     assert_eq!((a.status, a.json()["received"].as_u64()), (200, Some(4)));
     // At the wrong place, and the same piece again after its answer was lost: where the Pocket stands.
     let a = s.part(&up, 8, b"ijkl");
@@ -333,6 +337,7 @@ fn a_save_put_back_in_pieces_takes_its_place_only_after_the_last_piece_with_the_
     assert_eq!(std::fs::read(&srm).unwrap(), b"battery", "nothing changes before the last byte");
     assert!(backups(&r).is_empty());
     let done = s.part(&up, 8, b"ijkl");
+    assert_eq!(r.shared.transfer(std::time::Instant::now()).0.unwrap().saved, 1);
     assert_eq!(done.status, 200, "{}", String::from_utf8_lossy(&done.body));
     let v = done.json();
     assert_eq!((v["name"].as_str(), v["replaced"].as_bool(), v["game"].as_str()), (Some("Advance Wars (USA).srm"), Some(true), Some("Advance Wars")), "{v}");

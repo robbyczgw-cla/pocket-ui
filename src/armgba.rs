@@ -233,8 +233,43 @@ pub fn note_for(current: &Path, core: &str) -> Option<String> {
     note_for_system(system, current, core)
 }
 
+fn other_note_marker(current: &Path, core: &str, isolated: bool) -> PathBuf {
+    let mut p = current.as_os_str().to_owned();
+    if isolated {
+        p.push(".other-note-seen");
+    } else {
+        p.push(".");
+        p.push(core);
+        p.push(".other-note-seen");
+    }
+    PathBuf::from(p)
+}
+
+fn system_time_nanos(t: std::time::SystemTime) -> u128 {
+    t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+}
+
+fn read_seen_marker(marker: &Path) -> Option<u128> {
+    let text = std::fs::read_to_string(marker).ok()?;
+    if let Ok(nanos) = text.trim().parse::<u128>() {
+        return Some(nanos);
+    }
+    std::fs::metadata(marker).ok()?.modified().ok().map(system_time_nanos)
+}
+
+fn newest_moment(base: &Path) -> Option<std::time::SystemTime> {
+    let mut files = crate::slots::auto_candidates(&crate::slots::auto_path(base), true);
+    files.extend((0..crate::slots::SLOTS).map(|s| crate::slots::state_path(base, s)));
+    let saved = files.into_iter().filter_map(|p| {
+        let m = std::fs::metadata(&p).ok()?;
+        m.is_file().then(|| m.modified().unwrap_or(std::time::UNIX_EPOCH))
+    });
+    saved.chain(crate::timeline::entries(base).into_iter().map(|e| e.at)).max()
+}
+
 /// [`note_for`] where the folder of `current` doesn't name the console: Android keeps a game's moments under its key
-/// (`frozen_phone::base`), so its player hands the console in.
+/// (`frozen_phone::base`), so its player hands the console in. Shown once per namespace until a newer moment is saved
+/// in another namespace.
 pub fn note_for_system(system: &str, current: &Path, core: &str) -> Option<String> {
     let isolated = matches!(core, CORE | GBA_DS_CORE);
     let legacy = if isolated {
@@ -264,7 +299,23 @@ pub fn note_for_system(system: &str, current: &Path, core: &str) -> Option<Strin
             candidates.push((state_base(&legacy, GBA_DS_CORE), Some(GBA_DS_LABEL)));
         }
     }
-    let (other, fixed_label) = candidates.into_iter().find(|(p, _)| has_moments(p))?;
+    let mut first_other: Option<(PathBuf, Option<&'static str>)> = None;
+    let mut latest: Option<std::time::SystemTime> = None;
+    for (p, fixed_label) in candidates {
+        if let Some(t) = newest_moment(&p) {
+            if first_other.is_none() {
+                first_other = Some((p, fixed_label));
+            }
+            latest = Some(latest.map_or(t, |cur| cur.max(t)));
+        }
+    }
+    let (other, fixed_label) = first_other?;
+    let latest_nanos = system_time_nanos(latest?);
+    let marker = other_note_marker(current, core, isolated);
+    if read_seen_marker(&marker).is_some_and(|seen| latest_nanos <= seen) {
+        return None;
+    }
+    let _ = crate::fsutil::replace_file(&marker, format!("{latest_nanos}\n").as_bytes());
     let maker = match fixed_label {
         Some(name) => Some(name.to_string()),
         None => crate::frozen_phone::read_mark(&other)
@@ -396,16 +447,26 @@ mod tests {
         // Nothing anywhere: no line.
         assert_eq!(note_for(&own, CORE), None);
         assert_eq!(note_for(&legacy, "gpsp"), None);
-        // gpSP's Continue and a slot: armGBA's first start says so, with gpSP's name from its mark.
+        // gpSP's Continue and a slot: armGBA's first start says so, once, and with gpSP's name from its mark.
         std::fs::write(crate::slots::auto_path(&legacy), b"gpsp moment").unwrap();
         std::fs::write(crate::slots::state_path(&legacy, 2), b"gpsp slot").unwrap();
         assert_eq!(note_for(&own, CORE).as_deref(), Some(NOTE));
+        assert_eq!(note_for(&own, CORE), None, "repeated start without newer other-core moments stays quiet");
+        let _ = std::fs::remove_file(other_note_marker(&own, CORE, true));
         let rom = d.join("Game.gba");
         std::fs::write(&rom, b"game").unwrap();
         let gpsp = crate::frozen::Mark::new("pocket-core", "gpsp", &rom, None).unwrap();
         retain_mark("gba", &own, CORE, &gpsp);
         assert_eq!(crate::frozen_phone::read_mark(&legacy).as_ref(), Some(&gpsp), "the old moments keep their maker");
         assert_eq!(note_for(&own, CORE), Some(NOTE_NAMED.replace("{s}", "gpSP")));
+        assert_eq!(note_for(&own, CORE), None);
+        // A newer gpSP moment re-arms the note once when armGBA has no Continue of its own.
+        let slot3 = crate::slots::state_path(&legacy, 3);
+        std::fs::write(&slot3, b"newer gpsp slot").unwrap();
+        std::fs::File::options().write(true).open(&slot3).unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+        assert_eq!(note_for(&own, CORE), Some(NOTE_NAMED.replace("{s}", "gpSP")));
+        assert_eq!(note_for(&own, CORE), None);
         // armGBA's own Continue: no line any more.
         std::fs::write(crate::slots::auto_path(&own), b"armgba moment").unwrap();
         assert_eq!(note_for(&own, CORE), None);

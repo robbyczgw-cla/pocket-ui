@@ -230,7 +230,9 @@ excerpts and photos of the TV.
 Every H700 device tree in ROCKNIX 20261001 (RG35XX Plus, H, SP, 2024 and Pro, RG28XX, RG34XX, RG40XX H and V, RG CubeXX)
 includes the RG35XX 2024's `hdmi-connector`, driven by the H616 display pipeline patches (`0002-rg35xx-enable-HDMI-LCD`:
 TCON TV, the HDMI PHY, mixer 1). ROCKNIX's patch `0155-sun4i-set-rgb-connector-as-DSI` names the RGB panel `DSI-1`, so
-`is_panel` and ROCKNIX's `output_monitor` both see it as the panel; the TV is `HDMI-A-1`.
+`is_panel` and ROCKNIX's `output_monitor` both see it as the panel; the TV is `HDMI-A-1`. A kernel without that
+patch names the panel `DPI-1`, which `is_panel` takes too (ROCKNIX's `output_monitor` would then leave it lit; the
+watcher's `PanelOff` covers that).
 
 **What ROCKNIX does on plug-in, with pocket-ui running:** `output_monitor` disables `DSI-1`, sets `HDMI-A-1` to
 1920x1080 at 60 Hz and asks for the sound card's "HDMI" profile. The H700 has no such profile, so it restarts
@@ -258,6 +260,17 @@ scale by whole numbers to it (`video::tests::on_a_720p_tv_…`). A TV without 72
 choice. The watcher asks for 720p after `SETTLE`, so a TV plugged in while running syncs twice (ROCKNIX's 1080p, then
 720p); it asks once per plug-in, so a TV that lists 720p but refuses it stays at 1080p instead of being asked at every
 event. The sound note comes again after that second sync (`change_message`), as the first may have shown on a blank TV.
+
+**A TV without its EDID** (a cable or mini-HDMI adapter that does not pass DDC, a TV that answers late): the kernel
+makes up DRM's standard modes up to 1024x768 (`drm_add_modes_noedid`: all 4:3 but 848x480) and prefers 1024x768.
+ROCKNIX's `--mode 1920x1080@60` then fails (not in the list) and `111-sway-init`'s mode line is ignored the same way,
+so sway runs the TV at 1024x768. The TV stretches that 4:3 signal over its 16:9 panel: games and their frames look
+wide, and pocket-core cannot help (its 1024x768 window is right; the TV is not). A TV switched to 4:3 by hand shows it
+right, without room for frames. `display_out::edid_unread` spots that list, and the watcher sets the CEA-861 timing of
+720p (1080p on the big chips) with sway's `output … modeline`, once per plug-in like the 720p request
+(`cea_modeline`, `Action::SetCeaMode`). A screen whose EDID was read keeps a wide mode wherever it lists one
+(`wide`, `choose_mode`: a 720p TV's 1366x768, not its 1280x1024), and a 4:3 monitor that lists nothing wide its own
+largest mode. The `display: on …` line logs the sizes the TV lists and says when the EDID was not read.
 
 **The shelf on a TV:** the Shelf look fills the whole 16:9 picture on every handheld while the picture is on a TV
 (`app_column::shelf_fills_width`, `type_scale::external_output`); before, Linux painted it in the 1440 px column of a

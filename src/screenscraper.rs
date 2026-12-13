@@ -320,9 +320,9 @@ pub fn forget_login(data_dir: &Path) {
 // ---- systems ------------------------------------------------------------------------------------------------------
 
 /// ScreenScraper's `systemeid` for a ROCKNIX system id (`systemesListe.php`; the same numbers as ROCKNIX's own
-/// EmulationStation scraper). None: a system it has no id for.
+/// EmulationStation scraper), by the system's other names too (`covers::art_system`). None: a system it has no id for.
 pub fn system_id(system: &str) -> Option<u32> {
-    Some(match system {
+    Some(match crate::covers::art_system(system) {
         "megadrive" | "genesis" => 1,
         "mastersystem" => 2,
         "nes" | "famicom" => 3,
@@ -331,14 +331,14 @@ pub fn system_id(system: &str) -> Option<u32> {
         "gbc" => 10,
         "virtualboy" => 11,
         "gba" => 12,
-        "gamecube" | "gc" => 13,
+        "gamecube" => 13,
         "n64" => 14,
         "nds" => 15,
         "wii" => 16,
         "3ds" | "n3ds" => 17,
         "wiiu" => 18,
         "sega32x" => 19,
-        "segacd" | "megacd" | "megacdjp" => 20,
+        "segacd" | "megacd" => 20,
         "gamegear" => 21,
         "saturn" => 22,
         "dreamcast" => 23,
@@ -356,7 +356,7 @@ pub fn system_id(system: &str) -> Option<u32> {
         "wonderswan" => 45,
         "wonderswancolor" => 46,
         "colecovision" => 48,
-        "psx" | "ps1" | "playstation" => 57,
+        "psx" => 57,
         "ps2" => 58,
         "ps3" => 59,
         "psp" => 61,
@@ -374,7 +374,7 @@ pub fn system_id(system: &str) -> Option<u32> {
         "fds" => 106,
         "sg-1000" | "sg1000" => 109,
         "msx" => 113,
-        "pcenginecd" | "tg16cd" | "turbografxcd" | "tg-cd" => 114,
+        "pcenginecd" | "tg16cd" => 114,
         "intellivision" => 115,
         "msx2" => 116,
         "n64dd" => 122,
@@ -388,6 +388,21 @@ pub fn system_id(system: &str) -> Option<u32> {
         "cps1" => 6,
         "cps2" => 7,
         "cps3" => 8,
+        // Flycast's and Supermodel's arcade boards, by set name too (`arcade_names::Board`). NAOMI 2 has no id of its own.
+        "atomiswave" => 53,
+        "model3" => 55,
+        "naomi" => 56,
+        "xbox360" => 33,
+        "amstradcpc" => 65,
+        "pcfx" => 72,
+        "satellaview" => 107,
+        "sufami" => 108,
+        "msx2+" => 117,
+        "msxturbor" => 118,
+        "lutro" => 206,
+        "openbor" => 214,
+        "pico-8" => 234,
+        "j2me" => 302,
         "supervision" => 207,
         "pc-9800" | "pc98" => 208,
         "pokemini" => 211,
@@ -438,6 +453,8 @@ pub fn identity(system: &str, rom: &Path, sums: Option<&crate::rom_id::Cache>) -
         let (size, _) = stamp(rom)?;
         return Some(Identity { crc: 0, size, alt: None, name });
     }
+    // A console's other folder names are checked as the console ("gg" as "gamegear": its list, its copier header).
+    let system = crate::covers::art_system(system);
     let ext = rom.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     crate::rom_id::dat_name(system)?;
     if matches!(ext.as_str(), "zip" | "7z") {
@@ -584,9 +601,11 @@ impl Face {
     }
 
     /// The longest side the picture is asked for at (`maxwidth`/`maxheight`): the Brick's 1024x768 shows a cover at
-    /// most about 700 pixels high; a texture is cut into faces, so it gets twice that.
+    /// most about 700 pixels high; a cartridge or disc support picture needs at most 512 pixels on a side (lean on
+    /// disk and fast to decode, still sharp on 2560x1600); a texture is cut into faces, so it gets twice that.
     pub fn max_edge(self) -> u32 {
         match self {
+            Face::Support => 512,
             Face::Snap | Face::Title => 640,
             Face::BoxTexture | Face::SupportTexture => 2048,
             _ => 1024,
@@ -1256,7 +1275,7 @@ impl Index {
         misses >= n
     }
 
-    /// Forgets a file ("Look up again" on the game card).
+    /// Forgets a file ("Refresh artwork" on the game card).
     pub fn remove(&mut self, stem: &str) {
         self.files.remove(stem);
     }
@@ -1270,7 +1289,7 @@ impl Index {
     }
 }
 
-/// "Look up again": the game's line goes, so the next run asks for it afresh. The pictures stay; the game card's
+/// "Refresh artwork": the game's line goes, so the next run asks for it afresh. The pictures stay; the game card's
 /// look-up removes the ones it shows itself (`rom_id::forget`).
 pub fn forget(data_dir: &Path, system: &str, rom: &Path) {
     let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
@@ -1281,7 +1300,7 @@ pub fn forget(data_dir: &Path, system: &str, rom: &Path) {
     }
 }
 
-/// "Look up again" on the game's card, ScreenScraper's part: the game's line in the index, the pictures only
+/// "Refresh artwork" on the game's card, ScreenScraper's part: the game's line in the index, the pictures only
 /// ScreenScraper brings (spine, back, box texture, disc or cartridge label, logo) and its description and facts go,
 /// so a wrong match leaves nothing behind and the next run asks afresh. Box art, title screen and screenshot are
 /// `rom_id::forget`'s.
@@ -1681,10 +1700,10 @@ impl<'a> Client<'a> {
         self.get_as(if new_game { Booking::Game } else { Booking::Ask }, "jeuInfos.php", &params, stop)
     }
 
-    /// A disc by what it says of itself and its name (`romtype=iso`, [`disc::steps`]: `serialnum`, `romnom`,
-    /// `romtaille`), no checksum.
-    pub fn game_disc(&mut self, system_id: u32, step: &disc::Step, new_game: bool, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<Reply>, Refusal> {
-        let mut params = vec![("systemeid", system_id.to_string()), ("romtype", "iso".to_string())];
+    /// A disc or large card image by what it says of itself and its name (`romtype`: `"iso"` for discs, `"rom"` for
+    /// 3DS/DS/Vita cards, [`disc::steps`]: `serialnum`, `romnom`, `romtaille`), no checksum.
+    pub fn game_disc(&mut self, system_id: u32, rom_type: &str, step: &disc::Step, new_game: bool, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<Reply>, Refusal> {
+        let mut params = vec![("systemeid", system_id.to_string()), ("romtype", rom_type.to_string())];
         params.extend(step.params.iter().cloned());
         self.get_as(if new_game { Booking::Game } else { Booking::Ask }, "jeuInfos.php", &params, stop)
     }
@@ -1887,7 +1906,7 @@ pub fn prioritize_recognized(games: &mut [(String, PathBuf)], names: &crate::rom
             3
         } else if crate::rom_id::dat_name(system).is_some() && names.contains_key(rom) {
             0
-        } else if disc::is_disc(system) && serials.has_serial(rom) {
+        } else if (disc::is_disc(system) || crate::disc_serial::family(system).is_some()) && serials.has_serial(rom) {
             1
         } else {
             2
@@ -1906,6 +1925,72 @@ pub fn games_for_pass<'a>(
         return std::borrow::Cow::Owned(games.iter().filter(|(sys, rom)| !gamelist.has_box_art(sys, rom)).cloned().collect());
     }
     std::borrow::Cow::Borrowed(games)
+}
+
+/// Whether a cartridge game whose checksum was not worked out should fall back to serial-and-name lookup
+/// (`disc::ask_for`, strictly checked by `disc::judge`). Limited strictly to intended cases: Android SAF placeholders
+/// of supported systems and loose large Nintendo DS ROMs over `MAX_HASH` (128-512 MB). Archives (`.rar`, `.zip`, `.7z`)
+/// and unsupported systems stay skipped.
+fn fallback_to_serial_or_name(system: &str, rom: &Path) -> bool {
+    if system_id(system).is_none() {
+        return false;
+    }
+    let ext = rom.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    if matches!(ext.as_str(), "rar" | "zip" | "7z") {
+        return false;
+    }
+    #[cfg(any(not(target_os = "android"), feature = "handheld"))]
+    if crate::android_handheld::picked::is_placeholder(rom) {
+        return crate::rom_id::dat_name(system).is_some() || disc::is_disc(system);
+    }
+    // Large loose Nintendo DS cartridge images over MAX_HASH (128-512 MB).
+    system == "nds" && matches!(ext.as_str(), "nds" | "dsi") && stamp(rom).is_some_and(|(size, _)| size > crate::rom_id::MAX_HASH)
+}
+
+/// The preferred and secondary support label faces for a game, matching `real_label::Target::faces`.
+fn support_faces_for(system: &str, rom: &Path) -> [Face; 2] {
+    let name = rom.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if let Some(target) = crate::real_label::Target::of(system, name) {
+        target.faces()
+    } else if crate::media::Game::of(system, name).is_round() {
+        [Face::Support, Face::SupportTexture]
+    } else {
+        [Face::SupportTexture, Face::Support]
+    }
+}
+
+/// Whether a downloaded support label file at `path` decodes and prepares into a usable label for `(system, rom)`.
+fn support_usable(path: &Path, face: Face, system: &str, rom: &Path) -> bool {
+    let name = rom.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    match crate::real_label::Target::of(system, name) {
+        Some(target) => crate::real_label::make(path, face, target).is_some(),
+        None => crate::image::png_size(path).is_some(),
+    }
+}
+
+/// Orders `want` so that when both support faces are requested, the medium's preferred support face is tried before its
+/// fallback while keeping all other faces in their original order.
+fn ordered_want(system: &str, rom: &Path, want: &[Face]) -> Vec<Face> {
+    let both = want.contains(&Face::SupportTexture) && want.contains(&Face::Support);
+    if !both {
+        return want.to_vec();
+    }
+    let [preferred, secondary] = support_faces_for(system, rom);
+    let mut emitted_first = false;
+    want.iter()
+        .map(|&f| {
+            if f == Face::SupportTexture || f == Face::Support {
+                if !emitted_first {
+                    emitted_first = true;
+                    preferred
+                } else {
+                    secondary
+                }
+            } else {
+                f
+            }
+        })
+        .collect()
 }
 
 /// Fetches the `want`ed pictures that are missing for `games` (system id, ROM path): `ssuserInfos` once for the
@@ -1929,10 +2014,28 @@ pub fn run_until(
     if let Some(why) = client.day_limit() {
         return Run { ended: Ended::Refused(why), ..run };
     }
-    // The games that lack a wanted picture at all (nothing is asked for a game that has them).
+    // The games that lack a wanted picture at all (nothing is asked for a game that has them; when both support faces
+    // are requested, a usable preferred support file already satisfies the support slot).
+    let both_support = want.contains(&Face::SupportTexture) && want.contains(&Face::Support);
     let todo: Vec<&(String, PathBuf)> = games
         .iter()
-        .filter(|(sys, rom)| want.iter().any(|&f| existing(data_dir, f, sys, rom).is_none()) && !crate::fsutil::is_empty_file(rom))
+        .filter(|(sys, rom)| {
+            if crate::fsutil::is_empty_file(rom) {
+                return false;
+            }
+            let [preferred, secondary] = support_faces_for(sys, rom);
+            want.iter().any(|&f| {
+                if existing(data_dir, f, sys, rom).is_some() {
+                    return false;
+                }
+                if both_support && f == secondary {
+                    if let Some(p) = existing(data_dir, preferred, sys, rom) {
+                        return !support_usable(&p, preferred, sys, rom);
+                    }
+                }
+                true
+            })
+        })
         .collect();
     if todo.is_empty() {
         return run;
@@ -1964,16 +2067,25 @@ pub fn run_until(
         }
         let by_name = crate::arcade_names::is_arcade(sys);
         let hopeless = by_name && !crate::arcade_names::worth_asking(sys, rom, sets.get_or_insert_with(|| crate::arcade_names::load_table(data_dir)).as_ref());
-        // A disc: by its serial and its name ([`disc::steps`]), never by a checksum.
-        let (id, ask) = match disc::is_disc(sys) {
-            true => {
-                let (serials, names) = discs.get_or_insert_with(|| (crate::disc_serial::Cache::load(data_dir), crate::disc_serial::known(data_dir, games)));
-                match disc::ask_for(sys, rom, serials, names, stop) {
-                    Some((id, ask)) => (Some(id), Some(ask)),
-                    None => (None, None),
-                }
+        // A disc or large card system (3DS, Wii U, PS3, Vita): by its serial and its name ([`disc::steps`]), never by
+        // a checksum. A cartridge game that has no checksum (a large > 64 MB DS ROM, an Android SAF placeholder, or a
+        // supported system without a No-Intro list; never a `.rar` or multi-game archive) falls back to the same
+        // serial-and-name lookup, strictly verified by `disc::judge`.
+        let ask_by_disc = |discs: &mut Option<(crate::disc_serial::Cache, crate::rom_id::Names)>| {
+            let (serials, names) = discs.get_or_insert_with(|| (crate::disc_serial::Cache::load(data_dir), crate::disc_serial::known(data_dir, games)));
+            match disc::ask_for(sys, rom, serials, names, stop) {
+                Some((id, ask)) => (Some(id), Some(ask)),
+                None => (None, None),
             }
-            false => (identity(sys, rom, Some(&sums)), None),
+        };
+        let (id, ask) = if disc::is_disc(sys) {
+            ask_by_disc(&mut discs)
+        } else {
+            match identity(sys, rom, Some(&sums)) {
+                Some(id) => (Some(id), None),
+                None if !by_name && fallback_to_serial_or_name(sys, rom) => ask_by_disc(&mut discs),
+                None => (None, None),
+            }
         };
         // A look-up stopped while it read the disc: the run goes on from here next time.
         if stop() {
@@ -2046,7 +2158,7 @@ pub fn run_until(
                             }
                             break;
                         }
-                        match client.game_disc(system_id, &step, i == 0 && !was_known, stop) {
+                        match client.game_disc(system_id, disc::rom_type(sys), &step, i == 0 && !was_known, stop) {
                             Ok(Some(Reply::Held)) => {
                                 held = true;
                                 break;
@@ -2137,8 +2249,16 @@ pub fn run_until(
             // Pictures `jeuInfos` lists but `mediaJeu` answers with nothing (`NOMEDIA`): left out of the index, so no
             // later run asks for them again.
             let mut nothing: Vec<Media> = Vec::new();
-            for &face in want {
-                if existing(data_dir, face, sys, rom).is_some() {
+            let [preferred_support, secondary_support] = support_faces_for(sys, rom);
+            let mut preferred_support_ok = false;
+            for face in ordered_want(sys, rom, want) {
+                if both_support && face == secondary_support && preferred_support_ok {
+                    continue;
+                }
+                if let Some(p) = existing(data_dir, face, sys, rom) {
+                    if both_support && face == preferred_support {
+                        preferred_support_ok = support_usable(&p, face, sys, rom);
+                    }
                     continue;
                 }
                 let Some(media) = pick_media(medias, face, &order) else { continue };
@@ -2152,15 +2272,16 @@ pub fn run_until(
                 if (guess || name_found) && !client.misses_to_spare() {
                     break;
                 }
-                // A disc's label is its face (`support-2D`, what `real_label` draws on a disc first): its texture only
-                // where the disc has no face.
-                if ask.is_some() && face == Face::SupportTexture && want.contains(&Face::Support) && pick_media(medias, Face::Support, &order).is_some() {
-                    continue;
-                }
-                match client.download(media_system, *game, face, media, &path(data_dir, face, sys, rom), stop) {
+                let dest = path(data_dir, face, sys, rom);
+                match client.download(media_system, *game, face, media, &dest, stop) {
                     Err(why) => return end(client, run, why),
                     Ok(None) => return Run { ended: Ended::Stopped, ..run },
-                    Ok(Some(Got::Saved)) => run.pictures += 1,
+                    Ok(Some(Got::Saved)) => {
+                        run.pictures += 1;
+                        if both_support && face == preferred_support {
+                            preferred_support_ok = support_usable(&dest, face, sys, rom);
+                        }
+                    }
                     Ok(Some(Got::Nothing)) => nothing.push(media.clone()),
                     Ok(Some(Got::NoAnswer)) => {}
                 }

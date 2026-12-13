@@ -2183,6 +2183,17 @@ mod tests {
         assert_eq!(t.translate("Wait..."), None);
     }
 
+    #[test]
+    fn game_card_actions_and_options_heading_are_localized() {
+        for lang in Lang::ALL.into_iter().filter(|l| *l != Lang::En) {
+            for label in ["Game options", "Artwork & match", "Look up artwork again", "ROM patch", "Reset game options"] {
+                assert_ne!(tr_in(lang, label), label, "{lang:?}: {label}");
+            }
+            let heading = tr_in(lang, "Game options · SNES");
+            assert!(heading.contains(&tr_in(lang, "Game options")) && heading.contains("SNES"), "{lang:?}: {heading}");
+        }
+    }
+
     /// Every busy line the tables keep as "Words{s}" (the page adds one to three dots by the clock) is translated with
     /// each of them: "Looking at your games.." stayed English in the German and Spanish snapshots whenever the clock
     /// had painted two or three dots (14.11.).

@@ -23,7 +23,7 @@ untouched ([Button layout](#button-layout)).
 | A | Launch the selected game, or open a console, Favourites, Search, Curator, smart shelf or label. |
 | B | Return from a console list, Favourites or Curator list. |
 | Y | Star/unstar the selected game for Favourites (or pin/unpin a smart shelf or label on Home). |
-| X | Open a game's [card](library.md) (facts, status, notes, related games), a system's [console page](console-pages.md) (START there: [Runs on](options.md#runs-on), the console's emulator), [Credits & links](console-pages.md#credits--links) from a console page, or options on a smart shelf/label. |
+| X | Open [Game details](library.md) (SELECT or tap the case for the 3D Box), a system's [console page](console-pages.md) (START there: [Runs on](options.md#runs-on), the console's emulator), [Credits & links](console-pages.md#credits--links) from a console page, or options on a smart shelf/label. |
 | SELECT (tap) | Open [search](playing.md#finding-a-game) with the keyboard, in every layout. It comes back with what you typed last time: type a letter to start over, or press B to clear it. Without games on the card, SELECT opens Recent games. |
 | SELECT (hold) | Open [Recent games](playing.md#recent-games) (Easy has none: holding opens search too). |
 | START (tap) | Open [Settings](controls-settings.md#in-settings) from Home, any console or Favourites (L1/R1 switch categories; B returns where you left off). Holding START with SELECT or Volume triggers a combo instead. |
@@ -32,7 +32,7 @@ untouched ([Button layout](#button-layout)).
 In the **Cabinet** layout, Left/Right move along a shelf and Up/Down switch shelves (landing on the nearest case).
 Both L1/R1 and L2/R2 jump by starting letter. SELECT opens [search](playing.md#finding-a-game) here too, and so does Up from the top shelf; the shelf count there says so, with **Search** after its arrow up (for example **Search 1 / 6**).
 B stays quiet since every shelf is already on screen (except returning from a Curator or Lens list). To choose a console's
-emulator there: X on a game, then **X More** › **Console page** and START, or Settings › Games › [Emulators](settings-playing.md#emulators).
+emulator there: X on a game, then **Play & options** › **Console page** and START, or Settings › Playing › [Emulators](settings-playing.md#emulators).
 
 ## In the search
 

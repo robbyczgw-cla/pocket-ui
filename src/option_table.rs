@@ -29,12 +29,12 @@ fn has_fan() -> bool {
     false
 }
 
-/// What a game's "This game" page offers on Android's handheld view: the settings of the picture the Android player draws
+/// What a game's "Game options" page offers on Android's handheld view: the settings of the picture the Android player draws
 /// (scaling, the Look with the GBA's LCD colours, the frame with its finish or cabinet; every Look but Custom, so Sharpness and
 /// Effect are not there). Everything else of Linux's list is pocket-core's: the
 /// player has no rewind or Earlier setting, no fast-forward, rumble, fan or run-ahead, no screen turn and no HOME shortcuts, so a
 /// row for them would be a switch that does nothing. Over the game (FPS) is in the player's own Options, kept by the player.
-pub const ANDROID_PLAYER_SETTINGS: &[&str] = &["scaling", "look", "lcd_colour", "frame", "frame_colour", "frame_tv", "frame_brick", "frame_pocket", "frame_clamshell", "frame_gb"];
+pub const ANDROID_PLAYER_SETTINGS: &[&str] = &["scaling", "look", "lcd_colour", "frame", "frame_colour", "frame_tv", "frame_brick", "frame_pocket", "frame_clamshell", "frame_gb", crate::second_display::PLAY_ON_KEY];
 
 /// Whether a game setting is out of the page, given Android's profile.
 pub fn game_setting_out_in(key: &str, android: bool) -> bool {
@@ -264,6 +264,17 @@ pub const GROUPS: &[Group] = &[
                 default: 0,
                 shown_when: None,
             },
+            // Dual-screen Android handhelds only (`second_display::play_on_applies`): play a single-screen game on
+            // the upper display (default) or directly on the lower display. Hidden on single-screen Android, Linux,
+            // and dual-screen split systems (DS, 3DS, GBA DS).
+            Setting {
+                key: crate::second_display::PLAY_ON_KEY,
+                name: "Play on",
+                desc: "Which display this game plays on (dual-screen handhelds).\nTop screen: the upper display (default).\nLower screen: plays on the lower display. Applies on next launch.",
+                choices: &[c("top", "Top screen"), c("lower", "Lower screen")],
+                default: 0,
+                shown_when: None,
+            },
         ],
     },
     Group {
@@ -408,7 +419,7 @@ pub const GROUPS: &[Group] = &[
             Setting {
                 key: "run_ahead",
                 name: "Run-ahead",
-                desc: "Cuts 1–2 frames of input lag by predicting ahead.\nWorks the CPU harder, so it uses a bit more battery.\nAuto-disables if a game can't keep full speed.\n1 frame fits most games; 2 for lighter consoles.",
+                desc: "Cuts 1-2 frames of input lag by predicting ahead.\nWorks the CPU harder, so it uses a bit more battery.\nAuto-disables if a game can't keep full speed.\n1 frame fits most games; 2 for lighter consoles.",
                 choices: &[c("off", "Off"), c("1", "1 frame"), c("2", "2 frames")],
                 default: 0,
                 shown_when: None,
@@ -427,11 +438,11 @@ pub const HANDHELDS: &[&str] = &[
 /// disc systems with changing resolutions are scaled to fit and kept crisp, the DS's two screens likewise. Names are ROCKNIX system names.
 pub fn console_default(system: &str, key: &str) -> Option<&'static str> {
     // 3D systems render at changing, often non-integer resolutions too (and higher than native).
-    const DISC: &[&str] = &["psx", "segacd", "megacd", "pcenginecd", "tg16cd", "saturn", "n64", "psp", "dreamcast", "naomi", "atomiswave"];
+    const DISC: &[&str] = &["psx", "segacd", "megacd", "pcenginecd", "tg16cd", "saturn", "n64", "psp", "dreamcast", "naomi", "atomiswave", "gamecube", "wii"];
     // 320x200 adventures: whole-number scaling stops at 3x, 960 of the 1240 px, with black all around.
     const ADVENTURE: &[&str] = &["scummvm"];
-    // Two screens stacked (256x384): as large as fits (720x1080, 2.8x), crisp, no scanlines or frame.
-    const DUAL_SCREEN: &[&str] = &["nds"];
+    // Two screens stacked (DS 256x384, 3DS 400x480): as large as fits, crisp, no scanlines or frame.
+    const DUAL_SCREEN: &[&str] = &["nds", "3ds"];
     match key {
         "scaling" if DUAL_SCREEN.contains(&system) => Some("aspect"),
         "sharpness" if DUAL_SCREEN.contains(&system) => Some("crisp"),
@@ -508,6 +519,10 @@ pub fn picture_help(key: &str, value: &str, gba_colours: bool, android: bool) ->
             "hack" => WIDESCREEN_HACK,
             _ => WIDESCREEN_OFF,
         },
+        k if k == crate::second_display::PLAY_ON_KEY => match value {
+            "lower" => PLAY_ON_LOWER,
+            _ => PLAY_ON_TOP,
+        },
         // A frame's colours: what the row is.
         _ => line(0),
     }
@@ -554,6 +569,8 @@ pub const FRAME_CONSOLE: &str = "The console the game ran on, all around the gam
 pub const LCD_COLOURS_OFF: &str = "The game's colours as it sends them, brighter than the real screen.";
 pub const WIDESCREEN_PATCH: &str = "16:9 with a fix made for this game, if it has one. Takes effect the next time the game starts.";
 pub const WIDESCREEN_HACK: &str = "16:9 for every 3D game, but the sides can show gaps. Takes effect the next time the game starts.";
+pub const PLAY_ON_TOP: &str = "Plays on the upper display. Takes effect the next time the game starts.";
+pub const PLAY_ON_LOWER: &str = "Plays on the lower display. Takes effect the next time the game starts.";
 
 /// Explanations a row shows besides `value_descs` and its `desc`: the Look's (`look::explain`).
 pub fn extra_descs(key: &str) -> Vec<&'static str> {
@@ -709,6 +726,9 @@ pub fn applies_in(key: &str, system: &str, android: bool) -> bool {
         crate::mode7_hd::KEY => crate::mode7_hd::here_for(system).is_some(),
         // The Dreamcast where Flycast plays it (`dc_widescreen`); Android's page asks `pause_options` (above).
         crate::dc_widescreen::KEY => crate::dc_widescreen::applies(system),
+        // Dual-screen Android handhelds only (`second_display::play_on_applies`): hidden on Linux, single-screen
+        // Android, and dual-screen split systems.
+        crate::second_display::PLAY_ON_KEY => crate::second_display::play_on_applies(system, None, android, crate::second_display::play_on_available()),
         _ => true,
     }
 }

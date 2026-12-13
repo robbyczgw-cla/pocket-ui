@@ -342,7 +342,7 @@ fn card(c: &mut Canvas, text: &mut Text, focus: usize) {
         matched: true,
         listed_as: None,
         year: Some(2002),
-        players: Some("1–2 players".into()),
+        players: Some("1-2 players".into()),
         facts: vec![("Genre", "Racing".into()), ("Series", "Sample series".into())],
         scores: None,
         sentence: Some("A made-up game, to show what the card holds.".into()),
@@ -363,16 +363,16 @@ fn card(c: &mut Canvas, text: &mut Text, focus: usize) {
         port: None,
         port_update: false,
         app_game: false,
-        this_game_in_more: false,
+        artwork: Vec::new(),
         console_page: false,
         keys: None,
         surprise: None,
-        look_up: true,
         from_gamelist: false,
         from_screenscraper: false,
         patch: None,
         fan_edition: false,
         broken: None,
+        cover_note: None,
         favorite: false,
         saves: None,
         continue_at: None,
@@ -528,7 +528,7 @@ pub fn last_game(c: &mut Canvas, text: &mut Text) {
 // ---- the menus' feel -------------------------------------------------------------------------------------------
 
 fn look_preview_rows() -> Vec<(&'static str, String)> {
-    [("Layout", "Shelf >"), ("Appearance", "Dark"), ("Theme", "Warm"), ("Style", "Barlow"),
+    [("Layout", "Shelf >"), ("Appearance", "Dark"), ("Style", "Barlow"), ("Theme", "Cocoa"),
         ("Text size", "Normal"), ("Motion", "Full")]
         .into_iter().map(|(name, value)| (name, value.to_string())).collect()
 }
@@ -549,7 +549,7 @@ pub fn motion(c: &mut Canvas, text: &mut Text) {
 /// The Look rows the Big text card's picture shows: the card switches Text size and Motion together. Zoom in the pause
 /// menu went to Playing in 0.5.1, so the picture no longer differs on Android (it has no such row, `device::ANDROID_HIDES`).
 pub fn easy_to_read_rows() -> Vec<(&'static str, String)> {
-    vec![("Appearance", "Dark".into()), ("Theme", "Warm".into()), ("Style", "Barlow".into()), ("Text size", "Large".into()), ("Motion", "Reduced".into())]
+    vec![("Appearance", "Dark".into()), ("Style", "Barlow".into()), ("Theme", "Cocoa".into()), ("Text size", "Large".into()), ("Motion", "Reduced".into())]
 }
 
 /// A Settings tab with the same Look controls on each platform.
@@ -593,16 +593,16 @@ pub fn era_rooms(c: &mut Canvas, text: &mut Text) {
     let rows: Vec<(&str, String)> = vec![
         ("Layout", "Cabinet >".into()),
         ("Appearance", "Dark".into()),
-        ("Theme", "‹ 80s ›".into()),
         ("Style", "Barlow".into()),
+        ("Theme", "‹ 80s ›".into()),
         ("Text size", "Normal".into()),
     ];
-    list_page(c, text, "Look\u{200b}", &rows, 2, 132);
+    list_page(c, text, "Look\u{200b}", &rows, 3, 132);
     hints(c, text, &[("B", "Back"), ("< >", "Change")]);
 }
 
 pub fn retro_look(c: &mut Canvas, text: &mut Text) {
-    // Settings › Look with Retro chosen, painted in Retro (its type, frames, selection bar and the palette kept for it),
+    // Settings › Look with Retro chosen, painted in Retro (its type, frames, selection bar and the active theme),
     // whatever the style in use is now.
     use crate::font_style::{self, FontStyle};
     let before = font_style::get();
@@ -611,11 +611,11 @@ pub fn retro_look(c: &mut Canvas, text: &mut Text) {
     let rows: Vec<(&str, String)> = vec![
         ("Layout", "Shelf".into()),
         ("Appearance", "Dark".into()),
-        ("Theme", crate::retro::colours().label().into()),
         ("Style", "Retro".into()),
+        ("Theme", crate::palette::colours().label().into()),
         ("Text size", "Normal".into()),
     ];
-    list_page(c, text, "Look", &rows, 3, 132);
+    list_page(c, text, "Look", &rows, 2, 132);
     hints(c, text, &[("B", "Back"), ("A", "Switch")]);
     font_style::set(before);
 }
@@ -737,7 +737,7 @@ pub fn run_ahead(c: &mut Canvas, text: &mut Text) {
         list_page(c, text, "Speed, rumble, fan", &rows, 6, 160);
         let mut y = 160 + rows.len() as i32 * 66 + 60;
         for line in [
-            "Cuts 1–2 frames of input lag by predicting ahead.",
+            "Cuts 1-2 frames of input lag by predicting ahead.",
             "Auto-disables if a game can't keep full speed.",
         ] {
             text.draw(c, Face::Body, 30, 66, y, 0xcccccc, line);
@@ -832,6 +832,74 @@ pub fn cozy_extras(c: &mut Canvas, text: &mut Text) {
     let rows: Vec<(&str, String)> = Extra::shown().into_iter().take(9).map(|e| (e.label(), if e.default_on() { "On" } else { "Off" }.to_string())).collect();
     list_page(c, text, "Cozy extras", &rows, 0, 132);
     hints(c, text, &[("B", "Back"), ("A", "Change")]);
+}
+
+/// A room prop's own pixels (`assets/media/props`), to paint at a whole multiple.
+fn prop_sprite(png: &'static [u8]) -> crate::system_art::Sprite {
+    crate::system_art::decode(png).unwrap_or(crate::system_art::Sprite { w: 1, h: 1, px: vec![0] })
+}
+
+/// The Firefly room's wall over the whole picture in blocks of `k` (the props' pixel size, one grid for all), and its
+/// cherry wood shelf board from line `board`: a light lip, the plank's face and its shadow on the room below.
+fn firefly_wall(c: &mut Canvas, board: i32, k: i32) {
+    let Some(spec) = crate::era_room::spec(crate::era_room::Era::Firefly, pal().is_light()) else {
+        c.clear(pal().void);
+        return;
+    };
+    let wall = crate::era_room::wall(spec, c.w, c.h, board, None, None, k);
+    crate::cabinet_art::blit(c, &wall, 0, 0, 256, (0, c.h));
+    let (lip, face, edge) = (0xb5654f, 0x7c3a2c, 0x52241b);
+    c.rect(0, board, c.w, k, lip);
+    c.rect(0, board + k, c.w, 6 * k, face);
+    c.rect(0, board + 7 * k, c.w, k, edge);
+    c.rect(0, board + 8 * k, c.w, k, mix(spec.floor, 0, 120));
+}
+
+/// Pixel-art props standing on the board at line `board`, side by side and centred, each at `k` (one pixel size for all);
+/// `None` keeps an empty place as wide as the pet.
+fn stand_props(c: &mut Canvas, board: i32, k: i32, props: &[Option<&crate::system_art::Sprite>], gap: i32) {
+    let widths: Vec<i32> = props.iter().map(|p| p.map_or(45, |s| s.w as i32) * k).collect();
+    let total = widths.iter().sum::<i32>() + gap * (props.len() as i32 - 1).max(0);
+    let mut x = (c.w - total) / 2;
+    for (p, w) in props.iter().zip(&widths) {
+        if let Some(sp) = p {
+            crate::year_shelf::paint_sprite(c, sp, x, board - sp.h as i32 * k, k, false, 0);
+        }
+        x += w + gap;
+    }
+}
+
+/// Room companion as the update tour shows each value: the pet asleep on a Firefly shelf between the moon lamp, a plant
+/// and the cocoa mug; Off leaves its place empty and the rest stands as it was.
+pub fn companion_with(c: &mut Canvas, pet: Option<crate::room_props::Pet>) {
+    let (board, k) = (H * 80 / 100, 7);
+    firefly_wall(c, board, k);
+    let plant = prop_sprite(include_bytes!("../assets/media/props/plant.png"));
+    let cocoa = prop_sprite(include_bytes!("../assets/media/props/cocoa.png"));
+    let lamp = prop_sprite(include_bytes!("../assets/media/props/lamp_moon.png"));
+    let sleeping = pet.map(|p| p.resting());
+    stand_props(c, board, k, &[Some(&lamp), Some(&plant), sleeping, Some(&cocoa)], 6 * k);
+}
+
+/// The registry's picture of Room companion: the cat, as a new device has it.
+pub fn companion(c: &mut Canvas, _text: &mut Text) {
+    companion_with(c, Some(crate::room_props::Pet::Cat));
+}
+
+/// The Firefly theme: the lake at night (by day on the light page) behind the cherry wood shelf, its moon lamp, a plant
+/// and the mug.
+pub fn firefly(c: &mut Canvas, _text: &mut Text) {
+    let (board, k) = (H * 80 / 100, 6);
+    firefly_wall(c, board, k);
+    let cocoa = prop_sprite(include_bytes!("../assets/media/props/cocoa.png"));
+    let lamp = prop_sprite(include_bytes!("../assets/media/props/lamp_moon.png"));
+    let plant = prop_sprite(include_bytes!("../assets/media/props/plant.png"));
+    stand_props(c, board, k, &[Some(&lamp), None, Some(&plant), Some(&cocoa)], 8 * k);
+}
+
+/// Desk charge mode as it shows while charging: the dark clock, the battery, the last game and the cat by the record player.
+pub fn desk_charge(c: &mut Canvas, text: &mut Text) {
+    crate::desk_dock::paint(c, text, &crate::desk_dock::sample_snapshot(0));
 }
 
 pub fn perf_fan(c: &mut Canvas, text: &mut Text) {

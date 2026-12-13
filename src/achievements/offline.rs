@@ -44,39 +44,54 @@ pub struct Pending {
 }
 
 impl Pending {
+    /// The one file every account shared before each had a folder of its own; read for its own account only, and
+    /// removed once that account's file took its unlocks over.
     pub fn path(data_dir: &Path) -> PathBuf {
         super::dir(data_dir).join("pending.json")
     }
 
-    /// The waiting unlocks of `username` (another account's can't be sent with this token and are dropped).
-    pub fn load(data_dir: &Path, username: &str) -> Pending {
-        let p: Pending = std::fs::read(Self::path(data_dir))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        if p.username == username {
-            p
-        } else {
-            if !p.unlocks.is_empty() {
-                eprintln!("achievements: {} unlocks of another account dropped", p.unlocks.len());
-            }
-            Pending {
-                username: username.to_string(),
-                unlocks: Vec::new(),
-            }
-        }
+    /// `<data>/achievements/users/<account>/pending.json`: an account's unlocks wait apart from every other account's.
+    pub fn path_for(data_dir: &Path, username: &str) -> PathBuf {
+        super::user_dir(data_dir, Some(username)).join("pending.json")
     }
 
-    pub fn save(&self, data_dir: &Path) {
-        let path = Self::path(data_dir);
-        if self.unlocks.is_empty() {
-            let _ = std::fs::remove_file(&path);
-            return;
-        }
-        if let Ok(bytes) = serde_json::to_vec(self) {
-            if let Err(e) = crate::fsutil::write_atomic(&path, &bytes) {
-                eprintln!("achievements: can't keep the unlocks to send: {e}");
+    fn read(path: &Path) -> Option<Pending> {
+        std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok())
+    }
+
+    /// The waiting unlocks of the account `username` (its user name, not the name shown). Another account's stay in its
+    /// own file, untouched, for when it signs in again.
+    pub fn load(data_dir: &Path, username: &str) -> Pending {
+        let own = Self::read(&Self::path_for(data_dir, username)).filter(|p| p.username.eq_ignore_ascii_case(username));
+        let mut p = own.unwrap_or_else(|| Pending { username: username.to_string(), unlocks: Vec::new() });
+        if let Some(old) = Self::read(&Self::path(data_dir)).filter(|o| o.username.eq_ignore_ascii_case(username)) {
+            for u in old.unlocks {
+                p.add(u.id, &u.hash, u.when, u.hardcore);
             }
+        }
+        p
+    }
+
+    /// Kept in the account's own file; the shared file of before goes once its unlocks for this account are kept here.
+    pub fn save(&self, data_dir: &Path) {
+        let path = Self::path_for(data_dir, &self.username);
+        let done = if self.unlocks.is_empty() {
+            match std::fs::remove_file(&path) {
+                Ok(()) => true,
+                Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+            }
+        } else {
+            match serde_json::to_vec(self).map_err(std::io::Error::other).and_then(|bytes| crate::fsutil::write_atomic(&path, &bytes)) {
+                Ok(()) => true,
+                Err(e) => {
+                    eprintln!("achievements: can't keep the unlocks to send: {e}");
+                    false
+                }
+            }
+        };
+        let legacy = Self::path(data_dir);
+        if done && Self::read(&legacy).is_some_and(|o| o.username.eq_ignore_ascii_case(&self.username)) {
+            let _ = std::fs::remove_file(&legacy);
         }
     }
 
@@ -132,11 +147,89 @@ fn load_kept(data_dir: &Path, hash: &str) -> Kept {
 }
 
 fn save_kept(data_dir: &Path, hash: &str, kept: &Kept) {
+    write_kept(&kept_path(data_dir, hash), kept);
+}
+
+fn write_kept(path: &Path, kept: &Kept) {
     if let Ok(bytes) = serde_json::to_vec(kept) {
-        if let Err(e) = crate::fsutil::write_atomic(&kept_path(data_dir, hash), &bytes) {
+        if let Err(e) = crate::fsutil::write_atomic(path, &bytes) {
             eprintln!("achievements: can't keep the game for offline play: {e}");
         }
     }
+}
+
+/// The game's achievements are the same for everyone and stay in `offline/<hash>.json`; the unlocks of a session are
+/// the account's own: `users/<account>/offline/<hash>.json`.
+fn session_path(data_dir: &Path, username: &str, hash: &str) -> PathBuf {
+    let safe: String = hash.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    super::user_dir(data_dir, Some(username)).join("offline").join(format!("{}.json", safe.to_ascii_lowercase()))
+}
+
+/// `username`'s last session answer for the game: its own file, else the one kept before accounts had folders when
+/// that went to this account ([`super::owns_legacy`]).
+fn load_session(data_dir: &Path, username: &str, hash: &str) -> Option<Value> {
+    let own: Option<Kept> = std::fs::read(session_path(data_dir, username, hash)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    own.and_then(|k| k.session)
+        .or_else(|| super::owns_legacy(data_dir, username).then(|| load_kept(data_dir, hash).session).flatten())
+}
+
+fn save_session(data_dir: &Path, username: &str, hash: &str, session: Value) {
+    write_kept(&session_path(data_dir, username, hash), &Kept { sets: None, session: Some(session) });
+}
+
+/// Builds a [`super::snapshot::GameSet`] from the raw `achievementsets` + `startsession` JSON kept from the last online
+/// play session (`<data>/achievements/offline/<hash>.json`), merging any pending offline unlocks. The unlocks are those
+/// of `pending`'s account only (its own session file); without an account the list has none.
+pub fn load_game_set_from_offline(data_dir: &Path, hash: &str, pending: Option<&Pending>) -> Option<super::snapshot::GameSet> {
+    if hash.is_empty() {
+        return None;
+    }
+    let kept = load_kept(data_dir, hash);
+    let sets_val = kept.sets?;
+    let body = serde_json::to_vec(&sets_val).ok()?;
+    let parsed = super::api::parse_game_sets_response(&Response { status: 200, body }).ok()?;
+    let mut soft: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut hard: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let session = pending.filter(|p| !p.username.is_empty()).and_then(|p| load_session(data_dir, &p.username, hash));
+    if let Some(session) = session.as_ref() {
+        for (key, target) in [("Unlocks", &mut soft), ("HardcoreUnlocks", &mut hard)] {
+            if let Some(arr) = session.get(key).and_then(Value::as_array) {
+                for u in arr {
+                    if let Some(id) = u.get("ID").and_then(Value::as_u64) {
+                        target.insert(id as u32);
+                    }
+                }
+            }
+        }
+    }
+    let mut set = super::snapshot::GameSet {
+        game_id: parsed.game_id,
+        title: parsed.title,
+        hash: hash.to_string(),
+        updated: 0,
+        achievements: parsed
+            .achievements
+            .into_iter()
+            .map(|a| {
+                let hc = hard.contains(&a.id);
+                let sc = hc || soft.contains(&a.id);
+                super::snapshot::Trophy {
+                    id: a.id,
+                    title: a.title,
+                    description: a.description,
+                    points: a.points,
+                    unlocked: sc,
+                    hardcore: hc,
+                    badge: a.badge,
+                    kind: a.kind,
+                }
+            })
+            .collect(),
+    };
+    if let Some(p) = pending {
+        set.apply_pending(p);
+    }
+    Some(set)
 }
 
 /// The server's JSON when it says Success.
@@ -210,16 +303,15 @@ pub fn exchange(transport: &dyn Transport, data_dir: &Path, account: &Account, p
                 resp
             }
         }
+        // The session's unlocks are the account's own: kept and answered from its own file only.
         "startsession" if !hash.is_empty() => {
             let (waiting, hard) = (pending.ids_for(hash), pending.hardcore_ids_for(hash));
             if let Some(v) = success(&resp) {
-                let mut kept = load_kept(data_dir, hash);
-                kept.session = Some(v.clone());
-                save_kept(data_dir, hash, &kept);
+                save_session(data_dir, &account.username, hash, v.clone());
                 // Unlocks still on their way count as unlocked already.
                 Response::ok(with_unlocks(v, &waiting, &hard, now()).to_string())
             } else if resp.failed() {
-                match load_kept(data_dir, hash).session {
+                match load_session(data_dir, &account.username, hash) {
                     Some(v) => Response::ok(with_unlocks(v, &waiting, &hard, now()).to_string()),
                     None => resp,
                 }
@@ -227,14 +319,12 @@ pub fn exchange(transport: &dyn Transport, data_dir: &Path, account: &Account, p
                 resp
             }
         }
-        // Confirmed: the kept copy learns it, so an offline start next time knows.
+        // Confirmed: the account's kept copy learns it, so an offline start next time knows.
         "awardachievement" if !hash.is_empty() => {
             if let (Some(_), Some(id)) = (success(&resp), param(post, "a").and_then(|a| a.parse::<u32>().ok())) {
-                let mut kept = load_kept(data_dir, hash);
-                if let Some(s) = kept.session.take() {
+                if let Some(s) = load_session(data_dir, &account.username, hash) {
                     let hard: &[u32] = if param(post, "h") == Some("1") { &[id] } else { &[] };
-                    kept.session = Some(with_unlocks(s, &[id], hard, now()));
-                    save_kept(data_dir, hash, &kept);
+                    save_session(data_dir, &account.username, hash, with_unlocks(s, &[id], hard, now()));
                 }
             }
             resp
@@ -387,8 +477,75 @@ mod tests {
         assert!(p.remove(5501) && !p.remove(5501));
         p.remove(5502);
         p.save(&dir);
-        assert!(!Pending::path(&dir).exists(), "nothing left, no file");
+        assert!(!Pending::path_for(&dir, "Alex").exists(), "nothing left, no file");
         assert_eq!(param("r=login2&u=Alex&t=Tk", "u"), Some("Alex"));
         assert_eq!(param("r=login2&u=Alex", "t"), None);
+    }
+
+    fn named(name: &str) -> Account {
+        Account { username: name.into(), token: format!("Tk-{name}"), display_name: String::new(), hardcore: false }
+    }
+
+    /// Two accounts on one handheld. B signing in and earning offline never drops A's unlocks waiting for the server, and
+    /// B never sees A's unlocks offline, neither in a session nor in the list from the kept session. Before, B's save
+    /// replaced the one `pending.json`, and an offline start of B answered with A's session.
+    #[test]
+    fn waiting_unlocks_and_offline_sessions_stay_with_their_account() {
+        let dir = scratch("accounts");
+        let (a, b) = (named("Alpha"), named("Bravo"));
+        let mut waiting_a = Pending::load(&dir, "Alpha");
+        waiting_a.add(5503, "0123abcd", 10, false);
+        waiting_a.save(&dir);
+        let mut waiting_b = Pending::load(&dir, "Bravo");
+        assert!(waiting_b.unlocks.is_empty(), "B has none of A's");
+        waiting_b.add(7001, "ffff", 11, false);
+        waiting_b.save(&dir);
+        assert_eq!(Pending::load(&dir, "Alpha").ids_for("0123abcd"), vec![5503], "A's unlock still waits for A");
+        assert_eq!(Pending::load(&dir, "alpha").ids_for("0123abcd"), vec![5503], "by user name in any case");
+
+        let ach = |id: u32| format!(r#"{{"ID":{id},"Title":"A{id}","Description":"Do it.","Points":5,"Author":"Dev","BadgeName":"b","Flags":3,"MemAddr":"0=1","Created":1,"Modified":1}}"#);
+        let sets = format!(
+            r#"{{"Success":true,"GameId":1234,"Title":"Sample Game","ConsoleId":4,"ImageIconUrl":"","Sets":[{{"AchievementSetId":1,"GameId":1234,"Title":"Sample Game","Type":"core","ImageIconUrl":"","Achievements":[{},{},{}],"Leaderboards":[]}}]}}"#,
+            ach(5501),
+            ach(5502),
+            ach(5503)
+        );
+        let online = Mock::new(vec![("achievementsets", Response::ok(sets)), ("startsession", Response::ok(SESSION))]);
+        let offline = Mock::new(vec![]);
+        let none = Pending::default();
+        let session = |who: &str| req(&format!("r=startsession&u={who}&t=Tk&g=1234&h=0&m=0123abcd&l=12.5"));
+        exchange(&online, &dir, &a, &none, &req("r=achievementsets&u=Alpha&t=Tk&m=0123abcd"));
+        assert_eq!(ids(&exchange(&online, &dir, &a, &none, &session("Alpha"))), vec![5502]);
+        assert_eq!(ids(&exchange(&offline, &dir, &a, &none, &session("Alpha"))), vec![5502], "A offline: A's session");
+        assert!(exchange(&offline, &dir, &b, &none, &session("Bravo")).failed(), "B offline: never A's unlocks");
+        // The list from the kept session: the achievements for everyone, the unlocks of the asking account only.
+        let list_a = load_game_set_from_offline(&dir, "0123abcd", Some(&Pending::load(&dir, "Alpha"))).unwrap();
+        let list_b = load_game_set_from_offline(&dir, "0123abcd", Some(&Pending::load(&dir, "Bravo"))).unwrap();
+        assert_eq!((list_a.game_id, list_a.total()), (list_b.game_id, 3));
+        let unlocked = |s: &crate::achievements::snapshot::GameSet| s.achievements.iter().filter(|t| t.is_unlocked()).count();
+        assert_eq!(unlocked(&list_a), 2, "A's session unlock and A's waiting one");
+        assert_eq!(unlocked(&list_b), 0);
+        assert_eq!(load_game_set_from_offline(&dir, "0123abcd", None).map(|s| unlocked(&s)), Some(0), "signed out: none");
+    }
+
+    /// What was kept before every account had a folder (`pending.json`, the session in `offline/<hash>.json`) goes to the
+    /// first account that asks for it, and to no other: its waiting unlocks are sent by their own account only, and moved
+    /// into its folder at the next save.
+    #[test]
+    fn what_was_kept_before_goes_to_its_own_account_only() {
+        let dir = scratch("legacy");
+        std::fs::create_dir_all(super::super::dir(&dir).join("offline")).unwrap();
+        std::fs::write(Pending::path(&dir), r#"{"username":"Alpha","unlocks":[{"id":5503,"hash":"0123abcd","when":3}]}"#).unwrap();
+        std::fs::write(kept_path(&dir, "0123abcd"), format!(r#"{{"sets":{SETS},"session":{SESSION}}}"#)).unwrap();
+        assert!(Pending::load(&dir, "Bravo").unlocks.is_empty(), "not B's");
+        let session = |who: &str| req(&format!("r=startsession&u={who}&t=Tk&g=1234&h=0&m=0123abcd&l=12.5"));
+        let offline = Mock::new(vec![]);
+        let waiting = Pending::load(&dir, "Alpha");
+        assert_eq!(waiting.ids_for("0123abcd"), vec![5503]);
+        assert_eq!(ids(&exchange(&offline, &dir, &named("Alpha"), &waiting, &session("Alpha"))), vec![5502, 5503], "A asked first: A's");
+        assert!(exchange(&offline, &dir, &named("Bravo"), &Pending::default(), &session("Bravo")).failed(), "never B's after that");
+        waiting.save(&dir);
+        assert!(!Pending::path(&dir).exists(), "moved into A's own file");
+        assert_eq!(Pending::load(&dir, "Alpha").ids_for("0123abcd"), vec![5503]);
     }
 }

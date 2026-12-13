@@ -111,8 +111,8 @@ was paired with a phone or a console before often tries to reconnect there first
 or start pairing mode again. Keep it close to the Pocket.
 
 **A button on my controller does nothing, or the wrong thing.**
-Open Settings → System → Advanced → [Test buttons](settings-sound.md#test-buttons) and press it: if it lights up, the
-controller is fine and Settings → System → Advanced → [Controller setup](controls-settings.md#controller-setup) puts it
+Open Settings → Controls → [Test buttons](settings-sound.md#test-buttons) and press it: if it lights up, the
+controller is fine and Settings → Controls → [Controller setup](controls-settings.md#controller-setup) puts it
 where you want it; if it stays dark or shows **Not recognised**, send a report (Report a problem) with that name.
 
 **My device was paired, but it does not reconnect.**
@@ -272,11 +272,11 @@ sides, Connect asks for it once: nothing has to be forgotten first.
 
 **Box art found nothing for some games, or the wrong picture.**
 Cartridge games are recognised by their checksum, other games by file name ([Box art & downloads](extras.md#box-art)). For one
-game, open its card, press Y and choose **Wrong pictures? Look up again**
-([the game card](library.md#wrong-pictures-look-up-again)): it deletes that game's pictures and looks it up afresh.
+game, open its card, choose **Details → Artwork & match → Look up artwork again** and press **A**
+([the game card](library.md#artwork--match)): it deletes that game's pictures and looks it up afresh.
 Games without a match are otherwise skipped on later runs. A disc game or a homebrew game the list doesn't know is
 found by its name: renaming the file to the usual name of the release (for example "Tetris (World) (Rev 1)"),
-then Look up again, usually helps.
+then Look up artwork again, usually helps.
 
 **An update failed and the previous version came back.**
 That is the automatic way back working as intended: a new version that does not start, or keeps stopping, is replaced

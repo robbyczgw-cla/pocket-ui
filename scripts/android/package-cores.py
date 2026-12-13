@@ -19,11 +19,17 @@ import tarfile
 from pathlib import Path
 from apk_audit import check_elf, problems
 
-# The cores that are a download instead of a part of the APK: none. Deflated in the APK (measured for 0.5.0-android.5):
-# PSP 7.33 MB plus its system files, Dreamcast 4.75 MB, DS 1.84 MB, N64 1.53 MB.
-DOWNLOADS = set()
+# Cores packaged as optional channel downloads instead of bundled in the base APK (keeps the base APK slim).
+# Must stay in sync with `"delivery": "download"` entries in android/cores.lock.json.
+DOWNLOADS = {'azahar', 'dolphin'}
 NAMES = {'dsperate': 'DS', 'ppsspp': 'PSP', 'melondsds': 'DS', 'mupen64plus_next': 'N64',
-         'flycast': 'Dreamcast', 'yabasanshiro': 'Saturn'}
+         'flycast': 'Dreamcast', 'yabasanshiro': 'Saturn', 'swanstation': 'PlayStation (SwanStation)',
+         'fake08': 'PICO-8', 'dosbox_pure': 'DOS', 'azahar': 'Nintendo 3DS', 'dolphin': 'GameCube / Wii'}
+# Cores whose pinned source tree ships required runtime system data: (source subdir, target prefix inside APK/package).
+SYSTEM_ASSETS = {
+    'ppsspp': ('assets', 'system/PPSSPP/'),
+    'dolphin': ('Data/Sys', 'system/dolphin-emu/Sys/'),
+}
 
 
 def make_archive(files):
@@ -44,6 +50,8 @@ def package(out):
     lock = json.loads((Path(__file__).resolve().parents[2] / 'android/cores.lock.json').read_text())
     assert manifest['abi'] == lock['abi'] and manifest['ndk'] == lock['ndk']
     assert {c['id'] for c in manifest['cores']} == {c['id'] for c in lock['cores']}, 'Stale core cache'
+    lock_downloads = {c['id'] for c in lock['cores'] if c.get('delivery') == 'download'}
+    assert lock_downloads == DOWNLOADS, 'DOWNLOADS differs from lock delivery=download: %r vs %r' % (DOWNLOADS, lock_downloads)
     for recorded in lock['cores']:
         actual = next(c for c in manifest['cores'] if c['id'] == recorded['id'])
         assert all(actual.get(k) == v for k,v in recorded.items() if k != 'evidence'), 'Core cache does not match lock: '+recorded['id']
@@ -61,15 +69,17 @@ def package(out):
         assert check_elf(source.name, source.read_bytes()) and not problems, cid
         if cid not in DOWNLOADS:
             shutil.copyfile(source, out / 'apk/lib/arm64-v8a' / source.name)
-            # PSP's pinned system files go beside it; the player copies them to files/bios/PPSSPP (`preparePspAssets`).
-            for asset in core.get('system_assets', []):
-                rel = Path(asset['path'])
-                assert not rel.is_absolute() and '..' not in rel.parts
-                data = (cores / 'source/ppsspp/assets' / rel).read_bytes()
-                assert hashlib.sha256(data).hexdigest() == asset['sha256'], 'Changed PSP system file ' + asset['path']
-                dest = out / 'apk/assets/system/PPSSPP' / rel
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(data)
+            # Bundled core system files (such as PPSSPP's) go beside the APK assets.
+            if cid in SYSTEM_ASSETS:
+                src_sub, dst_prefix = SYSTEM_ASSETS[cid]
+                for asset in core.get('system_assets', []):
+                    rel = Path(asset['path'])
+                    assert not rel.is_absolute() and '..' not in rel.parts
+                    data = (cores / 'source' / cid / src_sub / rel).read_bytes()
+                    assert hashlib.sha256(data).hexdigest() == asset['sha256'], 'Changed system file ' + asset['path']
+                    dest = out / 'apk/assets' / dst_prefix / rel
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(data)
             bundled.append(core)
             continue
         assert core.get('corresponding_source') and core.get('source_sha256'), 'Build with ANDROID_RELEASE_SOURCES=1'
@@ -82,14 +92,15 @@ def package(out):
             data = (Path(__file__).resolve().parents[2] / patch['path']).read_bytes()
             assert hashlib.sha256(data).hexdigest() == patch['sha256'], 'Changed recorded core patch'
             files.append(('licences/PATCH--' + Path(patch['path']).name, data))
-        if cid == 'ppsspp':
-            assert core.get('system_assets'), 'PSP system files missing'
+        if cid in SYSTEM_ASSETS:
+            src_sub, dst_prefix = SYSTEM_ASSETS[cid]
+            assert core.get('system_assets'), cid + ' system files missing'
             for asset in core['system_assets']:
                 rel = Path(asset['path'])
                 assert not rel.is_absolute() and '..' not in rel.parts
-                data = (cores / 'source/ppsspp/assets' / rel).read_bytes()
-                assert hashlib.sha256(data).hexdigest() == asset['sha256']
-                files.append(('system/PPSSPP/' + rel.as_posix(), data))
+                data = (cores / 'source' / cid / src_sub / rel).read_bytes()
+                assert hashlib.sha256(data).hexdigest() == asset['sha256'], 'Changed system file ' + asset['path']
+                files.append((dst_prefix + rel.as_posix(), data))
         data = make_archive(files)
         archive_hash = hashlib.sha256(data).hexdigest()
         filename = cid + '-' + archive_hash[:16] + '.tar.gz'

@@ -91,12 +91,17 @@ impl Net for Romm {
                 ok(serde_json::json!({}))
             }
             ("GET", "/api/saves") => {
-                assert_eq!(query(url, "slot"), Some("autosave"));
+                assert!(query(url, "slot").is_none(), "reads all saves of the game so both autosave and default are seen");
                 let rom: u64 = query(url, "rom_id").unwrap().parse().unwrap();
-                // RomM answers every version of the slot; an archival one (no slot) of the same game is not ours.
+                // RomM answers every save of the game; archival (no slot) and custom user slots stay untouched.
                 let mut list: Vec<serde_json::Value> = self.versions.lock().unwrap().iter().filter(|v| v.rom == rom).map(Self::json).collect();
                 list.push(serde_json::json!({"id": 999, "rom_id": rom, "slot": null, "updated_at": iso(NOW + 999_999), "content_hash": "00000000000000000000000000000000", "file_size_bytes": 1}));
+                list.push(serde_json::json!({"id": 998, "rom_id": rom, "slot": "backup", "updated_at": iso(NOW + 999_998), "content_hash": "11111111111111111111111111111111", "file_size_bytes": 1}));
                 ok(serde_json::Value::Array(list))
+            }
+            ("GET", p) if p.starts_with("/api/roms/") => {
+                let rom: u64 = p["/api/roms/".len()..].parse().unwrap();
+                ok(serde_json::json!({ "id": rom, "fs_name": "Golden Sun.gba" }))
             }
             ("GET", p) if p.starts_with("/api/devices/") => {
                 let name = match &p["/api/devices/".len()..] {
@@ -1973,4 +1978,1524 @@ fn ordinary_404_with_device_in_text_never_triggers_signed_out() {
     let net_del = Body404 { romm: &romm, body: br#"{"detail":"Not found"}"# };
     let ctx_del = Ctx { net: &net_del, server: "http://romm", token: "tok", device_id: Some("dev-deleted"), data_dir: &gone_dev.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
     assert_eq!(sync_game(&ctx_del, ROM, &gone_dev.place), Outcome::Waiting(Failure::SignedOut));
+}
+
+#[test]
+fn romm_552_default_slot_beats_older_autosave_and_uploads_to_default() {
+    #[derive(Clone)]
+    struct Row {
+        id: u64,
+        slot: Option<String>,
+        bytes: Vec<u8>,
+        updated: u64,
+        device: Option<String>,
+        labels: Vec<String>,
+    }
+    struct SlotServer {
+        rows: Mutex<Vec<Row>>,
+        next_id: AtomicU64,
+        last_upload_url: Mutex<Option<String>>,
+    }
+    impl SlotServer {
+        fn new(rows: Vec<Row>) -> Self {
+            let max_id = rows.iter().map(|r| r.id).max().unwrap_or(0);
+            Self { rows: Mutex::new(rows), next_id: AtomicU64::new(max_id + 1), last_upload_url: Mutex::new(None) }
+        }
+    }
+    impl Net for SlotServer {
+        fn call(&self, method: &str, url: &str, _token: Option<&str>, json: Option<&str>) -> Answer {
+            let path = url.trim_start_matches("http://romm").split('?').next().unwrap();
+            let ok = |v: serde_json::Value| Answer { status: 200, body: v.to_string().into_bytes() };
+            match (method, path) {
+                ("GET", "/api/saves") => {
+                    let slot_filter = query(url, "slot");
+                    let list: Vec<serde_json::Value> = self
+                        .rows
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|r| slot_filter.is_none_or(|f| r.slot.as_deref() == Some(f)))
+                        .map(|r| {
+                            serde_json::json!({
+                                "id": r.id, "rom_id": ROM, "file_name": format!("Game [{}].srm", r.id),
+                                "file_size_bytes": r.bytes.len(), "updated_at": iso(r.updated),
+                                "content_hash": crate::md5::hex(&r.bytes), "slot": r.slot,
+                                "origin_device_id": r.device, "missing_from_fs": false, "labels": r.labels,
+                            })
+                        })
+                        .collect();
+                    ok(serde_json::Value::Array(list))
+                }
+                ("PUT", p) if p.starts_with("/api/saves/") && p.ends_with("/labels") => {
+                    let id: u64 = p["/api/saves/".len()..p.len() - "/labels".len()].parse().unwrap();
+                    let v: serde_json::Value = serde_json::from_str(json.unwrap()).unwrap();
+                    let labels: Vec<String> = v["labels"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect();
+                    if let Some(r) = self.rows.lock().unwrap().iter_mut().find(|x| x.id == id) {
+                        r.labels = labels;
+                    }
+                    ok(serde_json::json!({}))
+                }
+                ("GET", p) if p == format!("/api/roms/{ROM}") => ok(serde_json::json!({ "id": ROM, "fs_name": "Golden Sun.gba" })),
+                ("GET", p) if p.starts_with("/api/devices/") => match &p["/api/devices/".len()..] {
+                    "dev-chrome" => ok(serde_json::json!({ "name": "Chrome on Android" })),
+                    "dev-a" => ok(serde_json::json!({ "name": "pocket-ui (RG40XX V)" })),
+                    _ => Answer { status: 404, body: Vec::new() },
+                },
+                _ => Answer { status: 404, body: Vec::new() },
+            }
+        }
+        fn fetch(&self, url: &str, _token: &str, part: &Path, _size: u64, _stop: &AtomicBool, _progress: &(dyn Fn(u64) + Sync)) -> Fetched {
+            let path = url.trim_start_matches("http://romm").split('?').next().unwrap();
+            let id: u64 = path.trim_start_matches("/api/saves/").trim_end_matches("/content").parse().unwrap();
+            let Some(r) = self.rows.lock().unwrap().iter().find(|r| r.id == id).cloned() else { return Fetched::Status(404) };
+            std::fs::write(part, &r.bytes).unwrap();
+            Fetched::Done
+        }
+        fn upload(&self, url: &str, _token: &str, _field: &str, _name: &str, file: &Path) -> Answer {
+            *self.last_upload_url.lock().unwrap() = Some(url.to_string());
+            let bytes = std::fs::read(file).unwrap();
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let slot = query(url, "slot").map(str::to_string);
+            let device = query(url, "device_id").map(str::to_string);
+            let row = Row { id, slot, bytes, updated: NOW + 10_000, device, labels: Vec::new() };
+            let body = serde_json::json!({ "id": row.id }).to_string().into_bytes();
+            self.rows.lock().unwrap().push(row);
+            Answer { status: 200, body }
+        }
+    }
+
+    let server = SlotServer::new(vec![
+        // 10 h old legacy autosave without device attribution ("Older client").
+        Row { id: 1, slot: Some("autosave".into()), bytes: b"old-10h-save".to_vec(), updated: NOW - 36_000, device: None, labels: Vec::new() },
+        // 12 min ago RomM 5.5.2 default save from Chrome on Android.
+        Row { id: 2, slot: Some("default".into()), bytes: b"fresh-chrome-save".to_vec(), updated: NOW - 720, device: Some("dev-chrome".into()), labels: Vec::new() },
+        // Newer explicit custom backup slot and unslotted archive must both be ignored.
+        Row { id: 3, slot: Some("backup".into()), bytes: b"custom-slot-save".to_vec(), updated: NOW + 500, device: Some("dev-chrome".into()), labels: Vec::new() },
+        Row { id: 4, slot: None, bytes: b"manual-archive".to_vec(), updated: NOW + 600, device: Some("dev-chrome".into()), labels: Vec::new() },
+        // 0-byte ghost in default slot must be skipped.
+        Row { id: 5, slot: Some("default".into()), bytes: Vec::new(), updated: NOW + 700, device: Some("dev-chrome".into()), labels: Vec::new() },
+    ]);
+    let open = Gate::default();
+
+    // 1. Fresh download on Pocket A fetches Chrome on Android's newer default save, not the 10 h old autosave.
+    let a = Pocket::new("dev-a");
+    let ctx_a = Ctx { net: &server, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &a.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Fetched { from: Some("Chrome on Android".into()) });
+    assert_eq!(a.save().as_deref(), Some(&b"fresh-chrome-save"[..]));
+
+    // 2. Pocket B already holding the 10 h old autosave gets the newer default save instead of falsely reporting Same.
+    let b = Pocket::new("dev-b");
+    b.play(b"old-10h-save", NOW - 36_000);
+    update_book(&b.data, |bk| {
+        bk.games.insert(ROM, Base { md5: crate::md5::hex(b"old-10h-save"), id: 1, ..Base::default() });
+    });
+    let ctx_b = Ctx { net: &server, server: "http://romm", token: "tok", device_id: Some("dev-b"), data_dir: &b.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_b, ROM, &b.place), Outcome::Fetched { from: Some("Chrome on Android".into()) });
+    assert_eq!(b.save().as_deref(), Some(&b"fresh-chrome-save"[..]));
+
+    // 3. Playing further on Pocket A uploads into the active `default` slot with device_id and labels it.
+    a.play(b"pocket-progress", NOW + 1_000);
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Sent);
+    let up_url = server.last_upload_url.lock().unwrap().clone().expect("upload sent");
+    assert_eq!(query(&up_url, "slot"), Some("default"), "uploads into active default slot: {up_url}");
+    assert_eq!(query(&up_url, "device_id"), Some("dev-a"), "carries device_id: {up_url}");
+    let uploaded = server.rows.lock().unwrap().iter().find(|r| r.bytes == b"pocket-progress").cloned().expect("uploaded row");
+    assert!(uploaded.labels.iter().any(|l| l.starts_with(PLAYED)), "played label applied to default-slot upload");
+}
+
+/// Full RomM 5.5.2 in-memory test server supporting multiple channels, `rom_file_id` / `channel_file_id`,
+/// native `POST /api/snapshots` (atomic `expected_current_id`, state-bank inheritance via `parent_snapshot_id`,
+/// Hardcore downgrade guard, branching on 409) and legacy `POST /api/saves` (including RomM 5.5.2's bridge race).
+#[derive(Clone)]
+struct R55Row {
+    id: u64,
+    slot: Option<String>,
+    channel_id: Option<String>,
+    emulator: Option<String>,
+    core: Option<String>,
+    bytes: Vec<u8>,
+    updated: u64,
+    device: Option<String>,
+    labels: Vec<String>,
+    missing: bool,
+}
+
+#[derive(Clone)]
+struct R55Snap {
+    id: u64,
+    parent_id: Option<u64>,
+    save_id: u64,
+    created: u64,
+    device_id: Option<String>,
+    device_name: Option<String>,
+    shape: &'static str,
+    format: &'static str,
+    is_hardcore: bool,
+    /// State bank `core -> slot -> hash` carried across snapshots via `parent_snapshot_id`.
+    states: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+#[derive(Clone)]
+struct R55Channel {
+    id: String,
+    label: String,
+    is_own: bool,
+    is_hardcore: bool,
+    rom_file_id: Option<u64>,
+    current: Option<R55Snap>,
+}
+
+#[derive(Clone)]
+struct R55File {
+    id: u64,
+    file_name: String,
+    size: u64,
+    md5: Option<String>,
+}
+
+#[derive(Clone)]
+enum R55DetailOverride {
+    Normal,
+    Status(u16, Vec<u8>),
+    Raw200(Vec<u8>),
+}
+
+#[derive(Clone)]
+struct R55SneakBrowserPush {
+    channel_id: String,
+    bytes: Vec<u8>,
+    created: u64,
+    states: BTreeMap<String, BTreeMap<String, String>>,
+    make_hardcore: bool,
+}
+
+#[derive(Clone)]
+struct R55SneakCreateChannel {
+    channel_id: String,
+    label: String,
+    rom_file_id: Option<u64>,
+    created_at: String,
+    bytes: Vec<u8>,
+    device_id: Option<String>,
+    device_name: Option<String>,
+}
+
+struct Romm55Server {
+    rows: Mutex<Vec<R55Row>>,
+    channels: Mutex<Vec<R55Channel>>,
+    channel_created_at: Mutex<HashMap<String, String>>,
+    files: Mutex<Vec<R55File>>,
+    channel_file_id: Mutex<Option<u64>>,
+    detail_override: Mutex<R55DetailOverride>,
+    /// Optional `rom_user.user_id` reported in `GET /api/roms/{id}` (RomM returns `-1` when no row exists yet).
+    rom_user_id: Mutex<Option<i64>>,
+    /// Numeric user ID returned by `GET /api/users/me` (None simulates 403 without `me.read`).
+    me_user_id: Mutex<Option<u64>>,
+    /// Empty `/api/saves` simulation (still serves `GET /api/saves/{id}/content` from `rows`).
+    hide_saves_list: AtomicBool,
+    /// When set, a snapshot push returns 201 and appends a legacy row matching the bytes, but leaves `channel.current` stuck.
+    freeze_current_with_legacy_decoy: AtomicBool,
+    /// Simulated browser push arriving right between Pocket's check and commit.
+    sneak_push: Mutex<Option<R55SneakBrowserPush>>,
+    /// Simulated parallel first-upload channel creation arriving right before Pocket's push commits.
+    sneak_create_channel: Mutex<Option<R55SneakCreateChannel>>,
+    /// Device -> base_snapshot_id (for modeling legacy `_slot_moved_on` + `hold_legacy_upload` bridge race).
+    bases: Mutex<HashMap<String, u64>>,
+    legacy_uploads: AtomicU64,
+    snapshot_uploads: AtomicU64,
+    users_me_calls: AtomicU64,
+    last_manifest: Mutex<Option<serde_json::Value>>,
+    next_save: AtomicU64,
+    next_snap: AtomicU64,
+}
+
+impl Romm55Server {
+    fn new(rows: Vec<R55Row>, channels: Vec<R55Channel>, files: Vec<R55File>, channel_file_id: Option<u64>) -> Self {
+        Self {
+            rows: Mutex::new(rows),
+            channels: Mutex::new(channels),
+            channel_created_at: Mutex::new(HashMap::new()),
+            files: Mutex::new(files),
+            channel_file_id: Mutex::new(channel_file_id),
+            detail_override: Mutex::new(R55DetailOverride::Normal),
+            rom_user_id: Mutex::new(Some(-1)),
+            me_user_id: Mutex::new(Some(42)),
+            hide_saves_list: AtomicBool::new(false),
+            freeze_current_with_legacy_decoy: AtomicBool::new(false),
+            sneak_push: Mutex::new(None),
+            sneak_create_channel: Mutex::new(None),
+            bases: Mutex::new(HashMap::new()),
+            legacy_uploads: AtomicU64::new(0),
+            snapshot_uploads: AtomicU64::new(0),
+            users_me_calls: AtomicU64::new(0),
+            last_manifest: Mutex::new(None),
+            next_save: AtomicU64::new(100),
+            next_snap: AtomicU64::new(200),
+        }
+    }
+
+    fn channel(&self, cid: &str) -> Option<R55Channel> {
+        self.channels.lock().unwrap().iter().find(|c| c.id.eq_ignore_ascii_case(cid)).cloned()
+    }
+
+    fn create_channel_with_save(&self, create: R55SneakCreateChannel) -> u64 {
+        let save_id = self.next_save.fetch_add(1, Ordering::Relaxed);
+        let snap_id = self.next_snap.fetch_add(1, Ordering::Relaxed);
+        let created_secs = parse_time(&create.created_at).unwrap_or(NOW + 1_500);
+        self.rows.lock().unwrap().push(R55Row {
+            id: save_id,
+            slot: None,
+            channel_id: Some(create.channel_id.clone()),
+            emulator: Some("gambatte".into()),
+            core: Some("gambatte".into()),
+            bytes: create.bytes,
+            updated: created_secs,
+            device: create.device_id.clone(),
+            labels: Vec::new(),
+            missing: false,
+        });
+        self.channel_created_at.lock().unwrap().insert(create.channel_id.clone(), create.created_at);
+        self.channels.lock().unwrap().push(R55Channel {
+            id: create.channel_id,
+            label: create.label,
+            is_own: true,
+            is_hardcore: false,
+            rom_file_id: create.rom_file_id,
+            current: Some(R55Snap {
+                id: snap_id,
+                parent_id: None,
+                save_id,
+                created: created_secs,
+                device_id: create.device_id,
+                device_name: create.device_name,
+                shape: "SINGLE",
+                format: "native",
+                is_hardcore: false,
+                states: BTreeMap::new(),
+            }),
+        });
+        snap_id
+    }
+
+    fn current_bytes(&self, cid: &str) -> Option<Vec<u8>> {
+        let ch = self.channel(cid)?;
+        let sid = ch.current?.save_id;
+        self.rows.lock().unwrap().iter().find(|r| r.id == sid).map(|r| r.bytes.clone())
+    }
+
+    fn browser_push(&self, push: R55SneakBrowserPush) -> u64 {
+        let save_id = self.next_save.fetch_add(1, Ordering::Relaxed);
+        let snap_id = self.next_snap.fetch_add(1, Ordering::Relaxed);
+        self.rows.lock().unwrap().push(R55Row {
+            id: save_id,
+            slot: None,
+            channel_id: Some(push.channel_id.clone()),
+            emulator: Some("gambatte".into()),
+            core: Some("gambatte".into()),
+            bytes: push.bytes,
+            updated: push.created,
+            device: Some("dev-chrome".into()),
+            labels: Vec::new(),
+            missing: false,
+        });
+        let mut channels = self.channels.lock().unwrap();
+        if let Some(ch) = channels.iter_mut().find(|c| c.id == push.channel_id) {
+            let parent_id = ch.current.as_ref().map(|s| s.id);
+            if push.make_hardcore {
+                ch.is_hardcore = true;
+            }
+            ch.current = Some(R55Snap {
+                id: snap_id,
+                parent_id,
+                save_id,
+                created: push.created,
+                device_id: Some("dev-chrome".into()),
+                device_name: Some("Chrome on Android".into()),
+                shape: "SINGLE",
+                format: "native",
+                is_hardcore: ch.is_hardcore,
+                states: push.states,
+            });
+        }
+        snap_id
+    }
+
+    fn snap_json(rows: &[R55Row], s: &R55Snap, channel_id: &str) -> serde_json::Value {
+        let r = rows.iter().find(|r| r.id == s.save_id).unwrap();
+        let states: serde_json::Map<String, serde_json::Value> = s
+            .states
+            .iter()
+            .map(|(core, slots)| {
+                let m: serde_json::Map<String, serde_json::Value> = slots
+                    .iter()
+                    .map(|(slot, h)| (slot.clone(), serde_json::json!({ "id": 1, "file_name": format!("{slot}.state"), "file_size_bytes": 16, "content_hash": h })))
+                    .collect();
+                (core.clone(), serde_json::Value::Object(m))
+            })
+            .collect();
+        serde_json::json!({
+            "id": s.id,
+            "parent_snapshot_id": s.parent_id,
+            "channel_id": channel_id,
+            "is_hardcore": s.is_hardcore,
+            "created_at": iso(s.created),
+            "device": s.device_id.as_ref().map(|id| serde_json::json!({ "id": id, "name": s.device_name, "is_own": true })),
+            "save": {
+                "id": r.id,
+                "file_size_bytes": r.bytes.len(),
+                "content_hash": crate::md5::hex(&r.bytes),
+                "shape": s.shape,
+                "format": s.format,
+                "emulator": r.emulator,
+                "core": r.core,
+            },
+            "states": serde_json::Value::Object(states),
+        })
+    }
+}
+
+impl Net for Romm55Server {
+    fn call(&self, method: &str, url: &str, _token: Option<&str>, json: Option<&str>) -> Answer {
+        let path = url.trim_start_matches("http://romm").split('?').next().unwrap();
+        let ok = |v: serde_json::Value| Answer { status: 200, body: v.to_string().into_bytes() };
+        match (method, path) {
+            ("GET", "/api/saves") => {
+                if self.hide_saves_list.load(Ordering::Relaxed) {
+                    return ok(serde_json::Value::Array(Vec::new()));
+                }
+                let slot_filter = query(url, "slot");
+                let list: Vec<serde_json::Value> = self
+                    .rows
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|r| slot_filter.is_none_or(|f| r.slot.as_deref() == Some(f)))
+                    .map(|r| {
+                        serde_json::json!({
+                            "id": r.id, "rom_id": ROM, "file_name": format!("Game [{}].srm", r.id),
+                            "file_size_bytes": r.bytes.len(), "updated_at": iso(r.updated),
+                            "content_hash": crate::md5::hex(&r.bytes), "slot": r.slot,
+                            "channel_id": r.channel_id, "emulator": r.emulator,
+                            "origin_device_id": r.device, "missing_from_fs": r.missing, "labels": r.labels,
+                        })
+                    })
+                    .collect();
+                ok(serde_json::Value::Array(list))
+            }
+            ("GET", p) if p == format!("/api/roms/{ROM}") => {
+                match self.detail_override.lock().unwrap().clone() {
+                    R55DetailOverride::Status(code, body) => return Answer { status: code, body },
+                    R55DetailOverride::Raw200(body) => return Answer { status: 200, body },
+                    R55DetailOverride::Normal => {}
+                }
+                let rows = self.rows.lock().unwrap();
+                let created_map = self.channel_created_at.lock().unwrap();
+                let channels: Vec<serde_json::Value> = self
+                    .channels
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|ch| {
+                        serde_json::json!({
+                            "id": ch.id,
+                            "label": ch.label,
+                            "is_own": ch.is_own,
+                            "is_hardcore": ch.is_hardcore,
+                            "rom_id": ROM,
+                            "rom_file_id": ch.rom_file_id,
+                            "created_at": created_map.get(&ch.id),
+                            "current_snapshot_id": ch.current.as_ref().map(|s| s.id),
+                            "current": ch.current.as_ref().map(|s| Self::snap_json(&rows, s, &ch.id)),
+                        })
+                    })
+                    .collect();
+                drop(created_map);
+                let files: Vec<serde_json::Value> = self
+                    .files
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|f| {
+                        serde_json::json!({
+                            "id": f.id, "file_name": f.file_name, "file_size_bytes": f.size,
+                            "md5_hash": f.md5, "missing_from_fs": false,
+                        })
+                    })
+                    .collect();
+                let mut body = serde_json::json!({
+                    "id": ROM,
+                    "is_physical": false,
+                    "channel_file_id": *self.channel_file_id.lock().unwrap(),
+                    "files": files,
+                    "user_channels": channels,
+                });
+                if let Some(ruid) = *self.rom_user_id.lock().unwrap() {
+                    body["rom_user"] = serde_json::json!({ "id": ruid, "user_id": ruid, "rom_id": ROM });
+                }
+                ok(body)
+            }
+            ("GET", "/api/users/me") => {
+                self.users_me_calls.fetch_add(1, Ordering::Relaxed);
+                match *self.me_user_id.lock().unwrap() {
+                    Some(uid) => ok(serde_json::json!({ "id": uid, "username": format!("user-{uid}") })),
+                    None => Answer { status: 403, body: br#"{"detail":"Missing scope me.read"}"#.to_vec() },
+                }
+            }
+            ("PUT", p) if p.starts_with("/api/saves/") && p.ends_with("/labels") => {
+                let id: u64 = p["/api/saves/".len()..p.len() - "/labels".len()].parse().unwrap();
+                let v: serde_json::Value = serde_json::from_str(json.unwrap()).unwrap();
+                let labels: Vec<String> = v["labels"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect();
+                if let Some(r) = self.rows.lock().unwrap().iter_mut().find(|x| x.id == id) {
+                    r.labels = labels;
+                }
+                ok(serde_json::json!({}))
+            }
+            ("GET", p) if p.starts_with("/api/devices/") => match &p["/api/devices/".len()..] {
+                "dev-chrome" => ok(serde_json::json!({ "name": "Chrome on Android" })),
+                "dev-a" => ok(serde_json::json!({ "name": "pocket-ui (RG40XX V)" })),
+                "dev-b" => ok(serde_json::json!({ "name": "pocket-ui (TrimUI Brick)" })),
+                _ => Answer { status: 404, body: Vec::new() },
+            },
+            _ => Answer { status: 404, body: Vec::new() },
+        }
+    }
+
+    fn fetch(&self, url: &str, _token: &str, part: &Path, _size: u64, _stop: &AtomicBool, _progress: &(dyn Fn(u64) + Sync)) -> Fetched {
+        let path = url.trim_start_matches("http://romm").split('?').next().unwrap();
+        let id: u64 = path.trim_start_matches("/api/saves/").trim_end_matches("/content").parse().unwrap();
+        let Some(r) = self.rows.lock().unwrap().iter().find(|r| r.id == id).cloned() else { return Fetched::Status(404) };
+        std::fs::write(part, &r.bytes).unwrap();
+        if let Some(dev) = query(url, "device_id") {
+            let channels = self.channels.lock().unwrap();
+            if let Some(cur) = channels.iter().filter_map(|c| c.current.as_ref()).find(|s| s.save_id == r.id) {
+                self.bases.lock().unwrap().insert(dev.to_string(), cur.id);
+            }
+        }
+        Fetched::Done
+    }
+
+    fn upload(&self, url: &str, _token: &str, _field: &str, _name: &str, file: &Path) -> Answer {
+        // Faithfully models RomM 5.5.2 legacy `POST /api/saves`: early `_slot_moved_on` check runs BEFORE file write,
+        // then `hold_legacy_upload` re-reads the channel's current and adopts the legacy upload on top of whatever current
+        // arrived during the file write!
+        self.legacy_uploads.fetch_add(1, Ordering::Relaxed);
+        let bytes = std::fs::read(file).unwrap();
+        let slot = query(url, "slot").map(str::to_string);
+        let emu = query(url, "emulator").map(str::to_string);
+        let dev = query(url, "device_id").map(str::to_string);
+        let overwrite = query(url, "overwrite") == Some("true");
+        let target_cid = self
+            .channels
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|c| c.is_own && c.label.eq_ignore_ascii_case("default"))
+            .map(|c| c.id.clone());
+        if let (Some(d), false, Some(cid)) = (dev.as_deref(), overwrite, target_cid.as_deref()) {
+            if let Some(cur) = self.channel(cid).and_then(|c| c.current) {
+                let base = self.bases.lock().unwrap().get(d).copied();
+                if base != Some(cur.id) {
+                    return Answer { status: 409, body: br#"{"detail":"Slot has a newer save since your last sync"}"#.to_vec() };
+                }
+            }
+        }
+        // Sneak browser push lands DURING the file write (after early `_slot_moved_on`, before `hold_legacy_upload`!).
+        if let Some(sneak) = self.sneak_push.lock().unwrap().take() {
+            self.browser_push(sneak);
+        }
+        let id = self.next_save.fetch_add(1, Ordering::Relaxed);
+        let updated = NOW + 2_000;
+        self.rows.lock().unwrap().push(R55Row {
+            id,
+            slot,
+            channel_id: target_cid.clone(),
+            emulator: emu,
+            core: None,
+            bytes,
+            updated,
+            device: dev.clone(),
+            labels: Vec::new(),
+            missing: false,
+        });
+        if let Some(cid) = target_cid {
+            let mut channels = self.channels.lock().unwrap();
+            if let Some(ch) = channels.iter_mut().find(|c| c.id == cid) {
+                if !ch.is_hardcore {
+                    if let Some(cur) = ch.current.clone() {
+                        let snap_id = self.next_snap.fetch_add(1, Ordering::Relaxed);
+                        ch.current = Some(R55Snap {
+                            id: snap_id,
+                            parent_id: Some(cur.id),
+                            save_id: id,
+                            created: updated,
+                            device_id: dev.clone(),
+                            device_name: Some("pocket-ui (RG40XX V)".into()),
+                            shape: "SINGLE",
+                            format: "native",
+                            is_hardcore: false,
+                            states: cur.states,
+                        });
+                        if let Some(d) = dev {
+                            self.bases.lock().unwrap().insert(d, snap_id);
+                        }
+                    }
+                }
+            }
+        }
+        Answer { status: 200, body: serde_json::json!({ "id": id }).to_string().into_bytes() }
+    }
+
+    fn upload_with_fields(&self, url: &str, _token: &str, fields: &[(&str, &str)], field: &str, _name: &str, file: &Path) -> Answer {
+        let path = url.trim_start_matches("http://romm").split('?').next().unwrap();
+        assert_eq!(path, "/api/snapshots", "native snapshot push must hit /api/snapshots");
+        assert_eq!(field, "save", "native snapshot push must name the file part `save`");
+        self.snapshot_uploads.fetch_add(1, Ordering::Relaxed);
+
+        let manifest_str = fields.iter().find(|(k, _)| *k == "manifest").expect("manifest part required").1;
+        let manifest: serde_json::Value = serde_json::from_str(manifest_str).expect("valid manifest JSON");
+        *self.last_manifest.lock().unwrap() = Some(manifest.clone());
+
+        // Sneak browser push or parallel first-channel creation lands right before the server acquires the channel lock!
+        if let Some(sneak) = self.sneak_push.lock().unwrap().take() {
+            self.browser_push(sneak);
+        }
+        if let Some(create) = self.sneak_create_channel.lock().unwrap().take() {
+            self.create_channel_with_save(create);
+        }
+
+        let bytes = std::fs::read(file).unwrap();
+        let want_hash = manifest["save"]["hash"].as_str().expect("save.hash");
+        assert_eq!(crate::md5::hex(&bytes), want_hash, "uploaded bytes must match manifest hash");
+        assert_eq!(manifest["save"]["shape"].as_str(), Some("SINGLE"));
+        assert_eq!(manifest["save"]["format"].as_str(), Some("native"));
+        assert!(manifest.as_object().unwrap().contains_key("expected_current_id"), "must send explicit expected_current_id");
+        let expected_current_id = manifest["expected_current_id"].as_u64();
+        let parent_snapshot_id = manifest["parent_snapshot_id"].as_u64();
+        let req_rom_file_id = manifest.get("rom_file_id").and_then(|v| v.as_u64());
+        let req_cid = manifest.get("channel_id").and_then(|v| v.as_str()).map(str::to_string);
+        let req_label = manifest.get("label").and_then(|v| v.as_str()).filter(|l| !l.trim().is_empty()).map(str::to_string);
+        let is_hardcore = manifest.get("is_hardcore").and_then(|v| v.as_bool()).unwrap_or(false);
+        let approve_downgrade = manifest.get("approve_hardcore_downgrade").and_then(|v| v.as_bool()).unwrap_or(false);
+        let dev = query(url, "device_id").map(str::to_string);
+
+        // Mirror RomM 5.5.2 `_target_channel` + `_lock_or_create_channel`: an explicit `channel_id` locks an existing
+        // channel if present, or creates a new channel with that exact UUID when `label` is supplied (422 without label).
+        let mut channels = self.channels.lock().unwrap();
+        let existing_idx = req_cid
+            .as_deref()
+            .and_then(|cid| channels.iter().position(|c| c.id.eq_ignore_ascii_case(cid)));
+        let ch = if let Some(idx) = existing_idx {
+            let c = &mut channels[idx];
+            if c.rom_file_id.is_some() && c.rom_file_id != req_rom_file_id {
+                return Answer { status: 422, body: br#"{"detail":{"rom_file_id":"the channel belongs to another game"}}"#.to_vec() };
+            }
+            c
+        } else {
+            let Some(label) = req_label else {
+                return Answer { status: 422, body: br#"{"detail":{"manifest":"a new channel needs a label"}}"#.to_vec() };
+            };
+            let new_cid = req_cid.unwrap_or_else(|| format!("00000000-0000-7000-8000-{:012}", self.next_snap.load(Ordering::Relaxed)));
+            self.channel_created_at
+                .lock()
+                .unwrap()
+                .entry(new_cid.clone())
+                .or_insert_with(|| iso(NOW + 2_000));
+            channels.push(R55Channel {
+                id: new_cid,
+                label,
+                is_own: true,
+                is_hardcore: false,
+                rom_file_id: req_rom_file_id,
+                current: None,
+            });
+            channels.last_mut().unwrap()
+        };
+
+        // Mirror RomM 5.5.2 `_commit` unchanged fast-path: identical save hash + hardcore flag returns 200 UNCHANGED.
+        if let Some(cur) = ch.current.clone() {
+            let rows_guard = self.rows.lock().unwrap();
+            let cur_same_bytes = rows_guard.iter().find(|r| r.id == cur.save_id).is_some_and(|r| r.bytes == bytes);
+            if cur_same_bytes && cur.is_hardcore == is_hardcore {
+                let body = Self::snap_json(&rows_guard, &cur, &ch.id);
+                if let Some(d) = dev {
+                    self.bases.lock().unwrap().insert(d, cur.id);
+                }
+                return Answer { status: 200, body: body.to_string().into_bytes() };
+            }
+        }
+
+        let cur_snap_id = ch.current.as_ref().map(|s| s.id);
+        let stale = cur_snap_id != expected_current_id;
+        if !stale && ch.is_hardcore && !is_hardcore && !approve_downgrade {
+            return Answer { status: 409, body: br#"{"hardcore_downgrade":true}"#.to_vec() };
+        }
+
+        // Carry parent snapshot's state bank forward (mirroring RomM 5.5.2 `manifest::resolve`).
+        let carried_states = ch
+            .current
+            .as_ref()
+            .filter(|s| parent_snapshot_id == Some(s.id))
+            .map(|s| s.states.clone())
+            .unwrap_or_default();
+
+        let save_id = self.next_save.fetch_add(1, Ordering::Relaxed);
+        let snap_id = self.next_snap.fetch_add(1, Ordering::Relaxed);
+        let updated = NOW + 2_000;
+        let ch_id = ch.id.clone();
+        self.rows.lock().unwrap().push(R55Row {
+            id: save_id,
+            slot: None,
+            channel_id: Some(ch_id.clone()),
+            emulator: manifest.get("emulator").and_then(|v| v.as_str()).map(str::to_string),
+            core: None,
+            bytes: bytes.clone(),
+            updated,
+            device: dev.clone(),
+            labels: Vec::new(),
+            missing: false,
+        });
+        let new_snap = R55Snap {
+            id: snap_id,
+            parent_id: parent_snapshot_id,
+            save_id,
+            created: updated,
+            device_id: dev.clone(),
+            device_name: match dev.as_deref() {
+                Some("dev-a") => Some("pocket-ui (RG40XX V)".into()),
+                Some("dev-b") => Some("pocket-ui (TrimUI Brick)".into()),
+                _ => None,
+            },
+            shape: "SINGLE",
+            format: "native",
+            is_hardcore,
+            states: carried_states,
+        };
+        let rows_guard = self.rows.lock().unwrap();
+        if stale {
+            // Concurrent push moved current: keep `ch.current` untouched, store ours as a branch, return 409.
+            let body = serde_json::json!({
+                "current": ch.current.as_ref().map(|s| Self::snap_json(&rows_guard, s, &ch_id)),
+                "branch": Self::snap_json(&rows_guard, &new_snap, &ch_id),
+                "reason": "moved",
+            });
+            return Answer { status: 409, body: body.to_string().into_bytes() };
+        }
+        let body = Self::snap_json(&rows_guard, &new_snap, &ch_id);
+        drop(rows_guard);
+
+        if self.freeze_current_with_legacy_decoy.load(Ordering::Relaxed) {
+            // Decoy: add a newer legacy `default` row with our bytes while leaving `ch.current` on the older snapshot.
+            let decoy_id = self.next_save.fetch_add(1, Ordering::Relaxed);
+            self.rows.lock().unwrap().push(R55Row {
+                id: decoy_id,
+                slot: Some("default".into()),
+                channel_id: Some(ch_id),
+                emulator: Some("pocket-ui".into()),
+                core: None,
+                bytes,
+                updated: updated + 60,
+                device: dev,
+                labels: Vec::new(),
+                missing: false,
+            });
+        } else {
+            ch.current = Some(new_snap);
+            ch.is_hardcore = is_hardcore;
+            if let Some(d) = dev {
+                self.bases.lock().unwrap().insert(d, snap_id);
+            }
+        }
+        Answer { status: 201, body: body.to_string().into_bytes() }
+    }
+}
+
+#[test]
+fn romm_552_default_channel_snapshots_sync_bidirectionally_with_web_player() {
+    let server = Romm55Server::new(
+        vec![
+            // 10 h old legacy autosave row ("Older client").
+            R55Row { id: 1, slot: Some("autosave".into()), channel_id: Some("ch-default".into()), emulator: Some("pocket-ui".into()), core: None, bytes: b"older-client-10h".to_vec(), updated: NOW - 36_000, device: None, labels: Vec::new(), missing: false },
+            // 12 min ago EmulatorJS snapshot row in default channel (`slot: null`, `emulator: gambatte`).
+            R55Row { id: 2, slot: None, channel_id: Some("ch-default".into()), emulator: Some("gambatte".into()), core: Some("gambatte".into()), bytes: b"chrome-android-12m".to_vec(), updated: NOW - 720, device: Some("dev-chrome".into()), labels: Vec::new(), missing: false },
+            // Newer custom channel snapshot & manual backup must stay untouched.
+            R55Row { id: 3, slot: None, channel_id: Some("ch-custom".into()), emulator: Some("gambatte".into()), core: Some("gambatte".into()), bytes: b"custom-channel".to_vec(), updated: NOW + 50, device: Some("dev-chrome".into()), labels: Vec::new(), missing: false },
+            R55Row { id: 4, slot: None, channel_id: None, emulator: Some("gambatte".into()), core: None, bytes: b"manual-backup".to_vec(), updated: NOW + 60, device: Some("dev-chrome".into()), labels: Vec::new(), missing: false },
+        ],
+        vec![
+            R55Channel {
+                id: "ch-default".into(),
+                label: "default".into(),
+                is_own: true,
+                is_hardcore: false,
+                rom_file_id: Some(101),
+                current: Some(R55Snap {
+                    id: 10,
+                    parent_id: None,
+                    save_id: 2,
+                    created: NOW - 720,
+                    device_id: Some("dev-chrome".into()),
+                    device_name: Some("Chrome on Android".into()),
+                    shape: "SINGLE",
+                    format: "native",
+                    is_hardcore: false,
+                    states: BTreeMap::new(),
+                }),
+            },
+            R55Channel {
+                id: "ch-custom".into(),
+                label: "challenge".into(),
+                is_own: true,
+                is_hardcore: false,
+                rom_file_id: Some(101),
+                current: Some(R55Snap {
+                    id: 11,
+                    parent_id: None,
+                    save_id: 3,
+                    created: NOW + 50,
+                    device_id: Some("dev-chrome".into()),
+                    device_name: Some("Chrome on Android".into()),
+                    shape: "SINGLE",
+                    format: "native",
+                    is_hardcore: false,
+                    states: BTreeMap::new(),
+                }),
+            },
+        ],
+        vec![R55File { id: 101, file_name: "Golden Sun.gba".into(), size: 1024, md5: None }],
+        Some(101),
+    );
+    let open = Gate::default();
+
+    // 1. Pocket A downloads Chrome on Android's snapshot from the `default` channel (NOT the 10 h old autosave or custom channel).
+    let a = Pocket::new("dev-a");
+    let ctx_a = Ctx { net: &server, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &a.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Fetched { from: Some("Chrome on Android".into()) });
+    assert_eq!(a.save().as_deref(), Some(&b"chrome-android-12m"[..]));
+
+    // 2. Pocket A plays further and pushes natively via `POST /api/snapshots` -> becomes the NEW `default · Current` snapshot.
+    a.play(b"rg40xxv-new-progress", NOW + 1_000);
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Sent);
+    assert_eq!(server.snapshot_uploads.load(Ordering::Relaxed), 1, "channel upload must use native POST /api/snapshots");
+    assert_eq!(server.legacy_uploads.load(Ordering::Relaxed), 0, "confirmed channel must never use legacy POST /api/saves");
+    let current = server.channel("ch-default").unwrap().current.expect("default channel still has current");
+    assert_eq!(current.device_id.as_deref(), Some("dev-a"), "pocket-ui push became default channel's Current snapshot");
+    assert_eq!(server.current_bytes("ch-default").as_deref(), Some(&b"rg40xxv-new-progress"[..]));
+
+    // 3. Another client (Pocket B) immediately gets Pocket A's new Current snapshot with RG40XX V attribution.
+    let b = Pocket::new("dev-b");
+    let ctx_b = Ctx { net: &server, server: "http://romm", token: "tok", device_id: Some("dev-b"), data_dir: &b.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_b, ROM, &b.place), Outcome::Fetched { from: Some("RG40XX V".into()) });
+    assert_eq!(b.save().as_deref(), Some(&b"rg40xxv-new-progress"[..]));
+
+    // 4. Neutral or multi-file container snapshots must never be blindly installed as raw .srm bytes.
+    server.channels.lock().unwrap()[0].current.as_mut().unwrap().format = "neutral";
+    let c = Pocket::new("dev-c");
+    let ctx_c = Ctx { net: &server, server: "http://romm", token: "tok", device_id: Some("dev-c"), data_dir: &c.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert!(matches!(sync_game(&ctx_c, ROM, &c.place), Outcome::Failed(_)));
+    assert_eq!(c.save(), None);
+}
+
+#[test]
+fn romm_552_failed_or_invalid_channel_lookup_and_unusable_current_never_overwrite_active_save() {
+    let open = Gate::default();
+    let server = Romm55Server::new(
+        vec![
+            // Historical legacy slot save A.
+            R55Row { id: 1, slot: Some("autosave".into()), channel_id: Some("ch-default".into()), emulator: Some("pocket-ui".into()), core: None, bytes: b"historical-A".to_vec(), updated: NOW - 7_200, device: Some("dev-a".into()), labels: Vec::new(), missing: false },
+            // Active confirmed current save B.
+            R55Row { id: 2, slot: None, channel_id: Some("ch-default".into()), emulator: Some("gambatte".into()), core: Some("gambatte".into()), bytes: b"confirmed-current-B".to_vec(), updated: NOW - 600, device: Some("dev-chrome".into()), labels: Vec::new(), missing: false },
+            // Newer unslotted branch C in the same channel (e.g. from a conflicted branch push).
+            R55Row { id: 3, slot: None, channel_id: Some("ch-default".into()), emulator: Some("gambatte".into()), core: Some("gambatte".into()), bytes: b"branch-C".to_vec(), updated: NOW + 300, device: Some("dev-chrome".into()), labels: Vec::new(), missing: false },
+            // Even newer legacy row L kept out of the channel by RomM's bridge.
+            R55Row { id: 4, slot: Some("default".into()), channel_id: Some("ch-default".into()), emulator: Some("retroarch".into()), core: None, bytes: b"newer-legacy-L".to_vec(), updated: NOW + 600, device: Some("dev-b".into()), labels: Vec::new(), missing: false },
+        ],
+        vec![R55Channel {
+            id: "ch-default".into(),
+            label: "default".into(),
+            is_own: true,
+            is_hardcore: false,
+            rom_file_id: Some(101),
+            current: Some(R55Snap {
+                id: 10,
+                parent_id: None,
+                save_id: 2,
+                created: NOW - 600,
+                device_id: Some("dev-chrome".into()),
+                device_name: Some("Chrome on Android".into()),
+                shape: "SINGLE",
+                format: "native",
+                is_hardcore: false,
+                states: BTreeMap::new(),
+            }),
+        }],
+        vec![R55File { id: 101, file_name: "Golden Sun.gba".into(), size: 1024, md5: None }],
+        Some(101),
+    );
+
+    // Pocket A agrees on confirmed current B first.
+    let a = Pocket::new("dev-a");
+    let ctx_a = Ctx { net: &server, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &a.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Fetched { from: Some("Chrome on Android".into()) });
+    assert_eq!(a.save().as_deref(), Some(&b"confirmed-current-B"[..]));
+
+    // 1. Confirmed current B must NOT be displaced by newer branch C or newer legacy row L.
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Same);
+    assert_eq!(a.save().as_deref(), Some(&b"confirmed-current-B"[..]));
+
+    // 2. Timeout (status 0) or 503 on GET /api/roms/{id}: must end in Waiting and keep B active (never install branch C or legacy L).
+    *server.detail_override.lock().unwrap() = R55DetailOverride::Status(0, Vec::new());
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Waiting(Failure::Unreachable));
+    assert_eq!(a.save().as_deref(), Some(&b"confirmed-current-B"[..]));
+
+    *server.detail_override.lock().unwrap() = R55DetailOverride::Status(503, b"busy".to_vec());
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Waiting(Failure::Server(503)));
+    assert_eq!(a.save().as_deref(), Some(&b"confirmed-current-B"[..]));
+
+    // 3. Invalid or contradictory GET /api/roms/{id} bodies: must end in Waiting and keep B active.
+    for bad_body in [
+        b"{not json".to_vec(),
+        // Corrupt channel row (missing `id` / non-bool `is_own`) must NOT be silently dropped via filter_map.
+        br#"{"id":7,"channel_file_id":101,"user_channels":[{"label":"default","is_own":"yes"}]}"#.to_vec(),
+        // Contradictory current_snapshot_id with null current.
+        br#"{"id":7,"channel_file_id":101,"user_channels":[{"id":"ch-default","label":"default","is_own":true,"rom_file_id":101,"current_snapshot_id":10,"current":null}]}"#.to_vec(),
+        // Legacy-shaped 200 without `user_channels` while `/api/saves` contains channel_ids.
+        br#"{"id":7,"fs_name":"Golden Sun.gba"}"#.to_vec(),
+    ] {
+        *server.detail_override.lock().unwrap() = R55DetailOverride::Raw200(bad_body);
+        assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Waiting(Failure::NotRomm));
+        assert_eq!(a.save().as_deref(), Some(&b"confirmed-current-B"[..]));
+    }
+    *server.detail_override.lock().unwrap() = R55DetailOverride::Normal;
+
+    // 4. Unusable confirmed current (missing_from_fs, 0-byte, neutral) must be reported as Failed, NEVER falling back to A/C/L.
+    server.rows.lock().unwrap().iter_mut().find(|r| r.id == 2).unwrap().missing = true;
+    assert!(matches!(sync_game(&ctx_a, ROM, &a.place), Outcome::Failed(_)));
+    assert_eq!(a.save().as_deref(), Some(&b"confirmed-current-B"[..]));
+    server.rows.lock().unwrap().iter_mut().find(|r| r.id == 2).unwrap().missing = false;
+
+    let saved_b = server.rows.lock().unwrap().iter().find(|r| r.id == 2).unwrap().bytes.clone();
+    server.rows.lock().unwrap().iter_mut().find(|r| r.id == 2).unwrap().bytes.clear();
+    assert!(matches!(sync_game(&ctx_a, ROM, &a.place), Outcome::Failed(_)));
+    assert_eq!(a.save().as_deref(), Some(&b"confirmed-current-B"[..]));
+    server.rows.lock().unwrap().iter_mut().find(|r| r.id == 2).unwrap().bytes = saved_b;
+
+    server.channels.lock().unwrap()[0].current.as_mut().unwrap().format = "neutral";
+    assert!(matches!(sync_game(&ctx_a, ROM, &a.place), Outcome::Failed(_)));
+    assert_eq!(a.save().as_deref(), Some(&b"confirmed-current-B"[..]));
+    server.channels.lock().unwrap()[0].current.as_mut().unwrap().format = "native";
+
+    // 5. Post-upload verification checks the exact channel UUID's `current`, NOT a newer legacy row with matching MD5.
+    server.freeze_current_with_legacy_decoy.store(true, Ordering::Relaxed);
+    a.play(b"local-B2", NOW + 1_000);
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Failed(NOT_ON_TOP.into()));
+    server.freeze_current_with_legacy_decoy.store(false, Ordering::Relaxed);
+    // Restore local save to B to test counter-cases below.
+    a.play(b"confirmed-current-B", NOW - 600);
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Same);
+
+    // 6. Empty `/api/saves?rom_id=7` on a 5.5 server STILL queries `GET /api/roms/7` and finds the confirmed channel current.
+    server.hide_saves_list.store(true, Ordering::Relaxed);
+    let fresh = Pocket::new("dev-b");
+    let ctx_fresh = Ctx { net: &server, server: "http://romm", token: "tok", device_id: Some("dev-b"), data_dir: &fresh.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_fresh, ROM, &fresh.place), Outcome::Fetched { from: Some("Chrome on Android".into()) });
+    assert_eq!(fresh.save().as_deref(), Some(&b"confirmed-current-B"[..]));
+    server.hide_saves_list.store(false, Ordering::Relaxed);
+
+    // 7. Counter-case: valid confirmed current advances to D -> Pocket A fetches D cleanly.
+    server.browser_push(R55SneakBrowserPush {
+        channel_id: "ch-default".into(),
+        bytes: b"confirmed-current-D".to_vec(),
+        created: NOW + 2_000,
+        states: BTreeMap::new(),
+        make_hardcore: false,
+    });
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Fetched { from: Some("Chrome on Android".into()) });
+    assert_eq!(a.save().as_deref(), Some(&b"confirmed-current-D"[..]));
+
+    // 8. Counter-case: confirmed legacy server (200 without `user_channels`) with an unslotted manual backup.
+    struct LegacyWithDetail<'a>(&'a Romm);
+    impl Net for LegacyWithDetail<'_> {
+        fn call(&self, m: &str, u: &str, t: Option<&str>, j: Option<&str>) -> Answer {
+            if m == "GET" && u.ends_with(&format!("/api/roms/{ROM}")) {
+                return Answer { status: 200, body: br#"{"id":7,"fs_name":"Golden Sun.gba"}"#.to_vec() };
+            }
+            self.0.call(m, u, t, j)
+        }
+        fn fetch(&self, u: &str, t: &str, p: &Path, s: u64, st: &AtomicBool, pr: &(dyn Fn(u64) + Sync)) -> Fetched {
+            self.0.fetch(u, t, p, s, st, pr)
+        }
+        fn upload(&self, u: &str, t: &str, f: &str, n: &str, file: &Path) -> Answer {
+            self.0.upload(u, t, f, n, file)
+        }
+    }
+    let legacy_romm = Romm::default();
+    legacy_romm.add(ROM, b"legacy-autosave-1", Some("dev-b"));
+    let legacy_net = LegacyWithDetail(&legacy_romm);
+    let lp = Pocket::new("dev-a");
+    let ctx_l = Ctx { net: &legacy_net, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &lp.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_l, ROM, &lp.place), Outcome::Fetched { from: Some("TrimUI Brick".into()) });
+    assert_eq!(lp.save().as_deref(), Some(&b"legacy-autosave-1"[..]), "unslotted manual backup in Romm is ignored");
+    lp.play(b"legacy-autosave-2", NOW + 3_000);
+    assert_eq!(sync_game(&ctx_l, ROM, &lp.place), Outcome::Sent);
+    assert_eq!(legacy_romm.newest(ROM).unwrap().bytes, b"legacy-autosave-2");
+}
+
+#[test]
+fn romm_552_multiple_default_channels_bind_read_write_and_base_to_same_file_and_uuid() {
+    let open = Gate::default();
+    let disc1_bytes = b"disc1-primary-save";
+    let disc2_bytes = b"disc2-other-variant-save";
+    assert_ne!(crate::md5::hex(disc1_bytes), crate::md5::hex(disc2_bytes));
+
+    // RomM sorts `user_channels` by `updated_at DESC`: Disc 2 was touched most recently so it comes FIRST,
+    // while `channel_file_id` points to Disc 1 (`101`).
+    let server = Romm55Server::new(
+        vec![
+            R55Row { id: 1, slot: None, channel_id: Some("ch-disc1".into()), emulator: Some("pcsx".into()), core: None, bytes: disc1_bytes.to_vec(), updated: NOW - 1_000, device: Some("dev-chrome".into()), labels: Vec::new(), missing: false },
+            R55Row { id: 2, slot: None, channel_id: Some("ch-disc2".into()), emulator: Some("pcsx".into()), core: None, bytes: disc2_bytes.to_vec(), updated: NOW - 100, device: Some("dev-chrome".into()), labels: Vec::new(), missing: false },
+        ],
+        vec![
+            R55Channel {
+                id: "ch-disc2".into(),
+                label: "default".into(),
+                is_own: true,
+                is_hardcore: false,
+                rom_file_id: Some(202),
+                current: Some(R55Snap {
+                    id: 20,
+                    parent_id: None,
+                    save_id: 2,
+                    created: NOW - 100,
+                    device_id: Some("dev-chrome".into()),
+                    device_name: Some("Chrome on Android".into()),
+                    shape: "SINGLE",
+                    format: "native",
+                    is_hardcore: false,
+                    states: BTreeMap::new(),
+                }),
+            },
+            R55Channel {
+                id: "ch-disc1".into(),
+                label: "default".into(),
+                is_own: true,
+                is_hardcore: false,
+                rom_file_id: Some(101),
+                current: Some(R55Snap {
+                    id: 10,
+                    parent_id: None,
+                    save_id: 1,
+                    created: NOW - 1_000,
+                    device_id: Some("dev-chrome".into()),
+                    device_name: Some("Chrome on Android".into()),
+                    shape: "SINGLE",
+                    format: "native",
+                    is_hardcore: false,
+                    states: BTreeMap::new(),
+                }),
+            },
+        ],
+        vec![
+            R55File { id: 101, file_name: "Game (Disc 1).cue".into(), size: 120, md5: None },
+            R55File { id: 202, file_name: "Game (Disc 2).cue".into(), size: 120, md5: None },
+        ],
+        Some(101),
+    );
+
+    // 1. Primary target (`channel_file_id = 101`) selects `ch-disc1` even though `ch-disc2` is listed first.
+    let a = Pocket::new("dev-a");
+    let ctx_a = Ctx { net: &server, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &a.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Fetched { from: Some("Chrome on Android".into()) });
+    assert_eq!(a.save().as_deref(), Some(&disc1_bytes[..]), "must bind to channel_file_id=101, not first listed channel");
+    let base_a = Book::load(&a.data).games[&ROM].clone();
+    assert_eq!(base_a.channel_id.as_deref(), Some("ch-disc1"));
+    assert_eq!(base_a.rom_file_id, Some(101));
+    assert_eq!(base_a.snapshot_id, Some(10));
+
+    // Reversing `user_channels` order still keeps Pocket A bound to `ch-disc1`.
+    server.channels.lock().unwrap().reverse();
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Same);
+    server.channels.lock().unwrap().reverse();
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Same);
+
+    // Writing from Pocket A targets the EXACT same UUID `ch-disc1` and `rom_file_id: 101`, leaving `ch-disc2` untouched.
+    a.play(b"disc1-pocket-v2", NOW + 500);
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Sent);
+    assert_eq!(server.current_bytes("ch-disc1").as_deref(), Some(&b"disc1-pocket-v2"[..]));
+    assert_eq!(server.current_bytes("ch-disc2").as_deref(), Some(&disc2_bytes[..]), "ch-disc2 must stay untouched");
+    let sent_manifest = server.last_manifest.lock().unwrap().clone().unwrap();
+    assert_eq!(sent_manifest["channel_id"].as_str(), Some("ch-disc1"));
+    assert_eq!(sent_manifest["rom_file_id"].as_u64(), Some(101));
+
+    // 2. Launching Disc 2 explicitly (`RomFileHint` by file_name or file_id) binds read, write, and base to `ch-disc2`.
+    let b = Pocket::new("dev-b");
+    let ctx_b = Ctx { net: &server, server: "http://romm", token: "tok", device_id: Some("dev-b"), data_dir: &b.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    let hint_disc2 = RomFileHint { file_id: None, file_name: Some("Game (Disc 2).cue".into()), size: Some(120), md5: None };
+    assert_eq!(sync_game_for(&ctx_b, ROM, Some(&hint_disc2), &b.place), Outcome::Fetched { from: Some("Chrome on Android".into()) });
+    assert_eq!(b.save().as_deref(), Some(&disc2_bytes[..]));
+    let base_b = Book::load(&b.data).games[&ROM].clone();
+    assert_eq!(base_b.channel_id.as_deref(), Some("ch-disc2"));
+    assert_eq!(base_b.rom_file_id, Some(202));
+    b.play(b"disc2-pocket-v2", NOW + 600);
+    assert_eq!(sync_game_for(&ctx_b, ROM, Some(&hint_disc2), &b.place), Outcome::Sent);
+    assert_eq!(server.current_bytes("ch-disc2").as_deref(), Some(&b"disc2-pocket-v2"[..]));
+    assert_eq!(server.current_bytes("ch-disc1").as_deref(), Some(&b"disc1-pocket-v2"[..]));
+
+    // 3. Ambiguous target (two own `default` channels, no `channel_file_id`, no `RomFileHint`): must WAIT and NOT adopt/advance ROM-wide base.
+    *server.channel_file_id.lock().unwrap() = None;
+    let c = Pocket::new("dev-c");
+    c.play(b"disc1-pocket-v2", NOW + 500);
+    update_book(&c.data, |bk| {
+        bk.games.insert(ROM, Base { md5: crate::md5::hex(b"disc1-pocket-v2"), id: 1, ..Base::default() });
+    });
+    let ctx_c = Ctx { net: &server, server: "http://romm", token: "tok", device_id: Some("dev-c"), data_dir: &c.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_c, ROM, &c.place), Outcome::Waiting(Failure::NotRomm));
+    let base_c_ambig = Book::load(&c.data).games[&ROM].clone();
+    assert_eq!(base_c_ambig.channel_id, None, "ROM-wide base must NOT be bound while target is ambiguous");
+    assert_eq!(base_c_ambig.rom_file_id, None);
+    assert_eq!(c.save().as_deref(), Some(&b"disc1-pocket-v2"[..]));
+
+    // 4. Once unambiguous (`channel_file_id = 101`), existing ROM-wide base IS adopted and bound to `ch-disc1` / `101`.
+    *server.channel_file_id.lock().unwrap() = Some(101);
+    assert_eq!(sync_game(&ctx_c, ROM, &c.place), Outcome::Same);
+    let base_c_bound = Book::load(&c.data).games[&ROM].clone();
+    assert_eq!(base_c_bound.channel_id.as_deref(), Some("ch-disc1"));
+    assert_eq!(base_c_bound.rom_file_id, Some(101));
+
+    // 5. Switching to Disc 2 later does NOT reuse `ch-disc1`'s base to clobber `ch-disc2` (first-meeting keeps both).
+    c.play(b"newer-local-for-disc1", NOW + 50_000);
+    assert_eq!(sync_game_for(&ctx_c, ROM, Some(&hint_disc2), &c.place), Outcome::KeptTheirs { from: Some("TrimUI Brick".into()) });
+    assert_eq!(c.save().as_deref(), Some(&b"disc2-pocket-v2"[..]));
+    assert!(c.kept().contains(&b"newer-local-for-disc1".to_vec()));
+    assert_eq!(server.current_bytes("ch-disc2").as_deref(), Some(&b"disc2-pocket-v2"[..]), "ch-disc2 was never overwritten by ch-disc1's base");
+}
+
+#[test]
+fn romm_552_concurrent_browser_push_during_upload_never_displaces_newer_current() {
+    let open = Gate::default();
+    let mut initial_states = BTreeMap::new();
+    initial_states.insert("gambatte".to_string(), BTreeMap::from([("auto".to_string(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string())]));
+    let server = Romm55Server::new(
+        vec![R55Row {
+            id: 1,
+            slot: None,
+            channel_id: Some("ch-default".into()),
+            emulator: Some("gambatte".into()),
+            core: Some("gambatte".into()),
+            bytes: b"agreed-A".to_vec(),
+            updated: NOW,
+            device: Some("dev-chrome".into()),
+            labels: Vec::new(),
+            missing: false,
+        }],
+        vec![R55Channel {
+            id: "ch-default".into(),
+            label: "default".into(),
+            is_own: true,
+            is_hardcore: false,
+            rom_file_id: Some(101),
+            current: Some(R55Snap {
+                id: 10,
+                parent_id: None,
+                save_id: 1,
+                created: NOW,
+                device_id: Some("dev-chrome".into()),
+                device_name: Some("Chrome on Android".into()),
+                shape: "SINGLE",
+                format: "native",
+                is_hardcore: false,
+                states: initial_states,
+            }),
+        }],
+        vec![R55File { id: 101, file_name: "Golden Sun.gba".into(), size: 1024, md5: None }],
+        Some(101),
+    );
+
+    // Pocket A syncs agreed version A (snapshot 10).
+    let a = Pocket::new("dev-a");
+    let ctx_a = Ctx { net: &server, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &a.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Fetched { from: Some("Chrome on Android".into()) });
+    assert_eq!(a.save().as_deref(), Some(&b"agreed-A"[..]));
+
+    // Pocket A plays locally -> V (newer timestamp). Right between A's check and commit, the browser pushes B (snapshot 200)
+    // carrying an updated state bank.
+    a.play(b"pocket-V", NOW + 10_000);
+    let mut browser_states = BTreeMap::new();
+    browser_states.insert("gambatte".to_string(), BTreeMap::from([("auto".to_string(), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string())]));
+    *server.sneak_push.lock().unwrap() = Some(R55SneakBrowserPush {
+        channel_id: "ch-default".into(),
+        bytes: b"browser-B".to_vec(),
+        created: NOW + 5_000,
+        states: browser_states.clone(),
+        make_hardcore: false,
+    });
+
+    // 1. Sync #1: MUST send native `POST /api/snapshots` with `expected_current_id: 10`, hit HTTP 409, leave B as Current,
+    //    keep local save V waiting, and NEVER report Sent/KeptOurs.
+    let o1 = sync_game(&ctx_a, ROM, &a.place);
+    assert_eq!(o1, Outcome::Waiting(Failure::Server(409)), "race A->B must conflict with 409 and stay waiting");
+    assert_eq!(server.legacy_uploads.load(Ordering::Relaxed), 0, "must never use legacy bridge upload for confirmed 5.5 channel");
+    assert_eq!(server.snapshot_uploads.load(Ordering::Relaxed), 1);
+    assert_eq!(server.current_bytes("ch-default").as_deref(), Some(&b"browser-B"[..]), "browser save B must remain channel Current");
+    let m1 = server.last_manifest.lock().unwrap().clone().unwrap();
+    assert_eq!(m1["expected_current_id"].as_u64(), Some(10));
+    assert_eq!(m1["parent_snapshot_id"].as_u64(), Some(10));
+    assert_eq!(a.save().as_deref(), Some(&b"pocket-V"[..]), "local save stays intact");
+    assert_eq!(Book::load(&a.data).waiting(), vec![ROM], "local save stays marked waiting");
+    assert_eq!(Book::load(&a.data).games[&ROM].md5, crate::md5::hex(b"agreed-A"), "base stays at A until compared with B");
+
+    // 2. Sync #2: re-reads actual Current B (snapshot 200), compares via Step::Apart, keeps B locally, and pushes V
+    //    with `expected_current_id: 200` and `parent_snapshot_id: 200` so B's state bank is carried forward intact.
+    let b_snap_id = server.channel("ch-default").unwrap().current.unwrap().id;
+    let o2 = sync_game(&ctx_a, ROM, &a.place);
+    assert_eq!(o2, Outcome::KeptOurs);
+    assert!(a.kept().contains(&b"browser-B".to_vec()), "browser save B kept locally before ours became current");
+    assert!(a.kept().contains(&b"agreed-A".to_vec()));
+    let cur_after = server.channel("ch-default").unwrap().current.unwrap();
+    assert_eq!(server.current_bytes("ch-default").as_deref(), Some(&b"pocket-V"[..]));
+    assert_eq!(cur_after.parent_id, Some(b_snap_id), "new snapshot builds on B as parent");
+    assert_eq!(cur_after.states, browser_states, "existing state bank from B must be preserved");
+    let m2 = server.last_manifest.lock().unwrap().clone().unwrap();
+    assert_eq!(m2["expected_current_id"].as_u64(), Some(b_snap_id));
+    assert_eq!(m2["parent_snapshot_id"].as_u64(), Some(b_snap_id));
+    assert_eq!(m2["is_hardcore"].as_bool(), Some(false));
+    assert_eq!(m2["approve_hardcore_downgrade"].as_bool(), Some(false));
+
+    // 3. Hardcore protection: both pre-known `is_hardcore: true` and racing 409 `hardcore_downgrade` refuse downgrade.
+    server.channels.lock().unwrap()[0].is_hardcore = true;
+    a.play(b"softcore-attempt-1", NOW + 20_000);
+    let uploads_before_hc = server.snapshot_uploads.load(Ordering::Relaxed);
+    assert!(matches!(sync_game(&ctx_a, ROM, &a.place), Outcome::Failed(_)));
+    assert_eq!(server.snapshot_uploads.load(Ordering::Relaxed), uploads_before_hc, "known hardcore channel is not downgraded");
+    assert_eq!(server.current_bytes("ch-default").as_deref(), Some(&b"pocket-V"[..]));
+    assert_eq!(Book::load(&a.data).waiting(), vec![ROM]);
+
+    // Racing hardcore switch: read sees `is_hardcore: false`, then server flips hardcore right before commit -> 409 `hardcore_downgrade`.
+    server.channels.lock().unwrap()[0].is_hardcore = false;
+    *server.sneak_push.lock().unwrap() = None;
+    struct FlipHardcoreOnPush<'a>(&'a Romm55Server);
+    impl Net for FlipHardcoreOnPush<'_> {
+        fn call(&self, m: &str, u: &str, t: Option<&str>, j: Option<&str>) -> Answer {
+            self.0.call(m, u, t, j)
+        }
+        fn fetch(&self, u: &str, t: &str, p: &Path, s: u64, st: &AtomicBool, pr: &(dyn Fn(u64) + Sync)) -> Fetched {
+            self.0.fetch(u, t, p, s, st, pr)
+        }
+        fn upload_with_fields(&self, u: &str, t: &str, fields: &[(&str, &str)], field: &str, n: &str, file: &Path) -> Answer {
+            self.0.channels.lock().unwrap()[0].is_hardcore = true;
+            self.0.upload_with_fields(u, t, fields, field, n, file)
+        }
+    }
+    let hc_net = FlipHardcoreOnPush(&server);
+    let ctx_hc = Ctx { net: &hc_net, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &a.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert!(matches!(sync_game(&ctx_hc, ROM, &a.place), Outcome::Failed(_)));
+    assert_eq!(server.current_bytes("ch-default").as_deref(), Some(&b"pocket-V"[..]), "hardcore current untouched on 409 hardcore_downgrade");
+    assert_eq!(Book::load(&a.data).waiting(), vec![ROM]);
+}
+
+#[test]
+fn romm_552_empty_channel_and_legacy_rows_upload_via_native_snapshots_never_legacy_saves() {
+    let open = Gate::default();
+
+    // 1. Confirmed RomM 5.5+ server with an EMPTY `default` channel (`current: null`) alongside an older legacy
+    //    `autosave` row: Pocket reads the legacy row, and when uploading MUST use native `POST /api/snapshots`
+    //    (never `POST /api/saves`) so a concurrent browser push cannot be overwritten by RomM's legacy bridge.
+    let server_empty = Romm55Server::new(
+        vec![R55Row {
+            id: 1,
+            slot: Some("autosave".into()),
+            channel_id: Some("ch-empty".into()),
+            emulator: Some("pocket-ui".into()),
+            core: None,
+            bytes: b"legacy-pre-55".to_vec(),
+            updated: NOW - 3_600,
+            device: Some("dev-b".into()),
+            labels: Vec::new(),
+            missing: false,
+        }],
+        vec![R55Channel {
+            id: "ch-empty".into(),
+            label: "default".into(),
+            is_own: true,
+            is_hardcore: false,
+            rom_file_id: Some(101),
+            current: None,
+        }],
+        vec![R55File { id: 101, file_name: "Golden Sun.gba".into(), size: 1024, md5: None }],
+        Some(101),
+    );
+    let a = Pocket::new("dev-a");
+    let ctx_a = Ctx { net: &server_empty, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &a.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Fetched { from: Some("TrimUI Brick".into()) });
+    assert_eq!(a.save().as_deref(), Some(&b"legacy-pre-55"[..]));
+
+    // Race: browser pushes its first snapshot into `ch-empty` right before Pocket A's upload commits.
+    // Because Pocket A uses native `POST /api/snapshots` with `expected_current_id: null`, RomM refuses with 409
+    // instead of letting the legacy bridge overwrite the browser's new current!
+    a.play(b"pocket-after-legacy", NOW + 1_000);
+    *server_empty.sneak_push.lock().unwrap() = Some(R55SneakBrowserPush {
+        channel_id: "ch-empty".into(),
+        bytes: b"browser-first-snap".to_vec(),
+        created: NOW + 500,
+        states: BTreeMap::new(),
+        make_hardcore: false,
+    });
+    assert_eq!(sync_game(&ctx_a, ROM, &a.place), Outcome::Waiting(Failure::Server(409)));
+    assert_eq!(server_empty.legacy_uploads.load(Ordering::Relaxed), 0, "confirmed 5.5 server must NEVER use legacy POST /api/saves");
+    assert_eq!(server_empty.snapshot_uploads.load(Ordering::Relaxed), 1, "must upload natively via POST /api/snapshots");
+    assert_eq!(server_empty.current_bytes("ch-empty").as_deref(), Some(&b"browser-first-snap"[..]), "browser current stays untouched");
+    let m1 = server_empty.last_manifest.lock().unwrap().clone().unwrap();
+    assert_eq!(m1["channel_id"].as_str(), Some("ch-empty"));
+    assert!(m1["expected_current_id"].is_null());
+    assert!(m1["parent_snapshot_id"].is_null());
+
+    // Without a race on an empty channel + legacy row, native `POST /api/snapshots` promotes our save cleanly to Current.
+    let server_uncreated = Romm55Server::new(
+        vec![R55Row {
+            id: 1,
+            slot: Some("autosave".into()),
+            channel_id: None,
+            emulator: Some("pocket-ui".into()),
+            core: None,
+            bytes: b"legacy-unlinked".to_vec(),
+            updated: NOW - 3_600,
+            device: Some("dev-b".into()),
+            labels: Vec::new(),
+            missing: false,
+        }],
+        Vec::new(),
+        vec![R55File { id: 101, file_name: "Golden Sun.gba".into(), size: 1024, md5: None }],
+        Some(101),
+    );
+    let b = Pocket::new("dev-b");
+    let ctx_b = Ctx { net: &server_uncreated, server: "http://romm", token: "tok", device_id: Some("dev-b"), data_dir: &b.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_b, ROM, &b.place), Outcome::Fetched { from: None });
+    assert_eq!(b.save().as_deref(), Some(&b"legacy-unlinked"[..]));
+    b.play(b"pocket-first-snapshot", NOW + 1_000);
+    assert_eq!(sync_game(&ctx_b, ROM, &b.place), Outcome::Sent);
+    assert_eq!(server_uncreated.legacy_uploads.load(Ordering::Relaxed), 0, "confirmed 5.5 empty user_channels must NEVER fall back to POST /api/saves");
+    assert_eq!(server_uncreated.snapshot_uploads.load(Ordering::Relaxed), 1);
+    let expected_cid = deterministic_default_channel_id(42, ROM, Some(101), false);
+    assert_eq!(server_uncreated.current_bytes(&expected_cid).as_deref(), Some(&b"pocket-first-snapshot"[..]));
+}
+
+#[test]
+fn romm_detail_404_empty_or_body_waits_and_never_falls_back_to_legacy() {
+    let open = Gate::default();
+    let legacy_romm = Romm::default();
+    legacy_romm.add(ROM, b"server-legacy-save", Some("dev-b"));
+
+    struct DetailOverrideNet<'a> {
+        inner: &'a Romm,
+        status: u16,
+        body: Vec<u8>,
+    }
+    impl Net for DetailOverrideNet<'_> {
+        fn call(&self, m: &str, u: &str, t: Option<&str>, j: Option<&str>) -> Answer {
+            if m == "GET" && u.ends_with(&format!("/api/roms/{ROM}")) {
+                return Answer { status: self.status, body: self.body.clone() };
+            }
+            self.inner.call(m, u, t, j)
+        }
+        fn fetch(&self, u: &str, t: &str, p: &Path, s: u64, st: &AtomicBool, pr: &(dyn Fn(u64) + Sync)) -> Fetched {
+            self.inner.fetch(u, t, p, s, st, pr)
+        }
+        fn upload(&self, u: &str, t: &str, f: &str, n: &str, file: &Path) -> Answer {
+            self.inner.upload(u, t, f, n, file)
+        }
+    }
+
+    // 1. Empty-body HTTP 404 on GET /api/roms/{id} (e.g. reverse proxy, missing permission, deleted ROM) MUST NOT be
+    //    mistaken for a legacy server: must end in Waiting(Gone), never fetch or upload.
+    for (label, status, body, want_failure) in [
+        ("empty 404", 404, Vec::new(), Failure::Gone),
+        ("json 404", 404, br#"{"detail":"ROM not found"}"#.to_vec(), Failure::Gone),
+        ("200 missing id", 200, b"{}".to_vec(), Failure::NotRomm),
+        ("200 wrong id", 200, br#"{"id":999}"#.to_vec(), Failure::NotRomm),
+    ] {
+        let p = Pocket::new("dev-a");
+        p.play(b"local-unsynced", NOW + 500);
+        let uploads_before = legacy_romm.uploads.load(Ordering::Relaxed);
+        let net = DetailOverrideNet { inner: &legacy_romm, status, body };
+        let ctx = Ctx { net: &net, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &p.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+        assert_eq!(sync_game(&ctx, ROM, &p.place), Outcome::Waiting(want_failure), "{label} must wait, never fall back to legacy");
+        assert_eq!(p.save().as_deref(), Some(&b"local-unsynced"[..]), "{label}: local save stays untouched");
+        assert_eq!(legacy_romm.uploads.load(Ordering::Relaxed), uploads_before, "{label}: no legacy upload sent");
+    }
+
+    // 2. Counter-case: valid HTTP 200 JSON with matching `id` and no `user_channels` confirms legacy server.
+    let ok_net = DetailOverrideNet { inner: &legacy_romm, status: 200, body: br#"{"id":7,"fs_name":"Golden Sun.gba"}"#.to_vec() };
+    let p_ok = Pocket::new("dev-a");
+    let ctx_ok = Ctx { net: &ok_net, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &p_ok.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_ok, ROM, &p_ok.place), Outcome::Fetched { from: Some("TrimUI Brick".into()) });
+    assert_eq!(p_ok.save().as_deref(), Some(&b"server-legacy-save"[..]));
+}
+
+#[test]
+fn romm_552_parallel_first_uploads_share_deterministic_channel_id_and_never_deadlock() {
+    let open = Gate::default();
+
+    // 1. Deterministic UUIDv8 format & multi-user / multi-file isolation.
+    let u1_f101 = deterministic_default_channel_id(1, ROM, Some(101), false);
+    let u2_f101 = deterministic_default_channel_id(2, ROM, Some(101), false);
+    let u1_f202 = deterministic_default_channel_id(1, ROM, Some(202), false);
+    let u1_phys = deterministic_default_channel_id(1, ROM, None, true);
+    assert_eq!(u1_f101.len(), 36);
+    assert_eq!(&u1_f101[14..15], "8", "RFC 9562 UUIDv8 version nibble: {u1_f101}");
+    assert!(matches!(&u1_f101[19..20], "8" | "9" | "a" | "b"), "RFC 4122/9562 variant nibble: {u1_f101}");
+    assert_eq!(u1_f101, deterministic_default_channel_id(1, ROM, Some(101), false));
+    assert_ne!(u1_f101, u2_f101, "different users on same RomM server must never share a channel UUID");
+    assert_ne!(u1_f101, u1_f202, "different ROM files must never share a channel UUID");
+    assert_ne!(u1_f101, u1_phys, "physical game UUID must differ from file-backed UUID");
+
+    // 2. Parallel first uploads from two Pocket clients (same user, fresh RomM 5.5 game with `user_channels: []`):
+    //    Pocket A wins and creates deterministic channel U; Pocket B arrives right after with the EXACT SAME U +
+    //    `label: "default"` + `expected_current_id: null` -> RomM locks U, returns HTTP 409, NEVER creates a second
+    //    `default` channel, and Pocket B reconciles cleanly on its next sync.
+    let server_same = Romm55Server::new(
+        Vec::new(),
+        Vec::new(),
+        vec![R55File { id: 101, file_name: "Golden Sun.gba".into(), size: 1024, md5: None }],
+        Some(101),
+    );
+    *server_same.me_user_id.lock().unwrap() = Some(42);
+    let det_cid = deterministic_default_channel_id(42, ROM, Some(101), false);
+
+    // Pocket B reads empty `user_channels`, while Pocket A commits `det_cid` right before Pocket B's POST arrives.
+    let b = Pocket::new("dev-b");
+    b.play(b"pocket-b-first", NOW + 2_000);
+    *server_same.sneak_create_channel.lock().unwrap() = Some(R55SneakCreateChannel {
+        channel_id: det_cid.clone(),
+        label: "default".into(),
+        rom_file_id: Some(101),
+        created_at: iso(NOW + 1_000),
+        bytes: b"pocket-a-first".to_vec(),
+        device_id: Some("dev-a".into()),
+        device_name: Some("pocket-ui (RG40XX V)".into()),
+    });
+    let ctx_b = Ctx { net: &server_same, server: "http://romm", token: "tok", device_id: Some("dev-b"), data_dir: &b.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_b, ROM, &b.place), Outcome::Waiting(Failure::Server(409)));
+    assert_eq!(server_same.users_me_calls.load(Ordering::Relaxed), 1, "fetched /api/users/me once because rom_user.user_id was -1");
+    let m_b = server_same.last_manifest.lock().unwrap().clone().unwrap();
+    assert_eq!(m_b["channel_id"].as_str(), Some(det_cid.as_str()), "first push sends deterministic channel_id");
+    assert_eq!(m_b["label"].as_str(), Some("default"), "first push also sends label=default");
+    assert!(m_b["expected_current_id"].is_null());
+    assert_eq!(server_same.channels.lock().unwrap().len(), 1, "ONLY ONE default channel was created");
+    assert_eq!(server_same.current_bytes(&det_cid).as_deref(), Some(&b"pocket-a-first"[..]), "Pocket A's save stays Current");
+    assert_eq!(b.save().as_deref(), Some(&b"pocket-b-first"[..]), "Pocket B's local save stays intact");
+    assert_eq!(Book::load(&b.data).waiting(), vec![ROM]);
+
+    // Pocket B's next sync sees the single channel, reconciles (first meeting keeps B's locally and takes A's), no deadlock.
+    assert_eq!(sync_game(&ctx_b, ROM, &b.place), Outcome::KeptTheirs { from: Some("RG40XX V".into()) });
+    assert_eq!(b.save().as_deref(), Some(&b"pocket-a-first"[..]));
+    assert!(b.kept().contains(&b"pocket-b-first".to_vec()));
+    assert_eq!(Book::load(&b.data).games[&ROM].channel_id.as_deref(), Some(det_cid.as_str()));
+
+    // 3. Renamed deterministic channel safety: if the user renamed `det_cid` to `"speedrun"`, a new `default` push
+    //    omits `det_cid` so `"speedrun"` is never touched.
+    let server_renamed = Romm55Server::new(
+        vec![R55Row {
+            id: 1,
+            slot: None,
+            channel_id: Some(det_cid.clone()),
+            emulator: Some("pocket-ui".into()),
+            core: None,
+            bytes: b"speedrun-save".to_vec(),
+            updated: NOW,
+            device: Some("dev-a".into()),
+            labels: Vec::new(),
+            missing: false,
+        }],
+        vec![R55Channel {
+            id: det_cid.clone(),
+            label: "speedrun".into(),
+            is_own: true,
+            is_hardcore: false,
+            rom_file_id: Some(101),
+            current: Some(R55Snap {
+                id: 10,
+                parent_id: None,
+                save_id: 1,
+                created: NOW,
+                device_id: Some("dev-a".into()),
+                device_name: Some("pocket-ui (RG40XX V)".into()),
+                shape: "SINGLE",
+                format: "native",
+                is_hardcore: false,
+                states: BTreeMap::new(),
+            }),
+        }],
+        vec![R55File { id: 101, file_name: "Golden Sun.gba".into(), size: 1024, md5: None }],
+        Some(101),
+    );
+    *server_renamed.rom_user_id.lock().unwrap() = Some(42);
+    let r = Pocket::new("dev-a");
+    r.play(b"new-default-save", NOW + 1_000);
+    let ctx_r = Ctx { net: &server_renamed, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &r.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_r, ROM, &r.place), Outcome::Sent);
+    assert_eq!(server_renamed.users_me_calls.load(Ordering::Relaxed), 0, "rom_user.user_id avoided /api/users/me call");
+    assert_eq!(server_renamed.current_bytes(&det_cid).as_deref(), Some(&b"speedrun-save"[..]), "renamed speedrun channel stayed untouched");
+    let m_r = server_renamed.last_manifest.lock().unwrap().clone().unwrap();
+    assert!(m_r.get("channel_id").is_none(), "colliding deterministic UUID must be omitted when already used under another label");
+
+    // 4. Parallel first upload against an external client (Web Player minting a random server UUID7):
+    //    Web Player creates `ch-web-uuid7` (earlier `created_at`) right before Pocket A's push creates `det_cid`.
+    //    Post-upload verification detects the sibling own `default` channel on file 101 -> MUST NOT claim Sent or
+    //    advance Base, and subsequent syncs converge deterministically on the canonical channel (`ch-web-uuid7`)
+    //    without ever deadlocking!
+    let server_ext = Romm55Server::new(
+        Vec::new(),
+        Vec::new(),
+        vec![R55File { id: 101, file_name: "Golden Sun.gba".into(), size: 1024, md5: None }],
+        Some(101),
+    );
+    *server_ext.rom_user_id.lock().unwrap() = Some(42);
+    let a_ext = Pocket::new("dev-a");
+    a_ext.play(b"pocket-ext-first", NOW + 2_000);
+    *server_ext.sneak_create_channel.lock().unwrap() = Some(R55SneakCreateChannel {
+        channel_id: "01940000-0000-7000-8000-000000000001".into(),
+        label: "default".into(),
+        rom_file_id: Some(101),
+        created_at: "2026-11-10T10:00:00.100000+00:00".into(),
+        bytes: b"web-ext-first".to_vec(),
+        device_id: Some("dev-chrome".into()),
+        device_name: Some("Chrome on Android".into()),
+    });
+    // Ensure Pocket's newly created channel gets a slightly later created_at in the same second.
+    server_ext
+        .channel_created_at
+        .lock()
+        .unwrap()
+        .insert(det_cid.clone(), "2026-11-10T10:00:00.250000+00:00".into());
+
+    let ctx_ext_a = Ctx { net: &server_ext, server: "http://romm", token: "tok", device_id: Some("dev-a"), data_dir: &a_ext.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(
+        sync_game(&ctx_ext_a, ROM, &a_ext.place),
+        Outcome::Waiting(Failure::Server(409)),
+        "post-upload check must flag duplicate default channel instead of falsely reporting Sent",
+    );
+    assert!(Book::load(&a_ext.data).games[&ROM].md5.is_empty(), "base must NOT advance to the duplicate channel");
+    assert_eq!(Book::load(&a_ext.data).waiting(), vec![ROM]);
+
+    // Next sync on Pocket A (even with `user_channels` ordered newest-first): deterministically picks canonical
+    // `ch-web-uuid7` (earliest created_at), reconciles cleanly without deadlocking, and binds Base to `ch-web-uuid7`.
+    server_ext.channels.lock().unwrap().reverse();
+    assert_eq!(
+        sync_game(&ctx_ext_a, ROM, &a_ext.place),
+        Outcome::KeptTheirs { from: Some("Chrome on Android".into()) },
+        "next sync must converge on the canonical earliest default channel instead of deadlocking",
+    );
+    assert_eq!(a_ext.save().as_deref(), Some(&b"web-ext-first"[..]));
+    assert!(a_ext.kept().contains(&b"pocket-ext-first".to_vec()), "Pocket A's save kept in local backups");
+    assert_eq!(server_ext.current_bytes(&det_cid).as_deref(), Some(&b"pocket-ext-first"[..]), "and preserved on RomM");
+    assert_eq!(Book::load(&a_ext.data).games[&ROM].channel_id.as_deref(), Some("01940000-0000-7000-8000-000000000001"));
+
+    // Subsequent play on Pocket A uploads cleanly to canonical `ch-web-uuid7`, and Pocket B converges on the exact same channel.
+    a_ext.play(b"pocket-ext-v2", NOW + 5_000);
+    assert_eq!(sync_game(&ctx_ext_a, ROM, &a_ext.place), Outcome::Sent);
+    assert_eq!(server_ext.current_bytes("01940000-0000-7000-8000-000000000001").as_deref(), Some(&b"pocket-ext-v2"[..]));
+
+    let b_ext = Pocket::new("dev-b");
+    let ctx_ext_b = Ctx { net: &server_ext, server: "http://romm", token: "tok", device_id: Some("dev-b"), data_dir: &b_ext.data, emulator: "pocket-ui", wanted: &|| true, gate: &open };
+    assert_eq!(sync_game(&ctx_ext_b, ROM, &b_ext.place), Outcome::Fetched { from: Some("RG40XX V".into()) });
+    assert_eq!(b_ext.save().as_deref(), Some(&b"pocket-ext-v2"[..]));
 }

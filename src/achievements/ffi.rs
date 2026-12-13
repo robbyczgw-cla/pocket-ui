@@ -132,6 +132,18 @@ pub type LoginSink =
     unsafe extern "C" fn(userdata: *mut c_void, username: *const c_char, display_name: *const c_char, token: *const c_char, score: u32, softcore: u32);
 pub type ProgressSink = unsafe extern "C" fn(userdata: *mut c_void, game_id: u32, achievements: u32, unlocked: u32, unlocked_hardcore: u32);
 pub type AchievementSink = unsafe extern "C" fn(userdata: *mut c_void, achievement: *const RawAchievement);
+pub type GameInfoSink = unsafe extern "C" fn(userdata: *mut c_void, game_id: u32, title: *const c_char);
+pub type SetEntrySink = unsafe extern "C" fn(
+    userdata: *mut c_void,
+    id: u32,
+    points: u32,
+    category: u32,
+    kind: u32,
+    title: *const c_char,
+    description: *const c_char,
+    badge_name: *const c_char,
+);
+pub type UnlockSink = unsafe extern "C" fn(userdata: *mut c_void, achievement_id: u32);
 
 extern "C" {
     pub fn pocket_rc_create(hooks: *const Hooks, verbose: c_int, hardcore: c_int) -> *mut RcClient;
@@ -168,6 +180,22 @@ extern "C" {
         sink: RequestSink,
         userdata: *mut c_void,
     ) -> c_int;
+    pub fn pocket_rc_game_sets_request(
+        username: *const c_char,
+        token: *const c_char,
+        game_id: u32,
+        hash: *const c_char,
+        sink: RequestSink,
+        userdata: *mut c_void,
+    ) -> c_int;
+    pub fn pocket_rc_user_unlocks_request(
+        username: *const c_char,
+        token: *const c_char,
+        game_id: u32,
+        hardcore: c_int,
+        sink: RequestSink,
+        userdata: *mut c_void,
+    ) -> c_int;
     pub fn pocket_rc_login_response(
         body: *const c_char,
         len: usize,
@@ -188,6 +216,25 @@ extern "C" {
         error_size: usize,
     ) -> c_int;
     pub fn pocket_rc_award_response(body: *const c_char, len: usize, status: c_int, error: *mut c_char, error_size: usize) -> c_int;
+    pub fn pocket_rc_game_sets_response(
+        body: *const c_char,
+        len: usize,
+        status: c_int,
+        info_sink: Option<GameInfoSink>,
+        entry_sink: SetEntrySink,
+        userdata: *mut c_void,
+        error: *mut c_char,
+        error_size: usize,
+    ) -> c_int;
+    pub fn pocket_rc_user_unlocks_response(
+        body: *const c_char,
+        len: usize,
+        status: c_int,
+        sink: UnlockSink,
+        userdata: *mut c_void,
+        error: *mut c_char,
+        error_size: usize,
+    ) -> c_int;
     pub fn rc_client_do_frame(client: *mut RcClient);
     pub fn rc_client_idle(client: *mut RcClient);
     pub fn rc_client_reset(client: *mut RcClient);

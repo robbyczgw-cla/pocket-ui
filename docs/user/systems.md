@@ -98,7 +98,8 @@ Android use **melonDS DS**. Switch between cores per game or per console under [
 files are shared (compatible with standalone melonDS too), while save states remain separate per core. Screens stack
 vertically at maximum size; tap the bottom screen directly or steer the stylus with the right stick. On handhelds
 without touch or sticks, **L2** toggles **Stylus mode** (D-pad moves pointer, A touches) and **R2** taps to swap screens
-or holds to cycle layouts, both remappable under Options → Controls.
+or holds to cycle layouts, both remappable under Options → Controls. To blow into the DS microphone, hold **L3**
+or assign **Blow into mic** to another button there.
 
 **DOS:** supports `.zip`, `.dosz`, `.exe`, `.com`, `.bat` or game folders inside `roms/pc`. DOSBox Pure boots single
 executables straight in or shows a launcher menu. Touchscreen acts like a laptop trackpad (drag to move, tap to click,
@@ -113,6 +114,8 @@ SELECT opens ScummVM's keyboard, START opens ScummVM's menu, sticks/D-pad steer 
 states; save in-game or via START → Save (shared with standalone ScummVM).
 
 **PICO-8 and TIC-80:** `.p8`/`.p8.png` and `.tic` carts. On PICO-8, A = X and B = O; on TIC-80, touch acts as mouse.
+In pocket-ui for Android, a picture is a PICO-8 cart only when its name ends in `.p8.png`, so a cover image in the folder
+never shows up as a game.
 Neither core supports reliable save states (Quit saves no moment, though in-game high scores and cartdata save
 normally). To run native PICO-8 on pocket-ui OS, copy `pico8_64` and `pico8.dat` from the official Raspberry Pi
 download into `roms/pico-8/aarch64` (or `roms/pico-8`). That also unlocks **Splore**, PICO-8's built-in game browser:
@@ -210,7 +213,7 @@ pocket-ui brings it along on pocket-ui OS, the TrimUI Brick and Smart Pro, dArkO
 
 **On the TrimUI Brick and Smart Pro and in pocket-ui for Android, armGBA is the Game Boy Advance default.** It shows the
 same picture as mGBA and writes the same saves, runs lighter, and plays games other cores stumble on, such as Boktai's
-sun sensor. Settings › Games › [Emulators](options.md#runs-on) shows **Default · armGBA on pocket-core** (on Android
+sun sensor. Settings › Playing › [Emulators](options.md#runs-on) shows **Default · armGBA on pocket-core** (on Android
 **Default · armGBA in pocket-ui**).
 
 - **Your saved moments keep their core.** A game whose newest Continue came from gpSP or mGBA (on Android: mGBA) keeps
@@ -237,6 +240,10 @@ sun sensor. Settings › Games › [Emulators](options.md#runs-on) shows **Defau
 
 All other systems run via RetroArch, including Sega CD, 32X, PC Engine CD, Neo Geo Pocket, Lynx, Atari 7800, arcade
 boards, SuperGrafx CD and fallback titles.
+
+On pocket-ui for Android, the 32X (PicoDrive), PC Engine CD (Beetle PCE Fast) and Famicom Disk System (Nestopia) play in
+the app's own player. PC Engine CD games also work from `pcecd` and `tg16cd` folders. PC Engine CD needs `syscard3.pce`
+and the Famicom Disk System needs `disksys.rom` in `ROMs/bios`.
 
 See [Arcade games](arcade.md) for matching arcade ROMsets and BIOS ZIPs, and
 [Patches, translations and MSU-1](patches-msu1.md) for `.ips`/`.bps`/`.ups` patches and SNES MSU-1 packs.

@@ -13,7 +13,7 @@ Settings → **Screen & sound** covers display output, audio levels, colour warm
 | **Brightness** | Screen brightness, always synced with [quick settings](quick-settings.md) and START + Vol. Adjust step-by-step with Left/Right; going past the lowest hardware backlight drops into extra-dim software dimming. On the RG556's Linux card (pre-alpha, at your own risk) it appears when the system has a backlight driver |
 | **Volume** | Master volume for games and menus, synced with quick settings and the hardware volume keys. Adjust with Left/Right |
 | **Night light** | Warmer, low-blue evening screen colours in menus and games: **Off** (default), **On** or **Scheduled** with adjustable strength. Also in [quick settings](quick-settings.md). See [Night light](#night-light) |
-| **Lower screen** | The RG DS Plus only (two screens): what the lower screen shows below your shelf. **Game info** (default): the selected game's console on a wooden table with its box and its cartridge, DS card or disc in front of it, and a strip with when you last played, how long in all, what its save knows and its save slots; A plays the start right there, the cartridge goes into the console; the pause menu shows your game in its console with a Continue button. **Off**: the lower screen stays dark. In a game it is off, except under the pause menu and for DS games, which use both screens. Kids mode keeps it dark. Toggle with A or Left/Right. See [Two screens](library.md#two-screens-rg-ds-plus) |
+| **Lower screen** | Handhelds with two screens (the RG DS Plus, and Android handhelds with a second display such as the AYN Thor or the Retroid Pocket Duo): what the lower screen shows below your shelf. **Game info** (default): the selected game's console on a table with its cartridge, DS card or disc beside it, and a strip with when you last played, how long in all, what its save knows and its save slots; A plays the start right there, the cartridge goes into the console; the pause menu shows your game in its console with a Continue button. **Achievements**: the game's trophies, or its console on the table when it has none or you are not signed in. **Off**: the lower screen stays dark. In a game it is off, except under the pause menu and for DS games, which use both screens. Kids mode keeps it dark. Toggle with A or Left/Right. See [Two screens](library.md#two-screens-rg-ds-plus) |
 | **Menu sounds** | Subtle UI clicks (separate from game **Volume**). Press A to toggle On/Off, Left/Right to set click volume. See [Playing](playing.md#menu-sounds) |
 | **Case sounds** | Tactile case clicks, cartridge/disc insertion sounds and CRT switch-on hum (Shelf and Cabinet layouts only; requires Menu sounds On). Starts **On**; toggle with A or Left/Right |
 | **Mono audio** | Mixes left and right audio into one channel on both outputs in pocket-core games and pocket-ui's own sounds (helpful for one earbud or single-ear listening). Starts **Off**; toggle with A or Left/Right |
@@ -31,11 +31,13 @@ Settings → Screen & sound → **Night light** has its own page: [Night light](
 
 ## Controls
 
-Settings → **Controls** puts button layouts, haptics, game rumble and stick LEDs in one place. Custom per-controller remapping and button testing live under Settings → System → [Advanced](settings-system.md#advanced).
+Settings → **Controls** puts button layouts, per-controller remapping, button testing, haptics, game rumble and stick LEDs in one place.
 
 | Entry | What it holds |
 |---|---|
 | **Buttons** | Choose which face button confirms in pocket-ui menus and how button icons look in hints, with a live four-button diagram. See [Buttons](#buttons) |
+| **Controller setup** | Custom per-controller button mapping across menus and games. Pair wireless pads under Connections → [Bluetooth](bluetooth.md). See [Controller setup](#controller-setup) |
+| **Test buttons** | Live button, trigger and analogue stick tester showing what each input does in menus and games. See [Test buttons](#test-buttons) |
 | **Haptics** | Crisp, subtle tick as you move through menus (on every screen that clicks). Toggle with A; starts Off |
 | **Game rumble** | Rumble in every game, On or Off. Toggle with A; starts On. See [Game rumble](#game-rumble) |
 | **LEDs** | Analogue stick ring lights: Off, solid colour or battery colour (shown only on handhelds with sticks). On the TrimUI Brick this row is **Lights & buttons** for the Brick's LEDs, F1/F2 keys and mute slider (on the Brick Pro: its lights and F1/F2 keys). See [LEDs](#leds) |
@@ -81,13 +83,13 @@ buttons by letter.
 
 ### Controller setup
 
-Settings → System → Advanced → **Controller setup** lets you remap any connected controller and remembers it across reconnects:
+Settings → Controls → **Controller setup** lets you remap any connected controller and remembers it across reconnects:
 pick the controller at the top, then press each desired button. Also accessible mid-game via Pause menu → Options →
 Controls. See [Controller setup](controls-settings.md#controller-setup).
 
 ### Test buttons
 
-Settings → System → Advanced → **Test buttons** displays raw controller inputs live, ideal for diagnosing a sticky button, quirky
+Settings → Controls → **Test buttons** displays raw controller inputs live, ideal for diagnosing a sticky button, quirky
 trigger, stick drift or verifying a custom remap.
 
 ![Test buttons: the controller drawn, a trigger half pulled, the last button pressed](pictures/test-buttons.webp)

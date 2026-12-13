@@ -758,6 +758,7 @@ impl App {
             let (system, name, path) = (self.systems[s].name.clone(), self.systems[s].games[i].name.clone(), self.systems[s].games[i].path.clone());
             self.show_card(super::Item::Game(s, i), system, name, path);
             if what == "card" {
+                if let Some(open) = self.card.as_mut() { open.card.show_record(); }
                 return true;
             }
             self.open_gallery_for_card();

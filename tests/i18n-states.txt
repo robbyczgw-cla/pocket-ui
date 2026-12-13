@@ -152,11 +152,15 @@ settings:3:0
 settings:3:1
 settings:3:2
 settings:3:3
+settings:3:4
+settings:3:5
 settings:4:0
 settings:4:1
 settings:4:2
 settings:4:3
 settings:4:4
+settings:4:5
+settings:4:6
 settings:5:0
 settings:5:1
 settings:5:2
@@ -165,6 +169,7 @@ settings:5:4
 settings:5:5
 settings:5:6
 settings:5:7
+settings:5:8
 settings:6:0
 settings:6:1
 settings:6:2
@@ -191,10 +196,6 @@ settings:advanced:3
 settings:advanced:4
 settings:advanced:5
 settings:advanced:6
-settings:advanced:7
-settings:advanced:8
-settings:advanced:9
-settings:advanced:10
 buttons:0
 buttons:1
 buttons:0:r
@@ -371,6 +372,7 @@ cozy:7
 cozy:8
 cozy:17
 cozy:0:case_sounds,cabinet_tv
+cozy:25
 # Trophies: its row, and switched on with no cup yet (the line says where they come from).
 cozy:13
 cozy:13::a
@@ -788,6 +790,10 @@ curator:lens:dddddra
 curator:lens:rddda
 curator:save:dralddddra
 curator:ready
+details:snes:chrono
+details:snes:chrono:ra
+details:snes:chrono:raa
+details:snes:chrono:ua
 curator:card:ps2:revenge
 curator:card:gba:advance
 curator:card:snes:chrono:1
@@ -805,6 +811,8 @@ curator:card:ps2:takedown
 curator:card:ps2:revenge:yddddrr
 curator:card:ps2:pursuit:ydddd
 curator:card:ps2:revenge:ydddddddddd
+curator:card:snes:chrono:artwork
+multidisc:charging
 curator:card:gba:aria:lookup=working
 curator:card:gba:aria:lookup=offline
 curator:card:gba:aria:lookup=busy

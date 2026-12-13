@@ -113,9 +113,9 @@ impl Failure {
             // A handheld without Wi-Fi is never told to check it (tests/no_wifi_walk.rs): the line every network page says there.
             Failure::Unreachable => crate::device::wifi_or("Can't reach your RomM server. Check Wi-Fi and that the server is on.", crate::device::NEEDS_NETWORK).into(),
             Failure::NotRomm => "That address answers, but not as a RomM server. Check the address.".into(),
-            Failure::SignedOut => "RomM doesn't accept this Pocket any more. Pair it again in Settings › System › Advanced › RomM.".into(),
+            Failure::SignedOut => "RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.".into(),
             Failure::NoAccess => "Your RomM account may not do this. Ask the server's owner for access.".into(),
-            Failure::Gone => "RomM doesn't have this game any more. Refresh the list in Settings › System › Advanced › RomM.".into(),
+            Failure::Gone => "RomM doesn't have this game any more. Refresh the list in Settings › Games › RomM.".into(),
             Failure::OldServer => "This RomM is older than 5.0 and can't pair by QR code. Choose Pair with a code.".into(),
             Failure::BadCode => "RomM didn't accept that code. Codes work once and for 5 minutes: make a new one.".into(),
             Failure::Denied => "The pairing was declined in RomM.".into(),

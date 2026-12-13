@@ -59,6 +59,7 @@ impl Server {
         let stop = Arc::new(AtomicBool::new(false));
         // Workers and uploads look at the same flag: switched off, nothing queued starts and an upload stops.
         ctx.stopped = stop.clone();
+        ctx.shared.transfers.lock().unwrap().reset();
         let ctx = Arc::new(ctx);
         let (tx, rx) = sync_channel::<(std::net::TcpStream, Conn)>(QUEUE);
         let rx = Arc::new(Mutex::new(rx));

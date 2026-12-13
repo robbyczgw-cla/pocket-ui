@@ -29,8 +29,9 @@ const TALLIES: &[(&str, &str, u32, u32, u64)] = &[
 /// Pocket that never switched it).
 fn library_with(dir: &Path, theme: &str, trophies: Option<bool>) -> PathBuf {
     let lib = library_in(dir, Some(false), theme);
+    let data = lib.join("data");
     for (system, stem, unlocked, total, updated) in TALLIES {
-        let file = lib.join("data/achievements/games").join(system).join(format!("{stem}.json"));
+        let file = pocket_ui::achievements::snapshot::Summary::path(&data, system, Path::new(&format!("{stem}.rom")));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let tally = serde_json::json!({ "game_id": 7, "title": stem, "total": total, "unlocked": unlocked, "updated": updated });
         std::fs::write(file, tally.to_string()).unwrap();

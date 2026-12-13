@@ -14,7 +14,7 @@
 //! has the disc's serial (an answer with another serial is never the disc, whatever its name), or it is the very file
 //! (same name and size), or one of the game's names is exactly the disc's title (the list's name, else the file's,
 //! cleaned; never for a demo, beta or prototype disc). Anything else is no match: noted as not known, nothing saved, the
-//! shelf keeps the painted spine; "Look up again" on the game's card asks afresh.
+//! shelf keeps the painted spine; "Refresh artwork" on the game's card asks afresh.
 
 use std::path::Path;
 
@@ -22,28 +22,56 @@ use serde_json::Value;
 
 use super::{num, text, Identity};
 
-/// Systems whose games are discs (or images too big to checksum), asked for by [`DiscAsk`]: each one ScreenScraper has
-/// an id for (`system_id`).
+/// Systems whose games are discs or modern card/digital images too large to checksum, asked for by [`DiscAsk`]: each
+/// one ScreenScraper has an id for (`system_id`).
 pub fn is_disc(system: &str) -> bool {
     matches!(
         system,
-        "psx" | "ps1" | "playstation" | "ps2" | "psp" | "saturn" | "segacd" | "megacd" | "megacdjp" | "dreamcast" | "gamecube" | "gc" | "wii"
+        "psx" | "ps1" | "playstation" | "ps2" | "ps3" | "psp" | "psvita" | "saturn" | "segacd" | "megacd" | "megacdjp" | "dreamcast"
+            | "gamecube" | "gc" | "wii" | "wiiu" | "3ds" | "n3ds"
             | "pcenginecd" | "tg16cd" | "turbografxcd" | "tg-cd" | "neocd" | "neogeocd" | "3do" | "amigacd32" | "cdi" | "xbox"
     )
 }
 
-/// What a disc is asked for by.
+/// ScreenScraper's `romtype` parameter for a game looked up through [`DiscAsk`]: `"iso"` for optical discs, `"rom"` for
+/// game cards and cartridges (3DS, PS Vita, large DS ROMs).
+pub fn rom_type(system: &str) -> &'static str {
+    match system {
+        "psx" | "ps1" | "playstation" | "ps2" | "ps3" | "psp" | "saturn" | "segacd" | "megacd" | "megacdjp" | "dreamcast"
+            | "gamecube" | "gc" | "wii" | "wiiu"
+            | "pcenginecd" | "tg16cd" | "turbografxcd" | "tg-cd" | "neocd" | "neogeocd" | "3do" | "amigacd32" | "cdi" | "xbox" => "iso",
+        _ => "rom",
+    }
+}
+
+/// The four-character Nintendo game code inside a GameCube/Wii disc id (`"GALE01"` → `"GALE"`), a 3DS NCCH product
+/// code (`"CTR-P-AMKP"` → `"AMKP"`), or a DS header code (`"NTR-IPKE"` → `"IPKE"`).
+pub fn nintendo_game_code(system: &str, serial: &str) -> Option<String> {
+    match crate::disc_serial::family(system)? {
+        crate::disc_serial::Family::Nintendo => {
+            let p = plain(serial);
+            (p.len() == 6).then(|| p[..4].to_string())
+        }
+        crate::disc_serial::Family::Nintendo3ds | crate::disc_serial::Family::NintendoDs => {
+            serial.rsplit('-').next().map(plain).filter(|c| c.len() == 4)
+        }
+        _ => None,
+    }
+}
+
+/// What a disc or large card image is asked for by.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiscAsk {
-    /// The serial off the disc as `serialnum` sends it; None: the disc says none this reader finds.
+    /// The serial off the disc or card as `serialnum` sends it; None: the image says none this reader finds.
     pub serial: Option<String>,
-    /// The disc's family (how its serial compares: a GameCube id also by its four-letter game code).
-    pub nintendo: bool,
+    /// The four-character Nintendo game code (`"GALE"`, `"AMKP"`, `"IPKE"`) when the serial belongs to a Nintendo
+    /// family whose releases share a game code across longer serial formats.
+    pub game_code: Option<String>,
     /// The title an answer must have: the Redump list's name for the serial, else the file's name cleaned.
     pub title: String,
-    /// The game file's name (`romnom`): "Game.chd", "Game.cue".
+    /// The game file's name (`romnom`): "Game.chd", "Game.cue", "Game.3ds".
     pub file: String,
-    /// The data file's name and size when it is a raw image (the `.bin` a `.cue` names, an `.iso`).
+    /// The data file's name and size when it is a raw image (the `.bin` a `.cue` names, an `.iso`, a `.3ds`/`.cci`).
     pub raw: Option<(String, u64)>,
     /// The Redump list's name with the data file's extension, when the serial gave one.
     pub list_file: Option<String>,
@@ -51,10 +79,17 @@ pub struct DiscAsk {
     pub region: Option<&'static str>,
 }
 
-/// The region a serial names: a PlayStation or PSP serial's letters ("SCUS", "SLES", "SLPS", "ULJM"), a GameCube or
-/// Wii id's fourth letter ("GALE01" is American, "GALP01" European). None where it doesn't say (Sega's numbers).
+/// The region a serial names: a PlayStation or PSP serial's letters ("SCUS", "SLES", "SLPS", "ULJM"), a GameCube, Wii,
+/// 3DS or DS game code's fourth letter ("GALE01" is American, "CTR-P-AMKP" European). None where it doesn't say.
 pub fn serial_region(system: &str, serial: &str) -> Option<&'static str> {
     let plain = plain(serial);
+    let nintendo_region = |code_char: u8| match code_char {
+        b'E' => Some("us"),
+        b'P' | b'D' | b'F' | b'S' | b'I' | b'H' | b'X' | b'Y' | b'U' | b'Z' | b'V' | b'W' => Some("eu"),
+        b'J' => Some("jp"),
+        b'K' => Some("kr"),
+        _ => None,
+    };
     match crate::disc_serial::family(system)? {
         crate::disc_serial::Family::PlayStation | crate::disc_serial::Family::Psp => match plain.get(2..4)? {
             "US" => Some("us"),
@@ -63,13 +98,11 @@ pub fn serial_region(system: &str, serial: &str) -> Option<&'static str> {
             "KA" | "KS" => Some("kr"),
             _ => None,
         },
-        crate::disc_serial::Family::Nintendo => match plain.as_bytes().get(3)? {
-            b'E' => Some("us"),
-            b'P' | b'D' | b'F' | b'S' | b'I' | b'H' | b'X' | b'Y' | b'U' => Some("eu"),
-            b'J' => Some("jp"),
-            b'K' => Some("kr"),
-            _ => None,
-        },
+        crate::disc_serial::Family::Nintendo => nintendo_region(*plain.as_bytes().get(3)?),
+        crate::disc_serial::Family::Nintendo3ds | crate::disc_serial::Family::NintendoDs => {
+            let code = nintendo_game_code(system, serial)?;
+            nintendo_region(*code.as_bytes().get(3)?)
+        }
         _ => None,
     }
 }
@@ -90,18 +123,69 @@ fn region_group(code: &str) -> Option<&'static str> {
 pub fn ask_for(system: &str, rom: &Path, serials: &crate::disc_serial::Cache, names: &crate::rom_id::Names, stop: &dyn Fn() -> bool) -> Option<(Identity, DiscAsk)> {
     let name = rom.file_name()?.to_str()?.to_string();
     let fam = crate::disc_serial::family(system);
-    // The data file a sheet names; a sheet this reader doesn't follow (a `.cue` of audio tracks only) is asked by itself.
-    let source = crate::disc_image::source_of(rom, fam == Some(crate::disc_serial::Family::Dreamcast), &stop)
-        .unwrap_or_else(|| crate::disc_image::Source { path: rom.to_path_buf(), start: 0 });
-    let size = crate::background_io::metadata(&source.path).ok()?.len();
-    // The serial the identify thread read (still the file's), else read now; a stop leaves the game for the next run.
-    let cached = fam.and_then(|_| serials.serial(rom, &source.path));
-    let serial = match (fam, &cached) {
-        (Some(_), Some(s)) => s.clone(),
-        // A file that can't be read for a serial now (a damaged container, a card busy) is asked by its name; a
-        // serial read later gives it a new identity, asked again.
-        (Some(_), None) => crate::disc_serial::serial_for(system, rom, &stop).unwrap_or(None),
-        (None, _) => None,
+    let is_placeholder = {
+        #[cfg(any(not(target_os = "android"), feature = "handheld"))]
+        {
+            crate::android_handheld::picked::is_placeholder(rom)
+        }
+        #[cfg(all(target_os = "android", not(feature = "handheld")))]
+        {
+            false
+        }
+    };
+    // Only optical disc systems follow sheets (`.m3u`/`.cue`/`.gdi`), strictly confined to the entry sheet's folder.
+    // Loose Nintendo 3DS/DS ROMs and other card/cartridge systems always use their direct file path.
+    // When a verified regular handle is opened here, size, cache validation, and serial reading all use that same handle.
+    let resolved = if is_placeholder {
+        None
+    } else if rom_type(system) == "iso" {
+        crate::disc_image::resolve_of(rom, fam == Some(crate::disc_serial::Family::Dreamcast), &stop).ok().flatten()
+    } else {
+        fam.and_then(|f| crate::disc_serial::resolve_for(f, rom, &stop).ok().flatten())
+    };
+    let (source, size, cached, serial) = if let Some(res) = resolved {
+        let source = res.source.clone();
+        let size = res.metadata().len();
+        let cached = fam.and_then(|_| serials.serial_for_meta(rom, res.metadata()));
+        let serial = match (fam, &cached) {
+            (Some(_), Some(s)) => s.clone(),
+            // A file that can't be read for a serial now (a damaged container, a card busy) is asked by its name; a
+            // serial read later gives it a new identity, asked again.
+            (Some(f), None) => crate::disc_serial::serial_from_resolved(f, res, &stop).unwrap_or(None),
+            (None, _) => None,
+        };
+        (source, size, cached, serial)
+    } else {
+        let source = crate::disc_image::Source { path: rom.to_path_buf(), start: 0 };
+        let size = if is_placeholder {
+            #[cfg(any(not(target_os = "android"), feature = "handheld"))]
+            {
+                crate::android_handheld::picked::placeholder_size(&source.path).unwrap_or(0)
+            }
+            #[cfg(all(target_os = "android", not(feature = "handheld")))]
+            {
+                0
+            }
+        } else {
+            // An audio-only sheet, a rejected out-of-bounds sheet, or a non-serial cartridge falls back to
+            // name-only lookup without opening any sheet reference; non-regular files (FIFOs/dirs) and escaping
+            // entry-sheet symlinks are rejected without reading outside metadata.
+            let is_sheet = matches!(
+                source.path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(),
+                Some("m3u" | "cue" | "gdi")
+            );
+            let meta = if is_sheet {
+                crate::background_io::check().ok()?;
+                std::fs::symlink_metadata(&source.path).ok()?
+            } else {
+                crate::background_io::metadata(&source.path).ok()?
+            };
+            if !meta.file_type().is_file() {
+                return None;
+            }
+            meta.len()
+        };
+        (source, size, None, None)
     };
     if stop() {
         return None;
@@ -114,13 +198,14 @@ pub fn ask_for(system: &str, rom: &Path, serials: &crate::disc_serial::Cache, na
     let ext = source.path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_string();
     let list_file = listed.map(|l| if ext.is_empty() { l } else { format!("{l}.{ext}") });
     // A `.gdi`'s tracks are called "track03.bin": no name to ask by, and never "the very file".
-    let raw = (source.raw() && !generic(&source.path)).then(|| (data_name, size));
+    let raw = (!is_placeholder && source.raw() && !generic(&source.path)).then(|| (data_name, size));
     let crc = serial.as_deref().map_or(0, |s| crc32fast::hash(s.as_bytes()));
     let region = serial.as_deref().and_then(|s| serial_region(system, s));
+    let game_code = serial.as_deref().and_then(|s| nintendo_game_code(system, s));
     let ask = DiscAsk {
         region,
         serial: serial.map(|s| crate::disc_serial::api_serial(system, &s)),
-        nintendo: fam == Some(crate::disc_serial::Family::Nintendo),
+        game_code,
         title,
         file: name.clone(),
         raw,
@@ -206,8 +291,8 @@ pub fn judge(body: &[u8], ask: &DiscAsk, step: &Step, system_id: u32) -> Option<
         let romserial = rom_text("romserial");
         let theirs: Vec<&str> = romserial.split([',', ';', '/', ' ']).map(str::trim).filter(|t| !t.is_empty()).collect();
         let same = theirs.iter().any(|t| {
-            // A GameCube or Wii id also by its game code, a part of Redump's "DL-DOL-GALE-USA".
-            plain(t) == ours || (ask.nintendo && ours.len() == 6 && t.split('-').any(|part| plain(part) == ours[..4]))
+            // A GameCube, Wii, 3DS or DS serial also by its four-letter game code ("DL-DOL-GALE-USA", "LNA-CTR-AMKP-EUR").
+            plain(t) == ours || ask.game_code.as_deref().is_some_and(|code| t.split('-').any(|part| plain(part) == code))
         });
         if same {
             return Some(Sure::Serial);
@@ -260,7 +345,7 @@ mod tests {
     use super::*;
 
     fn ask(serial: Option<&str>, title: &str) -> DiscAsk {
-        DiscAsk { serial: serial.map(str::to_string), nintendo: false, title: title.into(), file: "Game.chd".into(), raw: None, list_file: None, region: None }
+        DiscAsk { serial: serial.map(str::to_string), game_code: None, title: title.into(), file: "Game.chd".into(), raw: None, list_file: None, region: None }
     }
 
     fn answer(system: u32, romserial: &str, names: &[&str], extra: &str) -> Vec<u8> {
@@ -276,7 +361,7 @@ mod tests {
     fn the_chain_asks_by_serial_then_name_and_size_then_the_lists_name() {
         let a = DiscAsk {
             serial: Some("SLES-55673".into()),
-            nintendo: false,
+            game_code: None,
             title: "Some Game (Europe)".into(),
             file: "SLES_556.73.cue".into(),
             raw: Some(("SLES_556.73.bin".into(), 1000)),
@@ -313,7 +398,7 @@ mod tests {
         let by_name = Step { by: By::Name, params: vec![] };
         assert_eq!(judge(&answer(22, "", &["Sega Rally Championship"], ""), &named, &by_name, 22), Some(Sure::Title));
         // A GameCube id against Redump's longer form, by its whole game code only.
-        let gc = DiscAsk { nintendo: true, ..ask(Some("GALE01"), "x") };
+        let gc = DiscAsk { game_code: nintendo_game_code("gamecube", "GALE01"), ..ask(Some("GALE01"), "x") };
         assert_eq!(judge(&answer(13, "DL-DOL-GALE-USA", &["Melee"], ""), &gc, &step, 13), Some(Sure::Serial));
         assert_eq!(judge(&answer(13, "DL-DOL-GALP-EUR", &["Melee"], ""), &gc, &step, 13), None);
         assert_eq!(judge(&answer(13, "XGALE9", &["Melee"], ""), &gc, &step, 13), None);
@@ -362,7 +447,7 @@ mod tests {
         assert_eq!(judge(psx, &ff7("SCUS-94163", Some("Crash Bandicoot (USA)")), &step, 57), None, "the list names another game");
         assert_eq!(judge(psx, &ff7("SLES-55673", None), &step, 57), None, "a European serial, an American ROM");
         assert_eq!(judge(psx, &ff7("SCUS-94163", None), &step, 58), None, "another system");
-        let melee = DiscAsk { serial: Some("GALE01".into()), nintendo: true, region: serial_region("gamecube", "GALE01"), ..ask(None, "GALE01") };
+        let melee = DiscAsk { serial: Some("GALE01".into()), game_code: nintendo_game_code("gamecube", "GALE01"), region: serial_region("gamecube", "GALE01"), ..ask(None, "GALE01") };
         assert_eq!(judge(gc, &melee, &step, 13), Some(Sure::Serial));
         // Not asked by the serial: a name question's answer needs its title.
         let by_name = Step { by: By::Name, params: vec![("romnom", "GALE01.iso".into())] };
@@ -392,11 +477,77 @@ mod tests {
     }
     #[test]
     fn every_disc_system_has_an_id() {
-        for s in ["psx", "ps1", "playstation", "ps2", "psp", "saturn", "segacd", "megacd", "megacdjp", "dreamcast", "gamecube", "gc", "wii", "pcenginecd", "tg16cd", "turbografxcd", "tg-cd", "neocd", "neogeocd", "3do", "amigacd32", "cdi", "xbox"] {
+        for s in ["psx", "ps1", "playstation", "ps2", "ps3", "psp", "psvita", "saturn", "segacd", "megacd", "megacdjp", "dreamcast", "gamecube", "gc", "wii", "wiiu", "3ds", "n3ds", "pcenginecd", "tg16cd", "turbografxcd", "tg-cd", "neocd", "neogeocd", "3do", "amigacd32", "cdi", "xbox"] {
             assert!(is_disc(s), "{s}");
             assert!(super::super::system_id(s).is_some(), "{s} has no ScreenScraper id");
             assert!(crate::rom_id::dat_name(s).is_none() && !crate::arcade_names::is_arcade(s), "{s} is no cartridge or arcade system");
         }
+        assert_eq!(rom_type("3ds"), "rom");
+        assert_eq!(rom_type("n3ds"), "rom");
+        assert_eq!(rom_type("psvita"), "rom");
+        assert_eq!(rom_type("psx"), "iso");
+        assert_eq!(rom_type("wiiu"), "iso");
         assert!(!is_disc("gba") && !is_disc("arcade"));
+    }
+
+    #[test]
+    fn ask_for_blocks_sheet_escape_and_keeps_loose_nintendo_roms_direct() {
+        let dir = crate::testutil::TestDir::new("disc-ask-bounds");
+        let outside = dir.join("outside/secret.bin");
+        std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+        let psx_bytes = crate::disc_serial::test_image("BOOT = cdrom:\\SLES_556.73;1\r\n", 2352);
+        std::fs::write(&outside, &psx_bytes).unwrap();
+
+        let psx_dir = dir.join("roms/psx");
+        std::fs::create_dir_all(&psx_dir).unwrap();
+        let evil_cue = psx_dir.join("Evil.cue");
+        let cue_text = "FILE \"../../outside/secret.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n";
+        std::fs::write(&evil_cue, cue_text).unwrap();
+
+        let cache = crate::disc_serial::Cache::default();
+        let names = crate::rom_id::Names::default();
+        let (id, ask) = ask_for("psx", &evil_cue, &cache, &names, &|| false).expect("falls back to sheet itself");
+        assert_eq!(ask.serial, None, "must not read serial from escaped target");
+        assert_eq!(id.size, cue_text.len() as u64, "metadata must not read escaped target size");
+        assert_eq!(ask.raw, None, "must not expose escaped target as raw file");
+
+        #[cfg(unix)]
+        {
+            let link = psx_dir.join("link.bin");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            let sym_cue = psx_dir.join("Sym.cue");
+            let sym_text = "FILE \"link.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n";
+            std::fs::write(&sym_cue, sym_text).unwrap();
+            let (id, ask) = ask_for("psx", &sym_cue, &cache, &names, &|| false).expect("falls back to sheet itself");
+            assert_eq!(ask.serial, None, "must not read serial through escaping symlink");
+            assert_eq!(id.size, sym_text.len() as u64, "metadata must not follow escaping symlink");
+
+            // Entry-sheet symlink pointing outside the ROM folder is blocked at the entry sheet itself.
+            let outside_cue = dir.join("outside/secret.cue");
+            std::fs::write(&outside_cue, "FILE \"secret.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n").unwrap();
+            let entry_link = psx_dir.join("EntryEscape.cue");
+            std::os::unix::fs::symlink(&outside_cue, &entry_link).unwrap();
+            assert_eq!(crate::disc_serial::serial_for("psx", &entry_link, &|| false).unwrap(), None);
+            assert!(ask_for("psx", &entry_link, &cache, &names, &|| false).is_none(), "entry-sheet symlink escape must not read external sheet or metadata");
+        }
+
+        // Loose Nintendo 3DS / DS ROMs never follow disc sheets even within the same folder.
+        let n3ds_dir = dir.join("roms/3ds");
+        std::fs::create_dir_all(&n3ds_dir).unwrap();
+        let mut ncsd = vec![0u8; 0x600];
+        ncsd[0x100..0x104].copy_from_slice(b"NCSD");
+        ncsd[0x120..0x124].copy_from_slice(&1u32.to_le_bytes());
+        ncsd[0x300..0x304].copy_from_slice(b"NCCH");
+        ncsd[0x350..0x35A].copy_from_slice(b"CTR-P-AMKP");
+        let real_3ds = n3ds_dir.join("Mario Kart 7 (Europe).3ds");
+        std::fs::write(&real_3ds, &ncsd).unwrap();
+        let fake_cue = n3ds_dir.join("Fake.cue");
+        let fake_text = "FILE \"Mario Kart 7 (Europe).3ds\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n";
+        std::fs::write(&fake_cue, fake_text).unwrap();
+        assert_eq!(crate::disc_serial::serial_for("3ds", &real_3ds, &|| false).unwrap().as_deref(), Some("CTR-P-AMKP"));
+        assert_eq!(crate::disc_serial::serial_for("3ds", &fake_cue, &|| false).unwrap(), None);
+        let (fake_id, fake_ask) = ask_for("3ds", &fake_cue, &cache, &names, &|| false).unwrap();
+        assert_eq!(fake_ask.serial, None);
+        assert_eq!(fake_id.size, fake_text.len() as u64);
     }
 }

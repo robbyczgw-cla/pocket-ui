@@ -91,8 +91,9 @@ impl App {
             }
             // Left and Right on an action's row and on Reset do nothing (asserted here, `tests/live_fixes.rs`).
             Some("sideways") => {
-                let n = BUTTONS.len() + 2;
-                for sel in [1, n - 1] {
+                let first_action = self.controller_first_button_row();
+                let n = self.controller_row_count();
+                for sel in [first_action, n - 1] {
                     for b in [Button::Left, Button::Right] {
                         self.controllers_input(sel, b);
                         assert!(self.controller_setup.capture.is_none() && !self.controller_setup.saving, "row {sel}: {b:?} started nothing");
@@ -192,13 +193,27 @@ impl App {
         self.request_redraw();
     }
 
+    fn controller_is_external(&self) -> bool {
+        !self.controller_setup.key.is_empty() && self.controller_setup.key != pocket_ui::pad::BUILTIN
+    }
+
+    fn controller_first_button_row(&self) -> usize {
+        if self.controller_is_external() { 2 } else { 1 }
+    }
+
+    fn controller_row_count(&self) -> usize {
+        BUTTONS.len() + self.controller_first_button_row() + 1
+    }
+
     pub(crate) fn controllers_input(&mut self, sel: usize, b: Button) -> Option<SettingsPage> {
         if self.controller_setup.capture.is_some() { return Some(SettingsPage::Controllers(sel)); }
         // B leaves while a layout is still being written: the worker's note just isn't seen.
         if b == CANCEL {
             return if self.controller_setup.pause { None } else { Some(super::settings_back(super::app_buttons::CONTROLLERS_NAME)) };
         }
-        let n = BUTTONS.len() + 2;
+        let external = self.controller_is_external();
+        let first_button = self.controller_first_button_row();
+        let n = self.controller_row_count();
         let sel = sel.min(n - 1);
         match b {
             Button::Up => return Some(SettingsPage::Controllers((sel + n - 1) % n)),
@@ -206,9 +221,10 @@ impl App {
             _ => {}
         }
         if self.controller_setup.saving { return Some(SettingsPage::Controllers(sel)); }
-        // Left/Right only change the controller (row 0); on an action's row and on Reset only A acts (found in the 0.9 hint-bar check:
-        // an unnamed Left started a capture, and on Reset it wiped the layout at once).
-        if b == CONFIRM || (sel == 0 && matches!(b, Button::Left | Button::Right)) {
+        // Left/Right change the controller (row 0) or an external controller's Pause menu choice (row 1);
+        // on button rows and Reset only A acts.
+        let sideways_row = sel == 0 || (external && sel == 1);
+        if b == CONFIRM || (sideways_row && matches!(b, Button::Left | Button::Right)) {
             let pads: Vec<_> = self.pad.controllers().into_iter().filter(|c| c.gamepad).collect();
             if sel == 0 && !pads.is_empty() {
                 let at = pads.iter().position(|c| c.key == self.controller_setup.key).unwrap_or(0);
@@ -216,8 +232,16 @@ impl App {
                 self.controller_setup.key = pads[next].key.clone();
                 self.controller_setup.note.clear();
             } else if pads.iter().any(|c| c.key == self.controller_setup.key) {
-                if sel == n - 1 { self.save_controller_layout(Layout::default(), false); }
-                else { self.controller_setup.capture = Some(Capture::new(BUTTONS[sel - 1], Instant::now())); self.controller_setup.note.clear(); }
+                if external && sel == 1 {
+                    let mut layout = bindings::layout(&self.controller_setup.key);
+                    layout.pause = layout.pause.step(b != Button::Left);
+                    self.save_controller_layout(layout, false);
+                } else if sel == n - 1 {
+                    self.save_controller_layout(Layout::default(), false);
+                } else {
+                    self.controller_setup.capture = Some(Capture::new(BUTTONS[sel - first_button], Instant::now()));
+                    self.controller_setup.note.clear();
+                }
             }
         }
         Some(SettingsPage::Controllers(sel))
@@ -241,19 +265,24 @@ impl App {
         let seats = pocket_ui::players::Seats::arrange(&self.controller_setup.order, &pads, pocket_ui::players::Mode::Compact);
         let player = seats.player_of(&self.controller_setup.key).map(|p| format!("Player {}", p + 1)).unwrap_or_else(|| "No player".into());
         let layout = bindings::layout(&self.controller_setup.key);
+        let external = self.controller_is_external();
+        let first_button = self.controller_first_button_row();
+        let n = self.controller_row_count();
+        let sel = sel.min(n - 1);
         let note = if let Some(capture) = self.controller_setup.capture {
             format!("{}: {}.\nPress a button on {name} · HOME on any pad cancels.", name, button_name(capture.target))
         } else if !self.controller_setup.note.is_empty() { self.controller_setup.note.clone() }
-        else { "Choose a controller, then an action. A captures its button.\nAn occupied button swaps with the previous one.".into() };
+        else if external && sel == 1 {
+            "Opens the pause menu in games and Quick settings on Home. Select + Start works on controllers without a Home button.".into()
+        } else { "Choose a controller, then an action. A captures its button.\nAn occupied button swaps with the previous one.".into() };
         // With one controller its row has nothing to change to: no A there (A and Left/Right would do nothing).
         let one = pads.iter().filter(|c| c.gamepad).count() < 2;
         // While a button is awaited, B and A are the target pad's buttons to bind: only HOME (any pad) cancels (since 0.9).
-        let n = BUTTONS.len() + 2;
         let hints: &[(&str, &str)] = if self.controller_setup.capture.is_some() {
             &[("HOME", "Cancel")]
         } else if sel == 0 && one {
             &[("B", "Back")]
-        } else if sel == 0 {
+        } else if sel == 0 || (external && sel == 1) {
             &[("B", "Back"), ("< >", "Change")]
         } else if sel == n - 1 {
             &[("B", "Back"), ("A", "Reset")]
@@ -269,8 +298,11 @@ impl App {
         };
         for i in first..(first + visible).min(n) {
             let (label, value) = if i == 0 { (format!("{name} · {identity}"), player.clone()) }
-                else if i == n - 1 { ("Reset controller layout".into(), String::new()) }
-                else { let b = BUTTONS[i - 1]; (button_name(b).into(), button_name(layout.physical(b)).into()) };
+                else if external && i == 1 {
+                    let v = layout.pause.label();
+                    ("Pause menu".into(), if i == sel { format!("‹ {v} ›") } else { v.into() })
+                } else if i == n - 1 { ("Reset controller layout".into(), String::new()) }
+                else { let b = BUTTONS[i - first_button]; (button_name(b).into(), button_name(layout.physical(b)).into()) };
             let y = top + (i - first) as i32 * row;
             self.hits.row(Area::new(pad, y, c.w - 2 * pad, row), i);
             let width = self.text.width(Face::Body, font, &value);

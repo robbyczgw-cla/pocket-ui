@@ -50,3 +50,69 @@ pub(super) fn png(path: &Path, image: &Image) -> Result<(), String> {
     }
     pocket_ui::fsutil::write_atomic(path, &bytes).map_err(|e| e.to_string())
 }
+
+/// A DS boot can clear both panels to white and then black. A solid clear
+/// (even a different one on each half) has no picture yet. Ignore row padding
+/// and unused XRGB bits, which can vary across a single clear.
+fn has_picture(frame: &Frame) -> bool {
+    use pocket_ui::libretro::{PIXEL_XRGB8888, PIXEL_0RGB1555};
+    let (bytes, mask) = match frame.format {
+        PIXEL_XRGB8888 => (4, 0x00ff_ffff),
+        PIXEL_0RGB1555 => (2, 0x7fff),
+        _ => (2, 0xffff),
+    };
+    let mut first = None;
+    for (y, row) in frame.data.chunks(frame.pitch.max(1)).take(frame.height as usize).enumerate() {
+        if y * 2 == frame.height as usize { first = None; }
+        let row = &row[..row.len().min(frame.width as usize * bytes)];
+        for p in row.chunks_exact(bytes) {
+            let rgb = if bytes == 4 {
+                u32::from_le_bytes([p[0], p[1], p[2], p[3]])
+            } else {
+                u16::from_le_bytes([p[0], p[1]]) as u32
+            } & mask;
+            if *first.get_or_insert(rgb) != rgb { return true; }
+        }
+    }
+    false
+}
+
+/// Retain the launch case only through the initial blank software frames.
+/// Never mask a later fade, the pause menu, a resumed game or a shared GPU texture.
+#[derive(Default)]
+pub(super) struct Opening {
+    since: Option<std::time::Instant>,
+    size: Option<(u32, u32)>,
+    finished: bool,
+}
+
+impl Opening {
+    pub(super) fn waiting(&mut self, now: std::time::Instant, frame: Option<&Frame>, bypass: bool) -> bool {
+        if self.finished { return false; }
+        let elapsed = now.saturating_duration_since(*self.since.get_or_insert(now));
+        if bypass || elapsed.as_secs() >= 20 || frame.is_some_and(has_picture) {
+            self.finished = true;
+            #[cfg(target_os = "android")]
+            log::info!("player launch case released after {elapsed:?}, bypass={bypass}");
+        }
+        !self.finished
+    }
+
+    /// The same title case as on the shelf. Render once per surface size at panel
+    /// resolution. This buffer belongs to the overlay, never to a save or a preview.
+    pub(super) fn paint(&mut self, pixels: &mut Vec<u32>, text: &mut pocket_ui::text::Text,
+        size: (u32, u32), system: &str, title: &str) -> bool {
+        use pocket_ui::{gfx::Canvas, media, scaled_layout};
+        if self.size == Some(size) { return false; }
+        self.size = Some(size);
+        let (w, h) = size;
+        pixels.clear();
+        pixels.resize(w as usize * h as usize, 0);
+        let n = scaled_layout::native_divisor_for(scaled_layout::Paint::Native, size).unwrap_or(1);
+        let logical = (w * n, h * n);
+        scaled_layout::set_step(logical, size);
+        let mut c = Canvas::screen(pixels, size, n);
+        media::launch_case(&mut c, text, system, title, 256);
+        true
+    }
+}

@@ -209,27 +209,183 @@ pub fn png_size(path: &Path) -> Option<(u32, u32)> {
     (w > 0 && h > 0 && size_ok(w, h)).then_some((w, h))
 }
 
+/// Exact division-free `c * a / 255` for all `(c, a)` in `0..=255 x 0..=255`.
+#[inline(always)]
+fn premul_u8(c: u8, a: u8) -> u32 {
+    let x = c as u32 * a as u32;
+    (x + 1 + (x >> 8)) >> 8
+}
+
+thread_local! {
+    /// Working buffer bytes allocated by the most recent PNG/JPEG decode on this thread (for tests and diagnostics).
+    static LAST_DECODE_PEAK_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn record_decode_peak(bytes: usize) {
+    LAST_DECODE_PEAK_BYTES.with(|c| c.set(bytes));
+}
+
+/// Working buffer bytes allocated by the most recent PNG/JPEG decode on this thread.
+pub fn last_decode_peak_bytes() -> usize {
+    LAST_DECODE_PEAK_BYTES.with(std::cell::Cell::get)
+}
+
+fn fit_dims(sw: u32, sh: u32, max_w: i32, max_h: i32) -> (i32, i32) {
+    if sw == 0 || sh == 0 || max_w <= 0 || max_h <= 0 {
+        return (0, 0);
+    }
+    let scale = (max_w as f32 / sw as f32).min(max_h as f32 / sh as f32);
+    ((sw as f32 * scale) as i32, (sh as f32 * scale) as i32)
+}
+
 pub fn load_png(path: &Path) -> Option<Image> {
     read_png(std::io::BufReader::new(crate::background_io::open(path).ok()?))
 }
 
-pub(crate) fn read_png<R: std::io::Read>(source: R) -> Option<Image> {
-    let mut reader = png_reader(source)?;
+fn read_png_from_reader<R: std::io::Read>(mut reader: png::Reader<R>) -> Option<Image> {
     let mut buf = vec![0; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).ok()?;
-    let rgb = |r: u8, g: u8, b: u8, a: u8| {
-        let s = |c: u8| (c as u32 * a as u32 / 255) & 0xff;
-        s(r) << 16 | s(g) << 8 | s(b)
-    };
     let data = &buf[..info.buffer_size()];
     let px: Vec<u32> = match info.color_type {
-        png::ColorType::Rgb => data.chunks_exact(3).map(|p| rgb(p[0], p[1], p[2], 255)).collect(),
-        png::ColorType::Rgba => data.chunks_exact(4).map(|p| rgb(p[0], p[1], p[2], p[3])).collect(),
-        png::ColorType::Grayscale => data.iter().map(|g| rgb(*g, *g, *g, 255)).collect(),
-        png::ColorType::GrayscaleAlpha => data.chunks_exact(2).map(|p| rgb(p[0], p[0], p[0], p[1])).collect(),
+        png::ColorType::Rgb => data.chunks_exact(3).map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect(),
+        png::ColorType::Rgba => data
+            .chunks_exact(4)
+            .map(|p| match p[3] {
+                255 => (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32,
+                0 => 0,
+                a => premul_u8(p[0], a) << 16 | premul_u8(p[1], a) << 8 | premul_u8(p[2], a),
+            })
+            .collect(),
+        png::ColorType::Grayscale => data.iter().map(|&g| (g as u32) * 0x010101).collect(),
+        png::ColorType::GrayscaleAlpha => data.chunks_exact(2).map(|p| premul_u8(p[0], p[1]) * 0x010101).collect(),
         png::ColorType::Indexed => return None,
     };
+    record_decode_peak(buf.len() + px.len() * 4);
     Some(Image { w: info.width, h: info.height, px })
+}
+
+pub(crate) fn read_png<R: std::io::Read>(source: R) -> Option<Image> {
+    read_png_from_reader(png_reader(source)?)
+}
+
+/// Streams a PNG row-by-row directly into a box-filtered target `(tw, th)` when downscaling non-interlaced
+/// images, avoiding allocating a full-resolution raw frame buffer and 0RGB buffer. Produces pixel-for-pixel
+/// identical output to `read_png` followed by `Image::resized`.
+fn read_png_scaled<R: std::io::Read>(source: R, max_w: i32, max_h: i32, allow_upscale: bool) -> Option<Image> {
+    let mut reader = png_reader(source)?;
+    let (sw, sh) = (reader.info().width, reader.info().height);
+    let interlaced = reader.info().interlaced;
+    let (fw, fh) = fit_dims(sw, sh, max_w, max_h);
+    if fw <= 0 || fh <= 0 {
+        return None;
+    }
+    let (tw, th) = if allow_upscale || sw > fw as u32 || sh > fh as u32 {
+        (fw as u32, fh as u32)
+    } else {
+        (sw, sh)
+    };
+    if interlaced || tw > sw || th > sh || (tw == sw && th == sh) {
+        let img = read_png_from_reader(reader)?;
+        return Some(if (tw, th) == (sw, sh) { img } else { img.resized(tw as i32, th as i32) });
+    }
+    let (ct, _) = reader.output_color_type();
+    let ch = match ct {
+        png::ColorType::Rgb => 3usize,
+        png::ColorType::Rgba => 4,
+        png::ColorType::Grayscale => 1,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Indexed => return None,
+    };
+    let x_spans: Vec<(usize, usize)> = (0..tw)
+        .map(|tx| {
+            let x0 = (tx as u64 * sw as u64 / tw as u64) as usize;
+            let x1 = ((tx as u64 + 1) * sw as u64 / tw as u64).max(x0 as u64 + 1).min(sw as u64) as usize;
+            (x0, x1)
+        })
+        .collect();
+    let mut acc = vec![[0u32; 3]; tw as usize];
+    let mut px = Vec::with_capacity((tw * th) as usize);
+    let row_bytes = sw as usize * ch;
+    record_decode_peak(row_bytes + acc.capacity() * std::mem::size_of::<[u32; 3]>() + px.capacity() * 4);
+
+    let mut ty = 0u32;
+    let mut y = 0u32;
+    let mut y0 = 0u32;
+    let mut y1 = (sh as u64 / th as u64).max(1).min(sh as u64) as u32;
+    while ty < th {
+        let row = reader.next_row().ok()??;
+        let data = row.data();
+        match ch {
+            3 => {
+                for (a, &(x0, x1)) in acc.iter_mut().zip(&x_spans) {
+                    for sx in x0..x1 {
+                        let i = sx * 3;
+                        a[0] += data[i] as u32;
+                        a[1] += data[i + 1] as u32;
+                        a[2] += data[i + 2] as u32;
+                    }
+                }
+            }
+            4 => {
+                for (a, &(x0, x1)) in acc.iter_mut().zip(&x_spans) {
+                    for sx in x0..x1 {
+                        let i = sx * 4;
+                        match data[i + 3] {
+                            255 => {
+                                a[0] += data[i] as u32;
+                                a[1] += data[i + 1] as u32;
+                                a[2] += data[i + 2] as u32;
+                            }
+                            0 => {}
+                            al => {
+                                a[0] += premul_u8(data[i], al);
+                                a[1] += premul_u8(data[i + 1], al);
+                                a[2] += premul_u8(data[i + 2], al);
+                            }
+                        }
+                    }
+                }
+            }
+            1 => {
+                for (a, &(x0, x1)) in acc.iter_mut().zip(&x_spans) {
+                    let mut sum = 0u32;
+                    for &g in &data[x0..x1] {
+                        sum += g as u32;
+                    }
+                    a[0] += sum;
+                    a[1] += sum;
+                    a[2] += sum;
+                }
+            }
+            _ => {
+                for (a, &(x0, x1)) in acc.iter_mut().zip(&x_spans) {
+                    let mut sum = 0u32;
+                    for sx in x0..x1 {
+                        let i = sx * 2;
+                        sum += premul_u8(data[i], data[i + 1]);
+                    }
+                    a[0] += sum;
+                    a[1] += sum;
+                    a[2] += sum;
+                }
+            }
+        }
+        y += 1;
+        if y == y1 {
+            let rows = y1.saturating_sub(y0);
+            for (a, &(x0, x1)) in acc.iter_mut().zip(&x_spans) {
+                let n = (rows * x1.saturating_sub(x0) as u32).max(1);
+                px.push((a[0] / n) << 16 | (a[1] / n) << 8 | (a[2] / n));
+                *a = [0; 3];
+            }
+            ty += 1;
+            if ty < th {
+                y0 = (ty as u64 * sh as u64 / th as u64) as u32;
+                y1 = ((ty as u64 + 1) * sh as u64 / th as u64).max(y0 as u64 + 1).min(sh as u64) as u32;
+            }
+        }
+    }
+    (px.len() == (tw * th) as usize).then_some(Image { w: tw, h: th, px })
 }
 
 impl Image {
@@ -335,7 +491,45 @@ pub(crate) fn read_jpeg<R: std::io::Read>(source: R) -> Option<Image> {
         jpeg_decoder::PixelFormat::L8 => data.iter().map(|g| (*g as u32) * 0x010101).collect(),
         _ => return None,
     };
+    record_decode_peak(data.len() + px.len() * 4);
     Some(Image { w: info.width as u32, h: info.height as u32, px })
+}
+
+/// Decodes a JPEG using DCT scaling (1/2, 1/4, 1/8) when larger than `(max_w, max_h)`, then box-filters
+/// to the exact target size.
+fn read_jpeg_scaled<R: std::io::Read>(source: R, max_w: i32, max_h: i32, allow_upscale: bool) -> Option<Image> {
+    let mut decoder = jpeg_decoder::Decoder::new(source);
+    decoder.read_info().ok()?;
+    let head = decoder.info()?;
+    let (sw, sh) = (head.width as u32, head.height as u32);
+    if !size_ok(sw, sh) {
+        eprintln!("image: a JPEG of {sw} x {sh} pixels is not read");
+        return None;
+    }
+    let (fw, fh) = fit_dims(sw, sh, max_w, max_h);
+    if fw <= 0 || fh <= 0 {
+        return None;
+    }
+    let (tw, th) = if allow_upscale || sw > fw as u32 || sh > fh as u32 {
+        (fw as u32, fh as u32)
+    } else {
+        (sw, sh)
+    };
+    if sw > tw && sh > th {
+        if let Some(s) = [8u32, 4, 2].into_iter().find(|&s| sw / s >= tw && sh / s >= th) {
+            let _ = decoder.scale((sw / s).max(1) as u16, (sh / s).max(1) as u16);
+        }
+    }
+    let data = decoder.decode().ok()?;
+    let info = decoder.info()?;
+    let px: Vec<u32> = match info.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => data.chunks_exact(3).map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect(),
+        jpeg_decoder::PixelFormat::L8 => data.iter().map(|g| (*g as u32) * 0x010101).collect(),
+        _ => return None,
+    };
+    record_decode_peak(data.len() + px.len() * 4);
+    let img = Image { w: info.width as u32, h: info.height as u32, px };
+    Some(if (img.w, img.h) == (tw, th) { img } else { img.resized(tw as i32, th as i32) })
 }
 
 /// PNG or JPEG by file extension.
@@ -343,6 +537,25 @@ pub fn load_image(path: &Path) -> Option<Image> {
     match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
         Some("png") => load_png(path),
         Some("jpg" | "jpeg") => load_jpeg(path),
+        _ => None,
+    }
+}
+
+/// PNG or JPEG fitted to `(max_w, max_h)` while preserving aspect ratio (streams PNG rows and uses JPEG DCT
+/// scaling on downscales to avoid full-resolution decode allocations).
+pub fn load_image_fitted(path: &Path, max_w: i32, max_h: i32) -> Option<Image> {
+    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("png") => read_png_scaled(std::io::BufReader::new(crate::background_io::open(path).ok()?), max_w, max_h, true),
+        Some("jpg" | "jpeg") => read_jpeg_scaled(std::io::BufReader::new(crate::background_io::open(path).ok()?), max_w, max_h, true),
+        _ => None,
+    }
+}
+
+/// Like [`load_image_fitted`], but leaves images already within `(max_w, max_h)` at their native size.
+pub fn load_image_bounded(path: &Path, max_w: i32, max_h: i32) -> Option<Image> {
+    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("png") => read_png_scaled(std::io::BufReader::new(crate::background_io::open(path).ok()?), max_w, max_h, false),
+        Some("jpg" | "jpeg") => read_jpeg_scaled(std::io::BufReader::new(crate::background_io::open(path).ok()?), max_w, max_h, false),
         _ => None,
     }
 }
@@ -611,5 +824,64 @@ mod tests {
     fn a_failing_grim_gives_none() {
         assert!(capture_via(&mut sh("exit 1"), Duration::from_secs(5)).is_none());
         assert!(capture_via(&mut Command::new("pocket-ui-no-such-grim"), Duration::from_secs(5)).is_none());
+    }
+
+    #[test]
+    fn premul_u8_matches_exact_division_by_255_for_all_pairs() {
+        for c in 0u8..=255 {
+            for a in 0u8..=255 {
+                assert_eq!(premul_u8(c, a), (c as u32 * a as u32) / 255, "c={c}, a={a}");
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_fitted_png_matches_full_decode_bit_for_bit_with_tiny_peak_buffer() {
+        let dir = TestDir::new("stream-png-fit");
+        // Non-trivial RGBA image with gradients and partial transparency (1024 x 768 = ~6.3 MiB full decode buffers).
+        let (w, h) = (1024u32, 768u32);
+        let path = dir.join("big-cover.png");
+        let mut raw = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let r = ((x * 255) / w) as u8;
+                let g = ((y * 255) / h) as u8;
+                let b = (((x + y) * 127) / (w + h)) as u8;
+                let a = if (x + y) % 7 == 0 { 128 } else if (x + y) % 11 == 0 { 0 } else { 255 };
+                raw.extend_from_slice(&[r, g, b, a]);
+            }
+        }
+        {
+            let file = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+            let mut enc = png::Encoder::new(file, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&raw).unwrap();
+        }
+        let full = load_png(&path).unwrap();
+        let full_peak = last_decode_peak_bytes();
+        let (fw, fh) = full.fit(211, 173);
+        let expected = full.resized(fw, fh);
+
+        let streamed = load_image_fitted(&path, 211, 173).unwrap();
+        let streamed_peak = last_decode_peak_bytes();
+
+        assert_eq!((streamed.w, streamed.h), (expected.w, expected.h));
+        assert_eq!(streamed.px, expected.px, "streaming PNG downscale must match full decode + resized bit for bit");
+        // Full decode held ~6.29 MiB (raw RGBA + full 0RGB); streaming holds 1 row + 1 accumulator + output (~145 KiB).
+        assert!(full_peak >= 6 * 1024 * 1024, "sanity: full decode peak was {full_peak} bytes");
+        assert!(streamed_peak * 20 <= full_peak, "streaming peak ({streamed_peak} B) must be at least 20x smaller than full decode ({full_peak} B)");
+
+        // Bounded load keeps small images at native size without upscaling.
+        let small_path = dir.join("small.png");
+        {
+            let file = std::io::BufWriter::new(std::fs::File::create(&small_path).unwrap());
+            let mut enc = png::Encoder::new(file, 32, 24);
+            enc.set_color(png::ColorType::Rgb);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&vec![0x42u8; 32 * 24 * 3]).unwrap();
+        }
+        let bounded = load_image_bounded(&small_path, 256, 256).unwrap();
+        assert_eq!((bounded.w, bounded.h), (32, 24));
     }
 }

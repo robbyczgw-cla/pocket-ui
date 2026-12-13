@@ -10,26 +10,31 @@ On Home, small title cards without box art scale down or use short console names
 
 ## Opening a card
 
-Highlight any game on the shelf, inside a console list or in Favourites and press **X** ("X Details" in the hint bar).
+Press **X** on a game in Continue, a console list or Favourites. Every look opens **Game details**.
+Choose a section with the D-pad and press **A**. Press **A** again on the action you want.
+
+- **Play & options** lets you play or resume, choose an emulator under **Runs on**, and open **Game options**.
+- **Saves** shows your save states. When available, **Sync saves**, **Older saves** and save conflicts appear here too.
+- **Info** opens the description, the full record under **About the game**, your status and rating, and achievements.
+- **Manual & media** has [Artwork & match](#artwork--match), plus the game's manual and screenshots when available.
+- **Cozy extras** has your note and favourite switch. Look here for Echoes, Stickers, Hide and Delete.
 
 If a ROM file is empty and can't launch, a **Problem** notice on the info page, box front/back and full card explains
 why and tells you to recopy it (scrolling cleanly even with Large text or long titles).
 
 | Button | On the card |
 |---|---|
-| A | Play the game, or open any highlighted row under "Your game" (save conflict, Echoes, Versions, Stickers, Screenshots, Game manual, Delete from the card, Hide from the shelf). |
-| B | Back one step: to the game box (Shelf, Cabinet) or the info page (Split, Easy) when you came from there with SELECT or **Details**, else to the shelf at the same game. |
-| Y | Set play status, [My rating](#my-rating), [Wrong game? Choose another](#wrong-game-choose-another) or [Wrong pictures? Look up again](#wrong-pictures-look-up-again). |
+| A | Open the highlighted section or action. |
+| B | Close the current view. From Game details, return to the same game on the shelf. |
+| Y | Set your play status or [star rating](#my-rating). |
 | X | Write or edit your personal note. |
-| START | Open [This game](options.md#this-game) to tweak picture, frame, performance, controls or emulator before launching (or [Performance & fan](performance.md#portmaster-ports) for PortMaster ports). |
-| D-pad Up / Down | Scroll the card; once interactive rows (saves, Curator) enter view, Down steps into them and Up returns to scrolling. The last two rows are **Delete from the card** and **Hide from the shelf**. |
-| L1 / R1 | Scroll a full page. |
-| D-pad Right | On a card opened with X from [Just Play](curator.md#just-play): roll another suggestion. |
-| SELECT | Back to the game box (Shelf, Cabinet) or the info page (Split, Easy). The hint bar shows **SELECT Box** (or **SELECT Info**). pocket-ui remembers the view you chose for every card, so SELECT is also how you get the box back. |
+| START | Open [Game options](options.md#game-options) to tweak picture, frame, performance, controls or emulator before launching (or [Performance & fan](performance.md#portmaster-ports) for PortMaster ports). |
+| D-pad | Move between sections or actions. On Just Play, Right on Play & options suggests another game. |
+| SELECT | Open the full **3D Box**. You can also tap the case beside the title. |
 
 ## The info page (Split)
 
-In the **Split** layout, X opens the game's **info page**, putting everything at a glance on one screen. On the left: cover art
+Choose **Info** and then **Description** in any look. On the left: cover art
 (or a console title card), status, play time, last played, star rating, achievements, **Save slots** ("3 of 8" or "All
 empty" shown on the console's cartridge/memory card for pocket-core games, just like the
 [pause menu](pause-menu-saves.md#save-slots-where-i-quit-and-before-load)), plus speed and "Update available, in Extras"
@@ -40,21 +45,20 @@ scroll smoothly beneath the fixed header so long info blocks never push the summ
 | Button | On the info page |
 |---|---|
 | A | Play the game, or open [Connections](#connections) when highlighting a linked developer, publisher, series or genre. |
-| B | Return to your list. |
+| B | Return to Game details. |
 | Y | Set play status or star rating. |
 | X | Write or edit your note. |
-| START | Open [This game](options.md#this-game) (or Performance & fan on ports). |
+| START | Open [Game options](options.md#game-options) (or Performance & fan on ports). |
 | D-pad Up / Down | Step through linked facts (marked with an arrow), then scroll facts and description. |
 | L1 / R1 | Page through facts and description. |
-| SELECT | Open the full Details page (Echoes, Screenshots, Stickers, Game manual, Delete from the card…); the hint bar shows **SELECT Details**, and SELECT or B there returns to the info page. |
+| SELECT | Return to Game details. |
 
 Long titles on both the info page and full Details page split gracefully at ` - ` or `: ` into a main title and smaller
-subtitle (up to three lines, scaling down before truncating) without shifting cover art or facts. Shelf and Cabinet open
-the interactive 3D game box instead.
+subtitle (up to three lines, scaling down before truncating) without shifting cover art or facts.
 
 ## The game box
 
-In **Shelf** and **Cabinet**, pressing X lifts the game's actual box onto the screen: cardboard cartridge box (horizontal
+Press **SELECT** in Game details or tap the case to see the game's box full screen. It can be a cardboard cartridge box (horizontal
 for SNES), PS1/Saturn jewel case, colour-coded PS2/GameCube/Wii/Xbox DVD case, Mega Drive clamshell, PSP UMD case, DS
 case, or pocket-ui's signature case. As it opens, the cartridge, card or disc slides partway out at true scale while
 artwork finishes loading asynchronously. Without cover art, cartridge labels display the game title in its original
@@ -64,15 +68,16 @@ real back first, with the description and facts below it.
 
 | Button | On the box |
 |---|---|
+| L2 or horizontal swipe | Turn the box in small steps and stop at an angle. |
 | D-pad Left / Right | Flip the box between front and back *(on a [Just Play](curator.md#just-play) card, Right rolls a new pick and Left flips)*. |
 | D-pad Down (front) | With [Photos of big moments](#photos-of-big-moments) On, opens the case to browse your milestone photos (the hint bar shows **Photos** in place of START when photos exist). |
 | D-pad Up / Down, L1 / R1 | Scroll the back of the box; Down also steps into linked developer, publisher, series and genre pills. |
 | R2 | On a real box back: zoom in to read it. The D-pad moves around; B or R2 zooms back out. |
 | A | Play the game, or follow a highlighted fact into [Connections](#connections). |
 | B, Y | Back, status & rating. |
-| X | **More**: a short list with **Details** (the full page, as SELECT), **Note**, **Console page** (the game's [console page](console-pages.md), where START chooses the emulator; B comes back to the box), **Hide from the shelf** and **Delete from the card** (the last two where the card offers them). Delete opens the same sheet as on the card and asks twice ([Hide or delete a game](#hide-or-delete-a-game)). |
-| START | Open [This game](options.md#this-game), with **Runs on** for this game's emulator. The hint bar shows **START This game**. |
-| SELECT | Switch to the full Details page (Echoes, Screenshots, Delete from the card…). pocket-ui remembers which view you prefer, also when you pick **Details** under X More: the next card opens as the page too. On the page, **SELECT Box** in the hint bar switches back, and **B Back** goes back to the box too and makes the box the view the next card opens on. A card that opened straight on the page has no box to go back to: there B goes back to the shelf. On narrow screens the box's hint bar shows X More in SELECT's place; SELECT still works. |
+| X | Open **More** for **Details**, **Game options**, **Note** or the [console page](console-pages.md), where available. |
+| START | Open [Game options](options.md#game-options), with **Runs on** for this game's emulator. The hint bar shows **START Game options**. |
+| SELECT or B | Return to Game details. B closes a zoom or an open album first. |
 
 Pressing L1/R1 leaves any highlighted fact so A plays the game again.
 
@@ -122,12 +127,18 @@ All-Stars) show the slot you saved most recently.
 ## Two screens (RG DS Plus)
 
 On the RG DS Plus your shelf is on the upper screen, exactly as on every other handheld. The lower screen shows the
-game your shelf rests on as if it stood on the table in front of you: its console, the game's box, its cartridge, DS
+game your shelf rests on as if it stood on the table in front of you: its console with its cartridge, DS
 card or disc right beside it, and a strip with the game's name, when you last played it and how long in all, what its
 save knows (your level, your team) and how many of its save slots hold a save. A game that earned a trophy shows its
 cup at the end of the strip. A system shows its console and how many games it has.
 
-With the 80s, 90s or 2000s theme both screens are one room: the lower screen shows that room's wall and desk, with its
+If you have the game's label, it appears on the cartridge, card or disc. Otherwise, the cover fits inside the label.
+
+A handheld on the lower screen shows your game on its display: the picture of where you left off, or the game's
+screenshot if you have not played it yet. A DS or 3DS shows it on both of its screens. A game without a picture
+keeps a dark display.
+
+With the 80s, 90s, 2000s or Firefly theme both screens are one room: the lower screen shows that room's wall and desk, with its
 lamp at the back and the lamp's warm light on both. With Seasons on, the lower screen gets the season's touch too.
 
 Press **A** and the cartridge goes into the console on the lower screen, the slot lights up, and the game starts on the
@@ -144,7 +155,7 @@ and tap **Continue** under the pause menu to play on. A tap never starts a game;
 
 ## Photos of big moments
 
-Off until you turn on Settings → Games → **Photos of big moments**. Whenever your in-game save hits a milestone
+Off until you turn on Settings → Playing → **Photos of big moments**. Whenever your in-game save hits a milestone
 in any supported game above (a Pokémon badge, every 10th level for your party leader, Zelda boss remains/instruments/
 essences/medallions, Paper Mario Star Spirits, Mario Kart 64 gold cups, Star Fox 64 medals, Super Mario 64 star doors,
 every 10% items/exits/Jiggies/balloons, or new chapters/missions), pocket-ui quietly snaps a retro instant photo and
@@ -174,8 +185,7 @@ Stored privately in `album/<system>/<game>/` and never uploaded anywhere. Turnin
 ## Stickers on the case
 
 Mark your favourite boxes with five slightly tilted collector stickers: **Completed** (green tick), **100 %** (gold
-seal), **Favourite** (star), **Playing now** and **Game of the year** (with your chosen year). On the full card page
-(press SELECT from the box or info page), highlight **Stickers** and press A. Toggle stickers with A; on Game of the
+seal), **Favourite** (star), **Playing now** and **Game of the year** (with your chosen year). Under **Cozy extras**, highlight **Stickers** and press A. Toggle stickers with A; on Game of the
 year, adjust the year with Left/Right (defaults to release year or current year). In the box with Playful cases On,
 closing the sheet presses each new sticker down with a subtle click and lifts removed ones away (any button skips).
 
@@ -206,7 +216,8 @@ or more entries. Links only appear when you actually own another matching game. 
   **Pictures** is set to Box art and screenshots ([Box art & downloads](extras.md#pictures)).
 - **About the game:** developer, publisher, genre, series and Wikidata review scores (e.g. "Metacritic 92 · via
   Wikidata"), plus "Listed as" if database spelling differs from your filename.
-- **Your game:** status, star rating, play time, sessions, last played, note, visual **Save slots** on the cartridge or
+- **Your game:** Highlight **Game options** to see which emulator runs the game and press **A** to change its settings.
+  Open **Artwork & match** to update pictures or correct the game details. Below these rows you can see your status, star rating, play time, sessions, last played, note, visual **Save slots** on the cartridge or
   memory card ([pause menu](pause-menu-saves.md#save-slots-where-i-quit-and-before-load)), "Continue: 2 h ago",
   [Achievements](achievements.md) progress and what the game uses of the **Battery** ("About 18% an hour"; see
   [Battery in this game](pause-menu.md#battery-in-this-game)). PortMaster ports also show **Speed** (plus "Busy core?
@@ -251,18 +262,25 @@ discourage similar picks).
 
 ## Wrong game? Choose another
 
-Wrong metadata? Press **Y → Wrong game? Choose another** to pick the closest match on that console (or **None of these**
+Wrong metadata? Press **Details → Artwork & match → Wrong game? Choose another** to pick the closest match on that console (or **None of these**
 to clear facts). Saved in `library.json` and overrides automatic checksum/serial/filename matching. *(Covers are matched
 separately; see the next section.)*
 
-## Wrong pictures? Look up again
+## Artwork & match
 
-Wrong or missing cover or screenshot? Press **Y → Wrong pictures? Look up again** (requires Wi-Fi). pocket-ui clears
+On the box or info page, press **SELECT** for Details. Under **Manual & media**, open **Artwork & match**.
+Choose [Wrong game? Choose another](#wrong-game-choose-another) to correct the facts. On Android,
+**Choose cover…** opens the photo picker. **Reset to automatic** removes your custom cover.
+
+Wrong or missing cover or screenshot? Select **Look up artwork again** (requires Wi-Fi). pocket-ui clears
 the cached images for that game, checks its ROM checksum or PS1 and PS2 disc serial again
 ([PlayStation 1 and 2 discs](library-files.md#playstation-1-and-2-discs)) and fetches fresh art, updating the shelf
 title and facts if the match changes. Any spine, box back, label and description from
 [ScreenScraper](extras.md#screenscraper) are cleared too, and fetched fresh when ScreenScraper is on. *(Note: this also
 replaces any custom PNG under that filename.)*
+
+For systems that get pictures only from ScreenScraper, such as Sega Model 3, turn on pictures and ScreenScraper
+to see **Look up artwork again**. The next ScreenScraper scan fetches the new pictures.
 
 ## Notes
 
@@ -271,9 +289,7 @@ saves; clear text + START removes it).
 
 ## Hide or delete a game
 
-The last two rows of a game's card (press SELECT to view card rows; right after Stickers and Screenshots, above the
-description) are **Delete from the card** and **Hide from the shelf**. The quick way: press X on the game box for
-**More** and pick either one there:
+From Game details open **Cozy extras** and scroll to the last two actions.
 
 - **Hide from the shelf:** hides the game everywhere (Home, lists, Favourites, Search, Curator, On start,
   [web companion](web-companion.md)) without deleting a single byte, great for BIOS tests, demos or spare discs. Restore

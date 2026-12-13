@@ -21,7 +21,7 @@
 //! with the checksums here (`identify/discs.tsv`, `identify/<list>.serials.tsv`); its names come back from [`known`]
 //! and [`run_until`] just like the cartridges', so the covers, pictures, facts and Curator need no special case.
 //!
-//! **Look up again** on the game card ([`forget`]): the game's box art, screenshot and title screen, its lines in
+//! **Refresh artwork** on the game card ([`forget`]): the game's box art, screenshot and title screen, its lines in
 //! the three `.missing` lists and its checksum are dropped, and the app looks it up afresh, checksum first, then name.
 
 use std::collections::HashMap;
@@ -310,8 +310,8 @@ pub fn fetch_dat(dat: &str) -> Option<String> {
     if crate::disc_serial::is_disc_dat(dat) {
         return crate::disc_serial::fetch_dat(dat);
     }
-    if dat == crate::arcade_names::DAT {
-        return crate::arcade_names::fetch_dat();
+    if crate::arcade_names::is_list(dat) {
+        return crate::arcade_names::fetch_list(dat);
     }
     crate::covers::fetch_text(&dat_url(dat))
 }
@@ -324,20 +324,38 @@ fn name_in(table: &HashMap<u32, String>, sums: Sums) -> Option<&String> {
 /// The names the card already has for `games` (system id, ROM path): the cached checksums in the tables on the card.
 /// Nothing is read through or downloaded and no file is looked at, so it is quick enough for any background thread
 /// (Curator's catalog, the cover download); a file changed since is caught by the next [`run_until`].
-pub fn known(data_dir: &Path, games: &[(String, PathBuf)]) -> Names {
-    let mut out = crate::disc_serial::known(data_dir, games);
-    let cache = Cache::load(data_dir);
-    if cache.is_empty() {
-        return out;
+/// Lazy-loaded checksum/serial caches and DAT tables reused across systems during one library scan,
+/// avoiding re-reading `checksums.tsv` and `discs.tsv` once per system.
+#[derive(Default)]
+pub struct KnownLookup {
+    discs: crate::disc_serial::KnownCache,
+    cache: Option<Cache>,
+    tables: HashMap<&'static str, Option<HashMap<u32, String>>>,
+}
+
+impl KnownLookup {
+    pub fn lookup(&mut self, data_dir: &Path, games: &[(String, PathBuf)]) -> Names {
+        let mut out = self.discs.lookup(data_dir, games);
+        let has_cart = games.iter().any(|(sys, _)| dat_name(sys).is_some());
+        if !has_cart {
+            return out;
+        }
+        let cache = self.cache.get_or_insert_with(|| Cache::load(data_dir));
+        if cache.is_empty() {
+            return out;
+        }
+        out.extend(games.iter().filter_map(|(sys, rom)| {
+            let dat = dat_name(sys)?;
+            let sums = cache.files.get(rom)?.sums?;
+            let table = self.tables.entry(dat).or_insert_with(|| load_table(data_dir, dat)).as_ref()?;
+            Some((rom.clone(), name_in(table, sums)?.clone()))
+        }));
+        out
     }
-    let mut tables: HashMap<&str, Option<HashMap<u32, String>>> = HashMap::new();
-    out.extend(games.iter().filter_map(|(sys, rom)| {
-        let dat = dat_name(sys)?;
-        let sums = cache.files.get(rom)?.sums?;
-        let table = tables.entry(dat).or_insert_with(|| load_table(data_dir, dat)).as_ref()?;
-        Some((rom.clone(), name_in(table, sums)?.clone()))
-    }));
-    out
+}
+
+pub fn known(data_dir: &Path, games: &[(String, PathBuf)]) -> Names {
+    KnownLookup::default().lookup(data_dir, games)
 }
 
 /// The names the pictures are looked up under: [`known`], and an arcade set's title by its set's name
@@ -371,6 +389,8 @@ pub struct Identified {
     pub names: Names,
     /// Files read through, whose zip directory was read this time, or whose disc serial was read.
     pub hashed: usize,
+    /// Whether any recognized name in `names` changed compared to what was already cached on disk before this run.
+    pub disk_changed: bool,
     /// A system's list could not be had (offline, a failed download): its games keep their file names until then.
     pub lists_missing: bool,
     /// A game started before the run was through; the rest waits.
@@ -392,6 +412,7 @@ pub fn run_until(data_dir: &Path, games: &[(String, PathBuf)], fetch: &dyn Fn(&s
     let mut cache = Cache::load(data_dir);
     let mut out = Identified::default();
     let mut fresh: std::collections::HashSet<&PathBuf> = Default::default();
+    let mut old_sums: HashMap<PathBuf, Option<Sums>> = HashMap::new();
     let mut unsaved = 0;
     let wanted: Vec<&(String, PathBuf)> = games.iter().filter(|(sys, _)| dat_name(sys).is_some()).collect();
     for game in &wanted {
@@ -411,6 +432,10 @@ pub fn run_until(data_dir: &Path, games: &[(String, PathBuf)], fetch: &dyn Fn(&s
             break;
         }
         let Ok(sums) = sums else { continue };
+        let prev = cache.files.get(rom).and_then(|k| k.sums);
+        if prev != sums {
+            old_sums.entry(rom.clone()).or_insert(prev);
+        }
         cache.files.insert(rom.clone(), Known { system: sys.clone(), size: at.0, mtime: at.1, sums });
         out.hashed += 1;
         fresh.insert(rom);
@@ -436,6 +461,7 @@ pub fn run_until(data_dir: &Path, games: &[(String, PathBuf)], fetch: &dyn Fn(&s
     // The lists of the systems the games are on, fetched when missing or old; a list fetched now names its games
     // for the first time.
     let mut tables: HashMap<&str, HashMap<u32, String>> = HashMap::new();
+    let mut old_tables: HashMap<&str, Option<HashMap<u32, String>>> = HashMap::new();
     let mut fetched: Vec<&str> = Vec::new();
     let mut dats: Vec<&str> = wanted.iter().filter_map(|(sys, _)| dat_name(sys)).collect();
     dats.sort_unstable();
@@ -453,6 +479,9 @@ pub fn run_until(data_dir: &Path, games: &[(String, PathBuf)], fetch: &dyn Fn(&s
                 if table.is_none() {
                     fetched.push(dat);
                 }
+                if table.as_ref() != Some(&new) {
+                    old_tables.insert(dat, table);
+                }
                 table = Some(new);
             }
         }
@@ -463,6 +492,7 @@ pub fn run_until(data_dir: &Path, games: &[(String, PathBuf)], fetch: &dyn Fn(&s
             None => out.lists_missing = true,
         }
     }
+    let check_diff = !old_sums.is_empty() || !old_tables.is_empty();
     for game in &wanted {
         if stop() {
             out.stopped = true;
@@ -470,8 +500,23 @@ pub fn run_until(data_dir: &Path, games: &[(String, PathBuf)], fetch: &dyn Fn(&s
         }
         let (sys, rom) = (&game.0, &game.1);
         let Some(dat) = dat_name(sys) else { continue };
-        let (Some(table), Some(Some(sums))) = (tables.get(dat), cache.files.get(rom).map(|k| k.sums)) else { continue };
-        if let Some(name) = name_in(table, sums) {
+        let new_sums = cache.files.get(rom).and_then(|k| k.sums);
+        let new_name = tables.get(dat).and_then(|t| new_sums.and_then(|s| name_in(t, s)));
+        if check_diff && !out.disk_changed {
+            let prev_sums = match old_sums.get(rom) {
+                Some(&prev) => prev,
+                None => new_sums,
+            };
+            let prev_table = match old_tables.get(dat) {
+                Some(prev) => prev.as_ref(),
+                None => tables.get(dat),
+            };
+            let prev_name = prev_table.and_then(|t| prev_sums.and_then(|s| name_in(t, s)));
+            if prev_name != new_name {
+                out.disk_changed = true;
+            }
+        }
+        if let Some(name) = new_name {
             out.names.insert(rom.clone(), name.clone());
             if fresh.contains(rom) || fetched.contains(&dat) {
                 unlist_everywhere(data_dir, sys, rom);
@@ -488,7 +533,9 @@ pub fn run_until(data_dir: &Path, games: &[(String, PathBuf)], fetch: &dyn Fn(&s
     }
     // PlayStation discs: their serial, read from the image and looked up in the Redump list (`disc_serial`).
     let discs = crate::disc_serial::run_until(data_dir, games, fetch, prune, stop);
-    out.hashed += discs.read;
+    // A DS game can have both a checksum and a header serial. Count each file once.
+    out.hashed += discs.fresh.iter().filter(|path| !fresh.contains(*path)).count();
+    out.disk_changed |= discs.disk_changed;
     out.lists_missing |= discs.lists_missing;
     out.stopped |= discs.stopped;
     out.names.extend(discs.names);
@@ -517,7 +564,7 @@ pub(crate) fn unlist_everywhere(data_dir: &Path, system: &str, rom: &Path) {
     }
 }
 
-/// "Look up again" on the game card, the part on the card: the game's box art, screenshot and title screen go (a
+/// "Refresh artwork" on the game card, the part on the card: the game's box art, screenshot and title screen go (a
 /// PNG of the player's own under that name too, which the card says), it comes off the `.missing` lists and its
 /// checksum is forgotten, so the next [`run_until`] reads it again and the next cover download asks for it afresh.
 pub fn forget(data_dir: &Path, system: &str, rom: &Path) {
@@ -533,7 +580,7 @@ pub fn forget(data_dir: &Path, system: &str, rom: &Path) {
     crate::disc_serial::forget(data_dir, rom);
 }
 
-/// How "Look up again" came out, for the line the card shows.
+/// How "Refresh artwork" came out, for the line the card shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Again {
     /// It runs.
@@ -707,16 +754,24 @@ game (
         write(&game, &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/7z/game.7z")).unwrap());
         let demo: Vec<u8> = (0..4096u32).map(|i| ((i * 31 + i / 7) & 255) as u8).collect();
         assert_eq!(checksums("gba", &game).unwrap().map(|s| s.crc), Some(crc32fast::hash(&demo)));
-        // Too big: a sparse file over the limit is not read.
+        // A sparse DS game over the checksum limit still has a readable header.
         let big = d.join("roms/nds/Big.nds");
         std::fs::create_dir_all(big.parent().unwrap()).unwrap();
         let f = std::fs::File::create(&big).unwrap();
+        use std::io::Write;
+        let mut header = [0; 0x160];
+        header[0x0C..0x10].copy_from_slice(b"ABCD");
+        header[0x15C..0x15E].copy_from_slice(&[0x56, 0xCF]);
+        (&f).write_all(&header).unwrap();
         f.set_len(MAX_HASH + 1).unwrap();
         assert_eq!(checksums("nds", &big).unwrap(), None);
         assert!(checksums("gba", &d.join("gone.gba")).is_err(), "unreadable: tried again later");
         // The cache remembers "nothing to compare" so the file is not opened every start.
         let games = vec![("nds".to_string(), big.clone())];
-        assert_eq!(run_until(&d, &games, &|_| None, true, || false).hashed, 1);
+        let first = run_until(&d, &games, &|_| None, true, || false);
+        assert!(first.names.is_empty());
+        assert_eq!(crate::disc_serial::Cache::load(&d).serial(&big, &big), Some(Some("NTR-ABCD".into())));
+        assert_eq!(first.hashed, 1);
         assert_eq!(run_until(&d, &games, &|_| None, true, || false).hashed, 0);
     }
 

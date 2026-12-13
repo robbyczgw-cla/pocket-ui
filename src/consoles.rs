@@ -187,6 +187,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("megacd", "segacd"),
     ("tg16", "pcengine"),
     ("wiiware", "wii"),
+    ("pc98", "pc-9800"),
 ];
 
 /// The file's id for a ROCKNIX system id.
@@ -339,6 +340,7 @@ pub fn source_name(url: &str) -> &'static str {
         "web.archive.org" => "Internet Archive",
         h if h.starts_with("nintendo.") => "Nintendo",
         "segaretro.org" => "Sega Retro",
+        "museum.ipsj.or.jp" => "IPSJ Computer Museum",
         "necretro.org" => "NEC Retro",
         "playstation.com" => "PlayStation",
         "sonyinteractive.com" => "Sony Interactive",
@@ -662,6 +664,7 @@ mod tests {
         "nes",
         "ngpc",
         "pc",
+        "pc-9800",
         "pcengine",
         "pico-8",
         "pokemini",
@@ -688,10 +691,10 @@ mod tests {
     ];
 
     #[test]
-    fn the_file_loads_with_all_51_consoles() {
+    fn the_file_loads_with_all_console_sheets() {
         let f: File = serde_json::from_str(DATA).expect("consoles.json parses");
-        assert_eq!(f.systems.len(), 51);
-        assert_eq!(all().len(), 51);
+        assert_eq!(f.systems.len(), IDS.len());
+        assert_eq!(all().len(), IDS.len());
         assert!(license().is_some_and(|l| l.contains("Wikidata")));
         for c in all() {
             assert!(!c.name.is_empty(), "{}", c.id);
@@ -1010,6 +1013,7 @@ mod tests {
             ("pico-8", "pico-8", "Lexaloffle · 2015 · fantasy console"),
             ("tic-80", "tic-80", "Nesbox · 2017 · fantasy computer"),
             ("scummvm", "scummvm", "ScummVM Team · 2001 · game engines"),
+            ("pc98", "pc-9800", "NEC · 1982 · personal computer"),
             ("pc", "pc", "Microsoft · 1981 · PC games"),
         ] {
             let c = for_system(system).unwrap_or_else(|| panic!("{system}: no page"));

@@ -5,12 +5,11 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use pocket_ui::game_card::{self, Card, CardData, ChoiceRow, CuratorRow, Out, RelatedGame, Summary};
+use pocket_ui::game_card::{self, Card, CardData, ChoiceRow, CuratorRow, Out, RelatedGame, RowKind, Summary};
 use pocket_ui::gamedb::{self, Choice, GameInfo, Owned};
 use pocket_ui::gfx::Canvas;
 use pocket_ui::library_meta::Status;
 use pocket_ui::pad::Button;
-use pocket_ui::settings::Theme;
 
 use super::{stripe, system_label, system_short, App, Item, UserEvent};
 
@@ -37,14 +36,21 @@ pub(crate) struct OpenCard {
 /// at a time.
 const INFOS_WARM_AFTER: Duration = Duration::from_millis(1500);
 const INFOS_WARM_BUDGET: Duration = Duration::from_millis(3);
-/// The 1 GiB RK3326 shares RAM with the emulator. On the measured library this many games account for
-/// tens of MiB of decoded facts and indexes, even when the shelf is idle.
+/// 1 GiB handhelds (RK3326, H700, TrimUI Brick) share RAM with the emulator. On a large library
+/// this many games account for tens of MiB of decoded facts and indexes, even when the shelf is idle.
 const LARGE_LIBRARY_GAMES: usize = 20_000;
 
+fn large_library_on_low_ram(is_rk3326: bool, small_memory: bool, game_count: usize) -> bool {
+    (is_rk3326 || small_memory) && game_count >= LARGE_LIBRARY_GAMES
+}
+
 impl App {
-    pub(crate) fn large_game_library_on_rk3326(&self) -> bool {
-        pocket_ui::device::current().model.is_some_and(|m| m.is_rk3326())
-            && self.systems.iter().map(|s| s.games.len()).sum::<usize>() >= LARGE_LIBRARY_GAMES
+    pub(crate) fn large_game_library_on_small_memory(&self) -> bool {
+        large_library_on_low_ram(
+            pocket_ui::device::current().model.is_some_and(|m| m.is_rk3326()),
+            pocket_ui::device::small_memory(),
+            self.systems.iter().map(|s| s.games.len()).sum::<usize>(),
+        )
     }
 
     /// The facts for a game of the library, looked up once per file: the entry the player chose on the
@@ -56,7 +62,7 @@ impl App {
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
         let choice = self.library.get(path).choice;
         let identified = self.identify.names.get(path).cloned();
-        if self.large_game_library_on_rk3326() {
+        if self.large_game_library_on_small_memory() {
             self.gamedb.retain_for(system);
         }
         let hit = self.gamedb.resolve_rom(system, stem, identified.as_deref(), choice.as_ref());
@@ -170,32 +176,13 @@ impl App {
     pub(crate) fn show_card(&mut self, item: Item, system: String, name: String, path: PathBuf) {
         let facts_of = (system.clone(), path.clone());
         let mut open = self.build_card(item, system, name, path);
-        // The Split and Big looks show the info page (`game_info`); Shelf and Cabinet the box (`game_box`)
-        // unless SELECT chose the page last time.
-        if matches!(self.theme, Theme::Split | Theme::Big) {
-            open.card.show_info();
-        } else if self.game_box {
-            open.card.boxed = Some(pocket_ui::game_box::BoxView::new());
-            // The case opens: plastic or cardboard, instead of the confirm click.
-            self.play_sound(pocket_ui::ui_sound::opening(self.medium(item)));
-            pocket_ui::ui_sound::played();
-        }
+        open.card.show_details();
+        open.card.short_system(system_short(&self.systems, &open.system));
         self.card = Some(open);
         // What ScreenScraper says of the game, for what the card lacks: read on a thread (`app_screenscraper`).
         self.screenscraper_card_facts(&facts_of.0, &facts_of.1);
         // A RomM game not on the card while Box art is for downloaded games: its pictures now (`App::romm_card_art`).
         self.romm_card_art(&facts_of.0, &facts_of.1);
-    }
-
-    /// Back to the box from the card's page, when the player turned to the page from the box (`Card::from_box`): the
-    /// box is their view of the card again, the A key plays.
-    pub(crate) fn card_back_to_box(&mut self) {
-        let Some(open) = self.card.as_mut().filter(|o| o.card.from_box && o.card.boxed.is_none()) else { return };
-        open.card.boxed = Some(pocket_ui::game_box::BoxView::new());
-        open.card.from_box = false;
-        open.card.focus = None;
-        self.game_box = true;
-        self.save_settings();
     }
 
     /// A game's card, not shown yet: `show_card`.
@@ -273,14 +260,22 @@ impl App {
         };
     }
 
-    /// The card's rows: a save with two versions first (`app_sync_conflicts`), then Echoes, Versions, Stickers
-    /// (`app_curator`), Screenshots (`app_gallery`), on Android Choose cover… (`app_cover_pick`), and last Delete from the card and Hide from the shelf
-    /// (`app_storage`). The one
-    /// list for a new card and for every refresh of an open one, so a refresh never drops a row.
+    /// Shortcuts under Your game, followed by the full-width rows in reading order.
     pub(crate) fn card_rows(&self, system: &str, path: &Path) -> Vec<CuratorRow> {
-        self.conflict_card_row(system, path)
-            .into_iter()
-            .chain(self.card_patch_row(system, path))
+        let options = if system == pocket_ui::port_perf::SYSTEM ||
+            (system == pocket_ui::android_games::SYSTEM_ID && pocket_ui::device::android_profile()) {
+            None
+        } else {
+            self.this_game_subject(system, "", path).map(|subject| CuratorRow {
+                kind: RowKind::GameOptions,
+                title: "Game options".into(),
+                line: subject.runner_label(),
+            })
+        };
+        options.into_iter()
+            .chain([CuratorRow { kind: RowKind::Artwork, title: "Artwork & match".into(), line: String::new() }])
+            .chain(self.conflict_card_row(system, path))
+            .chain(self.card_achievements_row(system, path))
             .chain(self.romm_download_card_row(system, path))
             .chain(self.curator_card_rows(path))
             .chain(self.card_screenshots_row(system, path))
@@ -289,7 +284,6 @@ impl App {
             .chain(self.card_save_history_row(system, path))
             .chain(self.card_crate_row(path))
             .chain(self.card_setup_row(system, path))
-            .chain(self.card_cover_rows(system, path))
             .chain(self.card_manage_rows(path))
             .collect()
     }
@@ -308,9 +302,8 @@ impl App {
         super::Player::of(sys.own_id(path), &emulator, &core) == super::Player::Hosted
     }
 
-    /// The game card's Patch row: offered whenever one or more soft patches exist for a patchable hosted ROM, letting
-    /// the player switch cleanly between Original and any patch with isolated saves and states.
-    pub(crate) fn card_patch_row(&self, system: &str, path: &Path) -> Option<CuratorRow> {
+    /// The edition shown in Game options, only for playable patches.
+    pub(crate) fn patch_option(&self, system: &str, path: &Path) -> Option<String> {
         if !self.can_softpatch(system, path) {
             return None;
         }
@@ -324,7 +317,7 @@ impl App {
             Some(entry) => entry.label,
             None => pocket_ui::i18n::tr("Original (unpatched)"),
         };
-        Some(CuratorRow { kind: pocket_ui::game_card::RowKind::Patch, title: "Patch".into(), line })
+        Some(line)
     }
 
     /// Opens the soft-patch picker on the currently open game card.
@@ -389,6 +382,11 @@ impl App {
             open.card.data.fan_edition = fan_edition;
             open.card.data.saves = saves;
             open.card.data.rows = rows;
+            open.card.refresh_sheet();
+        }
+        let edition = self.patch_option(&system, &path);
+        if let Some(page) = self.this_game.as_mut() {
+            page.set_patch(edition);
         }
         self.cabinet.patch_changed(&path);
         self.big_patch_changed();
@@ -439,13 +437,11 @@ impl App {
             // A port: its performance and fan, and the busy-core hint (`app_port_perf`).
             port: self.port_card_line(system, path),
             app_game: system == pocket_ui::android_games::SYSTEM_ID && pocket_ui::device::android_profile(),
-            this_game_in_more: pocket_ui::device::android_profile() && system != pocket_ui::android_games::SYSTEM_ID,
+            artwork: self.card_cover_rows(system, path),
             console_page: pocket_ui::consoles::for_system(system).is_some() && self.systems.iter().any(|s| pocket_ui::region_pairs::same_shelf(&s.name, system)),
             port_update: system == pocket_ui::port_perf::SYSTEM && path.file_name().and_then(|n| n.to_str()).is_some_and(pocket_ui::ports::update_waiting),
             // Just Play's card sets the reason after the card is made (`app_curator`).
             surprise: None,
-            // "Wrong pictures? Look up again" for games whose pictures come from the collection (`app_identify`).
-            look_up: pocket_ui::covers::playlist(system).is_some(),
             // `gamelist::fill_card` sets it (`show_card`).
             from_gamelist: false,
             from_screenscraper: false,
@@ -464,6 +460,7 @@ impl App {
             // notice still names the game in full (`library_cache::empty_game`).
             broken: (pocket_ui::library_cache::is_empty_file(path) && !pocket_ui::hostsys::is_installed_splore(path))
                 .then(|| "File is empty (0 bytes). Recopy the ROM to your SD card.".into()),
+            cover_note: self.card_cover_note(system, path),
             favorite: self.favorites.contains(path),
             // Its save slots on their medium (`save_media`): a few file checks, pocket-core's games only, isolated per patch.
             saves: {
@@ -590,16 +587,19 @@ impl App {
         self.end_sticker_press();
         let Some(open) = self.card.as_mut() else { return };
         match open.card.press(b) {
-            Out::None => {}
+            Out::None => {
+                self.flush_pending_sticker_press();
+            }
             Out::Back => {
                 let path = open.path.clone();
                 self.card = None;
+                self.cabinet.pending_press = None;
                 // Opened from Curator → History or the review: back to it (`app_history`).
                 self.history_card_closed(&path);
             }
             Out::Play => {
-                let open = self.card.take().unwrap();
-                self.launch(open.system, open.name, open.path);
+                let target = (open.system.clone(), open.name.clone(), open.path.clone());
+                self.launch_from_overlay(target.0, target.1, target.2);
             }
             Out::SetStatus(status) => {
                 let path = open.path.clone();
@@ -630,9 +630,22 @@ impl App {
             // A port has one emulator: START is its Performance & fan instead (`app_port_perf`).
             Out::Emulator if open.system == pocket_ui::port_perf::SYSTEM => self.open_port_perf_for_card(),
             Out::Emulator => self.this_game_for_card(),
-            Out::Details { boxed } => {
-                self.game_box = boxed;
-                self.save_settings();
+            Out::Details { boxed: true } => {
+                let item = open.item;
+                self.play_sound(pocket_ui::ui_sound::opening(self.medium(item)));
+                pocket_ui::ui_sound::played();
+            }
+            Out::Details { boxed: false } => {}
+            Out::RunsOn => {
+                let (system, name, path) = (open.system.clone(), open.name.clone(), open.path.clone());
+                if !self.open_emu_choice(&system, Some((&name, &path)), super::app_emu_choice::Opener::Shelf) {
+                    pocket_ui::ui_sound::refuse();
+                }
+            }
+            Out::Favourite => {
+                let (system, name, path) = (open.system.clone(), open.name.clone(), open.path.clone());
+                let starred = self.toggle_game_favorite(&system, &name, &path);
+                if let Some(open) = self.card.as_mut() { open.card.data.favorite = starred; }
             }
             // Delete from the card, Hide from the shelf (`app_storage`).
             Out::Hide => self.card_hide(),
@@ -644,8 +657,6 @@ impl App {
                 let saved = self.library.set_note(&path, &note);
                 self.card_saved(saved, if note.is_empty() { "Note removed" } else { "Note saved" });
             }
-            // "Wrong pictures? Look up again" (`app_identify`).
-            Out::LookUpAgain => self.card_look_up_again(),
             // A on a developer, publisher, series or genre: the player's games with it (`app_connections`).
             Out::Connection(i) => self.open_connection(i),
             // The second A of a photo's delete in the open case (`app_album`).
@@ -799,12 +810,10 @@ impl App {
         }
     }
 
-    /// Builds the box front, the cartridge and the big cover of the game the player rests on, so the first X finds them
-    /// made (they cost ~50 ms on a Retro Handheld's UI thread, twice: before and after the cover arrives). Three tries
-    /// per game, after 0.3, 0.7 and 1.2 s without input, with nothing else open; the later ones pick up the cover.
+    /// Build the preview after the selection has rested, then collect its cover.
     pub(crate) fn box_warm_tick(&mut self, now: Instant) -> Option<Instant> {
         const AFTER_MS: [u64; 3] = [300, 700, 1200];
-        let idle = self.game_box && matches!(self.theme, Theme::Shelf | Theme::Cabinet) && self.card.is_none() && self.running.is_none() && self.menu.is_none() && self.switcher.is_none() && self.settings_page.is_none();
+        let idle = self.card.is_none() && self.running.is_none() && self.menu.is_none() && self.switcher.is_none() && self.settings_page.is_none();
         let item = self.items.get(self.sel).copied().filter(|i| idle && matches!(i, Item::Game(..) | Item::Recent(_)));
         let Some(item) = item.filter(|_| self.window.is_some()) else {
             self.box_warm = None;
@@ -823,12 +832,8 @@ impl App {
         let (w, h) = self.screen_size();
         let (w, h) = (w as i32, h as i32);
         self.cabinet_poll();
-        let case_h = pocket_ui::game_box::case_height(w, h, self.medium(item));
-        let (_, _, front) = self.box_front(item, case_h);
-        if let Some(f) = &front {
-            self.box_game(item, f);
-        }
-        self.cover(item, w, h);
+        let case_h = game_card::detail_case_height(w, h, self.medium(item));
+        self.box_front(item, case_h);
         self.box_warm = Some((item, tries + 1));
         AFTER_MS.get(tries as usize + 1).map(|a| self.last_input + std::time::Duration::from_millis(*a))
     }
@@ -915,8 +920,22 @@ impl App {
             let stickers: Vec<_> = moving.iter().flat_map(|m| m.stickers.iter()).map(|(pic, at, pose)| pocket_ui::sticker_press::Moving { pic, at: *at, pose: *pose }).collect();
             let inputs = pocket_ui::game_box::Inputs { medium, kind, look, front: shown, game: game.as_deref(), cover: big.as_deref(), console, back: back.as_deref(), back_zoom: back_zoom.as_deref(), moving: &stickers };
             open.card.paint_box(c, &mut self.text, &inputs, corner);
+            open.card.sheet_targets(&mut self.hits);
             self.paint_card_toast(c);
             return;
+        }
+        if self.card.as_ref().is_some_and(|o| o.card.on_grid()) {
+            self.cabinet_poll();
+            let case_h = game_card::detail_case_height(c.w, c.h, self.medium(item));
+            let (medium, look, front) = self.box_front(item, case_h);
+            let moving = front.as_ref().and_then(|f| self.sticker_moving(medium, f, case_h));
+            if let (Some(open), Some(front)) = (self.card.as_mut(), front) {
+                let shown = moving.as_ref().map_or(&*front, |m| &*m.base);
+                let stickers: Vec<_> = moving.iter().flat_map(|m| m.stickers.iter()).map(|(pic, at, pose)| pocket_ui::sticker_press::Moving { pic, at: *at, pose: *pose }).collect();
+                open.card.paint_details(c, &mut self.text, shown, look.band, &stickers, corner, &mut self.hits);
+                self.paint_card_toast(c);
+                return;
+            }
         }
         if self.card.as_ref().is_some_and(|o| o.card.info.is_some()) {
             // The info page (`game_info`): the cover as large as its room, the console for a game without one.
@@ -935,6 +954,7 @@ impl App {
         let Some(open) = self.card.as_mut() else { return };
         open.card.pictures = pictures;
         open.card.paint(c, &mut self.text, cover.as_ref(), corner);
+        open.card.sheet_targets(&mut self.hits);
         // Curator's rows can be tapped (`app_curator`).
         self.curator_card_hits(c.w);
         self.paint_card_toast(c);
@@ -1034,5 +1054,13 @@ mod pressure_tests {
             std::mem::size_of::<V>()
         }
         assert!(value_size(|app| &app.game_infos) <= std::mem::size_of::<usize>());
+    }
+
+    #[test]
+    fn large_library_memory_release_applies_to_all_small_memory_handhelds() {
+        assert!(super::large_library_on_low_ram(true, false, 20_000), "RK3326 large library");
+        assert!(super::large_library_on_low_ram(false, true, 20_000), "H700 / Brick 1 GB large library");
+        assert!(!super::large_library_on_low_ram(false, true, 19_999), "below threshold stays cached");
+        assert!(!super::large_library_on_low_ram(false, false, 30_000), "2+ GB devices keep full cache");
     }
 }

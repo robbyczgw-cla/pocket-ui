@@ -63,6 +63,8 @@ pub mod eject;
 /// A start that failed: the medium comes back out, the case goes back on the shelf, one friendly sentence (`start_failed`).
 pub mod start_failed;
 pub mod cozy_extras;
+pub mod case_patina;
+pub mod shelf_tabs;
 pub mod insert_rig;
 pub mod insert_scene;
 pub mod playful;
@@ -215,6 +217,9 @@ pub mod slots;
 pub mod state_file;
 // The pause menu: the Disc row of multi-disc games, and Save and Load only where they do something.
 pub mod disc;
+/// Non-destructive 1-click multi-disc `.m3u` organizer (Settings › Help & tools).
+pub mod multidisc;
+pub mod multidisc_page;
 pub mod pause_saves;
 pub mod states;
 /// Continue's freeze guard: a stuck game's Quit keeps the Continue it had (`freeze_guard`).
@@ -465,6 +470,8 @@ pub mod play_history;
 pub mod history_page;
 /// "Your year on pocket-ui": the Year (and Month) in review as cards on a shelf, and its posters (docs/HISTORY.md).
 pub mod year_shelf;
+/// Desk stand and nightstand charging clock when idle on USB-C (`desk_dock`).
+pub mod desk_dock;
 // The day each game first appeared on the shelf, for a later year's review (docs/HISTORY.md "First seen").
 pub mod first_seen;
 pub mod startup;
@@ -486,6 +493,7 @@ pub mod where_was_i;
 /// RetroAchievements: rcheevos (vendor/rcheevos) for pocket-core games, the account, the files pocket-ui reads.
 pub mod achievements;
 pub mod achievements_page;
+pub mod trophy_browser;
 /// Find games fast: the search over the whole library and the letter jump of the lists.
 pub mod search;
 pub mod search_page;

@@ -144,7 +144,7 @@ impl Index {
         }
     }
 
-    /// A name for the Lens as a smart shelf: the picked values in facet order, "GBA · Racing · 5–15 h".
+    /// A name for the Lens as a smart shelf: the picked values in facet order, "GBA · Racing · 5-15 h".
     pub fn suggest_name(&self, lens: &Lens) -> String {
         let mut parts: Vec<String> = Vec::new();
         for facet in Facet::ALL {
@@ -169,7 +169,7 @@ impl Index {
     }
 
     /// A facet's picks as words, in the facet's order: each value's short label, and Length's neighbouring steps
-    /// as one range ("under 5 hours" and "5–15 hours" read "under 15 hours").
+    /// as one range ("under 5 hours" and "5-15 hours" read "under 15 hours").
     fn pick_words(&self, lens: &Lens, facet: Facet) -> Vec<String> {
         let fv = self.facet(facet);
         let mut at: Vec<usize> = lens.keys(facet).iter().filter_map(|k| fv.position(k)).collect();
@@ -347,7 +347,7 @@ pub fn overview(games: u32, filters: usize) -> String {
     }
 }
 
-/// Two or more neighbouring Length steps (endless aside) as one range: "under 15 hours", "5–40 hours", "15+ hours".
+/// Two or more neighbouring Length steps (endless aside) as one range: "under 15 hours", "5-40 hours", "15+ hours".
 /// None for a single step or steps with a gap.
 pub fn length_range(keys: &[&str]) -> Option<String> {
     let mut at: Vec<usize> = keys.iter().filter_map(|k| LENGTH_STEPS.iter().position(|(id, _)| id == k)).collect();
@@ -363,6 +363,6 @@ pub fn length_range(keys: &[&str]) -> Option<String> {
         (0, Some(to)) => format!("under {to} hours"),
         (0, None) => "any length".to_string(),
         (from, None) => format!("{from}+ hours"),
-        (from, Some(to)) => format!("{from}–{to} hours"),
+        (from, Some(to)) => format!("{from}-{to} hours"),
     })
 }

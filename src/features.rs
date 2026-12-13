@@ -18,6 +18,7 @@ use crate::gfx::{mix, Canvas};
 use crate::image::Image;
 use crate::leds;
 use crate::on_start::OnStart;
+use crate::second_screen::LowerMode;
 use crate::pad::Button;
 use crate::palette::*;
 use crate::font_style::FontStyle;
@@ -62,8 +63,16 @@ pub struct Switches {
     pub seasons: u8,
     /// Settings › Look › Cozy extras › Played games on TV (settings.json's `tv_played`): saved spot by default.
     pub tv_played: crate::look_settings::TvPlayed,
-    /// Settings › Screen & sound › Lower screen: Game info (true) or Off (false).
-    pub lower_screen: bool,
+    /// Settings › Screen & sound › Lower screen: Game info, Achievements or Off.
+    pub lower_screen: LowerMode,
+    /// Settings › Look › Cozy extras › Companion (settings.json's `companion`): Cat on a new device, Off hides only the pet.
+    pub companion: crate::room_props::Pet,
+    /// Settings › Look › Theme (settings.json's `colours`).
+    pub colours: crate::palette::Colours,
+    /// The theme when these switches were read: what the Firefly choice's "Keep current" gives back.
+    pub colours_before: crate::palette::Colours,
+    /// Settings › Look › Cozy extras › Desk charge mode: off until the player turns it on.
+    pub desk_charge: bool,
 }
 
 impl Default for Switches {
@@ -87,7 +96,11 @@ impl Default for Switches {
             trophies: false,
             seasons: 0,
             tv_played: crate::look_settings::TvPlayed::default(),
-            lower_screen: true,
+            lower_screen: LowerMode::GameInfo,
+            companion: crate::room_props::Pet::default(),
+            colours: crate::palette::Colours::default(),
+            colours_before: crate::palette::Colours::default(),
+            desk_charge: false,
         }
     }
 }
@@ -112,6 +125,8 @@ pub struct Switch {
 pub struct Values {
     /// The values as the Settings row names them, the device's start value first.
     pub names: &'static [&'static str],
+    /// Index in `names` shown by the static picture, or None when it shows all the choices.
+    pub preview_value: Option<usize>,
     pub get: fn(&Switches) -> usize,
     pub set: fn(&mut Switches, usize),
 }
@@ -363,6 +378,7 @@ pub static FEATURES: &[Feature] = &[
         switch: None,
         values: Some(Values {
             names: &["Normal", "Large"],
+            preview_value: None,
             get: |s| usize::from(s.text_size == TextSize::Large),
             set: |s, i| s.text_size = if i == 1 { TextSize::Large } else { TextSize::Normal },
         }),
@@ -383,6 +399,7 @@ pub static FEATURES: &[Feature] = &[
         switch: None,
         values: Some(Values {
             names: &["Off", "Lights only", "On"],
+            preview_value: Some(2),
             get: |s| s.seasons as usize,
             set: |s, i| s.seasons = i.min(2) as u8,
         }),
@@ -403,9 +420,10 @@ pub static FEATURES: &[Feature] = &[
         since: "0.10.0",
         switch: None,
         values: Some(Values {
-            names: &["Off", "Game info"],
-            get: |s| usize::from(s.lower_screen),
-            set: |s, i| s.lower_screen = i == 1,
+            names: &["Off", "Game info", "Achievements"],
+            preview_value: Some(1),
+            get: |s| match s.lower_screen { LowerMode::Off => 0, LowerMode::GameInfo => 1, LowerMode::Achievements => 2 },
+            set: |s, i| s.lower_screen = [LowerMode::Off, LowerMode::GameInfo, LowerMode::Achievements][i],
         }),
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
@@ -424,6 +442,7 @@ pub static FEATURES: &[Feature] = &[
         switch: None,
         values: Some(Values {
             names: &["Where you left off", "Playing"],
+            preview_value: Some(1),
             get: |s| usize::from(s.tv_played == crate::look_settings::TvPlayed::Playing),
             set: |s, i| {
                 s.tv_played = if i == 1 {
@@ -824,7 +843,7 @@ pub static FEATURES: &[Feature] = &[
         id: "run_ahead",
         title: "Run-ahead",
         plain: "less input delay in older games",
-        line: "Shaves 1–2 frames off input lag on lighter consoles.",
+        line: "Shaves 1-2 frames off input lag on lighter consoles.",
         place: "Pause menu › Options › Speed, rumble, fan",
         guide: "options.md#run-ahead",
         since: "0.1.0",
@@ -1024,7 +1043,7 @@ pub static FEATURES: &[Feature] = &[
         title: "Game Boy Advance runs lighter",
         plain: "Game Boy Advance runs lighter",
         line: "Lighter than mGBA, with the same picture and in-game saves.",
-        place: "Settings › Games › Emulators › Game Boy Advance",
+        place: "Settings › Playing › Emulators › Game Boy Advance",
         guide: "systems.md#armgba",
         since: "0.9.0",
         switch: None,
@@ -1183,6 +1202,182 @@ pub static FEATURES: &[Feature] = &[
         simple: Pick::Keep,
         enthusiast: Pick::Keep,
         preview: pv::frames,
+        todo: None,
+        try_it: None,
+    },
+    // ---- 0.11.0: three choices (the update tour's first two pages), each starting on what is set ----
+    // The room's pet, or none: Off hides only the pet, every other decoration stays (`room_props::Pet::visible`).
+    Feature {
+        id: "companion",
+        title: "Room companion",
+        plain: "a pet on your shelves and desk",
+        line: "Pick a pet for your Firefly shelves and desk, or none at all.",
+        place: "Settings › Look › Cozy extras › Companion",
+        guide: "settings.md#cozy-extras",
+        since: "0.11.0",
+        switch: None,
+        values: Some(Values {
+            names: &["Off", "Cat", "Jack Russell", "Maltese"],
+            preview_value: None,
+            get: |s| crate::room_props::Pet::CHOICES.iter().position(|p| *p == s.companion).unwrap_or(1),
+            set: |s, i| {
+                if let Some(p) = crate::room_props::Pet::CHOICES.get(i) {
+                    s.companion = *p;
+                }
+            },
+        }),
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::companion,
+        todo: None,
+        try_it: None,
+    },
+    // The Firefly theme: Right puts it on, Left gives back the theme the tour started on (`Switches::colours_before`).
+    Feature {
+        id: "firefly",
+        title: "Firefly theme",
+        plain: "a lakeside cabin theme",
+        line: "Cherry wood shelves by a lake full of fireflies, in Retro and Barlow.",
+        place: "Settings › Look › Theme",
+        guide: "theme.md#theme",
+        since: "0.11.0",
+        switch: None,
+        values: Some(Values {
+            names: &["Keep current", "Firefly"],
+            preview_value: Some(1),
+            get: |s| usize::from(s.colours == crate::palette::Colours::Firefly),
+            set: |s, i| {
+                s.colours = if i == 1 {
+                    crate::palette::Colours::Firefly
+                } else if s.colours_before != crate::palette::Colours::Firefly {
+                    s.colours_before
+                } else {
+                    crate::palette::Colours::default()
+                };
+            },
+        }),
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::firefly,
+        todo: None,
+        try_it: None,
+    },
+    // Cozy extras › Desk charge mode as two values, not a switch: the first start's "Choose for yourself" stays as it was.
+    Feature {
+        id: "desk_charge_mode",
+        title: "Desk charge mode",
+        plain: "a calm clock while charging",
+        line: "A calm bedside clock while your handheld charges.",
+        place: "Settings › Look › Cozy extras › Desk charge mode",
+        guide: "settings.md#cozy-extras",
+        since: "0.11.0",
+        switch: None,
+        values: Some(Values {
+            names: &["Off", "On"],
+            preview_value: Some(1),
+            get: |s| usize::from(s.desk_charge),
+            set: |s, i| s.desk_charge = i == 1,
+        }),
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::desk_charge,
+        todo: None,
+        try_it: None,
+    },
+    // ---- 0.11.0: new, nothing to switch (the six lines of "Also new") ----
+    Feature {
+        id: "game_details_011",
+        title: "Game Details & 3D Box",
+        plain: "Game Details & 3D Box",
+        line: "Press X for five clean cards, or SELECT or tap the box to spin it in 3D.",
+        place: "Game card (X)",
+        guide: "library.md#opening-a-card",
+        since: "0.11.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::runs_on,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "art_011",
+        title: "60 pixel-art consoles & 9 new colours",
+        plain: "60 pixel-art consoles & 9 new colours",
+        line: "Unified pixel-art consoles, polished launch animations and nine new colour variants.",
+        place: "X on a console › Left / Right",
+        guide: "settings.md#console-colours",
+        since: "0.11.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::console_credits,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "romm_011",
+        title: "RomM 5.5.2 save sync",
+        plain: "RomM 5.5.2 save sync",
+        line: "Native save channels and conflict-safe snapshots under Saves.",
+        place: "Game card › Saves › Sync saves",
+        guide: "romm.md#your-saves-on-every-pocket",
+        since: "0.11.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::sync,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "lower_table_011",
+        title: "Dual-screen console table",
+        plain: "Dual-screen console table",
+        line: "Every console and handheld now uses its animated rig on the lower screen.",
+        place: "Settings › Screen & sound › Lower screen",
+        guide: "android-mvp.md#two-screens",
+        since: "0.11.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::lower_screen,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "card_achievements_011",
+        title: "Achievements on the game card",
+        plain: "Achievements on the game card",
+        line: "Browse a game's full achievement list under Info, even before playing.",
+        place: "Game card (X) › Info › Achievements",
+        guide: "achievements.md#on-the-game-card-and-the-console-page",
+        since: "0.11.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::achievements,
+        todo: None,
+        try_it: None,
+    },
+    Feature {
+        id: "discs_011",
+        title: "Organize multi-disc games & DS mic",
+        plain: "Organize multi-disc games & DS mic",
+        line: "Group multi-disc games under Help & tools, and hold L3 to blow into the DS mic.",
+        place: "Settings › Help & tools › Organize multi-disc games",
+        guide: "settings-system.md#help--tools",
+        since: "0.11.0",
+        switch: None,
+        values: None,
+        simple: Pick::Keep,
+        enthusiast: Pick::Keep,
+        preview: pv::tools,
         todo: None,
         try_it: None,
     },
@@ -1522,7 +1717,7 @@ pub enum Out {
 
 /// The preview's size: the screen at half its size, so the scaling is one 2 x 2 average per pixel (`half`).
 pub const PREVIEW: (i32, i32) = (620, 540);
-const SCREEN: (u32, u32) = (1240, 1080);
+pub const SCREEN: (u32, u32) = (1240, 1080);
 
 pub struct Cards {
     pub mode: Mode,
@@ -2363,6 +2558,40 @@ pub fn row_back(c: &mut Canvas, (x, y, w, h): (i32, i32, i32, i32), stripe: u32,
 
 #[cfg(test)]
 mod tests {
+    /// 0.10.0 to 0.11.0: on every platform the tour is the companion large, Firefly and Desk charge mode as rows, and the
+    /// six highlights as lines; every choice starts on what is set and nothing is switched by clicking through.
+    #[test]
+    fn the_0_11_update_is_the_companion_two_choices_and_six_lines_on_every_platform() {
+        use crate::update_tour::Page;
+        check_release_has_tour("0.11.0").unwrap();
+        let id = |i: usize| FEATURES[i].id;
+        let at = |name: &str| FEATURES.iter().position(|f| f.id == name).unwrap();
+        let six = ["game_details_011", "art_011", "romm_011", "lower_table_011", "card_achievements_011", "discs_011"];
+        for android in [false, true] {
+            let due: Vec<usize> = available_in(true, false, android)
+                .filter(|(_, f)| newer(f.since, "0.10.0") && !newer(f.since, "0.11.0") && in_this_build(f))
+                .map(|(i, _)| i)
+                .collect();
+            let pages = crate::update_tour::pages(&due);
+            assert_eq!(
+                pages,
+                vec![Page::Big(at("companion")), Page::Pair(vec![at("firefly"), at("desk_charge_mode")]), Page::Also(six.iter().map(|n| at(n)).collect())],
+                "android {android}: {:?}",
+                due.iter().map(|i| id(*i)).collect::<Vec<_>>()
+            );
+        }
+        for f in FEATURES.iter().filter(|f| f.since == "0.11.0") {
+            assert!(f.simple == super::Pick::Keep && f.enthusiast == super::Pick::Keep, "{}: no profile switches it", f.id);
+            assert!(f.switch.is_none(), "{}: not a first-start card", f.id);
+            assert!(f.line.len() <= 120 && !f.line.contains('\u{2014}') && !f.line.contains('\u{2013}'), "{}: {}", f.id, f.line);
+            for text in [f.title, f.line] {
+                assert!(crate::i18n::german().translate(text).is_some(), "no German line: {text}");
+            }
+        }
+        assert_eq!(due_all(Some("0.10.0"), "0.11.0"), due_all(Some("0.10.0"), "0.11.0-rc.1"));
+        // Seen 0.11 already: nothing again.
+        assert!(super::due_all(Some("0.11.0"), "0.11.0").is_empty());
+    }
 
     #[test]
     fn settings_tour_points_to_tabs_on_profiles_with_and_without_linux_services() {

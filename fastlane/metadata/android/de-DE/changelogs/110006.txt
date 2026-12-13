@@ -1,0 +1,5 @@
+• 60 einheitliche Pixel-Art-Konsolen für 70+ Systeme und Top-30-Startanimationen
+• Firefly-Seethema, 11 einheitliche Themen, Cozy Companions und Desk-Lademodus
+• Neues 5-Karten-Spieledetail mit 3D-Hülle und RetroAchievements-Übersicht pro Spiel
+• Eingebautes Sega 32X, TurboGrafx-CD, FDS, SwanStation, PICO-8 und DOS, dazu Vulkan und DSperate 4x
+• Dual-Screen Play on, Bildschirmtausch, sichere Spielstände und RomM 5.5.2 Save-Kanäle

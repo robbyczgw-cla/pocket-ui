@@ -16,7 +16,7 @@ host tests cover:
 | Two panels of the same shape (Anbernic RG DS) | taken as the upper one | built in, below | deck below, on by default |
 | Retroid Dual Screen Add-on on a Mini V2, RP5 or RP6 | the handheld's own panel, below | external USB-C panel, above | no deck yet; when switched on, one-screen games open above (`Place::Above`) |
 | Two built-in panels with the main one below (some Pocket DS firmware) | the 4:3 panel, below | built in, above | as the add-on, on by default |
-| A TV or monitor on USB-C or HDMI | the handheld | external, at no known place | nothing unless switched on; then the deck on the TV (`Place::Beside`) |
+| A TV or monitor on USB-C or HDMI | the handheld | external, at no known place | nothing unless switched on; then the deck on the TV (`Place::Beside`). A 1920x1080 TV on a single-screen Retroid counts as one too when Android measures it larger than a handheld's panel (`second_display::add_on_panel`); Android names the add-on and a TV alike, so a TV whose size Android doesn't report still reads as the add-on |
 | One display (phones, the Mini V2 on its own, TV boxes) | | | nothing is made |
 
 - **Built in** means Android lists the panel as `TYPE_INTERNAL`, or names it "Built-in Screen" when it hides the type, or
@@ -27,6 +27,9 @@ host tests cover:
 - Settings → Screen & sound → **Lower screen** shows only while a second display is there. For a built-in panel it is on
   unless switched off (`second_screen_off`); for an external one it is off unless switched on (`second_screen_external`),
   so a handheld docked to a TV keeps the shelf where it is.
+- **Lower screen Off hides the console deck, not a game's second screen.** A DS, 3DS or GBA DS game in our player still
+  splits onto a built-in second panel (`ds_dual::lower_screen_settings`); on an external panel (Retroid's add-on) the
+  split follows the same switch as the deck, because it is off unless switched on there.
 
 The deck on the main display with the shelf above (the add-on's way round) needs the shelf painted into the second
 display's window; this build doesn't do that yet.
@@ -71,11 +74,36 @@ no longer hear the pad.
 
 - A on a game plays the start on the deck. On Android the game's Activity waits for it (the same hold as the shelf's own
   start, `App::second_screen_hold`), because the game takes both displays.
-- Right before an emulator app's Activity starts, the deck is dismissed (`SecondDisplay.handOff`): a DS or 3DS emulator
+- When the desk shows the console, the Cabinet keeps the TV for game previews and leaves the hardware below.
+  The Shelf keeps the game's cover. Both looks restore the console when the desk goes away.
+- The built-in player reserves the lower display before the insert ends. The launcher keeps its Presentation until
+  the player takes over. On a cold start, the case and the calm desk cover the core's first blank pictures.
+  A visible picture, opening the pause menu or a timeout ends the wait. Later fades belong to the game.
+- Right before an external emulator app's Activity starts, the deck is dismissed: a DS or 3DS emulator
   (melonDS, DraStic, Azahar) then has both displays to itself.
 - `Place::Above`: a one-screen game opens on the upper display (`ActivityOptions.setLaunchDisplayId`) when its Intent
   starts a new task and Android allows the display (`isActivityStartAllowedOnDisplay`). DS and 3DS games always open
-  where Android puts them. pocket-ui's own player joins the view's task and stays on the main display.
+  where Android puts them. Should Android refuse the upper display, a game of our player opens on the main display and
+  the built-in panel above gets the player's black or paused deck (`LaunchTargets::fallback_player_lower`), as with
+  **Lower screen**.
+- **Play on (Top screen / Lower screen):** on dual-screen Android handhelds (such as the Retroid Pocket Duo, AYN Thor
+  and Anbernic RG DS), single-screen consoles and games offer **Play on** (`play_on`, default **Top screen**) under
+  `Options › Picture` in the pause menu, `This game › Picture`, and the console or game `Runs on` page
+  (`Settings › Games › Emulators`). Choosing **Lower screen** launches the game directly onto the lower panel via
+  `ActivityOptions.setLaunchDisplayId` (`second_display::launch_targets`), both for pocket-ui's built-in
+  `PlayerActivity` (in its own task so it gets native display refresh rate, `scaled_layout::set_step`, pause menu,
+  shaders, touch and gamepad focus on the lower panel) and, as a start preference only, for external emulator apps
+  (such as Dolphin, DuckStation, PPSSPP and RetroArch). Before launch, `SecondDisplay.handOff` dismisses the shelf's
+  console deck Presentation so it never overlaps the game. While our player plays below, the upper display
+  (`HandheldActivity`) stays calm pure black and never steals gamepad focus. When the player quits, `PlayerActivity`
+  returns focus to `HandheldActivity` on the main display and the console deck reopens below.
+- **What pocket-ui controls for an external emulator app:** only where Android starts it. The app's own window may move
+  itself, open a second window, or end without telling pocket-ui, so there is no session to follow: the shelf does not
+  stay dark for it, and the shelf on the other panel stays usable while it plays. The dark upper display and the
+  return of focus belong to pocket-ui's own player only. If the lower display is disconnected or Android refuses the launch display,
+  the game falls back safely to the main display. Dual-screen split systems (`nds`, `ndsiware`, `3ds` and GBA running on
+  `gba_ds`) always keep split-screen mode and hide **Play on**; the option is also hidden on single-screen Android
+  devices, TVs and Linux.
 - The view going to the background dismisses the deck; coming back lists the displays again and the deck returns.
 
 ### In our player
@@ -90,10 +118,14 @@ A game in pocket-ui's own player (`PlayerActivity`, the `:player` process) owns 
 | One-screen game (built-in lower panel) | black (OLED pixels off: no light, no wear, no Android launcher) | paused deck: the game in its console, a large Continue card (tap resumes) and the first four save slots with their saved pictures (tap: load a slot that holds a save, save into an empty one) | the calm deck (the game in its console, its name), no controls |
 | DS or GBA DS game (built-in lower panel) | lower screen (DS touch screen at 60 Hz with stylus, or GBA DS map/HUD screen at 60 Hz) | the lower screen dimmed, the deck's controls over it: Continue, the four slots and **Swap screens** (tap swaps the two screens' displays) | the lower screen dimmed, no controls |
 | DS or GBA DS game (panel above, add-on) | upper screen on the add-on; lower screen on handheld (stylus touch on DS only) | upper screen stays on the add-on | upper screen stays on the add-on |
-| Lower screen Off (built-in lower panel) | black (both screens stay on the upper display) | black | black |
+| One-screen game, Lower screen Off (built-in lower panel) | black | black | black |
+| DS, 3DS or GBA DS game, Lower screen Off (built-in panel) | the game's second screen as with Lower screen on (Off hides the console deck only) | as with Lower screen on | as with Lower screen on |
+| One-screen game on the main display, built-in panel above (`Place::Above`, Play on Lower screen) | the panel above black, as a panel below is (`second_display::other_panel_mode`) | paused deck on the panel above | the calm deck |
 
 - **Which display:** `second_display::player_lower` gives our player the paused deck (or black when Lower screen is Off)
-  for a built-in panel below the shelf (`Place::Below`). The view names the display, the mode (`dark` or `deck`) and the
+  for a built-in panel below the shelf (`Place::Below`), and `launch_targets` the same for a built-in panel above when the
+  one-screen game stays on the main display below: one rule (`other_panel_mode`) for the panel without the game in every
+  layout. Where the game opens on the other panel, the shelf's own display stays dark while it plays. The view names the display, the mode (`dark` or `deck`) and the
   picture's file in the launch's extras (`lowerDisplay`, `lowerMode`, `lowerPicture`, set by `SecondDisplay.handOff`).
   For DS games, `PlayerSecond` also listens to `DisplayManager` and asks `ds_dual::second_display` (supporting both
   `Place::Below` and `Place::Above` add-ons, and returning cleanly to one screen on unplug).
@@ -170,7 +202,9 @@ A DS game (DSperate, melonDS DS) or a Game Boy Advance game running on **GBA DS*
   the picture's height and a scissor cuts off the other half, so every Look (including LCD grid and GBA colours) stays
   on the game's pixels. The lower display shows its half as large as it fits, centred, black around it: on the Retroid
   Pocket Duo's 1280x960 panel, DS fills it (5x) and GBA DS fits 1280x853 with 53 px black bands above and below; on the
-  AYN Thor's 1240x1080 panel, DS keeps bands of 75 px above and below. Screen frames are not drawn while split. A frame
+  AYN Thor's 1240x1080 panel, DS keeps bands of 75 px above and below. When a Screen frame is enabled in Options › Picture,
+  the main display draws the console's Top-Lid frame (`bezel::Style::TopLid`) in the borders around the active screen with
+  no centre hinge, matching both live play and the Options › Picture preview. A frame
   that isn't the two screens stacked shows whole above and black below. `Options › Picture` (live preview and 1:1 loupe)
   and `Options › Zoom` use the same `ds_dual::main_screen_geometry` crop, so they always preview the single active screen
   rather than both stacked screens or the seam between them, and update when Swap screens flips displays.

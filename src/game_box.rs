@@ -1,4 +1,4 @@
-//! The game card as a game box (X on a game; SELECT switches to the page and back, and it is kept): the game in a box in the style of its
+//! The game card as a game box (SELECT in Game details): the game in a box in the style of its
 //! system's case, almost the whole screen. The front is the case as it stands on the shelf (`media::front`, the
 //! cover in it), opened: the cartridge, card or disc slides out of it as the box comes up (0.1.4), as large beside
 //! it as it really is (`media::Game::size_beside`); LEFT or RIGHT turns it over. The back is laid
@@ -270,6 +270,8 @@ pub struct BoxView {
     /// The back is up (or turning to it).
     pub back: bool,
     flip_at: Option<Instant>,
+    /// Manual rotation in half turns, with 0 at the front and 1 at the back.
+    angle: Option<f32>,
     /// When the box came up: the game slides out of its case from then (`OPEN`).
     opened_at: Option<Instant>,
     /// Playful animations: the disc beside its case turns from then (the box came up or turned back to its front),
@@ -369,15 +371,27 @@ pub fn game_beside(m: Medium, (case_w, case_h): (i32, i32), game: Option<&Pic>) 
 /// `skip`: the picture's background colour, left out (what is under it stays): a part of the face painted again over what
 /// was drawn after the face (the game beside the case, in front of the case's side).
 #[allow(clippy::too_many_arguments)]
-fn face_columns(c: &mut Canvas, buf: &[u32], w: i32, (rx, ry, rw, rh): (i32, i32, i32, i32), a: (f32, f32), b: (f32, f32), cy: f32, h: f32, dark: u32, skip: Option<u32>) {
+fn face_columns(
+    c: &mut Canvas,
+    buf: &[u32],
+    w: i32,
+    (rx, ry, rw, rh): (i32, i32, i32, i32),
+    a: (f32, f32),
+    b: (f32, f32),
+    cy: f32,
+    h: f32,
+    dark: u32,
+    skip: Option<u32>,
+    glint: Option<(crate::case_patina::Glint, u32)>,
+) {
     let (l, r) = if a.0 <= b.0 { (a, b) } else { (b, a) };
     let flip = a.0 > b.0;
     if r.0 - l.0 < 0.5 || rw <= 0 || rh <= 0 {
         return;
     }
     let (c0, c1) = ((l.0.floor() as i32).max(0), (r.0.ceil() as i32).min(c.w));
-    // Each column once: its rows, the picture's column (None: outside the picture), where its top is and the step down.
-    let cols: Vec<(i32, i32, Option<i32>, f32, f32)> = (c0..c1.max(c0))
+    // Each column once: its rows, the picture's column (None: outside the picture), u across face, top and step down.
+    let cols: Vec<(i32, i32, Option<i32>, f32, f32, f32)> = (c0..c1.max(c0))
         .map(|col| {
             let t = ((col as f32 + 0.5 - l.0) / (r.0 - l.0)).clamp(0.0, 1.0);
             let u = t * r.1 / ((1.0 - t) * l.1 + t * r.1);
@@ -387,11 +401,12 @@ fn face_columns(c: &mut Canvas, buf: &[u32], w: i32, (rx, ry, rw, rh): (i32, i32
             let top = cy - ch / 2.0;
             let sx = (rx + (u * rw as f32) as i32).clamp(rx, rx + rw - 1);
             let (r0, r1) = ((top.floor() as i32).max(0), ((top + ch).ceil() as i32).min(c.h));
-            (r0, r1, (0..w).contains(&sx).then_some(sx), top, rh as f32 / ch.max(1.0))
+            (r0, r1, (0..w).contains(&sx).then_some(sx), u, top, rh as f32 / ch.max(1.0))
         })
         .collect();
+    let inv_rh = 1.0 / rh.max(1) as f32;
     let paint = |col: i32, row: i32, bg: u32| {
-        let (r0, r1, sx, top, step) = cols[(col - c0) as usize];
+        let (r0, r1, sx, u, top, step) = cols[(col - c0) as usize];
         let Some(sx) = sx.filter(|_| row >= r0 && row < r1) else { return bg };
         let sy = (ry + ((row as f32 + 0.5 - top) * step) as i32).clamp(ry, ry + rh - 1);
         if sy < 0 || sy * w + sx >= buf.len() as i32 {
@@ -401,7 +416,14 @@ fn face_columns(c: &mut Canvas, buf: &[u32], w: i32, (rx, ry, rw, rh): (i32, i32
         if skip == Some(p) {
             return bg;
         }
-        mix(p, 0x000000, dark)
+        let mut out = mix(p, 0x000000, dark);
+        if let Some((g, bg_void)) = glint {
+            if p != bg_void {
+                let v = ((sy - ry) as f32 * inv_rh).clamp(0.0, 1.0);
+                out = crate::case_patina::apply_glint_px(out, g, u, v);
+            }
+        }
+        out
     };
     let (lo, hi) = cols.iter().filter(|k| k.2.is_some()).fold((i32::MAX, i32::MIN), |(lo, hi), k| (lo.min(k.0), hi.max(k.1)));
     if lo >= hi {
@@ -423,6 +445,33 @@ fn face_columns(c: &mut Canvas, buf: &[u32], w: i32, (rx, ry, rw, rh): (i32, i32
             }
         }
     }
+}
+
+/// The same perspective as the full turn, with the case closed. Ease out to a
+/// three-quarter view. The nearest edge stays within the label at every angle.
+pub(crate) fn paint_preview(c: &mut Canvas, front: &Pic, area: crate::touch::Area, edge: u32, t: f32, moving: &[crate::sticker_press::Moving<'_>]) {
+    let cx = (area.x + area.w / 2) as f32;
+    let cy = (area.y + area.h / 2) as f32;
+    let (sin, cos) = (0.32 + 0.62 * (1.0 - t).powi(3)).sin_cos();
+    let half = front.w as f32 * 0.5;
+    let focal = 3.2 * front.w.max(front.h) as f32;
+    let project = |x: f32, z: f32| {
+        let k = focal / (focal - x * sin + z * cos);
+        (cx + (x * cos + z * sin) * k, k)
+    };
+    let a = project(-half, 0.0);
+    let b = project(half, 0.0);
+    let side = project(half, front.h as f32 * 0.16);
+    let tall = front.h as f32 / b.1;
+    edge_columns(c, b, side, cy, tall, mix(edge, 0, 86));
+    // Composite the rounded transparent corners against the label before projecting.
+    let paper = pal().label;
+    let mut pixels: Vec<_> = front.px.iter().map(|&px| mix(paper, px, px >> 24)).collect();
+    if !moving.is_empty() {
+        let mut face = Canvas::new(&mut pixels, front.w as u32, front.h as u32);
+        for sticker in moving { sticker.paint(&mut face, (0, 0), (0, front.h)); }
+    }
+    face_columns(c, &pixels, front.w, (0, 0, front.w, front.h), a, b, cy, tall, 0, None, None);
 }
 
 /// The box's edge (its spine side) from screen edge `a` to `b`, each (x, size factor), in `color`.
@@ -503,7 +552,22 @@ impl BoxView {
         }
     }
 
-    /// LEFT or RIGHT: turns the box over (from wherever a turn has got to).
+    /// Turn by a fraction of a half turn and hold the new angle.
+    pub fn rotate(&mut self, delta: f32) {
+        let start = self.angle.unwrap_or(if self.back { 1.0 } else { 0.0 });
+        let angle = (start + delta).rem_euclid(2.0);
+        self.angle = Some(angle);
+        self.back = (0.5..1.5).contains(&angle);
+        self.link = None;
+        self.flip_at = None;
+        self.opened_at = None;
+    }
+
+    pub fn settle_rotation(&mut self) {
+        if self.angle.take().is_some() { self.turn_face = None; }
+    }
+
+    /// LEFT or RIGHT: turn the box over.
     pub fn flip(&mut self) {
         let now = crate::frame_clock::now();
         let dur = crate::motion::span(crate::motion::Kind::Move, FLIP);
@@ -693,7 +757,12 @@ impl BoxView {
     fn paint_box(&mut self, c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[CardPicture], inp: &Inputs) {
         let now = crate::frame_clock::now();
         let dur = crate::motion::span(crate::motion::Kind::Move, FLIP);
+        let toward_back = self.angle.map_or(self.back, |a| a < 1.0);
         let t = match self.flip_at {
+            _ if self.angle.is_some() => {
+                let fraction = self.angle.unwrap().fract();
+                if !(0.001..0.999).contains(&fraction) { 1.0 } else { fraction }
+            }
             Some(at) if !dur.is_zero() && now.duration_since(at) < dur => now.duration_since(at).as_secs_f32() / dur.as_secs_f32(),
             _ => {
                 self.flip_at = None;
@@ -711,7 +780,7 @@ impl BoxView {
             return;
         }
         // Turning: the face going away narrows to its edge, the other comes round from it.
-        let showing_back = if t < 0.5 { !self.back } else { self.back };
+        let showing_back = if t < 0.5 { !toward_back } else { toward_back };
         let (w, h) = (c.w, c.h);
         let mut scratch = std::mem::take(&mut self.scratch);
         // The face is painted off screen once for each half of a turn: it doesn't change while it turns (a whole frame
@@ -729,7 +798,7 @@ impl BoxView {
             }
         };
         let (fw0, bw0) = widths(w, h, self.front_w(inp, h));
-        let (from_w, to_w) = if self.back { (fw0, bw0) } else { (bw0, fw0) };
+        let (from_w, to_w) = if toward_back { (fw0, bw0) } else { (bw0, fw0) };
         let along = from_w as f32 + (to_w - from_w) as f32 * t;
         // The box turns about its upright axis in perspective (as a case on the shelf turns, `draw_turning`): the face
         // going away recedes, its near edge taller than its far one, and the box's edge comes round between the two faces
@@ -774,17 +843,24 @@ impl BoxView {
         crate::shares::mark("box-room", rx, ry, rw, rh);
         crate::shares::mark("box-turn", rx, (cy - tall * near / 2.0).floor() as i32, rw, (tall * near).ceil() as i32);
         let dark = ((1.0 - cos.abs()) * 120.0) as u32;
-        face_columns(c, &scratch, w, (rx, ry, rw, rh), a, b, cy, tall, dark, None);
+        let glint = if !showing_back {
+            let angle_t = if t < 0.5 { t * 2.0 } else { (t - 0.5) * 2.0 };
+            let gold_foil = d.favorite || d.status == Status::Completed;
+            crate::case_patina::tilt_glint(inp.medium, self.sealed.is_some(), angle_t, gold_foil).map(|g| (g, pal().void))
+        } else {
+            None
+        };
+        face_columns(c, &scratch, w, (rx, ry, rw, rh), a, b, cy, tall, dark, None, glint);
         // As tall as the case (the back stands the room's height), from the face it leaves to the face it comes to.
         let case_h = inp.front.map_or(rh, |f| f.h.min(rh)) as f32;
-        let (h_from, h_to) = if self.back { (case_h, rh as f32) } else { (rh as f32, case_h) };
+        let (h_from, h_to) = if toward_back { (case_h, rh as f32) } else { (rh as f32, case_h) };
         let edge_h = (h_from + (h_to - h_from) * t) * tall / rh.max(1) as f32;
         if e1.0 - e0.0 >= 0.5 {
             edge_columns(c, e0, e1, cy, edge_h, mix(inp.look.band, 0x000000, ((1.0 - sin) * 110.0) as u32 + 30));
             if front_away && case_part < 1.0 {
                 // The game out beside the case is nearer than the case's side: painted again over it, its part of the face.
                 let cut = (rw as f32 * case_part).round() as i32;
-                face_columns(c, &scratch, w, (rx + cut, ry, rw - cut, rh), e0, b, cy, tall, dark, Some(pal().void));
+                face_columns(c, &scratch, w, (rx + cut, ry, rw - cut, rh), e0, b, cy, tall, dark, Some(pal().void), None);
             }
         }
         self.scratch = scratch;
@@ -1797,6 +1873,38 @@ mod tests {
     }
 
     #[test]
+    fn game_card_manual_rotation_holds_the_angle_and_keeps_back_navigation() {
+        use crate::game_card::{Card, Out};
+        use crate::pad::Button;
+        let mut text = Text::builtin();
+        let mut card = Card::new(CardData { title: "Lunar".into(), ..Default::default() });
+        card.show_details();
+        card.press(Button::Select);
+        let medium = Medium::Gb;
+        let front = Pic::new(340, 360, 0xffff00ff);
+        let inp = Inputs { medium, kind: medium.game(), look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x202020, tape: false },
+            front: Some(&front), game: None, cover: None, console: None, back: None, back_zoom: None, moving: &[] };
+        let mut paint = |card: &mut Card| {
+            let mut px = vec![pal().void; 1280 * 960];
+            card.paint_box(&mut Canvas::new(&mut px, 1280, 960), &mut text, &inp, None);
+            px
+        };
+        card.press(Button::L2);
+        let tilt = paint(&mut card);
+        assert!(paint(&mut card) == tilt);
+        card.press(Button::L2);
+        assert!(paint(&mut card) != tilt);
+        for _ in 0..10 { card.press(Button::L2); }
+        assert!(card.boxed.as_ref().unwrap().back);
+        let back = paint(&mut card);
+        card.boxed.as_mut().unwrap().rotate(-1.0);
+        assert!(paint(&mut card) != back);
+        card.press(Button::South);
+        assert!(card.on_grid());
+        assert_eq!(card.press(Button::South), Out::Back);
+    }
+
+    #[test]
     fn turning_over_and_back_ends_where_it_started() {
         let mut b = BoxView::new();
         assert!(!b.back);
@@ -1931,7 +2039,7 @@ mod tests {
             let bg: Vec<u32> = (0..(w * h) as u32).map(|i| i * 7 & 0xffffff).collect();
             let (mut want, mut got) = (bg.clone(), bg.clone());
             old_face(&mut Canvas::new(&mut want, w as u32, h as u32), a, b, 110.0, hh, dark);
-            face_columns(&mut Canvas::new(&mut got, w as u32, h as u32), &picture, w, (40, 20, 200, 180), a, b, 110.0, hh, dark, None);
+            face_columns(&mut Canvas::new(&mut got, w as u32, h as u32), &picture, w, (40, 20, 200, 180), a, b, 110.0, hh, dark, None, None);
             assert!(got == want, "face {a:?} {b:?}");
             let (l, r) = if a.0 <= b.0 { (a, b) } else { (b, a) };
             old_edge(&mut Canvas::new(&mut want, w as u32, h as u32), l, r, 110.0, hh, 0x123456);

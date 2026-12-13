@@ -4,7 +4,7 @@
 
 ## Console fact sheets
 
-`assets/data/consoles.json` holds one verified fact sheet per system (51 of them: 39 consoles, plus on 2026-11-03 the Amiga, C64, ZX Spectrum, Atari 5200, Atari 8-bit family, PS3, PS Vita and Wii U, and four that are no console: PICO-8 and TIC-80, `kind` "fantasy", ScummVM and MS-DOS (the `pc` folder), `kind` "software", released "WW" for worldwide), compiled into the binary by
+`assets/data/consoles.json` holds one verified fact sheet per system (52 of them: 39 consoles, plus the Amiga, C64, ZX Spectrum, NEC PC-98, Atari 5200, Atari 8-bit family, PS3, PS Vita and Wii U, and four that are no console: PICO-8 and TIC-80, `kind` "fantasy", ScummVM and MS-DOS (the `pc` folder), `kind` "software", released "WW" for worldwide), compiled into the binary by
 `src/consoles.rs` and looked up by ROCKNIX system id; ids that are the same console (`genesis`, `famicom`, `sfc`,
 `tg16`, the `*h` hack folders, `wiiware`) are mapped in `consoles::ALIASES`. `megacd` is the Sega CD's other folder. Systems without a sheet (the PC Engine CD, which has no
 article or Wikidata facts of its own, the black-and-white Neo Geo Pocket) and later models with other

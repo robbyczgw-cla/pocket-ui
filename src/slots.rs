@@ -84,6 +84,7 @@ pub fn for_core_path_check(base: &Path, core: &str) -> PathBuf {
 
 fn for_core(base: PathBuf, system: &str, core: &str) -> PathBuf {
     if system=="nds" { return crate::ds::state_base(&base,core); }
+    if system=="psx" { return crate::frozen_phone::swanstation_state_base(&base, core); }
     #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
     if crate::armgba::is_system(system) { return crate::armgba::state_base(&base, core); }
     base

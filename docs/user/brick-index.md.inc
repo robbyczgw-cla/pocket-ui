@@ -25,6 +25,16 @@ Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Viet
 - **The Brick's keys:** MENU opens the pause menu in a game and the quick settings on the shelf; F1 and F2 are quick save and
   quick load unless you choose otherwise (Settings → Controls → **Lights & buttons**, with the lights and, on the Brick, the mute slider).
 
+## After an update
+
+If a new version cannot start, the Brick goes back to the previous version automatically. Your games and saves stay on
+the card. You can check for another version in Settings → System → **Updates**.
+
+## Last restart code
+
+After an unexpected restart, open Settings → Help & tools → **Last restart**. Press A to see what happened.
+Include the six-character code when you report the problem. It tells us the cause, version and day of the restart.
+
 ## Pages
 
 1. [Quick manual](quick-manual.md): games, buttons, saving, box art and updates in two minutes; [Games without Wi-Fi](copy-games.md); [Game check](game-check.md): will your games start?; [games from your phone](phone-upload.md) over the same Wi-Fi; [games from your RomM server](romm.md), downloaded at their first start; [Kids mode](kids-mode.md): a big simple shelf for a child.

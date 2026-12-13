@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::case_knows::{self, Memory, Progress, Release};
 use crate::case_knows_art::{self, Art, Places};
@@ -311,35 +311,77 @@ impl Reading {
 /// One game asked about: (system id, ROM).
 pub type Ask = (String, PathBuf);
 
+#[derive(Default)]
+struct ReaderQueue {
+    waiting: Vec<Ask>,
+    closed: bool,
+    #[cfg(test)]
+    pause_waits: usize,
+}
+
 /// The thread, started at the first request.
 pub struct Reader {
-    tx: mpsc::Sender<Ask>,
+    queue: Arc<(Mutex<ReaderQueue>, Condvar)>,
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.queue;
+        if let Ok(mut q) = lock.lock() {
+            q.closed = true;
+            cv.notify_all();
+        }
+    }
 }
 
 impl Reader {
     /// `done` runs on the thread for every answer. Requests made while a game runs wait until it is over.
     pub fn start(data_dir: PathBuf, done: impl Fn(Ask, Option<Progress>, Option<Art>) + Send + 'static) -> Reader {
-        let (tx, rx) = mpsc::channel::<Ask>();
+        let queue: Arc<(Mutex<ReaderQueue>, Condvar)> = Arc::default();
+        let worker = queue.clone();
         let _ = std::thread::Builder::new().name("case-knows".into()).spawn(move || {
             #[cfg(target_os = "linux")]
             crate::web::lower_priority();
+            let _unpause = crate::background_io::on_unpause({
+                let worker = worker.clone();
+                move || {
+                    let (lock, cv) = &*worker;
+                    let _g = lock.lock();
+                    cv.notify_all();
+                }
+            });
             let mut reading: Option<Reading> = None;
-            let mut waiting: Vec<Ask> = Vec::new();
             loop {
-                if waiting.is_empty() {
-                    if !crate::background_io::paused() {
-                        if let Some(r) = &mut reading { r.keep(); }
+                let ask = {
+                    let (lock, cv) = &*worker;
+                    let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    loop {
+                        if q.closed {
+                            return;
+                        }
+                        if crate::background_io::paused() {
+                            #[cfg(test)]
+                            {
+                                q.pause_waits += 1;
+                            }
+                            q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                            continue;
+                        }
+                        if let Some(ask) = q.waiting.pop() {
+                            break ask;
+                        }
+                        drop(q);
+                        if !crate::background_io::paused() {
+                            if let Some(r) = &mut reading {
+                                r.keep();
+                            }
+                        }
+                        q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        if !q.closed && q.waiting.is_empty() {
+                            q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                        }
                     }
-                    let Ok(ask) = rx.recv() else { break };
-                    waiting.push(ask);
-                }
-                for ask in rx.try_iter() {
-                    waiting.retain(|old| old != &ask);
-                    waiting.push(ask);
-                }
-                // The newest question first. A cancelled decode stays queued, without sending a
-                // missing picture or save to the UI.
-                let ask = waiting.pop().unwrap();
+                };
                 if reading.is_none() {
                     reading = crate::background_io::job(|| Reading::new(&data_dir));
                 }
@@ -351,16 +393,22 @@ impl Reader {
                 if let Some((progress, art)) = answer {
                     done(ask, progress, art);
                 } else {
-                    waiting.insert(0, ask);
-                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    let (lock, _) = &*worker;
+                    let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    q.waiting.insert(0, ask);
                 }
             }
         });
-        Reader { tx }
+        Reader { queue }
     }
 
     pub fn request(&self, system: &str, rom: &Path) {
-        let _ = self.tx.send((system.to_string(), rom.to_path_buf()));
+        let ask = (system.to_string(), rom.to_path_buf());
+        let (lock, cv) = &*self.queue;
+        let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+        q.waiting.retain(|old| old != &ask);
+        q.waiting.push(ask);
+        cv.notify_one();
     }
 }
 
@@ -408,6 +456,7 @@ pub fn lines(text: &mut crate::text::Text, face: crate::text::Face, px: u32, lin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
     use crate::case_knows::tests as saves;
     use crate::case_knows::Kind;
 
@@ -633,5 +682,38 @@ mod tests {
             let parts = p.parts();
             assert_eq!(parts.iter().map(|s| pt.translate(s).map_or(s.clone(), |x| x.into_owned())).collect::<Vec<_>>().join(" · "), pt_line);
         }
+    }
+
+    #[test]
+    fn paused_case_knows_reader_parks_without_polling_and_wakes_on_unpause() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let _lock = crate::covers::READER_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        struct ClearGame;
+        impl Drop for ClearGame {
+            fn drop(&mut self) { crate::covers::set_game_on(false); }
+        }
+        let _clear = ClearGame;
+        crate::covers::set_game_on(true);
+
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let reader = Reader::start(dir.path().to_path_buf(), move |ask, _, _| {
+            let _ = tx.send(ask);
+        });
+        let rom = dir.path().join("missing.gba");
+        reader.request("gba", &rom);
+
+        assert!(matches!(rx.recv_timeout(Duration::from_millis(380)), Err(mpsc::RecvTimeoutError::Timeout)));
+        let waits = reader.queue.0.lock().unwrap().pause_waits;
+        assert!(
+            waits <= 2,
+            "case-knows reader should park on condvar instead of sleeping every 150 ms (saw {waits} pause waits)"
+        );
+
+        crate::covers::set_game_on(false);
+        let got = rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).expect("woke on unpause");
+        assert_eq!(got, ("gba".to_string(), rom));
     }
 }

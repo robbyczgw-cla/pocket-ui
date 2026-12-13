@@ -153,6 +153,13 @@ impl TvState {
     }
 
     fn select(&mut self, want: Want, data_dir: &Path, inline: bool, now: Instant) {
+        // A new desk can arrive mid-crossfade. Drop both layers before waiting
+        // for the worker so the old hardware cannot linger behind the glass.
+        if self.shown.as_ref().is_some_and(|(old, _)| old.console_fallback != want.console_fallback) {
+            self.shown = None;
+            self.prev = None;
+            self.since = None;
+        }
         if self.rest.as_ref().is_none_or(|(w, _)| !same_game(w, &want)) {
             self.showcase_stop();
             self.rest = Some((want.clone(), now));
@@ -415,6 +422,31 @@ fn console_beside(system: &str) -> Option<&'static pocket_ui::system_art::Sprite
 }
 
 impl App {
+    /// A handheld's display picture for the console deck below (`app_console_deck`), made by the TV's thread and kept
+    /// with its screens: Some(Some) ready, Some(None) the game has no picture, None not made yet (asked now; the thread's
+    /// wake-up paints the deck again). `now` makes it here instead, for a picture painted once (a snapshot, the paused
+    /// deck our player shows).
+    pub(crate) fn deck_screen(&mut self, want: &Want, now: bool) -> Option<Option<Rc<Pic>>> {
+        let data_dir = self.data_dir.clone();
+        let tv = &mut self.cabinet.tv;
+        // The same wake-up as the TV's, set before the loader is made: the loader keeps the one it was made with.
+        if tv.wake.is_none() {
+            let proxy = self.proxy.clone();
+            tv.wake = Some(std::sync::Arc::new(move || {
+                let _ = proxy.send_event(super::UserEvent::CabinetArt);
+            }));
+        }
+        let loader = tv.loader.get_or_insert_with(|| match tv.wake.clone() {
+            Some(wake) => Loader::with_wake(&data_dir, wake),
+            None => Loader::new(&data_dir),
+        });
+        loader.poll();
+        if now && loader.get(want).is_none() {
+            loader.settle(want);
+        }
+        loader.get(want)
+    }
+
     /// The TV for the selected entry (`system`, `rom`: empty for what is not a game; `cover` its box art), standing on
     /// the top board whose top is at `board_y`; `room` the showcase's height. Sets `left` for `paint_out`.
     #[allow(clippy::too_many_arguments)]
@@ -467,7 +499,9 @@ impl App {
         // The TV's place: its size at this scale, at the board's right end. A handheld game's handheld stands in it.
         let t = cabinet_tv::template();
         let (pw, ph) = (((t.body.w as f32 * f).round() as i32).max(1), ((t.body.h as f32 * f).round() as i32).max(1));
-        let hand = cabinet_tv::handheld(system);
+        // Keep the game preview on the TV while its hardware stands on the lower desk.
+        let on_desk = self.deck_shows_console();
+        let hand = cabinet_tv::handheld(system).filter(|_| !on_desk);
         let px = c.w - super::app_cabinet::CAB_X - art::WALL - GAP - pw;
         // The console's place beside the TV: the same on every shelf, so the cases out of the shelf keep clear of it
         // there too (a handheld's shelf leaves it empty); left out where the widest case would no longer have its room.
@@ -514,14 +548,14 @@ impl App {
         }
         let (_, _, gw, gh) = body.glass;
         let played_mode = pocket_ui::look_settings::tv_played();
-        let want = Want { system: system.to_string(), rom: rom.to_path_buf(), cover, w: gw, h: gh, lcd, quad: body.quad, played: played_mode };
+        let want = Want { system: system.to_string(), rom: rom.to_path_buf(), cover, w: gw, h: gh, lcd, console_fallback: !on_desk && !lcd, quad: body.quad, played: played_mode };
         let inline = self.cabinet.inline;
         let data_dir = self.data_dir.clone();
         let allow_showcase = showcase_allowed_for(self.play_evidence(rom).ever_played(), played_mode);
         // After dark: the TV's warm light on the board, the shelves and their cases round it (`tv_glow`), under the TV.
         let glow = self.cabinet.room.tv_dark * if pocket_ui::palette::pal().is_light() { 0.5 } else { 1.0 };
         // The console beside the TV, or the handheld in its place, while the Cozy scene has it in front: dark and out.
-        let shows = self.console_beside_shows(now);
+        let shows = if on_desk { 0.0 } else { self.console_beside_shows(now) };
         let tv = &mut self.cabinet.tv;
         if tv.wake.is_none() {
             let proxy = self.proxy.clone();
@@ -769,7 +803,7 @@ impl App {
         let full = FULL_REDRAW.swap(false, std::sync::atomic::Ordering::Relaxed);
         let tv = TV_REDRAW.swap(false, std::sync::atomic::Ordering::Relaxed);
         let t = &self.cabinet.tv;
-        tv && !full && t.at.is_some() && t.body.is_some() && t.live.as_ref().is_some_and(|l| t.rest.as_ref().is_some_and(|(w, _)| same_game(w, &l.want)))
+        tv && !full && self.pending_launch.is_none() && t.at.is_some() && t.body.is_some() && t.live.as_ref().is_some_and(|l| t.rest.as_ref().is_some_and(|(w, _)| same_game(w, &l.want)))
     }
 
     /// The TV alone over the last whole frame: its newest screen, where it stood.
@@ -1030,7 +1064,6 @@ impl App {
         let Some((_, _, px)) = g.kept.as_ref().filter(|(w, h, px)| (*w, *h) == (c.w, c.h) && px.len() == c.pixels().len()) else { return false };
         c.pixels_mut().copy_from_slice(px);
         self.paint_grow_over(c, now);
-        self.paint_loading(c);
         true
     }
 
@@ -1361,7 +1394,7 @@ mod tests {
         std::fs::create_dir_all(&cores).unwrap();
         std::fs::write(cores.join("gambatte_libretro.so"), b"x").unwrap();
         std::env::set_var("POCKETUI_CORES", &cores);
-        let want = Want { system: "gb".into(), rom: dir.path().join("Never Played.gb"), cover: None, w: 90, h: 70, lcd: false, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
+        let want = Want { system: "gb".into(), rom: dir.path().join("Never Played.gb"), cover: None, w: 90, h: 70, lcd: false, console_fallback: true, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
         assert!(pocket_ui::showcase::core_for("gb", &want.rom).is_some(), "the test has a core to start");
         let rested = Instant::now();
         let later = rested + pocket_ui::showcase::DWELL + std::time::Duration::from_millis(100);
@@ -1386,7 +1419,7 @@ mod tests {
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
     fn timing_replacing_a_picture_at_the_same_path_refreshes_the_selected_tv() {
         let dir = tempfile::tempdir().unwrap();
-        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
+        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, console_fallback: true, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
         write_snap(dir.path(), &want, [230, 10, 10]);
         let mut tv = TvState::default();
         tv.select(want.clone(), dir.path(), true, Instant::now());
@@ -1414,7 +1447,7 @@ mod tests {
     #[ignore = "timing tier: scripts/test-timing.sh (serial)"]
     fn timing_a_hidden_tv_finishes_waiting_and_has_its_picture_when_the_cabinet_returns() {
         let dir = tempfile::tempdir().unwrap();
-        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
+        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, console_fallback: true, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
         write_snap(dir.path(), &want, [20, 210, 20]);
         let mut tv = TvState::default();
         tv.select(want.clone(), dir.path(), false, Instant::now());
@@ -1444,7 +1477,7 @@ mod tests {
         // 13.11.2026 on the H700: the cover arrived 18 s into the run, the game's Want changed with it, and the TV
         // started the game over after another rest.
         let dir = tempfile::tempdir().unwrap();
-        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
+        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, console_fallback: true, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
         let mut tv = TvState::default();
         let t0 = Instant::now();
         tv.select(want.clone(), dir.path(), true, t0);
@@ -1577,7 +1610,7 @@ mod tests {
     fn tv_with_wake_callback_stays_idle_while_loading_and_wakes_on_completion() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let dir = tempfile::tempdir().unwrap();
-        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
+        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, console_fallback: true, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
         write_snap(dir.path(), &want, [20, 210, 20]);
         let wakes = std::sync::Arc::new(AtomicUsize::new(0));
         let w2 = wakes.clone();

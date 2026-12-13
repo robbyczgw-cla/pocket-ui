@@ -91,6 +91,7 @@ OpenGL
 Wikipedia
 Wikidata
 Internet Archive
+IPSJ Computer Museum
 re:^Wikipedia · 
 re:^Little 
 re:^Big 
@@ -126,6 +127,7 @@ Dolphin
 PPSSPP
 Flycast
 DuckStation
+SwanStation
 melonDS
 Mupen64Plus
 re:^mGBA
@@ -183,6 +185,7 @@ PS2
 PSP
 DS
 N64
+DOS
 
 # Made-up data of the snapshots: controllers, networks, PCs, devices, accounts, sync IDs, demo achievements
 8BitDo Ultimate 2C Wireless
@@ -224,6 +227,26 @@ Reach a year without pollution warnings.
 Metropolis
 Grow the city to 10,000 people.
 First street
+# Made-up data of the per-game trophy browser snapshots (src/trophy_browser.rs: demo_game_set)
+Chrono Lantern
+Forest Temple Explorer
+Defeat the guardian of the ancient forest temple without using a health potion.
+Skyward Dash
+Cross the broken canyon bridge in under 45 seconds during the storm chapter.
+Master Collector
+Find all 24 golden medallions hidden across the four overworld regions.
+No-Hit Duel
+Win the clocktower boss battle without taking any damage at all.
+Secret Library
+Unlock the hidden archive behind the observatory bookshelf.
+First Lantern
+Light your first beacon at the village crossroads.
+Bridge Builder
+Repair the eastern river crossing before nightfall.
+Market Regular
+Trade three rare relics with the travelling merchant.
+Harbour Arrival
+Sail safely into Port Cobalt and speak with the lighthouse keeper.
 Build your first road.
 Open for business
 Zone a commercial area.
@@ -447,6 +470,7 @@ An
 NAOMI
 Atomiswave
 PC Engine CD
+Sega 32X
 
 # src/perf_fan.rs: Names
 Little
@@ -586,6 +610,7 @@ Atari Lynx
 re:^\d\.\d\.\d\.\d:\d/
 re:^\d %$
 Advance Wars.gba
+The Legend of Zelda - Phantom Hourglass (Europe) (En,Fr,De,Es,It).nds
 Chrono Trigger.sfc
 Super Metroid.sfc
 Super Metroid.srm
@@ -671,6 +696,7 @@ SUPA
 SG1000
 SEGACD
 PCECD
+TG16CD
 LYNX
 COLECO
 FBNEO
@@ -856,5 +882,10 @@ GAME BOY ADVANCE
 Game Boy Pocket
 PLAYSTATION PORTABLE
 GAME GEAR
-# Android shortcut button chord (src/app_shortcuts.rs, drawn untranslated in a key pill)
+# Android shortcut button chords (src/app_shortcuts.rs, android/player/src/play_cards.rs, drawn untranslated in key pills)
 START + Vol
+re:^BACK \+
+
+# System names and short tags (src/document_library.rs, src/layouts.rs)
+Sega 32X
+TG16CD

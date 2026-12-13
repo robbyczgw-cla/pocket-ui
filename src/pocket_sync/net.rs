@@ -325,11 +325,30 @@ impl Store {
         Some(out)
     }
 
+    /// The CRC cache of the game files (`crc-cache.json`), for a batch of saves to share (`keep_crcs` after).
+    fn crcs(&self) -> CrcCache {
+        CrcCache::load(&self.dir.join("crc-cache.json"))
+    }
+
+    /// Reconcile overlapping index, PUT and pull snapshots under one lock. A stale
+    /// snapshot cannot reintroduce a replaced game because pruning checks the live path.
+    fn keep_crcs(&self, crcs: &CrcCache) {
+        let path = self.dir.join("crc-cache.json");
+        let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true)
+            .open(self.dir.join("crc-cache.lock")) else { return };
+        if lock.lock().is_err() { return; }
+        let current = CrcCache::load(&path);
+        let mut merged = current.clone();
+        merged.0.extend(crcs.0.clone());
+        merged.prune();
+        if merged != current {
+            let _ = merged.save(&path);
+        }
+    }
+
     /// This Pocket's index, its record brought up to date (`pocket_sync::index`). Empty when the record is newer.
     pub fn index(&self) -> Vec<Entry> {
-        let crc_path = self.dir.join("crc-cache.json");
-        let mut crcs = CrcCache::load(&crc_path);
-        let before = crcs.clone();
+        let mut crcs = self.crcs();
         let out = self
             .versions(|v| {
                 if self.sync_blocked() {
@@ -340,9 +359,7 @@ impl Store {
                 out
             })
             .unwrap_or_default();
-        if crcs != before {
-            let _ = crcs.save(&crc_path);
-        }
+        self.keep_crcs(&crcs);
         out
     }
 
@@ -1023,7 +1040,10 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
         ("PUT", "/file") => {
             let (Some(rel), Some(e)) = (query(target, "rel"), entry_of(target, body)) else { return (400, vec![], vec![]) };
             let expect = query(target, "expect").unwrap_or_default();
-            match store.versions(|v| put_one(store, v, &e, &rel, &expect, body)) {
+            let mut crcs = store.crcs();
+            let res = store.versions(|v| put_one(store, v, &mut crcs, &e, &rel, &expect, body));
+            store.keep_crcs(&crcs);
+            match res {
                 Some(Ok((rel, closed))) => {
                     if closed {
                         store.clear_copies(&rel);
@@ -1039,6 +1059,8 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
         ("POST", "/put-many") => {
             let Some((head, parts)) = unbundle(body) else { return (400, vec![], vec![]) };
             let files = head["files"].as_array().cloned().unwrap_or_default();
+            // One CRC cache for the whole bundle: each game file is read once, not once per save placed beside it.
+            let mut crcs = store.crcs();
             let res = store.versions(|v| {
                 files
                     .iter()
@@ -1046,10 +1068,11 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
                     .map(|(f, bytes)| {
                         let (Some(rel), Some(t)) = (f["rel"].as_str(), f["target"].as_str()) else { return Err(400) };
                         let Some(e) = entry_of(t, bytes) else { return Err(400) };
-                        put_one(store, v, &e, rel, f["expect"].as_str().unwrap_or("none"), bytes)
+                        put_one(store, v, &mut crcs, &e, rel, f["expect"].as_str().unwrap_or("none"), bytes)
                     })
                     .collect::<Vec<_>>()
             });
+            store.keep_crcs(&crcs);
             let Some(results) = res else { return (409, vec![], b"newer record".to_vec()) };
             let out: Vec<Value> = results
                 .iter()
@@ -1142,13 +1165,13 @@ fn handle(svc: &Service, peer: &Peer, method: &str, path: &str, target: &str, bo
 /// One save that contains ours (or one we have none of), under the record's lock: it replaces ours only over the
 /// version the sender saw (`expect`, a hash or "none"). A save new here for a game we have under another name goes
 /// beside our game file. Returns where it went and whether a question here closed by it.
-fn put_one(store: &Store, v: &mut Versions, e: &Entry, rel: &str, expect: &str, bytes: &[u8]) -> Result<(String, bool), u16> {
+fn put_one(store: &Store, v: &mut Versions, crcs: &mut CrcCache, e: &Entry, rel: &str, expect: &str, bytes: &[u8]) -> Result<(String, bool), u16> {
     if store.sync_blocked() {
         return Err(423);
     }
     let mut rel = rel.to_string();
     if expect == "none" {
-        let t = e.crc.and_then(|c| super::target(&store.layout, &mut CrcCache::load(&store.dir.join("crc-cache.json")), &e.system, &e.ext, c));
+        let t = e.crc.and_then(|c| super::target(&store.layout, crcs, &e.system, &e.ext, c));
         if let Some(t) = t.filter(|t| store.path(t).is_some_and(|p| !p.exists())) {
             rel = t;
         }
@@ -1168,6 +1191,7 @@ fn put_one(store: &Store, v: &mut Versions, e: &Entry, rel: &str, expect: &str, 
     if expect != "none" && before.as_ref().is_some_and(|b| !super::le(&b.vv, &e.vv)) {
         return Err(409);
     }
+    if !crcs.matches_game(&store.layout, &rel, e.crc) { return Err(409); }
     store.replace(&rel, bytes, e.mtime).map_err(|_| 500u16)?;
     let r = received(before.as_ref(), e);
     let closed = answered(before.as_ref(), &r);
@@ -1369,6 +1393,7 @@ fn sync_once(store: &Store, peer: &Peer, busy: &dyn Fn() -> bool) -> Result<Repo
 /// Sends the saves that contain the peer's (or that it lacks), in bundles; the peer takes each only over the version
 /// planned with.
 fn push_many(store: &Store, c: &Conn, steps: &[super::Step], rep: &mut Report, busy: &dyn Fn() -> bool) -> Result<(), SyncError> {
+    let mut crcs = store.crcs();
     let mut queue: Vec<(Value, Vec<u8>, String)> = Vec::new();
     for s in steps {
         let (Some(l), Action::Push { expect }) = (s.local.as_ref(), &s.action) else { continue };
@@ -1376,6 +1401,10 @@ fn push_many(store: &Store, c: &Conn, steps: &[super::Step], rep: &mut Report, b
             rep.failed.push(l.rel.clone());
             continue;
         };
+        if !crcs.matches_game(&store.layout, &l.rel, l.crc) {
+            rep.failed.push(l.rel.clone());
+            continue;
+        }
         let mut e = l.clone();
         if let Some(r) = s.remote.as_ref() {
             e.rel = r.rel.clone();
@@ -1418,7 +1447,7 @@ fn push_many(store: &Store, c: &Conn, steps: &[super::Step], rep: &mut Report, b
 /// Fetches the saves that contain ours (or that we lack), in bundles, and puts each in place under the record's lock,
 /// only over the version planned with.
 fn pull_many(store: &Store, c: &Conn, steps: &[super::Step], rep: &mut Report, busy: &dyn Fn() -> bool) -> Result<(), SyncError> {
-    let mut crcs = CrcCache::load(&store.dir.join("crc-cache.json"));
+    let mut crcs = store.crcs();
     let wanted: Vec<(&Entry, Option<&Entry>, String)> = steps
         .iter()
         .filter_map(|s| {
@@ -1470,7 +1499,8 @@ fn pull_many(store: &Store, c: &Conn, steps: &[super::Step], rep: &mut Report, b
                 // restore back to the same bytes bumps `vv`), and a save new here never goes over a
                 // file the card has in other letters.
                 let ours = store.sha_now(to) == l.map(|l| l.sha.clone()) && vv_ok && (l.is_some() || !super::collides(&store.layout, to));
-                if !fits || !ours || store.replace(to, bytes, f["mtime"].as_u64().unwrap_or(r.mtime)).is_err() {
+                if !fits || !ours || !crcs.matches_game(&store.layout, to, r.crc.or_else(|| l.and_then(|e| e.crc)))
+                    || store.replace(to, bytes, f["mtime"].as_u64().unwrap_or(r.mtime)).is_err() {
                     rep.failed.push(to.clone());
                     continue;
                 }
@@ -1490,7 +1520,7 @@ fn pull_many(store: &Store, c: &Conn, steps: &[super::Step], rep: &mut Report, b
         }
         start = end;
     }
-    let _ = crcs.save(&store.dir.join("crc-cache.json"));
+    store.keep_crcs(&crcs);
     Ok(())
 }
 
@@ -1533,6 +1563,7 @@ fn apply(store: &Store, c: &Conn, step: &super::Step) -> Result<(), SyncError> {
             if sha256_hex(&bytes) != l.sha {
                 return Err(SyncError::Bad);
             }
+            if !store.crcs().matches_game(&store.layout, &l.rel, l.crc) { return Err(SyncError::Bad); }
             let mut e = l.clone();
             // There: their file for this game, else ours by name (they place it beside their game file by CRC).
             if let Some(r) = r {
@@ -1546,11 +1577,12 @@ fn apply(store: &Store, c: &Conn, step: &super::Step) -> Result<(), SyncError> {
         }
         Action::Pull => {
             let r = r.ok_or(SyncError::Bad)?;
+            let mut crcs = store.crcs();
             let to = match l {
                 Some(l) => l.rel.clone(),
                 None => r
                     .crc
-                    .and_then(|crc| super::target(&store.layout, &mut CrcCache::load(&store.dir.join("crc-cache.json")), &r.system, &r.ext, crc))
+                    .and_then(|crc| super::target(&store.layout, &mut crcs, &r.system, &r.ext, crc))
                     .unwrap_or_else(|| r.rel.clone()),
             };
             let (st, h, bytes) = c.call("GET", &format!("/file?rel={}", pct_encode(&r.rel)), b"")?;
@@ -1573,6 +1605,7 @@ fn apply(store: &Store, c: &Conn, step: &super::Step) -> Result<(), SyncError> {
                         || !vv_ok
                         || store.sha_now(&to) != l.map(|l| l.sha.clone())
                         || (l.is_none() && super::collides(&store.layout, &to))
+                        || !crcs.matches_game(&store.layout, &to, r.crc.or_else(|| l.and_then(|e| e.crc)))
                     {
                         return None;
                     }

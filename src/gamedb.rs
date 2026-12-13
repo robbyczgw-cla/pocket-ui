@@ -758,11 +758,11 @@ pub fn top_scores(info: &GameInfo, max: usize) -> Vec<String> {
     s.into_iter().take(max).map(|(by, v)| score_text(by, v)).collect()
 }
 
-/// "1 player", "1–4 players", or from the game modes "1 player or more", "2 players or more": one form.
+/// "1 player", "1-4 players", or from the game modes "1 player or more", "2 players or more": one form.
 pub fn players_text(info: &GameInfo) -> Option<String> {
     if let Some(p) = &info.players {
         return Some(match p.split_once('-') {
-            Some((a, b)) => format!("{a}–{b} players"),
+            Some((a, b)) => format!("{a}-{b} players"),
             None if p == "1" => "1 player".to_string(),
             None => format!("{p} players"),
         });
@@ -1079,7 +1079,7 @@ Q1800173\tSecret of Mana\t1993\t\t\t\t\t\t\t\tSeiken Densetsu 2\t\t50\t\n";
             modes: modes.iter().map(|m| m.to_string()).collect(),
             ..Default::default()
         };
-        assert_eq!(players_text(&with(Some("1-4"), &[])).as_deref(), Some("1–4 players"));
+        assert_eq!(players_text(&with(Some("1-4"), &[])).as_deref(), Some("1-4 players"));
         assert_eq!(players_text(&with(Some("1"), &[])).as_deref(), Some("1 player"));
         // The file lists modes alphabetically; single-player comes first on the card.
         let modes = with(None, &["multiplayer video game", "single-player video game"]);

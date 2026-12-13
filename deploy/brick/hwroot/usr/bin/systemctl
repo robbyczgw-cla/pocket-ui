@@ -16,7 +16,7 @@ BIN=$(dirname "$0")
 case "${unit:-}" in
   bluetooth|bluetooth.service) service=$BIN/brick-bluetooth ;;
   tailscaled|tailscaled.service) service=$BIN/brick-tailscale ;;
-  sshd|sshd.service|dropbear) service=$BIN/brick-ssh ;;
+  ssh|ssh.service|sshd|sshd.service|dropbear) service=$BIN/brick-ssh ;;
   syncthing|syncthing.service) service=$BIN/brick-syncthing ;;
   *) service= ;;
 esac

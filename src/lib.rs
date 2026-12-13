@@ -101,6 +101,8 @@ pub mod play_evidence;
 
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "emscripten"))]
 pub mod storage_space;
+#[cfg(unix)]
+pub mod stdio_log;
 
 #[cfg(test)]
 #[path = "../tests/common/data_faults.rs"]

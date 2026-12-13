@@ -112,16 +112,52 @@ pub fn retain_legacy_mark(current:&Path,core:&str,mark:&crate::frozen::Mark) {
     }
 }
 
+fn legacy_note_marker(current: &Path) -> PathBuf {
+    let mut p = current.as_os_str().to_owned();
+    p.push(".legacy-note-seen");
+    PathBuf::from(p)
+}
+
+fn system_time_nanos(t: std::time::SystemTime) -> u128 {
+    t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+}
+
+fn read_seen_marker(marker: &Path) -> Option<u128> {
+    let text = std::fs::read_to_string(marker).ok()?;
+    if let Ok(nanos) = text.trim().parse::<u128>() {
+        return Some(nanos);
+    }
+    std::fs::metadata(marker).ok()?.modified().ok().map(system_time_nanos)
+}
+
+fn newest_legacy_moment(legacy: &Path) -> Option<std::time::SystemTime> {
+    let mut files = crate::slots::auto_candidates(&crate::slots::auto_path(legacy), false);
+    files.extend((0..crate::slots::SLOTS).map(|s| crate::slots::state_path(legacy, s)));
+    let saved = files.into_iter().filter_map(|p| {
+        let m = std::fs::metadata(&p).ok()?;
+        m.is_file().then(|| m.modified().unwrap_or(std::time::UNIX_EPOCH))
+    });
+    saved.chain(crate::timeline::entries(legacy).into_iter().map(|e| e.at)).max()
+}
+
+/// Shows [`LEGACY_NOTE`] once when DSperate starts beside existing melonDS moments, recording the newest melonDS
+/// moment timestamp in a marker beside `current`. Subsequent DSperate starts stay quiet until a newer melonDS
+/// moment is saved.
 pub fn note_for_current(current: &Path, core: &str) -> Option<&'static str> {
-    legacy_note(&legacy_from_current(current,core)?,core)
+    let legacy = legacy_from_current(current, core)?;
+    let latest = newest_legacy_moment(&legacy)?;
+    let latest_nanos = system_time_nanos(latest);
+    let marker = legacy_note_marker(current);
+    if read_seen_marker(&marker).is_some_and(|seen| latest_nanos <= seen) {
+        return None;
+    }
+    let _ = crate::fsutil::replace_file(&marker, format!("{latest_nanos}\n").as_bytes());
+    Some(LEGACY_NOTE)
 }
 
 pub fn legacy_note(legacy: &Path, core: &str) -> Option<&'static str> {
     if core != "dsperate" { return None; }
-    let old = crate::slots::auto_candidates(&crate::slots::auto_path(legacy), false).iter().any(|p| p.is_file())
-        || (0..crate::slots::SLOTS).any(|s| crate::slots::state_path(legacy, s).is_file())
-        || !crate::timeline::entries(legacy).is_empty();
-    old.then_some(LEGACY_NOTE)
+    newest_legacy_moment(legacy).map(|_| LEGACY_NOTE)
 }
 
 #[cfg(test)]
@@ -245,5 +281,55 @@ mod tests {
             std::fs::write(&rom,b"owned test game identity").unwrap();
         }
         assert_eq!(crate::state_file::read(&crate::slots::auto_path(&old)).unwrap(),b"legacy moment");
+    }
+
+    #[test]
+    fn legacy_note_shows_once_and_reappears_only_after_a_newer_melonds_moment() {
+        use std::time::{Duration, SystemTime};
+        let d = crate::testutil::TestDir::new("ds-legacy-note-once");
+        let legacy = d.join("nds/Chrono Trigger");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        let current = state_base(&legacy, "dsperate");
+        let at = |p: &Path, secs: u64| {
+            std::fs::write(p, b"moment").unwrap();
+            std::fs::File::options().write(true).open(p).unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+        };
+
+        // No melonDS moments yet: quiet and no marker written.
+        assert_eq!(note_for_current(&current, "dsperate"), None);
+        assert!(!legacy_note_marker(&current).exists());
+
+        // First DSperate start with an older melonDS moment: shows once and writes the marker.
+        let legacy_auto = crate::slots::auto_path(&legacy);
+        at(&legacy_auto, 1_700_000_000);
+        assert_eq!(note_for_current(&current, "dsperate"), Some(LEGACY_NOTE));
+        assert!(legacy_note_marker(&current).is_file());
+
+        // Subsequent DSperate starts stay quiet (even across both Linux and Android-style paths).
+        assert_eq!(note_for_current(&current, "dsperate"), None);
+        assert_eq!(note_for_current(&current, "dsperate"), None);
+        // Switching back to melonDS never shows the DSperate legacy note.
+        assert_eq!(note_for_current(&legacy, "melondsds"), None);
+
+        // Saving a newer melonDS moment (e.g. a slot) triggers the note once on the next DSperate return.
+        let legacy_slot = crate::slots::state_path(&legacy, 1);
+        at(&legacy_slot, 1_700_000_120);
+        assert_eq!(note_for_current(&current, "dsperate"), Some(LEGACY_NOTE));
+        assert_eq!(note_for_current(&current, "dsperate"), None);
+
+        // A newer Earlier moment in melonDS also re-arms the one-shot note.
+        let earlier = crate::timeline::Name::parse("earlier1").unwrap();
+        at(&crate::timeline::path(&legacy, earlier), 1_700_000_240);
+        assert_eq!(note_for_current(&current, "dsperate"), Some(LEGACY_NOTE));
+        assert_eq!(note_for_current(&current, "dsperate"), None);
+
+        // Android key-based state layout uses the exact same function and marker rule.
+        let android_legacy = crate::frozen_phone::base(&d, "00c0ffee12345678", "Chrono Trigger.nds");
+        std::fs::create_dir_all(android_legacy.parent().unwrap()).unwrap();
+        let android_current = state_base(&android_legacy, "dsperate");
+        at(&crate::slots::auto_path(&android_legacy), 1_700_000_050);
+        assert_eq!(note_for_current(&android_current, "dsperate"), Some(LEGACY_NOTE));
+        assert_eq!(note_for_current(&android_current, "dsperate"), None);
     }
 }

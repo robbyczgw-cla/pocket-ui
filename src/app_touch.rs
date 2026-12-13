@@ -88,6 +88,7 @@ impl App {
         let place = self.where_now().place;
         // The game's manual swipes sideways by pages (`ManualView::touch`), every other page by its rows.
         let pitch = if place == Place::GameManual { pocket_ui::manual_view::ManualView::swipe_pitch(w) } else { self.hits.pitch() };
+        let pitch = if place == Place::Box && pitch == (0.0, 0.0) { (w as f32 / 16.0, 0.0) } else { pitch };
         let gesture = self.touch_rec.feed(ev.phase, x, y, std::time::Instant::now(), pitch);
         // The game's manual: its hints are buttons; a swipe or a tap on a half of the page turns the page.
         if place == Place::GameManual {
@@ -152,12 +153,31 @@ impl App {
                 None => {}
             }
         }
+        if place == Place::Box {
+            if let Some(Gesture::Scroll { steps, vertical: false }) = gesture {
+                if let Some(bx) = self.card.as_mut()
+                    .filter(|o| matches!(o.card.mode, pocket_ui::game_card::Mode::View))
+                    .and_then(|o| o.card.boxed.as_mut())
+                    .filter(|bx| bx.album.is_none() && !bx.zoomed())
+                {
+                    bx.rotate(-steps as f32 / 12.0);
+                    self.request_redraw();
+                    return;
+                }
+            }
+        }
         // The card's Curator rows: a tap selects one, a tap on the selected one opens it (`app_curator`).
-        if let Some(Gesture::Tap { y, .. }) = gesture.filter(|_| matches!(place, Place::Card(_))) {
-            match self.curator_card_tap(y) {
+        if let Some(Gesture::Tap { x, y }) = gesture.filter(|_| matches!(place, Place::Card(_))) {
+            match self.curator_card_tap(x, y, w as i32) {
                 Some(true) => return self.tap_button(el, CONFIRM),
                 Some(false) => return self.request_redraw(),
                 None => {}
+            }
+        }
+        // Per-game achievements browser: a tap on a filter pill or trophy card acts immediately.
+        if let Some(Gesture::Tap { x, y }) = gesture.filter(|_| place == Place::Trophies) {
+            if self.trophies_touch_tap(x, y) {
+                return self.request_redraw();
             }
         }
         // The manual: a tap on a link to another page opens it.

@@ -17,6 +17,74 @@ pub mod picked;
 /// Android's external storage provider: the authority of every document id of shared storage and cards.
 pub const STORAGE_AUTHORITY: &str = "com.android.externalstorage.documents";
 
+/// A completed startup read can serve exactly one foreground transition, and only
+/// if package, core, launcher and library inputs are still the same.
+pub struct FrontReads(std::sync::Mutex<Option<String>>);
+
+impl FrontReads {
+    pub const fn new() -> Self {
+        Self(std::sync::Mutex::new(None))
+    }
+
+    pub fn started(&self, generation: Option<String>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = generation;
+    }
+
+    pub fn read_again(&self, current: Option<String>) -> bool {
+        let start = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        start.is_none() || start != current
+    }
+}
+
+impl Default for FrontReads {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod front_reads_tests {
+    use super::FrontReads;
+
+    #[test]
+    fn hardened_first_front_retries_failed_interrupted_and_changed_reads() {
+        for (start, current) in [(None, Some("A")), (Some("A"), None), (Some("A"), Some("B"))] {
+            let reads = FrontReads::new();
+            reads.started(start.map(str::to_owned));
+            assert!(reads.read_again(current.map(str::to_owned)), "{start:?} to {current:?}");
+        }
+        let reads = FrontReads::new();
+        reads.started(Some("A".into()));
+        reads.started(None);
+        assert!(reads.read_again(Some("A".into())));
+    }
+
+    /// A cold start reads the phone once before its first frame; every later return to the front reads it again.
+    #[test]
+    fn a_cold_start_reads_the_phone_once_and_every_return_reads_it_again() {
+        let reads = std::cell::Cell::new(0);
+        let read = || reads.set(reads.get() + 1);
+        let front = FrontReads::new();
+        // The start (`android_main`), then its window (`adopt_window` → `android_resumed`).
+        read();
+        front.started(Some("one".into()));
+        if front.read_again(Some("one".into())) {
+            read();
+        }
+        assert_eq!(reads.get(), 1, "one read for the cold start");
+        // Back from a game, from Home, from another app: each reads again.
+        for n in 2..5 {
+            if front.read_again(Some("one".into())) {
+                read();
+            }
+            assert_eq!(reads.get(), n);
+        }
+        // A front before the start read anything (no start in this process): read.
+        let fresh = FrontReads::new();
+        assert!(fresh.read_again(Some("one".into())) && fresh.read_again(Some("one".into())));
+    }
+}
+
 /// Single-entry guard for `android_main` in the `:handheld` process.
 ///
 /// `winit::EventLoop` can only be created once per process; if Android ever enters
@@ -44,6 +112,86 @@ impl MainEntryGuard {
 }
 
 impl Default for MainEntryGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Coordinates secondary-display game sessions in the `:handheld` process by `launch_id`, rejecting duplicate, stale,
+/// or foreign end notifications and keeping top-display dark mode in sync with the actual launch route reported by Java.
+pub struct SecondaryLaunchTracker {
+    state: std::sync::Mutex<SecondaryLaunchState>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SecondaryLaunchState {
+    secondary: bool,
+    launch_id: u64,
+}
+
+impl SecondaryLaunchTracker {
+    pub const fn new() -> Self {
+        Self { state: std::sync::Mutex::new(SecondaryLaunchState { secondary: false, launch_id: 0 }) }
+    }
+
+    /// Records the actual launch route reported by `HandheldActivity.startGame`:
+    /// - `secondary == true && !failed && launch_id != 0`: secondary-display session is active under `launch_id`.
+    /// - `secondary == false` (normal top launch, pre-check fallback, runtime fallback, or failure): clears secondary
+    ///   state so the shelf never stays stuck dark or bound to a stale launch id.
+    pub fn record_route(&self, secondary: bool, launch_id: u64, failed: bool) {
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if secondary && !failed && launch_id != 0 {
+            s.secondary = true;
+            s.launch_id = launch_id;
+        } else {
+            s.secondary = false;
+            s.launch_id = 0;
+        }
+    }
+
+    /// Whether the shelf should stay dark while a secondary-display game is active.
+    pub fn is_secondary_active(&self) -> bool {
+        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        s.secondary && s.launch_id != 0
+    }
+
+    /// Whether the shelf should stay dark on `android_resumed()` (sleep/wake, focus bounce) instead of prematurely
+    /// consuming `PLAYING` and `playing_note`. Bound strictly to the active secondary session until confirmed
+    /// teardown or process death arrives via `accept_ended(launch_id)` — never relies on flaky task queries.
+    pub fn should_stay_dark_on_resume(&self, is_our_player: bool, has_playing: bool) -> bool {
+        is_our_player && has_playing && self.is_secondary_active()
+    }
+
+    /// Active secondary launch id, or `0` when no secondary session is active.
+    pub fn active_launch_id(&self) -> u64 {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).launch_id
+    }
+
+    /// Accepts a `PlayerEnded(launch_id)` notification ONLY if it matches the currently active secondary launch id.
+    /// Duplicates, stale launch ids from earlier games, or foreign/zero ids are ignored without touching active state.
+    pub fn accept_ended(&self, launch_id: u64) -> bool {
+        if launch_id == 0 {
+            return false;
+        }
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if s.secondary && s.launch_id == launch_id {
+            s.secondary = false;
+            s.launch_id = 0;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clears secondary state on cancel or confirmed session teardown.
+    pub fn clear(&self) {
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        s.secondary = false;
+        s.launch_id = 0;
+    }
+}
+
+impl Default for SecondaryLaunchTracker {
     fn default() -> Self {
         Self::new()
     }
@@ -255,7 +403,8 @@ pub fn bios_files(system: &str, roots: &[PathBuf]) -> Vec<(PathBuf, String)> {
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
             for e in entries.flatten() {
                 let Some((s, name, size)) = crate::document_library::bios_file(&e.file_name().to_string_lossy()) else { continue };
-                if s == system && e.metadata().is_ok_and(|m| m.is_file() && m.len() == size as u64) && !out.iter().any(|(_, n)| *n == name) {
+                let matches = s == system || (system == "pcengine" && s == "pcenginecd");
+                if matches && e.metadata().is_ok_and(|m| m.is_file() && m.len() == size as u64) && !out.iter().any(|(_, n)| *n == name) {
                     out.push((e.path(), name));
                 }
             }
@@ -386,6 +535,16 @@ pub struct StateKeys {
 }
 
 impl StateKeys {
+    /// Rebuild the name index at expiry or when a different core owns the moments.
+    pub fn current(cache: &mut Option<(std::time::Instant, StateKeys)>, now: std::time::Instant,
+                   gambatte: bool, load: impl FnOnce() -> StateKeys) -> &StateKeys {
+        if cache.as_ref().is_none_or(|(at, keys)| keys.gambatte() != gambatte
+            || now.duration_since(*at) >= std::time::Duration::from_secs(5)) {
+            *cache = Some((now, load()));
+        }
+        &cache.as_ref().unwrap().1
+    }
+
     /// The keys of `games` (system id, file), for lookups by name only.
     pub fn of(games: &[(String, PathBuf)], gambatte: bool) -> Self {
         let mut keys: std::collections::HashMap<(String, String), Option<String>> = std::collections::HashMap::new();
@@ -403,11 +562,6 @@ impl StateKeys {
         self.gambatte
     }
 
-    /// Whether this list knows the name at all (a game copied meanwhile makes the list again).
-    pub fn knows(&self, system: &str, stem: &str) -> bool {
-        self.keys.contains_key(&(system.to_string(), stem.to_string()))
-    }
-
     /// `states/<key>/<stem>` under the player's data: by the file itself when `rom` is a shared-storage path (the key the
     /// player uses at launch), else by the name when exactly one game has it; None otherwise.
     pub fn base(&self, player_data: &Path, system: &str, stem: &str, rom: Option<&Path>) -> Option<PathBuf> {
@@ -416,6 +570,121 @@ impl StateKeys {
             None => self.keys.get(&(system.to_string(), stem.to_string()))?.clone()?,
         };
         Some(player_data.join("states").join(key).join(stem))
+    }
+}
+
+/// Computes `states/<key>/<stem>` directly from a known shared-storage `rom` path without loading [`StateKeys`].
+pub fn direct_state_base(player_data: &Path, system: &str, stem: &str, rom: &Path, gambatte: bool) -> Option<PathBuf> {
+    let key = game_key(rom, system, gambatte)?;
+    Some(player_data.join("states").join(key).join(stem))
+}
+
+/// Stateful resolver used by Android's `state_base`: computes `states/<key>/<stem>` directly whenever `rom`
+/// is a shared-storage path, caching the Gambatte setting for 5 s and only scanning the full library into
+/// [`StateKeys`] when a lookup lacks a direct ROM path.
+#[derive(Default)]
+pub struct StateBaseLookup {
+    gambatte: Option<(std::time::Instant, bool)>,
+    keys: Option<(std::time::Instant, StateKeys)>,
+}
+
+impl StateBaseLookup {
+    pub const fn new() -> Self {
+        Self { gambatte: None, keys: None }
+    }
+
+    pub fn forget_keys(&mut self) {
+        self.keys = None;
+    }
+
+    pub fn set_core(&mut self, gambatte: bool) {
+        self.gambatte = Some((std::time::Instant::now(), gambatte));
+    }
+
+    pub fn core(&mut self, read: impl FnOnce() -> bool) -> bool {
+        if let Some((at, value)) = self.gambatte {
+            if at.elapsed() < std::time::Duration::from_secs(5) { return value; }
+        }
+        let value = read();
+        self.set_core(value);
+        value
+    }
+
+    pub fn resolve(
+        &mut self,
+        player_data: &Path,
+        system: &str,
+        stem: &str,
+        rom: Option<&Path>,
+        read_gambatte: impl FnOnce() -> bool,
+        load_keys: impl FnOnce(bool) -> StateKeys,
+    ) -> Option<PathBuf> {
+        let gambatte = self.core(read_gambatte);
+        if let Some(base) = rom.and_then(|p| direct_state_base(player_data, system, stem, p, gambatte)) {
+            return Some(base);
+        }
+        StateKeys::current(&mut self.keys, std::time::Instant::now(), gambatte, || load_keys(gambatte))
+            .base(player_data, system, stem, rom)
+    }
+}
+
+#[cfg(test)]
+mod state_base_lookup_tests {
+    use super::*;
+
+    #[test]
+    fn state_base_lookup_resolves_rom_paths_without_scanning_library() {
+        let player = Path::new("/data/user/0/xyz.pocketui.app/files");
+        let mut lookup = StateBaseLookup::new();
+        let mut gambatte_reads = 0usize;
+        let mut library_scans = 0usize;
+
+        for i in 0..500usize {
+            let rom = PathBuf::from(format!("/storage/emulated/0/ROMs/gba/Game{i}.gba"));
+            let stem = format!("Game{i}");
+            let base = lookup.resolve(
+                player,
+                "gba",
+                &stem,
+                Some(&rom),
+                || {
+                    gambatte_reads += 1;
+                    true
+                },
+                |g| {
+                    library_scans += 1;
+                    StateKeys::of(&[], g)
+                },
+            );
+            let expected = direct_state_base(player, "gba", &stem, &rom, true).unwrap();
+            assert_eq!(base.as_ref(), Some(&expected));
+        }
+        assert_eq!(library_scans, 0, "known ROM paths must never trigger a full library scan");
+        assert_eq!(gambatte_reads, 1, "gambatte setting is read once across the batch");
+
+        // Fallback lookup without a ROM path loads StateKeys once and reuses it.
+        let rom0 = PathBuf::from("/storage/emulated/0/ROMs/gb/Tetris.gb");
+        let by_name = lookup.resolve(
+            player,
+            "gb",
+            "Tetris",
+            None,
+            || {
+                gambatte_reads += 1;
+                true
+            },
+            |g| {
+                library_scans += 1;
+                StateKeys::of(&[("gb".into(), rom0.clone())], g)
+            },
+        );
+        assert_eq!(by_name, direct_state_base(player, "gb", "Tetris", &rom0, true));
+        assert_eq!(library_scans, 1);
+        lookup.set_core(false);
+        let changed = lookup.resolve(player, "gb", "Tetris", None, || panic!("already published"),
+            |g| StateKeys::of(&[("gb".into(), rom0.clone())], g));
+        assert_eq!(changed, direct_state_base(player, "gb", "Tetris", &rom0, false));
+        assert_ne!(changed, by_name);
     }
 }
 
@@ -461,6 +730,20 @@ pub fn launch_settings(launcher: &str, view: &serde_json::Value, picture: Option
         Some(on) => prefs["games_rumble"] = on.into(),
         None => {
             prefs.as_object_mut().map(|o| o.remove("games_rumble"));
+        }
+    }
+    // Dual-screen Android handheld: lets the `:player` process know whether `Options › Picture › Play on` should be shown.
+    match view.get("play_on_available").and_then(|v| v.as_bool()) {
+        Some(on) => prefs["play_on_available"] = on.into(),
+        None => {
+            prefs.as_object_mut().map(|o| o.remove("play_on_available"));
+        }
+    }
+    // Kids Mode: lets the `:player` process disable save-slot writes/loads cleanly when locked.
+    match view.get("kids_mode").and_then(|v| v.as_bool()) {
+        Some(on) => prefs["kids_mode"] = on.into(),
+        None => {
+            prefs.as_object_mut().map(|o| o.remove("kids_mode"));
         }
     }
     prefs["cheat_text"] = cheat_text.into();
@@ -776,6 +1059,26 @@ mod tests {
         ]
     }
 
+    #[test]
+    fn hardened_known_moments_follow_core_changes_and_moved_roms() {
+        let data = TestDir::new("moving-moments");
+        let now = std::time::Instant::now();
+        let card = games()[1].1.clone();
+        let moved = PathBuf::from("/storage/emulated/0/ROMs/GB/Tetris.gb");
+        let mut cache = None;
+        let mut lookup = |secs, gambatte, path: &Path| {
+            let keys = StateKeys::current(&mut cache, now + std::time::Duration::from_secs(secs), gambatte,
+                || StateKeys::of(&[("gb".into(), path.to_owned())], gambatte));
+            keys.base(&data, "gb", "Tetris", None).unwrap()
+        };
+        let original = lookup(0, false, &card);
+        let switched = lookup(1, true, &card);
+        let relocated = lookup(7, true, &moved);
+        assert_ne!(original, switched);
+        assert_eq!(switched, data.join("states").join(game_key(&card, "gb", true).unwrap()).join("Tetris"));
+        assert_eq!(relocated, data.join("states").join(game_key(&moved, "gb", true).unwrap()).join("Tetris"));
+    }
+
     /// The shelf looked for moments in `/storage/roms/savestates/<system>/`, the player writes them in
     /// `states/<key>/`: every case stayed closed and the card had no slots, Continue only worked by the player's own key.
     /// What the player wrote is what the Linux pages read (the open case, Continue, the card's slots), and what they write
@@ -905,13 +1208,13 @@ mod tests {
         assert!(bare.get("games_rumble").is_none(), "no choice of the view: the player keeps its own file's");
     }
 
-    /// Settings › Screen & sound › Lower screen Off on a dual-screen handheld: a DS game in the player stays on one screen;
-    /// unset, the built-in lower panel takes the DS's lower screen (`ds_dual::lower_screen_settings`).
+    /// Settings › Screen & sound › Lower screen Off on a dual-screen handheld hides the console deck below the shelf; a DS
+    /// game in the player still takes the built-in lower panel for its lower screen (`ds_dual::lower_screen_settings`).
     #[test]
-    fn lower_screen_off_in_the_handheld_view_keeps_a_ds_game_on_one_screen() {
+    fn lower_screen_off_in_the_handheld_view_hides_the_deck_but_keeps_the_ds_split() {
         let start = |view_json: &str| -> serde_json::Value { serde_json::from_str(&launch_settings("{}", &view(view_json), None, "", false)).unwrap() };
         assert_eq!(crate::ds_dual::lower_screen_settings(&start("{}")), (true, false));
-        assert_eq!(crate::ds_dual::lower_screen_settings(&start(r#"{"second_screen_off":true}"#)), (false, false));
+        assert_eq!(crate::ds_dual::lower_screen_settings(&start(r#"{"second_screen_off":true}"#)), (true, false));
         assert_eq!(crate::ds_dual::lower_screen_settings(&start(r#"{"second_screen_external":true}"#)), (true, true));
         // The Mobile view's file never holds it: a value left there from an older start goes.
         let out: serde_json::Value = serde_json::from_str(&launch_settings(r#"{"second_screen_off":true}"#, &view("{}"), None, "", false)).unwrap();
@@ -974,13 +1277,16 @@ mod tests {
         assert_eq!(names("saturn"), ["saturn_bios.bin"]);
         assert_eq!(names("psx"), ["scph5501.bin"], "lower case, as the player keeps it");
         assert!(names("saturn").iter().all(|n| !n.starts_with("dc/")), "only Dreamcast reads bios/dc");
-        // PC Engine CD games play from the PC Engine's folder: its System Card goes with them, as the Mobile view's list does.
+        // PC Engine CD System Cards go with pcenginecd (and legacy CD games in pcengine); FDS gets disksys.rom.
         std::fs::write(internal.join("bios/SYSCARD3.PCE"), vec![0; 256 << 10]).unwrap();
+        std::fs::write(internal.join("bios/DISKSYS.ROM"), vec![0; 8 << 10]).unwrap();
         std::fs::write(internal.join("bios/gba_bios.bin"), vec![0; 16384]).unwrap();
+        assert_eq!(names("pcenginecd"), ["syscard3.pce"]);
         assert_eq!(names("pcengine"), ["syscard3.pce"]);
+        assert_eq!(names("fds"), ["disksys.rom"]);
         assert_eq!(names("gba"), ["gba_bios.bin"]);
         let java = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/android/java/xyz/pocketui/app/BiosFiles.java")).unwrap();
-        for name in dc.iter().chain(&names("saturn")).chain(&names("pcengine")).chain(&names("gba")) {
+        for name in dc.iter().chain(&names("saturn")).chain(&names("pcenginecd")).chain(&names("fds")).chain(&names("gba")) {
             assert!(java.contains(&format!("case \"{name}\"")), "BiosFiles.java takes {name}");
         }
     }
@@ -1177,5 +1483,49 @@ mod tests {
             h.join().unwrap();
         }
         assert_eq!(wins.load(std::sync::atomic::Ordering::SeqCst), 1, "exactly one thread may enter android_main");
+    }
+
+    #[test]
+    fn secondary_launch_tracker_enforces_launch_id_and_fallback_reset() {
+        let t = SecondaryLaunchTracker::new();
+        assert!(!t.is_secondary_active());
+        assert!(!t.accept_ended(0), "zero launch id is always rejected");
+        assert!(!t.accept_ended(1), "foreign launch id is rejected when idle");
+
+        // Secondary launch 1 becomes active.
+        t.record_route(true, 1, false);
+        assert!(t.is_secondary_active());
+        assert_eq!(t.active_launch_id(), 1);
+        assert!(t.should_stay_dark_on_resume(true, true), "resume while secondary session active must stay dark");
+        assert!(!t.should_stay_dark_on_resume(false, true), "external emulator app does not stay dark under own-player session");
+        assert!(!t.should_stay_dark_on_resume(true, false), "no active PLAYING state does not stay dark");
+
+        // Wrong / foreign / zero launch ids must NOT clear active session 1 or allow premature resume.
+        assert!(!t.accept_ended(0));
+        assert!(!t.accept_ended(99));
+        assert!(t.is_secondary_active());
+        assert!(t.should_stay_dark_on_resume(true, true));
+
+        // Matching launch id 1 ends session once; duplicate launch id 1 is ignored.
+        assert!(t.accept_ended(1));
+        assert!(!t.is_secondary_active());
+        assert!(!t.should_stay_dark_on_resume(true, true), "confirmed end lets shelf resume cleanly");
+        assert!(!t.accept_ended(1), "duplicate end for launch 1 is ignored");
+
+        // New launch 2 starts; a late/stale end for launch 1 must NOT end launch 2!
+        t.record_route(true, 2, false);
+        assert!(!t.accept_ended(1), "stale launch 1 must not terminate active launch 2");
+        assert!(t.is_secondary_active());
+        assert_eq!(t.active_launch_id(), 2);
+
+        // Display fallback to top screen (`secondary == false`) clears secondary state cleanly.
+        t.record_route(false, 0, false);
+        assert!(!t.is_secondary_active());
+        assert_eq!(t.active_launch_id(), 0);
+        assert!(!t.accept_ended(2));
+
+        // Failed secondary route never leaves secondary active.
+        t.record_route(true, 3, true);
+        assert!(!t.is_secondary_active());
     }
 }

@@ -16,7 +16,7 @@ const STEP_QUARTERS: i32 = 4;
 
 /// Handheld systems start Zoom at the lower edge of the picture: that is where their dialogue boxes are.
 pub fn starts_low(system: &str) -> bool {
-    matches!(system, "gb" | "gbc" | "gba" | "nds" | "psp" | "gamegear" | "ngp" | "ngpc" | "lynx" | "wonderswan" | "wonderswancolor" | "supervision" | "pokemini" | "virtualboy")
+    matches!(system, "gb" | "gbc" | "gba" | "nds" | "3ds" | "psp" | "gamegear" | "ngp" | "ngpc" | "lynx" | "wonderswan" | "wonderswancolor" | "supervision" | "pokemini" | "virtualboy")
 }
 
 /// What a button on the page asks for.

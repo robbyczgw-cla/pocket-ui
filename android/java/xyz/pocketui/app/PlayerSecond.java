@@ -72,11 +72,12 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
     private boolean listening;
     /** 0 black / live DS surface, 1 the paused deck, 2 the paused deck with Continue (`lower_deck::Shows::code`). UI thread. */
     private int shows;
-    /** The calm paused deck, the pixels that differ with its controls and with Swap screens (read on a thread of their
-     *  own), and where the slots' pictures go. */
+    /** The calm paused deck, the pixels that differ with its controls, with Swap screens and with filled slot labels
+     *  (read on a thread of their own), and where the slots' pictures go. */
     private volatile Bitmap base, patch, swapPatch;
     private volatile Rect patchAt, swapAt;
-    private volatile Rect[] slotPics;
+    private volatile Rect[] slotPics, filledLabelAt;
+    private volatile Bitmap[] filledLabels;
     /** The slots as shown, one snapshot: never the pictures of one answer with the saves of another. UI thread writes. */
     private volatile Slots slotsShown;
     /** The last answer asked to be read: an older one that finishes later is dropped. UI thread. */
@@ -122,7 +123,7 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
     ) {
         String sys = intent.getStringExtra("system");
         String core = intent.getStringExtra("core");
-        boolean ds = "nds".equals(sys) || ("gba".equals(sys) && core != null && core.endsWith("/libgba_ds_libretro.so"));
+        boolean ds = "nds".equals(sys) || "3ds".equals(sys) || ("gba".equals(sys) && core != null && core.endsWith("/libgba_ds_libretro.so"));
         int id = intent.getIntExtra(DISPLAY, -1);
         String mode = intent.getStringExtra(MODE);
         if (mode == null) mode = "";
@@ -134,17 +135,18 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
         return second;
     }
 
-    /** The view's file (src/lower_deck.rs `Picture::encode`): "PUILOW02", width, height, twelve rectangles (Continue, the
-     *  controls' patch, Swap screens, its patch, the four slots, their pictures), the calm picture, the controls' patch's
-     *  pixels, Swap's; little-endian, 0xAARRGGBB. Taps are hit-tested in Rust; the slots' pictures are drawn here. */
+    /** The view's file (src/lower_deck.rs `Picture::encode`): "PUILOW03", width, height, sixteen rectangles (Continue, the
+     *  controls' patch, Swap screens, its patch, the four slots, their pictures, and the four filled-slot label patches),
+     *  the calm picture, the controls' patch's pixels, Swap's, and each slot's filled-label patch; little-endian, 0xAARRGGBB.
+     *  Taps are hit-tested in Rust; the slots' pictures and filled labels are drawn here. */
     private void read() {
         try {
             java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(java.nio.file.Files.readAllBytes(new java.io.File(picture).toPath())).order(java.nio.ByteOrder.LITTLE_ENDIAN);
             byte[] magic = new byte[8];
             b.get(magic);
-            if (!"PUILOW02".equals(new String(magic, java.nio.charset.StandardCharsets.US_ASCII))) throw new java.io.IOException("not a paused deck");
+            if (!"PUILOW03".equals(new String(magic, java.nio.charset.StandardCharsets.US_ASCII))) throw new java.io.IOException("not a paused deck");
             int w = b.getInt(), h = b.getInt();
-            Rect[] rects = new Rect[12];
+            Rect[] rects = new Rect[16];
             for (int i = 0; i < rects.length; i++) {
                 int x = b.getInt(), y = b.getInt(), rw = b.getInt(), rh = b.getInt();
                 rects[i] = rw > 0 && rh > 0 ? new Rect(x, y, x + rw, y + rh) : null;
@@ -158,9 +160,17 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
             swapPatch = part(b, rects[3]);
             swapAt = rects[3];
             Rect[] pics = new Rect[SLOTS];
+            Rect[] labelRects = new Rect[SLOTS];
+            Bitmap[] labelParts = new Bitmap[SLOTS];
             boolean all = true;
             for (int i = 0; i < SLOTS; i++) { pics[i] = rects[4 + SLOTS + i]; all &= pics[i] != null; }
+            for (int i = 0; i < SLOTS; i++) {
+                labelRects[i] = rects[4 + 2 * SLOTS + i];
+                labelParts[i] = part(b, labelRects[i]);
+            }
             slotPics = all ? pics : null;
+            filledLabelAt = labelRects;
+            filledLabels = labelParts;
             base = made;
             activity.runOnUiThread(this::redraw);
         } catch (java.io.IOException | RuntimeException | OutOfMemoryError e) {
@@ -412,11 +422,19 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
         w.deck.invalidate();
     }
 
+    /** The calm deck covers the split surface only during the core's initial blank frames. */
+    private boolean opening = true;
+
+    void gameVisible() {
+        opening = false;
+        redraw();
+    }
+
     private void redraw() {
         Window w = window;
         if (w == null) return;
         if (w.hasDsSurface) {
-            boolean wantDeck = shows != 0 && base != null;
+            boolean wantDeck = (opening || shows != 0) && base != null;
             w.deck.setVisibility(wantDeck ? View.VISIBLE : View.GONE);
             if (wantDeck) w.deck.setAlpha(1f);
         }
@@ -475,7 +493,7 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
                 dsView.setOnTouchListener(this);
                 root.addView(dsView, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                deck.setVisibility(shows != 0 && base != null ? View.VISIBLE : View.GONE);
+                deck.setVisibility((opening || shows != 0) && base != null ? View.VISIBLE : View.GONE);
             }
             root.addView(deck, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -550,14 +568,14 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
 
         @Override protected void onDraw(Canvas c) {
             Bitmap b = base;
-            if (shows == 0 || b == null) return;
+            if ((!opening && shows == 0) || b == null) return;
             Rect to = fit(b.getWidth(), b.getHeight(), getWidth(), getHeight());
             float k = to.width() / (float) b.getWidth();
             Window w = window;
             boolean split = w != null && w.hasDsSurface;
             // Over the split DS screen: that screen dimmed, the deck's controls over it (the calm deck's console would
             // hide where the game stands). Else the whole deck.
-            if (split) {
+            if (split && !opening) {
                 c.drawColor(Color.argb(DIM, 0, 0, 0));
             } else {
                 src.set(0, 0, b.getWidth(), b.getHeight());
@@ -570,8 +588,13 @@ final class PlayerSecond implements DisplayManager.DisplayListener {
             Slots shown = slotsShown;
             if (pics == null || shown == null) return;
             Bitmap[] bitmaps = shown.pictures;
+            Rect[] labelRects = filledLabelAt;
+            Bitmap[] labelParts = filledLabels;
             for (int i = 0; i < SLOTS; i++) {
                 if (!shown.filled[i]) continue;
+                if (labelRects != null && labelParts != null) {
+                    part(c, labelParts[i], labelRects[i], to, k);
+                }
                 Rect at = scaled(pics[i], to, k);
                 paint.setColor(Color.BLACK);
                 c.drawRect(at, paint);

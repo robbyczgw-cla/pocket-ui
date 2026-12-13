@@ -69,7 +69,7 @@ abstract class PocketBase extends NativeActivity {
     }
 
     private void backRequested(){
-        if(backDedupe.consumePhysicalBackDuplicate(android.os.SystemClock.uptimeMillis())){
+        if(!backDedupe.launcherCallback(android.os.SystemClock.uptimeMillis())){
             android.util.Log.i(TAG,"launcher system back suppressed (duplicate of physical key)");
             return;
         }
@@ -192,9 +192,9 @@ abstract class PocketBase extends NativeActivity {
         // NativeActivity can finish on an unhandled physical Back before its legacy callback runs.
         // Consume both halves here and record the timestamp so Android 14+'s OnBackInvokedCallback does not fire a duplicate.
         if(event.getKeyCode()==KeyEvent.KEYCODE_BACK){
-            boolean freshPress=event.getAction()==KeyEvent.ACTION_DOWN&&event.getRepeatCount()==0;
-            backDedupe.onPhysicalBack(android.os.SystemClock.uptimeMillis(),freshPress);
-            if(freshPress){
+            int action=event.getAction();
+            if((action==KeyEvent.ACTION_DOWN || action==KeyEvent.ACTION_UP)
+                && backDedupe.launcherKey(android.os.SystemClock.uptimeMillis(),action==KeyEvent.ACTION_DOWN,event.getRepeatCount(),event.isCanceled())){
                 android.util.Log.i(TAG,"launcher physical back");
                 nativeBack();
             }
@@ -717,6 +717,8 @@ abstract class PocketBase extends NativeActivity {
     public String rommFetch(String address, String token, String destination, String stopFile, String size, String userAgent) { return RommHttp.fetch(address, token, destination, stopFile, size, userAgent); }
     /** One save to RomM over HTTPS (`romm_net::AndroidNet::upload`, `romm_saves`): a multipart POST. Worker threads only. */
     public String rommUpload(String address, String token, String path, String field, String fileName, String userAgent) { return RommHttp.upload(address, token, path, field, fileName, userAgent); }
+    /** One RomM 5.5+ snapshot push over HTTPS (`romm_net::AndroidNet::upload_with_fields`, `romm_saves`): text fields plus a file part. Worker threads only. */
+    public String rommUploadFields(String address, String token, String fields, String path, String field, String fileName, String userAgent) { return RommHttp.uploadFields(address, token, fields, path, field, fileName, userAgent); }
     /** Android's TLS trust store; redirects remain HTTPS; bounded responses and worker-only disk writes. */
     public String httpGet(String address, String destination, String maximum) throws Exception {
         long limit = Long.parseLong(maximum);
@@ -827,11 +829,15 @@ abstract class PocketBase extends NativeActivity {
         try{copyBios(new JSONArray(bios));}catch(org.json.JSONException e){android.util.Log.w(TAG,"bios list",e);}
         if(core.equals("yabasanshiro")&&!BiosFiles.hasSaturn(new File(getFilesDir(),"bios")))
             return inLanguage(settings,"Saturn needs a BIOS. Put saturn_bios.bin, sega_101.bin or mpr-17933.bin in ROMs/bios.","Saturn braucht ein BIOS. Lege saturn_bios.bin, sega_101.bin oder mpr-17933.bin in ROMs/bios.","Saturn necesita una BIOS. Añade saturn_bios.bin, sega_101.bin o mpr-17933.bin a ROMs/bios.","O Saturn precisa de uma BIOS. Coloque saturn_bios.bin, sega_101.bin ou mpr-17933.bin em ROMs/bios.","Saturn a besoin d'un BIOS. Mets saturn_bios.bin, sega_101.bin ou mpr-17933.bin dans ROMs/bios.","Saturn richiede un BIOS. Metti saturn_bios.bin, sega_101.bin o mpr-17933.bin in ROMs/bios.");
+        if(system.equals("pcenginecd")&&!BiosFiles.hasPcEngineCd(new File(getFilesDir(),"bios")))
+            return inLanguage(settings,"PC Engine CD needs a BIOS. Put syscard3.pce in ROMs/bios.","PC Engine CD braucht ein BIOS. Lege syscard3.pce in ROMs/bios.","PC Engine CD necesita una BIOS. Añade syscard3.pce a ROMs/bios.","O PC Engine CD precisa de uma BIOS. Coloque syscard3.pce em ROMs/bios.","PC Engine CD a besoin d'un BIOS. Mets syscard3.pce dans ROMs/bios.","PC Engine CD richiede un BIOS. Metti syscard3.pce in ROMs/bios.");
+        if(system.equals("fds")&&!BiosFiles.hasFds(new File(getFilesDir(),"bios")))
+            return inLanguage(settings,"Famicom Disk System needs a BIOS. Put disksys.rom in ROMs/bios.","Famicom Disk System braucht ein BIOS. Lege disksys.rom in ROMs/bios.","Famicom Disk System necesita una BIOS. Añade disksys.rom a ROMs/bios.","O Famicom Disk System precisa de uma BIOS. Coloque disksys.rom em ROMs/bios.","Famicom Disk System a besoin d'un BIOS. Mets disksys.rom dans ROMs/bios.","Famicom Disk System richiede un BIOS. Metti disksys.rom in ROMs/bios.");
         final int turn;
         synchronized(handOver){if(!launching.compareAndSet(false,true))return "Already opening a game";turn=launchTurn;}
         Intent player=new Intent(this,PlayerActivity.class).putExtra("core",corePath(core)).putExtra("rom",path).putExtra("system",system).putExtra("key",key).putExtra("title",title).putExtra("settings",settings).addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
         if(ownsBrightness()&&storedBrightness()>=0)player.putExtra("brightness",storedBrightness()); // the level chosen on the shelf holds in the game
-        whenReleased(turn,()->{try{startGame(player);}finally{launching.set(false);}});
+        whenReleased(turn,()->{try{startGame(player);}catch(RuntimeException e){launchError(turn,"Game couldn't start",e);}finally{launching.set(false);}});
         return "";
     }
     /** The handheld view's start in another emulator app (`EmulatorIntents.createForPath`): the game by its real path, when the
@@ -933,6 +939,10 @@ abstract class PocketBase extends NativeActivity {
                     copyBios(new JSONArray(bios));
                     if(core.equals("yabasanshiro")&&!BiosFiles.hasSaturn(new File(getFilesDir(),"bios")))
                         throw new IOException(inLanguage(settings,"Saturn needs a BIOS. Put saturn_bios.bin, sega_101.bin or mpr-17933.bin in a selected folder, then run Game check.","Saturn braucht ein BIOS. Lege saturn_bios.bin, sega_101.bin oder mpr-17933.bin in einen gewählten Ordner und starte Spiele prüfen.","Saturn necesita una BIOS. Añade saturn_bios.bin, sega_101.bin o mpr-17933.bin a una carpeta seleccionada y ejecuta Revisar juegos.","O Saturn precisa de uma BIOS. Coloque saturn_bios.bin, sega_101.bin ou mpr-17933.bin em uma pasta escolhida e execute Verificação de jogos.","Saturn a besoin d'un BIOS. Mets saturn_bios.bin, sega_101.bin ou mpr-17933.bin dans un dossier choisi, puis lance la vérification des jeux.","Saturn richiede un BIOS. Metti saturn_bios.bin, sega_101.bin o mpr-17933.bin in una cartella scelta, poi avvia Controllo giochi."));
+                    if(system.equals("pcenginecd")&&!BiosFiles.hasPcEngineCd(new File(getFilesDir(),"bios")))
+                        throw new IOException(inLanguage(settings,"PC Engine CD needs a BIOS. Put syscard3.pce in a selected folder, then run Game check.","PC Engine CD braucht ein BIOS. Lege syscard3.pce in einen gewählten Ordner und starte Spiele prüfen.","PC Engine CD necesita una BIOS. Añade syscard3.pce a una carpeta seleccionada y ejecuta Revisar juegos.","O PC Engine CD precisa de uma BIOS. Coloque syscard3.pce em uma pasta escolhida e execute Verificação de jogos.","PC Engine CD a besoin d'un BIOS. Mets syscard3.pce dans un dossier choisi, puis lance la vérification des jeux.","PC Engine CD richiede un BIOS. Metti syscard3.pce in una cartella scelta, poi avvia Controllo giochi."));
+                    if(system.equals("fds")&&!BiosFiles.hasFds(new File(getFilesDir(),"bios")))
+                        throw new IOException(inLanguage(settings,"Famicom Disk System needs a BIOS. Put disksys.rom in a selected folder, then run Game check.","Famicom Disk System braucht ein BIOS. Lege disksys.rom in einen gewählten Ordner und starte Spiele prüfen.","Famicom Disk System necesita una BIOS. Añade disksys.rom a una carpeta seleccionada y ejecuta Revisar juegos.","O Famicom Disk System precisa de uma BIOS. Coloque disksys.rom em uma pasta escolhida e execute Verificação de jogos.","Famicom Disk System a besoin d'un BIOS. Mets disksys.rom dans un dossier choisi, puis lance la vérification des jeux.","Famicom Disk System richiede un BIOS. Metti disksys.rom in una cartella scelta, poi avvia Controllo giochi."));
                     // A provider can have listed a BIOS that it no longer lets us read. Explain the actual fallback too.
                     if(core.equals("flycast")&&!BiosFiles.hasDreamcast(new File(getFilesDir(),"bios"))&&new JSONArray(bios).length()>0)
                         runOnUiThread(()->android.widget.Toast.makeText(this,inLanguage(settings,"No Dreamcast BIOS. Flycast uses its built-in replacement. For better compatibility, add dc_boot.bin and dc_flash.bin to a selected bios folder.","Kein Dreamcast-BIOS. Flycast nutzt seinen eingebauten Ersatz. Für bessere Kompatibilität lege dc_boot.bin und dc_flash.bin in einen gewählten bios-Ordner.","No hay BIOS de Dreamcast. Flycast usa su reemplazo integrado. Para mayor compatibilidad, añade dc_boot.bin y dc_flash.bin a una carpeta bios seleccionada.","Sem BIOS do Dreamcast. O Flycast usa a substituta embutida. Para mais compatibilidade, coloque dc_boot.bin e dc_flash.bin em uma pasta bios escolhida.","Pas de BIOS Dreamcast. Flycast utilise son remplacement intégré. Pour une meilleure compatibilité, ajoute dc_boot.bin et dc_flash.bin à un dossier bios choisi.","Nessun BIOS Dreamcast. Flycast usa il suo sostituto integrato. Per una migliore compatibilità, aggiungi dc_boot.bin e dc_flash.bin a una cartella bios scelta."),android.widget.Toast.LENGTH_LONG).show());

@@ -41,6 +41,15 @@ static APP_HANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 static APP_LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Why a game of a folder read through Android didn't start (`watch_document_start`), for `game_exited`'s notice, once.
 static DOCUMENT_START_FAILED: Mutex<Option<String>> = Mutex::new(None);
+/// Tracks the active secondary-display game session (`Play on: Lower screen`) by its concrete `launch_id` reported by
+/// `HandheldActivity.startGame`: keeps the top display dark only while a confirmed secondary launch is running, and
+/// rejects duplicate, stale, or foreign `PlayerEnded` notifications.
+static SECONDARY_SESSION: pocket_ui::android_handheld::SecondaryLaunchTracker = pocket_ui::android_handheld::SecondaryLaunchTracker::new();
+
+pub(crate) fn secondary_game_dark() -> bool {
+    use std::sync::atomic::Ordering;
+    SECONDARY_SESSION.is_secondary_active() && RELEASED.load(Ordering::SeqCst)
+}
 
 fn bridge(name: &str, args: &[&str]) -> String {
     pocket_ui::platform::android::strings(name, args).unwrap_or_default()
@@ -93,7 +102,10 @@ fn android_main(app: AndroidApp) {
         eprintln!("downloaded cores now in the APK, download removed: {retired:?}");
     }
     // The phone's apps and cores and the choices in launcher.json, before the library: which systems are listed depends on them.
-    refresh_phone();
+    let generation = phone_generation();
+    if read_phone() {
+        FRONT_READS.started(generation);
+    }
     let (roots, systems) = system_list(&data);
     // Written only when it changes: the library's cache is kept while es_systems.cfg is the same (`library_cache`).
     if let Err(e) = pocket_ui::android_handheld::files::keep_system_list(&es, &systems) {
@@ -104,8 +116,7 @@ fn android_main(app: AndroidApp) {
     if carried != Default::default() {
         log::info!("handheld: from the Mobile view: {carried:?}");
     }
-    // The first start's "Your games": the games folders of other apps, the BIOS there (`android_first_start`), on a thread.
-    look_for_games();
+    // Start folder discovery on the first foreground transition with the current permission.
     // The folders read through Android are listed again once the view is in front (`android_read_folders_again`).
     // What was played in the Mobile view: its last start and play time on this view's shelf (Continue, the recent games,
     // "Last played …" instead of "Not played yet").
@@ -167,14 +178,19 @@ fn start_error_waiting() -> bool {
 /// The first start's look at the device (`android_first_start::look`), on a thread: at start, and again when the view comes
 /// back with the right to read the files it hadn't before (All files access given in Android's settings meanwhile).
 fn look_for_games() {
-    let can_read = bridge("filesAccess", &[]) == "true";
-    if pocket_ui::android_first_start::facts().is_some_and(|f| f.can_read || !can_read) {
-        return;
-    }
-    let _ = std::thread::Builder::new().name("first-start-look".into()).spawn(move || {
+    let job = || {
+        static SCAN: Mutex<()> = Mutex::new(());
+        let _scan = SCAN.lock().unwrap_or_else(|p| p.into_inner());
+        let can_read = bridge("filesAccess", &[]) == "true";
+        if pocket_ui::android_first_start::facts().is_some_and(|f| f.folders.is_some() && f.can_read == can_read) {
+            return;
+        }
         let facts = pocket_ui::android_first_start::look(Path::new("/storage"), can_read);
         log::info!("first start: {} games folders found (files readable: {can_read})", facts.folders.map_or(0, |f| f.len()));
-    });
+    };
+    if std::thread::Builder::new().name("first-start-look".into()).spawn(job).is_err() {
+        job();
+    }
 }
 
 /// The folders this view reads and its system list: the ROMs folders of internal storage and of every card, with their real
@@ -241,26 +257,9 @@ pub(crate) fn attach(builder: &mut EventLoopBuilder<UserEvent>) {
     }
 }
 
-/// The App's println and eprintln in logcat, line by line.
+/// The App's println and eprintln in logcat, routed through the shared fault-tolerant bounded pipe reader.
 fn stdio_to_log() {
-    let mut fds = [0; 2];
-    // SAFETY: plain pipe and dup2 on descriptors this process owns.
-    unsafe {
-        if libc::pipe(fds.as_mut_ptr()) != 0 {
-            return;
-        }
-        libc::dup2(fds[1], 1);
-        libc::dup2(fds[1], 2);
-    }
-    let read = fds[0];
-    std::thread::spawn(move || {
-        use std::io::BufRead;
-        // SAFETY: the read end is ours alone from here on.
-        let file = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(read) };
-        for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
-            log::info!("{line}");
-        }
-    });
+    let _ = pocket_ui::stdio_log::install(|line| log::info!("{line}"));
 }
 
 /// The APK's own core for a system (android/cores.lock.json, as the Mobile view's `bundled_core`).
@@ -292,22 +291,62 @@ fn channel_url(json: &str) -> String {
     pocket_ui::android_handheld::files::channel_url(json, &built_in)
 }
 
+/// Bundled libraries are immutable during this process. Downloaded ones can
+/// appear or disappear between the startup scan and the first visible frame.
+fn phone_generation() -> Option<String> {
+    let packages = bridge("packageGeneration", &[]);
+    if packages.is_empty() { return None; }
+    let files = pocket_ui::platform::android::data_dir();
+    let mut installed = Vec::new();
+    let cores = files.join("android-cores");
+    if cores.try_exists().ok()? {
+        for entry in std::fs::read_dir(cores).ok()? {
+            let entry = entry.ok()?;
+            let id = entry.file_name().into_string().ok()?;
+            if entry.path().join(format!("lib{id}_libretro.so")).try_exists().ok()? {
+                installed.push(id);
+            }
+        }
+        installed.sort();
+    }
+    serde_json::to_string(&(packages, installed, launcher_json())).ok()
+}
+
 /// Reads the phone again: its emulator apps, the cores on it and the choices in launcher.json. At start, and whenever the
 /// view is back in front (an app may have been installed, a core downloaded).
 pub(crate) fn refresh_phone() {
+    if !read_phone() {
+        log::warn!("phone scan incomplete");
+    }
+}
+
+fn read_phone() -> bool {
     use pocket_ui::play_route;
+    static READ: Mutex<()> = Mutex::new(());
+    let _read = READ.lock().unwrap_or_else(|p| p.into_inner());
     let json = launcher_json();
     let mut phone = play_route::Phone { channel_open: !channel_url(&json).is_empty(), gambatte: play_route::gambatte_from_json(&json), ..Default::default() };
-    phone.set_installed_apps(&bridge("installedApps", &[&play_route::all_profiles()]));
-    let lock: serde_json::Value = serde_json::from_str(include_str!("../cores.lock.json")).unwrap_or_default();
-    for core in lock["cores"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str()) {
-        if !bridge("corePath", &[core]).is_empty() {
-            phone.cores.insert(core.to_string());
+    let apps = bridge("installedApps", &[&play_route::all_profiles()]);
+    if !serde_json::from_str::<serde_json::Value>(&apps).is_ok_and(|v| v.is_object()) { return false; }
+    phone.set_installed_apps(&apps);
+    static CORE_IDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let core_ids = CORE_IDS.get_or_init(|| {
+        let lock: serde_json::Value = serde_json::from_str(include_str!("../cores.lock.json")).unwrap_or_default();
+        lock["cores"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str().map(str::to_string)).collect()
+    });
+    for core in core_ids {
+        let Ok(path) = pocket_ui::platform::android::strings("corePath", &[core.as_str()]) else { return false };
+        if !path.is_empty() {
+            phone.cores.insert(core.clone());
         }
     }
     phone.offers = offers().iter().map(|p| play_route::CoreOffer { core: p.core.clone(), name: p.package.name.clone(), size: p.package.size }).collect();
+    let changed = play_route::phone().is_some_and(|old| old.gambatte != phone.gambatte);
+    state_lookup().set_core(phone.gambatte);
     play_route::set_phone(phone);
+    if changed { forget_keys(); }
     play_route::set_prefs(play_route::prefs_from_json(&json));
+    true
 }
 
 /// How a core download stands (`core_download_poll`).
@@ -372,14 +411,6 @@ pub(crate) fn core_download_poll() -> Option<CoreDownload> {
             })
         }
     }
-}
-
-/// The game's key in the player: the Mobile view's for the same file (`android_handheld::game_key`: the storage provider's
-/// document, Gambatte folded in when it plays a Game Boy game, armGBA too under the Gambatte setting:
-/// `android_handheld::gambatte_key`), so both views share its saves and moments.
-fn game_key(path: &Path, system: &str, core: &str) -> Option<String> {
-    let setting = core == pocket_ui::armgba::CORE && pocket_ui::play_route::gambatte_from_json(&launcher_json());
-    pocket_ui::android_handheld::game_key(path, system, pocket_ui::android_handheld::gambatte_key(core, setting))
 }
 
 /// The games folders this view reads: the ROMs folders of internal storage and of every card, then the folders taken on the
@@ -506,67 +537,56 @@ fn bios_for(system: &str) -> String {
     serde_json::Value::from(list).to_string()
 }
 
+/// Keep name-based lookups and Sync on the same core selection. A completed
+/// phone scan publishes it immediately, even during the first five seconds.
+fn state_lookup() -> std::sync::MutexGuard<'static, pocket_ui::android_handheld::StateBaseLookup> {
+    use pocket_ui::android_handheld::StateBaseLookup;
+    static LOOKUP: Mutex<StateBaseLookup> = Mutex::new(StateBaseLookup::new());
+    LOOKUP.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn read_gambatte() -> bool {
+    pocket_ui::play_route::gambatte_from_json(&launcher_json())
+}
+
 /// Pocket-to-Pocket sync's view of this device (`pocket_sync::Layout::android`): the games in the ROMs folders this view reads,
 /// their saves where the player keeps them (`saves/<key>/<stem>.<ext>`, the key as [`game_key`] makes it), replaced saves in
-/// the app's own `sync-backups`. Settings → Game Boy core is read again at most every 5 s (it folds into Game Boy keys).
+/// the app's own `sync-backups`. Game Boy keys use the current phone settings.
 pub(crate) fn pocket_sync_layout() -> pocket_ui::pocket_sync::Layout {
     let files = pocket_ui::platform::android::data_dir();
     let data = std::env::var_os("POCKETUI_DATA").map(PathBuf::from).unwrap_or_default();
     // The games themselves only: a folder read through Android has placeholders, no files to send or compare.
     let roots = all_roots(&data, false);
-    static GAMBATTE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
     let key = std::sync::Arc::new(|path: &Path, system: &str| {
-        let gambatte = {
-            let mut g = GAMBATTE.lock().unwrap_or_else(|p| p.into_inner());
-            match *g {
-                Some((at, v)) if at.elapsed() < Duration::from_secs(5) => v,
-                _ => {
-                    let v = pocket_ui::play_route::gambatte_from_json(&launcher_json());
-                    *g = Some((Instant::now(), v));
-                    v
-                }
-            }
-        };
+        let gambatte = state_lookup().core(read_gambatte);
         pocket_ui::android_handheld::game_key(path, system, gambatte)
     });
     pocket_ui::pocket_sync::Layout::android(roots, files.join("saves"), files.join("sync-backups"), key)
 }
 
-/// The player's folder of each game of the shelf, found again at most every 5 s (a game copied meanwhile, Settings → Game
-/// Boy core) and when a game starts or comes back.
-static KEYS: Mutex<Option<(Instant, pocket_ui::android_handheld::StateKeys)>> = Mutex::new(None);
-
-fn refresh_keys() -> pocket_ui::android_handheld::StateKeys {
+fn refresh_keys(gambatte: bool) -> pocket_ui::android_handheld::StateKeys {
     let es = std::env::var_os("POCKETUI_ES_SYSTEMS").map(PathBuf::from).unwrap_or_default();
     let games: Vec<(String, PathBuf)> = pocket_ui::library::load(&es)
         .unwrap_or_default()
         .into_iter()
         .flat_map(|s| s.games.into_iter().map(move |g| (s.name.clone(), g.path)))
         .collect();
-    pocket_ui::android_handheld::StateKeys::of(&games, pocket_ui::play_route::gambatte_from_json(&launcher_json()))
+    pocket_ui::android_handheld::StateKeys::of(&games, gambatte)
 }
 
 /// `slots::base` for the handheld view: where the player keeps this game's states. With the ROM it is the player's own
 /// key of that file; by name only, the list of the shelf's games (`StateKeys`).
 fn state_base(system: &str, stem: &str, rom: Option<&Path>) -> Option<PathBuf> {
     let files = pocket_ui::platform::android::data_dir();
-    let mut keys = KEYS.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some((at, known)) = keys.as_ref() {
-        // A name two files share answers None without making the list again each time.
-        let found = known.base(&files, system, stem, rom);
-        if found.is_some() || known.knows(system, stem) || at.elapsed() < Duration::from_secs(5) {
-            return found;
-        }
-    }
-    let fresh = refresh_keys();
-    let base = fresh.base(&files, system, stem, rom);
-    *keys = Some((Instant::now(), fresh));
-    base
+    state_lookup().resolve(&files, system, stem, rom, read_gambatte, refresh_keys)
 }
 
-/// The keys are made again now: a game starts or is back, and what it wrote is read next.
-fn forget_keys() {
-    *KEYS.lock().unwrap_or_else(|p| p.into_inner()) = None;
+/// Whether a return to the front reads the phone's facts again (`android_resumed`).
+static FRONT_READS: pocket_ui::android_handheld::FrontReads = pocket_ui::android_handheld::FrontReads::new();
+
+pub(crate) fn forget_keys() {
+    FRONT_READS.started(None);
+    state_lookup().forget_keys();
 }
 
 /// The game the player has, on the card (`PLAYING` is gone with this process).
@@ -594,7 +614,11 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     if let super::Player::Other(package) = &run.player {
         return spawn_app_game(proxy, run, package, env);
     }
-    let core = if run.core.is_empty() { bundled_core(&run.system).unwrap_or_default() } else { run.core.as_str() };
+    let core = if run.core.is_empty() {
+        bundled_core(&run.system).or_else(|| pocket_ui::play_route::optional_core(&run.system)).unwrap_or_default()
+    } else {
+        run.core.as_str()
+    };
     // A game of a folder read through Android goes to the player as its document (`picked`), copied first when the player
     // needs a file (`PocketBase.launchInternal`, as the Mobile view started it); the start's end is watched. Its key comes
     // from the document read with its URI (one `picked.json`), never from another read of it.
@@ -603,12 +627,11 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     if document.is_none() && pocket_ui::android_handheld::picked::is_placeholder(&run.path) {
         return failed("a picked folder's game whose document isn't known yet");
     }
+    let launcher = launcher_json();
+    let gambatte = pocket_ui::android_handheld::gambatte_key(core, pocket_ui::play_route::gambatte_from_json(&launcher));
     let key = match &document {
-        Some((.., id)) => {
-            let setting = core == pocket_ui::armgba::CORE && pocket_ui::play_route::gambatte_from_json(&launcher_json());
-            Some(pocket_ui::android_handheld::document_key(id, &run.system, pocket_ui::android_handheld::gambatte_key(core, setting)))
-        }
-        None => game_key(&run.path, &run.system, core),
+        Some((.., id)) => Some(pocket_ui::android_handheld::document_key(id, &run.system, gambatte)),
+        None => pocket_ui::android_handheld::game_key(&run.path, &run.system, gambatte),
     };
     let (true, Some(key)) = (!core.is_empty(), key) else {
         return failed(&format!("no core of ours for {} ({})", run.system, run.path.display()));
@@ -620,11 +643,14 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     forget_keys();
     let files = pocket_ui::platform::android::data_dir();
     let data = PathBuf::from(std::env::var_os("POCKETUI_DATA").unwrap_or_default());
-    let launcher = pocket_ui::android_handheld::files::launcher_json(&files);
     let mut view = serde_json::to_value(pocket_ui::settings::Settings::load(&data)).unwrap_or_default();
     view["animations"] = pocket_ui::settings::Settings::load(&data).animations_or_default().name().into();
     // Settings › Controls › Game rumble, as this view has it (`launch_settings`).
     view["games_rumble"] = pocket_ui::rumble::games_rumble().into();
+    // Dual-screen Android handheld: tells `:player` whether `Options › Picture › Play on` should be offered.
+    view["play_on_available"] = pocket_ui::second_display::play_on_available().into();
+    // Kids Mode locks manual save-state actions in the player as well.
+    view["kids_mode"] = pocket_ui::kids::Config::load(&data).on.into();
     // The game's settings: the player's pause menu reads and writes this view's files (`game_settings`), as pocket-core's does.
     let picture = pocket_ui::android_handheld::GamePicture::load(&data, &run.system, &run.path);
     let fresh = env.iter().any(|(k, _)| *k == pocket_ui::frozen::SKIP_RESUME_ENV);
@@ -1145,6 +1171,37 @@ pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeCoverPicked<
     }
 }
 
+/// `PlayerActivity` running on a secondary display (`Play on: Lower screen`) finished core teardown and acknowledged
+/// `launch_id` over the app-internal channel.
+#[no_mangle]
+pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativePlayerEnded(_: *mut jni::sys::JNIEnv, _: jni::sys::jobject, launch_id: jni::sys::jlong) {
+    let id = u64::try_from(launch_id).unwrap_or(0);
+    if let Some(proxy) = PROXY.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        let _ = proxy.send_event(UserEvent::PlayerEnded(id));
+    }
+}
+
+/// Actual display/task launch result reported by `HandheldActivity.startGame` (including pre-check fallbacks,
+/// runtime `startActivity` fallbacks to display 0, and double-failure start errors).
+#[no_mangle]
+pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeLaunchRoute<'local>(
+    mut env: jni::EnvUnowned<'local>,
+    _: jni::objects::JObject<'local>,
+    secondary: jni::sys::jboolean,
+    launch_id: jni::sys::jlong,
+    failed: jni::sys::jboolean,
+    error: jni::objects::JString<'local>,
+) {
+    let id = u64::try_from(launch_id).unwrap_or(0);
+    let err: String = env
+        .with_env(|env| Ok::<_, jni::errors::Error>(error.try_to_string(env).unwrap_or_default()))
+        .resolve::<jni::errors::LogErrorAndDefault>();
+    SECONDARY_SESSION.record_route(secondary, id, failed);
+    if let Some(proxy) = PROXY.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        let _ = proxy.send_event(UserEvent::LaunchRoute { secondary, launch_id: id, failed, error: err });
+    }
+}
+
 /// Only the Mobile view's direct start uses it (`launchInternal`); this view starts by path.
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativePrepareDocument<'local>(
@@ -1304,6 +1361,7 @@ impl App {
     /// The Activity went to the background (Home, the player, the screen off): its window is gone, and with it the
     /// surface. Made anew in `resumed`.
     pub(crate) fn android_suspended(&mut self) {
+        forget_keys();
         use std::sync::atomic::Ordering;
         log::info!("suspended");
         APP_LEFT.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1324,6 +1382,7 @@ impl App {
         if (!RELEASED.load(Ordering::SeqCst) || queued()) && PLAYING.lock().unwrap_or_else(|p| p.into_inner()).take().is_some() {
             LAUNCH_TURN.fetch_add(1, Ordering::SeqCst);
             RELEASED.store(true, Ordering::SeqCst);
+            SECONDARY_SESSION.clear();
             bridge("cancelLaunch", &[]);
             let _ = std::fs::remove_file(playing_note());
             log::info!("launch: cancelled, the view went before the game came");
@@ -1345,6 +1404,7 @@ impl App {
             // A folder just picked (Android's picker was in front), or files added to one read through Android.
             refresh_picked(&data, Scan::All);
             refresh_system_list();
+            forget_keys();
             let _ = proxy.send_event(UserEvent::FoldersRead);
         });
     }
@@ -1354,6 +1414,7 @@ impl App {
     pub(crate) fn android_resumed(&mut self) {
         // A game handed to another app is back now: a later focus is no second way back (`app_back_in_focus`).
         APP_HANDED.store(0, std::sync::atomic::Ordering::SeqCst);
+        let read_again = FRONT_READS.read_again(phone_generation());
         // Opened by the home screen's Continue (widget, shortcut, tile): which game, taken once.
         let asked = take_continue();
         let save_error = pocket_ui::save_trouble::take_moment(&pocket_ui::platform::android::data_dir().join("player-save-error"));
@@ -1388,7 +1449,9 @@ impl App {
         // Run in background may have changed in Android's own settings meanwhile.
         refresh_battery_exempt();
         // An app may have been installed or a core downloaded while this view was behind another one.
-        refresh_phone();
+        if read_again && !read_phone() {
+            let _ = std::thread::Builder::new().name("phone-retry".into()).spawn(refresh_phone);
+        }
         look_for_games();
         // All files access given (or taken) in Android's settings meanwhile: the "Read your games" sheet follows.
         self.android_files_check();
@@ -1397,13 +1460,30 @@ impl App {
         // Back from Shizuku's question or Android's accessibility page: the extras' page reads them again (`app_android_extras`).
         self.android_extras_front();
         // The player may have written moments and slots: they are read from the player's folders next.
-        forget_keys();
+        if read_again {
+            forget_keys();
+        }
         // And achievement tallies (this view's player, or the Mobile view's while this process was kept): the cards read
         // them again at their next look, the cups at the next frame (the old count stayed until a restart).
         if let Some(a) = self.achievements.loaded() {
             a.reread();
         }
         self.room_look_again();
+        // While our own player owns an active secondary-display session (`Play on: Lower screen`), a resume on display 0
+        // (for example waking from sleep or a focus bounce) must keep the top display dark and preserve `PLAYING` and
+        // the playing note until confirmed teardown or process death arrives via `nativePlayerEnded`.
+        if SECONDARY_SESSION.should_stay_dark_on_resume(
+            APP_PACKAGE.lock().unwrap_or_else(|p| p.into_inner()).is_none(),
+            PLAYING.lock().unwrap_or_else(|p| p.into_inner()).is_some(),
+        ) {
+            log::info!(
+                "resumed on top display while lower-screen player session {} is active; staying dark",
+                SECONDARY_SESSION.active_launch_id(),
+            );
+            self.request_redraw();
+            return;
+        }
+        SECONDARY_SESSION.clear();
         let Some((started, path, system)) = PLAYING.lock().unwrap_or_else(|p| p.into_inner()).take() else {
             // No game out from this process. One a process before this one ended in was taken at the cold start, before the
             // shelf (`startup_recents`); a note left because its save failed waits for the next start.
@@ -1465,6 +1545,43 @@ impl App {
             log::info!("back in focus from the app (the focus came before the hand-over was seen)");
             self.android_resumed();
         }
+    }
+
+    /// `UserEvent::PlayerEnded(launch_id)`: our own `PlayerActivity` running on a secondary display (`Play on: Lower
+    /// screen`) finished core teardown and acknowledged `launch_id` over the app-internal channel. Duplicates, stale,
+    /// or foreign launch ids are ignored without disturbing any active session.
+    pub(crate) fn android_player_ended(&mut self, launch_id: u64) {
+        if !SECONDARY_SESSION.accept_ended(launch_id) {
+            log::info!("ignoring stale or duplicate lower-screen player end (launch_id={launch_id}, active={})", SECONDARY_SESSION.active_launch_id());
+            return;
+        }
+        if PLAYING.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
+            log::info!("lower-screen player ended (launch_id={launch_id}); returning to the shelf");
+            self.android_resumed();
+        }
+    }
+
+    /// `UserEvent::LaunchRoute`: actual display/task launch outcome reported by `HandheldActivity.startGame`.
+    /// Keeps top-display dark state in sync on fallback and routes double-start failures into clean session completion.
+    pub(crate) fn android_launch_route(&mut self, secondary: bool, launch_id: u64, failed: bool, error: String) {
+        if failed {
+            SECONDARY_SESSION.clear();
+            let Some((_, path, _)) = PLAYING.lock().unwrap_or_else(|p| p.into_inner()).take() else {
+                return;
+            };
+            let _ = std::fs::remove_file(playing_note());
+            let _ = APP_PACKAGE.lock().unwrap_or_else(|p| p.into_inner()).take();
+            log::warn!("launch route failed for {}: {error}", path.display());
+            self.game_exited(0, false, Default::default(), false);
+            let msg = if error.trim().is_empty() { "Game couldn't start.".to_string() } else { format!("Game couldn't start: {error}") };
+            self.notice = Some(pocket_ui::notice::Notice::new(msg));
+            self.request_redraw();
+            return;
+        }
+        if secondary {
+            log::info!("launch route confirmed on secondary display (launch_id={launch_id})");
+        }
+        self.request_redraw();
     }
 
     /// The home screen's Continue (`android_handheld::continue_feed`, docs/ANDROID-CONTINUE-WIDGET.md): the games Continue

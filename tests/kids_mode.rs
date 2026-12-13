@@ -217,3 +217,44 @@ open(sys.argv[1], 'wb').write(b'\x89PNG\r\n\x1a\n' + ch(b'IHDR', struct.pack('>I
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(stdout.contains("kids-cover ready=true") && stdout.contains("animating=false"), "the cover never reached the shelf, or it keeps repainting: {stdout}");
 }
+
+/// Desk charge mode (the charging clock) shows the last game played. On a child's shelf that game may not be offered:
+/// the clock never opens in Kids Mode. On the grown-up shelf it does, and the tap that wakes it opens nothing.
+#[test]
+fn the_charging_clock_never_shows_a_grown_up_game_in_kids_mode() {
+    let card = Card::new();
+    let tmp = card.data();
+    // The last game played (Gran Turismo 4, PlayStation 2) is not one of the child's (six Game Boy Advance games).
+    let kids: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(tmp.join("data/kids.json")).unwrap()).unwrap();
+    assert!(kids["games"].as_array().unwrap().iter().all(|g| !g.as_str().unwrap().contains("Gran Turismo")));
+    let run = |state: &str| -> (String, String) {
+        let words = tmp.join("desk-words.tsv");
+        let _ = std::fs::remove_file(&words);
+        let out = Command::new(env!("CARGO_BIN_EXE_pocket-ui"))
+            .args(["--snapshot", state, tmp.join("desk.png").to_str().unwrap()])
+            .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+            .env("POCKETUI_LANG", "en")
+            .env("POCKETUI_VISIBLE_TEXT", &words)
+            .env("POCKETUI_DATA", tmp.join("data"))
+            .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
+            .envs(tmp.join("wl").exists().then(|| ("WAYLAND_DISPLAY", tmp.join("wl"))))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{state}: {}", String::from_utf8_lossy(&out.stderr));
+        (String::from_utf8_lossy(&out.stdout).into_owned(), std::fs::read_to_string(words).unwrap_or_default())
+    };
+    // The grown-up shelf: the clock opens and shows the last game.
+    let (said, words) = run("desk-charge");
+    assert!(said.contains("desk-charge eligible=true active=true") && said.contains("painted=true"), "{said}");
+    assert!(words.contains("Gran Turismo 4"), "{words}");
+    // Kids Mode: never, neither the title nor the clock.
+    let (said, words) = run("desk-charge:kids");
+    assert!(said.contains("desk-charge eligible=false active=false") && said.contains("painted=false"), "{said}");
+    assert!(!words.contains("Gran Turismo"), "the child's shelf shows a grown-up game: {words}");
+    // The waking tap: its down, move and lift are used up, the next touch is the shelf's again.
+    let (said, _) = run("desk-charge:touch");
+    for line in ["touch Down taken=true active=false", "touch Move taken=true", "touch Up taken=true"] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    assert!(said.lines().filter(|l| l.contains("touch Down")).nth(1).is_some_and(|l| l.contains("taken=false")), "{said}");
+}

@@ -1015,7 +1015,7 @@ All games	Tất cả game
 under {n} hours	dưới {n} giờ
 any length	mọi thời lượng
 {n}+ hours	{n}+ giờ
-{n}–{m} hours	{n}-{m} giờ
+{n}-{m} hours	{n}-{m} giờ
 Pick	Chọn
 Show	Hiện
 Clear	Xóa hết
@@ -1243,7 +1243,7 @@ Sample game 2 · Sample game 3 · Sample game 4	Game mẫu 2 · Game mẫu 3 · 
 Runs on pocket-ui's own host	Chạy trên trình chạy riêng của pocket-ui
 Saves: {n} slots, played {n2} h	Lưu: {n} ô, đã chơi {n2} giờ
 Saves: none yet	Lưu: chưa có
-1–2 players	1-2 người chơi
+1-2 players	1-2 người chơi
 Racing	Đua xe
 A made-up game, to show what the card holds.	Một game hư cấu để minh họa nội dung thẻ game.
 Couch co-op · Short sessions	Chơi cùng trên máy · Phiên ngắn
@@ -1271,7 +1271,7 @@ On: the next start continues from this moment.	Bật: lần mở sau sẽ tiếp
 Off: only the game's own saves are kept.	Tắt: chỉ giữ lại dữ liệu lưu trong game.
 Fast-forward speed	Tốc độ tua nhanh
 Fan	Quạt
-Cuts 1–2 frames of input lag by predicting ahead.	Giảm 1-2 khung hình độ trễ thao tác bằng cách dự đoán trước.
+Cuts 1-2 frames of input lag by predicting ahead.	Giảm 1-2 khung hình độ trễ thao tác bằng cách dự đoán trước.
 Auto-disables if a game can't keep full speed.	Tự tắt nếu game không giữ được tốc độ tối đa.
 Which emulator plays this console's games.	Trình giả lập chạy game của hệ máy này.
 Which emulator plays each console's games. For one game: X on it, then START.	Trình giả lập chạy game của từng hệ máy. Một game riêng: X trên game, rồi START.
@@ -1338,7 +1338,7 @@ Console history, hardware specs and family tree, linked straight to your games.	
 X on a console page (X on a system on Home)	Nhấn X ở trang hệ máy (nhấn X vào một hệ máy trên Home)
 Up to 4 players in pocket-ui's player; each new controller joins as the next player.	Tối đa 4 người chơi trên trình chạy của pocket-ui; mỗi tay cầm kết nối thêm sẽ thành người chơi kế tiếp.
 Pause menu (HOME) › Players	Menu tạm dừng (HOME) › Người chơi
-Shaves 1–2 frames off input lag on lighter consoles.	Giảm 1-2 khung hình độ trễ thao tác trên các hệ máy nhẹ.
+Shaves 1-2 frames off input lag on lighter consoles.	Giảm 1-2 khung hình độ trễ thao tác trên các hệ máy nhẹ.
 Pause menu › Options › Speed, rumble, fan	Menu tạm dừng › Tùy chọn › Tốc độ, rung, quạt
 Pick the emulator per console or per game, plus RetroArch picture settings.	Chọn trình giả lập cho từng hệ máy hoặc từng game, cùng các tùy chỉnh hình ảnh RetroArch.
 START on a game card or a console page	Nhấn START trên thẻ game hoặc trang hệ máy
@@ -1421,13 +1421,13 @@ These games aren't on this Pocket any more.	Các game này không còn trên Poc
 {t}, in your library	{t}, trong thư viện của bạn
 Facts: Wikidata, CC0	Dữ liệu: Wikidata, CC0
 Wrong game? Choose another	Nhầm game? Chọn game khác
-Wrong pictures? Look up again	Sai hình ảnh? Tìm lại
+Refresh artwork	Tải lại hình ảnh
 Which game is this?	Đây là game nào?
 by {s}	bởi {s}
 , part of the {s} series	, thuộc loạt game {s}
 
 # --- Game facts (gamedb)
-{n}–{m} players	{n}-{m} người chơi
+{n}-{m} players	{n}-{m} người chơi
 1 player	1 người chơi
 {n} players	{n} người chơi
 Single-player	Chơi đơn
@@ -1691,7 +1691,7 @@ This system update would break pocket-ui ({s} is missing: pocket-ui can't open i
 Starting {s}	Đang mở {s}
 Looking for your PC	Đang tìm PC của bạn
 No games yet	Chưa có game nào
-Copy games into /storage/roms/<system> and restart.	Chép game vào /storage/roms/<system> rồi khởi động lại.
+Copy your games into /storage/roms, one folder per system, then restart.	Chép game vào /storage/roms, mỗi hệ máy một thư mục, rồi khởi động lại.
 Play your PC's games over Wi-Fi with Moonlight	Chơi game trên PC qua Wi-Fi bằng Moonlight
 Find any game by its name, typos and all	Tìm bất kỳ game nào theo tên, kể cả khi gõ nhầm
 {n} you starred	{n} game đã đánh dấu sao
@@ -3027,8 +3027,8 @@ frantic pace	nhịp dồn dập
 short sessions	phiên chơi ngắn
 long sessions	phiên chơi dài
 under 5 hours	dưới 5 giờ
-5–15 hours	5-15 giờ
-15–40 hours	15-40 giờ
+5-15 hours	5-15 giờ
+15-40 hours	15-40 giờ
 40+ hours	trên 40 giờ
 endless	chơi vô tận
 easy-going	nhẹ nhàng
@@ -3606,7 +3606,7 @@ Starter pack	Gói khởi đầu
 A few free games to start with, downloaded to this handheld.	Vài game miễn phí để bắt đầu, tải trực tiếp về máy cầm tay này.
 Get the starter pack	Tải gói khởi đầu
 Grab a few free games and start playing now.	Tải vài game miễn phí và bắt đầu chơi ngay.
-Or add your own: Settings › Games › Add games (phone, file sharing).	Hoặc tự thêm game của bạn: Cài đặt › Trò chơi › Thêm game (điện thoại, chia sẻ tệp).
+Or bring your own from a phone or computer with Add games.	Hoặc mang game của bạn từ điện thoại hay máy tính qua Thêm game.
 Needs Wi-Fi. Connect in Settings › Connections › Wi-Fi first.	Cần có Wi-Fi. Hãy kết nối trong Cài đặt › Kết nối › Wi-Fi trước.
 {n} free homebrew games, shared by their creators.	{n} game homebrew miễn phí, do chính tác giả chia sẻ.
 Get all games	Tải tất cả game
@@ -4301,7 +4301,7 @@ Look​	Giao diện
 Help & tools	Trợ giúp & công cụ
 Shelf, Cabinet, Minimal, Cards or Split, with a live preview.	Kệ game, Tủ game, Tối giản, Thẻ hoặc Chia đôi, có xem trước trực tiếp.
 Dark, Light, or Automatic by the time of day.	Tối, Sáng hoặc Tự động theo thời gian trong ngày.
-Pick a colour set or a full 80s, 90s or 2000s room. Left/right changes it.	Chọn bộ màu hoặc cả một căn phòng thập niên 80, 90 hay 2000. Trái/phải để đổi.
+Press left or right for colours, Firefly or an 80s, 90s or 2000s room.	Nhấn trái/phải để chọn màu, Đom đóm hoặc phòng thập niên 80, 90 hay 2000.
 Which systems are on Home. Their games stay either way.	Chọn hệ máy hiện trên Home. Game của các hệ máy đó vẫn được giữ nguyên.
 Full: selections glide. Reduced: only fades. Off: nothing moves.	Đầy đủ: mục chọn trượt mượt. Giảm: chỉ mờ chuyển. Tắt: không chuyển động.
 Which button confirms, and how the buttons look in the hints.	Nút nào dùng để xác nhận và cách hiển thị nút trong phần gợi ý.
@@ -4921,20 +4921,20 @@ The update's core or data file is damaged. Nothing was changed.	Tệp lõi hoặ
 How your games stand: Shelf, Easy, Split or Cabinet, with a live preview.	Cách trưng bày game: Kệ game, Đơn giản, Chia đôi hoặc Tủ game, có xem trước trực tiếp.
 First-start setup	Thiết lập ban đầu
 Language, Wi-Fi, your games and the look again, step by step. Your games and saves stay.	Thiết lập lại ngôn ngữ, Wi-Fi, game và giao diện theo từng bước. Game và dữ liệu lưu vẫn được giữ nguyên.
-Copy over Wi-Fi from a PC or phone, or use a second SD card. If Windows asks to format the card, click Cancel.	Chép qua Wi-Fi từ PC hay điện thoại, hoặc dùng thẻ SD thứ hai. Nếu Windows hỏi định dạng thẻ, hãy bấm Hủy.
-Copy over Wi-Fi from a PC or phone. If you plug the card into a PC and Windows asks to format it, click Cancel.	Chép qua Wi-Fi từ PC hay điện thoại. Nếu cắm thẻ vào PC mà Windows hỏi định dạng, hãy bấm Hủy.
+Send them over Wi-Fi from a phone or computer, or use a second SD card. If Windows asks to format this card, click Cancel.	Gửi qua Wi-Fi từ điện thoại hoặc máy tính, hoặc dùng thẻ SD thứ hai. Nếu Windows hỏi định dạng thẻ này, hãy bấm Hủy.
+Send them over Wi-Fi from a phone or computer. Using the card in a computer? If Windows asks to format it, click Cancel.	Gửi qua Wi-Fi từ điện thoại hoặc máy tính. Cắm thẻ vào máy tính? Nếu Windows hỏi định dạng, hãy bấm Hủy.
 Pop the card into a computer and copy games to the Roms folder, one folder per system.	Cắm thẻ vào máy tính rồi chép game vào thư mục Roms, mỗi hệ máy một thư mục.
 Fetches real box art in the background while online. Only the game's title is sent.	Tự tải ảnh bìa thật ở nền khi có mạng. Chỉ gửi tên game.
 Up next: your games, then pick a look.	Tiếp theo: game của bạn, sau đó chọn giao diện.
 Up next: time zone, your games, then pick a look.	Tiếp theo: múi giờ, game của bạn, sau đó chọn giao diện.
 Up next: Wi-Fi, your games, then pick a look.	Tiếp theo: Wi-Fi, game của bạn, sau đó chọn giao diện.
-For a child: Kids Mode is set up after your games.	Cho trẻ em: Chế độ trẻ em sẽ được thiết lập sau khi thêm game.
+Kids Mode is set up right after your games.	Chế độ trẻ em được thiết lập ngay sau khi thêm game.
 Not for a child	Không dành cho trẻ em
 For a child…	Cho trẻ em…
 Aa  On	Aa  Bật
 Aa	Aa
 Your games, lined up in their real boxes.	Game của bạn, xếp ngay ngắn trong hộp bìa thật.
-Add your games and see them lined up in their real boxes.	Thêm game của bạn để ngắm chúng xếp ngay ngắn trong hộp bìa thật.
+They'll line up on the shelf in their real boxes.	Chúng sẽ xếp ngay ngắn trên kệ trong hộp bìa thật.
 Looking for your games{s}	Đang tìm game của bạn{s}
 Found 1 game	Tìm thấy 1 game
 Found {s} games	Tìm thấy {s} game
@@ -5240,9 +5240,9 @@ Invalid Android core package	Gói lõi Android không hợp lệ
 Invalid Android core archive	Kho lưu trữ lõi Android không hợp lệ
 Core checksum does not match	Mã kiểm tra của lõi không khớp
 Core source reference does not match	Tham chiếu nguồn của lõi không khớp
-Missing PSP system files	Thiếu tệp hệ thống PSP
-Invalid PSP system file	Tệp hệ thống PSP không hợp lệ
-PSP system file checksum does not match	Mã kiểm tra tệp hệ thống PSP không khớp
+Missing system files for this core	Thiếu tệp hệ thống cho lõi này
+Invalid system file for this core	Tệp hệ thống cho lõi này không hợp lệ
+System file checksum for this core does not match	Mã kiểm tra tệp hệ thống cho lõi này không khớp
 The Android update list is invalid. Nothing was installed.	Danh sách cập nhật Android không hợp lệ. Chưa cài gì cả.
 Cancel download	Hủy tải xuống
 Optional systems. Wi-Fi only. You can add them later in Extras.	Hệ máy tùy chọn. Chỉ qua Wi-Fi. Bạn có thể thêm sau trong Mở rộng.
@@ -5361,11 +5361,17 @@ Jungle Green	Xanh rừng rậm
 Jet Black	Đen tuyền
 Arctic White	Trắng bắc cực
 Flame Red	Đỏ lửa
+Sega Sports Black	Đen Sega Sports
+Cobalt Blue	Xanh coban
 Fire Orange	Cam rực lửa
 Watermelon Red	Đỏ dưa hấu
 Grape Purple	Tím nho
 Spice Orange	Cam gia vị
 Pearl White	Trắng ngọc trai
+Aqua Blue	Xanh ngọc
+Cosmo Black	Đen vũ trụ
+Ceramic White	Trắng sứ
+Satin Silver	Bạc satin
 View	Chế độ xem
 Mobile	Di động
 Handheld	Máy cầm tay
@@ -5465,8 +5471,8 @@ Waiting for a network	Đang chờ kết nối mạng
 Other browsers need a code; your Tailscale devices skip it. Pauses while gaming.	Trình duyệt khác cần mã; thiết bị Tailscale của bạn không cần. Tạm dừng khi đang chơi game.
 Every browser needs a code. Pauses while gaming.	Mọi trình duyệt đều cần mã. Tạm dừng khi đang chơi game.
 RetroAchievements needs the internet; this handheld has no Wi-Fi.	RetroAchievements cần internet; máy cầm tay này không có Wi-Fi.
-Or add your own: Settings › Games › Add games.	Hoặc thêm game của bạn: Cài đặt › Trò chơi › Thêm game.
-Or copy your own into ROMs (one folder per system) via USB or file manager. See Settings › Games › Add games.	Hoặc chép game của bạn vào ROMs (mỗi hệ máy một thư mục) qua USB hoặc trình quản lý tệp. Xem Cài đặt › Trò chơi › Thêm game.
+Or bring your own: Add games shows how.	Hoặc mang game của bạn: Thêm game sẽ chỉ cách.
+Or bring your own from any folder on this device with Add games.	Hoặc mang game của bạn từ bất kỳ thư mục nào trên máy qua Thêm game.
 No Wi-Fi	Không có Wi-Fi
 No Wi-Fi here: put box art from a scraper on your computer in a covers folder beside the games, named like each game (roms/gba/covers/Game.png).	Máy này không có Wi-Fi: đặt ảnh bìa lấy từ công cụ tải ảnh trên máy tính vào thư mục covers cạnh game, đặt tên giống từng game (roms/gba/covers/Game.png).
 This handheld has no Wi-Fi, so file sharing can't copy them. Copy them to the folder above the way you add games (Settings › Games › Add games).	Máy cầm tay này không có Wi-Fi nên không thể chép qua chia sẻ tệp. Hãy chép vào thư mục trên theo cách thêm game (Cài đặt › Trò chơi › Thêm game).
@@ -5646,9 +5652,9 @@ Deleting pictures	Đang xóa hình ảnh
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	Game trên máy chủ RomM của bạn, đặt ngay trên kệ. Mỗi game sẽ tải ở lần mở đầu tiên.
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	Không kết nối được máy chủ RomM. Kiểm tra Wi-Fi và xem máy chủ có đang bật không.
 That address answers, but not as a RomM server. Check the address.	Địa chỉ đó có phản hồi nhưng không phải máy chủ RomM. Hãy kiểm tra lại địa chỉ.
-RomM doesn't accept this Pocket any more. Pair it again in Settings › System › Advanced › RomM.	RomM không còn chấp nhận Pocket này. Hãy ghép đôi lại trong Cài đặt › Hệ thống › Nâng cao › RomM.
+RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	RomM không còn chấp nhận Pocket này. Hãy ghép đôi lại trong Cài đặt › Trò chơi › RomM.
 Your RomM account may not do this. Ask the server's owner for access.	Tài khoản RomM của bạn không có quyền này. Hãy xin quyền truy cập từ chủ máy chủ.
-RomM doesn't have this game any more. Refresh the list in Settings › System › Advanced › RomM.	RomM không còn game này nữa. Hãy làm mới danh sách trong Cài đặt › Hệ thống › Nâng cao › RomM.
+RomM doesn't have this game any more. Refresh the list in Settings › Games › RomM.	RomM không còn game này nữa. Hãy làm mới danh sách trong Cài đặt › Trò chơi › RomM.
 This RomM is older than 5.0 and can't pair by QR code. Choose Pair with a code.	Phiên bản RomM này cũ hơn 5.0 nên không ghép đôi được bằng mã QR. Hãy chọn Ghép đôi bằng mã.
 RomM didn't accept that code. Codes work once and for 5 minutes: make a new one.	RomM không chấp nhận mã đó. Mã chỉ dùng một lần trong 5 phút: hãy tạo mã mới.
 The pairing was declined in RomM.	Yêu cầu ghép đôi đã bị từ chối trong RomM.
@@ -5787,7 +5793,7 @@ Badge {n}	Huy hiệu {n}
 Agahnim beaten	Đã đánh bại Agahnim
 No photos yet. When your save shows a new badge, a boss beaten or a new level, a photo of that moment lands here.	Chưa có ảnh nào. Khi dữ liệu lưu ghi nhận huy hiệu mới, trùm đã đánh bại hoặc cấp độ mới, ảnh khoảnh khắc đó sẽ xuất hiện tại đây.
 No photos yet. pocket-ui takes them for games whose save it can read, and this one isn't among them yet.	Chưa có ảnh nào. pocket-ui chụp ảnh cho các game mà nó đọc được dữ liệu lưu, và game này chưa nằm trong số đó.
-No photos yet. Photos of big moments are off: Settings › Games.	Chưa có ảnh nào. Ảnh khoảnh khắc đang tắt: Cài đặt › Trò chơi.
+No photos yet. Photos of big moments are off: Settings › Playing.	Chưa có ảnh nào. Ảnh khoảnh khắc đang tắt: Cài đặt › Đang chơi.
 No photos yet. They come from your saves, and Progress from saves is off: Settings › Look › Cozy extras.	Chưa có ảnh nào. Ảnh lấy từ dữ liệu lưu, mà Tiến độ từ dữ liệu lưu đang tắt: Cài đặt › Giao diện › Tiện ích ấm cúng.
 New	Mới
 Also in play	Cả khi đang chơi
@@ -6014,7 +6020,7 @@ Download game ZIP	Tải ZIP của game
 {n} album photos	{n} ảnh album
 Showing the newest {n} of {n2}.	Hiển thị {n} ảnh mới nhất trên tổng số {n2}.
 No album photos yet. Big moments from your saves land here automatically.	Chưa có ảnh album nào. Các khoảnh khắc đáng nhớ từ dữ liệu lưu sẽ tự động xuất hiện ở đây.
-No album photos yet. Photos of big moments is off on the Pocket (Settings › Games › Photos of big moments).	Chưa có ảnh album nào. Ảnh khoảnh khắc đang tắt trên Pocket (Cài đặt › Trò chơi › Ảnh cột mốc).
+No album photos yet. Photos of big moments is off on the Pocket (Settings › Playing › Photos of big moments).	Chưa có ảnh album nào. Ảnh khoảnh khắc đang tắt trên Pocket (Cài đặt › Đang chơi › Ảnh cột mốc).
 No album photos for this game yet.	Chưa có ảnh album nào cho game này.
 No screenshots yet. Press HOME + A during a game to take one.	Chưa có ảnh chụp màn hình nào. Nhấn HOME + A trong game để chụp.
 No screenshots for this game yet. Press HOME + A during a game to take one.	Chưa có ảnh chụp màn hình nào cho game này. Nhấn HOME + A trong game để chụp.
@@ -6562,7 +6568,7 @@ Off: your saves stay on this Pocket.	Tắt: dữ liệu lưu chỉ ở trên Poc
 Saves sync with RomM after you play. Switch it off above anytime.	Dữ liệu lưu sẽ đồng bộ với RomM sau khi bạn chơi. Có thể tắt ở trên bất cứ lúc nào.
 1 save will go to RomM with the next sync.	1 bản lưu sẽ được gửi lên RomM ở lần đồng bộ tới.
 {n} saves will go to RomM with the next sync.	{n} bản lưu sẽ được gửi lên RomM ở lần đồng bộ tới.
-Can't sync saves · Pair again in Settings › System › Advanced › RomM	Không đồng bộ được dữ liệu lưu · Ghép đôi lại trong Cài đặt › Hệ thống › Nâng cao › RomM
+Can't sync saves · Pair again in Settings › Games › RomM	Không đồng bộ được dữ liệu lưu · Ghép đôi lại trong Cài đặt › Trò chơi › RomM
 Couldn't reach RomM · playing this Pocket's save	Không kết nối được RomM · đang chơi bằng dữ liệu lưu trên Pocket này
 Couldn't reach RomM · {s} goes up with the next sync	Không kết nối được RomM · {s} sẽ được gửi lên ở lần đồng bộ tới
 {s} couldn't sync · your save here stays as it is	{s} không đồng bộ được · dữ liệu lưu ở đây vẫn giữ nguyên
@@ -6713,7 +6719,7 @@ In the Cabinet look, press Up on the top shelf to search.	Ở giao diện Tủ g
 Home: Up on the top shelf	Home: Lên ở kệ trên cùng
 Aa  Large	Aa  Lớn
 Bigger menus and game info, on every page.	Menu và thông tin game to hơn, trên mọi trang.
-Bigger menus and game info. L2 on every page.	Menu và thông tin game to hơn. L2 trên mọi trang.
+Bigger menus and game info. L2 switches it during setup.	Menu và thông tin game to hơn. Bấm L2 để đổi trong lúc thiết lập.
 Change it later in {t}.	Đổi sau trong {t}.
 Preview: {t}	Xem trước: {t}
 Two more choices	Thêm hai lựa chọn
@@ -6730,7 +6736,7 @@ Game Boy Advance runs lighter	Game Boy Advance chạy nhẹ hơn
 Lighter than mGBA, with the same picture and in-game saves.	Nhẹ hơn mGBA, cùng hình ảnh và lưu trong game.
 Settings › Look › Text size	Cài đặt › Giao diện › Cỡ chữ
 Settings › Look › Layout › Cabinet	Cài đặt › Giao diện › Bố cục › Tủ game
-Settings › Games › Emulators › Game Boy Advance	Cài đặt › Trò chơi › Trình giả lập › Game Boy Advance
+Settings › Playing › Emulators › Game Boy Advance	Cài đặt › Đang chơi › Trình giả lập › Game Boy Advance
 Old computer games start on disk	Game máy tính cũ mở bằng đĩa mềm
 Disks slide into the drive, ZX Spectrum tapes into the deck.	Đĩa mềm trượt vào ổ đĩa, băng ZX Spectrum vào hộc băng.
 Settings › Look › Game start animation	Cài đặt › Giao diện › Hiệu ứng vào game
@@ -6742,16 +6748,16 @@ Could not save: is the storage full?	Không lưu được: bộ nhớ có đầy
 Stays in its folder. Storage brings it back	Vẫn giữ trong thư mục. Bộ nhớ có thể hiện lại
 # --- Settings 0.9: System › Advanced and Quick settings Night light
 Advanced	Nâng cao
-Overlays, hardware tools and extra options.	Hiển thị trên game, công cụ phần cứng và tùy chọn thêm.
-Boot screens, shelf space, RomM and background running.	Màn hình khởi động, khoảng trống kệ, RomM và chạy nền.
+Overlays, performance, boot screens and extra tools.	Hiển thị trên game, hiệu năng, khởi động và công cụ.
+Console boot screens and background running.	Màn hình khởi động hệ máy và chạy nền.
 Off: normal screen colours. Press A or Left/Right for On or Scheduled.	Tắt: màu màn hình bình thường. Nhấn A hoặc Trái/Phải để Bật hoặc Theo lịch.
 On: warmer, low-blue tint in menus and games. Strength: Settings › Screen & sound › Night light.	Bật: tông màu ấm, giảm ánh sáng xanh trong menu và game. Độ mạnh: Cài đặt › Màn hình & âm thanh › Ánh sáng đêm.
 Scheduled: warmer colours each evening. Hours and strength: Settings › Screen & sound › Night light.	Theo lịch: tự chuyển màu ấm mỗi tối. Giờ và độ mạnh: Cài đặt › Màn hình & âm thanh › Ánh sáng đêm.
 Full​	Đầy đủ
 On: warmer, low-blue tint in menus and pocket-core games. Strength: Settings › Screen & sound › Night light.	Bật: tông màu ấm, giảm ánh sáng xanh trong menu và game pocket-core. Độ mạnh: Cài đặt › Màn hình & âm thanh › Ánh sáng đêm.
 Couldn't save Night light.	Không thể lưu Ánh sáng đêm.
-Boot screens, shelf space and RomM.	Màn hình khởi động, khoảng trống kệ và RomM.
-Screen colour, controllers, boot screens, shelf space and RomM.	Màu màn hình, tay cầm, màn hình khởi động, khoảng trống kệ và RomM.
+Console boot screens.	Màn hình khởi động hệ máy.
+Screen colour, boot screens and zoom in the pause menu.	Màu màn hình, màn hình khởi động và thu phóng khi tạm dừng.
 Sleep is off for testing.	Chế độ ngủ đang tắt để kiểm thử.
 Your year on pocket-ui	Năm của bạn trên pocket-ui
 Your year in review, card by card, in Curator.	Nhìn lại năm qua qua từng thẻ, trong Curator.
@@ -6823,7 +6829,7 @@ Last restart {s}: {t} on {s2} (version {s3}). Share this code when you report a 
 pocket-ui stopped unexpectedly	pocket-ui đã dừng đột ngột
 the device shut down unexpectedly	thiết bị đã tắt đột ngột
 a game stopped unexpectedly	một trò chơi đã dừng đột ngột
-Previewing. Confirm to keep, or restore.	Đang xem trước. Xác nhận để áp dụng hoặc khôi phục.
+Just a preview. Keep it, or switch back.	Chỉ là xem trước. Giữ lại hoặc quay về ngôn ngữ cũ.
 Your 4 buttons	4 nút cơ bản
 Everything you need to play and get around.	Đủ mọi thứ để chơi và di chuyển.
 Open, pick, or start a game.	Mở, chọn hoặc bắt đầu game.
@@ -7077,3 +7083,236 @@ A bright matte LCD micro-texture with a fine pixel grid that keeps full brightne
 Bright Trinitron CRT look with adaptive scanlines, fine RGB grille and crisp glow.	Kiểu màn CRT Trinitron sáng rõ với đường quét thích ứng, lưới RGB mảnh và ánh sáng sắc nét.
 Bright flat CRT with adaptive scanlines, fine RGB aperture grille and subtle phosphor glow.	CRT phẳng sáng rõ với đường quét thích ứng, lưới khe dọc RGB mảnh và ánh phốt-pho dịu nhẹ.
 A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertical RGB aperture grille and a subtle horizontal phosphor glow, mixed in linear light. It looks like a studio CRT monitor, not like the console's own pixels.	Kiểu màn CRT Sony Trinitron phẳng với đường quét thích ứng theo độ sáng, lưới khe dọc RGB mảnh và quầng phốt-pho ngang dịu nhẹ, pha trộn theo ánh sáng tuyến tính. Trông như màn hình CRT phòng thu, không giống điểm ảnh gốc của máy.
+PC Engine CD needs a BIOS. Put syscard3.pce in a selected folder, then run Game check.	PC Engine CD cần BIOS. Đặt syscard3.pce vào thư mục đã chọn, rồi chạy Kiểm tra game.
+PC Engine CD needs a BIOS: put syscard3.pce in ROMs/bios.	PC Engine CD cần BIOS: đặt syscard3.pce vào ROMs/bios.
+PC Engine CD needs a BIOS: put syscard3.pce in a folder named bios beside your games.	PC Engine CD cần BIOS: đặt syscard3.pce vào thư mục tên bios cạnh game của bạn.
+Famicom Disk System needs a BIOS. Put disksys.rom in a selected folder, then run Game check.	Famicom Disk System cần BIOS. Đặt disksys.rom vào thư mục đã chọn, rồi chạy Kiểm tra game.
+Famicom Disk System needs a BIOS: put disksys.rom in ROMs/bios.	Famicom Disk System cần BIOS: đặt disksys.rom vào ROMs/bios.
+Famicom Disk System needs a BIOS: put disksys.rom in a folder named bios beside your games.	Famicom Disk System cần BIOS: đặt disksys.rom vào thư mục tên bios cạnh game của bạn.
+Play on	Chơi trên
+Top screen	Màn hình trên
+Which display plays this game on a dual-screen handheld.	Chọn màn hình phát trò chơi này trên máy cầm tay hai màn hình.
+Which display plays this console's games on a dual-screen handheld.	Chọn màn hình phát các trò chơi của hệ máy này trên máy cầm tay hai màn hình.
+Which display this game plays on (dual-screen handhelds).\nTop screen: the upper display (default).\nLower screen: plays on the lower display. Applies on next launch.	Màn hình phát trò chơi này (máy cầm tay hai màn hình).\nMàn hình trên: màn hình phía trên (mặc định).\nMàn hình dưới: chơi trên màn hình phía dưới. Áp dụng từ lần mở sau.
+Plays on the upper display. Takes effect the next time the game starts.	Chơi trên màn hình phía trên. Có hiệu lực ở lần khởi chạy trò chơi tiếp theo.
+Plays on the lower display. Takes effect the next time the game starts.	Chơi trên màn hình phía dưới. Có hiệu lực ở lần khởi chạy trò chơi tiếp theo.
+
+# --- Per-game achievements browser & dual-screen trophy panel
+Below the shelf: the game's console and cartridge, its achievements, or off. DS games use both screens.	Bên dưới kệ: máy và băng trò chơi, thành tựu hoặc tắt. Trò chơi DS dùng cả hai màn hình.
+{n} more · Offline, showing cached list	Còn {n} mục · Ngoại tuyến, danh sách đã lưu
+{n} more achievements · Open game card to browse all	Còn {n} thành tựu · Mở thẻ trò chơi để xem tất cả
+Open game card to browse all achievements	Mở thẻ trò chơi để xem tất cả thành tựu
+1 pt	1 điểm
+{n} pts	{n} điểm
+{n} of 1 achievement · {m}% · {k} of {n2} pts	{n}/1 thành tựu · {m}% · {k}/{n2} điểm
+{n} of {m} achievements · {k}% · {n2} of {m2} pts	{n}/{m} thành tựu · {k}% · {n2}/{m2} điểm
+Mastered · {n} of {m} achievements	Hoàn thành 100% · {n}/{m} thành tựu
+Browse this game's achievements	Xem thành tựu của trò chơi này
+Sign in under Settings to track achievements	Đăng nhập trong Cài đặt để theo dõi thành tựu
+Filter	Bộ lọc
+Locked	Chưa mở
+Offline, showing cached list	Ngoại tuyến, đang hiển thị danh sách đã lưu
+Mastered (Hardcore)	Hoàn thành 100% (Hardcore)
+Mastered	Hoàn thành 100%
+Sign in under Settings › Playing › RetroAchievements to browse and unlock achievements for your games.	Đăng nhập tại Cài đặt › Đang chơi › RetroAchievements để xem và mở khóa thành tựu cho trò chơi của bạn.
+Loading achievements…	Đang tải thành tựu…
+Fetching this game's achievement list from RetroAchievements.	Đang tải danh sách thành tựu của trò chơi từ RetroAchievements.
+No achievements for this game	Không có thành tựu cho trò chơi này
+RetroAchievements has no achievement set for this version of the game.	RetroAchievements chưa có bộ thành tựu cho phiên bản trò chơi này.
+Couldn't reach RetroAchievements and no cached list is saved yet. Connect to Wi-Fi and press Y to refresh.	Không thể kết nối RetroAchievements và chưa có danh sách đã lưu. Kết nối Wi-Fi rồi nhấn Y để làm mới.
+Every achievement of this game is unlocked.	Mọi thành tựu của trò chơi này đã được mở khóa.
+No unlocked achievements yet.	Chưa có thành tựu nào được mở khóa.
+No achievements for this game.	Không có thành tựu cho trò chơi này.
+Next to unlock	Tiếp theo cần mở khóa
+Unlocked achievements	Thành tựu đã mở khóa
+OLED Black	Đen OLED
+True black for OLED screens, with warm ivory ink.	Màu đen thuần cho màn hình OLED, cùng chữ màu ngà ấm áp.
+Multi-disc games	Game nhiều đĩa
+Organize multi-disc games	Sắp xếp game nhiều đĩa
+Group loose multi-disc games into .m3u playlists so each shows once on the shelf.	Gom các đĩa rời thành danh sách .m3u để mỗi game chỉ hiện một lần trên kệ.
+Looking for multi-disc games{s}	Đang tìm game nhiều đĩa{s}
+Creating .m3u playlists{s}	Đang tạo danh sách .m3u{s}
+Could not scan ROM folders	Không thể quét thư mục ROM
+{n} could not be written.	Không thể ghi {n} tệp.
+Multi-disc games organized	Đã sắp xếp game nhiều đĩa
+Folders are read-only	Thư mục chỉ đọc
+Allow All files access in Android settings so pocket-ui can create .m3u playlists next to your discs.	Hãy cấp quyền truy cập tất cả tệp trong cài đặt Android để pocket-ui có thể tạo danh sách .m3u bên cạnh các đĩa.
+All multi-disc games are organized	Tất cả game nhiều đĩa đã được sắp xếp
+No loose multi-disc sets were found. Games with an existing .m3u playlist are already grouped.	Không tìm thấy bộ đĩa rời nào. Các game đã có tệp .m3u đều đã được gom nhóm.
+Create .m3u	Tạo .m3u
+Your disc files stay where they are. Read-only folders were skipped.	Các tệp đĩa của bạn vẫn giữ nguyên vị trí. Các thư mục chỉ đọc đã được bỏ qua.
+Your disc files stay where they are. Existing .m3u playlists are untouched.	Các tệp đĩa của bạn vẫn giữ nguyên vị trí. Các tệp .m3u hiện có không bị thay đổi.
+Not every disc of this set is here.	Bộ này chưa có đủ đĩa.
+A disc of this set is missing a track file.	Một đĩa của bộ này thiếu tệp track.
+A file name of this set can't go into a playlist.	Tên tệp của bộ này không thể đưa vào danh sách phát.
+More than one disc has its own saves, so the discs stay apart.	Nhiều đĩa có bản lưu riêng nên vẫn để riêng.
+A later disc has its own saves, so the discs stay apart.	Một đĩa sau có bản lưu riêng nên vẫn để riêng.
+Another game or its saves already use this name.	Một game khác hoặc bản lưu của nó đã dùng tên này.
+This folder holds other games too, so its discs stay apart.	Thư mục này còn có game khác nên các đĩa vẫn để riêng.
+Some sets were left as they are	Một số bộ được giữ nguyên
+1 more set was left as it is.	Thêm 1 bộ được giữ nguyên.
+{n} more sets were left as they are.	Thêm {n} bộ được giữ nguyên.
+This is a PC Engine CD game. It starts from a folder named pcenginecd.	Đây là game PC Engine CD. Game khởi động từ thư mục tên pcenginecd.
+Move it with its tracks into a pcenginecd folder, then run Game check again.	Chuyển game cùng các track vào thư mục pcenginecd, rồi chạy lại Kiểm tra game.
+Found 1 multi-disc game in 1 system.	Tìm thấy 1 game nhiều đĩa trong 1 hệ máy.
+Found {n} multi-disc games in 1 system.	Tìm thấy {n} game nhiều đĩa trong 1 hệ máy.
+Found {n} multi-disc games across {m} systems.	Tìm thấy {n} game nhiều đĩa trên {m} hệ máy.
+No playlists were created.	Chưa có danh sách nào được tạo.
+Created 1 playlist in 1 system. Refreshing your shelf.	Đã tạo 1 danh sách trong 1 hệ máy. Đang làm mới kệ game.
+Created {n} playlists in 1 system. Refreshing your shelf.	Đã tạo {n} danh sách trong 1 hệ máy. Đang làm mới kệ game.
+Created {n} playlists across {m} systems. Refreshing your shelf.	Đã tạo {n} danh sách trên {m} hệ máy. Đang làm mới kệ game.
+{s} · {n} discs	{s} · {n} đĩa
+Basic White	Trắng cơ bản
+Couldn't save the screen choice.	Không thể lưu lựa chọn màn hình.
+Desk charge mode	Chế độ sạc để bàn
+While charging idle on the shelf, shows a dark desk clock with battery and your last game.	Khi đang sạc và chờ trên kệ, hiện đồng hồ tối giản kèm pin và trò chơi gần nhất.
+BATTERY · {s}%	PIN · {s}%
+BATTERY	PIN
+USB-C · Full	USB-C · Đầy
+USB-C · Charging	USB-C · Đang sạc
+READY TO CONTINUE	SẴN SÀNG TIẾP TỤC
+FULL · 100%	ĐẦY · 100%
+CHARGING · {s}%	ĐANG SẠC · {s}%
+CHARGING	ĐANG SẠC
+DESK MODE	CHẾ ĐỘ ĐỂ BÀN
+Press any button to return	Nhấn bất kỳ nút nào để quay lại
+Starting Bluetooth	Đang khởi động Bluetooth
+Waiting for the Bluetooth adapter to get ready. This can take a few seconds after reboot.	Đang chờ bộ chuyển đổi Bluetooth sẵn sàng. Việc này có thể mất vài giây sau khi khởi động lại.
+Select + Start	Select + Start
+Opens the pause menu in games and Quick settings on Home. Select + Start works on controllers without a Home button.	Mở menu tạm dừng trong trò chơi và Cài đặt nhanh ở Màn hình chính. Select + Start hoạt động trên tay cầm không có nút Home.
+Waiting for Bluetooth adapter	Đang chờ bộ chuyển đổi Bluetooth
+The Bluetooth chip is still starting up. This can take a few minutes after reboot on some handhelds. This screen updates by itself when it is ready.	Chip Bluetooth vẫn đang khởi động. Trên một số máy cầm tay, việc này có thể mất vài phút sau khi khởi động lại. Màn hình này sẽ tự cập nhật khi sẵn sàng.
+Bluetooth is not ready	Bluetooth chưa sẵn sàng
+It did not get ready within 3 minutes. Select Search for devices to try again, or switch Bluetooth off and on.	Bluetooth chưa sẵn sàng sau 3 phút. Chọn Tìm thiết bị để thử lại, hoặc tắt rồi bật lại Bluetooth.
+{s} is not shown: {s2} MB, covers can be up to 1 MB.	{s} không được hiển thị: {s2} MB, ảnh bìa tối đa 1 MB.
+Save it under 1 MB, as JPEG for example.	Hãy lưu dưới 1 MB, ví dụ dạng JPEG.
+{s} is not shown: {n} x {n2} pixels ({s2} MP), this device reads up to {s3} MP.	{s} không được hiển thị: {n} x {n2} điểm ảnh ({s2} MP), máy này đọc tối đa {s3} MP.
+Resize it to {n} x {n2} pixels or smaller.	Hãy thu nhỏ còn {n} x {n2} điểm ảnh hoặc nhỏ hơn.
+{s} is not shown: it can't be read.	{s} không được hiển thị: không đọc được tệp.
+Save it again as PNG or JPEG.	Hãy lưu lại dạng PNG hoặc JPEG.
+Screen layout is on {s}: tap to swap the screens, hold to show the next layout.	Bố cục màn hình đang ở {s}: nhấn để đổi chỗ hai màn hình, giữ để xem bố cục tiếp theo.
+Screen layout has no button: {s} shows the next layout.	Bố cục màn hình chưa có nút: {s} hiện bố cục tiếp theo.
+Screen layout has no button.	Bố cục màn hình chưa có nút.
+Give a button Screen layout to swap the screens with a tap.	Gán Bố cục màn hình cho một nút để đổi chỗ hai màn hình bằng một lần nhấn.
+It shows the next Nintendo DS layout.	Nó hiện bố cục Nintendo DS tiếp theo.
+Couldn't reach RetroAchievements. Check this device's internet connection in Android's settings. Unlocks are kept and sent at the next online start.	Không kết nối được RetroAchievements. Hãy kiểm tra kết nối internet của thiết bị này trong cài đặt Android. Thành tựu được giữ lại và gửi đi ở lần khởi động có mạng tiếp theo.
+Couldn't reach RetroAchievements. Check Wi-Fi under Settings › Connections › Wi-Fi. Unlocks are kept and sent at the next online start.	Không kết nối được RetroAchievements. Hãy kiểm tra Wi-Fi tại Cài đặt › Kết nối › Wi-Fi. Thành tựu được giữ lại và gửi đi ở lần khởi động có mạng tiếp theo.
+Can't reach RetroAchievements	Không kết nối được RetroAchievements
+RetroAchievements didn't accept your sign-in any more. Sign in again under Settings › Playing › RetroAchievements.	RetroAchievements không còn chấp nhận đăng nhập của bạn. Hãy đăng nhập lại tại Cài đặt › Đang chơi › RetroAchievements.
+Can't read the game	Không đọc được trò chơi
+pocket-ui couldn't read this game's file to identify it. Check that the file is complete, then start the game again.	pocket-ui không đọc được tệp của trò chơi này để nhận diện. Hãy kiểm tra tệp còn đầy đủ, rồi khởi động lại trò chơi.
+Can't identify this disc	Không nhận diện được đĩa này
+Connect this device to the internet in Android's settings first, then sign in.	Hãy kết nối thiết bị này với internet trong cài đặt Android trước, rồi đăng nhập.
+Disc {n} didn't go in, disc {m} is still in. A tries again.	Đĩa {n} chưa được đưa vào, đĩa {m} vẫn đang trong máy. A để thử lại.
+Disc {n} didn't go in. A tries again.	Đĩa {n} chưa được đưa vào. A để thử lại.
+This game's saved way can't play here in this version. Choose another one under Runs on.	Cách đã lưu cho trò chơi này không chạy được ở đây trong phiên bản này. Hãy chọn cách khác tại Chạy bằng.
+pocket-ui's own player can't play this system in this version. Press Left to choose {s} or the default, then Save changes.	Trình chơi riêng của pocket-ui không chạy được hệ máy này trong phiên bản này. Nhấn Trái để chọn {s} hoặc mặc định, rồi Lưu thay đổi.
+pocket-ui's own player can't play this system in this version, and no emulator app on this device plays it. Install one, then choose it here.	Trình chơi riêng của pocket-ui không chạy được hệ máy này trong phiên bản này, và không có ứng dụng giả lập nào trên thiết bị chạy được. Hãy cài một ứng dụng, rồi chọn nó ở đây.
+Your game on the table below	Trò chơi của bạn trên bàn bên dưới
+The lower screen shows the selected game on a table with its console and box. It plays on the upper screen.	Màn hình dưới hiện trò chơi đã chọn trên một chiếc bàn cùng máy và hộp. Trò chơi chạy ở màn hình trên.
+Achievements on the game card	Thành tựu trên thẻ trò chơi
+Press X on a game and choose Achievements to browse its whole list, also before you play.	Nhấn X trên một trò chơi và chọn Thành tựu để xem toàn bộ danh sách, kể cả trước khi chơi.
+Game card (X) › Achievements	Thẻ trò chơi (X) › Thành tựu
+Shows the selected game's achievements.	Hiển thị thành tích của trò chơi đã chọn.
+Blow into mic	Thổi vào mic
+Hold to blow into the DS microphone.	Giữ nút để thổi vào mic của DS.
+Files saved: {n}	Số tệp đã lưu: {n}
+Save here	Lưu vào đây
+Load · {n}	Tải · {n}
+Overwrite	Ghi đè
+Load slot {n}?	Tải ô {n}?
+Saved {t}. Replaces your current progress.	Đã lưu {t}. Sẽ thay thế tiến trình hiện tại.
+Replaces your current progress.	Sẽ thay thế tiến trình hiện tại.
+Replaces the save in slot {n}.	Sẽ ghi đè bản lưu ở ô {n}.
+Slots changed. Check again.	Các ô lưu đã thay đổi. Hãy kiểm tra lại.
+Screens swapped	Đã đổi màn hình
+Swap top and bottom displays.	Đổi chỗ màn hình trên và dưới.
+Swap top and bottom displays. Also tap {s} in play.	Đổi chỗ màn hình trên và dưới. Khi chơi cũng có thể nhấn {s}.
+Swap top and bottom displays. Also press {s} in play.	Đổi chỗ màn hình trên và dưới. Khi chơi cũng có thể bấm {s}.
+Screen layout is on {s}: tap to swap the two displays, or use Swap screens in the pause menu.	Bố cục màn hình đang ở {s}: nhấn để đổi hai màn hình, hoặc dùng Đổi màn hình trong menu tạm dừng.
+Screen layout has no button. Use Swap screens in the pause menu, or assign Screen layout to a button.	Bố cục màn hình chưa có nút. Hãy dùng Đổi màn hình trong menu tạm dừng hoặc gán Bố cục màn hình cho một nút.
+Press {s} to swap the two displays, or use Swap screens in the pause menu.	Bấm {s} để đổi hai màn hình, hoặc dùng Đổi màn hình trong menu tạm dừng.
+Use Swap screens in the pause menu to swap the two displays.	Dùng Đổi màn hình trong menu tạm dừng để đổi hai màn hình.
+Tap to swap the two displays.	Nhấn để đổi hai màn hình.
+Press to swap the two displays.	Bấm để đổi hai màn hình.
+{s} is off while screens are split.	{s} tạm tắt khi đang tách hai màn hình.
+Open Settings. Press X there for Shortcuts.	Mở Cài đặt. Nhấn X tại đó để xem Phím tắt.
+Fast-forward (R2) and hold to rewind (L2) in a game.	Tua nhanh (R2) và giữ để tua lại (L2) trong game.
+Fast-forward (R2) and hold to rewind (L2) in the built-in player.	Tua nhanh (R2) và giữ để tua lại (L2) trong trình phát tích hợp.
+Game card and details.	Thẻ thông tin và chi tiết game.
+Stays in its folder. Hidden games brings it back	Vẫn giữ trong thư mục. Game đã ẩn có thể hiện lại
+Hidden: {s}. Settings › Games › Hidden games brings it back.	Đã ẩn: {s}. Có thể hiện lại trong Cài đặt › Trò chơi › Game đã ẩn.
+Hidden. Settings › Games › Hidden games brings it back.	Đã ẩn. Vào Cài đặt › Trò chơi › Game đã ẩn để hiện lại.
+Hold BACK + L2	Giữ BACK + L2
+Rewind is off. Switch it on under Options › Speed & rumble.	Tua lại đang tắt. Hãy bật trong Tùy chọn › Tốc độ & rung.
+Hardcore: save states and rewind are off.	Hardcore: trạng thái lưu và tua lại đang tắt.
+Game options	Tùy chọn game
+Artwork & match	Hình ảnh và đối chiếu
+Look up artwork again	Tìm lại hình ảnh
+ROM patch	Bản vá ROM
+Reset game options	Đặt lại tùy chọn game
+Game options · {s}	Tùy chọn game · {s}
+Firefly	Đom đóm
+Cherry wood and a cabin by the lake.	Kệ gỗ anh đào và căn nhà gỗ bên hồ.
+Try the lakeside cabin in one of 11 themes shared by Retro and Barlow.	Thử căn nhà bên hồ, một trong 11 chủ đề chung của Retro và Barlow.
+Turn it on in Cozy extras to see a clock while charging.	Bật trong phần tiện ích ấm cúng để xem đồng hồ khi sạc.
+See 60 redrawn consoles and new PC-98 artwork.	Xem 60 máy chơi game được vẽ lại và hình mới của PC-98.
+See 60 redrawn consoles on your shelf.	Xem 60 máy chơi game được vẽ lại trên kệ.
+On the game card, press START to pick an emulator or Y to set your status.	Trên thẻ trò chơi, nhấn START để chọn trình giả lập hoặc Y để đặt trạng thái.
+Group all discs into one game under Help & tools.	Gộp các đĩa thành một trò chơi trong Trợ giúp & công cụ.
+Hold L3 to blow into the Nintendo DS microphone.	Giữ L3 để thổi vào micrô Nintendo DS.
+Keep Web companion open to see upload progress and speed in MB/s.	Mở Web đồng hành để xem tiến độ tải lên và tốc độ theo MB/s.
+Play 32X, PC Engine CD and Famicom Disk System games in the app.	Chơi game 32X, PC Engine CD và Famicom Disk System ngay trong ứng dụng.
+Check the slot number before you confirm a load or overwrite.	Kiểm tra số ô trước khi xác nhận tải hoặc ghi đè.
+Game details	Chi tiết trò chơi
+3D Box	Hộp 3D
+Play & options	Chơi và tùy chọn
+Manual & media	Hướng dẫn và ảnh
+Remove from Favourites	Bỏ khỏi mục yêu thích
+Companion	Bạn đồng hành
+Cat	Mèo
+Jack Russell	Jack Russell
+Maltese	Chó Maltese
+Choose a pet for the Firefly shelves and the desk.	Chọn thú cưng cho kệ Đom đóm và bàn làm việc.
+Turn on Decorations to see your pet.	Bật Đồ trang trí để thấy thú cưng.
+RomM's save channel is in Hardcore mode	Kênh lưu của RomM đang ở chế độ Hardcore
+RomM's current save snapshot has no battery save	Bản chụp lưu hiện tại của RomM không có tệp lưu trong game
+RomM's current save snapshot has an invalid save id	Bản chụp lưu hiện tại của RomM có ID lưu không hợp lệ
+RomM's current save file is missing on the server	Tệp lưu hiện tại bị thiếu trên máy chủ RomM
+RomM's current save is empty	Tệp lưu hiện tại của RomM bị trống
+RomM's current save uses a format this Pocket can't install directly	Tệp lưu hiện tại của RomM dùng định dạng mà Pocket này không thể cài trực tiếp
+No pet on your shelves or the desk. Your other decorations stay.	Không có thú cưng trên kệ hay bàn. Đồ trang trí khác vẫn giữ nguyên.
+Room companion	Bạn đồng hành trong phòng
+a pet on your shelves and desk	thú cưng trên kệ và bàn của bạn
+Pick a pet for your Firefly shelves and desk, or none at all.	Chọn thú cưng cho kệ Đom đóm và bàn làm việc, hoặc không chọn con nào.
+Firefly theme	Chủ đề Đom đóm
+a lakeside cabin theme	chủ đề căn nhà bên hồ
+Cherry wood shelves by a lake full of fireflies, in Retro and Barlow.	Kệ gỗ anh đào bên hồ đầy đom đóm, có ở cả Retro và Barlow.
+Keep current	Giữ hiện tại
+a calm clock while charging	đồng hồ yên tĩnh khi sạc
+A calm bedside clock while your handheld charges.	Đồng hồ đầu giường yên tĩnh khi máy đang sạc.
+Game Details & 3D Box	Chi tiết trò chơi & Hộp 3D
+Press X for five clean cards, or SELECT or tap the box to spin it in 3D.	X mở năm thẻ gọn gàng, SELECT hoặc chạm để xoay hộp 3D.
+Game card (X)	Thẻ trò chơi (X)
+60 pixel-art consoles & 9 new colours	60 máy chơi game pixel art & 9 màu mới
+Unified pixel-art consoles, polished launch animations and nine new colour variants.	Máy pixel art đồng bộ, hoạt ảnh khởi động mượt hơn và chín màu mới.
+RomM 5.5.2 save sync	Đồng bộ dữ liệu lưu RomM 5.5.2
+Native save channels and conflict-safe snapshots under Saves.	Kênh lưu gốc và bản chụp an toàn khi xung đột, trong Dữ liệu lưu.
+Game card › Saves › Sync saves	Thẻ trò chơi › Dữ liệu lưu › Đồng bộ dữ liệu lưu
+Dual-screen console table	Bàn máy chơi game hai màn hình
+Every console and handheld now uses its animated rig on the lower screen.	Mỗi máy chơi game và máy cầm tay giờ đều động trên màn hình dưới.
+Browse a game's full achievement list under Info, even before playing.	Xem mọi thành tựu của trò chơi trong Thông tin, kể cả trước khi chơi.
+Game card (X) › Info › Achievements	Thẻ trò chơi (X) › Thông tin › Thành tựu
+Organize multi-disc games & DS mic	Sắp xếp game nhiều đĩa & mic DS
+Group multi-disc games under Help & tools, and hold L3 to blow into the DS mic.	Gộp đĩa trong Trợ giúp & công cụ, giữ L3 để thổi vào mic DS.
+No pet. Your plants, lamps and candles stay.	Không có thú cưng. Cây, đèn và nến vẫn giữ nguyên.
+A tabby cat naps on your Firefly shelves and desk.	Một chú mèo mướp ngủ trưa trên kệ Đom đóm và bàn của bạn.
+A Jack Russell naps on your Firefly shelves and desk.	Một chú Jack Russell ngủ trưa trên kệ Đom đóm và bàn của bạn.
+A Maltese naps on your Firefly shelves and desk.	Một chú chó Maltese ngủ trưa trên kệ Đom đóm và bàn của bạn.
+Your theme stays as it is.	Chủ đề của bạn giữ nguyên.
+Cherry wood shelves by a lake full of fireflies.	Kệ gỗ anh đào bên hồ đầy đom đóm.
+Your shelf stays as it is while charging.	Kệ của bạn giữ nguyên khi sạc.
+Settings › Look › Cozy extras › Companion	Cài đặt › Giao diện › Tiện ích ấm cúng › Bạn đồng hành
+Settings › Look › Cozy extras › Desk charge mode	Cài đặt › Giao diện › Tiện ích ấm cúng › Chế độ sạc để bàn
+Settings › Help & tools › Organize multi-disc games	Cài đặt › Trợ giúp & công cụ › Sắp xếp game nhiều đĩa
+Settings › Screen & sound › Lower screen	Cài đặt › Màn hình & âm thanh › Màn hình dưới

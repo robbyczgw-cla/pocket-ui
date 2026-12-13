@@ -16,7 +16,7 @@ pub struct CorePackage {
 #[derive(Debug)]
 pub enum Error {
     InvalidPackage, Damaged, UnsafeArchive, WrongLibrary, WrongSource,
-    MissingPspFiles, InvalidPspFile, PspHash,
+    MissingSystemFiles, InvalidSystemFile, SystemFileHash,
     Signature(String), Catalog(String), Archive(String), Store(String),
     Io(std::io::Error), Json(serde_json::Error),
 }
@@ -30,9 +30,9 @@ impl std::fmt::Display for Error {
             Self::UnsafeArchive => "Invalid Android core archive",
             Self::WrongLibrary => "Core checksum does not match",
             Self::WrongSource => "Core source reference does not match",
-            Self::MissingPspFiles => "Missing PSP system files",
-            Self::InvalidPspFile => "Invalid PSP system file",
-            Self::PspHash => "PSP system file checksum does not match",
+            Self::MissingSystemFiles => "Missing system files for this core",
+            Self::InvalidSystemFile => "Invalid system file for this core",
+            Self::SystemFileHash => "System file checksum for this core does not match",
             Self::Signature(_) => "Store catalogue failed signature check, so it was skipped. Nothing changed.",
             Self::Catalog(message) | Self::Archive(message) | Self::Store(message) => message,
             Self::Io(error) => return error.fmt(f),
@@ -133,10 +133,12 @@ pub fn install(data: &Path, p: &CorePackage, archive: &[u8]) -> Result<(), Error
     let filename = format!("lib{}_libretro.so", p.core);
     if !entries.iter().any(|e| !e.dir && e.path == filename)
         || entries.iter().any(|e| !e.dir && e.path != filename && e.path != "core.json"
-            && !e.path.starts_with("system/PPSSPP/") && !e.path.starts_with("licences/")) {
+            && !e.path.starts_with("system/PPSSPP/")
+            && !e.path.starts_with("system/dolphin-emu/Sys/")
+            && !e.path.starts_with("licences/")) {
         return Err(Error::UnsafeArchive);
     }
-    // Stage and validate the library and PPSSPP assets before the store replaces an installed version.
+    // Stage and validate the library and required system assets (PPSSPP / Dolphin Sys) before replacing an installed version.
     let check = data.join("store/core-check");
     std::fs::create_dir_all(data.join("store"))?;
     if check.exists() { std::fs::remove_dir_all(&check)?; }
@@ -148,14 +150,19 @@ pub fn install(data: &Path, p: &CorePackage, archive: &[u8]) -> Result<(), Error
         let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(check.join("core.json"))?)?;
         if manifest["id"] != p.core || manifest["corresponding_source"] != p.corresponding_source
             || manifest["source_sha256"] != p.source_sha256 { return Err(Error::WrongSource); }
-        if p.core == "ppsspp" {
-            let assets = manifest["system_assets"].as_array().filter(|a| !a.is_empty()).ok_or(Error::MissingPspFiles)?;
+        let system_root = match p.core.as_str() {
+            "ppsspp" => Some("system/PPSSPP"),
+            "dolphin" => Some("system/dolphin-emu/Sys"),
+            _ => None,
+        };
+        if let Some(root) = system_root {
+            let assets = manifest["system_assets"].as_array().filter(|a| !a.is_empty()).ok_or(Error::MissingSystemFiles)?;
             for a in assets {
-                let path = a["path"].as_str().ok_or(Error::InvalidPspFile)?;
-                let file = check.join("system/PPSSPP").join(path);
+                let path = a["path"].as_str().ok_or(Error::InvalidSystemFile)?;
+                let file = check.join(root).join(path);
                 if Path::new(path).is_absolute() || Path::new(path).components().any(|c| matches!(c, std::path::Component::ParentDir))
                     || crate::store::sha256_file(&file)? != a["sha256"].as_str().unwrap_or("") {
-                    return Err(Error::PspHash);
+                    return Err(Error::SystemFileHash);
                 }
             }
         }
@@ -275,5 +282,72 @@ mod tests {
         let before = std::fs::metadata(data.join("store/installed.json")).unwrap().modified().unwrap();
         assert!(retire_bundled(&data, bundled, false).is_empty());
         assert_eq!(std::fs::metadata(data.join("store/installed.json")).unwrap().modified().unwrap(), before);
+    }
+
+    #[test]
+    fn dolphin_download_package_verifies_sys_assets_and_rejects_missing_or_tampered_sys_files() {
+        let root = tempfile::tempdir().unwrap();
+        let make_pkg = |name: &str, sys_bytes: Option<&[u8]>, declared_hash: Option<String>| {
+            let src = root.path().join(name);
+            std::fs::create_dir_all(src.join("licences")).unwrap();
+            std::fs::write(src.join("libdolphin_libretro.so"), b"dolphin core").unwrap();
+            std::fs::write(src.join("licences/dolphin--COPYING"), b"GPL-2.0-or-later").unwrap();
+            if let Some(bytes) = sys_bytes {
+                std::fs::create_dir_all(src.join("system/dolphin-emu/Sys")).unwrap();
+                std::fs::write(src.join("system/dolphin-emu/Sys/codehandler.bin"), bytes).unwrap();
+            }
+            let manifest = match declared_hash {
+                Some(h) => serde_json::json!({
+                    "id": "dolphin",
+                    "corresponding_source": "dolphin.tar.gz",
+                    "source_sha256": "a".repeat(64),
+                    "system_assets": [{"path": "codehandler.bin", "sha256": h, "bytes": sys_bytes.map_or(0, |b| b.len())}],
+                }),
+                None => serde_json::json!({
+                    "id": "dolphin",
+                    "corresponding_source": "dolphin.tar.gz",
+                    "source_sha256": "a".repeat(64),
+                }),
+            };
+            std::fs::write(src.join("core.json"), manifest.to_string()).unwrap();
+            let archive = root.path().join(format!("{name}.tar.gz"));
+            assert!(std::process::Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&src).arg(".").status().unwrap().success());
+            let bytes = std::fs::read(archive).unwrap();
+            let json = serde_json::json!({"packages":[{
+                "id":"android-core-dolphin", "name":"GameCube / Wii", "category":"android-cores", "version":"1", "description":"", "size":bytes.len(),
+                "url":"dolphin.tar.gz", "sha256":crate::store::sha256_hex(&bytes), "kind":"tar", "dest":"/android-cores",
+                "core":"dolphin", "systems":["gamecube","wii"], "library_sha256":crate::store::sha256_hex(b"dolphin core"),
+                "corresponding_source":"dolphin.tar.gz", "source_sha256":"a".repeat(64)
+            }]}).to_string();
+            (packages(json.as_bytes()).unwrap().remove(0), bytes)
+        };
+
+        let data = root.path().join("data");
+        // Valid Dolphin package installs both the .so and system/dolphin-emu/Sys/codehandler.bin.
+        let (ok_pkg, ok_bytes) = make_pkg("ok", Some(b"gecko"), Some(crate::store::sha256_hex(b"gecko")));
+        install(&data, &ok_pkg, &ok_bytes).unwrap();
+        assert_eq!(std::fs::read(library(&data, "dolphin")).unwrap(), b"dolphin core");
+        assert_eq!(std::fs::read(destination(&data, "dolphin").join("system/dolphin-emu/Sys/codehandler.bin")).unwrap(), b"gecko");
+
+        // Missing system_assets in manifest is rejected.
+        let (no_assets_pkg, no_assets_bytes) = make_pkg("no-assets", None, None);
+        assert!(matches!(install(&data, &no_assets_pkg, &no_assets_bytes), Err(Error::MissingSystemFiles)));
+
+        // Tampered Sys/ file hash is rejected.
+        let (bad_hash_pkg, bad_hash_bytes) = make_pkg("bad-hash", Some(b"tampered"), Some(crate::store::sha256_hex(b"gecko")));
+        assert!(matches!(install(&data, &bad_hash_pkg, &bad_hash_bytes), Err(Error::SystemFileHash)));
+    }
+
+    /// Dolphin (GameCube and Wii) shares the system file checks with PPSSPP; no refusal may name the wrong console.
+    #[test]
+    fn system_file_refusals_name_no_single_console_and_read_in_every_language() {
+        use crate::i18n::{tr_in, Lang};
+        for e in [Error::MissingSystemFiles, Error::InvalidSystemFile, Error::SystemFileHash] {
+            let shown = e.to_string();
+            assert!(!shown.contains("PSP") && !shown.contains("GameCube") && !shown.contains("Wii"), "{shown}");
+            for lang in [Lang::De, Lang::Es, Lang::Pt, Lang::Fr, Lang::It, Lang::Ja, Lang::Ko, Lang::Zh, Lang::Vi] {
+                assert_ne!(tr_in(lang, &shown), shown, "{lang:?}: {shown}");
+            }
+        }
     }
 }

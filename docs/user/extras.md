@@ -27,15 +27,14 @@ collection this takes longer. Pictures already loaded stay on your card.
 ROM hacks and homebrew may have no match. Disc games (PlayStation 1 and 2, PSP, Saturn, Sega CD, Dreamcast, GameCube,
 Wii and more) are looked up by the serial read straight off the disc, or by file name when there is no serial. Pictures
 are kept only when ScreenScraper's match is certain, so any disc it can't place keeps its painted spine. Spot the wrong
-pictures on a game? **Look up again** on the game's card
-([Wrong pictures? Look up again](library.md#wrong-pictures-look-up-again)) clears them and fetches a fresh set.
+pictures on a game? [Look up artwork again](library.md#artwork--match) on the game's card clears them and fetches a fresh set.
 
 - **On the shelf:** in Shelf and Cabinet each game with a real spine stands with it, whole, just as printed on the box.
   Games without one keep their painted spine with the name on it.
 - **On the game's card and the back of its box:** the description in the language you chose in Settings (in English
   when ScreenScraper has none in yours), and the genre, players, developer, publisher, release years per region
   ("JP 1990 · US 1991") and its community rating, wherever the card had nothing for them. On the back of the box a long
-  description shows its beginning; **SELECT** opens the page with the whole text. What the card already
+  description shows its beginning; press **SELECT** and open **Info** for the whole text. What the card already
   knows, and the description in your own gamelist ([Your gamelists](library-files.md#your-gamelists)), are never
   replaced. A small line under them names ScreenScraper. They come with the same lookup as the pictures, so they cost
   nothing of the daily limit.
@@ -147,12 +146,29 @@ How matching works:
   the spines, the game card, search and Continue show the title too ("Street Fighter II': Champion Edition" for
   `sf2ce.zip`), sorted by it; two versions of one game keep their region ("(World 920513)", "(USA 920313)"). A name from
   your gamelist or RomM comes first, and the file itself is never renamed, so your saves and play time stay with it.
+- **Atomiswave, NAOMI and Model 3 sets:** looked up by their set name too (`dolphin.zip`, `mvsc2.zip`, `scud.zip`).
+  Atomiswave sets get their full title from libretro's small Atomiswave list. NAOMI and Model 3 sets are found with a
+  ScreenScraper login. BIOS files like `awbios.zip`, `naomi.zip` and `naomi2.zip` get no cover, and the covers stay in
+  the folder your games are in.
+- **DOS games** in a `pc` folder are looked up as DOS games, and other names of a console (`gg`, `sms`, `32x`, `lynx`,
+  `megadrivejp`, `saturnjp`, `vita`) get that console's covers. Folders of ROM hacks get none: the original game's box
+  would be the wrong cover.
 - Missing matches are remembered so reruns stay fast, and newly checksum-matched games auto-recheck once their console
   list arrives.
-- Got a wrong cover? Open the game card, press Y and choose **Wrong pictures? Look up again**
-  ([the game card](library.md#wrong-pictures-look-up-again)).
+- Got a wrong cover? Open the game card, choose **Details → Artwork & match → Look up artwork again** and press **A**
+  ([the game card](library.md#artwork--match)).
 - Covers cache as PNGs in `/storage/.config/pocket-ui/covers/<system>/<game file name>.png`; drop your own PNG there to
   override any game.
+- **Your own pictures beside the games** (a `covers` or `.media` folder, a gamelist) are used when they fit these limits:
+  - at most **1 MB** per file (save it as JPEG or with more compression),
+  - at most **4.2 megapixels** (2048 x 2048) on handhelds with about 1 GB of memory, **16.7 megapixels** (4096 x 4096)
+    on the others, and no side over 8192 pixels,
+  - a PNG or JPEG that opens on a computer.
+
+  A picture outside these limits is skipped and the next one for the game is used (a mix image or a screenshot). The
+  game card then says which file it skipped, what it measured and how to fix it, for example "Box.png is not shown:
+  3000 x 2000 pixels (6.0 MP), this device reads up to 4.2 MP. Resize it to 2508 x 1672 pixels or smaller." Replace the
+  file and reopen the card.
 - Box art shows in every layout and also prints onto cartridges and discs in Shelf and Cabinet.
 
 ### Pictures
@@ -164,7 +180,7 @@ or personal info). **Pictures** chooses what downloads automatically and what's 
   and idle.
 - **Box art:** downloads and shows covers only (existing screenshots/titles stay on your card if you switch back later).
 - **Off:** stops all automatic artwork downloads while keeping existing covers visible; manual **Box art** downloads and
-  **Wrong pictures? Look up again** still work whenever you ask.
+  **Look up artwork again** still work whenever you ask.
 
 *(First start offers a simple Box art toggle; come here for the three-way Pictures control.)*
 
@@ -178,7 +194,7 @@ Where screenshots and title screens appear:
 
 Want your own screenshot on a game card? Open your [screenshots](playing.md#looking-at-your-screenshots) and press **Y**
 to set any shot as that game's "In the game" picture (revert anytime via
-[Wrong pictures? Look up again](library.md#wrong-pictures-look-up-again)).
+[Look up artwork again](library.md#artwork--match)).
 
 Good to know:
 

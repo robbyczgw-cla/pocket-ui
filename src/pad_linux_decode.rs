@@ -19,6 +19,8 @@ pub struct Decoder {
     keys: BTreeMap<u16, Button>,
     axes: BTreeMap<u16, (Axis, i32, i32)>,
     hats: BTreeMap<u16, Vec<(Button, i32)>>,
+    /// Signed axis-to-button bindings (SDL `+aN`/`-aN` records and stickless D-pad pads like the 8BitDo M30).
+    axis_buttons: BTreeMap<u16, (i32, i32, Vec<(Button, i32)>)>,
     held: BTreeMap<(u16, u16, Button), bool>,
     name: String,
     /// The newest value of each stick and trigger that came out of the kernel's queue late (`event_read_at`).
@@ -137,7 +139,7 @@ impl Decoder {
         // Virtual or not is read from the device (`Decoder::new`, `is_virtual`); fixtures are taken as InputPlumber's own.
         let guide_echo = guide_echo_for(model.is_some_and(|m| m.is_rk3566()), bus, vendor, product, true);
         let dpad_rebound = dpad_rebound_for(model == Some(crate::device::Model::RgRotate), bus, vendor, product, true);
-        let mut out = Self { keys: BTreeMap::new(), axes: BTreeMap::new(), hats: BTreeMap::new(), held: BTreeMap::new(), name: name.into(), backlog: BTreeMap::new(),
+        let mut out = Self { keys: BTreeMap::new(), axes: BTreeMap::new(), hats: BTreeMap::new(), axis_buttons: BTreeMap::new(), held: BTreeMap::new(), name: name.into(), backlog: BTreeMap::new(),
             guide_echo, select_down_at: None, guide_dropped: false, dpad_rebound, hat_press: BTreeMap::new() };
         // The built-in Brick pad borrows the Xbox 360 USB ID. Its measured layout
         // (including F1/F2 and analog triggers) wins over generic Xbox/SDL guesses.
@@ -175,14 +177,14 @@ impl Decoder {
             };
             out.axes.insert(code, (axis, lo, hi));
         }
-        let le = |n: u16| format!("{:02x}{:02x}0000", n & 255, n >> 8);
-        let guid = format!("{}{}{}{}", le(bus), le(vendor), le(product), le(version));
-        // A version mismatch must not silently apply a different firmware's layout.
-        if let Some(row) = DB.lines().find(|s| !known_layout && s.starts_with(&format!("{guid},"))) {
+        let mut applied_db = false;
+        if let Some(row) = (!known_layout).then(|| db_row(bus, vendor, product, version)).flatten() {
+            applied_db = true;
             let analog: Vec<_> = ranges.iter().filter(|a| !(16..=23).contains(&a.0) || a.2 - a.1 > 2).copied().collect();
             let mut mapped_keys = BTreeMap::new();
             let mut mapped_axes = BTreeMap::new();
             let mut mapped_hats: BTreeMap<u16, Vec<(Button, i32)>> = BTreeMap::new();
+            let mut mapped_axis_buttons: BTreeMap<u16, (i32, i32, Vec<(Button, i32)>)> = BTreeMap::new();
             for field in row.split(',').skip(2) {
                 let Some((logical, raw)) = field.split_once(':') else { continue };
                 let Some(target) = target(logical) else { continue };
@@ -196,6 +198,12 @@ impl Decoder {
                     (Some(b'a'), Target::Axis(a)) => {
                         if let Some(&(code, lo, hi)) = raw[1..].parse::<usize>().ok().and_then(|i| analog.get(i)) { mapped_axes.insert(code, (a, lo, hi)); }
                     }
+                    (Some(sign @ (b'+' | b'-')), Target::Button(b)) if raw.as_bytes().get(1) == Some(&b'a') => {
+                        if let Some(&(code, lo, hi)) = raw[2..].parse::<usize>().ok().and_then(|i| analog.get(i)) {
+                            let dir = if *sign == b'-' { -1 } else { 1 };
+                            mapped_axis_buttons.entry(code).or_insert_with(|| (lo, hi, Vec::new())).2.push((b, dir));
+                        }
+                    }
                     (Some(b'h'), Target::Button(b)) => {
                         if let Some((hat, bit)) = raw[1..].split_once('.') {
                             if let (Ok(hat), Ok(bit)) = (hat.parse::<u16>(), bit.parse::<u16>()) {
@@ -207,16 +215,22 @@ impl Decoder {
                     _ => {}
                 }
             }
-            // System keys are independent of a pad's SDL map. Unmapped gamepad buttons stay raw.
-            // Older SN30 records omit `guide` although the kernel exposes BTN_MODE. Keep
-            // recovery/menu keys; an explicit SDL binding for that code still wins below.
-            out.keys.retain(|k, b| *k < 0x120 || matches!(b, Button::Mode | Button::Back)
-                // Some real pads (including InputPlumber's DS5 target) advertise
-                // both trigger keys and axes. Keep the digital aliases of mapped
-                // triggers; `button` holds them together until BOTH are released.
-                || matches!(b, Button::L2) && mapped_axes.values().any(|(a, _, _)| *a == Axis::L2)
-                || matches!(b, Button::R2) && mapped_axes.values().any(|(a, _, _)| *a == Axis::R2));
-            out.keys.extend(mapped_keys);
+            // Modern hid-nintendo on NSO SNES (057e:2017) may report Bluetooth version 0x0001 without BTN_C:
+            // keep its semantic evdev button codes instead of applying the hid-generic 0x3f indices, while keeping
+            // the record's hat bindings.
+            let hid_nintendo_snes = vendor == 0x057e && product == 0x2017 && !keys.contains(&KeyCode::BTN_C.0);
+            if !hid_nintendo_snes {
+                // System keys are independent of a pad's SDL map. Unmapped gamepad buttons stay raw.
+                // Older SN30 records omit `guide` although the kernel exposes BTN_MODE. Keep
+                // recovery/menu keys; an explicit SDL binding for that code still wins below.
+                out.keys.retain(|k, b| *k < 0x120 || matches!(b, Button::Mode | Button::Back)
+                    // Some real pads (including InputPlumber's DS5 target) advertise
+                    // both trigger keys and axes. Keep the digital aliases of mapped
+                    // triggers; `button` holds them together until BOTH are released.
+                    || matches!(b, Button::L2) && mapped_axes.values().any(|(a, _, _)| *a == Axis::L2)
+                    || matches!(b, Button::R2) && mapped_axes.values().any(|(a, _, _)| *a == Axis::R2));
+                out.keys.extend(mapped_keys);
+            }
             // Device-specific RK3566 HOME bindings (such as right-stick click on RGB30 and Powkiddy handhelds)
             // must survive generic SDL records like InputPlumber's DualSense mapping rightstick to R3.
             let rk_home = super::linux::home_for(model);
@@ -227,6 +241,61 @@ impl Decoder {
             }
             out.axes = mapped_axes;
             out.hats = mapped_hats;
+            out.axis_buttons = mapped_axis_buttons;
+        }
+        // NSO NES controllers share 057e:2006 / 057e:2007 with Joy-Cons. Distinguish them by capabilities/name:
+        // - hid-nintendo NES exposes 6 semantic keys + HAT0 without X/Y face keys and swaps A (right) onto BTN_SOUTH
+        //   and B (left) onto BTN_EAST; restore physical Nintendo positions (B = South, A = East).
+        // - hid-generic NES over Bluetooth uses the 0x3f sequential HID layout (BTN_C present), where Select is b8
+        //   (BTN_TL2) and Start is b9 (BTN_TR2) instead of L2/R2.
+        if !known_layout && vendor == 0x057e && matches!(product, 0x2006 | 0x2007) {
+            let hid_nintendo_nes = !keys.contains(&KeyCode::BTN_C.0)
+                && !keys.contains(&KeyCode::BTN_NORTH.0)
+                && !keys.contains(&KeyCode::BTN_WEST.0)
+                && has(Abs::ABS_HAT0X)
+                && has(Abs::ABS_HAT0Y);
+            if hid_nintendo_nes {
+                for b in out.keys.values_mut() {
+                    *b = match *b {
+                        Button::South => Button::East,
+                        Button::East => Button::South,
+                        other => other,
+                    };
+                }
+            } else if !applied_db && keys.contains(&KeyCode::BTN_C.0) && is_nes_controller_name(name) {
+                out.keys.retain(|k, b| *k < 0x120 || matches!(b, Button::Mode | Button::Back));
+                for (index, button) in [
+                    (0usize, Button::South),
+                    (1, Button::East),
+                    (4, Button::L1),
+                    (5, Button::R1),
+                    (8, Button::Select),
+                    (9, Button::Start),
+                ] {
+                    if let Some(&key) = keys.get(index) {
+                        out.keys.insert(key, button);
+                    }
+                }
+            }
+        }
+        // The 8BitDo M30 has no analog sticks: its D-pad reports HAT0, LeftX/LeftY, or RightX/RightY depending on
+        // its mode. Turning stick axes into D-pad buttons keeps all modes working as a D-pad everywhere while
+        // leaving L2/R2 triggers untouched.
+        if !known_layout && is_m30(vendor, product, name) {
+            let dpad_axes: Vec<(u16, Axis, i32, i32)> = out.axes.iter()
+                .filter_map(|(&code, &(axis, lo, hi))| {
+                    matches!(axis, Axis::LeftX | Axis::LeftY | Axis::RightX | Axis::RightY).then_some((code, axis, lo, hi))
+                })
+                .collect();
+            for (code, axis, lo, hi) in dpad_axes {
+                out.axes.remove(&code);
+                let dirs = if matches!(axis, Axis::LeftX | Axis::RightX) {
+                    vec![(Button::Left, -1), (Button::Right, 1)]
+                } else {
+                    vec![(Button::Up, -1), (Button::Down, 1)]
+                };
+                out.axis_buttons.insert(code, (lo, hi, dirs));
+            }
         }
         out
     }
@@ -339,6 +408,13 @@ impl Decoder {
                 } else if let Some(bindings) = self.hats.get(&code.0).cloned() {
                     if self.hat_rebound(code.0, value, event.timestamp()) { return out; }
                     for (b, sign) in bindings { self.button(source, 3, code.0, b, value.signum() == sign, &mut out); }
+                } else if let Some((lo, hi, bindings)) = self.axis_buttons.get(&code.0).cloned() {
+                    let norm = if hi > lo { (((value as f64 - lo as f64) / (hi as f64 - lo as f64)).clamp(0.0, 1.0) * 2.0 - 1.0) as f32 } else { 0.0 };
+                    for (b, sign) in bindings {
+                        let mag = norm * sign as f32;
+                        let was = self.held.get(&(3, code.0, b)).copied().unwrap_or(false);
+                        self.button(source, 3, code.0, b, mag >= if was { RELEASE } else { PRESS }, &mut out);
+                    }
                 }
             }
             EventSummary::Switch(..) => { if let Some(e) = super::linux::switch(source, &event) { out.push(e); } }
@@ -349,6 +425,54 @@ impl Decoder {
 }
 
 fn trigger_button(a: Axis) -> Button { if a == Axis::L2 { Button::L2 } else { Button::R2 } }
+
+/// Looks up an SDL_GameControllerDB row: exact 32-char GUID first, then a safe same-bus, same-VID/PID,
+/// same-driver-class (`version & 0x8000`) fallback only when all matching revisions agree on the same bindings.
+fn db_row(bus: u16, vendor: u16, product: u16, version: u16) -> Option<&'static str> {
+    let le = |n: u16| format!("{:02x}{:02x}0000", n & 255, n >> 8);
+    let prefix = format!("{}{}{}", le(bus), le(vendor), le(product));
+    let guid = format!("{prefix}{}", le(version));
+    if let Some(exact) = DB.lines().find(|s| s.starts_with(&format!("{guid},"))) {
+        return Some(exact);
+    }
+    let driver_class = version & 0x8000;
+    let mut candidates = DB.lines().filter(|s| {
+        if !s.starts_with(&prefix) || s.len() < 33 || s.as_bytes()[32] != b',' {
+            return false;
+        }
+        let ver_hex = &s[24..28];
+        if &s[28..32] != "0000" {
+            return false;
+        }
+        let Ok(lo) = u16::from_str_radix(&ver_hex[0..2], 16) else { return false };
+        let Ok(hi) = u16::from_str_radix(&ver_hex[2..4], 16) else { return false };
+        let row_ver = (hi << 8) | lo;
+        (row_ver & 0x8000) == driver_class
+    });
+    let first = candidates.next()?;
+    fn row_bindings(row: &str) -> Option<&str> {
+        row.split_once(',').and_then(|(_, r)| r.split_once(',')).map(|(_, b)| b)
+    }
+    let first_bindings = row_bindings(first)?;
+    if candidates.all(|row| row_bindings(row) == Some(first_bindings)) {
+        Some(first)
+    } else {
+        None
+    }
+}
+
+/// Whether a Nintendo 057e:2006/2007 device name identifies an NSO NES/Famicom controller (never SNES or Joy-Con).
+fn is_nes_controller_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("famicom")
+        || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == "nes")
+}
+
+/// Whether this device is an 8BitDo M30 (a stickless 6-button D-pad controller whose D-pad can emit LeftX/LeftY).
+fn is_m30(vendor: u16, product: u16, name: &str) -> bool {
+    (vendor == 0x2dc8 && matches!(product, 0x0651 | 0x5006 | 0x5101 | 0x200a | 0x0600 | 0x0601 | 0x3011 | 0x9015))
+        || name.to_ascii_lowercase().contains("m30")
+}
 
 fn target(name: &str) -> Option<Target> {
     Some(match name {
@@ -938,5 +1062,169 @@ mod rgrotate_dpad_rebound_tests {
         assert!(!dpad_rebound_for(true, 3, 0x054c, 0x0ce6, false), "a real DualSense paired with the RG Rotate");
         assert!(!dpad_rebound_for(false, 3, 0x054c, 0x0ce6, true), "InputPlumber's DualSense on another handheld");
         assert!(!dpad_rebound_for(true, 0x19, 0x0001, 0x0001, false), "the raw gpio-keys pad");
+    }
+}
+
+#[cfg(test)]
+mod retro_external_controller_tests {
+    use super::*;
+
+    const KEY: u16 = 1;
+    const ABS: u16 = 3;
+
+    fn pressed_buttons(dec: &mut Decoder, kind: u16, code: u16, value: i32) -> Vec<Button> {
+        dec.event(1, InputEvent::new(kind, code, value))
+            .into_iter()
+            .filter_map(|e| match e {
+                PadEvent::Button { button, pressed: true, .. } => Some(button),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn nso_snes_bluetooth_hid_generic_and_hid_nintendo_map_start_and_select_cleanly() {
+        // hid-generic Bluetooth (057e:2017, version 0x0001 and minor firmware bump 0x0002):
+        // sequential HID buttons starting at BTN_SOUTH (304) include BTN_C (306) and BTN_Z (309),
+        // putting Select on b8 (312 BTN_TL2) and Start on b9 (313 BTN_TR2). Start must be Start, never R2.
+        let hid_generic_keys: Vec<u16> = (304..=315).collect();
+        let hat = vec![(16, -1, 1), (17, -1, 1)];
+        for ver in [0x0001u16, 0x0002u16] {
+            let mut dec = Decoder::with_caps(5, 0x057e, 0x2017, ver, "SNES Controller", hid_generic_keys.clone(), hat.clone());
+            for (code, want) in [
+                (304, Button::South),
+                (305, Button::East),
+                (306, Button::West),
+                (307, Button::North),
+                (308, Button::L1),
+                (309, Button::R1),
+                (310, Button::L2),
+                (311, Button::R2),
+                (312, Button::Select),
+                (313, Button::Start),
+            ] {
+                assert_eq!(pressed_buttons(&mut dec, KEY, code, 1), [want], "hid-generic ver {ver:#06x} code {code}");
+                dec.event(1, InputEvent::new(KEY, code, 0));
+            }
+            assert_eq!(pressed_buttons(&mut dec, ABS, 17, -1), [Button::Up]);
+            assert_eq!(pressed_buttons(&mut dec, ABS, 16, 1), [Button::Right]);
+        }
+
+        // hid-nintendo Bluetooth (Linux 6.8+ snescon_button_mappings): semantic evdev codes, no BTN_C (306).
+        // Must work for both version 0x8001 and modern kernels reporting version 0x0001.
+        let hid_nintendo_keys = vec![304, 305, 307, 308, 310, 311, 312, 313, 314, 315];
+        for ver in [0x8001u16, 0x0001u16] {
+            let mut dec = Decoder::with_caps(5, 0x057e, 0x2017, ver, "SNES Controller", hid_nintendo_keys.clone(), hat.clone());
+            for (code, want) in [
+                (304, Button::South),
+                (305, Button::East),
+                (307, Button::North),
+                (308, Button::West),
+                (310, Button::L1),
+                (311, Button::R1),
+                (312, Button::L2),
+                (313, Button::R2),
+                (314, Button::Select),
+                (315, Button::Start),
+            ] {
+                assert_eq!(pressed_buttons(&mut dec, KEY, code, 1), [want], "hid-nintendo ver {ver:#06x} code {code}");
+                dec.event(1, InputEvent::new(KEY, code, 0));
+            }
+        }
+    }
+
+    #[test]
+    fn nso_nes_bluetooth_hid_generic_and_hid_nintendo_map_buttons_cleanly() {
+        let hat = vec![(16, -1, 1), (17, -1, 1)];
+        // hid-nintendo NES (057e:2006 / 2007): 6 semantic keys + HAT0, with A on BTN_SOUTH and B on BTN_EAST.
+        // Decoder restores physical NES positions (B = South, A = East).
+        for product in [0x2006u16, 0x2007u16] {
+            let mut dec = Decoder::with_caps(5, 0x057e, product, 0x8001, "NES Controller (L)", vec![304, 305, 310, 311, 314, 315], hat.clone());
+            assert_eq!(pressed_buttons(&mut dec, KEY, 304, 1), [Button::East], "physical A is right/East");
+            assert_eq!(pressed_buttons(&mut dec, KEY, 305, 1), [Button::South], "physical B is left/South");
+            assert_eq!(pressed_buttons(&mut dec, KEY, 314, 1), [Button::Select]);
+            assert_eq!(pressed_buttons(&mut dec, KEY, 315, 1), [Button::Start]);
+        }
+
+        // hid-generic NES (L) over Bluetooth (0005:057E:2007 "NES Controller (L)"): 0x3f sequential keys
+        // with Select on b8 (312) and Start on b9 (313).
+        for name in ["NES Controller (L)", "Nintendo Switch Online NES Controller (R)"] {
+            let mut dec = Decoder::with_caps(5, 0x057e, 0x2007, 0x0001, name, (304..=315).collect(), hat.clone());
+            assert_eq!(pressed_buttons(&mut dec, KEY, 304, 1), [Button::South], "{name}");
+            assert_eq!(pressed_buttons(&mut dec, KEY, 305, 1), [Button::East], "{name}");
+            assert_eq!(pressed_buttons(&mut dec, KEY, 308, 1), [Button::L1], "{name}");
+            assert_eq!(pressed_buttons(&mut dec, KEY, 309, 1), [Button::R1], "{name}");
+            assert_eq!(pressed_buttons(&mut dec, KEY, 312, 1), [Button::Select], "{name}: Select must not become L2");
+            assert_eq!(pressed_buttons(&mut dec, KEY, 313, 1), [Button::Start], "{name}: Start must not become R2");
+        }
+    }
+
+    #[test]
+    fn eightbitdo_m30_bluetooth_dpad_works_in_both_hat_and_axis_modes() {
+        let keys: Vec<u16> = (304..=318).collect();
+        let axes = vec![(0, 0, 255), (1, 0, 255), (2, 0, 255), (5, 0, 255), (16, -1, 1), (17, -1, 1)];
+        for ver in [0x0100u16, 0x0114u16] {
+            let mut dec = Decoder::with_caps(5, 0x2dc8, 0x0651, ver, "8BitDo M30 gamepad", keys.clone(), axes.clone());
+            // D-pad in Left-Stick / axis mode must emit D-pad buttons, never LeftX/LeftY joystick axes.
+            let left_ev = dec.event(1, InputEvent::new(ABS, 0, 0));
+            assert!(left_ev.iter().any(|e| matches!(e, PadEvent::Button { button: Button::Left, pressed: true, .. })), "{left_ev:?}");
+            assert!(left_ev.iter().all(|e| !matches!(e, PadEvent::Axis { .. })), "M30 has no analog stick: {left_ev:?}");
+            dec.event(1, InputEvent::new(ABS, 0, 128));
+            assert_eq!(pressed_buttons(&mut dec, ABS, 0, 255), [Button::Right]);
+            dec.event(1, InputEvent::new(ABS, 0, 128));
+            assert_eq!(pressed_buttons(&mut dec, ABS, 1, 0), [Button::Up]);
+            dec.event(1, InputEvent::new(ABS, 1, 128));
+            assert_eq!(pressed_buttons(&mut dec, ABS, 1, 255), [Button::Down]);
+            dec.event(1, InputEvent::new(ABS, 1, 128));
+
+            // D-pad in Right-Stick mode (ABS_Z / ABS_RZ) also emits D-pad buttons, never stick axes.
+            assert_eq!(pressed_buttons(&mut dec, ABS, 2, 0), [Button::Left]);
+            dec.event(1, InputEvent::new(ABS, 2, 128));
+            assert_eq!(pressed_buttons(&mut dec, ABS, 5, 255), [Button::Down]);
+            dec.event(1, InputEvent::new(ABS, 5, 128));
+
+            // D-pad in standard hat mode also works.
+            assert_eq!(pressed_buttons(&mut dec, ABS, 16, -1), [Button::Left]);
+            dec.event(1, InputEvent::new(ABS, 16, 0));
+            assert_eq!(pressed_buttons(&mut dec, ABS, 17, -1), [Button::Up]);
+            dec.event(1, InputEvent::new(ABS, 17, 0));
+
+            // Buttons including Select (b10), Start (b11) and Guide/Heart (b2).
+            for (code, want) in [
+                (304, Button::South),
+                (305, Button::East),
+                (306, Button::Mode),
+                (307, Button::West),
+                (308, Button::North),
+                (310, Button::L1),
+                (311, Button::R1),
+                (312, Button::L2),
+                (313, Button::R2),
+                (314, Button::Select),
+                (315, Button::Start),
+            ] {
+                assert_eq!(pressed_buttons(&mut dec, KEY, code, 1), [want], "M30 ver {ver:#06x} code {code}");
+                dec.event(1, InputEvent::new(KEY, code, 0));
+            }
+        }
+
+        // Signed axis-to-button DB record (8BitDo Zero 2 USB: dpup:-a1,dpdown:+a1,dpleft:-a0,dpright:+a0).
+        let mut zero2 = Decoder::with_caps(3, 0x2dc8, 0x9018, 0x0111, "8BitDo Zero 2", (304..=315).collect(), vec![(0, 0, 255), (1, 0, 255)]);
+        assert_eq!(pressed_buttons(&mut zero2, ABS, 1, 0), [Button::Up]);
+        zero2.event(1, InputEvent::new(ABS, 1, 128));
+        assert_eq!(pressed_buttons(&mut zero2, ABS, 0, 255), [Button::Right]);
+
+        // A sticked pad (8BitDo Pro 2) and OEM PS4 controller (0005:054C:09CC) keep their analog sticks.
+        let mut pro2 = Decoder::with_caps(5, 0x2dc8, 0x6006, 0x0100, "8BitDo Pro 2", (304..=318).collect(), axes);
+        let stick = pro2.event(1, InputEvent::new(ABS, 0, 0));
+        assert!(stick.iter().any(|e| matches!(e, PadEvent::Axis { axis: Axis::LeftX, value, .. } if *value < -0.9)), "{stick:?}");
+
+        let ps4_keys = vec![304, 305, 307, 308, 310, 311, 312, 313, 314, 315, 316, 317, 318];
+        let ps4_axes = vec![(0, 0, 255), (1, 0, 255), (2, 0, 255), (3, 0, 255), (4, 0, 255), (5, 0, 255), (16, -1, 1), (17, -1, 1)];
+        let mut ps4 = Decoder::with_caps(5, 0x054c, 0x09cc, 0x8100, "Wireless Controller", ps4_keys, ps4_axes);
+        let ps4_stick = ps4.event(1, InputEvent::new(ABS, 0, 0));
+        assert!(ps4_stick.iter().any(|e| matches!(e, PadEvent::Axis { axis: Axis::LeftX, value, .. } if *value < -0.9)), "{ps4_stick:?}");
+        assert_eq!(pressed_buttons(&mut ps4, KEY, 315, 1), [Button::Start]);
+        assert_eq!(pressed_buttons(&mut ps4, KEY, 316, 1), [Button::Mode]);
     }
 }

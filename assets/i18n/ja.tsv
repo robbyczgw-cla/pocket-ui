@@ -1016,7 +1016,7 @@ All games	すべてのゲーム
 under {n} hours	{n} 時間未満
 any length	長さ不問
 {n}+ hours	{n} 時間以上
-{n}–{m} hours	{n}〜{m} 時間
+{n}-{m} hours	{n}〜{m} 時間
 Pick	選ぶ
 Show	表示
 Clear	クリア
@@ -1244,7 +1244,7 @@ Sample game 2 · Sample game 3 · Sample game 4	サンプルゲーム 2 · サ�
 Runs on pocket-ui's own host	pocket-ui 独自のホストで動作
 Saves: {n} slots, played {n2} h	セーブ：{n} 枠、プレイ {n2} 時間
 Saves: none yet	セーブ：まだありません
-1–2 players	1〜2 人
+1-2 players	1〜2 人
 Racing	レース
 A made-up game, to show what the card holds.	カードに表示される内容を示す架空のゲームです。
 Couch co-op · Short sessions	ローカル協力 · 短時間プレイ
@@ -1272,7 +1272,7 @@ On: the next start continues from this moment.	オン：次回起動時にこの
 Off: only the game's own saves are kept.	オフ：ゲーム内セーブのみ保持されます。
 Fast-forward speed	早送り速度
 Fan	ファン
-Cuts 1–2 frames of input lag by predicting ahead.	先読み処理で入力遅延を 1〜2 フレーム短縮します。
+Cuts 1-2 frames of input lag by predicting ahead.	先読み処理で入力遅延を 1〜2 フレーム短縮します。
 Auto-disables if a game can't keep full speed.	フル速度を保てないゲームでは自動でオフになります。
 Which emulator plays this console's games.	この機種のゲームを実行するエミュレーターを選びます。
 Which emulator plays each console's games. For one game: X on it, then START.	機種ごとにゲームを実行するエミュレーターです。1本だけなら、そのゲームで X、次に START。
@@ -1339,7 +1339,7 @@ Console history, hardware specs and family tree, linked straight to your games.	
 X on a console page (X on a system on Home)	機種ページで X（ホームの機種上で X）
 Up to 4 players in pocket-ui's player; each new controller joins as the next player.	pocket-ui のプレイヤーで最大 4 人プレイに対応。新しいコントローラーをつなぐと次のプレイヤーになります。
 Pause menu (HOME) › Players	一時停止メニュー (HOME) › プレイヤー
-Shaves 1–2 frames off input lag on lighter consoles.	軽めの機種で入力遅延を 1〜2 フレーム短縮します。
+Shaves 1-2 frames off input lag on lighter consoles.	軽めの機種で入力遅延を 1〜2 フレーム短縮します。
 Pause menu › Options › Speed, rumble, fan	一時停止メニュー › オプション › 速度・振動・ファン
 Pick the emulator per console or per game, plus RetroArch picture settings.	機種やゲームごとにエミュレーターを選べるほか、RetroArch の映像設定も行えます。
 START on a game card or a console page	ゲームカードや機種ページで START
@@ -1422,13 +1422,13 @@ These games aren't on this Pocket any more.	これらのゲームは現在この
 {t}, in your library	{t}（ライブラリ内）
 Facts: Wikidata, CC0	データ：Wikidata、CC0
 Wrong game? Choose another	違うゲーム？別の候補を選ぶ
-Wrong pictures? Look up again	画像が違う？もう一度検索
+Refresh artwork	画像を再取得
 Which game is this?	これはどのゲームですか？
 by {s}	{s} 作
 , part of the {s} series	、{s} シリーズ作品
 
 # --- Game facts (gamedb)
-{n}–{m} players	{n}〜{m} 人
+{n}-{m} players	{n}〜{m} 人
 1 player	1 人
 {n} players	{n} 人
 Single-player	1 人プレイ
@@ -1692,7 +1692,7 @@ This system update would break pocket-ui ({s} is missing: pocket-ui can't open i
 Starting {s}	{s} を起動中
 Looking for your PC	PC を検索中
 No games yet	ゲームがまだありません
-Copy games into /storage/roms/<system> and restart.	/storage/roms/<system> にゲームをコピーして再起動してください。
+Copy your games into /storage/roms, one folder per system, then restart.	/storage/roms に機種ごとのフォルダーを作ってゲームをコピーし、再起動してください。
 Play your PC's games over Wi-Fi with Moonlight	Moonlight を使って Wi-Fi 経由で PC ゲームをプレイ
 Find any game by its name, typos and all	名前でゲームを検索（タイプミスにも対応）
 {n} you starred	スター付き {n} 本
@@ -3028,8 +3028,8 @@ frantic pace	ハイテンポで激しい
 short sessions	短時間で遊べる
 long sessions	じっくり長時間遊べる
 under 5 hours	5 時間未満
-5–15 hours	5〜15 時間
-15–40 hours	15〜40 時間
+5-15 hours	5〜15 時間
+15-40 hours	15〜40 時間
 40+ hours	40 時間以上
 endless	エンドレス
 easy-going	気楽に遊べる
@@ -3607,7 +3607,7 @@ Starter pack	スターターパック
 A few free games to start with, downloaded to this handheld.	すぐに遊べる無料ゲーム数本をこの携帯機にダウンロードします。
 Get the starter pack	スターターパックを入手
 Grab a few free games and start playing now.	無料ゲームを数本入手してすぐ遊び始められます。
-Or add your own: Settings › Games › Add games (phone, file sharing).	自分で追加することもできます：設定 › ゲーム › ゲームを追加（スマホ・ファイル共有）。
+Or bring your own from a phone or computer with Add games.	「ゲームを追加」で、スマホや PC から手持ちのゲームを入れることもできます。
 Needs Wi-Fi. Connect in Settings › Connections › Wi-Fi first.	Wi-Fi が必要です。先に「設定 › 接続 › Wi-Fi」で接続してください。
 {n} free homebrew games, shared by their creators.	作者が公開している無料の自作ゲーム {n} 本です。
 Get all games	全ゲームを入手
@@ -4302,7 +4302,7 @@ Look​	外観
 Help & tools	ヘルプとツール
 Shelf, Cabinet, Minimal, Cards or Split, with a live preview.	シェルフ、キャビネット、ミニマル、カード、分割をライブプレビュー付きで選べます。
 Dark, Light, or Automatic by the time of day.	ダーク、ライト、または時間帯による自動切替。
-Pick a colour set or a full 80s, 90s or 2000s room. Left/right changes it.	配色か、80年代・90年代・2000年代の部屋まるごとを選べます。左右で切り替えます。
+Press left or right for colours, Firefly or an 80s, 90s or 2000s room.	左右で配色、ホタル、80年代・90年代・2000年代の部屋を選べます。
 Which systems are on Home. Their games stay either way.	ホームに表示する機種を選びます。オフにしてもゲームは残ります。
 Full: selections glide. Reduced: only fades. Off: nothing moves.	フル：選択が滑らかに動きます。控えめ：フェードのみ。オフ：動きを止めます。
 Which button confirms, and how the buttons look in the hints.	決定ボタンの割り当てと、ヒントでのボタン表記を設定します。
@@ -4922,20 +4922,20 @@ The update's core or data file is damaged. Nothing was changed.	アップデー�
 How your games stand: Shelf, Easy, Split or Cabinet, with a live preview.	ゲームの並び方：シェルフ、かんたん、分割、キャビネットをライブプレビュー付きで選べます。
 First-start setup	初期設定
 Language, Wi-Fi, your games and the look again, step by step. Your games and saves stay.	言語、Wi-Fi、ゲーム、外観を順番に設定し直します。ゲームとセーブはそのまま残ります。
-Copy over Wi-Fi from a PC or phone, or use a second SD card. If Windows asks to format the card, click Cancel.	PC やスマホから Wi-Fi でコピーするか、2 枚目の SD カードを使います。Windows でフォーマットを求められたら「キャンセル」を押してください。
-Copy over Wi-Fi from a PC or phone. If you plug the card into a PC and Windows asks to format it, click Cancel.	PC やスマホから Wi-Fi でコピーします。カードを PC に差して Windows がフォーマットを求めてきたら「キャンセル」を押してください。
+Send them over Wi-Fi from a phone or computer, or use a second SD card. If Windows asks to format this card, click Cancel.	スマホや PC から Wi-Fi で送るか、2 枚目の SD カードを使います。Windows がこのカードのフォーマットを求めてきたら「キャンセル」を押してください。
+Send them over Wi-Fi from a phone or computer. Using the card in a computer? If Windows asks to format it, click Cancel.	スマホや PC から Wi-Fi で送れます。カードを PC に差したときに Windows がフォーマットを求めてきたら「キャンセル」を押してください。
 Pop the card into a computer and copy games to the Roms folder, one folder per system.	カードを PC に差し込み、Roms フォルダ内に機種ごとのフォルダを作ってゲームをコピーしてください。
 Fetches real box art in the background while online. Only the game's title is sent.	オンライン中にバックグラウンドで正規のカバーを取得します。送信されるのはゲームタイトルのみです。
 Up next: your games, then pick a look.	次はゲームを追加し、外観を選びます。
 Up next: time zone, your games, then pick a look.	次はタイムゾーン、ゲームの追加、外観の選択です。
 Up next: Wi-Fi, your games, then pick a look.	次は Wi-Fi、ゲームの追加、外観の選択です。
-For a child: Kids Mode is set up after your games.	お子さま向け：ゲームの追加後にキッズモードを設定します。
+Kids Mode is set up right after your games.	ゲームの追加が終わったら、すぐにキッズモードを設定します。
 Not for a child	子ども用ではない
 For a child…	子ども用…
 Aa  On	Aa  オン
 Aa	Aa
 Your games, lined up in their real boxes.	手持ちのゲームが本物のパッケージで並びます。
-Add your games and see them lined up in their real boxes.	ゲームを追加すると、本物のパッケージで棚に並びます。
+They'll line up on the shelf in their real boxes.	本物のパッケージで棚に並びます。
 Looking for your games{s}	ゲームを探しています{s}
 Found 1 game	1 本のゲームが見つかりました
 Found {s} games	{s} 本のゲームが見つかりました
@@ -5241,9 +5241,9 @@ Invalid Android core package	Android 用コアパッケージが無効です
 Invalid Android core archive	Android 用コアアーカイブが無効です
 Core checksum does not match	コアのチェックサムが一致しません
 Core source reference does not match	コアの参照元が一致しません
-Missing PSP system files	PSP システムファイルが不足しています
-Invalid PSP system file	PSP システムファイルが無効です
-PSP system file checksum does not match	PSP システムファイルのチェックサムが一致しません
+Missing system files for this core	このコアのシステムファイルが不足しています
+Invalid system file for this core	このコアのシステムファイルが無効です
+System file checksum for this core does not match	このコアのシステムファイルのチェックサムが一致しません
 The Android update list is invalid. Nothing was installed.	Android のアップデート一覧が無効です。何もインストールされませんでした。
 Cancel download	ダウンロードを中止
 Optional systems. Wi-Fi only. You can add them later in Extras.	追加機種（Wi-Fi 専用）。後から「追加機能」でも追加できます。
@@ -5362,11 +5362,17 @@ Jungle Green	ジャングルグリーン
 Jet Black	ジェットブラック
 Arctic White	アークティックホワイト
 Flame Red	フレイムレッド
+Sega Sports Black	セガスポーツブラック
+Cobalt Blue	コバルトブルー
 Fire Orange	ファイヤーオレンジ
 Watermelon Red	ウォーターメロンレッド
 Grape Purple	グレープパープル
 Spice Orange	スパイスオレンジ
 Pearl White	パールホワイト
+Aqua Blue	アクアブルー
+Cosmo Black	コスモブラック
+Ceramic White	セラミック・ホワイト
+Satin Silver	サテン・シルバー
 View	表示モード
 Mobile	モバイル
 Handheld	携帯機
@@ -5466,8 +5472,8 @@ Waiting for a network	ネットワーク待機中
 Other browsers need a code; your Tailscale devices skip it. Pauses while gaming.	他のブラウザにはコードが必要ですが、Tailscale デバイスは不要です。ゲーム中は一時停止します。
 Every browser needs a code. Pauses while gaming.	すべてのブラウザにコードが必要です。ゲーム中は一時停止します。
 RetroAchievements needs the internet; this handheld has no Wi-Fi.	RetroAchievements にはインターネットが必要ですが、この携帯機には Wi-Fi がありません。
-Or add your own: Settings › Games › Add games.	手持ちのゲームを追加することもできます：設定 › ゲーム › ゲームを追加。
-Or copy your own into ROMs (one folder per system) via USB or file manager. See Settings › Games › Add games.	USB やファイルマネージャーで ROMs（機種ごとのフォルダ）に手持ちのゲームをコピーすることもできます。設定 › ゲーム › ゲームを追加を参照してください。
+Or bring your own: Add games shows how.	手持ちのゲームも入れられます。やり方は「ゲームを追加」で確認できます。
+Or bring your own from any folder on this device with Add games.	「ゲームを追加」で、この端末の好きなフォルダーから手持ちのゲームを入れることもできます。
 No Wi-Fi	Wi-Fi なし
 No Wi-Fi here: put box art from a scraper on your computer in a covers folder beside the games, named like each game (roms/gba/covers/Game.png).	Wi-Fi がないため、PC のスクレーパーで取得したカバーをゲームと同じ場所の covers フォルダに同名で配置してください（roms/gba/covers/Game.png）。
 This handheld has no Wi-Fi, so file sharing can't copy them. Copy them to the folder above the way you add games (Settings › Games › Add games).	この携帯機には Wi-Fi がないためファイル共有でコピーできません。ゲームの追加と同じ手順で上のフォルダへコピーしてください（設定 › ゲーム › ゲームを追加）。
@@ -5647,9 +5653,9 @@ Deleting pictures	画像を削除中
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	ご自身の RomM サーバーにあるゲームを棚に表示します。各ゲームは初回起動時にダウンロードされます。
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	RomM サーバーに接続できません。Wi-Fi とサーバーの稼働状態を確認してください。
 That address answers, but not as a RomM server. Check the address.	そのアドレスは応答しましたが、RomM サーバーではありません。アドレスを確認してください。
-RomM doesn't accept this Pocket any more. Pair it again in Settings › System › Advanced › RomM.	RomM がこの Pocket の認証を拒否しました。設定 › システム › 詳細設定 › RomM で再ペアリングしてください。
+RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	RomM がこの Pocket の認証を拒否しました。設定 › ゲーム › RomM で再ペアリングしてください。
 Your RomM account may not do this. Ask the server's owner for access.	お使いの RomM アカウントにはこの操作の権限がありません。サーバー管理者にアクセス権を依頼してください。
-RomM doesn't have this game any more. Refresh the list in Settings › System › Advanced › RomM.	このゲームは RomM に存在しません。設定 › システム › 詳細設定 › RomM で一覧を更新してください。
+RomM doesn't have this game any more. Refresh the list in Settings › Games › RomM.	このゲームは RomM に存在しません。設定 › ゲーム › RomM で一覧を更新してください。
 This RomM is older than 5.0 and can't pair by QR code. Choose Pair with a code.	この RomM は 5.0 未満のため QR コードでペアリングできません。「コードでペアリング」を選んでください。
 RomM didn't accept that code. Codes work once and for 5 minutes: make a new one.	RomM がコードを受け付けませんでした。コードは 1 回限り・5 分間有効です。新しく発行してください。
 The pairing was declined in RomM.	RomM 側でペアリングが拒否されました。
@@ -5788,7 +5794,7 @@ Badge {n}	バッジ {n}
 Agahnim beaten	アグニム撃破
 No photos yet. When your save shows a new badge, a boss beaten or a new level, a photo of that moment lands here.	写真はまだありません。セーブから新しいバッジ、ボス撃破、レベルアップを検出すると、その瞬間の写真がここに入ります。
 No photos yet. pocket-ui takes them for games whose save it can read, and this one isn't among them yet.	写真はまだありません。pocket-ui がセーブを解析できるゲームで撮影されますが、このゲームはまだ未対応です。
-No photos yet. Photos of big moments are off: Settings › Games.	写真はまだありません。「名場面スナップ」がオフになっています：設定 › ゲーム。
+No photos yet. Photos of big moments are off: Settings › Playing.	写真はまだありません。「名場面スナップ」がオフになっています：設定 › プレイ中。
 No photos yet. They come from your saves, and Progress from saves is off: Settings › Look › Cozy extras.	写真はまだありません。セーブから作成されますが、「セーブから進行度表示」がオフです：設定 › 外観 › ゆったり演出。
 New	新規
 Also in play	プレイ中も演出
@@ -6015,7 +6021,7 @@ Download game ZIP	ゲームの ZIP をダウンロード
 {n} album photos	アルバム写真 {n} 枚
 Showing the newest {n} of {n2}.	全 {n2} 枚中、最新の {n} 枚を表示中。
 No album photos yet. Big moments from your saves land here automatically.	アルバム写真はまだありません。セーブから検出された名場面が自動で追加されます。
-No album photos yet. Photos of big moments is off on the Pocket (Settings › Games › Photos of big moments).	アルバム写真はまだありません。Pocket で「名場面スナップ」がオフになっています（設定 › ゲーム › 名場面スナップ）。
+No album photos yet. Photos of big moments is off on the Pocket (Settings › Playing › Photos of big moments).	アルバム写真はまだありません。Pocket で「名場面スナップ」がオフになっています（設定 › プレイ中 › 名場面スナップ）。
 No album photos for this game yet.	このゲームのアルバム写真はまだありません。
 No screenshots yet. Press HOME + A during a game to take one.	スクリーンショットはまだありません。ゲーム中に HOME + A で撮影できます。
 No screenshots for this game yet. Press HOME + A during a game to take one.	このゲームのスクリーンショットはまだありません。ゲーム中に HOME + A で撮影できます。
@@ -6563,7 +6569,7 @@ Off: your saves stay on this Pocket.	オフ：セーブはこの Pocket の中�
 Saves sync with RomM after you play. Switch it off above anytime.	プレイ後にセーブが RomM と同期されます。上の項目でいつでもオフにできます。
 1 save will go to RomM with the next sync.	次回の同期で 1 件のセーブを RomM に送ります。
 {n} saves will go to RomM with the next sync.	次回の同期で {n} 件のセーブを RomM に送ります。
-Can't sync saves · Pair again in Settings › System › Advanced › RomM	セーブを同期できません · 設定 › システム › 詳細設定 › RomM で再ペアリングしてください
+Can't sync saves · Pair again in Settings › Games › RomM	セーブを同期できません · 設定 › ゲーム › RomM で再ペアリングしてください
 Couldn't reach RomM · playing this Pocket's save	RomM に接続できません · この Pocket のセーブでプレイします
 Couldn't reach RomM · {s} goes up with the next sync	RomM に接続できません · {s} は次回の同期で送ります
 {s} couldn't sync · your save here stays as it is	{s} を同期できませんでした · こちらのセーブはそのままです
@@ -6714,7 +6720,7 @@ In the Cabinet look, press Up on the top shelf to search.	キャビネットで�
 Home: Up on the top shelf	ホーム：いちばん上の棚で上
 Aa  Large	Aa  大
 Bigger menus and game info, on every page.	大きなメニューとゲーム情報、すべてのページで。
-Bigger menus and game info. L2 on every page.	大きなメニューとゲーム情報。どのページでも L2。
+Bigger menus and game info. L2 switches it during setup.	大きなメニューとゲーム情報。セットアップ中は L2 で切り替えられます。
 Change it later in {t}.	あとで {t} で変更できます。
 Preview: {t}	プレビュー：{t}
 Two more choices	あと2つの選択
@@ -6731,7 +6737,7 @@ Game Boy Advance runs lighter	ゲームボーイアドバンスが軽快に
 Lighter than mGBA, with the same picture and in-game saves.	mGBAより軽く、画面もゲーム内セーブも同じ。
 Settings › Look › Text size	設定 › 外観 › 文字サイズ
 Settings › Look › Layout › Cabinet	設定 › 外観 › レイアウト › キャビネット
-Settings › Games › Emulators › Game Boy Advance	設定 › ゲーム › エミュレーター › Game Boy Advance
+Settings › Playing › Emulators › Game Boy Advance	設定 › プレイ中 › エミュレーター › Game Boy Advance
 Old computer games start on disk	昔のパソコンはフロッピーで起動します
 Disks slide into the drive, ZX Spectrum tapes into the deck.	フロッピーはドライブに、ZX Spectrumのテープはデッキに。
 Settings › Look › Game start animation	設定 › 外観 › 起動演出
@@ -6743,16 +6749,16 @@ Could not save: is the storage full?	保存できませんでした：ストレ�
 Stays in its folder. Storage brings it back	フォルダに残ります。ストレージから再表示できます
 # --- Settings 0.9: System › Advanced and Quick settings Night light
 Advanced	詳細設定
-Overlays, hardware tools and extra options.	オーバーレイ、ハードウェアツール、その他の設定。
-Boot screens, shelf space, RomM and background running.	起動画面、棚のスペース、RomM、バックグラウンド動作。
+Overlays, performance, boot screens and extra tools.	オーバーレイ、パフォーマンス、起動画面、その他ツール。
+Console boot screens and background running.	本体の起動画面とバックグラウンド動作。
 Off: normal screen colours. Press A or Left/Right for On or Scheduled.	オフ：通常の画面色。A または左右でオン・スケジュールに切替。
 On: warmer, low-blue tint in menus and games. Strength: Settings › Screen & sound › Night light.	オン：メニューやゲームを暖色・低ブルーライト表示に。強さ：設定 › 画面とサウンド › ナイトライト。
 Scheduled: warmer colours each evening. Hours and strength: Settings › Screen & sound › Night light.	スケジュール：毎晩自動で暖色に。時間と強さ：設定 › 画面とサウンド › ナイトライト。
 Full​	フル
 On: warmer, low-blue tint in menus and pocket-core games. Strength: Settings › Screen & sound › Night light.	オン：メニューや pocket-core ゲームを暖色・低ブルーライト表示に。強さ：設定 › 画面とサウンド › ナイトライト。
 Couldn't save Night light.	ナイトライトを保存できませんでした。
-Boot screens, shelf space and RomM.	起動画面、棚のスペース、RomM。
-Screen colour, controllers, boot screens, shelf space and RomM.	画面色調、コントローラー、起動画面、棚のスペース、RomM。
+Console boot screens.	本体の起動画面。
+Screen colour, boot screens and zoom in the pause menu.	画面色調、起動画面、ポーズメニューのズーム。
 Sleep is off for testing.	テストのためスリープをオフにしています。
 Your year on pocket-ui	pocket-uiでのあなたの1年
 Your year in review, card by card, in Curator.	カードで1枚ずつ、あなたの1年をふり返り。Curatorで。
@@ -6824,7 +6830,7 @@ Last restart {s}: {t} on {s2} (version {s3}). Share this code when you report a 
 pocket-ui stopped unexpectedly	pocket-ui が予期せず終了しました
 the device shut down unexpectedly	本体の電源が予期せず切れました
 a game stopped unexpectedly	ゲームが予期せず終了しました
-Previewing. Confirm to keep, or restore.	プレビュー中です。決定で適用、または復元します。
+Just a preview. Keep it, or switch back.	プレビュー中です。このまま使うか、元の言語に戻せます。
 Your 4 buttons	基本の4ボタン
 Everything you need to play and get around.	遊ぶのも移動するのも、これで十分です。
 Open, pick, or start a game.	開く、選ぶ、ゲームを始める。
@@ -7078,3 +7084,236 @@ A bright matte LCD micro-texture with a fine pixel grid that keeps full brightne
 Bright Trinitron CRT look with adaptive scanlines, fine RGB grille and crisp glow.	明るさに応じた走査線、微細な RGB アパーチャーグリル、すっきりした発光の明るい Trinitron 風ブラウン管です。
 Bright flat CRT with adaptive scanlines, fine RGB aperture grille and subtle phosphor glow.	明るさに応じた走査線、微細な RGB アパーチャーグリル、控えめな蛍光体発光の明るいフラットブラウン管です。
 A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertical RGB aperture grille and a subtle horizontal phosphor glow, mixed in linear light. It looks like a studio CRT monitor, not like the console's own pixels.	明るさに応じて太さが変わる走査線、微細な縦の RGB アパーチャーグリル、控えめな横方向の蛍光体発光をリニア光で合成するフラットな Sony Trinitron 風ブラウン管表示です。ゲーム機そのままのピクセルではなく、スタジオ用ブラウン管モニターのように見えます。
+PC Engine CD needs a BIOS. Put syscard3.pce in a selected folder, then run Game check.	PC Engine CD には BIOS が必要です。syscard3.pce を指定フォルダに入れ、ゲームチェックを実行してください。
+PC Engine CD needs a BIOS: put syscard3.pce in ROMs/bios.	PC Engine CD には BIOS が必要です：syscard3.pce を ROMs/bios に入れてください。
+PC Engine CD needs a BIOS: put syscard3.pce in a folder named bios beside your games.	PC Engine CD には BIOS が必要です：syscard3.pce をゲームと同じ場所の bios フォルダに入れてください。
+Famicom Disk System needs a BIOS. Put disksys.rom in a selected folder, then run Game check.	Famicom Disk System には BIOS が必要です。disksys.rom を指定フォルダに入れ、ゲームチェックを実行してください。
+Famicom Disk System needs a BIOS: put disksys.rom in ROMs/bios.	Famicom Disk System には BIOS が必要です：disksys.rom を ROMs/bios に入れてください。
+Famicom Disk System needs a BIOS: put disksys.rom in a folder named bios beside your games.	Famicom Disk System には BIOS が必要です：disksys.rom をゲームと同じ場所の bios フォルダに入れてください。
+Play on	プレイ画面
+Top screen	上画面
+Which display plays this game on a dual-screen handheld.	デュアルスクリーン携帯機でこのゲームを映す画面を選びます。
+Which display plays this console's games on a dual-screen handheld.	デュアルスクリーン携帯機でこの機種のゲームを映す画面を選びます。
+Which display this game plays on (dual-screen handhelds).\nTop screen: the upper display (default).\nLower screen: plays on the lower display. Applies on next launch.	このゲームを映す画面（デュアルスクリーン携帯機向け）。\n上画面：上のディスプレイ（既定）。\n下画面：下のディスプレイでプレイします。次回起動時に反映されます。
+Plays on the upper display. Takes effect the next time the game starts.	上の画面でプレイします。次回ゲーム起動時に反映されます。
+Plays on the lower display. Takes effect the next time the game starts.	下の画面でプレイします。次回ゲーム起動時に反映されます。
+
+# --- Per-game achievements browser & dual-screen trophy panel
+Below the shelf: the game's console and cartridge, its achievements, or off. DS games use both screens.	棚の下に本体とカートリッジ、実績、またはオフを表示します。DSゲームは両画面を使います。
+{n} more · Offline, showing cached list	ほか{n}件 · オフライン、保存済み一覧
+{n} more achievements · Open game card to browse all	ほか{n}件の実績 · ゲームカードで一覧表示
+Open game card to browse all achievements	ゲームカードを開いて全実績を表示
+1 pt	1 pt
+{n} pts	{n} pts
+{n} of 1 achievement · {m}% · {k} of {n2} pts	1件中{n}件の実績 · {m}% · {k}/{n2} pts
+{n} of {m} achievements · {k}% · {n2} of {m2} pts	{m}件中{n}件の実績 · {k}% · {n2}/{m2} pts
+Mastered · {n} of {m} achievements	マスター · {m}件中{n}件の実績
+Browse this game's achievements	このゲームの実績を見る
+Sign in under Settings to track achievements	設定でサインインして実績を記録
+Filter	フィルター
+Locked	未解除
+Offline, showing cached list	オフライン、キャッシュ済み一覧を表示中
+Mastered (Hardcore)	マスター (ハードコア)
+Mastered	マスター
+Sign in under Settings › Playing › RetroAchievements to browse and unlock achievements for your games.	設定 › プレイ中 › RetroAchievements でサインインすると、ゲームの実績を閲覧・解除できます。
+Loading achievements…	実績を読み込み中…
+Fetching this game's achievement list from RetroAchievements.	RetroAchievements からこのゲームの実績一覧を取得しています。
+No achievements for this game	このゲームの実績はありません
+RetroAchievements has no achievement set for this version of the game.	RetroAchievements にはこのバージョンの実績セットがありません。
+Couldn't reach RetroAchievements and no cached list is saved yet. Connect to Wi-Fi and press Y to refresh.	RetroAchievements に接続できず、キャッシュされた一覧もありません。Wi-Fi に接続して Y で更新してください。
+Every achievement of this game is unlocked.	このゲームのすべての実績を解除しました。
+No unlocked achievements yet.	解除済みの実績はまだありません。
+No achievements for this game.	このゲームの実績はありません。
+Next to unlock	次に解除する実績
+Unlocked achievements	解除済みの実績
+OLED Black	OLEDブラック
+True black for OLED screens, with warm ivory ink.	OLED画面向けの完全な黒に、温かみのあるアイボリーの文字。
+Multi-disc games	複数ディスクのゲーム
+Organize multi-disc games	複数ディスクのゲームを整理
+Group loose multi-disc games into .m3u playlists so each shows once on the shelf.	バラバラの複数ディスクを .m3u にまとめ、棚に1つだけ表示します。
+Looking for multi-disc games{s}	複数ディスクのゲームを検索中{s}
+Creating .m3u playlists{s}	.m3u プレイリストを作成中{s}
+Could not scan ROM folders	ROMフォルダを読み込めませんでした
+{n} could not be written.	{n} 件を書き込めませんでした。
+Multi-disc games organized	複数ディスクのゲームを整理しました
+Folders are read-only	フォルダが読み取り専用です
+Allow All files access in Android settings so pocket-ui can create .m3u playlists next to your discs.	Androidの設定ですべてのファイルへのアクセスを許可すると、ディスクの横に .m3u を作成できます。
+All multi-disc games are organized	すべての複数ディスクゲームは整理済みです
+No loose multi-disc sets were found. Games with an existing .m3u playlist are already grouped.	未整理の複数ディスクは見つかりませんでした。すでに .m3u があるゲームはまとめられています。
+Create .m3u	.m3u を作成
+Your disc files stay where they are. Read-only folders were skipped.	ディスクファイルはそのまま残ります。読み取り専用フォルダはスキップしました。
+Your disc files stay where they are. Existing .m3u playlists are untouched.	ディスクファイルはそのまま残ります。既存の .m3u は変更されません。
+Not every disc of this set is here.	このセットのディスクがそろっていません。
+A disc of this set is missing a track file.	このセットのディスクにトラックファイルが足りません。
+A file name of this set can't go into a playlist.	このセットのファイル名はプレイリストに入れられません。
+More than one disc has its own saves, so the discs stay apart.	複数のディスクに別々のセーブがあるため、分けたままにします。
+A later disc has its own saves, so the discs stay apart.	後のディスクにセーブがあるため、分けたままにします。
+Another game or its saves already use this name.	ほかのゲームかそのセーブがこの名前を使っています。
+This folder holds other games too, so its discs stay apart.	このフォルダにはほかのゲームもあるため、ディスクは分けたままにします。
+Some sets were left as they are	一部のセットはそのままにしました
+1 more set was left as it is.	ほかに1セットをそのままにしました。
+{n} more sets were left as they are.	ほかに{n}セットをそのままにしました。
+This is a PC Engine CD game. It starts from a folder named pcenginecd.	これはPCエンジンCDのゲームです。pcenginecdという名前のフォルダから起動します。
+Move it with its tracks into a pcenginecd folder, then run Game check again.	トラックと一緒にpcenginecdフォルダへ移し、もう一度ゲームチェックを実行してください。
+Found 1 multi-disc game in 1 system.	1つのシステムで複数ディスクのゲームを1本見つけました。
+Found {n} multi-disc games in 1 system.	1つのシステムで複数ディスクのゲームを{n}本見つけました。
+Found {n} multi-disc games across {m} systems.	{m}つのシステムで複数ディスクのゲームを{n}本見つけました。
+No playlists were created.	プレイリストは作成されませんでした。
+Created 1 playlist in 1 system. Refreshing your shelf.	1つのシステムに1件のプレイリストを作成しました。棚を更新しています。
+Created {n} playlists in 1 system. Refreshing your shelf.	1つのシステムに{n}件のプレイリストを作成しました。棚を更新しています。
+Created {n} playlists across {m} systems. Refreshing your shelf.	{m}つのシステムに{n}件のプレイリストを作成しました。棚を更新しています。
+{s} · {n} discs	{s} · ディスク{n}枚
+Basic White	ベーシックホワイト
+Couldn't save the screen choice.	画面の選択を保存できませんでした。
+Desk charge mode	デスク充電モード
+While charging idle on the shelf, shows a dark desk clock with battery and your last game.	充電中の待機時に暗いデスク時計、バッテリー、最後に遊んだゲームを表示します。
+BATTERY · {s}%	バッテリー · {s}%
+BATTERY	バッテリー
+USB-C · Full	USB-C · 満充電
+USB-C · Charging	USB-C · 充電中
+READY TO CONTINUE	続きから遊べます
+FULL · 100%	満充電 · 100%
+CHARGING · {s}%	充電中 · {s}%
+CHARGING	充電中
+DESK MODE	デスクモード
+Press any button to return	いずれかのボタンで戻る
+Starting Bluetooth	Bluetooth を起動中
+Waiting for the Bluetooth adapter to get ready. This can take a few seconds after reboot.	Bluetooth アダプターの準備を待っています。再起動後は数秒かかる場合があります。
+Select + Start	SELECT + START
+Opens the pause menu in games and Quick settings on Home. Select + Start works on controllers without a Home button.	ゲーム中は一時停止メニュー、ホームではクイック設定を開きます。SELECT + START はホームボタンのないコントローラーで使えます。
+Waiting for Bluetooth adapter	Bluetooth アダプターを待機中
+The Bluetooth chip is still starting up. This can take a few minutes after reboot on some handhelds. This screen updates by itself when it is ready.	Bluetooth チップを起動しています。一部のハンドヘルドでは再起動後に数分かかることがあります。準備ができ次第、この画面は自動で更新されます。
+Bluetooth is not ready	Bluetoothの準備ができていません
+It did not get ready within 3 minutes. Select Search for devices to try again, or switch Bluetooth off and on.	3分以内に準備ができませんでした。「機器を検索」を選んでもう一度試すか、Bluetoothをオフにしてからオンにしてください。
+{s} is not shown: {s2} MB, covers can be up to 1 MB.	{s} は表示されません：{s2} MB です。カバーは 1 MB までです。
+Save it under 1 MB, as JPEG for example.	1 MB 未満で保存してください。たとえば JPEG にします。
+{s} is not shown: {n} x {n2} pixels ({s2} MP), this device reads up to {s3} MP.	{s} は表示されません：{n} x {n2} ピクセル（{s2} MP）です。この端末は {s3} MP まで読み込めます。
+Resize it to {n} x {n2} pixels or smaller.	{n} x {n2} ピクセル以下に縮小してください。
+{s} is not shown: it can't be read.	{s} は表示されません：読み込めません。
+Save it again as PNG or JPEG.	PNG か JPEG で保存し直してください。
+Screen layout is on {s}: tap to swap the screens, hold to show the next layout.	画面レイアウトは {s} にあります：短く押すと画面を入れ替え、長押しで次のレイアウトです。
+Screen layout has no button: {s} shows the next layout.	画面レイアウトにボタンがありません：{s} で次のレイアウトになります。
+Screen layout has no button.	画面レイアウトにボタンがありません。
+Give a button Screen layout to swap the screens with a tap.	短く押して画面を入れ替えるには、ボタンに画面レイアウトを割り当ててください。
+It shows the next Nintendo DS layout.	次の Nintendo DS レイアウトになります。
+Couldn't reach RetroAchievements. Check this device's internet connection in Android's settings. Unlocks are kept and sent at the next online start.	RetroAchievements に接続できませんでした。Android の設定でこの端末のインターネット接続を確認してください。実績は保存され、次にオンラインで起動したときに送信されます。
+Couldn't reach RetroAchievements. Check Wi-Fi under Settings › Connections › Wi-Fi. Unlocks are kept and sent at the next online start.	RetroAchievements に接続できませんでした。設定 › 接続 › Wi-Fi で Wi-Fi を確認してください。実績は保存され、次にオンラインで起動したときに送信されます。
+Can't reach RetroAchievements	RetroAchievements に接続できません
+RetroAchievements didn't accept your sign-in any more. Sign in again under Settings › Playing › RetroAchievements.	RetroAchievements がサインインを受け付けなくなりました。設定 › プレイ中 › RetroAchievements でもう一度サインインしてください。
+Can't read the game	ゲームを読み込めません
+pocket-ui couldn't read this game's file to identify it. Check that the file is complete, then start the game again.	pocket-ui はこのゲームのファイルを読み込めず、識別できませんでした。ファイルが壊れていないか確認してから、ゲームをもう一度起動してください。
+Can't identify this disc	このディスクを識別できません
+Connect this device to the internet in Android's settings first, then sign in.	まず Android の設定でこの端末をインターネットに接続してから、サインインしてください。
+Disc {n} didn't go in, disc {m} is still in. A tries again.	ディスク {n} を入れられませんでした。ディスク {m} が入ったままです。A でもう一度試します。
+Disc {n} didn't go in. A tries again.	ディスク {n} を入れられませんでした。A でもう一度試します。
+This game's saved way can't play here in this version. Choose another one under Runs on.	このゲームに保存された起動方法は、このバージョンではここで使えません。実行コアで別の方法を選んでください。
+pocket-ui's own player can't play this system in this version. Press Left to choose {s} or the default, then Save changes.	このバージョンの pocket-ui 内蔵プレイヤーではこのシステムを遊べません。左で {s} かデフォルトを選び、変更を保存してください。
+pocket-ui's own player can't play this system in this version, and no emulator app on this device plays it. Install one, then choose it here.	このバージョンの pocket-ui 内蔵プレイヤーではこのシステムを遊べず、この端末のエミュレーターアプリも対応していません。アプリをインストールしてから、ここで選んでください。
+Your game on the table below	下のテーブルにあなたのゲーム
+The lower screen shows the selected game on a table with its console and box. It plays on the upper screen.	下画面には、選んだゲームが本体と箱と一緒にテーブルの上に表示されます。プレイは上画面です。
+Achievements on the game card	ゲームカードの実績
+Press X on a game and choose Achievements to browse its whole list, also before you play.	ゲームで X を押して実績を選ぶと、プレイ前でもリスト全体を見られます。
+Game card (X) › Achievements	ゲームカード (X) › 実績
+Shows the selected game's achievements.	選択したゲームの実績を表示します。
+Blow into mic	マイクに息を吹く
+Hold to blow into the DS microphone.	長押しでDSのマイクに息を吹きかけます。
+Files saved: {n}	保存したファイル：{n} 件
+Save here	ここにセーブ
+Load · {n}	ロード · {n}
+Overwrite	上書き
+Load slot {n}?	スロット {n} をロードしますか？
+Saved {t}. Replaces your current progress.	{t} に保存。現在の進行状況が置き換わります。
+Replaces your current progress.	現在の進行状況が置き換わります。
+Replaces the save in slot {n}.	スロット {n} のセーブを上書きします。
+Slots changed. Check again.	スロットが変わりました。もう一度確認してください。
+Screens swapped	画面を入れ替えました
+Swap top and bottom displays.	上下の画面を入れ替えます。
+Swap top and bottom displays. Also tap {s} in play.	上下の画面を入れ替えます。プレイ中は {s} を短く押しても入れ替えられます。
+Swap top and bottom displays. Also press {s} in play.	上下の画面を入れ替えます。プレイ中は {s} を押しても入れ替えられます。
+Screen layout is on {s}: tap to swap the two displays, or use Swap screens in the pause menu.	画面レイアウトは {s} にあります：短く押すと 2 画面を入れ替え、一時停止メニューの画面を入れ替えでも操作できます。
+Screen layout has no button. Use Swap screens in the pause menu, or assign Screen layout to a button.	画面レイアウトにボタンがありません。一時停止メニューの画面を入れ替えを使うか、ボタンを割り当ててください。
+Press {s} to swap the two displays, or use Swap screens in the pause menu.	{s} を押して 2 画面を入れ替えるか、一時停止メニューの画面を入れ替えを使ってください。
+Use Swap screens in the pause menu to swap the two displays.	一時停止メニューの画面を入れ替えで 2 画面を入れ替えられます。
+Tap to swap the two displays.	短く押すと 2 画面を入れ替えます。
+Press to swap the two displays.	押すと 2 画面を入れ替えます。
+{s} is off while screens are split.	画面分割中は {s} を使えません。
+Open Settings. Press X there for Shortcuts.	設定を開きます。そこで X を押すとショートカットが開きます。
+Fast-forward (R2) and hold to rewind (L2) in a game.	ゲーム中に早送り（R2）と長押しで巻き戻し（L2）。
+Fast-forward (R2) and hold to rewind (L2) in the built-in player.	内蔵プレイヤーで早送り（R2）と長押しで巻き戻し（L2）。
+Game card and details.	ゲームカードと詳細を開きます。
+Stays in its folder. Hidden games brings it back	フォルダに残ります。非表示のゲームから再表示できます
+Hidden: {s}. Settings › Games › Hidden games brings it back.	非表示にしました：{s}。「設定 › ゲーム › 非表示のゲーム」から再表示できます。
+Hidden. Settings › Games › Hidden games brings it back.	非表示にしました。「設定 › ゲーム › 非表示のゲーム」から元に戻せます。
+Hold BACK + L2	BACK + L2 長押し
+Rewind is off. Switch it on under Options › Speed & rumble.	巻き戻しはオフです。オプション › 速度と振動でオンにしてください。
+Hardcore: save states and rewind are off.	ハードコア：ステートセーブと巻き戻しはオフです。
+Game options	ゲーム設定
+Artwork & match	画像とゲームの照合
+Look up artwork again	画像を再検索
+ROM patch	ROM パッチ
+Reset game options	ゲーム設定をリセット
+Game options · {s}	ゲーム設定 · {s}
+Firefly	ホタル
+Cherry wood and a cabin by the lake.	桜の木の棚と湖畔の小屋。
+Try the lakeside cabin in one of 11 themes shared by Retro and Barlow.	湖畔の小屋など、Retro と Barlow で同じ11種類のテーマを楽しめます。
+Turn it on in Cozy extras to see a clock while charging.	ゆったり演出でオンにすると充電中に時計を表示します。
+See 60 redrawn consoles and new PC-98 artwork.	60機種のイラストを描き直し、PC-98 の画像を追加しました。
+See 60 redrawn consoles on your shelf.	棚に並ぶ60機種のイラストを描き直しました。
+On the game card, press START to pick an emulator or Y to set your status.	ゲームカードで START を押すとエミュレータを、Y で進行状況を選べます。
+Group all discs into one game under Help & tools.	ヘルプとツールですべてのディスクを1本のゲームにまとめられます。
+Hold L3 to blow into the Nintendo DS microphone.	L3 を長押しするとニンテンドーDSのマイクに息を吹き込めます。
+Keep Web companion open to see upload progress and speed in MB/s.	Web コンパニオンを開いたままにすると転送の進行状況と速度（MB/s）がわかります。
+Play 32X, PC Engine CD and Famicom Disk System games in the app.	32X、PC Engine CD、ファミコンディスクシステムのゲームをアプリで遊べます。
+Check the slot number before you confirm a load or overwrite.	読み込みや上書きの確定前にスロット番号を確認できます。
+Game details	ゲームの詳細
+3D Box	3Dケース
+Play & options	プレイと設定
+Manual & media	説明書とメディア
+Remove from Favourites	お気に入りから削除
+Companion	仲間
+Cat	ネコ
+Jack Russell	ジャックラッセル
+Maltese	マルチーズ
+Choose a pet for the Firefly shelves and the desk.	ホタルの棚や机で過ごすペットを選びます。
+Turn on Decorations to see your pet.	ペットを表示するには「棚の小物」をオンにします。
+RomM's save channel is in Hardcore mode	RomMのセーブチャンネルはハードコアモードです
+RomM's current save snapshot has no battery save	現在のRomMセーブスナップショットにゲーム内セーブがありません
+RomM's current save snapshot has an invalid save id	現在のRomMセーブスナップショットのセーブIDが無効です
+RomM's current save file is missing on the server	現在のセーブファイルがRomMサーバーに見つかりません
+RomM's current save is empty	現在のRomMセーブは空です
+RomM's current save uses a format this Pocket can't install directly	現在のRomMセーブはこのPocketで直接導入できない形式です
+No pet on your shelves or the desk. Your other decorations stay.	棚と机にペットを置きません。ほかの小物はそのままです。
+Room companion	部屋の仲間
+a pet on your shelves and desk	棚と机のペット
+Pick a pet for your Firefly shelves and desk, or none at all.	ホタルの棚と机で過ごすペットを選ぶか、なしにします。
+Firefly theme	ホタルの着せ替え
+a lakeside cabin theme	湖畔の小屋の着せ替え
+Cherry wood shelves by a lake full of fireflies, in Retro and Barlow.	ホタルが舞う湖のそばに桜材の棚。RetroでもBarlowでも。
+Keep current	今のまま
+a calm clock while charging	充電中の落ち着いた時計
+A calm bedside clock while your handheld charges.	携帯機の充電中は、落ち着いた枕元の時計に。
+Game Details & 3D Box	ゲームの詳細と3Dケース
+Press X for five clean cards, or SELECT or tap the box to spin it in 3D.	Xで5枚のすっきりしたカード。SELECTかケースをタップすると3Dで回せます。
+Game card (X)	ゲームカード (X)
+60 pixel-art consoles & 9 new colours	60台のドット絵ゲーム機と9つの新色
+Unified pixel-art consoles, polished launch animations and nine new colour variants.	統一されたドット絵のゲーム機、磨かれた起動アニメ、9つの新しいカラー。
+RomM 5.5.2 save sync	RomM 5.5.2 のセーブ同期
+Native save channels and conflict-safe snapshots under Saves.	「セーブ」で、ネイティブのセーブチャンネルと競合に強いスナップショット。
+Game card › Saves › Sync saves	ゲームカード › セーブ › セーブを同期
+Dual-screen console table	2画面のゲーム機テーブル
+Every console and handheld now uses its animated rig on the lower screen.	すべてのゲーム機と携帯機が、下画面でアニメーションする姿になりました。
+Browse a game's full achievement list under Info, even before playing.	「情報」で、遊ぶ前からゲームの実績一覧をすべて見られます。
+Game card (X) › Info › Achievements	ゲームカード (X) › 情報 › 実績
+Organize multi-disc games & DS mic	複数ディスクの整理とDSマイク
+Group multi-disc games under Help & tools, and hold L3 to blow into the DS mic.	複数ディスクのゲームは「ヘルプとツール」でまとめ、L3長押しでDSのマイクに息を吹き込めます。
+No pet. Your plants, lamps and candles stay.	ペットなし。植物やランプ、キャンドルはそのままです。
+A tabby cat naps on your Firefly shelves and desk.	トラ猫がホタルの棚と机でお昼寝します。
+A Jack Russell naps on your Firefly shelves and desk.	ジャックラッセルがホタルの棚と机でお昼寝します。
+A Maltese naps on your Firefly shelves and desk.	マルチーズがホタルの棚と机でお昼寝します。
+Your theme stays as it is.	着せ替えはそのままです。
+Cherry wood shelves by a lake full of fireflies.	ホタルが舞う湖のそばに桜材の棚。
+Your shelf stays as it is while charging.	充電中も棚はそのままです。
+Settings › Look › Cozy extras › Companion	設定 › 外観 › ゆったり演出 › 仲間
+Settings › Look › Cozy extras › Desk charge mode	設定 › 外観 › ゆったり演出 › デスク充電モード
+Settings › Help & tools › Organize multi-disc games	設定 › ヘルプとツール › 複数ディスクのゲームを整理
+Settings › Screen & sound › Lower screen	設定 › 画面とサウンド › 下画面

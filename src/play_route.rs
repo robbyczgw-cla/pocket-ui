@@ -23,7 +23,7 @@ use std::sync::{Arc, RwLock};
 /// "Experimental" (`play_cards::experimental`) and the handheld view's system names (`play_route_cfg::es_systems`). Nintendo
 /// DS left it on 12.11.2026 (three games, 180 s each, zero underruns, Continue with sound: ANDROID-BIG-SYSTEMS.md).
 pub fn experimental(system: &str) -> bool {
-    matches!(system, "n64" | "psp" | "saturn" | "dreamcast")
+    matches!(system, "n64" | "psp" | "saturn" | "dreamcast" | "3ds" | "gamecube" | "wii")
 }
 
 pub const OWN: &str = "own";
@@ -70,26 +70,47 @@ pub enum Way {
     NoApp { profile: String },
 }
 
-/// pocket-ui's own core for a system (android/cores.lock.json: the APK's bundled cores and the optional downloads).
-pub fn bundled_core(system: &str) -> Option<&'static str> {
+fn lock_cores() -> &'static serde_json::Value {
     static CORES: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
-    CORES
-        .get_or_init(|| serde_json::from_str(include_str!("../android/cores.lock.json")).unwrap_or_default())
+    CORES.get_or_init(|| serde_json::from_str(include_str!("../android/cores.lock.json")).unwrap_or_default())
+}
+
+fn is_download_core(entry: &serde_json::Value) -> bool {
+    entry.get("delivery").and_then(|v| v.as_str()) == Some("download")
+}
+
+/// pocket-ui's APK-bundled core for a system (android/cores.lock.json, excluding optional channel downloads).
+pub fn bundled_core(system: &str) -> Option<&'static str> {
+    lock_cores()
         .get("cores")?
         .as_array()?
         .iter()
-        .find(|c| c["systems"].as_array().is_some_and(|s| s.iter().any(|s| s.as_str() == Some(system))))?
+        .find(|c| !is_download_core(c) && c["systems"].as_array().is_some_and(|s| s.iter().any(|s| s.as_str() == Some(system))))?
         .get("id")?
         .as_str()
 }
 
-/// The cores of our own player a system offers by name beside its default (DS's DSperate, armGBA on the Game Boys when the
-/// APK has it, mGBA on Game Boy Advance where armGBA is its default, and GBA DS on Game Boy Advance): the `own:<core>`
-/// values Plays with and Runs on step through.
+/// pocket-ui's optional channel-downloadable core for a system (e.g. `azahar` for 3DS, `dolphin` for GameCube/Wii).
+pub fn optional_core(system: &str) -> Option<&'static str> {
+    lock_cores()
+        .get("cores")?
+        .as_array()?
+        .iter()
+        .find(|c| is_download_core(c) && c["systems"].as_array().is_some_and(|s| s.iter().any(|s| s.as_str() == Some(system))))?
+        .get("id")?
+        .as_str()
+}
+
+/// The cores of our own player a system offers by name beside its default (DS's DSperate, PlayStation's SwanStation,
+/// armGBA on the Game Boys when the APK has it, mGBA on Game Boy Advance where armGBA is its default, GBA DS on Game
+/// Boy Advance, and optional download cores Azahar / Dolphin): the `own:<core>` values Plays with and Runs on step through.
 pub fn named_choices(system: &str) -> Vec<String> {
     let mut v = Vec::new();
     if system == "nds" {
         v.push("own:dsperate".to_string());
+    }
+    if system == "psx" && in_lock("swanstation") {
+        v.push(SWANSTATION_CHOICE.to_string());
     }
     if armgba_default(system) {
         v.push(MGBA_CHOICE.to_string());
@@ -100,14 +121,28 @@ pub fn named_choices(system: &str) -> Vec<String> {
     if system == "gba" && in_lock(GBA_DS_CORE) {
         v.push(GBA_DS_CHOICE.to_string());
     }
+    if system == "3ds" && in_lock("azahar") {
+        v.push(AZAHAR_CHOICE.to_string());
+    }
+    if matches!(system, "gamecube" | "wii") && in_lock("dolphin") {
+        v.push(DOLPHIN_CHOICE.to_string());
+    }
     v
 }
 
+/// SwanStation by name for PlayStation, alongside PCSX ReARMed as the default.
+pub const SWANSTATION_CHOICE: &str = "own:swanstation";
+/// PCSX ReARMed by name for PlayStation (a game override when the console runs on SwanStation).
+pub const PCSX_REARMED_CHOICE: &str = "own:pcsx_rearmed";
 /// mGBA by name for Game Boy Advance, where armGBA is its default (`armgba_default`).
 pub const MGBA_CHOICE: &str = "own:mgba";
 /// GBA DS (`kyannon/gba-ds`) by name for Game Boy Advance: optional dual-screen GBA core, never the default.
 pub const GBA_DS_CORE: &str = crate::armgba::GBA_DS_CORE;
 pub const GBA_DS_CHOICE: &str = "own:gba_ds";
+/// Azahar by name for Nintendo 3DS (optional channel download core alongside standalone Azahar app).
+pub const AZAHAR_CHOICE: &str = "own:azahar";
+/// Dolphin by name for GameCube and Wii (optional channel download core alongside standalone Dolphin app).
+pub const DOLPHIN_CHOICE: &str = "own:dolphin";
 
 /// armGBA is our player's Game Boy Advance default ("armGBA ok"; the same picture and saves as mGBA in
 /// 40 games, about half its core time, device runs of 05.12.) where the APK carries it. mGBA stays the core of a game whose
@@ -116,11 +151,9 @@ pub fn armgba_default(system: &str) -> bool {
     system == "gba" && in_lock(crate::armgba::CORE)
 }
 
-/// The core is one of the APK's (android/cores.lock.json).
+/// The core is pinned in android/cores.lock.json (bundled in the APK or offered as an optional download).
 pub fn in_lock(core: &str) -> bool {
-    static CORES: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
-    CORES
-        .get_or_init(|| serde_json::from_str(include_str!("../android/cores.lock.json")).unwrap_or_default())["cores"]
+    lock_cores()["cores"]
         .as_array()
         .is_some_and(|cores| cores.iter().any(|c| c["id"].as_str() == Some(core)))
 }
@@ -137,9 +170,9 @@ pub fn own_core(system: &str, gambatte: bool) -> Option<&'static str> {
     }
 }
 
-/// Named built-in choices (DS's two cores, armGBA and GBA DS for the Game Boys) share the same preference map as installed apps.
+/// Named built-in choices (DS's two cores, PlayStation's two cores, armGBA and GBA DS for the Game Boys, optional Azahar / Dolphin) share the same preference map as installed apps.
 pub fn own_choice(value:&str)->bool {
-    value==OWN || matches!(value,"own:dsperate"|"own:melondsds"|MGBA_CHOICE|GBA_DS_CHOICE) || value==crate::armgba::OWN_CHOICE
+    value==OWN || matches!(value,"own:dsperate"|"own:melondsds"|SWANSTATION_CHOICE|PCSX_REARMED_CHOICE|MGBA_CHOICE|GBA_DS_CHOICE|AZAHAR_CHOICE|DOLPHIN_CHOICE) || value==crate::armgba::OWN_CHOICE
 }
 
 /// The own core a named choice (`own:<core>`) picks for `system`, None for any other value or console.
@@ -147,11 +180,28 @@ pub fn named_own_core(system:&str,value:&str)->Option<&'static str> {
     match (system,value) {
         ("nds","own:dsperate")=>Some("dsperate"),
         ("nds","own:melondsds")=>Some("melondsds"),
+        ("psx",SWANSTATION_CHOICE)=>Some("swanstation"),
+        ("psx",PCSX_REARMED_CHOICE)=>Some("pcsx_rearmed"),
+        ("3ds",AZAHAR_CHOICE)=>Some("azahar"),
+        ("gamecube"|"wii",DOLPHIN_CHOICE)=>Some("dolphin"),
         (s,v) if v==crate::armgba::OWN_CHOICE && crate::armgba::is_system(s)=>Some(crate::armgba::CORE),
         (s,MGBA_CHOICE) if armgba_default(s)=>Some("mgba"),
         ("gba",GBA_DS_CHOICE) if in_lock(GBA_DS_CORE)=>Some(GBA_DS_CORE),
         _=>None,
     }
+}
+
+/// For systems whose built-in core is an optional download (`azahar`, `dolphin`): installed standalone apps stay
+/// the default unless the player chooses `own:<core>`. When no standalone app is installed, our player becomes the
+/// default once the optional core is already downloaded or offered on an open download channel.
+pub fn app_first(system: &str, phone: &Phone) -> bool {
+    let Some(opt) = optional_core(system) else {
+        return false;
+    };
+    if !phone.apps_for(system).is_empty() {
+        return true;
+    }
+    !phone.core_reachable(opt)
 }
 
 /// The core our own player starts a game with: the game's named choice, else its console's, else `own_core`. Without
@@ -183,7 +233,7 @@ pub fn own_core_here(system:&str,gambatte:bool,game:Option<&str>,console:Option<
 }
 
 /// The emulator profile of a system, as `installedApps` asks for it ("psp", "dolphin", "retroarch:mupen64plus_next").
-/// `system` is the library's id (the Mobile view's) or ROCKNIX's name ("wii" is GameCube / Wii here).
+/// `system` is the library's id (the Mobile view's) or ROCKNIX's name.
 pub fn profile_of(system: &str) -> Option<&'static str> {
     crate::document_library::system(system).map(|s| s.2)
 }
@@ -191,6 +241,23 @@ pub fn profile_of(system: &str) -> Option<&'static str> {
 /// The Mobile view's id of a system, from ROCKNIX's name: the key `plays_with` is stored under.
 pub fn system_key(system: &str) -> &'static str {
     crate::document_library::system(system).map_or("", |s| s.0)
+}
+
+/// The key a system's choice is kept under in `plays_with`: `system_key`. One Dolphin
+/// profile plays GameCube and Wii, but our player's Dolphin is proven per system: a GameCube choice of it must never
+/// start Wii games untested (`system_choice`).
+pub fn choice_key(system: &str) -> &'static str {
+    system_key(system)
+}
+
+/// A system's choice in `plays_with`. Wii without a choice of its own follows GameCube's choice of an app (one Dolphin
+/// app plays both, and that was the shared choice before 0.11), never GameCube's choice of our own player.
+pub fn system_choice<'a>(plays_with: &'a BTreeMap<String, String>, system: &str) -> Option<&'a str> {
+    let own = plays_with.get(choice_key(system)).map(String::as_str);
+    if own.is_some() || choice_key(system) != "wii" {
+        return own;
+    }
+    plays_with.get("gamecube").map(String::as_str).filter(|v| !own_choice(v))
 }
 
 /// The profiles of the given systems that have a way besides our player, comma separated: the question for
@@ -232,6 +299,18 @@ impl Phone {
         self.offers.iter().find(|o| o.core == core)
     }
 
+    /// Our player can have this core here: it is on the phone (bundled, downloaded before, a test build's) or the open
+    /// download channel offers it. An optional core that is neither is no way to offer (`unreachable_choice`).
+    pub fn core_reachable(&self, core: &str) -> bool {
+        self.cores.contains(core) || (self.channel_open && self.offer(core).is_some())
+    }
+
+    /// A start that waits for a core this version can't get (`Way::NeedsCore` of a core nobody offers): a saved
+    /// `own:azahar` / `own:dolphin` from a build that had it. The caller explains the way back under Runs on.
+    pub fn unreachable_choice(&self, way: &Way) -> bool {
+        matches!(way, Way::NeedsCore { core } if !self.core_reachable(core))
+    }
+
     /// What a game of `system` starts in, given its own choice and its system's (`plays_with_game`, `plays_with`).
     pub fn way(&self, system: &str, game: Option<&str>, system_choice: Option<&str>) -> Way {
         self.way_at(system, game, system_choice, None)
@@ -242,10 +321,16 @@ impl Phone {
     pub fn way_at(&self, system: &str, game: Option<&str>, system_choice: Option<&str>, shared: Option<&std::path::Path>) -> Way {
         let apps = self.apps_for(system);
         let own = own_core_here(system, self.gambatte, game, system_choice, shared, self.cores.contains(crate::armgba::CORE));
-        if let Some(app) = chosen_app(own.is_some(), game, system_choice, apps) {
+        let opt = optional_core(system);
+        let valid_own = |v: &str| v == OWN || named_own_core(system, v).is_some();
+        let explicit_own = game.is_some_and(valid_own)
+            || (game.is_none_or(|g| !apps.iter().any(|a| a.package == g)) && system_choice.is_some_and(valid_own));
+        let has_own = own.is_some() || opt.is_some();
+        if let Some(app) = chosen_app(has_own, game, system_choice, apps) {
             return Way::App(app.clone());
         }
-        match own {
+        let resolved_own = own.or_else(|| opt.filter(|_| explicit_own || !app_first(system, self)));
+        match resolved_own {
             Some(core) if self.cores.contains(core) => Way::Own { core: core.to_string() },
             Some(core) => Way::NeedsCore { core: core.to_string() },
             None => match apps.first() {
@@ -534,6 +619,41 @@ mod tests {
     }
 
     #[test]
+    fn swanstation_is_an_optional_psx_core_beside_pcsx_rearmed_default() {
+        use super::*;
+        assert!(in_lock("swanstation"), "android/cores.lock.json pins SwanStation");
+        assert_eq!(bundled_core("psx"), Some("pcsx_rearmed"), "PCSX ReARMed remains the default PS1 core");
+        assert_eq!(own_core("psx", false), Some("pcsx_rearmed"));
+        assert_eq!(named_choices("psx"), vec![SWANSTATION_CHOICE]);
+        assert!(own_choice(SWANSTATION_CHOICE) && own_choice(PCSX_REARMED_CHOICE));
+        assert_eq!(named_own_core("psx", SWANSTATION_CHOICE), Some("swanstation"));
+        assert_eq!(named_own_core("psx", PCSX_REARMED_CHOICE), Some("pcsx_rearmed"));
+        for other in ["gba", "nds", "psp", "n64"] {
+            assert_eq!(named_own_core(other, SWANSTATION_CHOICE), None, "{other}");
+            assert_eq!(named_own_core(other, PCSX_REARMED_CHOICE), None, "{other}");
+            assert!(!named_choices(other).contains(&SWANSTATION_CHOICE.to_string()), "{other}");
+        }
+        let phone = Phone {
+            cores: ["pcsx_rearmed".into(), "swanstation".into()].into(),
+            apps: [("psx".into(), vec![PhoneApp { package: "com.github.stenzek.duckstation".into(), label: "DuckStation".into() }])].into(),
+            ..Default::default()
+        };
+        assert_eq!(phone.way("psx", None, None), Way::Own { core: "pcsx_rearmed".into() });
+        assert_eq!(phone.way("psx", None, Some(SWANSTATION_CHOICE)), Way::Own { core: "swanstation".into() });
+        assert_eq!(phone.way("psx", Some(SWANSTATION_CHOICE), None), Way::Own { core: "swanstation".into() });
+        assert_eq!(phone.way("psx", Some(PCSX_REARMED_CHOICE), Some(SWANSTATION_CHOICE)), Way::Own { core: "pcsx_rearmed".into() });
+        assert_eq!(phone.way("psx", Some(OWN), Some(SWANSTATION_CHOICE)), Way::Own { core: "pcsx_rearmed".into() });
+        assert_eq!(phone.way("psx", Some(SWANSTATION_CHOICE), Some("com.github.stenzek.duckstation")), Way::Own { core: "swanstation".into() });
+        // A phone without SwanStation keeps PCSX ReARMed as default and asks for SwanStation only when chosen by name.
+        let lean = Phone { cores: ["pcsx_rearmed".into()].into(), ..Default::default() };
+        assert_eq!(lean.way("psx", None, None), Way::Own { core: "pcsx_rearmed".into() });
+        assert_eq!(lean.way("psx", None, Some(SWANSTATION_CHOICE)), Way::NeedsCore { core: "swanstation".into() });
+        // PICO-8 and DOS cores are also pinned in the Android lock.
+        assert_eq!(bundled_core("pico-8"), Some("fake08"));
+        assert_eq!(bundled_core("pc"), Some("dosbox_pure"));
+    }
+
+    #[test]
     fn ds_choices_are_shared_by_both_android_views_and_keep_melonds_as_default() {
         use super::*;
         let phone=Phone {cores:["dsperate".into(),"melondsds".into()].into(),..Default::default()};
@@ -543,6 +663,94 @@ mod tests {
         assert_eq!(phone.way("nds",Some(OWN),Some("own:dsperate")),Way::Own {core:"melondsds".into()});
         let apps=vec![PhoneApp {package:"test.ds.app".into(),label:"Installed DS app".into()}];
         assert!(chosen_app(true,Some("own:dsperate"),Some("test.ds.app"),&apps).is_none());
+    }
+
+    #[test]
+    fn optional_azahar_and_dolphin_cores_preserve_standalone_apps_and_support_own_choices() {
+        use super::*;
+        assert!(in_lock("azahar") && in_lock("dolphin"));
+        assert_eq!(optional_core("3ds"), Some("azahar"));
+        assert_eq!(optional_core("gamecube"), Some("dolphin"));
+        assert_eq!(optional_core("wii"), Some("dolphin"));
+        assert_eq!(bundled_core("3ds"), None);
+        assert_eq!(bundled_core("gamecube"), None);
+        assert_eq!(bundled_core("wii"), None);
+        assert_eq!(named_choices("3ds"), vec![AZAHAR_CHOICE]);
+        assert_eq!(named_choices("gamecube"), vec![DOLPHIN_CHOICE]);
+        assert_eq!(named_choices("wii"), vec![DOLPHIN_CHOICE]);
+        assert!(own_choice(AZAHAR_CHOICE) && own_choice(DOLPHIN_CHOICE));
+        assert_eq!(named_own_core("3ds", AZAHAR_CHOICE), Some("azahar"));
+        assert_eq!(named_own_core("gamecube", DOLPHIN_CHOICE), Some("dolphin"));
+        assert_eq!(named_own_core("wii", DOLPHIN_CHOICE), Some("dolphin"));
+        assert_eq!(named_own_core("3ds", DOLPHIN_CHOICE), None);
+        assert_eq!(named_own_core("gamecube", AZAHAR_CHOICE), None);
+
+        // Standalone apps installed, optional cores NOT downloaded: standalone apps stay default,
+        // while explicit own:azahar / own:dolphin requests a core download (NeedsCore).
+        let phone = Phone::from_json(
+            r#"{"apps": {
+                    "3ds": [{"p": "org.azahar_emu.azahar", "l": "Azahar"}],
+                    "dolphin": [{"p": "org.dolphinemu.dolphinemu", "l": "Dolphin Emulator"}]
+                },
+                "cores": ["mgba"],
+                "offers": [
+                    {"core": "azahar", "name": "Nintendo 3DS", "size": 12000000},
+                    {"core": "dolphin", "name": "GameCube / Wii", "size": 10000000}
+                ],
+                "channel_open": true}"#,
+        );
+        assert!(app_first("3ds", &phone) && app_first("gamecube", &phone) && app_first("wii", &phone));
+        assert_eq!(phone.way("3ds", None, None), Way::App(app("org.azahar_emu.azahar", "Azahar")));
+        assert_eq!(phone.way("gamecube", None, None), Way::App(app("org.dolphinemu.dolphinemu", "Dolphin Emulator")));
+        assert_eq!(phone.way("wii", None, None), Way::App(app("org.dolphinemu.dolphinemu", "Dolphin Emulator")));
+        assert_eq!(phone.way("3ds", None, Some(AZAHAR_CHOICE)), Way::NeedsCore { core: "azahar".into() });
+        assert_eq!(phone.way("gamecube", None, Some(DOLPHIN_CHOICE)), Way::NeedsCore { core: "dolphin".into() });
+        assert_eq!(phone.way("wii", Some(DOLPHIN_CHOICE), None), Way::NeedsCore { core: "dolphin".into() });
+
+        // Once downloaded, explicit own:azahar / own:dolphin launches in our player, while standalone apps stay selectable per console or per game.
+        let mut downloaded = phone.clone();
+        downloaded.cores.insert("azahar".into());
+        downloaded.cores.insert("dolphin".into());
+        assert_eq!(downloaded.way("3ds", None, Some(AZAHAR_CHOICE)), Way::Own { core: "azahar".into() });
+        assert_eq!(downloaded.way("3ds", Some("org.azahar_emu.azahar"), Some(AZAHAR_CHOICE)), Way::App(app("org.azahar_emu.azahar", "Azahar")));
+        assert_eq!(downloaded.way("gamecube", None, Some(DOLPHIN_CHOICE)), Way::Own { core: "dolphin".into() });
+        assert_eq!(downloaded.way("wii", None, Some(DOLPHIN_CHOICE)), Way::Own { core: "dolphin".into() });
+        assert_eq!(downloaded.way("wii", Some("org.dolphinemu.dolphinemu"), Some(DOLPHIN_CHOICE)), Way::App(app("org.dolphinemu.dolphinemu", "Dolphin Emulator")));
+        // Per-game own override beats standalone console choice.
+        assert_eq!(downloaded.way("3ds", Some(AZAHAR_CHOICE), Some("org.azahar_emu.azahar")), Way::Own { core: "azahar".into() });
+        assert_eq!(downloaded.way("gamecube", Some(DOLPHIN_CHOICE), Some("org.dolphinemu.dolphinemu")), Way::Own { core: "dolphin".into() });
+
+        // Without standalone apps installed: downloaded optional core plays directly; open channel offers download; closed channel reports NoApp.
+        let no_apps_downloaded = Phone { cores: ["azahar".into(), "dolphin".into()].into(), ..Default::default() };
+        assert!(!app_first("3ds", &no_apps_downloaded) && !app_first("gamecube", &no_apps_downloaded));
+        assert_eq!(no_apps_downloaded.way("3ds", None, None), Way::Own { core: "azahar".into() });
+        assert_eq!(no_apps_downloaded.way("gamecube", None, None), Way::Own { core: "dolphin".into() });
+        assert_eq!(no_apps_downloaded.way("wii", None, None), Way::Own { core: "dolphin".into() });
+
+        let no_apps_open = Phone::from_json(
+            r#"{"apps": {}, "cores": ["mgba"],
+                "offers": [{"core": "azahar", "name": "Nintendo 3DS", "size": 12000000}, {"core": "dolphin", "name": "GameCube / Wii", "size": 10000000}],
+                "channel_open": true}"#,
+        );
+        assert_eq!(no_apps_open.way("3ds", None, None), Way::NeedsCore { core: "azahar".into() });
+        assert_eq!(no_apps_open.way("gamecube", None, None), Way::NeedsCore { core: "dolphin".into() });
+
+        // 0.11: no download address. A saved own choice waits for a core nobody offers: that is said, not a download.
+        let closed = Phone::from_json(r#"{"apps": {"3ds": [{"p": "org.azahar_emu.azahar", "l": "Azahar"}]}, "cores": ["mgba"], "offers": [], "channel_open": false}"#);
+        assert!(!closed.core_reachable("azahar") && closed.core_reachable("mgba"));
+        let saved = closed.way("3ds", None, Some(AZAHAR_CHOICE));
+        assert_eq!(saved, Way::NeedsCore { core: "azahar".into() });
+        assert!(closed.unreachable_choice(&saved));
+        assert!(!no_apps_open.unreachable_choice(&no_apps_open.way("3ds", None, None)), "an offered core is a real download");
+        assert_eq!(closed.way("3ds", None, None), Way::App(app("org.azahar_emu.azahar", "Azahar")));
+        // An open channel without this core in its catalog is no offer either.
+        let open_without = Phone { channel_open: true, ..Phone::default() };
+        assert!(!open_without.core_reachable("dolphin") && app_first("wii", &open_without));
+
+        let bare = Phone::default();
+        assert_eq!(bare.way("3ds", None, None), Way::NoApp { profile: "3ds".into() });
+        assert_eq!(bare.way("gamecube", None, None), Way::NoApp { profile: "dolphin".into() });
+        assert_eq!(bare.way("wii", None, None), Way::NoApp { profile: "dolphin".into() });
     }
     use super::*;
 
@@ -648,9 +856,39 @@ mod tests {
     #[test]
     fn systems_have_the_phones_names_in_either_spelling() {
         assert_eq!(profile_of("wii"), Some("dolphin"));
-        assert_eq!(system_key("wii"), "gamecube");
+        assert_eq!(system_key("wii"), "wii");
+        assert_eq!((choice_key("wii"), choice_key("gamecube"), choice_key("gc")), ("wii", "gamecube", "gamecube"));
         assert_eq!(system_key("gba"), "gba");
         assert_eq!(profiles_asked(["psp", "gba", "wii", "psp", "nonsense"]), "dolphin,psp,retroarch:mgba");
+    }
+
+    /// 0.11: Wii and GameCube shared one choice (`plays_with["gamecube"]`), so choosing our player's Dolphin
+    /// for GameCube (proven there) also started every Wii game in it untested. Wii keeps its own choice now and only
+    /// follows GameCube's choice of an app; an existing shared app choice keeps working for both.
+    #[test]
+    fn a_gamecube_choice_of_our_dolphin_never_starts_wii_games_and_a_shared_app_choice_still_does() {
+        let dolphin_app = r#"{"apps": {"dolphin": [{"p": "org.dolphinemu.dolphinemu", "l": "Dolphin"}]}, "cores": ["dolphin"]}"#;
+        let phone = Phone::from_json(dolphin_app);
+        let mut prefs = Prefs::default();
+        prefs.plays_with.insert("gamecube".into(), DOLPHIN_CHOICE.into());
+        assert_eq!(system_choice(&prefs.plays_with, "gamecube"), Some(DOLPHIN_CHOICE));
+        assert_eq!(system_choice(&prefs.plays_with, "wii"), None, "GameCube's own core is no Wii choice");
+        assert_eq!(phone.way("gamecube", None, system_choice(&prefs.plays_with, "gamecube")), Way::Own { core: "dolphin".into() });
+        assert_eq!(phone.way("wii", None, system_choice(&prefs.plays_with, "wii")), Way::App(app("org.dolphinemu.dolphinemu", "Dolphin")));
+        // A choice made before 0.11 (the app, under GameCube's key) is found for Wii too.
+        prefs.plays_with.insert("gamecube".into(), "org.dolphinemu.dolphinemu".into());
+        assert_eq!(system_choice(&prefs.plays_with, "wii"), Some("org.dolphinemu.dolphinemu"));
+        // Wii's own choice wins and is stored under its own key by the page.
+        let mut edits = Prefs::default();
+        crate::play_route_cfg::apply_edits(&mut edits, &[("wii.emulator".into(), Some("pocket-core".into())), ("wii.core".into(), Some("dolphin".into()))], &[]);
+        assert_eq!(edits.plays_with.get("wii").map(String::as_str), Some(DOLPHIN_CHOICE));
+        assert!(!edits.plays_with.contains_key("gamecube"), "a Wii save never changes GameCube");
+        prefs.plays_with.extend(edits.plays_with);
+        assert_eq!(system_choice(&prefs.plays_with, "wii"), Some(DOLPHIN_CHOICE));
+        assert_eq!(system_choice(&prefs.plays_with, "gamecube"), Some("org.dolphinemu.dolphinemu"));
+        let cfg = crate::play_route_cfg::cfg_from_prefs(&prefs, &["gamecube", "wii"], &[]);
+        assert_eq!(cfg.get("wii.core"), Some("dolphin"));
+        assert_eq!(cfg.get("gamecube.emulator"), Some("org.dolphinemu.dolphinemu"));
     }
 
     #[test]
@@ -693,5 +931,30 @@ mod tests {
         assert_eq!(short("Dolphin Emulator (Android)", "x"), "Dolphin Emulator");
         assert_eq!(short("", "org.x"), "org.x");
         assert_eq!(short("A very long emulator application name", "x"), "A very long");
+    }
+
+    #[test]
+    fn android_built_in_cores_route_sega32x_pcenginecd_and_fds_directly() {
+        use super::*;
+        assert!(in_lock("picodrive"), "picodrive must be pinned in android/cores.lock.json");
+        assert_eq!(bundled_core("sega32x"), Some("picodrive"));
+        assert_eq!(bundled_core("pcenginecd"), Some("mednafen_pce_fast"));
+        assert_eq!(bundled_core("fds"), Some("nestopia"));
+        assert_eq!(own_core("sega32x", false), Some("picodrive"));
+        assert_eq!(own_core("pcenginecd", false), Some("mednafen_pce_fast"));
+        assert_eq!(own_core("fds", false), Some("nestopia"));
+
+        let phone = Phone {
+            cores: ["picodrive".into(), "mednafen_pce_fast".into(), "nestopia".into()].into(),
+            ..Default::default()
+        };
+        assert_eq!(phone.way("sega32x", None, None), Way::Own { core: "picodrive".into() });
+        assert_eq!(phone.way("pcenginecd", None, None), Way::Own { core: "mednafen_pce_fast".into() });
+        assert_eq!(phone.way("fds", None, None), Way::Own { core: "nestopia".into() });
+
+        let bare = Phone::default();
+        assert_eq!(bare.way("sega32x", None, None), Way::NeedsCore { core: "picodrive".into() });
+        assert_eq!(bare.way("pcenginecd", None, None), Way::NeedsCore { core: "mednafen_pce_fast".into() });
+        assert_eq!(bare.way("fds", None, None), Way::NeedsCore { core: "nestopia".into() });
     }
 }

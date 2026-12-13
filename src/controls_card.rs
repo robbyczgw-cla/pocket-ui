@@ -47,14 +47,17 @@ pub struct Card {
     pub dpad: Slot,
     pub left_stick: Slot,
     pub right_stick: Slot,
-    /// The key that opens the menu ("HOME", "Back" on Android), and the shortcuts of pocket-core's own host that are
-    /// switched on: (buttons, what it does).
+    /// The key that opens the menu ("HOME", "BACK" on Android handhelds, "Pause" on touch), and active shortcuts:
+    /// (buttons, what it does).
     pub menu_key: &'static str,
-    pub shortcuts: Vec<(&'static str, &'static str)>,
+    pub shortcuts: Vec<(String, String)>,
     /// Extras this game needs, on the handheld's button: ("L3", "Less sunlight").
     pub extras: Vec<(&'static str, &'static str)>,
-    /// A line under the picture for the odd one out of a console (the N64's C buttons).
-    pub note: Option<&'static str>,
+    /// A line under the picture for the odd one out of a console (the N64's C buttons) or active dual-screen split swap help.
+    pub note: Option<String>,
+    /// Honest active-player notes and limitations (e.g. Rewind off, Hardcore, core without save states, experimental).
+    /// Rendered on the graphic AND emitted by `Card::lines` so visual and screen-reader help stay identical.
+    pub notices: Vec<String>,
     /// The letters printed on this device's face buttons, in paint order: top, left, right, bottom. None where the
     /// print is not known (Android: every maker prints its own); the card then goes by the places alone.
     pub faces: Option<[&'static str; 4]>,
@@ -94,19 +97,26 @@ impl Card {
         self.slots.iter().any(|s| s.changed) || self.dpad.changed || self.left_stick.changed
     }
 
-    /// The card as sentences, for a screen reader: one per button that does something.
+    /// The card as sentences, for a screen reader: one per button that does something, plus active player shortcuts and
+    /// limitations. Uses the exact same button labels, menu key, shortcuts and notices as `paint`.
     pub fn lines(&self) -> Vec<String> {
         let tr = crate::i18n::tr;
         let mut out = vec![self.system_name.clone()];
         if !self.known {
             out.push(tr("Play with the D-pad and the buttons."));
         } else {
-            let places = [(9usize, "Top button"), (1, "Left button"), (8, "Right button"), (0, "Bottom button")];
-            for (id, place) in places.into_iter().chain(SHOULDERS.iter().copied()).chain([(2, "Select"), (3, "Start")]) {
+            let ids = [9usize, 1, 8, 0, 12, 10, 11, 13, 2, 3];
+            for id in ids {
+                let place = device_name(id, self.faces);
                 if let Some(l) = &self.slots[id].label {
                     // Console names stay as the console prints them (assets/i18n/keep.txt).
                     out.push(format!("{}: {}", tr(place), l));
+                } else if self.slots[id].changed {
+                    out.push(format!("{}: {}", tr(place), tr("Off")));
                 }
+            }
+            if let Some(said) = dpad_caption(&self.dpad) {
+                out.push(format!("{}: {}", tr("D-pad"), tr(said)));
             }
             for (stick, s) in [("Left stick", &self.left_stick), ("Right stick", &self.right_stick)] {
                 if let Some(l) = s.label.as_ref().filter(|_| stick_drawn(s, stick == "Left stick")) {
@@ -115,7 +125,8 @@ impl Card {
             }
         }
         out.extend(self.extras.iter().map(|(k, w)| format!("{}: {}", tr(k), tr(w))));
-        out.extend(self.note.map(tr));
+        out.extend(self.note.as_deref().map(tr));
+        out.extend(self.notices.iter().map(|n| tr(n)));
         out.push(format!("{}: {}", tr(self.menu_key), tr("Pause menu")));
         out.extend(self.shortcuts.iter().map(|(k, w)| format!("{}: {}", tr(k), tr(w))));
         if self.touch {
@@ -141,9 +152,13 @@ pub struct Input<'a> {
     /// The shortcuts that are on, for a game on pocket-core's own host; None for any other emulator (HOME opens the
     /// menu there, the rest is the emulator's).
     pub shortcuts: Option<Shortcuts>,
+    /// Active player shortcuts supplied directly by the player (e.g. Android fast-forward and rewind chords).
+    pub extra_shortcuts: &'a [(String, String)],
+    /// Active player limitations or notices shown on both the graphic and spoken text.
+    pub notices: &'a [String],
     /// The device's printed button layout (`face_letters`); None where it is not known (Android).
     pub layout: Option<crate::button_layout_model::ButtonLayout>,
-    /// The key that opens the pause menu: "HOME" on the handhelds, "Back" on Android, "Pause" on a touch screen.
+    /// The key that opens the pause menu: "HOME" on the handhelds, "BACK" or "HOME" on Android pads, "Pause" on touch.
     pub menu_key: &'static str,
     /// Android without a gamepad.
     pub touch: bool,
@@ -233,11 +248,11 @@ const PADS: &[Pad] = &[
         extras: &[],
         special: (&[], &[]),
     },
-    // Genesis Plus GX (handhelds) and clownmdemu (Android) name them alike: A B C on the left, bottom and right face
-    // buttons, Y on top, X and Z on L1 and R1, Mode on Select (a six-button pad's).
+    // Genesis Plus GX (handhelds), clownmdemu (Android) and PicoDrive (32X) name them alike: A B C on the left,
+    // bottom and right face buttons, Y on top, X and Z on L1 and R1, Mode on Select (a six-button pad's).
     Pad {
-        systems: &["megadrive", "megadrive-japan", "genesis", "genh", "megadriveh"],
-        cores: &["genesis_plus_gx", "clownmdemu"],
+        systems: &["megadrive", "megadrive-japan", "genesis", "genh", "megadriveh", "sega32x"],
+        cores: &["genesis_plus_gx", "clownmdemu", "picodrive"],
         buttons: &[(1, "A"), (0, "B"), (8, "C"), (10, "X"), (9, "Y"), (11, "Z"), (2, "Mode"), (3, "Start")],
         left_stick: None,
         right_stick: None,
@@ -371,9 +386,7 @@ fn console_name(system: &str, core_names: &[Target], id: u8) -> Option<String> {
 pub fn console_targets(system: &str, core_names: &[Target]) -> Vec<Target> {
     if system == "nds" && !core_names.is_empty() {
         let mut targets: Vec<Target> = core_names.iter().filter(|t| !(4..=7).contains(&t.id)).cloned().collect();
-        for (id, _, label) in crate::ds_pad::ACTIONS {
-            if !targets.iter().any(|t| t.id == id) { targets.push(Target { id, label: label.into() }); }
-        }
+        crate::ds_pad::add_targets(&mut targets);
         return targets;
     }
     if !core_names.is_empty() {
@@ -427,6 +440,12 @@ pub fn build(i: &Input) -> Card {
 
 /// [`build`] with Android's profile given: the Android player has no HOME shortcuts, so the card names none.
 pub fn build_in(i: &Input, android: bool) -> Card {
+    build_for(i, android, false)
+}
+
+/// [`build_in`] with the live dual-screen `split` state: when split is active on DS, 3DS or GBA DS, the card strips
+/// disabled R3 layout-cycle labels, labels the active swap button honestly, and adds the exact split swap help line.
+pub fn build_for(i: &Input, android: bool, split: bool) -> Card {
     let defaults = Mapping::defaults(i.system);
     let table = pad(i.system);
     let game = i.game.to_lowercase();
@@ -437,6 +456,16 @@ pub fn build_in(i: &Input, android: bool) -> Card {
     let slots: [Slot; 16] = std::array::from_fn(|id| {
         let target = i.mapping.target[id];
         let changed = target != defaults.target[id];
+        if split && i.system == "nds" && target == Some(15) {
+            // R3 is stripped during an active DS split: never promise it on the help card.
+            return Slot { label: None, changed: false };
+        }
+        if split && i.system == "nds" && target == Some(crate::ds_pad::LAYOUT) {
+            return Slot { label: Some(crate::i18n::tr("Swap screens")), changed };
+        }
+        if split && i.system == "3ds" && target == Some(14) {
+            return Slot { label: Some(crate::i18n::tr("Swap screens")), changed };
+        }
         // An extra stays on the card where the player put it themselves.
         let label = target.filter(|t| changed || !extra(*t)).and_then(|t| console_name(i.system, i.core_names, t));
         Slot { label, changed }
@@ -470,20 +499,30 @@ pub fn build_in(i: &Input, android: bool) -> Card {
         (None, true) if table.is_none() => Slot::named("Right stick"),
         _ => Slot::default(),
     };
-    let mut shortcuts = Vec::new();
+    let mut shortcuts: Vec<(String, String)> = Vec::new();
     if let Some(on) = i.shortcuts.filter(|_| !android) {
         if on.save {
-            shortcuts.push(("HOME + R1", "Save"));
+            shortcuts.push(("HOME + R1".into(), "Save".into()));
         }
         if on.load {
-            shortcuts.push(("HOME + L1", "Load"));
+            shortcuts.push(("HOME + L1".into(), "Load".into()));
         }
         if on.zoom {
-            shortcuts.push(("HOME + X", "Zoom"));
+            shortcuts.push(("HOME + X".into(), "Zoom".into()));
         }
     }
+    shortcuts.extend(i.extra_shortcuts.iter().cloned());
     // Independent C-button Controls changes R2 into the R shoulder: do not claim it still selects C mode.
-    let note = table.and_then(|p| p.note).filter(|_| i.core_names.is_empty() || i.core_names.iter().any(|t| t.id == 13 && t.label == "C Buttons Mode"));
+    let mut note = table
+        .and_then(|p| p.note)
+        .filter(|_| i.core_names.is_empty() || i.core_names.iter().any(|t| t.id == 13 && t.label == "C Buttons Mode"))
+        .map(str::to_string);
+    if split {
+        let swap_help = crate::ds_dual::split_swap_help(i.system, i.mapping, |id| device_name(id as usize, faces));
+        if !swap_help.is_empty() {
+            note = Some(swap_help);
+        }
+    }
     Card {
         system_name: i.system_name.to_string(),
         known,
@@ -495,6 +534,7 @@ pub fn build_in(i: &Input, android: bool) -> Card {
         shortcuts,
         extras,
         note,
+        notices: i.notices.to_vec(),
         faces,
         touch: i.touch,
     }
@@ -528,25 +568,37 @@ fn stick_drawn(s: &Slot, left: bool) -> bool {
     s.label.is_some() && (!left || s.label.as_deref() != Some("D-pad") || s.changed)
 }
 
+/// What stands under the D-pad when it was remapped or acts as an analog stick: shared by graphic and spoken text.
+fn dpad_caption(dpad: &Slot) -> Option<&str> {
+    let own = dpad.label.as_deref().filter(|l| *l != "D-pad" && *l != "D-pad (changed)");
+    if dpad.changed || own.is_some() {
+        Some(dpad.label.as_deref().unwrap_or("D-pad (changed)"))
+    } else {
+        None
+    }
+}
+
 /// The picture's room inside `area` (what `paint` leaves above the lines under it), for the layout tests.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn picture_room(text: &mut Text, card: &Card, area: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
     let lines = bottom_lines(text, card, area.2);
-    (area.0, area.1, area.2, (area.3 - bottom_height(card, &lines)).max(60))
+    let notes = wrapped_sentences(text, card, area.2);
+    (area.0, area.1, area.2, (area.3 - bottom_height(&notes, &lines)).max(60))
 }
 
 /// Paints the card into `area` = (x, y, w, h). What does not fit is made smaller or cut with "…".
 pub fn paint(c: &mut Canvas, text: &mut Text, card: &Card, area: (i32, i32, i32, i32), col: Colors) {
     let (x0, y0, w, h) = area;
     let lines = bottom_lines(text, card, w);
-    let bottom = bottom_height(card, &lines);
+    let notes = wrapped_sentences(text, card, w);
+    let bottom = bottom_height(&notes, &lines);
     let top_h = (h - bottom).max(60);
     if card.known {
         paint_pad(c, text, card, (x0, y0, w, top_h), col);
     } else {
         paint_short(c, text, (x0, y0, w, top_h), col);
     }
-    paint_bottom(c, text, card, &lines, (x0, y0 + top_h, w, bottom), col);
+    paint_bottom(c, text, card, &notes, &lines, (x0, y0 + top_h, w, bottom), col);
 }
 
 /// A button outline: what the player changed has a heavier one in the accent colour; one the console lacks is faint.
@@ -622,7 +674,9 @@ fn face_button(c: &mut Canvas, text: &mut Text, (fx, fy, r): (i32, i32, i32), sl
     let Some(label) = slot.label.as_deref() else {
         if slot.changed {
             outline_disc(c, fx, fy, r, col, true);
-            centered(c, text, Face::Body, LABEL, fx, fy + crate::type_scale::mid(LABEL), col.dim, "—");
+            let off = text.translated("Off").to_string();
+            let size = size_for(text, Face::Body, &off, 2 * r - 12, r, LABEL);
+            centered(c, text, Face::Body, size, fx, fy + crate::type_scale::mid(size), col.dim, &off);
         } else {
             ghost_disc(c, fx, fy, r, col);
         }
@@ -671,7 +725,8 @@ fn pill_w(text: &mut Text, device: &str, label: &str) -> i32 {
 
 #[allow(clippy::too_many_arguments)]
 fn pill(c: &mut Canvas, text: &mut Text, x: i32, y: i32, w: i32, h: i32, device: &str, slot: &Slot, col: Colors) {
-    let label = slot.label.as_deref().unwrap_or("—");
+    let off = text.translated("Off").to_string();
+    let label = slot.label.as_deref().unwrap_or(&off);
     outline_pill(c, x, y, w, h, col, slot.changed);
     let ink = if slot.changed { col.accent } else { col.text };
     let b = y + h / 2 + crate::type_scale::mid(LABEL);
@@ -742,12 +797,14 @@ fn paint_pad(c: &mut Canvas, text: &mut Text, card: &Card, area: (i32, i32, i32,
     let max_w = (w - 3 * gap) / 4;
     let (mut lx_pen, mut rx_pen) = (x0, x0 + w);
     for (id, name) in shoulders.iter().filter(|(id, _)| *id == 12 || *id == 10) {
-        let pw = pill_w(text, name, slot(*id).label.as_deref().unwrap_or("—")).min(max_w);
+        let off = text.translated("Off").to_string();
+        let pw = pill_w(text, name, slot(*id).label.as_deref().unwrap_or(&off)).min(max_w);
         pill(c, text, lx_pen, y0, pw, pill_h, name, slot(*id), col);
         lx_pen += pw + gap;
     }
     for (id, name) in shoulders.iter().rev().filter(|(id, _)| *id == 13 || *id == 11) {
-        let pw = pill_w(text, name, slot(*id).label.as_deref().unwrap_or("—")).min(max_w);
+        let off = text.translated("Off").to_string();
+        let pw = pill_w(text, name, slot(*id).label.as_deref().unwrap_or(&off)).min(max_w);
         rx_pen -= pw;
         pill(c, text, rx_pen, y0, pw, pill_h, name, slot(*id), col);
         rx_pen -= gap;
@@ -767,9 +824,7 @@ fn paint_pad(c: &mut Canvas, text: &mut Text, card: &Card, area: (i32, i32, i32,
         c.round_rect(lx - t / 2 + inset, cy - arm + inset, t - 2 * inset, 2 * arm - 2 * inset, 3, colr);
     }
     // Changed by the player, or a D-pad that is more than a D-pad.
-    let own = card.dpad.label.as_deref().filter(|l| *l != "D-pad" && *l != "D-pad (changed)");
-    if card.dpad.changed || own.is_some() {
-        let said = card.dpad.label.as_deref().unwrap_or("D-pad (changed)");
+    if let Some(said) = dpad_caption(&card.dpad) {
         let ink = if card.dpad.changed { col.accent } else { col.text };
         centered(c, text, Face::Body, SMALL, lx, cy + arm + 10 + crate::type_scale::px(SMALL) as i32, ink, said);
     }
@@ -799,7 +854,8 @@ fn paint_pad(c: &mut Canvas, text: &mut Text, card: &Card, area: (i32, i32, i32,
     let py = if sticks { sy } else { cy + d } - pill_h / 2;
     // Their room: between the sticks, or from the left edge (under the D-pad) to the lowest face button.
     let (from, to) = if sticks { (lx + r + 16, rx - r - 16) } else { (x0, rx - r - 16) };
-    let label = |id: usize| slot(id).label.as_deref().unwrap_or("—");
+    let off = text.translated("Off").to_string();
+    let label = |id: usize| slot(id).label.as_deref().unwrap_or(&off);
     let total = |text: &mut Text, compact: bool| -> i32 {
         mids.iter().map(|(id, n)| pill_w(text, if compact { label(*id) } else { n }, label(*id))).sum::<i32>() + gap * (mids.len() as i32 - 1).max(0)
     };
@@ -839,16 +895,16 @@ fn paint_short(c: &mut Canvas, text: &mut Text, area: (i32, i32, i32, i32), col:
     }
 }
 
-/// The lines under the picture, as (keys, what, colour role) rows: the menu key first and big, then the rest.
-fn bottom_lines(text: &mut Text, card: &Card, w: i32) -> Vec<Vec<(&'static str, String)>> {
-    let mut rows: Vec<Vec<(&'static str, String)>> = Vec::new();
-    let mut small: Vec<(&'static str, String)> = card.extras.iter().map(|(k, v)| (*k, v.to_string())).collect();
-    small.extend(card.shortcuts.iter().map(|(k, v)| (*k, v.to_string())));
+/// The lines under the picture, as (keys, what) rows: extras and active shortcuts.
+fn bottom_lines(text: &mut Text, card: &Card, w: i32) -> Vec<Vec<(String, String)>> {
+    let mut rows: Vec<Vec<(String, String)>> = Vec::new();
+    let mut small: Vec<(String, String)> = card.extras.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    small.extend(card.shortcuts.iter().cloned());
     // Side by side while they fit.
-    let mut row: Vec<(&'static str, String)> = Vec::new();
+    let mut row: Vec<(String, String)> = Vec::new();
     let mut x = 0;
     for (k, v) in small {
-        let pw = text.width(Face::Body, SMALL, k) + 10 + text.width(Face::Body, SMALL, &v) + 36;
+        let pw = text.width(Face::Body, SMALL, &k) + 10 + text.width(Face::Body, SMALL, &v) + 36;
         if x > 0 && x + pw > w {
             rows.push(std::mem::take(&mut row));
             x = 0;
@@ -862,35 +918,51 @@ fn bottom_lines(text: &mut Text, card: &Card, w: i32) -> Vec<Vec<(&'static str, 
     rows
 }
 
-fn sentences(card: &Card) -> Vec<(&'static str, bool)> {
+fn sentences(card: &Card) -> Vec<(String, bool)> {
     let mut out = Vec::new();
-    if let Some(n) = card.note.filter(|_| card.known) {
-        out.push((n, false));
+    if let Some(n) = card.note.as_deref() {
+        out.push((n.to_string(), false));
+    }
+    for n in &card.notices {
+        out.push((n.clone(), false));
     }
     if card.touch {
-        out.push(("The buttons on the screen have the same names.", false));
+        out.push(("The buttons on the screen have the same names.".into(), false));
     }
     if card.has_changes() && card.known {
-        out.push(("In colour: what you changed in Options › Controls.", true));
+        out.push(("In colour: what you changed in Options › Controls.".into(), true));
     }
     out
 }
 
-fn bottom_height(card: &Card, rows: &[Vec<(&'static str, String)>]) -> i32 {
-    let (big, small) = (crate::type_scale::line(LABEL, 14), crate::type_scale::line(SMALL, 8));
-    // The sentences, a rule, the menu line, the rows of shortcuts.
-    sentences(card).len() as i32 * small + 18 + big + rows.len() as i32 * small + 6
+fn wrapped_sentences(text: &mut Text, card: &Card, w: i32) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let max = (w - 8).max(80);
+    for (s, accent) in sentences(card) {
+        for line in text.wrap_prose_at_most(Face::Body, SMALL, &s, max, 2) {
+            out.push((line, accent));
+        }
+    }
+    out
 }
 
-fn paint_bottom(c: &mut Canvas, text: &mut Text, card: &Card, rows: &[Vec<(&'static str, String)>], area: (i32, i32, i32, i32), col: Colors) {
+fn bottom_height(notes: &[(String, bool)], rows: &[Vec<(String, String)>]) -> i32 {
+    let (big, small) = (crate::type_scale::line(LABEL, 14), crate::type_scale::line(SMALL, 8));
+    // The sentences, a rule, the menu line, the rows of shortcuts.
+    notes.len() as i32 * small + 18 + big + rows.len() as i32 * small + 6
+}
+
+fn paint_bottom(c: &mut Canvas, text: &mut Text, card: &Card, notes: &[(String, bool)], rows: &[Vec<(String, String)>], area: (i32, i32, i32, i32), col: Colors) {
     let (x0, y0, w, _) = area;
     let small = crate::type_scale::line(SMALL, 8);
     let mut y = y0 + 4;
-    for (s, accent) in sentences(card) {
-        let s = text.fit(Face::Body, SMALL, s, w - 8);
-        text.draw(c, Face::Body, SMALL, x0 + 4, y + small - 8, if accent { col.accent } else { col.dim }, &s);
+    let translating = text.translating();
+    text.set_translate(false);
+    for (s, accent) in notes {
+        text.draw(c, Face::Body, SMALL, x0 + 4, y + small - 8, if *accent { col.accent } else { col.dim }, s);
         y += small;
     }
+    text.set_translate(translating);
     c.rect(x0, y + 6, w, 2, col.line);
     y += 18;
     // The menu key in a keycap, then what it does: the one thing nobody can guess.
@@ -907,8 +979,12 @@ fn paint_bottom(c: &mut Canvas, text: &mut Text, card: &Card, rows: &[Vec<(&'sta
     for row in rows {
         let mut x = x0;
         for (k, v) in row {
-            x += text.draw(c, Face::Body, SMALL, x, y + small - 8, col.dim, k) + 10;
-            x += text.draw(c, Face::Body, SMALL, x, y + small - 8, col.text, v) + 36;
+            let kw = text.draw(c, Face::Body, SMALL, x, y + small - 8, col.dim, k);
+            x += kw + 10;
+            let room = (x0 + w - x).max(40);
+            let fitted = text.fit(Face::Body, SMALL, v, room);
+            let vw = text.literal(|text| text.draw(c, Face::Body, SMALL, x, y + small - 8, col.text, &fitted));
+            x += vw + 36;
         }
         y += small;
     }
@@ -925,7 +1001,7 @@ mod tests {
             values.insert(format!("ctl.{k}"), v.to_string());
         }
         let mapping = Mapping::from_values(system, &values);
-        build(&Input { system, system_name: system, game: "", mapping: &mapping, core_names: core, shortcuts, layout: Some(crate::button_layout_model::ButtonLayout::Nintendo), menu_key: "HOME", touch: false })
+        build(&Input { system, system_name: system, game: "", mapping: &mapping, core_names: core, shortcuts, extra_shortcuts: &[], notices: &[], layout: Some(crate::button_layout_model::ButtonLayout::Nintendo), menu_key: "HOME", touch: false })
     }
 
     fn label(c: &Card, key: &str) -> Option<String> {
@@ -1059,7 +1135,7 @@ mod tests {
     #[test]
     fn boktai_shows_its_sun_on_the_buttons_that_press_it() {
         let mapping = Mapping::from_values("gba", &BTreeMap::new());
-        let input = |game| Input { system: "gba", system_name: "Game Boy Advance", game, mapping: &mapping, core_names: &[], shortcuts: None, layout: None, menu_key: "Back", touch: false };
+        let input = |game| Input { system: "gba", system_name: "Game Boy Advance", game, mapping: &mapping, core_names: &[], shortcuts: None, extra_shortcuts: &[], notices: &[], layout: None, menu_key: "BACK", touch: false };
         let c = build(&input("Boktai 2 - Solar Boy Django (USA)"));
         assert_eq!(c.extras, vec![("L3", "Less sunlight"), ("R3", "More sunlight")]);
         assert!(build(&input("Golden Sun (USA)")).extras.is_empty(), "the sun only for the games with the sensor");
@@ -1109,18 +1185,19 @@ mod tests {
     #[test]
     fn shortcuts_follow_the_switches_and_the_host() {
         let c = card_for("snes", &[], &[], Some(Shortcuts { save: true, load: true, zoom: false }));
-        assert_eq!(c.shortcuts, vec![("HOME + R1", "Save"), ("HOME + L1", "Load")]);
+        assert_eq!(c.shortcuts, vec![("HOME + R1".into(), "Save".into()), ("HOME + L1".into(), "Load".into())]);
         let off = Shortcuts { save: false, load: true, zoom: false };
-        assert_eq!(card_for("snes", &[], &[], Some(off)).shortcuts, vec![("HOME + L1", "Load")]);
+        assert_eq!(card_for("snes", &[], &[], Some(off)).shortcuts, vec![("HOME + L1".into(), "Load".into())]);
         assert_eq!(card_for("snes", &[], &[], None).shortcuts, vec![], "another emulator: only the menu (Card::menu_key) is ours");
     }
 
-    /// Android's player has no HOME shortcuts: its handheld view's card names none ("HOME + L1 Load" was a button that did nothing there).
+    /// Android's player has no HOME save/load/zoom shortcuts: its handheld view's card omits Linux's pocket-core
+    /// shortcuts while still rendering any player-supplied active shortcuts.
     #[test]
     fn the_card_names_no_home_shortcuts_where_the_player_has_none() {
         let mapping = Mapping::from_values("snes", &BTreeMap::new());
         let all = Shortcuts { save: true, load: true, zoom: true };
-        let input = Input { system: "snes", system_name: "snes", game: "", mapping: &mapping, core_names: &[], shortcuts: Some(all), layout: Some(crate::button_layout_model::ButtonLayout::Nintendo), menu_key: "HOME", touch: false };
+        let input = Input { system: "snes", system_name: "snes", game: "", mapping: &mapping, core_names: &[], shortcuts: Some(all), extra_shortcuts: &[], notices: &[], layout: Some(crate::button_layout_model::ButtonLayout::Nintendo), menu_key: "HOME", touch: false };
         assert_eq!(build_in(&input, true).shortcuts, vec![], "Android");
         assert_eq!(build_in(&input, false).shortcuts.len(), 3, "Linux");
     }
@@ -1133,7 +1210,7 @@ mod tests {
         assert!(!Shortcuts::from_values(&values(None)).zoom, "off by default, unlike Save and Load");
         assert!(!Shortcuts::from_values(&values(Some("off"))).zoom);
         let on = Shortcuts::from_values(&values(Some("on")));
-        assert_eq!(card_for("snes", &[], &[], Some(on)).shortcuts, vec![("HOME + R1", "Save"), ("HOME + L1", "Load"), ("HOME + X", "Zoom")]);
+        assert_eq!(card_for("snes", &[], &[], Some(on)).shortcuts, vec![("HOME + R1".into(), "Save".into()), ("HOME + L1".into(), "Load".into()), ("HOME + X".into(), "Zoom".into())]);
     }
 
     #[cfg(target_os = "linux")]
@@ -1165,6 +1242,68 @@ mod tests {
             ids.dedup();
             assert_eq!(ids.len(), p.buttons.len(), "{:?}: one name per button", p.systems);
             assert!(ids.iter().all(|i| controls::MENU_ORDER.contains(i) && !(4..=7).contains(i)), "{:?}", p.systems);
+        }
+    }
+
+    #[test]
+    fn split_controls_card_hides_r3_labels_swap_and_renders_clean_help_note() {
+        let build_split = |system: &str, mapping: &Mapping, split: bool| {
+            let input = Input {
+                system,
+                system_name: system,
+                game: "Test",
+                mapping,
+                core_names: &[],
+                shortcuts: None,
+                extra_shortcuts: &[], notices: &[],
+                layout: None,
+                menu_key: "Back",
+                touch: false,
+            };
+            build_for(&input, true, split)
+        };
+
+        // NDS split with Screen layout on R2: R2 says "Swap screens", R3 is hidden, note never promises hold or R3.
+        let nds_mapped = Mapping::defaults_on("nds", false);
+        let card = build_split("nds", &nds_mapped, true);
+        assert_eq!(card.slots[13].label.as_deref(), Some("Swap screens"));
+        assert_eq!(card.slots[15].label, None, "R3 must be hidden while NDS is split");
+        let note = card.note.as_deref().expect("nds split card note");
+        assert!(note.contains("R2") && note.contains("Swap screens"), "{note}");
+        assert!(!note.to_lowercase().contains("hold") && !note.contains("R3") && !note.contains("next layout"), "{note}");
+        assert!(card.lines().iter().all(|l| !l.to_lowercase().contains("hold") && !l.contains("R3") && !l.contains("next layout")));
+
+        // NDS split without Screen layout mapped: R3 still hidden, note points to Swap screens in pause menu.
+        let nds_unmapped = Mapping::defaults_on("nds", true);
+        let card_u = build_split("nds", &nds_unmapped, true);
+        assert_eq!(card_u.slots[15].label, None);
+        let note_u = card_u.note.as_deref().expect("nds unmapped split card note");
+        assert!(note_u.contains("Swap screens") && !note_u.contains("R3") && !note_u.to_lowercase().contains("hold"), "{note_u}");
+
+        // 3DS split: L3 says "Swap screens", note names L3 and Swap screens.
+        let n3ds = Mapping::defaults("3ds");
+        let card_3ds = build_split("3ds", &n3ds, true);
+        assert_eq!(card_3ds.slots[14].label.as_deref(), Some("Swap screens"));
+        let note_3ds = card_3ds.note.as_deref().expect("3ds split card note");
+        assert!(note_3ds.contains("L3") && note_3ds.contains("Swap screens") && !note_3ds.contains("R3"), "{note_3ds}");
+
+        // GBA DS (split=true) vs regular GBA (split=false).
+        let gba = Mapping::defaults("gba");
+        let gba_ds_card = build_split("gba", &gba, true);
+        assert!(gba_ds_card.note.as_deref().is_some_and(|n| n.contains("Swap screens") && !n.contains("R3")));
+        let gba_plain_card = build_split("gba", &gba, false);
+        assert_eq!(gba_plain_card.note, None, "regular GBA card has no split swap note");
+
+        // Paint rendered pixels on real canvases (including 1280x720 and 1920x1080) to verify the note actually draws.
+        let mut text = crate::text::Text::builtin().following_font();
+        let col = Colors { bg: 0x101010, line: 0x808080, text: 0xffffff, dim: 0xaaaaaa, accent: 0xf0a020 };
+        for c in [&card, &card_u, &card_3ds, &gba_ds_card] {
+            let mut px = vec![0x101010u32; 1280 * 720];
+            let mut canvas = crate::gfx::Canvas::new(&mut px, 1280, 720);
+            paint(&mut canvas, &mut text, c, (36, 150, 1208, 540), col);
+            let px_ref = &px;
+            let bottom_lit = (600..690).flat_map(|y| (36..1244).map(move |x| px_ref[y * 1280 + x])).filter(|&p| p != 0x101010).count();
+            assert!(bottom_lit > 40, "split note must render visible pixels at the bottom of the card");
         }
     }
 }

@@ -1,5 +1,9 @@
 # Developing pocket-ui
 
+Game details uses `src/game_card/details.rs` for sections, navigation and touch targets. Preview the grid with
+`--snapshot details:snes:chrono` and the full case with `--snapshot box:snes:chrono` on the Curator fixture.
+
+
 How to build, run and test pocket-ui and pocket-core. For how the pieces fit together, read
 [ARCHITECTURE.md](ARCHITECTURE.md) first. This page is the short core every contributor and agent reads; the long
 reference is split by topic in [`docs/dev/`](dev/) and is read only when you work on that topic.

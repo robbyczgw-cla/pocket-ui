@@ -89,34 +89,40 @@ impl Reader {
         let worker = r.clone();
         std::thread::Builder::new()
             .name("search-covers".into())
-            .spawn(move || loop {
-                let (generation, (key, candidates)) = {
-                    let (lock, cv) = &*worker.queue;
-                    let mut q = lock.lock().unwrap();
-                    loop {
-                        if pocket_ui::background_io::paused() {
-                            q = if q.is_empty() {
-                                cv.wait(q).unwrap()
-                            } else {
-                                cv.wait_timeout(q, std::time::Duration::from_millis(150)).unwrap().0
-                            };
-                            continue;
-                        }
-                        if let Some(job) = q.pop_front() {
-                            break job;
-                        }
-                        q = cv.wait(q).unwrap();
+            .spawn(move || {
+                let _unpause = pocket_ui::background_io::on_unpause({
+                    let queue = worker.queue.clone();
+                    move || {
+                        let (lock, cv) = &*queue;
+                        let _g = lock.lock();
+                        cv.notify_all();
                     }
-                };
-                let Some(img) = pocket_ui::background_io::job(|| read_thumb(&candidates, key.1)) else {
+                });
+                loop {
+                    let (generation, (key, candidates)) = {
+                        let (lock, cv) = &*worker.queue;
+                        let mut q = lock.lock().unwrap();
+                        loop {
+                            if pocket_ui::background_io::paused() {
+                                q = cv.wait(q).unwrap();
+                                continue;
+                            }
+                            if let Some(job) = q.pop_front() {
+                                break job;
+                            }
+                            q = cv.wait(q).unwrap();
+                        }
+                    };
+                    let Some(img) = pocket_ui::background_io::job(|| read_thumb(&candidates, key.1)) else {
+                        if generation == worker.generation.load(std::sync::atomic::Ordering::Acquire) {
+                            worker.queue.0.lock().unwrap().push_back((generation, (key, candidates)));
+                        }
+                        continue;
+                    };
+                    let mut done = worker.done.lock().unwrap();
                     if generation == worker.generation.load(std::sync::atomic::Ordering::Acquire) {
-                        worker.queue.0.lock().unwrap().push_back((generation, (key, candidates)));
+                        done.push((key, img));
                     }
-                    continue;
-                };
-                let mut done = worker.done.lock().unwrap();
-                if generation == worker.generation.load(std::sync::atomic::Ordering::Acquire) {
-                    done.push((key, img));
                 }
             })
             .ok()?;
@@ -322,7 +328,7 @@ impl App {
 
     /// The group a row sorts under for the jump: its first letter, `letters::TOP` for Home's rows above the systems
     /// and for favourites at the front of a console shelf when Favourites first is on.
-    fn letter_group_with(&self, item: Item, favs: Option<&std::collections::HashSet<&Path>>) -> char {
+    pub(crate) fn letter_group_with(&self, item: Item, favs: Option<&std::collections::HashSet<&Path>>) -> char {
         if let Some(set) = favs {
             if let Item::Game(s, g) = item {
                 if set.contains(self.systems[s].games[g].path.as_path()) {

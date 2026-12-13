@@ -370,7 +370,7 @@ impl App {
     }
 
     /// Whether pocket-core can play `path` of `sys` (its host and core), whatever plays it now: the picture, extras and
-    /// controls of "This game" are for it.
+    /// controls of "Game options" are for it.
     pub(crate) fn emu_hostable(&self, sys: &System, path: &Path) -> bool {
         let own = sys.for_game(path);
         let sys = own.as_ref();
@@ -401,7 +401,7 @@ impl App {
             system_name,
             game: game.and_then(|(name, p)| Some((name.to_string(), p.file_name()?.to_str()?.to_string()))),
             emulators: phone.as_ref().map_or_else(|| sys.emulators.clone(), |phone| App::phone_emulators(phone, &sys.name)),
-            phone: phone.as_ref().map(|phone| App::phone_subject(phone, &sys.name)),
+            phone: phone.as_ref().map(|phone| self.phone_subject(phone, &sys.name, game.map(|(_, p)| p))),
             pocket_core: i.pocket_core.map(str::to_string),
             pocket_cores: i.pocket_cores,
             default_override: i.default_override.map(|(e, c)| (e.to_string(), c.to_string())),
@@ -431,11 +431,11 @@ impl App {
             (Some(_), Some(sys)) => (self.phone_cfg(sys, None), Cfg::default(), true),
             _ => (Cfg::read(Path::new(emu_choice::SYSTEM_CFG)), Cfg::read(Path::new(emu_choice::SHIPPED_CFG)), false),
         };
-        let own_ready = subject.phone.as_ref().and_then(|p| p.own.as_ref()).is_none_or(|o| o.present);
+        let own_selectable = subject.phone.as_ref().and_then(|p| p.own.as_ref()).is_none_or(|o| o.present || o.channel_open);
         let page = EmuChoicePage::new(subject, cfg, shipped, |r| {
             if on_phone {
-                // Our player where its core is on the phone; every app in the list is installed.
-                !r.is_pocket_core() || own_ready
+                // Our player where its core is on the phone or offered by the open download channel; every app in the list is installed.
+                !r.is_pocket_core() || own_selectable
             } else {
                 if Path::new("/usr/bin/runemu.sh").is_file() && !pocket_ui::device::darkos_port() {
                     emu_choice::rocknix_external_ready(r, system, |p| p.is_file())
@@ -515,6 +515,8 @@ impl App {
             Action::Download { core } => self.phone_download(&core),
             Action::Shortcuts => self.open_shortcut_list(),
             Action::Save { edits, clear_fallback } => {
+                let play_on_save = self.emu.page.as_mut().and_then(|(p, _)| p.take_play_on_save());
+                let play_on_system = self.emu.page.as_ref().map(|(p, _)| p.subject.system.clone());
                 println!(
                     "emulator choice: {}",
                     edits
@@ -523,6 +525,29 @@ impl App {
                         .collect::<Vec<_>>()
                         .join(", ")
                 );
+                if let (Some((choice, play_on)), Some(sys)) = (play_on_save, play_on_system) {
+                    let game_path = self.emu_page_path();
+                    use pocket_ui::emu_choice_page::SaveChoice;
+                    let ok = match choice {
+                        SaveChoice::Console => pocket_ui::second_display::save_play_on_console(&self.data_dir, &sys, game_path.as_deref(), play_on),
+                        // Only the display: the game's file gets its `play_on` alone, its picture keeps following the
+                        // console (`game_settings::SEPARATE`).
+                        SaveChoice::Game => match game_path.as_deref() {
+                            Some(rom) => pocket_ui::game_settings::Files::new(&self.data_dir, &sys, rom)
+                                .set_game_separate(pocket_ui::second_display::PLAY_ON_KEY, Some(play_on.value())),
+                            None => false,
+                        },
+                        SaveChoice::Defaults => pocket_ui::second_display::clear_play_on(&self.data_dir, &sys, game_path.as_deref()),
+                        SaveChoice::Discard => true,
+                    };
+                    let stored = pocket_ui::second_display::read_play_on(&self.data_dir, &sys, game_path.as_deref());
+                    if let Some((p, _)) = self.emu.page.as_mut() {
+                        p.sync_play_on(stored, ok);
+                    }
+                    if !ok {
+                        eprintln!("play_on: failed to save {play_on:?} ({choice:?}) for {sys}");
+                    }
+                }
                 // Android: launcher.json, the Mobile view's file, and what the next launch asks.
                 if pocket_ui::play_route::phone().is_some() {
                     self.phone_save(&edits);
@@ -605,6 +630,13 @@ impl App {
 
     /// The console page under the page says what runs the system now.
     fn emu_choice_refresh_console(&mut self) {
+        if let Some(open) = self.card.as_ref() {
+            let patch = self.patch_option(&open.system, &open.path);
+            if let Some(page) = self.this_game.as_mut() {
+                page.set_patch(patch);
+            }
+            self.curator_card_refresh();
+        }
         let Some(s) = self.console.as_ref().map(|o| o.system) else { return };
         let runs_on = self.system_runs_on(s);
         if let Some(open) = self.console.as_mut() {
@@ -949,7 +981,7 @@ mod tests {
             default_override: None,
             file_ok: true,
             fell_back: false,
-            phone: Some(PhoneSubject { labels: Vec::new(), own: Some(OwnCore { core: core.into(), name: system.into(), size: 1, present: false, channel_open: true }) }),
+            phone: Some(PhoneSubject { labels: Vec::new(), own: Some(OwnCore { core: core.into(), name: system.into(), size: 1, present: false, channel_open: true }), app_first: false, play_on: None }),
         };
         EmuChoicePage::new(subject, Cfg::default(), Cfg::default(), |r| !r.is_pocket_core())
     }

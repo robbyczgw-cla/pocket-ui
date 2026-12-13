@@ -161,6 +161,37 @@ fn internal(p: &Panel) -> bool {
     p.kind == Kind::Internal || (p.kind == Kind::Unknown && p.name.to_lowercase().contains("built-in"))
 }
 
+/// Whether a panel's name explicitly identifies an external HDMI/TV/monitor panel (even when Android hides `getType()`).
+fn external_name(p: &Panel) -> bool {
+    let lower = p.name.to_lowercase();
+    lower.contains("hdmi") || lower.contains("monitor") || lower.contains("displayport") || lower.contains(" tv") || lower == "tv"
+}
+
+/// Whether `p` is a built-in panel on `device`: explicitly external/wireless/overlay panels are never promoted to
+/// built-in by the dual-screen model heuristic (so an HDMI TV plugged in while the built-in lower panel is off stays
+/// external and `Place::Beside`).
+fn is_built_in(p: &Panel, dual: bool) -> bool {
+    internal(p) || (dual && p.kind == Kind::Unknown && !external_name(p))
+}
+
+/// Whether an external 1920x1080 panel can be Retroid's add-on (a 5.5" panel clamped above the handheld) rather than a
+/// TV or monitor of the same resolution: not measured larger than a handheld's panel. Android names every external
+/// display alike ("HDMI Screen", the add-on's USB-C panel too), so only its measured density tells them apart (from the
+/// panel's EDID); a table without it, or with the framework's 160/160 placeholder, can't, and keeps the add-on's place.
+fn add_on_panel(p: &Panel) -> bool {
+    if p.kind != Kind::External || p.w.max(p.h) != 1920 || p.w.min(p.h) != 1080 {
+        return false;
+    }
+    match p.dpi {
+        Some((x, y, _)) if !(x == 1600 && y == 1600) && x > 0 && y > 0 => {
+            let measured = (x + y) as f32 / 20.0;
+            // 1920x1080 is 2203 pixels across: a handheld's panel stays well under 9".
+            2203.0 / measured < 9.0
+        }
+        _ => true,
+    }
+}
+
 /// A Retroid handheld (its add-on clamps above it).
 fn retroid(device: &Device) -> bool {
     device.manufacturer.to_lowercase().contains("retroid")
@@ -214,16 +245,18 @@ pub fn pick_for(panels: &[Panel], device: &Device, own_display_id: i32) -> Optio
             && (p.kind != Kind::Virtual || force.is_some())
     };
     let rank = |p: &Panel| {
-        let built_in = internal(p) || dual;
+        let built_in = is_built_in(p, dual);
         (!built_in, p.flags & FLAG_PRESENTATION == 0, p.id)
     };
     let other = panels.iter().filter(usable).min_by_key(|p| rank(p))?.clone();
-    let built_in = force.is_some() || internal(&other) || dual;
+    let built_in = force.is_some() || is_built_in(&other, dual);
     let place = match force {
         Some(place) => place,
         None if built_in => built_in_place(&main, &other),
-        // Retroid's add-on: a USB-C panel on a Retroid handheld, 1080x1920 (portrait as it comes) or turned to 1920x1080.
-        None if retroid(device) && other.kind == Kind::External && other.w.max(other.h) == 1920 && other.w.min(other.h) == 1080 => Place::Above,
+        // Retroid's add-on: a USB-C panel on a single-screen Retroid handheld, 1080x1920 (portrait as it comes) or
+        // turned to 1920x1080. Known built-in dual-screen models do not treat an external HDMI display as the add-on, and
+        // a 1080p TV or monitor on a single-screen Retroid is no add-on either (`add_on_panel`).
+        None if !dual && retroid(device) && add_on_panel(&other) => Place::Above,
         None => Place::Beside,
     };
     Some(Pair { main, other, built_in, place })
@@ -315,13 +348,343 @@ pub fn game_display_for(plan: Plan, system: &str, core: &str) -> Option<i32> {
 }
 
 /// What our player (pocket-core's Android Activity) does with the second display during one of its games, and which
-/// display that is (`lower_deck`): only a built-in panel below the shelf, black while playing and the paused deck
-/// under the pause menu (`on`: Settings › Screen & sound › Lower screen), or black the whole game when switched off.
-/// A TV or an add-on (`Place::Beside`, `Place::Above`) stays as Android has it.
+/// display that is (`lower_deck`): a built-in panel below or above the shelf, black while playing and the paused deck
+/// under the pause menu (`on`: Settings › Screen & sound › Lower screen), or black the whole game when switched off. A
+/// DS or 3DS game split over both panels draws its other screen there; without the split the panel is still ready.
+/// A TV or an add-on (`Place::Beside`, an external panel above) stays as Android has it.
 /// Games in other emulator apps get no say from here: they draw on both displays themselves.
 pub fn player_lower(pair: Option<&Pair>, on: bool) -> Option<(i32, crate::lower_deck::Mode)> {
-    let pair = pair.filter(|p| p.built_in && p.place == Place::Below)?;
-    Some((pair.other.id, if on { crate::lower_deck::Mode::PauseDeck } else { crate::lower_deck::Mode::Dark }))
+    let pair = pair.filter(|p| p.built_in && matches!(p.place, Place::Below | Place::Above))?;
+    Some((pair.other.id, other_panel_mode(on)))
+}
+
+/// What our player shows on the built-in panel its one-screen game is not on, wherever that panel is: black while
+/// playing and the paused deck under the pause menu (Lower screen on), or black the whole game (Lower screen Off). One
+/// rule for every layout, so the second panel never has a look of its own per device (`launch_targets`).
+pub fn other_panel_mode(on: bool) -> crate::lower_deck::Mode {
+    if on {
+        crate::lower_deck::Mode::PauseDeck
+    } else {
+        crate::lower_deck::Mode::Dark
+    }
+}
+
+/// The deck Presentation's surface as the handheld view paints into it (`app_android_second`): the window, its size,
+/// a turn that every new surface or loss moves on, and the Presentation it belongs to. Android may report an earlier
+/// Presentation's `surfaceDestroyed` after the next one's `surfaceChanged`; only the Presentation that holds the slot
+/// empties it, and a late report of an earlier one never replaces a newer surface.
+pub struct SurfaceSlot<W> {
+    pub window: Option<W>,
+    pub size: (u32, u32),
+    pub turn: u64,
+    presentation: u64,
+}
+
+impl<W> SurfaceSlot<W> {
+    pub const fn new() -> Self {
+        Self { window: None, size: (0, 0), turn: 0, presentation: 0 }
+    }
+
+    /// Presentation `presentation` (counted up by `SecondDisplay.java` for each one it makes) has a surface of `size`:
+    /// false, and nothing changes, for one older than the slot's.
+    pub fn changed(&mut self, presentation: u64, window: Option<W>, size: (u32, u32)) -> bool {
+        if presentation < self.presentation {
+            return false;
+        }
+        self.presentation = presentation;
+        self.window = window;
+        self.size = size;
+        self.turn += 1;
+        true
+    }
+
+    /// Presentation `presentation`'s surface went: false, and the slot stays, when another one holds it.
+    pub fn gone(&mut self, presentation: u64) -> bool {
+        if presentation != self.presentation || self.window.is_none() {
+            return false;
+        }
+        self.window = None;
+        self.turn += 1;
+        true
+    }
+
+    /// A surface of non-zero size is there to paint into.
+    pub fn shows(&self) -> bool {
+        self.window.is_some() && self.size.0 > 0 && self.size.1 > 0
+    }
+}
+
+impl<W> Default for SurfaceSlot<W> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Whether the upper shelf may leave a system case's console out because the deck below shows it larger: the deck takes
+/// the console's part (`takes`) and really shows a picture there. `surface`: on Android whether the Presentation has a
+/// surface to paint into; None where the deck has a window of its own (Linux).
+pub fn deck_replaces_console(takes: bool, surface: Option<bool>) -> bool {
+    takes && surface.unwrap_or(true)
+}
+
+/// Game setting key for choosing which screen a single-screen game plays on (dual-screen Android handhelds).
+pub const PLAY_ON_KEY: &str = "play_on";
+
+/// Which display a single-screen game plays on when a dual-screen Android handheld has top and lower panels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PlayOn {
+    /// Upper display (the default, matching existing behaviour).
+    #[default]
+    Top,
+    /// Lower display (for example the 4:3 panel on a Retroid Pocket Duo).
+    Lower,
+}
+
+impl PlayOn {
+    pub fn parse(value: Option<&str>) -> PlayOn {
+        match value.map(str::trim) {
+            Some("lower") => PlayOn::Lower,
+            _ => PlayOn::Top,
+        }
+    }
+
+    pub fn value(self) -> &'static str {
+        match self {
+            PlayOn::Top => "top",
+            PlayOn::Lower => "lower",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PlayOn::Top => "Top screen",
+            PlayOn::Lower => "Lower screen",
+        }
+    }
+
+    pub fn toggle(self) -> PlayOn {
+        match self {
+            PlayOn::Top => PlayOn::Lower,
+            PlayOn::Lower => PlayOn::Top,
+        }
+    }
+}
+
+/// Whether this Android session currently has a top/lower dual-screen pair where `Play on` applies.
+/// Updated by the handheld view when displays change and handed into the `:player` process on launch.
+static PLAY_ON_AVAILABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PLAY_ON_AVAILABLE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn play_on_available() -> bool {
+    #[cfg(test)]
+    if let Some(override_val) = TEST_PLAY_ON_AVAILABLE.with(|c| c.get()) {
+        return override_val;
+    }
+    PLAY_ON_AVAILABLE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_play_on_available(available: bool) {
+    PLAY_ON_AVAILABLE.store(available, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Runs `f` with a thread-local `play_on_available()` override so parallel tests never race on the process atomic.
+#[cfg(test)]
+pub fn with_play_on_available<T>(available: bool, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<bool>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_PLAY_ON_AVAILABLE.with(|c| c.set(self.0));
+        }
+    }
+    let prev = TEST_PLAY_ON_AVAILABLE.with(|c| c.replace(Some(available)));
+    let _reset = Reset(prev);
+    f()
+}
+
+/// Whether `pair` offers a top/lower screen choice for single-screen games (`Play on`):
+/// built-in dual-screen handhelds (`Place::Below` or `Place::Above`), or an external add-on clamped above while enabled.
+/// Never offered for a single display or a TV/monitor (`Place::Beside`).
+pub fn offers_play_on_for(pair: Option<&Pair>, on: bool) -> bool {
+    match pair {
+        Some(p) if p.built_in && matches!(p.place, Place::Below | Place::Above) => true,
+        Some(p) if !p.built_in && p.place == Place::Above && on => true,
+        _ => false,
+    }
+}
+
+/// Whether `system` (with optional `core`) is a dual-screen split system whose emulator owns both panels itself.
+/// `Play on` is hidden for these systems so DS, DSiWare, 3DS and GBA DS always keep split-screen behaviour.
+pub fn is_split_system(system: &str, core: Option<&str>) -> bool {
+    emulator_owns_both(system)
+        || system == "gba-ds"
+        || core.is_some_and(|c| crate::ds_dual::supports(system, c))
+}
+
+/// Visibility rule for the `Play on` setting: only on dual-screen Android devices and never for split systems.
+pub fn play_on_applies(system: &str, core: Option<&str>, android: bool, available: bool) -> bool {
+    android && available && !is_split_system(system, core)
+}
+
+/// Resolved display routing for launching one game on Android.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LaunchTargets {
+    /// Display id to pass to `ActivityOptions.setLaunchDisplayId` (`None` = Android's default / shelf display).
+    pub game: Option<i32>,
+    /// Secondary Presentation for our own player (`PlayerSecond`) while the game runs on the upper display.
+    /// Always `None` when the game itself launches on the lower display or runs in an external emulator app.
+    pub player_lower: Option<(i32, crate::lower_deck::Mode)>,
+    /// Fallback `PlayerSecond` configuration prepared upfront when a lower-screen launch is attempted, so if Android
+    /// rejects the secondary display launch and falls back to the top display, `PlayerSecond` still opens cleanly.
+    pub fallback_player_lower: Option<(i32, crate::lower_deck::Mode)>,
+}
+
+/// Resolves both the launch display and `PlayerSecond` mode for a game start.
+/// Split systems (`nds`, `ndsiware`, `3ds`, `gba-ds`, `gba` on `gba_ds`) always ignore `play_on` and keep split mode.
+/// If the secondary display is missing or off (`pair == None`), falls back cleanly to the default display.
+pub fn launch_targets(
+    pair: Option<&Pair>,
+    on: bool,
+    system: &str,
+    core: &str,
+    hosted: bool,
+    play_on: PlayOn,
+) -> LaunchTargets {
+    let core_opt = (!core.is_empty()).then_some(core);
+    if is_split_system(system, core_opt) {
+        return LaunchTargets {
+            game: None,
+            player_lower: if hosted { player_lower(pair, on) } else { None },
+            fallback_player_lower: None,
+        };
+    }
+    let Some(pair) = pair else {
+        return LaunchTargets::default();
+    };
+    match pair.place {
+        Place::Below => {
+            if pair.built_in && play_on == PlayOn::Lower {
+                LaunchTargets {
+                    game: Some(pair.other.id),
+                    player_lower: None,
+                    fallback_player_lower: if hosted { player_lower(Some(pair), on) } else { None },
+                }
+            } else {
+                LaunchTargets {
+                    game: None,
+                    player_lower: if hosted { player_lower(Some(pair), on) } else { None },
+                    fallback_player_lower: None,
+                }
+            }
+        }
+        Place::Above => match play_on {
+            // The game stays on the main display below: a built-in panel above is our player's, as a panel below is in
+            // `Place::Below` (black while playing, the paused deck under its pause menu), never Android's launcher
+            // lighting up over the game. An add-on (not built in) stays as Android has it.
+            PlayOn::Lower => LaunchTargets {
+                game: None,
+                player_lower: if hosted && pair.built_in { Some((pair.other.id, other_panel_mode(on))) } else { None },
+                fallback_player_lower: None,
+            },
+            // The game goes to the panel above; should Android refuse it there, it opens on the main display below and
+            // the built-in panel above is our player's, as with `Lower screen`.
+            PlayOn::Top => LaunchTargets {
+                game: (pair.built_in || on).then_some(pair.other.id),
+                player_lower: None,
+                fallback_player_lower: if hosted && pair.built_in { Some((pair.other.id, other_panel_mode(on))) } else { None },
+            },
+        },
+        Place::Beside => LaunchTargets::default(),
+    }
+}
+
+/// Reads the console-level `play_on` value from `<data>/game-settings/<system>.json`, if saved.
+pub fn read_play_on_console(data_dir: &std::path::Path, system: &str) -> Option<PlayOn> {
+    let file = crate::game_settings::Files::new(data_dir, system, std::path::Path::new("game")).console_file();
+    let map = crate::fsutil::read_json_or_backup::<std::collections::BTreeMap<String, String>>(&file)?;
+    map.get(PLAY_ON_KEY).map(|v| PlayOn::parse(Some(v)))
+}
+
+/// Reads the effective `play_on` choice for a game (or console when `rom` is `None`):
+/// explicit game override first, else console setting, else `PlayOn::Top`.
+pub fn read_play_on(data_dir: &std::path::Path, system: &str, rom: Option<&std::path::Path>) -> PlayOn {
+    if let Some(rom) = rom {
+        let game_file = crate::game_settings::Files::new(data_dir, system, rom).game_file();
+        if let Some(map) = crate::fsutil::read_json_or_backup::<std::collections::BTreeMap<String, String>>(&game_file) {
+            if let Some(v) = map.get(PLAY_ON_KEY) {
+                return PlayOn::parse(Some(v));
+            }
+        }
+    }
+    read_play_on_console(data_dir, system).unwrap_or(PlayOn::Top)
+}
+
+/// Saves `play_on` at console level in `<data>/game-settings/<system>.json`, preserving all other settings.
+/// When called from a game page (`rom` is `Some`), removes any game-specific `play_on` override so the console choice applies.
+pub fn save_play_on_console(data_dir: &std::path::Path, system: &str, rom: Option<&std::path::Path>, value: PlayOn) -> bool {
+    let files = crate::game_settings::Files::new(data_dir, system, rom.unwrap_or_else(|| std::path::Path::new("game")));
+    let mut console_map = crate::fsutil::read_json_or_backup::<std::collections::BTreeMap<String, String>>(&files.console_file()).unwrap_or_default();
+    if value == PlayOn::Top {
+        console_map.remove(PLAY_ON_KEY);
+    } else {
+        console_map.insert(PLAY_ON_KEY.to_string(), value.value().to_string());
+    }
+    let ok = if console_map.is_empty() {
+        crate::fsutil::remove_json(&files.console_file())
+    } else {
+        crate::fsutil::write_json(&files.console_file(), &console_map).is_ok()
+    };
+    if !ok {
+        return false;
+    }
+    if rom.is_some() {
+        let game_file = files.game_file();
+        if let Some(mut game_map) = crate::fsutil::read_json_or_backup::<std::collections::BTreeMap<String, String>>(&game_file) {
+            if game_map.remove(PLAY_ON_KEY).is_some() {
+                let cleaned = if game_map.is_empty() {
+                    crate::fsutil::remove_json(&game_file)
+                } else {
+                    crate::fsutil::write_json(&game_file, &game_map).is_ok()
+                };
+                if !cleaned {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Saves a per-game `play_on` override in `<data>/game-settings/<system>/<rom>.json`.
+/// When creating a new game file, inherits existing console settings so `game_settings::Files::read` keeps them intact.
+pub fn save_play_on_game(data_dir: &std::path::Path, system: &str, rom: &std::path::Path, value: PlayOn) -> bool {
+    let files = crate::game_settings::Files::new(data_dir, system, rom);
+    let mut map = crate::fsutil::read_json_or_backup::<std::collections::BTreeMap<String, String>>(&files.game_file())
+        .or_else(|| crate::fsutil::read_json_or_backup::<std::collections::BTreeMap<String, String>>(&files.console_file()))
+        .unwrap_or_default();
+    map.insert(PLAY_ON_KEY.to_string(), value.value().to_string());
+    crate::fsutil::write_json(&files.game_file(), &map).is_ok()
+}
+
+/// Clears `play_on` back to default (`PlayOn::Top`) on the game file (if given) and console file, preserving other keys.
+pub fn clear_play_on(data_dir: &std::path::Path, system: &str, rom: Option<&std::path::Path>) -> bool {
+    let files = crate::game_settings::Files::new(data_dir, system, rom.unwrap_or_else(|| std::path::Path::new("game")));
+    let mut ok = true;
+    for path in rom.map(|_| files.game_file()).into_iter().chain(std::iter::once(files.console_file())) {
+        if let Some(mut map) = crate::fsutil::read_json_or_backup::<std::collections::BTreeMap<String, String>>(&path) {
+            if map.remove(PLAY_ON_KEY).is_some() {
+                ok &= if map.is_empty() {
+                    crate::fsutil::remove_json(&path)
+                } else {
+                    crate::fsutil::write_json(&path, &map).is_ok()
+                };
+            }
+        }
+    }
+    ok
 }
 
 /// How often the view takes the pad's focus back within `RECLAIM_WINDOW` before it leaves it where Android put it: a
@@ -423,17 +786,66 @@ mod tests {
     }
 
     #[test]
-    fn known_dual_screen_handhelds_count_as_built_in_even_when_android_says_external() {
-        // Firmware that lists the lower panel as external: the device's name still makes it built in.
-        let panels = [panel(0, 1920, 1080, Kind::Internal), panel(1, 1280, 960, Kind::External)];
+    fn known_dual_screen_handhelds_count_as_built_in_when_type_is_hidden_not_for_hdmi() {
+        // Firmware that hides Display.getType() (`Kind::Unknown`): the device's name still makes the built-in panel built in.
+        let panels = [panel(0, 1920, 1080, Kind::Internal), panel(1, 1280, 960, Kind::Unknown)];
         let pair = pick(&panels, &device("Retroid", "Retroid Pocket Duo")).unwrap();
         assert!(pair.built_in);
         assert_eq!(pair.place, Place::Below);
+        // Explicitly external HDMI panels are NEVER promoted to built-in by the dual-screen model heuristic.
+        let hdmi_panels = [panel(0, 1920, 1080, Kind::Internal), panel(3, 1920, 1080, Kind::External)];
+        let hdmi_pair = pick(&hdmi_panels, &device("Retroid", "Retroid Pocket Duo")).unwrap();
+        assert!(!hdmi_pair.built_in);
+        assert_eq!(hdmi_pair.place, Place::Beside);
+        assert!(!offers_play_on_for(Some(&hdmi_pair), true));
         for (make, model) in [("AYN", "AYN Thor"), ("AYANEO", "Pocket DS"), ("Anbernic", "RG DDS"), ("ANBERNIC", "RG DS")] {
             assert!(known_dual(&device(make, model)), "{make} {model}");
         }
         assert!(!known_dual(&device("Retroid", "Retroid Pocket Mini V2")));
         assert!(!known_dual(&device("Google", "Pixel 8")));
+    }
+
+    #[test]
+    fn dual_screen_internal_to_off_to_hdmi_disables_play_on_while_retroid_addon_stays_above() {
+        for dev in [device("Retroid", "Retroid Pocket Duo"), device("AYN", "Thor")] {
+            // 1. Internal built-in lower panel ON -> built_in, Place::Below, Play on offered.
+            let internal_on = [panel(0, 1920, 1080, Kind::Internal), panel(2, 1280, 960, Kind::Internal)];
+            let p1 = pick(&internal_on, &dev).unwrap();
+            assert!(p1.built_in);
+            assert_eq!(p1.place, Place::Below);
+            assert!(offers_play_on_for(Some(&p1), true));
+
+            // 2. Internal lower panel turned OFF -> no second display, Play on hidden.
+            let mut lower_off = panel(2, 1280, 960, Kind::Internal);
+            lower_off.state = STATE_OFF;
+            assert_eq!(pick(&[panel(0, 1920, 1080, Kind::Internal), lower_off.clone()], &dev), None);
+            assert!(!offers_play_on_for(None, true));
+
+            // 3. Internal lower panel still OFF + HDMI TV (1080p or 4K, Kind::External or HDMI-named Unknown) plugged in
+            //    -> external Place::Beside, NEVER offers Play on!
+            for (w, h, kind, name) in [
+                (1920, 1080, Kind::External, "HDMI Screen"),
+                (3840, 2160, Kind::External, "LG TV"),
+                (1920, 1080, Kind::Unknown, "HDMI Screen"),
+            ] {
+                let mut hdmi = panel(4, w, h, kind);
+                hdmi.name = name.into();
+                let p3 = pick(&[panel(0, 1920, 1080, Kind::Internal), lower_off.clone(), hdmi], &dev).unwrap();
+                assert!(!p3.built_in, "{dev:?} {name}: HDMI must stay external");
+                assert_eq!(p3.place, Place::Beside, "{dev:?} {name}: HDMI must stay Beside");
+                assert!(!offers_play_on_for(Some(&p3), true), "{dev:?} {name}: HDMI must not offer Play on");
+                assert!(!offers_play_on_for(Some(&p3), false), "{dev:?} {name}: HDMI must not offer Play on");
+            }
+        }
+        // Single-screen Retroid handheld with recognized 1920x1080 USB-C Add-on still gets Place::Above.
+        let addon_pair = pick(
+            &[panel(0, 1240, 1080, Kind::Internal), panel(1, 1920, 1080, Kind::External)],
+            &device("Retroid", "Retroid Pocket Mini V2"),
+        )
+        .unwrap();
+        assert!(!addon_pair.built_in);
+        assert_eq!(addon_pair.place, Place::Above);
+        assert!(offers_play_on_for(Some(&addon_pair), true));
     }
 
     #[test]
@@ -623,5 +1035,283 @@ mod tests {
         let pair = pick_for(&multi, &device("Google", "Pixel 8"), 2).unwrap();
         assert_eq!(pair.main.id, 2);
         assert_eq!(pair.other.id, 3, "only a display distinct from both own and default may be picked");
+    }
+
+    #[test]
+    fn play_on_visibility_requires_dual_screen_android_and_hides_split_systems() {
+        let duo_panels = [panel(0, 1920, 1080, Kind::Internal), panel(2, 1280, 960, Kind::Internal)];
+        let duo = pick(&duo_panels, &device("Retroid", "Retroid Pocket Duo")).unwrap();
+        assert!(offers_play_on_for(Some(&duo), true));
+        assert!(offers_play_on_for(Some(&duo), false), "built-in lower panel still offers Play on even if idle deck is off");
+
+        let add_on_panels = [panel(0, 1240, 1080, Kind::Internal), panel(1, 1920, 1080, Kind::External)];
+        let add_on = pick(&add_on_panels, &device("Retroid", "Retroid Pocket Mini V2")).unwrap();
+        assert!(!offers_play_on_for(Some(&add_on), false), "external add-on off does not offer Play on");
+        assert!(offers_play_on_for(Some(&add_on), true), "external add-on on offers Play on");
+
+        let tv_panels = [panel(0, 1920, 1080, Kind::Internal), panel(3, 3840, 2160, Kind::External)];
+        let tv = pick(&tv_panels, &device("Anbernic", "RG556")).unwrap();
+        assert!(!offers_play_on_for(Some(&tv), true), "TV beside handheld never offers Top/Lower Play on");
+        assert!(!offers_play_on_for(None, true), "single-screen device never offers Play on");
+
+        // Visibility matrix across platform, dual-screen presence, and split systems/cores.
+        for system in ["snes", "psx", "gb", "gbc", "nes", "n64", "saturn", "dreamcast", "megadrive", "neogeo", "gamecube", "ps2"] {
+            assert!(play_on_applies(system, None, true, true), "{system}: shown on dual-screen Android");
+            assert!(!play_on_applies(system, None, true, false), "{system}: hidden on single-screen Android");
+            assert!(!play_on_applies(system, None, false, true), "{system}: hidden on Linux");
+            assert!(!play_on_applies(system, None, false, false), "{system}: hidden on Linux");
+        }
+        // GBA: shown on single-screen cores, hidden on dual-screen GBA DS core.
+        assert!(play_on_applies("gba", Some("armgba"), true, true));
+        assert!(play_on_applies("gba", Some("mgba"), true, true));
+        assert!(!play_on_applies("gba", Some("gba_ds"), true, true), "GBA DS keeps dual-screen split");
+        // Dedicated dual-screen split systems: ALWAYS hidden.
+        for split in ["nds", "ndsiware", "3ds", "gba-ds"] {
+            assert!(is_split_system(split, None), "{split} is a split system");
+            assert!(!play_on_applies(split, None, true, true), "{split}: hidden even on dual-screen Android");
+        }
+    }
+
+    /// The built-in panel a one-screen game of our player is not on is never left to Android while it plays, in every
+    /// layout: Thor and Duo (panel below, Android's main display above) and a firmware whose main display is the lower
+    /// panel (`Place::Above`, built in), with Play on Top or Lower and Lower screen on or off. It is either covered by
+    /// our player's Presentation in the one shared mode (`other_panel_mode`: black while playing, the paused deck under
+    /// the pause) or it is the shelf's own display, which stays dark while the game plays on the other one
+    /// (`SecondaryLaunchTracker`, the launch routed to `game`). Split DS games keep their split, an add-on stays Android's.
+    #[test]
+    fn the_panel_without_the_one_screen_game_is_ours_in_one_mode_in_every_layout() {
+        use crate::lower_deck::Mode;
+        let thor = pick(&[panel(0, 1920, 1080, Kind::Internal), panel(2, 1240, 1080, Kind::Internal)], &device("AYN", "Thor")).unwrap();
+        let duo = pick(&[panel(0, 1920, 1080, Kind::Internal), panel(2, 1280, 960, Kind::Internal)], &device("Retroid", "Retroid Pocket Duo")).unwrap();
+        // Main display below, the built-in panel above (a firmware that lists the lower panel first).
+        let above = Pair { main: panel(0, 1240, 1080, Kind::Internal), other: panel(2, 1920, 1080, Kind::Internal), built_in: true, place: Place::Above };
+        for pair in [&thor, &duo, &above] {
+            for on in [true, false] {
+                let want = if on { Mode::PauseDeck } else { Mode::Dark };
+                assert_eq!(other_panel_mode(on), want);
+                for play_on in [PlayOn::Top, PlayOn::Lower] {
+                    let t = launch_targets(Some(pair), on, "snes", "snes9x", true, play_on);
+                    let at = format!("{:?} on={on} {play_on:?}", pair.place);
+                    match t.game {
+                        // The game on the main display: the other panel is the player's, in the one mode.
+                        None => assert_eq!(t.player_lower, Some((2, want)), "{at}: the other panel left to Android"),
+                        // The game on the other panel: the shelf's display is the dark one, the player needs none.
+                        Some(id) => {
+                            assert_eq!(id, 2, "{at}");
+                            assert_eq!(t.player_lower, None, "{at}: a Presentation over the game itself");
+                        }
+                    }
+                    // Every mode our player gets is one of the two the lower deck knows: no third look per layout.
+                    for (_, mode) in t.player_lower.into_iter().chain(t.fallback_player_lower) {
+                        assert!(matches!(mode, Mode::Dark | Mode::PauseDeck), "{at}");
+                    }
+                }
+            }
+        }
+        // An add-on above (not built in) and a TV stay as Android has them; another emulator app gets no Presentation.
+        let add_on = Pair { built_in: false, ..above.clone() };
+        assert_eq!(launch_targets(Some(&add_on), true, "snes", "snes9x", true, PlayOn::Lower), LaunchTargets::default());
+        assert_eq!(launch_targets(Some(&above), true, "gamecube", "", false, PlayOn::Lower), LaunchTargets::default());
+    }
+
+    #[test]
+    fn play_on_launch_targets_and_missing_display_fallback() {
+        use crate::lower_deck::Mode;
+        let duo_panels = [panel(0, 1920, 1080, Kind::Internal), panel(2, 1280, 960, Kind::Internal)];
+        let duo = pick(&duo_panels, &device("Retroid", "Retroid Pocket Duo")).unwrap();
+
+        // Top screen (default): launches on display 0, PlayerSecond owns display 2 for hosted player.
+        assert_eq!(
+            launch_targets(Some(&duo), true, "snes", "snes9x", true, PlayOn::Top),
+            LaunchTargets { game: None, player_lower: Some((2, Mode::PauseDeck)), fallback_player_lower: None }
+        );
+        assert_eq!(
+            launch_targets(Some(&duo), false, "snes", "snes9x", true, PlayOn::Top),
+            LaunchTargets { game: None, player_lower: Some((2, Mode::Dark)), fallback_player_lower: None }
+        );
+        // Lower screen: launches directly on display 2, PlayerSecond disabled for lower launch, while preparing
+        // fallback_player_lower so a rejected secondary launch falls back to Top with full PlayerSecond support.
+        assert_eq!(
+            launch_targets(Some(&duo), true, "snes", "snes9x", true, PlayOn::Lower),
+            LaunchTargets { game: Some(2), player_lower: None, fallback_player_lower: Some((2, Mode::PauseDeck)) }
+        );
+        // External emulator app (GameCube / Dolphin) also receives display 2 when Play on = Lower screen.
+        assert_eq!(
+            launch_targets(Some(&duo), true, "gamecube", "", false, PlayOn::Lower),
+            LaunchTargets { game: Some(2), player_lower: None, fallback_player_lower: None }
+        );
+        assert_eq!(
+            launch_targets(Some(&duo), true, "gamecube", "", false, PlayOn::Top),
+            LaunchTargets { game: None, player_lower: None, fallback_player_lower: None }
+        );
+        // Split systems ALWAYS ignore a stale PlayOn::Lower and preserve dual-screen split.
+        assert_eq!(
+            launch_targets(Some(&duo), true, "nds", "melondsds", true, PlayOn::Lower),
+            LaunchTargets { game: None, player_lower: Some((2, Mode::PauseDeck)), fallback_player_lower: None }
+        );
+        assert_eq!(
+            launch_targets(Some(&duo), true, "gba", "gba_ds", true, PlayOn::Lower),
+            LaunchTargets { game: None, player_lower: Some((2, Mode::PauseDeck)), fallback_player_lower: None }
+        );
+        assert_eq!(
+            launch_targets(Some(&duo), true, "3ds", "", false, PlayOn::Lower),
+            LaunchTargets { game: None, player_lower: None, fallback_player_lower: None }
+        );
+        // Missing / disconnected / powered-off second display: safe fallback to display 0!
+        assert_eq!(
+            launch_targets(None, true, "snes", "snes9x", true, PlayOn::Lower),
+            LaunchTargets { game: None, player_lower: None, fallback_player_lower: None }
+        );
+        assert_eq!(
+            launch_targets(None, true, "gamecube", "", false, PlayOn::Lower),
+            LaunchTargets { game: None, player_lower: None, fallback_player_lower: None }
+        );
+        // Retroid Add-on (Place::Above): Top launches on upper display 1; Lower stays on handheld display 0.
+        let add_on = pick(&[panel(0, 1240, 1080, Kind::Internal), panel(1, 1920, 1080, Kind::External)], &device("Retroid", "Retroid Pocket Mini V2")).unwrap();
+        assert_eq!(
+            launch_targets(Some(&add_on), true, "snes", "snes9x", true, PlayOn::Top),
+            LaunchTargets { game: Some(1), player_lower: None, fallback_player_lower: None }
+        );
+        assert_eq!(
+            launch_targets(Some(&add_on), true, "snes", "snes9x", true, PlayOn::Lower),
+            LaunchTargets { game: None, player_lower: None, fallback_player_lower: None }
+        );
+    }
+
+    #[test]
+    fn play_on_persistence_supports_console_default_and_per_game_overrides() {
+        let dir = crate::testutil::TestDir::new("play-on-persist");
+        let metroid = std::path::Path::new("/roms/snes/Super Metroid.sfc");
+        let chrono = std::path::Path::new("/roms/snes/Chrono Trigger.sfc");
+
+        // Default is Top screen when nothing is saved.
+        assert_eq!(read_play_on(&dir, "snes", None), PlayOn::Top);
+        assert_eq!(read_play_on(&dir, "snes", Some(metroid)), PlayOn::Top);
+
+        // Save existing console picture settings first, then set console Play on = Lower screen.
+        let files = crate::game_settings::Files::new(&dir, "snes", metroid);
+        assert!(files.save_for_console(&std::collections::BTreeMap::from([("scaling".into(), "aspect".into()), ("effect".into(), "crt".into())])));
+        assert!(save_play_on_console(&dir, "snes", None, PlayOn::Lower));
+        assert_eq!(read_play_on(&dir, "snes", None), PlayOn::Lower);
+        assert_eq!(read_play_on(&dir, "snes", Some(metroid)), PlayOn::Lower);
+        assert_eq!(read_play_on(&dir, "snes", Some(chrono)), PlayOn::Lower);
+        // Existing console settings must remain intact.
+        let (console_vals, _) = files.read();
+        assert_eq!(console_vals.get("scaling").map(String::as_str), Some("aspect"));
+        assert_eq!(console_vals.get("effect").map(String::as_str), Some("crt"));
+
+        // Per-game override: Super Metroid plays on Top screen while Chrono Trigger stays on Lower screen.
+        assert!(save_play_on_game(&dir, "snes", metroid, PlayOn::Top));
+        assert_eq!(read_play_on(&dir, "snes", Some(metroid)), PlayOn::Top);
+        assert_eq!(read_play_on(&dir, "snes", Some(chrono)), PlayOn::Lower);
+        // Game file must have inherited console scaling/effect when created.
+        let (game_vals, level) = files.read();
+        assert_eq!(level, crate::game_settings::Level::Game);
+        assert_eq!(game_vals.get("scaling").map(String::as_str), Some("aspect"));
+        assert_eq!(game_vals.get(PLAY_ON_KEY).map(String::as_str), Some("top"));
+
+        // A game with its own file that has NO `play_on` key still inherits the console's `play_on` choice!
+        let chrono_files = crate::game_settings::Files::new(&dir, "snes", chrono);
+        assert!(chrono_files.save_for_game(&std::collections::BTreeMap::from([("scaling".into(), "native".into())])));
+        assert_eq!(read_play_on(&dir, "snes", Some(chrono)), PlayOn::Lower);
+
+        // Clearing play_on resets both game and console to Top while preserving other settings.
+        assert!(clear_play_on(&dir, "snes", Some(metroid)));
+        assert_eq!(read_play_on(&dir, "snes", None), PlayOn::Top);
+        assert_eq!(read_play_on(&dir, "snes", Some(metroid)), PlayOn::Top);
+        assert_eq!(files.read().0.get("scaling").map(String::as_str), Some("aspect"));
+
+        // Propagating game-override cleanup failure: if removing the per-game override file fails,
+        // `save_play_on_console` must return `false` instead of falsely reporting success.
+        let blocked_rom = std::path::Path::new("/roms/snes/Blocked.sfc");
+        let blocked_files = crate::game_settings::Files::new(&dir, "snes", blocked_rom);
+        let blocked_game_file = blocked_files.game_file();
+        std::fs::create_dir_all(blocked_game_file.parent().unwrap()).unwrap();
+        std::fs::write(&blocked_game_file, br#"{"play_on":"lower"}"#).unwrap();
+        std::fs::create_dir_all(crate::fsutil::backup_path(&blocked_game_file)).unwrap();
+        assert!(!save_play_on_console(&dir, "snes", Some(blocked_rom), PlayOn::Lower), "cleanup failure must propagate false");
+        let _ = std::fs::remove_dir(crate::fsutil::backup_path(&blocked_game_file));
+    }
+
+    fn measured(mut p: Panel, dpi: f32) -> Panel {
+        let tenths = (dpi * 10.0).round() as u32;
+        p.dpi = Some((tenths, tenths, 320));
+        p
+    }
+
+    #[test]
+    fn a_1080p_tv_on_a_single_screen_retroid_is_no_add_on_above() {
+        let rp5 = device("Retroid", "Retroid Pocket 5");
+        // A 55" TV on HDMI: Android measures about 40 pixels an inch from its EDID.
+        let tv = measured(panel(3, 1920, 1080, Kind::External), 40.0);
+        let pair = pick(&[panel(0, 1920, 1080, Kind::Internal), tv], &rp5).unwrap();
+        assert_eq!((pair.built_in, pair.place), (false, Place::Beside), "a TV is at no known place");
+        assert!(!offers_play_on_for(Some(&pair), true), "no Top/Lower choice for a TV");
+        assert_eq!(launch_targets(Some(&pair), true, "snes", "", true, PlayOn::Top), LaunchTargets::default(), "games stay where Android puts them");
+        // A 24" monitor, portrait as it may come.
+        let monitor = measured(panel(3, 1080, 1920, Kind::External), 92.0);
+        assert_eq!(pick(&[panel(0, 1920, 1080, Kind::Internal), monitor], &rp5).unwrap().place, Place::Beside);
+        // The add-on's 5.5" panel (about 400 pixels an inch), turned or as it comes: above.
+        for addon in [measured(panel(1, 1920, 1080, Kind::External), 401.0), measured(panel(1, 1080, 1920, Kind::External), 401.0)] {
+            assert_eq!(pick(&[panel(0, 1240, 1080, Kind::Internal), addon], &device("Retroid", "Retroid Pocket Mini V2")).unwrap().place, Place::Above);
+        }
+        // Android's 160/160 placeholder says nothing about the size: the add-on keeps its place.
+        let unknown = Panel { dpi: Some((1600, 1600, 320)), ..panel(1, 1920, 1080, Kind::External) };
+        assert_eq!(pick(&[panel(0, 1240, 1080, Kind::Internal), unknown], &device("Retroid", "Retroid Pocket Mini V2")).unwrap().place, Place::Above);
+    }
+
+    #[test]
+    fn a_built_in_panel_above_is_the_players_for_split_games_and_a_refused_top_start() {
+        use crate::lower_deck::Mode;
+        // Two built-in panels with the main one below (some Pocket DS firmware): the panel above is display 1.
+        let pair = pick(&[panel(0, 1280, 960, Kind::Internal), panel(1, 1920, 1080, Kind::Internal)], &device("AYANEO", "Pocket DS")).unwrap();
+        assert_eq!((pair.built_in, pair.place), (true, Place::Above));
+        // A DS, 3DS or GBA DS game: our player gets the panel above, ready with its black or the paused deck whether
+        // the split runs or not.
+        for (system, core) in [("nds", "melonds"), ("3ds", "azahar"), ("gba", "gba_ds")] {
+            let t = launch_targets(Some(&pair), true, system, core, true, PlayOn::Top);
+            assert_eq!((t.game, t.player_lower), (None, Some((1, Mode::PauseDeck))), "{system}");
+            let off = launch_targets(Some(&pair), false, system, core, true, PlayOn::Top);
+            assert_eq!(off.player_lower, Some((1, Mode::Dark)), "{system}: Lower screen Off keeps it black");
+            assert_eq!(launch_targets(Some(&pair), true, system, core, false, PlayOn::Top).player_lower, None, "{system}: another app's game");
+        }
+        // A one-screen game on Top opens above; Android refusing it there falls back below with the panel above ready.
+        let top = launch_targets(Some(&pair), true, "snes", "", true, PlayOn::Top);
+        assert_eq!((top.game, top.player_lower, top.fallback_player_lower), (Some(1), None, Some((1, Mode::PauseDeck))));
+        // Another emulator app gets no player panel; the add-on (external) stays as Android has it.
+        assert_eq!(launch_targets(Some(&pair), true, "snes", "", false, PlayOn::Top).fallback_player_lower, None);
+        let add_on = pick(&[panel(0, 1240, 1080, Kind::Internal), panel(1, 1920, 1080, Kind::External)], &device("Retroid", "Retroid Pocket Mini V2")).unwrap();
+        assert_eq!(launch_targets(Some(&add_on), true, "snes", "", true, PlayOn::Top).fallback_player_lower, None);
+        assert_eq!(launch_targets(Some(&add_on), true, "nds", "melonds", true, PlayOn::Top).player_lower, None);
+    }
+
+    #[test]
+    fn only_the_presentation_that_holds_the_surface_slot_empties_it() {
+        let mut slot: SurfaceSlot<&str> = SurfaceSlot::new();
+        assert!(!slot.shows());
+        assert!(slot.changed(1, Some("first"), (1280, 960)));
+        assert!(slot.shows());
+        // The next Presentation's surface comes before the first one's destroy is reported.
+        assert!(slot.changed(2, Some("second"), (1280, 960)));
+        let turn = slot.turn;
+        assert!(!slot.gone(1), "the earlier Presentation's late destroy must not take the new surface");
+        assert_eq!((slot.window, slot.turn), (Some("second"), turn), "the new surface stays and nothing repaints");
+        assert!(!slot.changed(1, Some("first"), (640, 480)), "a late change of the earlier one is ignored too");
+        assert_eq!(slot.window, Some("second"));
+        // Its own destroy empties it; a second destroy changes nothing.
+        assert!(slot.gone(2));
+        assert!(!slot.shows() && slot.turn == turn + 1);
+        assert!(!slot.gone(2));
+        // A surface of size 0 is no picture yet.
+        assert!(slot.changed(3, Some("third"), (0, 0)));
+        assert!(!slot.shows());
+    }
+
+    #[test]
+    fn the_upper_case_keeps_its_console_until_the_deck_below_shows_a_picture() {
+        assert!(!deck_replaces_console(false, Some(true)), "no deck that takes the console's part");
+        assert!(!deck_replaces_console(true, Some(false)), "the Presentation has no surface yet (or was refused)");
+        assert!(deck_replaces_console(true, Some(true)));
+        assert!(deck_replaces_console(true, None), "a deck with a window of its own (Linux)");
     }
 }

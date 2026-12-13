@@ -2,9 +2,9 @@
 
 pocket-ui for Android brings the same cozy shelf and built-in game player to Android handhelds. It has one view, made
 for handhelds with a built-in pad or a controller: everything works with the buttons, and the hints at the bottom of each
-page can be tapped too. Built-in player cores include mGBA and armGBA (GB/GBC/GBA), Gambatte (GB/GBC), Nestopia (NES),
-bsnes (SNES), Gearsystem (Master System/Game Gear), ClownMDEmu (Mega Drive), Beetle WonderSwan, Stella (Atari 2600), Beetle
-PCE Fast (PC Engine), Beetle NGP (Neo Geo Pocket/Color), Handy (Atari Lynx), PCSX ReARMed ([PlayStation](#playstation)),
+page can be tapped too. Built-in player cores include mGBA and armGBA (GB/GBC/GBA), Gambatte (GB/GBC), Nestopia (NES and
+Famicom Disk System), bsnes (SNES), Gearsystem (Master System/Game Gear), ClownMDEmu (Mega Drive),
+PicoDrive (32X), Beetle WonderSwan, Stella (Atari 2600), Beetle PCE Fast (PC Engine and PC Engine CD), Beetle NGP (Neo Geo Pocket/Color), Handy (Atari Lynx), PCSX ReARMed ([PlayStation](#playstation)),
 YabaSanshiro (Saturn), melonDS DS and DSperate (Nintendo DS), PPSSPP (PSP), Mupen64Plus-Next (N64) and Flycast
 (Dreamcast). Heavier systems like PS2, GameCube, Wii, 3DS and Xbox launch straight into installed
 [emulator apps](#games-in-other-emulator-apps). No games, BIOS files or keys are included.
@@ -50,12 +50,12 @@ Japanese. Run it again any time with Settings → Help & tools → **First-start
 ## On the shelf
 
 The shelf stays in landscape (either way up). Real 3D game cases, printed discs, cartridges, Cabinet TV previews,
-stickers, shelf decorations, Cozy extras, Seasons, the 80s, 90s and 2000s rooms, Curator, [Easy](easy.md),
+stickers, shelf decorations, Cozy extras, Seasons, the 80s, 90s, 2000s and Firefly rooms, Curator, [Easy](easy.md),
 [Continue](continue.md#on-android) and [RetroAchievements](#retroachievements) all work on Android.
 
 - **Covers:** front covers download by themselves when online, with no account. Settings → Games → **Box art &
   downloads** adds ScreenScraper for spines, cartridge labels, descriptions and manuals.
-- **Your own cover:** open a game's card and pick **Choose cover…** to choose a picture with Android's photo picker (no
+- **Your own cover:** on a game's card, select **Details → Artwork & match → Choose cover…** to use Android's photo picker (no
   storage permission needed). PNG or JPEG up to 8 MB; pocket-ui shrinks it to at most 1024 pixels on the longest side, and
   it shows at once on the shelf, the case and the spine. **Reset to automatic** brings back the usual cover; pocket-ui keeps
   a copy of a replaced or reset cover, as the web companion does. Cancelling or a picture it can't read leaves the cover as
@@ -103,6 +103,12 @@ are shown; N64 has its Z and C buttons; PSP shows its own cross, circle, square 
 CHD, M3U). Dreamcast boots with a built-in BIOS, or with `dc_boot.bin` / `dc_bios.bin` and `dc_flash.bin` in `ROMs/bios` or
 `ROMs/bios/dc` for better compatibility (GDI, CUE/BIN, CDI, CHD, M3U). Run **Game check** after adding BIOS files.
 
+**32X, PC Engine CD and Famicom Disk System:** 32X games go in `ROMs/sega32x` or `ROMs/32x` (`.32x`, `.bin`, `.md`,
+`.zip`, `.7z`) and need no BIOS. PC Engine CD / TurboGrafx-CD games go in `ROMs/pcenginecd`, `ROMs/pcecd` or
+`ROMs/tg16cd` (CUE/BIN, CCD, CHD, M3U) and need `syscard3.pce` in `ROMs/bios`. Famicom Disk System games go in
+`ROMs/fds` (`.fds`, `.zip`, `.7z`) and need `disksys.rom` in `ROMs/bios`; press **L1** to flip the disk and **R1** to eject
+it. Without the BIOS, the game says which file it needs instead of starting.
+
 ## Game check
 
 Settings → Games → **Game check** looks at your games offline without touching or deleting anything, the same as on the
@@ -131,7 +137,7 @@ Exit the game there and you're right back on your shelf (Continue covers pocket-
 | System | Folder and files | App | Where to get it | Once in the app |
 |---|---|---|---|---|
 | PlayStation 2 | `ps2`: `.iso`, `.chd`, `.cso` | ARMSX2 (or NetherSX2) | Google Play ("ARMSX2 (PS2 Emulator)") or github.com/ARMSX2/ARMSX2, Releases | Add your console's BIOS |
-| GameCube and Wii | `gamecube`, `wii`: `.rvz`, `.iso`, `.gcm` | Dolphin | F-Droid, Google Play or dolphin-emu.org | Set up its pad, touch buttons and picture once (below) |
+| GameCube and Wii | `gamecube`, `wii`: `.rvz`, `.iso`, `.gcm`, `.gcz`, `.ciso`, `.wbfs`. GameCube also reads `.m3u` and Wii reads `.wad`. | Dolphin | F-Droid, Google Play or dolphin-emu.org | Set up its pad, touch buttons and picture once (below) |
 | 3DS | `3ds`: `.3ds`, `.cci`, `.cxi`, `.3dsx` | Azahar | azahar-emu.org or Google Play | Complete first-start data folder setup |
 | Xbox | `xbox`: `.iso` (also `.xiso.iso`) | hakuX | github.com/rfandango/hakuX, Releases | Pick your Xbox games folder |
 
@@ -160,7 +166,7 @@ own saves; pocket-ui still tracks your play time.
 
 ## Choosing the emulator
 
-Every system with a built-in core runs inside pocket-ui by default. Settings → Games → **Emulators** lists every console
+Every system with a built-in core runs inside pocket-ui by default. Settings → Playing → **Emulators** lists every console
 with games and what plays it now; **A** on a console opens its **Runs on** page with pocket-ui's own player and the
 emulator apps you have installed (RetroArch, PPSSPP, DuckStation, WatermelonDS and more). For one game: X on it, **START** (**This
 game**), then **Runs on**. Uninstalling a chosen app falls back to pocket-ui. External apps use their own pause menus
@@ -179,12 +185,14 @@ game that has moments from the other core says so when it starts.
 
 On a handheld with two screens, such as the AYN Thor or the Retroid Pocket Duo, your shelf stays on the upper screen.
 The lower screen shows the selected game standing on a table: its console, its box and its cartridge or disc, in the
-same room as your shelf. Settings → Screen & sound → **Lower screen** turns it off.
+same room as your shelf. Under Settings → Screen & sound → **Lower screen**, choose **Game info** for the table,
+**Achievements** for the selected game's progress or **Off** to keep the screen dark. The update tour offers the same
+three choices.
 
 **In pocket-ui's own player** the lower screen goes dark while you play, so nothing glows or distracts you. Press
 **HOME** and it shows your game in its console with a **Continue** button: tap it to jump back in. Your pad stays with
-the game the whole time. With Lower screen off it stays dark. DS games in pocket-ui's player show both DS screens on the
-upper screen.
+the game the whole time. With Lower screen off it stays dark. DS and 3DS games in pocket-ui's player still use both
+screens, with the touch screen below: Lower screen off only hides the table.
 
 **Emulator apps on two screens.** When a game starts in another app, pocket-ui clears the lower screen just before the
 app opens, so the app can use it. When you close the game, your shelf and the lower screen come back. Each app has its
@@ -354,6 +362,12 @@ Settings → Help & tools has **Shortcuts** (the essential buttons on one page),
 
 **Every built-in core ships inside the APK**, from 8-bit through PS1 and Saturn plus PSP (with PPSSPP's system files), DS,
 N64 and Dreamcast. Nothing extra needs downloading. No games or console BIOS files are included.
+
+GameCube, Wii and 3DS play in their [emulator apps](#games-in-other-emulator-apps). This version of pocket-ui has no
+download of its own for them, so **Runs on** only offers the apps on your handheld. A choice of pocket-ui's own player
+saved for one of them on an earlier test build stays visible on that page with a line on how to pick an app again.
+GameCube and Wii keep separate choices: picking an app for GameCube also covers Wii until you choose something else for
+Wii.
 
 ## Licences
 

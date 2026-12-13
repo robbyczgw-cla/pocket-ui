@@ -519,7 +519,7 @@ mod fifo {
             let groups = std::fs::read_to_string(ui.card.tmp.join("ui.status")).unwrap().contains("place=settings:Groups");
             ui.send(if groups { "down\ndown\ndown\ndown\na" } else { "r1\nr1\nr1\nr1" });
             ui.sees("Add games");
-            ui.send("down\ndown\na");
+            ui.send("down\ndown\ndown\ndown\na");
             ui.sees("Folders that can't be read");
             ui.send("a");
             ui.sees("broken");
@@ -562,7 +562,7 @@ mod fifo {
             let groups = std::fs::read_to_string(ui.card.tmp.join("ui.status")).unwrap().contains("place=settings:Groups");
             ui.send(if groups { "down\ndown\ndown\ndown\na" } else { "r1\nr1\nr1\nr1" });
             ui.sees("Add games");
-            ui.send("down\ndown\na");
+            ui.send("down\ndown\ndown\ndown\na");
             let report = ui.sees("Folders that can't be read");
             assert!(!report.contains("All good"), "{label}: Game check must not say All good: {report}");
             // The group lists the file; its detail says what happened and what to do.
@@ -986,19 +986,10 @@ while [ "$i" -lt 2400 ]; do sleep 0.05; i=$((i+1)); done
             self.sees(games);
         }
         fn sticker_sheet(&mut self) {
-            self.send("x");
+            self.send("x\nup\na");
             self.sees("Stickers");
-            // With Echoes switched off and one version, the full card page's first row is Stickers.
-            let mut focused = false;
-            for _ in 0..30 {
-                self.send("down");
-                if self.frame().contains("Open") {
-                    focused = true;
-                    break;
-                }
-            }
-            assert!(focused, "the card's Stickers row must be focusable");
-            self.send("a");
+            // With Echoes off, Stickers follows Note and Favourite.
+            self.send("down\ndown\na");
             self.sees("Playing now");
         }
     }
@@ -1645,8 +1636,8 @@ sleep 30
     #[test]
     fn console_boot_screen_is_a_playing_row_that_is_off_and_saved_with_a_press() {
         let mut d = Driver::start("boot-screen-row", true, |_, _| {});
-        // System is L1 x3 from Look (where START opens); Advanced is its tenth row (9 Downs), Console boot screen is row 3 in Advanced.
-        d.send("start\nl1\nl1\nl1\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\na\ndown\ndown\ndown");
+        // System is L1 x3 from Look (where START opens); Advanced is its tenth row (9 Downs), Console boot screen is row 1 in Advanced.
+        d.send("start\nl1\nl1\nl1\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\na\ndown");
         let row = d.frame();
         assert!(row.contains("Console boot screen"), "{row}");
         let saved = |d: &Driver| {
@@ -1673,8 +1664,8 @@ sleep 30
                     std::fs::write(tmp.join("data/curator.json"), r#"{"pixel_path":true}"#).unwrap();
                 }
             });
-            // System (L1 x3 from Look) → Advanced (9 Downs, A) → Over the game (4 Downs).
-            d.send("start\nl1\nl1\nl1\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\na\ndown\ndown\ndown\ndown");
+            // System (L1 x3 from Look) → Advanced (9 Downs, A) → Over the game (2 Downs).
+            d.send("start\nl1\nl1\nl1\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\na\ndown\ndown");
             let row = d.frame();
             assert!(row.contains("Over the game"), "{row}");
             let saved = |d: &Driver| {
@@ -1858,6 +1849,65 @@ sleep 30
         d.send("b");
         d.wait(|d| !d.frame().contains("New in pocket-ui"));
         assert_ne!(settings_json(&d)["screenscraper"], true);
+    }
+
+    /// 0.10.0 to 0.11.0 (`POCKETUI_NEW_IN`, mock only): Room companion leads on the pet set (Cat when none was chosen),
+    /// then Firefly theme and Desk charge mode as rows on the player's theme and Off, then the six lines. A through every
+    /// page changes nothing; Left on the companion turns only the pet off; Right on Firefly puts the theme on at once and
+    /// Left gives back the theme the player had; Right on Desk charge mode turns it on.
+    #[test]
+    fn after_the_update_to_0_11_the_tour_starts_on_your_settings_and_changes_only_what_you_choose() {
+        let start = |name: &str| {
+            Driver::start(name, true, |tmp, cmd| {
+                std::fs::write(tmp.join("gb/Tobu Two.gb"), "game").unwrap();
+                std::fs::write(
+                    tmp.join("data/settings.json"),
+                    r#"{"onboarded":true,"seen_version":"0.10.0","motion":"off","art":"off","colours":"blue-station"}"#,
+                )
+                .unwrap();
+                cmd.env("POCKETUI_NEW_IN", "0.11.0");
+            })
+        };
+        let mut d = start("tour-011-a");
+        let page = d.sees("Room companion");
+        assert!(page.contains("New in pocket-ui 0.11.0") && page.contains("1 of 3") && page.contains("Jack Russell"), "{page}");
+        assert!(page.contains("A tabby cat naps"), "starts on the cat, as set: {page}");
+        d.send("a");
+        let pair = d.sees("Desk charge mode");
+        assert!(pair.contains("Firefly theme") && pair.contains("Keep current"), "{pair}");
+        d.send("a");
+        let also = d.sees("Also new");
+        for title in ["Game Details & 3D Box", "RomM 5.5.2 save sync", "Organize multi-disc games & DS mic"] {
+            assert!(also.contains(title), "{title}: {also}");
+        }
+        d.send("a");
+        d.wait(|d| !d.frame().contains("New in pocket-ui"));
+        let s = settings_json(&d);
+        assert_eq!(s["seen_version"], "0.11.0");
+        assert!(s.get("companion").map_or(true, |c| c == "cat"), "A keeps the cat: {s}");
+        assert_eq!(s["colours"], "blue-station", "A keeps the theme");
+        assert_ne!(s["extras"]["desk_charge_mode"], true, "A leaves Desk charge mode off");
+        drop(d);
+
+        let mut d = start("tour-011-choose");
+        d.sees("Room companion");
+        d.send("left");
+        d.wait(|d| settings_json(d)["companion"] == "off");
+        d.sees("No pet.");
+        let s = settings_json(&d);
+        assert_eq!(s["colours"], "blue-station", "the pet alone: {s}");
+        assert_ne!(s["extras"]["decorations"], false, "Decorations stay on: {s}");
+        d.send("a");
+        d.sees("Firefly theme");
+        d.send("right");
+        d.wait(|d| settings_json(d)["colours"] == "firefly");
+        d.send("left");
+        d.wait(|d| settings_json(d)["colours"] == "blue-station");
+        d.send("down");
+        d.send("right");
+        d.wait(|d| settings_json(d)["extras"]["desk_charge_mode"] == true);
+        let s = settings_json(&d);
+        assert_eq!((s["companion"].as_str(), s["colours"].as_str()), (Some("off"), Some("blue-station")), "{s}");
     }
 
     /// 0.8.3 to 0.9.0 (`POCKETUI_NEW_IN`, mock only): the update tour opens on Seasons (the showpiece, Off as set; A
@@ -2404,6 +2454,64 @@ exit 0
         assert!(!log.contains("controls card"), "no controls card before the game: {log}");
     }
 
+    /// Each launch origin at half progress, compared with the same view at rest.
+    #[test]
+    fn romm_progress_and_cancel_cover_every_launch_view() {
+        let mut bad = Vec::new();
+        for view in ["Search", "Card", "Series", "Switcher", "Home"] {
+            let card = Card::new("romm-progress");
+            let tmp = &card.tmp;
+            let data = tmp.join("data");
+            let romm = data.join("romm");
+            std::fs::create_dir_all(&romm).unwrap();
+            std::fs::write(data.join("settings.json"), r#"{"onboarded":true,"motion":"off","art_off":true}"#).unwrap();
+            std::fs::write(romm.join("account.json"), r#"{"server":"http://romm.test:8080","user":"sam"}"#).unwrap();
+            std::fs::write(romm.join("token"), "example_token_0123456789abcdef").unwrap();
+            std::fs::write(romm.join("catalog.json"),
+                r#"{"server":"http://romm.test:8080","fetched":1,"games":[{"id":7,"system":"gb","file":"Homebrew Racer.gb","name":"Homebrew Racer","size":8000000}]}"#).unwrap();
+            for n in 1..=4 {
+                std::fs::write(tmp.join(format!("gb/Made-up Quest {n}.gb")), "x").unwrap();
+            }
+            // Leave a real half-written part until the transport receives Stop.
+            executable(&tmp.join("curl"), r#"#!/bin/sh
+cat >/dev/null
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = -o ]; then truncate -s 4000000 "$2"; exec sleep 10; fi
+    shift
+done
+exit 7
+"#);
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+            if let Some(stub) = &card.stub { cmd.env("WAYLAND_DISPLAY", &stub.path); }
+            let png = tmp.join("frame.png");
+            let output = cmd.args(["--snapshot", &format!("bench-launch-romm:{}", view.to_lowercase())])
+                .arg(&png).env("POCKETUI_MOCK", "1").env("POCKETUI_DATA", &data)
+                .env("POCKETUI_SNAPSHOT_SIZE", "1280x720").env("POCKETUI_LANG", "en")
+                .env("POCKETUI_VISIBLE_TEXT", tmp.join("words"))
+                .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
+                .env("PATH", format!("{}:{}", tmp.display(), std::env::var("PATH").unwrap()))
+                .output().unwrap();
+            let log = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && png.exists(), "{view}: {log} {}", String::from_utf8_lossy(&output.stderr));
+            let before = pocket_ui::image::load_png(&tmp.join("frame.png.before")).unwrap();
+            let after = pocket_ui::image::load_png(&png).unwrap();
+            // Count horizontal scanlines with both the bright filled half and the dark unfilled half.
+            let bar = |px: &[u32]| px.chunks_exact(1280).skip(450).filter(|row| {
+                row[500..630].iter().all(|p| p & 0xff > 140) && row[650..780].iter().all(|p| p & 0xffffff == 0x3a3a3a)
+            }).count();
+            let words = std::fs::read_to_string(tmp.join("words")).unwrap();
+            let result = log.lines().find(|l| l.starts_with("romm-stop ")).unwrap();
+            let (off, on) = (bar(&before.px), bar(&after.px));
+            println!("{result} bar rows {off} -> {on}");
+            if on < off + 8 || !words.contains("Getting the game from RomM, once") || !words.contains("MB") || !words.contains("50%") || !words.contains("Stop")
+                || !result.contains(&format!("{view} -> {view} stopped=true pending=false running=false notice=false")) {
+                bad.push(format!("{view}: {result}, bar rows {off} -> {on}, text: {words}"));
+            }
+            assert!(!tmp.join("gb/Homebrew Racer.gb").exists());
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
     /// A RomM game on the shelf (paired, its list read) whose file isn't on the card: `curl` is a stand-in that serves it, or
     /// that finds no server (`reachable`).
     fn romm_card(name: &str, reachable: bool) -> Driver {
@@ -2649,10 +2757,10 @@ exit 0
         let on_tobu = record_until(&mut d, |r| r.selected().iter().any(|s| s.contains("Tobu Tobu Girl")));
         assert!(on_tobu.is_some(), "shelf navigation responds after mid-download drop");
         d.send("x");
-        d.sees("Save slots");
+        d.sees("Game details");
         assert!(status_of(&d).contains("place=card"), "game card opened: {}", status_of(&d));
         d.send("b");
-        d.wait_frame(|f| f.contains("Homebrew Racer") && !f.contains("Save slots"));
+        d.wait_frame(|f| f.contains("Homebrew Racer") && !f.contains("Game details"));
         d.send("up");
         let on_racer = record_until(&mut d, |r| r.selected().iter().any(|s| s.contains("Homebrew Racer")));
         assert!(on_racer.is_some(), "shelf returns focus to the RomM game");
@@ -2722,6 +2830,30 @@ exit 0
         d.send("b");
         d.wait(|d| std::fs::read_to_string(d.card.tmp.join("ui.status")).unwrap_or_default().contains("place=shelf:Home"));
         shelf
+    }
+
+    #[test]
+    fn b_during_a_romm_search_download_keeps_the_result_selected_and_responsive() {
+        let mut d = romm_downloaded_only("romm-search-cancel", true);
+        let curl = d.card.tmp.join("bin/curl");
+        let normal = std::fs::read(&curl).unwrap();
+        executable(&curl, "#!/bin/sh\ncat >/dev/null\nexec sleep 12\n");
+        open_search(&mut d);
+        d.send("start\na");
+        d.sees("1 game");
+        d.send("select");
+        d.sees("2 games");
+        d.send("down\na");
+        d.sees("Getting the game from RomM, once");
+        d.send("b");
+        d.wait_frame(|f| f.contains("2 games") && !f.contains("Getting the game from RomM"));
+        assert!(!d.card.tmp.join("run-game.started").exists());
+        assert!(!d.card.tmp.join("gb/Tobu Tobu Racer.gb").exists());
+        // A second A acts on the same search result without having to dismiss a dialog.
+        std::fs::write(&curl, normal).unwrap();
+        d.send("a");
+        d.wait(|d| d.card.tmp.join("run-game.started").exists());
+        assert_eq!(std::fs::read(d.card.tmp.join("gb/Tobu Tobu Racer.gb")).unwrap(), b"RACER-ROM");
     }
 
     /// Show games: Downloaded. Search finds the card's games, and SELECT ("All RomM") finds the RomM game that isn't
@@ -2840,6 +2972,7 @@ case "$req" in
 *'/api/saves/9/content'*) printf 'OTHER-SAVE' > "$out"; printf 200 ;;
 *'form = '*) printf '{"id": 10}\n200' ;;
 *'/api/saves?rom_id=7'*) printf '[{"id":9,"rom_id":7,"file_size_bytes":10,"updated_at":"2026-11-01T10:00:00+00:00","content_hash":"8d667fc364abc722d62665a2ca7883f3","slot":"autosave","origin_device_id":"dev-b"}]\n200' ;;
+*'/api/roms/7'*) printf '{"id":7,"fs_name":"Homebrew Racer.gb"}\n200' ;;
 *'/api/devices/dev-b'*) printf '{"name":"pocket-ui (TrimUI Brick)"}\n200' ;;
 *) printf '{}\n404' ;;
 esac
@@ -2898,6 +3031,8 @@ printf '%s
 ' "$req" >> "$0.requests"
 case "$req" in
 *'/api/roms/7/content'*) printf 'RACER-ROM' >> "$out"; printf 200 ;;
+*'/api/roms/7'*) printf '{"id":7,"fs_name":"Homebrew Racer.gb"}
+200' ;;
 *'/api/saves/9/content'*) printf 'OTHER-SAVE' > "$out"; printf 200 ;;
 *'form = '*) printf '{"id": 10}
 200' ;;
@@ -3234,7 +3369,7 @@ raise SystemExit(1)
         });
         d.sees("Welcome to your Pocket");
         d.send("y");
-        d.sees("Kids Mode is set up after your games");
+        d.sees("Kids Mode is set up right after your games");
         // Wi-Fi, and the time zone when it is asked: their rows go on.
         d.first_start_to_games("Add your games");
         d.sees("Kids Mode needs a few games first");
@@ -3261,7 +3396,7 @@ raise SystemExit(1)
         let mut d = Driver::start("kids-first-games", false, |_, _| {});
         d.sees("Welcome to your Pocket");
         d.send("y");
-        d.sees("Kids Mode is set up after your games");
+        d.sees("Kids Mode is set up right after your games");
         d.first_start_to_games("Your games");
         d.sees("Kids Mode is next");
         d.send("a");
@@ -3288,7 +3423,7 @@ raise SystemExit(1)
         let mut d = Driver::start("kids-first-games-2", false, |_, _| {});
         d.sees("Welcome to your Pocket");
         d.send("y");
-        d.sees("Kids Mode is set up after your games");
+        d.sees("Kids Mode is set up right after your games");
         d.first_start_to_games("Your games");
         d.sees("Kids Mode is next");
         d.send("a");
@@ -3409,7 +3544,7 @@ raise SystemExit(1)
                         .is_some_and(|(_, g)| g["case"]["completed"].as_bool().unwrap_or(false)) == on
                 })
             });
-            ui.send("b\nb\ndown");
+            ui.send("b\nb\nb\ndown");
             ui.sees("Details");
             let after = spine_pixels(&mut ui);
             if on {
@@ -3433,7 +3568,7 @@ raise SystemExit(1)
         ui.send("a");
         ui.sees("Details");
         ui.sticker_sheet();
-        ui.send("a\nb\nb");
+        ui.send("a\nb\nb\nb");
         // The shelf is back with the error still on it. While the notice is up it owns A and B, so the game's bar (Y Star,
         // A Play) gives way (0.8.2: "Press A to close." stood over "A Play"); B closes the notice and the bar is back.
         let mut text = String::new();
@@ -3506,7 +3641,7 @@ raise SystemExit(1)
         ui.send("a");
         ui.sees("Details");
         ui.sticker_sheet();
-        ui.send("a\nb\nb");
+        ui.send("a\nb\nb\nb");
         ui.sees("Could not save: is the SD card full?");
         // HOME: the quick settings over the notice. Up wraps to Power…, A opens the power menu.
         ui.send("home");
@@ -4282,7 +4417,7 @@ sleep 30
         assert!(!ui.card.tmp.join("run-game.quit").exists(), "the running game was not stopped: {log}");
     }
 
-    /// The whole way of "This game": card (X), START, change the frame, B, play, and the file the game starts with says the
+    /// The whole way of "Game options": card (X), START, change the frame, B, play, and the file the game starts with says the
     /// same: pocket-core reads it with `GameSettings::load`, as the pause menu does (one source of truth).
     #[test]
     fn this_game_changes_the_frame_from_the_card_and_the_game_starts_with_it() {
@@ -4290,15 +4425,15 @@ sleep 30
         ui.sees("Game Boy");
         // Into the system's list, X for the card, START for the page: two presses from the list.
         ui.send("a\nx");
-        // The card or the 3D case; START opens This game from both (the case's bar shows SELECT first).
+        // The card or the 3D case; START opens Game options from both.
         ui.wait_frame(|f| f.contains("START") || f.contains("Turn over"));
         ui.send("start");
-        let page = ui.sees("This game · Game Boy");
+        let page = ui.sees("Game options · Game Boy");
         for row in ["Picture", "Controls", "Speed & shortcuts", "Runs on"] {
             assert!(page.contains(row), "{row} is missing: {page}");
         }
-        // Enter Picture (first row), then Scaling, Look, Frame: one to the right is Auto.
-        ui.send("a");
+        // Enter Picture (second row), then Scaling, Look, Frame: one to the right is Auto.
+        ui.send("down\na");
         let pic = ui.sees("Picture · Game Boy");
         for row in ["Screen scaling", "Look", "Screen frame"] {
             assert!(pic.contains(row), "{row} is missing: {pic}");
@@ -4314,10 +4449,10 @@ sleep 30
         let loaded = pocket_ui::options::GameSettings::load(&data, "gb", &rom);
         assert_eq!(loaded.effective()["frame"], "auto");
         assert_eq!(loaded.level, pocket_ui::options::Level::Game);
-        // Back to This game, then back to the card, play: the game starts, and the page still says the same afterwards.
+        // Back to Game options, then back to the card, play: the game starts, and the page still says the same afterwards.
         ui.send("b\nb");
-        ui.sees("Tobu Tobu Girl");
-        ui.send("a");
+        ui.sees("3D Box");
+        ui.send("a\na");
         ui.wait(|d| matches!(std::fs::read_to_string(d.card.tmp.join("run-game.started")).as_deref(), Ok("started\n")));
         ui.send("home");
         ui.sees("Quit");
@@ -4328,8 +4463,8 @@ sleep 30
         ui.wait_frame(|f| f.contains("START") || f.contains("Turn over"));
         ui.send("start");
         let overview = ui.sees("This game has its own settings.");
-        assert!(overview.contains("Use the console's settings"), "{overview}");
-        ui.send("a\ndown\ndown");
+        assert!(overview.contains("Reset game options"), "{overview}");
+        ui.send("down\na\ndown\ndown");
         let again = ui.sees("\u{2039}\nAuto\n\u{203a}");
         assert!(again.contains("Picture · Game Boy"), "{again}");
     }
@@ -4341,9 +4476,9 @@ sleep 30
         let mut ui = Driver::new("frame-names", true);
         ui.sees("Game Boy");
         ui.send("a\nx");
-        // The card or the 3D case; START opens This game from both (the case's bar shows SELECT first).
+        // The card or the 3D case; START opens Game options from both.
         ui.wait_frame(|f| f.contains("START") || f.contains("Turn over"));
-        ui.send("start\na\ndown\ndown");
+        ui.send("start\ndown\na\ndown\ndown");
         // Game Boy: none, then Auto, Console (with its Game Boy model), Ambient, the three Game Boys, then the
         // TVs; no GBA, DS or PSP between.
         for (name, row) in [("Auto", None), ("Console", Some("Game Boy model")), ("Ambient", None), ("DMG", Some("DMG colour")), ("GB Pocket", Some("GB Pocket finish")), ("GBC", Some("GBC colour")), ("CRT", Some("TV cabinet"))] {
@@ -4385,13 +4520,13 @@ sleep 30
         let mut ui = Driver::new("controller-hotplug", true);
         ui.send("tconnect 11 builtin Pocket\ntconnect 12 bt:freeze-proof Pro Controller\nstart");
         controller_sees(&mut ui, "Layout"); // START: Look's rows
-        ui.send("l1\nl1\nl1\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\na"); // System › Advanced
-        controller_sees(&mut ui, "Screen colour");
-        ui.send("down\na"); // Controller setup (row 1 in Advanced)
+        ui.send("r1\nr1"); // Look -> Screen & sound -> Controls
+        controller_sees(&mut ui, "Buttons");
+        ui.send("down\na"); // Controller setup (row 1 in Controls)
         controller_sees(&mut ui, "Choose a controller");
         ui.send("right"); // external pad, header selected
         controller_sees(&mut ui, "Pro Controller");
-        ui.send("down\na"); // capture the bottom button
+        ui.send("down\ndown\na"); // skip external Pause menu row, capture the bottom button
         controller_sees(&mut ui, "HOME on any pad cancels");
         ui
     }
@@ -4509,9 +4644,9 @@ sleep 30
         let mut ui = Driver::new("test-buttons", true);
         ui.send("start");
         ui.sees("Layout");
-        // System (L1 x3 from Look) → Advanced (9 Downs, A) → Test buttons (row 2 in Advanced).
-        ui.send("l1\nl1\nl1\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\ndown\na");
-        ui.sees("Screen colour");
+        // Controls (R1 x2 from Look) → Test buttons (row 2 in Controls).
+        ui.send("r1\nr1");
+        ui.sees("Buttons");
         ui.send("down\ndown\na");
         // The keys sent so far came from no controller (the command FIFO): the Pocket's own buttons stand for them.
         ui.sees("Player 1 · Built-in");
@@ -5307,6 +5442,8 @@ raise SystemExit(1)
         ui.wait(|d| picks(d) > before);
         assert_eq!(launches(&ui), 0, "{}", ui.log());
         ui.send("a");
+        ui.sees("Play");
+        ui.send("a");
         ui.wait(|d| d.card.tmp.join("run-game.started").exists());
     }
 
@@ -5343,7 +5480,7 @@ raise SystemExit(1)
         ui.sees("Layout");
         ui.send("r1\nr1\nr1\nr1"); // Games
         ui.sees("Add games");
-        ui.send("down\ndown\na");
+        ui.send("down\ndown\ndown\ndown\na");
         let groups = ui.sees("Same game twice");
         assert!(groups.contains("BIOS files") && groups.contains("games ready"), "{groups}");
         ui.send("down\na");
@@ -5381,7 +5518,7 @@ raise SystemExit(1)
         ui.sees("Layout");
         ui.send("r1\nr1\nr1\nr1"); // Games
         ui.sees("Add games");
-        ui.send("down\ndown\na");
+        ui.send("down\ndown\ndown\ndown\na");
         ui.sees("Wrong folder or file type");
         // This card has missing Sega CD BIOS first, then the stray-folder group.
         ui.send("down\na");
@@ -5476,7 +5613,7 @@ raise SystemExit(1)
         // 1. A real 0-byte cart (`Broken.p8`, first alphabetically) is still marked broken on its card and blocked on launch.
         ui.send("x");
         let broken_card = ui.sees("File is empty (0 bytes)");
-        assert!(broken_card.contains("Problem"), "{broken_card}");
+        assert!(broken_card.contains("Recopy the ROM") && !broken_card.contains("Game details"), "{broken_card}");
         ui.send("b");
         ui.wait_frame(|f| f.contains("Broken") && f.contains("Details"));
         ui.send("a");
@@ -5552,9 +5689,9 @@ raise SystemExit(1)
             cmd.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
         });
         let home = ui.sees("No games yet");
-        // Offline with a Wi-Fi chip, the one button leads to Wi-Fi first (new-player walk 2026-11-02); the pack waits on Home.
-        assert!(home.contains("Connect to Wi-Fi") && !home.contains("Get the starter pack") && home.contains("Settings › Games › Add games (phone, file sharing)"), "{home}");
-        // The pack's own page, from Settings → Games → Extras → Starter pack, still says when the Pocket is offline.
+        // Offline with a Wi-Fi chip, the one button leads to Wi-Fi first; Add games sits right beside it on Home.
+        assert!(home.contains("Connect to Wi-Fi") && !home.contains("Get the starter pack") && home.contains("Add games") && home.contains("phone or computer"), "{home}");
+        // The pack's own page, from Settings → Games → Box art & downloads → Starter pack, still says when the Pocket is offline.
 
         // Hold the real starter-scan at its config read. The headless driver has completed startup and skips the
         // device startup jobs, so opening this FIFO belongs to that scan. This forces the slow-worker interleaving
@@ -5564,7 +5701,7 @@ raise SystemExit(1)
         std::fs::remove_file(&config).unwrap();
         let fifo = std::ffi::CString::new(config.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        ui.send("start\nr1\nr1\nr1\nr1\ndown\na\ndown\ndown\ndown\na");
+        ui.send("start\nr1\nr1\nr1\nr1\ndown\ndown\ndown\na\ndown\ndown\ndown\na");
         let loading = ui.sees("Looking at your games folder…");
         assert!(loading.contains("Starter pack"), "the header alone is visible before Confirm is accepted: {loading}");
         let mut fd = -1;
@@ -5694,14 +5831,10 @@ raise SystemExit(1)
         }
         ui.sees("Game Boy");
         let rom = ui.card.tmp.join("gb/Tobu Tobu Girl (World).gb");
-        // The game's card (X), turned over (right), its second page (SELECT).
-        ui.send("a\nx\nright\nselect");
-        ui.sees("Stickers");
-        // The last two rows: Delete from the card, then Hide from the shelf. Down stops on the last; Up is Delete.
-        ui.send(&"down\n".repeat(10));
+        ui.send("a\nx\nup\na");
         ui.sees("Delete from the card");
         ui.sees("Hide from the shelf");
-        ui.send("up\na");
+        ui.send("up\nup\na");
         ui.sees("Delete Tobu Tobu Girl?");
         // The heading appears before the asynchronous file scan enables Delete: wait for its visible result.
         let sheet = ui.sees("Frees 1 KB: 1 file.");
@@ -5799,6 +5932,72 @@ raise SystemExit(1)
         assert!(ui.log().contains("library: read again (games recognised)"), "{}", ui.log());
     }
 
+    fn focus_artwork(ui: &mut Driver) {
+        ui.send("down\nright\na");
+        ui.sees("Artwork & match");
+        assert_eq!(focused_in(&nav_record(ui)).as_deref(), Some("Artwork & match"));
+        ui.send("a");
+        ui.sees("Look up artwork again");
+    }
+
+    #[test]
+    fn game_options_patch_returns_to_the_same_game_and_saves_the_edition() {
+        let mut ui = Driver::start("card-patch", true, |tmp, cmd| {
+            cmd.env("POCKETUI_HOST_BIN", "/bin/true");
+            std::fs::write(tmp.join("gb/Tobu Tobu Girl (World).ips"), b"PATCHEOF").unwrap();
+        });
+        ui.sees("Game Boy");
+        ui.send("a\nx\nstart");
+        ui.sees("ROM patch");
+        ui.send("up\na");
+        ui.sees("Original (unpatched)");
+        ui.send("b");
+        ui.sees("Game options · Game Boy");
+        ui.send("a\nup\na");
+        let rom = ui.card.tmp.join("gb/Tobu Tobu Girl (World).gb");
+        let dir = ui.card.tmp.join("data");
+        ui.wait(|_| pocket_ui::softpatch::selected_choice(&dir, &rom).as_deref() == Some("none"));
+        ui.send("b\nstart");
+        let page = ui.sees("Original (unpatched)");
+        assert!(page.contains("ROM patch") && page.contains("Runs on"), "{page}");
+    }
+
+    #[test]
+    fn refresh_artwork_is_a_card_action_on_both_platforms() {
+        for android in [false, true] {
+            let mut ui = Driver::start("card-artwork", true, |tmp, cmd| {
+                cmd.env("POCKETUI_NAV_PROBE", tmp.join("nav.txt"));
+                if android { cmd.env("POCKETUI_ANDROID_PROFILE", "1"); }
+                std::fs::write(tmp.join("data/curator.json"), r#"{"lens":false}"#).unwrap();
+            });
+            ui.sees("Game Boy");
+            ui.send("a");
+            ui.sees("Tobu Tobu Girl");
+            ui.send("x");
+            ui.sees("3D Box");
+            ui.send("y");
+            let status = ui.sees("Status and rating");
+            assert!(status.contains("My rating") && !status.contains("Wrong game?") && !status.contains("Look up artwork again"), "{status}");
+            ui.send("b\na\ndown\ndown\na");
+            ui.sees("Game options · Game Boy");
+            ui.send("b");
+            assert_eq!(focused_in(&nav_record(&mut ui)).as_deref(), Some("Game options"));
+            ui.send("b");
+            focus_artwork(&mut ui);
+            ui.send("down\na");
+            ui.sees("None of these");
+            ui.send("b");
+            assert_eq!(focused_in(&nav_record(&mut ui)).as_deref(), Some("Wrong game? Choose another"));
+            if android {
+                ui.send("down");
+                assert_eq!(focused_in(&nav_record(&mut ui)).as_deref(), Some("Choose cover…"));
+                ui.send("up");
+            }
+            ui.send("up\na");
+            ui.sees("Connect to Wi-Fi first to look up pictures.");
+        }
+    }
+
     #[test]
     fn manual_cartridge_lookup_changes_and_removes_the_actual_shelf_title() {
         manual_cartridge_lookup("0");
@@ -5828,7 +6027,14 @@ raise SystemExit(1)
         ui.sees("Game Boy");
         // Extras paints the actual cached IP state on every frame. Wait for online readiness before using a
         // network-dependent card action; curl is a child-local failing stub, so no request leaves the fixture.
-        ui.send("start\nr1\nr1\nr1\nr1\ndown\na");
+        ui.send("start\nr1\nr1\nr1\nr1");
+        ui.sees("Shelf space");
+        for _ in 0..10 {
+            if focused_in(&nav_record(&mut ui)).as_deref() == Some("Box art & downloads") { break; }
+            ui.send("down");
+        }
+        assert_eq!(focused_in(&nav_record(&mut ui)).as_deref(), Some("Box art & downloads"));
+        ui.send("a");
         let extras = ui.sees("Download");
         assert!(extras.contains("Box art & downloads") && extras.contains("Box art"), "online Box art & downloads is ready: {extras}");
         ui.send("b\nb");
@@ -5850,11 +6056,8 @@ raise SystemExit(1)
         let lookup = |ui: &mut Driver, prior_results: usize, expected: Option<&str>| {
             let applied_before = ui.log().matches("library: the list read again is on the shelf").count();
             ui.send("x");
-            // The card's hint bar shows four hints: Y Status stays, SELECT Details is left out (`kit::top_hints`).
-            ui.sees("Status");
-            ui.send("y");
-            ui.sees("Wrong pictures? Look up again");
-            ui.send(&"down\n".repeat(8));
+            ui.sees("3D Box");
+            focus_artwork(ui);
             ui.send("a");
             ui.wait(|d| d.log().lines().filter(|l| l.starts_with("look up again:") && l.contains(" -> ")).count() > prior_results);
             let path = ui.card.tmp.join("identified-games/Supar Mario Land 2.gb");
@@ -5868,7 +6071,7 @@ raise SystemExit(1)
             });
             ui.send("b");
             // A card holds a library swap off. Wait for that pending list to
-            // reach the shelf before opening the next status picker.
+            // reach the shelf before opening the next card.
             ui.wait(|d| d.log().matches("library: the list read again is on the shelf").count() > applied_before);
         };
         lookup(&mut ui, 0, Some("Tetris (World)"));
@@ -5881,8 +6084,6 @@ raise SystemExit(1)
         assert!(!removed.contains("Tetris") && removed.contains("Unknown Homebrew"), "removed lookup name restores the file-name fallback: {removed}");
     }
 
-    /// The Minimal look: X on a game opens its info page (everything on one screen, `game_info`), B goes back to the
-    /// shelf; SELECT shows the card's full page and back.
     #[test]
     fn a_card_opened_before_the_catalog_can_open_connections_when_its_built_event_arrives() {
         let mut ui = Driver::start("connections-before-catalog", true, |tmp, _| {
@@ -5913,7 +6114,7 @@ raise SystemExit(1)
         });
         let catalog_read = unsafe { std::fs::File::from_raw_fd(fd) };
         ui.sees("Game Boy");
-        ui.send("a\nx");
+        ui.send("a\nx\ndown\na\na");
         let initial = ui.sees("No description yet");
         assert!(initial.contains("Pocket Review Racer 2"), "{initial}");
         ui.send("down");
@@ -5936,39 +6137,43 @@ raise SystemExit(1)
         ui.sees("Game Boy");
         ui.send("a");
         ui.sees("Tobu Tobu Girl");
-        ui.send("x");
+        ui.send("x\ndown\na\na");
         let page = ui.sees("None. Press Y");
         assert!(page.contains("Tobu Tobu Girl") && page.contains("Status") && page.contains("No description yet."), "{page}");
         // And why: a homebrew game has no article, which is not the same as having no Wi-Fi yet.
         assert!(page.contains("No Wikipedia article for this game"), "{page}");
         assert!(!page.contains("Turn over"), "the info page, not the box: {page}");
         ui.send("select");
-        ui.sees("Stickers");
+        ui.sees("3D Box");
+        ui.send("a\ndown\na");
+        ui.sees("Artwork & match");
         ui.send(&"down\n".repeat(10));
         ui.sees("Hide from the shelf");
-        ui.send("select");
-        ui.sees("None. Press Y");
+        ui.send("b");
+        ui.sees("About the game");
+        ui.send("b");
+        ui.sees("3D Box");
         ui.send("b");
         let mut shelf = String::new();
         ui.wait(|d| {
             shelf = d.frame();
-            shelf.contains("Tobu Tobu Girl") && !shelf.contains("None. Press Y")
+            shelf.contains("Tobu Tobu Girl") && !shelf.contains("3D Box")
         });
     }
 
-    /// The Shelf look, a cartridge game (0.1.4: the shelf shows its box): X opens the box with the cartridge out of it,
+    /// The Shelf look, a cartridge game (0.1.4: the shelf shows its box): SELECT opens the box from Details,
     /// LEFT turns it to the back and back again, B closes it, A starts the game from the shelf.
     #[test]
-    fn x_opens_a_cartridge_games_box_left_turns_it_b_closes_a_starts() {
+    fn select_opens_a_cartridge_games_box_left_turns_it_b_closes_a_starts() {
         let mut ui = Driver::start("box-journey", true, |tmp, _| {
             std::fs::write(tmp.join("data/settings.json"), r#"{"onboarded":true,"seen_version":"9.9.9","motion":"off","theme":"shelf"}"#).unwrap();
         });
         ui.sees("Game Boy");
         ui.send("a");
         ui.sees("Tobu Tobu Girl");
-        ui.send("x");
-        // The box's bar names START This game (02.12.2026: Turn over gave way to it; Left still turns the box).
-        let front = ui.sees("This game");
+        ui.send("x\nselect");
+        let front = ui.sees("Game options");
+        assert!(front.contains("Turn over"), "{front}");
         assert!(front.contains("Tobu Tobu Girl"), "the box's front with the title: {front}");
         ui.send("left");
         let back = ui.sees("No description yet.");
@@ -5976,19 +6181,19 @@ raise SystemExit(1)
         ui.send("left");
         ui.wait(|d| !d.frame().contains("No description yet."));
         ui.send("b");
+        ui.sees("3D Box");
+        ui.send("b");
         ui.wait(|d| {
             let f = d.frame();
-            f.contains("Tobu Tobu Girl") && !f.contains("This game")
+            f.contains("Tobu Tobu Girl") && !f.contains("Game options")
         });
         ui.send("a");
         ui.wait(|d| matches!(std::fs::read_to_string(d.card.tmp.join("run-game.started")).as_deref(), Ok("started\n")));
     }
 
-    /// RG Rotate 05.12.2026: SELECT turned the game's box to its card page, and B there went to the shelf, past the box.
-    /// B goes back one step: the page to the box (Shelf) or to the info page (Split), then the shelf. A card that opens on
-    /// its page (chosen with SELECT before) has no box before it: B is the shelf at once.
+    /// Old settings must never change where X lands, even after inspecting a box.
     #[test]
-    fn b_on_the_card_page_goes_back_to_the_box_or_info_page_first() {
+    fn game_details_always_precede_the_box() {
         let place = |d: &Driver| status_of(d).split('\t').find_map(|f| f.strip_prefix("place=").map(str::to_string)).unwrap_or_default();
         for (look, details_page) in [("shelf", false), ("split", false), ("shelf", true)] {
             let mut ui = Driver::start(&format!("card-b-{look}-{details_page}"), true, |tmp, _| {
@@ -6002,54 +6207,18 @@ raise SystemExit(1)
             ui.send("a");
             ui.sees("Tobu Tobu Girl");
             ui.send("x");
-            let what = format!("{look}, details page {details_page}");
-            if details_page {
-                // Opened on the page: B is the shelf.
-                ui.sees("Stickers");
+            for _ in 0..2 {
+                let page = ui.sees("3D Box");
+                assert!(page.contains("Saves") && page.contains("Play & options"), "{look}: {page}");
+                ui.send("select");
+                ui.wait(|d| place(d) == "box" && d.frame().contains("Turn over"));
                 ui.send("b");
-                ui.wait(|d| !matches!(place(d).as_str(), "box" | "card") && !d.frame().contains("Stickers"));
-                continue;
-            }
-            if look == "shelf" {
-                ui.wait(|d| place(d) == "box");
-            } else {
-                ui.sees("None. Press Y");
-            }
-            ui.send("select");
-            let page = ui.sees("Stickers");
-            assert!(page.lines().any(|l| l == "Back"), "{what}: the page's bar says B Back: {page}");
-            if look == "shelf" {
-                // SELECT made the page the remembered view, on the card.
-                ui.wait(|d| {
-                    let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.card.tmp.join("data/settings.json")).unwrap_or_else(|_| "{}".into())).unwrap_or_default();
-                    s.get("details_page").and_then(|v| v.as_bool()) == Some(true)
-                });
-            }
-            ui.send("b");
-            if look == "shelf" {
-                ui.wait(|d| place(d) == "box");
-            } else {
-                // The info page again: its bar names SELECT Details, the page's rows are gone.
-                ui.wait(|d| place(d) == "card" && {
-                    let f = d.frame();
-                    f.contains("Details") && !f.contains("Stickers")
-                });
-            }
-            ui.send("b");
-            ui.wait(|d| !matches!(place(d).as_str(), "box" | "card"));
-            ui.sees("Tobu Tobu Girl");
-            if look == "shelf" {
-                // B back to the box made it the view the card opens on again, as SELECT Box does (SELECT to the page
-                // had made the page the remembered one): kept on the card for the next start, and the next card opens on
-                // the box.
-                ui.wait(|d| {
-                    let s: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.card.tmp.join("data/settings.json")).unwrap_or_else(|_| "{}".into())).unwrap_or_default();
-                    // Written only while true (`Settings::details_page`): gone again means the box.
-                    s.get("details_page").and_then(|v| v.as_bool()) != Some(true)
-                });
+                ui.wait(|d| place(d) == "card" && d.frame().contains("3D Box"));
+                ui.send("b");
+                ui.wait(|d| !matches!(place(d).as_str(), "box" | "card") && !d.frame().contains("3D Box"));
                 ui.send("x");
-                ui.wait(|d| place(d) == "box" && !d.frame().contains("Stickers"));
             }
+            ui.sees("3D Box");
         }
     }
 
@@ -6945,13 +7114,17 @@ raise SystemExit(1)
         d.wait(|d| !d.frame().contains("Recent games"));
         // A game's card (X on the first recent game), and its status picker (Y).
         d.send("x");
-        d.sees("None. Press Y");
+        d.sees("3D Box");
+        d.send("select");
+        d.sees("Turn over");
+        d.send("b");
+        d.sees("3D Box");
         d.send("y");
         d.wait(|d| d.frame().contains("Playing now"));
         moved(&mut d, "card:Status", "down");
         d.send("b");
         d.send("b");
-        d.wait(|d| !d.frame().contains("None. Press Y"));
+        d.wait(|d| !d.frame().contains("3D Box"));
         // A system's console page (X on Game Boy, below the recent games).
         let (at, _) = feedback_of(&mut d, "down\ndown");
         assert!(at.starts_with("shelf:"), "{at}");
@@ -7054,7 +7227,7 @@ raise SystemExit(1)
         assert!(!ui.card.tmp.join("run-game.started").exists());
     }
 
-    /// Settings → System → Advanced → Shelf space (`app_crate`), as a player does it: switched on (10 places, the games played last),
+    /// Settings → Games → Shelf space (`app_crate`), as a player does it: switched on (10 places, the games played last),
     /// a game taken out of the crate for one on the shelf, switched off again; then every game is back on the shelf
     /// and Home has no crate. Fourteen Game Boy games and the Sega CD one: five in the crate.
     #[test]
@@ -7068,30 +7241,12 @@ raise SystemExit(1)
         });
         let data = d.card.tmp.join("data");
         let space = |d: &Driver| std::fs::read_to_string(d.card.tmp.join("data/shelf_space.json")).unwrap_or_default();
-        // Settings → System → Advanced → Shelf space (the end of its line: the line wraps).
+        // Settings → Games → Shelf space (row 0 of Games, right at the start of game management).
         let to_the_row = |d: &mut Driver| {
             d.send("start");
             d.sees("Layout");
-            d.send("l1\nl1\nl1");
-            d.sees("Updates");
-            let mut found = false;
-            for _ in 0..12 {
-                if d.frame().contains("Overlays, hardware tools") {
-                    found = true;
-                    break;
-                }
-                d.send("down");
-            }
-            assert!(found, "Advanced is not in System: {}", d.frame());
-            d.send("a");
-            d.sees("Screen colour");
-            for _ in 0..20 {
-                if d.frame().contains("Against the backlog.") {
-                    return;
-                }
-                d.send("down");
-            }
-            panic!("Shelf space is not in System › Advanced: {}", d.frame());
+            d.send("r1\nr1\nr1\nr1");
+            d.sees("Against the backlog.");
         };
         // Home's entries one by one from the first: the one whose words contain `want`, or None.
         let find_on_home = |d: &mut Driver, want: &str| -> Option<String> {
@@ -7114,8 +7269,8 @@ raise SystemExit(1)
         assert!(ask.contains("The games I played last") && ask.contains("My favourites") && ask.contains("Cancel"), "{ask}");
         d.send("a");
         d.wait(|d| space(d).contains(r#""limit":10"#));
-        // Home: the crate, saying what is in it (B once returns to System, B again returns to Home).
-        d.send("b\nb");
+        // Home: the crate, saying what is in it (B once returns directly from Games to Home).
+        d.send("b");
         d.sees("Game Boy");
         assert!(find_on_home(&mut d, "5 games in the crate, the shelf is full").is_some(), "Home's Crate row: {}", d.frame());
         // Into the crate; A on its first game: the shelf is full, so the shelf's game played longest ago makes room.
@@ -7136,7 +7291,7 @@ raise SystemExit(1)
         to_the_row(&mut d);
         d.send("left");
         d.wait(|d| space(d).contains(r#""limit":null"#));
-        d.send("b\nb");
+        d.send("b");
         d.wait_frame(|f| f.contains("Quick settings"));
         assert!(find_on_home(&mut d, "in the crate").is_none(), "Off: no crate on Home");
         find_on_home(&mut d, "Your games").expect("Game Boy on Home");
@@ -7210,7 +7365,7 @@ raise SystemExit(1)
             let groups = status_of(ui).contains("place=settings:Groups");
             ui.send(if groups { "down\ndown\ndown\ndown\na" } else { "r1\nr1\nr1\nr1" });
             ui.sees("Add games");
-            ui.send("down\ndown\na");
+            ui.send("down\ndown\ndown\ndown\na");
             ui.wait_frame(|f| f.contains("games ready") || f.contains("No games yet") || f.contains("All good"))
         }
 

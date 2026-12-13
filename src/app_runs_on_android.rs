@@ -58,7 +58,15 @@ impl App {
     /// Runs on page names the core its start takes.
     pub(crate) fn phone_inputs(&self, sys: &System, phone: &Phone, path: Option<&Path>) -> Inputs<'static> {
         let shared = Self::phone_shared_base(&sys.name, path);
-        Inputs { pocket_core: phone.default_core_at(&sys.name, shared.as_deref()), pocket_cores: Self::phone_pocket_cores(&sys.name, phone), file_ok: true, fell_back: false, default_override: None, rocknix_first: false }
+        let pocket_core = phone.default_core_at(&sys.name, shared.as_deref()).or_else(|| play_route::optional_core(&sys.name));
+        Inputs {
+            pocket_core,
+            pocket_cores: Self::phone_pocket_cores(&sys.name, phone),
+            file_ok: true,
+            fell_back: false,
+            default_override: None,
+            rocknix_first: play_route::app_first(&sys.name, phone),
+        }
     }
 
     /// Where a game's moments decide its core (armGBA the default: `play_route::own_core_here`): mGBA's folder, the one
@@ -67,17 +75,27 @@ impl App {
         path.filter(|_| play_route::armgba_default(system)).map(|p| pocket_ui::slots::base_at(system, p))
     }
 
-    /// The cores of our own player that are a choice beside the console's own: DS's two, armGBA on the Game Boys when the
-    /// APK has it, mGBA beside it on Game Boy Advance where armGBA is the default, and GBA DS on Game Boy Advance
-    /// (`play_route::named_own_core`).
+    /// The cores of our own player that are a choice beside the console's own: DS's two, PlayStation's two when
+    /// SwanStation is bundled, armGBA on the Game Boys when the APK has it, mGBA beside it on Game Boy Advance where
+    /// armGBA is the default, GBA DS on Game Boy Advance, and optional channel cores (Azahar, Dolphin) beside
+    /// standalone apps (`play_route::named_own_core`).
     pub(crate) fn phone_pocket_cores(system: &str, phone: &Phone) -> &'static [&'static str] {
         const GBA_ALL: &[&str] = &["mgba", pocket_ui::armgba::CORE, play_route::GBA_DS_CORE];
         const GBA_ARM: &[&str] = &["mgba", pocket_ui::armgba::CORE];
         const GBA_MGBA_DS: &[&str] = &["mgba", play_route::GBA_DS_CORE];
         const GBA_ARM_DS: &[&str] = &[pocket_ui::armgba::CORE, play_route::GBA_DS_CORE];
         const GBA_DS_ONLY: &[&str] = &[play_route::GBA_DS_CORE];
+        const PSX: &[&str] = &["pcsx_rearmed", "swanstation"];
+        const AZAHAR: &[&str] = &["azahar"];
+        const DOLPHIN: &[&str] = &["dolphin"];
         if system == "nds" {
             pocket_ui::ds::CORES
+        } else if system == "psx" && phone.cores.contains("swanstation") && phone.cores.contains("pcsx_rearmed") {
+            PSX
+        } else if system == "3ds" && play_route::in_lock("azahar") {
+            AZAHAR
+        } else if matches!(system, "gamecube" | "wii") && play_route::in_lock("dolphin") {
+            DOLPHIN
         } else if system == "gba" {
             let (mgba, arm, gba_ds) = (
                 phone.cores.contains("mgba"),
@@ -106,9 +124,9 @@ impl App {
         phone.apps_for(system).iter().map(|a| EsEmulator { name: a.package.clone(), cores: Vec::new(), default_core: None }).collect()
     }
 
-    /// What the page says about the phone for this system.
-    pub(crate) fn phone_subject(phone: &Phone, system: &str) -> PhoneSubject {
-        let own = phone.own_core(system).map(|core| {
+    /// What the page says about the phone for this system (and optional game).
+    pub(crate) fn phone_subject(&self, phone: &Phone, system: &str, game: Option<&Path>) -> PhoneSubject {
+        let own = phone.own_core(system).or_else(|| play_route::optional_core(system)).map(|core| {
             let offer = phone.offer(core);
             OwnCore {
                 core: core.to_string(),
@@ -118,7 +136,14 @@ impl App {
                 channel_open: phone.channel_open && offer.is_some(),
             }
         });
-        PhoneSubject { labels: phone.apps_for(system).iter().map(|a| (a.package.clone(), a.label.clone())).collect(), own }
+        let play_on = pocket_ui::second_display::play_on_available()
+            .then(|| pocket_ui::second_display::read_play_on(&self.data_dir, system, game));
+        PhoneSubject {
+            labels: phone.apps_for(system).iter().map(|a| (a.package.clone(), a.label.clone())).collect(),
+            own,
+            app_first: play_route::app_first(system, phone),
+            play_on,
+        }
     }
 
     /// The choices of the page for this system and game in system.cfg's words (`play_route_cfg`).
@@ -135,7 +160,7 @@ impl App {
         let phone = play_route::phone()?;
         let prefs = play_route::prefs();
         let game = path.and_then(play_route::game_key).and_then(|k| prefs.plays_with_game.get(&k).cloned());
-        let system = prefs.plays_with.get(play_route::system_key(&sys.name)).cloned();
+        let system = play_route::system_choice(&prefs.plays_with, &sys.name).map(str::to_string);
         let from = if game.is_some() {
             emu_choice::From::Game
         } else if system.is_some() {
@@ -170,6 +195,15 @@ impl App {
         let Some(sys) = self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, &system)) else { return false };
         let Some((way, _)) = self.phone_way(sys, Some(path)) else { return false };
         match way {
+            // A saved own choice whose core this version can't get: no dead Download row, Runs on says the way back.
+            ref w @ Way::NeedsCore { .. } if play_route::phone().is_some_and(|p| p.unreachable_choice(w)) => {
+                self.phone_refresh();
+                self.open_emu_choice(system, Some((name, path)), Opener::Shelf);
+                self.notice = Some(Notice::new(pocket_ui::emu_choice_page::UNAVAILABLE_NOTICE.to_string()));
+                pocket_ui::ui_sound::refuse();
+                self.request_redraw();
+                true
+            }
             Way::NeedsCore { .. } => {
                 self.phone_refresh();
                 if self.open_emu_choice(system, Some((name, path)), Opener::Shelf) {

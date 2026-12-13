@@ -76,6 +76,19 @@ If a game isn't on RetroAchievements, or you launched it offline for the very fi
 - A game never launched online before can't fetch achievements offline, and plays completely normally.
 - On handhelds without Wi-Fi (RG28XX, RG35XX 2024, R36S), the page explains: "RetroAchievements needs the internet, and
   this handheld has no Wi-Fi."
+- On Android, pocket-ui has no Wi-Fi page of its own: connect in Android's settings, then sign in.
+
+## When achievements don't show
+
+The pause menu's Achievements page names the trouble and the next step:
+
+| The page says | What it means | What to do |
+|---|---|---|
+| **Can't read the game** | pocket-ui couldn't read the game's file to identify it | Check that the file is complete (copy it again), then start the game again |
+| **Can't identify this disc** | A CHD disc can't be identified yet | Use a CUE/BIN, ISO or M3U copy of the game for achievements |
+| **Sign in again** | RetroAchievements no longer accepts your login (for example after a password change) | Sign in again under Settings › Playing › RetroAchievements |
+| **Can't reach RetroAchievements** | No internet, or the service didn't answer | Check Wi-Fi (on Android: Android's own settings). Unlocks are kept and sent at the next online start |
+| **No achievements** | RetroAchievements has no set for this version of the game | Nothing to do; the game plays normally |
 
 ## On the game card and the console page
 

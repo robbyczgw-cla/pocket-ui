@@ -169,7 +169,13 @@ pub fn may_continue(system: &str, rom: &Path) -> bool {
     }
     // armGBA's moments sit apart (`armgba::state_base`): a moment there is the game's own too.
     let base = crate::slots::base_at(system, rom);
-    let bases = if crate::armgba::is_system(system) { crate::armgba::bases(system, &base) } else { vec![base] };
+    let bases = if system == "psx" {
+        vec![base.clone(), crate::frozen_phone::swanstation_state_base(&base, crate::frozen_phone::SWANSTATION_CORE)]
+    } else if crate::armgba::is_system(system) {
+        crate::armgba::bases(system, &base)
+    } else {
+        vec![base]
+    };
     // Every Continue a start would try, also one set aside after a crash (`slots::auto_candidates`, without the retry).
     bases.iter().all(|base| crate::slots::auto_candidates(&crate::slots::auto_path(base), false).iter().all(|p| !p.exists()))
 }

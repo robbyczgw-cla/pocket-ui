@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) const READ_SIZE: usize = 64 * 1024;
@@ -18,6 +18,40 @@ const GENERATION: u64 = PAUSES + 1;
 // A generation change invalidates old readers even if the pause has already ended.
 static STATE: AtomicU64 = AtomicU64::new(0);
 static UPDATES: Mutex<usize> = Mutex::new(0);
+static UNPAUSE_HOOKS: Mutex<Vec<Weak<dyn Fn() + Send + Sync>>> = Mutex::new(Vec::new());
+
+/// Keeps an unpause notification callback registered until dropped.
+pub struct UnpauseHook {
+    _keep: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// Registers a callback invoked whenever background I/O transitions from paused to unpaused.
+/// Workers hold the returned guard so they can park on a `Condvar` without periodic polling.
+pub fn on_unpause(wake: impl Fn() + Send + Sync + 'static) -> UnpauseHook {
+    let keep: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+    let mut hooks = UNPAUSE_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+    hooks.retain(|w| w.strong_count() > 0);
+    hooks.push(Arc::downgrade(&keep));
+    UnpauseHook { _keep: keep }
+}
+
+fn notify_unpaused() {
+    let live: Vec<Arc<dyn Fn() + Send + Sync>> = {
+        let mut hooks = UNPAUSE_HOOKS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut live = Vec::with_capacity(hooks.len());
+        hooks.retain(|w| match w.upgrade() {
+            Some(f) => {
+                live.push(f);
+                true
+            }
+            None => false,
+        });
+        live
+    };
+    for wake in live {
+        wake();
+    }
+}
 thread_local! {
     static JOB: Cell<Option<u64>> = const { Cell::new(None) };
     /// Update pauses taken on this thread ([`pauses_taken_here`]).
@@ -25,9 +59,15 @@ thread_local! {
 }
 
 fn set_pause(reason: u64, on: bool) {
-    let _ = STATE.fetch_update(Ordering::AcqRel, Ordering::Acquire, |at| {
+    let changed = STATE.fetch_update(Ordering::AcqRel, Ordering::Acquire, |at| {
         ((at & reason != 0) != on).then(|| at.wrapping_add(GENERATION) ^ reason)
     });
+    if let Ok(prev) = changed {
+        let next = prev.wrapping_add(GENERATION) ^ reason;
+        if prev & PAUSES != 0 && next & PAUSES == 0 {
+            notify_unpaused();
+        }
+    }
 }
 
 pub(crate) fn set_game_on(on: bool) {
@@ -129,6 +169,10 @@ impl<R, F: Fn() -> bool> Reader<R, F> {
         Self { inner, stop }
     }
 
+    pub(crate) fn into_inner(self) -> R {
+        self.inner
+    }
+
     fn check(&self) -> io::Result<()> {
         check()?;
         if (self.stop)() { Err(stop_error()) } else { Ok(()) }
@@ -169,6 +213,55 @@ pub(crate) fn open_until<F: Fn() -> bool>(path: impl AsRef<Path>, stop: F) -> io
     check()?;
     if stop() { return Err(stop_error()); }
     fs::File::open(path).map(|file| Reader::new(file, stop))
+}
+
+/// Opens a regular file without blocking on FIFOs or special device nodes.
+/// When `no_follow` is true, refuses symlinks at the final component (`O_NOFOLLOW` on Unix).
+/// Always verifies `fstat` (`file.metadata()?.is_file()`) on the opened handle before returning.
+pub(crate) fn open_regular_until<F: Fn() -> bool>(
+    path: impl AsRef<Path>,
+    no_follow: bool,
+    stop: F,
+) -> io::Result<Option<Reader<fs::File, F>>> {
+    check()?;
+    if stop() {
+        return Err(stop_error());
+    }
+    let path = path.as_ref();
+    let sym = fs::symlink_metadata(path)?;
+    if no_follow {
+        if !sym.file_type().is_file() {
+            return Ok(None);
+        }
+    } else if sym.file_type().is_symlink() {
+        if !fs::metadata(path)?.is_file() {
+            return Ok(None);
+        }
+    } else if !sym.file_type().is_file() {
+        return Ok(None);
+    }
+
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut flags = libc::O_NONBLOCK;
+        if no_follow {
+            flags |= libc::O_NOFOLLOW;
+        }
+        opts.custom_flags(flags);
+    }
+    let file = match opts.open(path) {
+        Ok(f) => f,
+        #[cfg(unix)]
+        Err(e) if no_follow && e.raw_os_error() == Some(libc::ELOOP) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(Reader::new(file, stop)))
 }
 
 pub(crate) fn metadata(path: impl AsRef<Path>) -> io::Result<fs::Metadata> {
@@ -330,5 +423,32 @@ mod tests {
         stop.set(true);
         assert!(reader.read_exact(&mut bytes).is_err());
         assert_eq!(reader.inner.position(), READ_SIZE as u64);
+    }
+
+    #[test]
+    fn on_unpause_notifies_only_when_last_pause_clears_and_prunes_dropped_hooks() {
+        use std::sync::atomic::AtomicUsize;
+
+        let _lock = crate::covers::READER_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let live_hits = Arc::new(AtomicUsize::new(0));
+        let dead_hits = Arc::new(AtomicUsize::new(0));
+        let live_guard = {
+            let hits = live_hits.clone();
+            on_unpause(move || { hits.fetch_add(1, Ordering::SeqCst); })
+        };
+        let dead_guard = {
+            let hits = dead_hits.clone();
+            on_unpause(move || { hits.fetch_add(1, Ordering::SeqCst); })
+        };
+        drop(dead_guard);
+
+        let update = pause_for_update();
+        set_game_on(true);
+        drop(update);
+        assert_eq!(live_hits.load(Ordering::SeqCst), 0, "still paused by game");
+        set_game_on(false);
+        assert_eq!(live_hits.load(Ordering::SeqCst), 1, "notified once all pauses cleared");
+        assert_eq!(dead_hits.load(Ordering::SeqCst), 0, "dropped hook must not run");
+        drop(live_guard);
     }
 }

@@ -178,8 +178,14 @@ impl App {
         cfg!(not(all(target_os = "android", feature = "handheld"))) && (second_screen::Panels::current().is_some() || self.second.is_some())
     }
 
-    /// Settings → Screen & sound → Lower screen as it counts here: Game info or Off. On Android it is the choice for the
-    /// display that was found: built-in panels on unless switched off, a TV or add-on off unless switched on.
+    /// Settings → Screen & sound → Lower screen as it counts here: Game info, Achievements, or Off.
+    pub(crate) fn second_screen_mode(&self) -> second_screen::LowerMode {
+        second_screen::LowerMode::from_flags(self.second_screen_chosen(), self.second_screen_achievements)
+    }
+
+    /// Settings → Screen & sound → Lower screen as it counts here: on (Game info or Achievements) or Off. On Android it
+    /// is the choice for the display that was found: built-in panels on unless switched off, a TV or add-on off unless
+    /// switched on.
     pub(crate) fn second_screen_chosen(&self) -> bool {
         #[cfg(all(target_os = "android", feature = "handheld"))]
         return self.android_second_chosen();
@@ -187,12 +193,33 @@ impl App {
         return self.second_screen_on;
     }
 
-    /// The Lower screen row was pressed.
+    /// The Lower screen row was stepped (A / Right forward, Left backward): Game info -> Achievements -> Off.
+    pub(crate) fn second_screen_step(&mut self, forward: bool) {
+        self.set_second_screen_mode(self.second_screen_mode().step(forward));
+    }
+
+    pub(crate) fn set_second_screen_mode(&mut self, mode: second_screen::LowerMode) {
+        let (on, achievements) = mode.to_flags();
+        self.second_screen_achievements = achievements;
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        self.android_second_set_on(on);
+        #[cfg(not(all(target_os = "android", feature = "handheld")))]
+        {
+            self.second_screen_on = on;
+        }
+        self.second_redraw();
+    }
+
+    /// The Lower screen row was toggled on/off directly.
     pub(crate) fn second_screen_toggle(&mut self) {
         #[cfg(all(target_os = "android", feature = "handheld"))]
         self.android_second_toggle();
         #[cfg(not(all(target_os = "android", feature = "handheld")))]
         { self.second_screen_on = !self.second_screen_on; }
+        if !self.second_screen_chosen() {
+            self.second_screen_achievements = false;
+        }
+        self.second_redraw();
     }
 
     /// The scene's hold for a start that plays below (`second_screen_launch`): none on Linux, where the game's window opens
@@ -223,8 +250,26 @@ impl App {
         )
     }
 
-    /// A game ended at `path`: when the lower console deck is active, start `Scene::Eject` below and return `true` so
-    /// `begin_eject` leaves the upper shelf clean without a duplicate top-screen console+medium eject animation.
+    /// Whether `item`'s case on the upper shelf shows its console on its front: a system's case leaves it out only while
+    /// the lower screen's deck really shows that console larger right below (the deck takes the eject's part,
+    /// `second_screen_takes_eject`, and on Android its Presentation has a surface), so the two screens never show the same
+    /// console twice and never neither. Games keep their fronts.
+    pub(crate) fn case_console_shown(&self, item: super::Item) -> bool {
+        !matches!(item, super::Item::System(_)) || !self.deck_shows_console()
+    }
+
+    /// The same ownership rule for system cases and the hardware on the Cabinet's top board.
+    pub(crate) fn deck_shows_console(&self) -> bool {
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        let surface = Some(self.android_second_has_surface());
+        #[cfg(not(all(target_os = "android", feature = "handheld")))]
+        let surface = None;
+        pocket_ui::second_display::deck_replaces_console(self.second_screen_takes_eject(), surface)
+    }
+
+    /// A game ended at `path`: when the lower console deck is active and knows the game, start `Scene::Eject` below and
+    /// return `true` so `begin_eject` leaves the upper shelf clean without a duplicate top-screen console+medium eject
+    /// animation. A game the deck can't find (a rescan took it away) or no deck at all: `false`, the shelf ejects it.
     pub(crate) fn second_screen_eject(&mut self, path: &std::path::Path) -> bool {
         if !self.second_screen_takes_eject() {
             return false;
@@ -235,37 +280,39 @@ impl App {
             .second_item_of(path)
             .or_else(|| self.items.get(self.sel).copied().filter(|i| self.card_game(*i).is_some_and(|g| g.2 == path)))
             .or_else(|| self.second.as_ref().and_then(|s| s.deck.as_ref()).filter(|d| d.path.as_deref() == Some(path)).and_then(|d| d.item));
-        if let (Some(item), true) = (item, self.second.is_some()) {
-            let deck = self.make_deck(Some(item));
+        // The output was checked by second_screen_takes_eject. A virtual output renders
+        // its deck separately and has no window, but still owns the same game's animation.
+        let Some(item) = item else {
+            println!("second screen: no deck for the ended game, the shelf ejects it");
+            return false;
+        };
+        let deck = self.make_deck(Some(item));
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        let wait_surface = !self.android_second_has_surface();
+        #[cfg(not(all(target_os = "android", feature = "handheld")))]
+        let wait_surface = false;
+        if let Some(sec) = self.second.as_mut() {
+            sec.deck = Some(deck);
+            sec.shown = Some(Some(item));
+            sec.wanted = Some(Some(item));
+            sec.wanted_since = now;
+            sec.start = None;
+            sec.paused = false;
+            sec.played = None;
+            sec.eject = Some((now, cozy));
+            sec.eject_wait_surface = wait_surface;
+            sec.again = 0;
+            sec.again_from = now;
             #[cfg(all(target_os = "android", feature = "handheld"))]
-            let wait_surface = !self.android_second_has_surface();
-            #[cfg(not(all(target_os = "android", feature = "handheld")))]
-            let wait_surface = false;
-            if let Some(sec) = self.second.as_mut() {
-                sec.deck = Some(deck);
-                sec.shown = Some(Some(item));
-                sec.wanted = Some(Some(item));
-                sec.wanted_since = now;
-                sec.start = None;
-                sec.paused = false;
-                sec.played = None;
-                sec.eject = Some((now, cozy));
-                sec.eject_wait_surface = wait_surface;
-                sec.again = 0;
-                sec.again_from = now;
-                #[cfg(all(target_os = "android", feature = "handheld"))]
-                {
-                    sec.power = Power::Lit;
-                    sec.powered = true;
-                }
-                sec.window.request_redraw();
+            {
+                sec.power = Power::Lit;
+                sec.powered = true;
             }
-            #[cfg(all(target_os = "android", feature = "handheld"))]
-            self.android_second_power(Power::Lit, false);
-            println!("second screen: the game comes out of its console ({})", if cozy { "cozy" } else { "quick" });
-        } else {
-            println!("second screen: eject delegated to lower deck");
+            sec.window.request_redraw();
         }
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        self.android_second_power(Power::Lit, false);
+        println!("second screen: the game comes out of its console ({})", if cozy { "cozy" } else { "quick" });
         true
     }
 
@@ -274,6 +321,10 @@ impl App {
     /// before the deck has followed the selection (`FOLLOW_MS`) makes the deck of that game at once.
     pub(crate) fn second_screen_launch(&mut self, path: &std::path::Path, hosted: bool) -> bool {
         if !self.second_screen_wanted() || self.second.as_ref().is_none_or(|s| s.power != Power::Lit) {
+            return false;
+        }
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        if !self.android_second_has_surface() {
             return false;
         }
         let shows = self.second.as_ref().and_then(|s| s.deck.as_ref()).is_some_and(|d| d.path.as_deref() == Some(path));
@@ -530,27 +581,10 @@ impl App {
         if self.running.is_some() {
             return Some(touch::Ignored::Game);
         }
-        // The card in front, nothing over it (a notice would take the B).
-        if self.card.is_some() && self.where_now().covers.is_empty() {
-            println!("second screen: tap below closes the card");
-            self.tap_button(el, super::CANCEL);
-            return None;
-        }
-        // The shelf itself in front, nothing over it (not Search, a console page or a notice over a selected game).
-        let on_shelf = {
-            let w = self.where_now();
-            matches!(w.place, super::app_where::Place::Shelf(_)) && w.covers.is_empty()
-        };
-        let selected = self.items.get(self.sel).copied();
-        match deck {
-            Some((item, path)) if on_shelf && selected == Some(item) && self.card_game(item).is_some_and(|g| g.2 == path) => {
-                println!("second screen: tap below opens the card");
-                self.open_card();
-                self.request_redraw();
-                None
-            }
-            _ => Some(touch::Ignored::NothingToTouch),
-        }
+        // Only explicit visible controls on the lower screen accept taps (Pause Continue pill; save slots / swap in the
+        // Android player). Never open or close upper-screen cards on a blind tap across the lower desk.
+        let _ = (el, deck);
+        Some(touch::Ignored::NothingToTouch)
     }
 
     /// A frame of the second window.
@@ -604,8 +638,25 @@ impl App {
         }
     }
 
+    /// Whether Settings is currently on a Look screen where live theme/colour/font/text-size changes should preview
+    /// at full brightness on the lower desk.
+    fn second_in_look_settings(&self) -> bool {
+        match self.settings_page {
+            Some(super::SettingsPage::List(row)) => {
+                let g = super::app_settings_groups::group_of(row);
+                super::SETTINGS_GROUPS[g].0.trim_end_matches('\u{200b}') == "Look"
+            }
+            Some(super::SettingsPage::Tabs(g)) => {
+                super::SETTINGS_GROUPS.get(g).is_some_and(|c| c.0.trim_end_matches('\u{200b}') == "Look")
+            }
+            Some(super::SettingsPage::CozyExtras(_)) => true,
+            _ => false,
+        }
+    }
+
     /// What the screen below shows: the deck in its `scene`, or the line for a row that is no game; its type in the
     /// millimetres of the `panel` it is shown on where that display's density is known (Android's lower panel).
+    /// When non-Look Settings or menus cover the upper screen, the desk rests softly dimmed instead of frozen bright.
     fn paint_second(&mut self, c: &mut Canvas, deck: &mut Option<Deck>, scene: Scene, panel: (u32, u32)) {
         // A rescan or a card taken out can renumber the shelf while something keeps the deck on screen: made again.
         if deck.as_ref().is_some_and(|d| d.item.is_some_and(|i| d.path.is_some() && self.card_game(i).map(|g| g.2) != d.path)) {
@@ -615,6 +666,13 @@ impl App {
         let deck = deck.get_or_insert_with(|| self.make_deck(None));
         let logical = (c.w.max(1) as u32, c.h.max(1) as u32);
         let (places, _) = pocket_ui::type_scale::on_second_display(logical, panel, || self.paint_deck(c, deck, scene));
+        if matches!(scene, Scene::Rest)
+            && self.running.is_none()
+            && (self.settings_page.is_some() || self.menu.is_some())
+            && !self.second_in_look_settings()
+        {
+            c.fade(115);
+        }
         if let Some(sec) = self.second.as_mut() { sec.pill = places.cont; }
     }
 
@@ -648,9 +706,10 @@ impl App {
             }
             (buf, places)
         };
-        let (calm, _) = paint(self, Pause { controls: false, slots: true, swap: false });
-        let (with, places) = paint(self, Pause { controls: true, slots: true, swap: false });
-        let with_swap = ds.then(|| paint(self, Pause { controls: true, slots: true, swap: true }));
+        let (calm, _) = paint(self, Pause { controls: false, slots: true, swap: false, filled: [false; 4] });
+        let (with, places) = paint(self, Pause { controls: true, slots: true, swap: false, filled: [false; 4] });
+        let with_swap = ds.then(|| paint(self, Pause { controls: true, slots: true, swap: true, filled: [false; 4] }));
+        let (with_filled, _) = paint(self, Pause { controls: true, slots: true, swap: false, filled: [true; 4] });
         if let Some(sec) = self.second.as_mut() {
             sec.pill = pill_before;
             if kept {
@@ -658,7 +717,7 @@ impl App {
             }
         }
         let controls = Places { swap: with_swap.as_ref().and_then(|(_, p)| p.swap), ..places };
-        pocket_ui::lower_deck::Picture::encode(w, h, &calm, &with, with_swap.as_ref().map(|(b, _)| &b[..]), controls)
+        pocket_ui::lower_deck::Picture::encode(w, h, &calm, &with, with_swap.as_ref().map(|(b, _)| &b[..]), Some(&with_filled), controls)
     }
 
     /// `--snapshot second:game:<system>:<name>`, `second:start:<system>:<name>:<ms>`, `second:pause:<system>:<name>`,
@@ -672,7 +731,7 @@ impl App {
         let parts: Vec<&str> = rest.split(':').collect();
         let system = |app: &App| parts.get(1).and_then(|n| app.systems.iter().position(|s| s.name == *n));
         let item = match parts.first().copied() {
-            Some("game" | "start" | "pause" | "eject" | "lower") => system(self).and_then(|s| {
+            Some("game" | "start" | "pause" | "eject" | "lower" | "trophies" | "trophies-empty") => system(self).and_then(|s| {
                 let name = parts.get(2)?.to_lowercase();
                 let g = self.systems[s].games.iter().position(|g| g.name.to_lowercase().contains(&name))?;
                 Some(Item::Game(s, g))
@@ -680,11 +739,24 @@ impl App {
             Some("system") => system(self).map(Item::System),
             _ => None,
         };
+        if parts.first() == Some(&"trophies") {
+            self.second_screen_on = true;
+            self.second_screen_achievements = true;
+            let mut set = pocket_ui::trophy_browser::demo_game_set(false);
+            if let Some((_, title, _)) = item.and_then(|i| self.card_game(i)) {
+                set.title = title;
+            }
+            self.achievements.made_up_set = Some(set);
+        } else if parts.first() == Some(&"trophies-empty") {
+            self.second_screen_on = true;
+            self.second_screen_achievements = true;
+            self.achievements.made_up_set = Some(pocket_ui::achievements::snapshot::GameSet::default());
+        }
         let ms: u64 = parts.get(3).and_then(|m| m.parse().ok()).unwrap_or(0);
         self.second_snapshot_density(c);
         if parts.first() == Some(&"lower") {
             let path = item.and_then(|i| self.card_game(i)).map(|g| g.2).unwrap_or_default();
-            let ds = parts.get(1) == Some(&"nds");
+            let ds = parts.get(1).is_some_and(|s| pocket_ui::ds_dual::is_dual_system(s));
             let file = self.second_pause_picture(&path, c.w.max(1) as u32, c.h.max(1) as u32, ds);
             // Read as the player reads it (`LowerDeck::open`: only the header, through the same reader).
             if let Some(h) = pocket_ui::lower_deck::Picture::read_header(&file[..]) {
@@ -726,7 +798,8 @@ impl App {
             });
             // The deck's words as they were painted into the file, painted into this canvas too, so the text checks
             // (`POCKETUI_TEXT_BOXES`, `POCKETUI_VISIBLE_TEXT`) read them; its pixels are the player's composition below.
-            let pause = Pause { controls, slots: true, swap: ds && under.is_some() };
+            let filled: [bool; pocket_ui::lower_deck::SLOTS] = std::array::from_fn(|i| matches!(slots[i], pocket_ui::lower_deck::SlotShows::Saved(_)));
+            let pause = Pause { controls, slots: true, swap: ds && under.is_some(), filled };
             let mut deck = Some(self.make_deck(item));
             let panel = (c.w.max(1) as u32, c.h.max(1) as u32);
             for _ in 0..2 {

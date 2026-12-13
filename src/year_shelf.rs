@@ -1,6 +1,6 @@
 //! "Your year on pocket-ui": the Year (and Month) in review as the Keepsake Shelf (docs/HISTORY.md, "Your year"). Each
 //! card is a scene on one wooden board: the player's real boxes and spines (made by the App the way the Shelf look makes
-//! them and handed in as a [`Stage`]), a few pixel props from the room (lamp, window, cocoa, a sleeping cat), and short
+//! them and handed in as a [`Stage`]), a few pixel props from the room (lamp, window, cocoa, a sleeping pet), and short
 //! words. A card that comes up plays a short animation in pocket-ui's way (the lamp clicks on, a box comes off the shelf
 //! and turns to its front, the TV warms up, photos get pinned), never longer than [`ANIM`]; with Motion off it is at rest
 //! at once. The finale's Y saves two posters ([`poster`]): 1080x1920 for a phone and stories, 1080x1080 for feeds.
@@ -39,6 +39,7 @@ pub struct Shown {
 /// console's drawing, the photos, the games standing on an empty shelf, and how many games the shelf holds.
 #[derive(Clone, Default)]
 pub struct Stage {
+    pub companion: Option<crate::room_props::Pet>,
     pub games: Vec<Shown>,
     /// The TV of the console's era with nothing on it, and with the game's picture on its glass; the glass's box.
     pub tv: Option<(Rc<Pic>, Rc<Pic>, (i32, i32, i32, i32))>,
@@ -114,7 +115,6 @@ pub enum Piece {
     Sprig,
     Bookend,
     Trophy,
-    Cat,
     Polaroid,
     WindowNight,
     WindowSnowNight,
@@ -122,7 +122,7 @@ pub enum Piece {
     WindowMorning,
 }
 
-const PIECES: [(Piece, &[u8]); 17] = [
+const PIECES: [(Piece, &[u8]); 16] = [
     (Piece::DeskLamp, include_bytes!("../assets/media/props/year_desk_lamp.png")),
     (Piece::Plinth, include_bytes!("../assets/media/props/year_plinth.png")),
     (Piece::Cubby, include_bytes!("../assets/media/props/year_cubby.png")),
@@ -134,7 +134,6 @@ const PIECES: [(Piece, &[u8]); 17] = [
     (Piece::Sprig, include_bytes!("../assets/media/props/fir_sprig.png")),
     (Piece::Bookend, include_bytes!("../assets/media/props/bookend.png")),
     (Piece::Trophy, include_bytes!("../assets/media/props/trophy.png")),
-    (Piece::Cat, include_bytes!("../assets/media/props/cat_sleep_tabby_0.png")),
     (Piece::Polaroid, include_bytes!("../assets/media/album/polaroid.png")),
     (Piece::WindowNight, include_bytes!("../assets/media/props/window_night.png")),
     (Piece::WindowSnowNight, include_bytes!("../assets/media/props/window_snow_night.png")),
@@ -206,7 +205,10 @@ pub fn paint_sprite(c: &mut Canvas, s: &Sprite, x: i32, y: i32, k: i32, flip: bo
 
 /// A piece standing on the board at `x` (its left edge), its bottom on `floor`; returns its width.
 fn stand(c: &mut Canvas, p: Piece, x: i32, floor: i32, k: i32, flip: bool) -> i32 {
-    let s = piece(p);
+    stand_sprite(c, piece(p), x, floor, k, flip)
+}
+
+fn stand_sprite(c: &mut Canvas, s: &Sprite, x: i32, floor: i32, k: i32, flip: bool) -> i32 {
     let (w, h) = (s.w as i32 * k, s.h as i32 * k);
     if pal().void & 0xff < 0x80 {
         art::soft_shadow(c, x + k, floor - k, w - 2 * k, 2 * k, 3 * k, 0.35, (0, c.h));
@@ -1070,8 +1072,10 @@ pub fn paint_card(c: &mut Canvas, text: &mut Text, r: &Review, i: usize, stage: 
                 stamp(c, st, wx + ws.w as i32 * wk, wy + ws.h as i32 * wk - u(c.h, 20.0), 1.0, 8.0, t, 0.5);
             }
             let lamp_w = piece(Piece::DeskLamp).w as i32 * sc.k;
-            let cat_w = stand(c, Piece::Cat, MARGIN + lamp_w / 2 + u(c.h, 20.0), sc.floor + sc.k, sc.k, false);
-            stand(c, Piece::Blanket, MARGIN + lamp_w / 2 + cat_w + u(c.h, 50.0), sc.floor + sc.k, sc.k, false);
+            let pet_w = stage.companion.map_or(0, |pet| {
+                stand_sprite(c, pet.resting(), MARGIN + lamp_w / 2 + u(c.h, 20.0), sc.floor + sc.k, sc.k, false)
+            });
+            stand(c, Piece::Blanket, MARGIN + lamp_w / 2 + pet_w + u(c.h, 50.0), sc.floor + sc.k, sc.k, false);
             paint_header(c, text);
             let tx = c.w / 2 + u(c.h, 20.0);
             let (title, line1, line2) = match rhythm.kind {

@@ -75,30 +75,112 @@ fn mix_run_scalar(px: &mut [u32], b: u32, t: u32) {
 }
 
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+#[inline(always)]
+unsafe fn mix_run_neon_pre(
+    px: &mut [u32],
+    b: u32,
+    t: u32,
+    sv: std::arch::aarch64::uint8x8_t,
+    bt1: std::arch::aarch64::uint16x8_t,
+) {
+    use std::arch::aarch64::*;
+    let mut ptr = px.as_mut_ptr().cast::<u8>();
+    let mut rem = px.len();
+    while rem >= 16 {
+        let v0 = vld1q_u8(ptr);
+        let v1 = vld1q_u8(ptr.add(16));
+        let v2 = vld1q_u8(ptr.add(32));
+        let v3 = vld1q_u8(ptr.add(48));
+        let lo0 = vaddq_u16(vmull_u8(vget_low_u8(v0), sv), bt1);
+        let hi0 = vaddq_u16(vmull_u8(vget_high_u8(v0), sv), bt1);
+        let lo1 = vaddq_u16(vmull_u8(vget_low_u8(v1), sv), bt1);
+        let hi1 = vaddq_u16(vmull_u8(vget_high_u8(v1), sv), bt1);
+        let lo2 = vaddq_u16(vmull_u8(vget_low_u8(v2), sv), bt1);
+        let hi2 = vaddq_u16(vmull_u8(vget_high_u8(v2), sv), bt1);
+        let lo3 = vaddq_u16(vmull_u8(vget_low_u8(v3), sv), bt1);
+        let hi3 = vaddq_u16(vmull_u8(vget_high_u8(v3), sv), bt1);
+        let o0 = vaddhn_high_u16(vaddhn_u16(lo0, vshrq_n_u16::<8>(lo0)), hi0, vshrq_n_u16::<8>(hi0));
+        let o1 = vaddhn_high_u16(vaddhn_u16(lo1, vshrq_n_u16::<8>(lo1)), hi1, vshrq_n_u16::<8>(hi1));
+        let o2 = vaddhn_high_u16(vaddhn_u16(lo2, vshrq_n_u16::<8>(lo2)), hi2, vshrq_n_u16::<8>(hi2));
+        let o3 = vaddhn_high_u16(vaddhn_u16(lo3, vshrq_n_u16::<8>(lo3)), hi3, vshrq_n_u16::<8>(hi3));
+        vst1q_u8(ptr, o0);
+        vst1q_u8(ptr.add(16), o1);
+        vst1q_u8(ptr.add(32), o2);
+        vst1q_u8(ptr.add(48), o3);
+        ptr = ptr.add(64);
+        rem -= 16;
+    }
+    if rem >= 8 {
+        let v0 = vld1q_u8(ptr);
+        let v1 = vld1q_u8(ptr.add(16));
+        let lo0 = vaddq_u16(vmull_u8(vget_low_u8(v0), sv), bt1);
+        let hi0 = vaddq_u16(vmull_u8(vget_high_u8(v0), sv), bt1);
+        let lo1 = vaddq_u16(vmull_u8(vget_low_u8(v1), sv), bt1);
+        let hi1 = vaddq_u16(vmull_u8(vget_high_u8(v1), sv), bt1);
+        let o0 = vaddhn_high_u16(vaddhn_u16(lo0, vshrq_n_u16::<8>(lo0)), hi0, vshrq_n_u16::<8>(hi0));
+        let o1 = vaddhn_high_u16(vaddhn_u16(lo1, vshrq_n_u16::<8>(lo1)), hi1, vshrq_n_u16::<8>(hi1));
+        vst1q_u8(ptr, o0);
+        vst1q_u8(ptr.add(16), o1);
+        ptr = ptr.add(32);
+        rem -= 8;
+    }
+    if rem >= 4 {
+        let v0 = vld1q_u8(ptr);
+        let lo0 = vaddq_u16(vmull_u8(vget_low_u8(v0), sv), bt1);
+        let hi0 = vaddq_u16(vmull_u8(vget_high_u8(v0), sv), bt1);
+        let o0 = vaddhn_high_u16(vaddhn_u16(lo0, vshrq_n_u16::<8>(lo0)), hi0, vshrq_n_u16::<8>(hi0));
+        vst1q_u8(ptr, o0);
+        ptr = ptr.add(16);
+        rem -= 4;
+    }
+    if rem > 0 {
+        mix_run_scalar(std::slice::from_raw_parts_mut(ptr.cast::<u32>(), rem), b, t);
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 #[inline]
 unsafe fn mix_run_neon(px: &mut [u32], b: u32, t: u32) {
     use std::arch::aarch64::*;
-    let s = (255 - t) as u8;
-    let bb = ((b & 0xff) * t) as u16;
-    let bg = (((b >> 8) & 0xff) * t) as u16;
-    let br = (((b >> 16) & 0xff) * t) as u16;
-    let bt_arr: [u16; 8] = [bb, bg, br, 0, bb, bg, br, 0];
-    let bt = vld1q_u16(bt_arr.as_ptr());
-    let sv = vdup_n_u8(s);
-    let ones = vdupq_n_u16(1);
-    let mask = vreinterpretq_u8_u32(vdupq_n_u32(0x00ff_ffff));
-    let mut chunks = px.chunks_exact_mut(4);
-    for chunk in &mut chunks {
-        let ptr = chunk.as_mut_ptr().cast::<u8>();
-        let v = vld1q_u8(ptr);
-        let lo = vaddq_u16(vmull_u8(vget_low_u8(v), sv), bt);
-        let hi = vaddq_u16(vmull_u8(vget_high_u8(v), sv), bt);
-        let lo = vshrn_n_u16::<8>(vaddq_u16(vaddq_u16(lo, ones), vshrq_n_u16::<8>(lo)));
-        let hi = vshrn_n_u16::<8>(vaddq_u16(vaddq_u16(hi, ones), vshrq_n_u16::<8>(hi)));
-        let out = vandq_u8(vcombine_u8(lo, hi), mask);
-        vst1q_u8(ptr, out);
+    let s = 255 - t;
+    let sv = vreinterpret_u8_u32(vdup_n_u32(s * 0x0001_0101));
+    let bb = ((b & 0xff) * t + 1) as u64;
+    let bg = (((b >> 8) & 0xff) * t + 1) as u64;
+    let br = (((b >> 16) & 0xff) * t + 1) as u64;
+    let bt1 = vreinterpretq_u16_u64(vdupq_n_u64(bb | (bg << 16) | (br << 32)));
+    mix_run_neon_pre(px, b, t, sv, bt1);
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+#[inline]
+unsafe fn shade_spans_neon(buf: &mut [u32], toward: u32, spans: &[ShadeSpan], max_amount: u8) {
+    use std::arch::aarch64::*;
+    use std::mem::MaybeUninit;
+    let (bb, bg, br) = ((toward & 0xff) as u64, ((toward >> 8) & 0xff) as u64, ((toward >> 16) & 0xff) as u64);
+    let mut bt1_lut = [MaybeUninit::<uint16x8_t>::uninit(); 256];
+    let mut sv_lut = [MaybeUninit::<uint8x8_t>::uninit(); 256];
+    let limit = max_amount as usize;
+    for t in 0..=limit {
+        let tu = t as u32;
+        let s = 255 - tu;
+        sv_lut[t].write(vreinterpret_u8_u32(vdup_n_u32(s * 0x0001_0101)));
+        let t64 = t as u64;
+        let pack = (bb * t64 + 1) | ((bg * t64 + 1) << 16) | ((br * t64 + 1) << 32);
+        bt1_lut[t].write(vreinterpretq_u16_u64(vdupq_n_u64(pack)));
     }
-    mix_run_scalar(chunks.into_remainder(), b, t);
+    let buf_len = buf.len();
+    let base = buf.as_mut_ptr();
+    for s in spans {
+        let idx = s.amount as usize;
+        let at = s.at as usize;
+        let len = s.len as usize;
+        if idx > limit || at + len > buf_len {
+            continue;
+        }
+        let sv = sv_lut.get_unchecked(idx).assume_init();
+        let bt1 = bt1_lut.get_unchecked(idx).assume_init();
+        mix_run_neon_pre(std::slice::from_raw_parts_mut(base.add(at), len), toward, idx as u32, sv, bt1);
+    }
 }
 
 /// [`mix`] of each pixel of `px` towards `b` by its own amount in `ts`, bit for bit the same pixels; several at a time
@@ -134,28 +216,39 @@ fn mix_each_scalar(px: &mut [u32], b: u32, ts: &[u8]) {
 unsafe fn mix_each_neon(px: &mut [u32], b: u32, ts: &[u8]) {
     use std::arch::aarch64::*;
     let len = px.len().min(ts.len());
-    let n4 = len & !3;
     let bv = vget_low_u8(vreinterpretq_u8_u32(vdupq_n_u32(b & 0x00ff_ffff)));
-    let max255 = vdupq_n_u8(255);
-    let ones = vdupq_n_u16(1);
-    let mask = vreinterpretq_u8_u32(vdupq_n_u32(0x00ff_ffff));
-    // Replicate [t0, t1, t2, t3] -> [t0,t0,t0,0, t1,t1,t1,0, t2,t2,t2,0, t3,t3,t3,0] (index 15 -> 0).
-    let idx_arr: [u8; 16] = [0, 0, 0, 15, 1, 1, 1, 15, 2, 2, 2, 15, 3, 3, 3, 15];
-    let idx = vld1q_u8(idx_arr.as_ptr());
-    let mut i = 0;
-    while i < n4 {
-        let t4 = u32::from_ne_bytes([ts[i], ts[i + 1], ts[i + 2], ts[i + 3]]);
-        let t_src = vreinterpretq_u8_u32(vsetq_lane_u32::<0>(t4, vdupq_n_u32(0)));
-        let tv = vqtbl1q_u8(t_src, idx);
-        let sv = vsubq_u8(max255, tv);
-        let ptr = px.as_mut_ptr().add(i).cast::<u8>();
+    let max255_rgb = vreinterpretq_u8_u32(vdupq_n_u32(0x00ff_ffff));
+    let ones_arr: [u16; 8] = [1, 1, 1, 0, 1, 1, 1, 0];
+    let ones_rgb = vld1q_u16(ones_arr.as_ptr());
+    // Out-of-range index 255 outputs 0 in AArch64 TBL, clearing the top byte without a separate mask.
+    let idx0 = vld1q_u8([0, 0, 0, 255, 1, 1, 1, 255, 2, 2, 2, 255, 3, 3, 3, 255].as_ptr());
+    let idx1 = vld1q_u8([4, 4, 4, 255, 5, 5, 5, 255, 6, 6, 6, 255, 7, 7, 7, 255].as_ptr());
+    let idx2 = vld1q_u8([8, 8, 8, 255, 9, 9, 9, 255, 10, 10, 10, 255, 11, 11, 11, 255].as_ptr());
+    let idx3 = vld1q_u8([12, 12, 12, 255, 13, 13, 13, 255, 14, 14, 14, 255, 15, 15, 15, 255].as_ptr());
+    let blend4 = |ptr: *mut u8, tv: uint8x16_t| {
+        let sv = vsubq_u8(max255_rgb, tv);
         let v = vld1q_u8(ptr);
-        let lo = vmlal_u8(vmull_u8(vget_low_u8(v), vget_low_u8(sv)), bv, vget_low_u8(tv));
-        let hi = vmlal_u8(vmull_u8(vget_high_u8(v), vget_high_u8(sv)), bv, vget_high_u8(tv));
-        let lo = vshrn_n_u16::<8>(vaddq_u16(vaddq_u16(lo, ones), vshrq_n_u16::<8>(lo)));
-        let hi = vshrn_n_u16::<8>(vaddq_u16(vaddq_u16(hi, ones), vshrq_n_u16::<8>(hi)));
-        let out = vandq_u8(vcombine_u8(lo, hi), mask);
+        let lo = vmlal_u8(vmlal_u8(ones_rgb, vget_low_u8(v), vget_low_u8(sv)), bv, vget_low_u8(tv));
+        let hi = vmlal_u8(vmlal_u8(ones_rgb, vget_high_u8(v), vget_high_u8(sv)), bv, vget_high_u8(tv));
+        let out = vaddhn_high_u16(vaddhn_u16(lo, vshrq_n_u16::<8>(lo)), hi, vshrq_n_u16::<8>(hi));
         vst1q_u8(ptr, out);
+    };
+    let n16 = len & !15;
+    let mut i = 0;
+    while i < n16 {
+        let t16 = vld1q_u8(ts.as_ptr().add(i));
+        let ptr = px.as_mut_ptr().add(i).cast::<u8>();
+        blend4(ptr, vqtbl1q_u8(t16, idx0));
+        blend4(ptr.add(16), vqtbl1q_u8(t16, idx1));
+        blend4(ptr.add(32), vqtbl1q_u8(t16, idx2));
+        blend4(ptr.add(48), vqtbl1q_u8(t16, idx3));
+        i += 16;
+    }
+    let n4 = len & !3;
+    while i < n4 {
+        let t4 = std::ptr::read_unaligned(ts.as_ptr().add(i).cast::<u32>());
+        let t_src = vreinterpretq_u8_u32(vsetq_lane_u32::<0>(t4, vdupq_n_u32(0)));
+        blend4(px.as_mut_ptr().add(i).cast::<u8>(), vqtbl1q_u8(t_src, idx0));
         i += 4;
     }
     mix_each_scalar(&mut px[n4..len], b, &ts[n4..len]);
@@ -344,12 +437,25 @@ struct Geometry {
     len: usize,
 }
 
-/// `Canvas::shade_plan`'s pixels: runs of buffer pixels (start, length) and their amounts, one after the other.
+/// One row-major run of buffer pixels sharing the exact same blend amount (`ShadePlan`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ShadeSpan {
+    at: u32,
+    len: u16,
+    amount: u8,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ShadePlanKind {
+    Spans { spans: Vec<ShadeSpan>, max_amount: u8 },
+    Pixels { runs: Vec<(usize, usize)>, amounts: Vec<u8> },
+}
+
+/// `Canvas::shade_plan`'s pixels: either row-major constant-amount spans (for strip glows) or per-pixel runs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShadePlan {
     geometry: Geometry,
-    runs: Vec<(usize, usize)>,
-    amounts: Vec<u8>,
+    kind: ShadePlanKind,
 }
 
 /// The buffer pixels the band `x, y, w, h` of a canvas of shape `g` mixes, row `y + k` by `amount(k)`: per screen row
@@ -791,7 +897,56 @@ impl<'a> Canvas<'a> {
         if overlap {
             return None;
         }
-        // Each screen row's touched pixels as runs.
+        // Group each screen row's touched pixels into row-major constant-amount spans when spans average >= 6 pixels
+        // (strip glows like the evening TV glow average ~20+ pixels per span, letting shade_planned blend in-place with
+        // an L1 lookup table and zero per-pixel amount loads). Fall back to per-pixel amounts for fine gradients.
+        let mut spans = Vec::new();
+        let mut touched = 0usize;
+        let mut max_amount = 0u8;
+        let mut fits_u32 = g.len <= u32::MAX as usize;
+        if fits_u32 {
+            for (r, row) in k.chunks(g.stride.max(1)).enumerate() {
+                let row_base = r * g.stride;
+                let mut c = 0;
+                while c < row.len() {
+                    let v = row[c];
+                    if v == UNTOUCHED {
+                        c += 1;
+                        continue;
+                    }
+                    let start = c;
+                    while c < row.len() && row[c] == v {
+                        c += 1;
+                    }
+                    let amt = v as u8;
+                    if amt > max_amount {
+                        max_amount = amt;
+                    }
+                    let mut pos = row_base + start;
+                    let mut rem = c - start;
+                    touched += rem;
+                    while rem > 0 {
+                        let chunk = rem.min(u16::MAX as usize);
+                        let Ok(at) = u32::try_from(pos) else {
+                            fits_u32 = false;
+                            break;
+                        };
+                        spans.push(ShadeSpan { at, len: chunk as u16, amount: amt });
+                        pos += chunk;
+                        rem -= chunk;
+                    }
+                    if !fits_u32 {
+                        break;
+                    }
+                }
+                if !fits_u32 {
+                    break;
+                }
+            }
+        }
+        if fits_u32 && !spans.is_empty() && touched >= spans.len() * 6 {
+            return Some(ShadePlan { geometry: g, kind: ShadePlanKind::Spans { spans, max_amount } });
+        }
         let (mut runs, mut amounts) = (Vec::new(), Vec::new());
         for (r, row) in k.chunks(g.stride.max(1)).enumerate() {
             let mut c = 0;
@@ -808,7 +963,7 @@ impl<'a> Canvas<'a> {
                 runs.push((r * g.stride + start, c - start));
             }
         }
-        Some(ShadePlan { geometry: g, runs, amounts })
+        Some(ShadePlan { geometry: g, kind: ShadePlanKind::Pixels { runs, amounts } })
     }
 
     /// Mixes towards `toward` what `plan` says, the same pixels as the `shade_rows` it was made from; false (nothing
@@ -817,10 +972,27 @@ impl<'a> Canvas<'a> {
         if plan.geometry != self.geometry() {
             return false;
         }
-        let mut from = 0;
-        for &(at, len) in &plan.runs {
-            mix_each(&mut self.buf[at..at + len], toward, &plan.amounts[from..from + len]);
-            from += len;
+        match &plan.kind {
+            ShadePlanKind::Spans { spans, max_amount } => {
+                #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+                // SAFETY: NEON is architectural on little-endian aarch64; every span's range is within self.buf (same Geometry).
+                unsafe { shade_spans_neon(self.buf, toward, spans, *max_amount) };
+                #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+                {
+                    let _ = max_amount;
+                    for s in spans {
+                        let at = s.at as usize;
+                        mix_run(&mut self.buf[at..at + s.len as usize], toward, s.amount as u32);
+                    }
+                }
+            }
+            ShadePlanKind::Pixels { runs, amounts } => {
+                let mut from = 0;
+                for &(at, len) in runs {
+                    mix_each(&mut self.buf[at..at + len], toward, &amounts[from..from + len]);
+                    from += len;
+                }
+            }
         }
         true
     }
@@ -2079,6 +2251,41 @@ pub(crate) mod tests {
                 copy_shaded_run(&mut dst, &src, shade);
                 assert_eq!(dst, exp, "copy_shaded_run len={len} shade={shade}");
             }
+        }
+    }
+
+    /// `shade_planned` matches `shade_rows` bit for bit across both constant-amount spans and per-pixel gradient plans,
+    /// including `t = 0`, `t = 255`, non-zero top bytes, and odd/non-4-aligned strip widths.
+    #[test]
+    fn shade_planned_spans_and_pixels_match_shade_rows_bit_for_bit() {
+        let (w, h) = (64u32, 24u32);
+        let start: Vec<u32> = (0..w * h).map(|i| 0xff00_0000 | (i.wrapping_mul(2_654_435_761) >> 8 & 0x00ff_ffff)).collect();
+        // Wide constant-amount strips exercise `ShadePlanKind::Spans` (including t=0 and t=255 and non-multiple-of-4 widths).
+        let r0: Vec<u8> = (0..18).map(|r| match r { 0 => 0, 1 => 255, _ => (r * 13) as u8 }).collect();
+        let r1: Vec<u8> = (0..18).map(|r| ((r * 7 + 5) % 41) as u8).collect();
+        let wide_strips: [(i32, i32, &[u8]); 3] = [(1, 13, &r0), (14, 21, &r1), (35, 19, &r0)];
+        // 1-pixel-wide strips with distinct amounts exercise `ShadePlanKind::Pixels` (`mix_each`).
+        let narrow_rows: Vec<Vec<u8>> = (0..18).map(|c| (0..12).map(|r| ((c * 17 + r * 9) & 0xff) as u8).collect()).collect();
+        let narrow_strips: Vec<(i32, i32, &[u8])> = narrow_rows.iter().enumerate().map(|(c, rows)| (3 + c as i32, 1, rows.as_slice())).collect();
+
+        for (label, strips, expect_spans) in [
+            ("wide spans", wide_strips.as_slice(), true),
+            ("narrow pixels", narrow_strips.as_slice(), false),
+        ] {
+            let (mut want, mut got) = (start.clone(), start.clone());
+            {
+                let mut cw = Canvas::new(&mut want, w, h);
+                for &(x, sw, rows) in strips {
+                    cw.shade_rows(x, 2, sw, 0xffb068, rows);
+                }
+            }
+            let plan = {
+                let cg = Canvas::new(&mut got, w, h);
+                cg.shade_plan(2, strips).expect("non-overlapping plan")
+            };
+            assert_eq!(matches!(plan.kind, ShadePlanKind::Spans { .. }), expect_spans, "{label}");
+            assert!(Canvas::new(&mut got, w, h).shade_planned(0xffb068, &plan));
+            assert_eq!(got, want, "{label}");
         }
     }
 

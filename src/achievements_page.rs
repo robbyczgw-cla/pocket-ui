@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use crate::achievements::account::Account;
-use crate::achievements::snapshot::{Snapshot, State, Summary};
+use crate::achievements::snapshot::{GameSet, Snapshot, State, Summary};
 use crate::keyboard::{Keyboard, Outcome};
 use crate::pad::Button;
 
@@ -46,6 +46,8 @@ pub enum Event {
     LoggedIn(Result<Account, String>),
     /// A game's tally was looked up for its card (`achievements::lookup`); None when that didn't work out.
     Tally { system: String, rom: PathBuf, summary: Option<Summary> },
+    /// A game's full achievement list was fetched for the trophy browser or dual-screen lower panel.
+    GameSet { system: String, rom: PathBuf, result: Result<GameSet, String> },
 }
 
 pub struct AchievementsPage {
@@ -71,6 +73,40 @@ pub const HARDCORE_ON: &str = "On: no save states, rewind or cheats. Launches fr
 
 /// Sign in pressed without Wi-Fi.
 pub const OFFLINE: &str = "Connect to Wi-Fi first to sign in (Settings › Connections › Wi-Fi).";
+/// The same on Android, whose handheld view has no Wi-Fi page of its own (Connections is Android's settings).
+pub const OFFLINE_ANDROID: &str = "Connect this device to the internet in Android's settings first, then sign in.";
+
+/// Android's handheld view or its player (whose library has no `handheld` feature): the internet is Android's to set up.
+fn on_android() -> bool {
+    cfg!(target_os = "android") || crate::device::android_profile()
+}
+
+/// Sign in pressed without a connection: where this device gets one.
+pub fn offline_line() -> &'static str {
+    offline_line_in(on_android())
+}
+
+pub fn offline_line_in(android: bool) -> &'static str {
+    if android { OFFLINE_ANDROID } else { crate::device::wifi_or(OFFLINE, OFFLINE_NO_WIFI) }
+}
+
+/// The pause menu's line when RetroAchievements couldn't be reached during the game: the step that is missing on this
+/// device, and that unlocks are kept.
+pub fn unreachable_line() -> &'static str {
+    unreachable_line_in(on_android())
+}
+
+pub fn unreachable_line_in(android: bool) -> &'static str {
+    if android {
+        "Couldn't reach RetroAchievements. Check this device's internet connection in Android's settings. Unlocks are kept and sent at the next online start."
+    } else {
+        crate::device::wifi_or(
+            "Couldn't reach RetroAchievements. Check Wi-Fi under Settings › Connections › Wi-Fi. Unlocks are kept and sent at the next online start.",
+            OFFLINE_NO_WIFI,
+        )
+    }
+}
+
 /// The same on a handheld without Wi-Fi (`device::no_wifi_chip`): RetroAchievements needs the internet, said plainly
 /// (also as the status before anything is pressed, while there is no network).
 pub const OFFLINE_NO_WIFI: &str = "RetroAchievements needs the internet; this handheld has no Wi-Fi.";
@@ -259,7 +295,7 @@ impl AchievementsPage {
             return Action::Logout;
         }
         if !self.online {
-            self.error = Some(crate::device::wifi_or(OFFLINE, OFFLINE_NO_WIFI).into());
+            self.error = Some(offline_line().into());
             return Action::Nothing;
         }
         self.view = View::Keyboard(
@@ -370,12 +406,18 @@ pub enum Tone {
 /// (with their progress when the set measures one), then unlocked.
 pub fn menu_rows(snap: &Snapshot) -> Vec<(String, String, String)> {
     if snap.state != State::Ready || snap.achievements.is_empty() {
+        // Four troubles, four next steps: the file (check it), the sign-in (sign in again), the service (the
+        // connection), no set (nothing to do).
         let (name, desc) = match snap.state {
             State::Loading => ("Looking up the game", snap.state_text()),
             State::NoSet => ("No achievements", snap.state_text()),
-            State::Offline => ("Offline", snap.state_text()),
-            State::SignedOut => ("Sign in again", snap.state_text()),
+            State::Offline => ("Can't reach RetroAchievements", unreachable_line().to_string()),
+            State::SignedOut => ("Sign in again", "RetroAchievements didn't accept your sign-in any more. Sign in again under Settings › Playing › RetroAchievements.".to_string()),
             State::Ready => ("No achievements", snap.state_text()),
+            State::Failed if snap.message == crate::achievements::session::UNREADABLE => {
+                ("Can't read the game", "pocket-ui couldn't read this game's file to identify it. Check that the file is complete, then start the game again.".to_string())
+            }
+            State::Failed if snap.message == crate::achievements::session::CHD_UNREADABLE => ("Can't identify this disc", snap.state_text()),
             State::Failed => ("Not available", snap.state_text()),
         };
         return vec![(name.to_string(), String::new(), desc)];
@@ -672,6 +714,41 @@ mod tests {
             let rows = menu_rows(&Snapshot { state, ..Default::default() });
             assert_eq!(rows.len(), 1, "{state:?}");
             assert!(!rows[0].0.is_empty() && !rows[0].2.is_empty());
+        }
+    }
+
+    /// 0.11: an unreadable file, an expired sign-in, an unreachable service and a game without a set each
+    /// lead to their own next step, and none of them sends an Android player to the Wi-Fi page Android's view doesn't have.
+    #[test]
+    fn each_trouble_names_its_own_next_step_and_android_is_never_sent_to_a_hidden_page() {
+        use crate::achievements::session::{CHD_UNREADABLE, UNREADABLE};
+        let row = |state: State, message: &str| menu_rows(&Snapshot { state, message: message.into(), ..Default::default() }).remove(0);
+        let cases = [
+            row(State::Failed, UNREADABLE),
+            row(State::SignedOut, "Invalid token"),
+            row(State::Offline, "timeout"),
+            row(State::NoSet, ""),
+            row(State::Failed, CHD_UNREADABLE),
+        ];
+        let names: Vec<&str> = cases.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(names, ["Can't read the game", "Sign in again", "Can't reach RetroAchievements", "No achievements", "Can't identify this disc"]);
+        assert!(cases[0].2.contains("file") && !cases[0].2.contains("Sign in"), "{}", cases[0].2);
+        assert!(cases[1].2.contains("Sign in again under Settings › Playing › RetroAchievements"), "{}", cases[1].2);
+        assert!(cases[2].2.contains("Unlocks are kept"), "{}", cases[2].2);
+        // Every line reads in German (the other tables follow `i18n-extract.py`).
+        for (name, _, desc) in &cases[..4] {
+            for text in [name.as_str(), desc.as_str()] {
+                assert!(crate::i18n::german().translate(text).is_some() || text.starts_with("RetroAchievements has no"), "no German line: {text}");
+            }
+        }
+        // Linux: the Wi-Fi page; Android: Android's settings, never the hidden Connections page.
+        if !crate::device::no_wifi_chip() {
+            assert!(unreachable_line_in(false).contains("Settings › Connections › Wi-Fi"));
+            assert_eq!(offline_line_in(false), OFFLINE);
+        }
+        for line in [offline_line_in(true), unreachable_line_in(true)] {
+            assert!(!line.contains("Settings ›") && line.contains("Android's settings"), "{line}");
+            assert!(crate::i18n::german().translate(line).is_some(), "no German line: {line}");
         }
     }
 }

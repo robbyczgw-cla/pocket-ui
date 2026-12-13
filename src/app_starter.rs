@@ -916,36 +916,35 @@ pub(crate) fn own_games_line(android: bool) -> &'static str {
         "Or add your own: pop the card into a PC and copy to the GAMES drive."
     } else if pocket_ui::device::no_own_wifi() {
         // No phone or file sharing without Wi-Fi: Add games shows the second card (or the computer) instead.
-        "Or add your own: Settings › Games › Add games."
+        "Or bring your own: Add games shows how."
     } else {
-        "Or add your own: Settings › Games › Add games (phone, file sharing)."
+        "Or bring your own from a phone or computer with Add games."
     }
 }
 
 /// Android's way in: the ROMs folder, from a computer over USB or with a file manager.
-pub(crate) const ANDROID_OWN: &str = "Or copy your own into ROMs (one folder per system) via USB or file manager. See Settings › Games › Add games.";
+pub(crate) const ANDROID_OWN: &str = "Or bring your own from any folder on this device with Add games.";
 
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Android's empty shelf promised the phone page and file sharing, which its Add games doesn't have.
+    /// Android's empty shelf promised the phone page and file sharing, which its Add games doesn't have: its line names
+    /// the folders on the device and the Add games button, in every language, never the Linux line's phone or computer.
     #[test]
     fn androids_empty_shelf_promises_only_what_android_has() {
         use pocket_ui::i18n::{tr_in, Lang};
         let line = own_games_line(true);
-        assert!(line.contains("ROMs") && line.contains("Add games"), "{line}");
-        for lang in Lang::ALL.into_iter().filter(|l| l.complete()) {
-            let said = tr_in(lang, line);
-            assert!(lang == Lang::En || said != line, "{lang:?} has the Android line");
-            // The two ways the Linux line names in brackets ("phone, file sharing"), in this language's own words.
-            let linux = tr_in(lang, "Or add your own: Settings › Games › Add games (phone, file sharing).");
-            // Brackets and commas as the language writes them: （，、 in Chinese and Japanese.
-            let ways = linux.split_once(['(', '（']).and_then(|(_, w)| w.split_once([')', '）'])).map(|(w, _)| w.to_string()).unwrap();
-            for way in ways.split([',', '，', '、']).map(|w| w.trim().to_lowercase()) {
-                assert!(!said.to_lowercase().contains(&way), "{lang:?} promises {way}: {said}");
-            }
+        assert!(line.contains("folder") && line.contains("Add games") && !line.contains("phone") && !line.contains("computer"), "{line}");
+        let linux = own_games_line(false);
+        assert!(linux.contains("Add games") && linux != line, "Linux keeps its own line: {linux}");
+        for lang in Lang::ALL.into_iter().filter(|l| l.complete() && *l != Lang::En) {
+            let (said, linux_said) = (tr_in(lang, line), tr_in(lang, linux));
+            assert!(said != line && linux_said != linux, "{lang:?} has both lines: {said} / {linux_said}");
+            assert_ne!(said, linux_said, "{lang:?} says the same on Android as on Linux");
+            // The button the line points at, in the words the hint bar uses.
+            assert!(said.contains(tr_in(lang, "Add games").as_str()), "{lang:?} names the Add games button: {said}");
         }
         assert!(own_games_line(false).contains("Add games"), "Linux keeps its line");
     }

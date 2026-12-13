@@ -36,6 +36,15 @@ use super::{system_short, App, Item, SettingsPage, UserEvent, CANCEL, CONFIRM, N
 
 /// The name in the Settings list, to come back to.
 pub(crate) const SETTINGS_NAME: &str = "Storage";
+/// Android's direct Settings row in Games (`Opens::HiddenGames`), so hidden games are never tucked behind Storage.
+pub(crate) const HIDDEN_GAMES_NAME: &str = "Hidden games";
+/// The line under Settings › Games › Hidden games on Android.
+pub(crate) const HIDDEN_GAMES_LINE: &str = "Games you hid from your shelf, and how to bring them back.";
+
+/// Which Settings row `B` returns to from `SettingsPage::Storage`: `Hidden games` on Android, `Storage` on Linux.
+pub(crate) fn storage_back_name(android: bool) -> &'static str {
+    if android { HIDDEN_GAMES_NAME } else { SETTINGS_NAME }
+}
 /// Below the list: what the selected row holds, or what goes.
 const DETAILS_H: i32 = 260;
 /// A row of the lists.
@@ -83,13 +92,22 @@ impl StorageUi {
     }
 }
 
-/// The line under "Hide from the shelf": Android has no card of its own, the game stays in its folder there (RG Rotate on
-/// Android 05.12.2026 said "Stays on the card").
+/// The line under "Hide from the shelf": Android has no card of its own and lists Hidden games directly under Games.
 fn hide_line(android: bool) -> &'static str {
     if android {
-        "Stays in its folder. Storage brings it back"
+        "Stays in its folder. Hidden games brings it back"
     } else {
         "Stays on the card. Storage brings it back"
+    }
+}
+
+/// Toast after hiding a game from a game card or Game check.
+pub(crate) fn hidden_toast(name: Option<&str>, android: bool) -> String {
+    match (name, android) {
+        (Some(name), true) => format!("Hidden: {name}. Settings › Games › Hidden games brings it back."),
+        (Some(name), false) => format!("Hidden: {name}. Settings › System › Storage brings it back."),
+        (None, true) => "Hidden. Settings › Games › Hidden games brings it back.".into(),
+        (None, false) => "Hidden. Settings › System › Storage brings it back.".into(),
     }
 }
 
@@ -184,7 +202,7 @@ impl App {
     }
 
     pub(crate) fn storage_input(&mut self, b: Button) -> Option<SettingsPage> {
-        let back = Some(SettingsPage::List(super::settings_row(SETTINGS_NAME)));
+        let back = Some(SettingsPage::List(super::settings_row(storage_back_name(pocket_ui::device::android_profile()))));
         let Some(page) = self.storage.page.as_mut() else { return back };
         match page.press(b, CONFIRM, CANCEL) {
             Action::Nothing => {}
@@ -372,7 +390,7 @@ impl App {
         println!("library: {} hidden", open.path.display());
         self.game_left_the_list(&open.path);
         // A confirmation with a way back: a toast, which stays for as long as its length asks (`toast_len`).
-        self.toast = Some((format!("Hidden: {}. Settings › System › Storage brings it back.", open.name), Instant::now()));
+        self.toast = Some((hidden_toast(Some(&open.name), pocket_ui::device::android_profile()), Instant::now()));
         self.history_card_closed(&open.path);
     }
 
@@ -792,9 +810,10 @@ impl App {
         let (system, gname, path) = (self.systems[s].name.clone(), self.systems[s].games[g].name.clone(), self.systems[s].games[g].path.clone());
         self.show_card(Item::Game(s, g), system, gname, path);
         let Some(open) = self.card.as_mut() else { return true };
+        open.card.show_record();
         let info = || DeleteInfo { game_bytes: 2_310_000_000, files: 3, names: vec!["Racer.cue".into(), "Racer (Track 1).bin".into()], kept_files: 4, kept_bytes: 41_200_000 };
         if matches!(mode, "delete" | "delete-one" | "armed" | "saves" | "working" | "error") {
-            open.card.mode = Mode::Delete(pocket_ui::game_card::DeleteSheet { info: None, with_saves: false, sel: 1, armed: false, synced: false, busy: false, a_ready_at: None, from_more: None });
+            open.card.mode = Mode::Delete(pocket_ui::game_card::DeleteSheet { info: None, with_saves: false, sel: 1, armed: false, synced: false, busy: false, a_ready_at: None });
             match mode {
                 "working" => {}
                 "error" => open.card.delete_info(Err("The game's file is no longer on the SD card.".into()), false),

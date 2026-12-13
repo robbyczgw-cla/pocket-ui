@@ -808,7 +808,25 @@ impl App {
                 self.big_paint(&mut c);
                 buf[(h / 2 * w + w - 2) as usize] & 0xffffff
             }),
-            "details" => self.open_details(),
+            "details" => {
+                self.open_details();
+                if let Some(open) = self.card.as_mut() {
+                    match arg {
+                        "description" => {
+                            open.card.press(Button::Down);
+                            open.card.press(Button::East);
+                            open.card.press(Button::East);
+                        }
+                        "record" => {
+                            open.card.press(Button::Down);
+                            open.card.press(Button::East);
+                            open.card.press(Button::Down);
+                            open.card.press(Button::East);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             // The covers come from the thread, as on a device: paints as the paint loop does until they stop coming.
             "thread" => {
                 self.cabinet.inline = false;

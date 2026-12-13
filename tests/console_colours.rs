@@ -247,12 +247,12 @@ fn the_gamecube_comes_in_all_its_colours_in_every_view() {
 }
 
 #[test]
-fn the_nintendo_ds_comes_in_red_in_every_view() {
-    walk_the_colours("nds", &["red"]);
+fn the_nintendo_ds_comes_in_all_its_colours_in_every_view() {
+    walk_the_colours("nds", &["red", "black"]);
 }
 
 #[test]
-fn the_advance_sp_comes_in_flame_red_in_every_view_and_the_advance_keeps_its_own() {
+fn the_advance_sp_comes_in_all_its_colours_in_every_view_and_the_advance_keeps_its_own() {
     // Its own list under its own picture: the SP's colour is saved as "gba-sp", the Advance's choice stays apart.
-    walk_the_colours_of("gba", "gba-sp", &["flame"], &serde_json::json!({"gba_model": "sp"}));
+    walk_the_colours_of("gba", "gba-sp", &["flame", "cobalt"], &serde_json::json!({"gba_model": "sp"}));
 }

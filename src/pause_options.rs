@@ -330,15 +330,19 @@ pub fn resolution_index(range: Option<crate::render_scale::Range>, chosen: Optio
     usize::from(f.clamp(1, 4)) - 1
 }
 
-/// Whether the Picture page of Android's player shows a row for `system`: Resolution where `range` says, Mode 7 where this
-/// handheld offers it for the console (`mode7_hd::here_for`), Widescreen for the Dreamcast (`dc_widescreen`), every other row as Linux's (`applies_in`, Android's profile).
-fn picture_row_shown(key: &str, system: &str, range: Option<crate::render_scale::Range>) -> bool {
+/// Whether the Picture page of Android's player shows a row for `system` (and optional running `core`): Resolution
+/// where `range` says, Mode 7 where this handheld offers it for the console (`mode7_hd::here_for`), Widescreen for the
+/// Dreamcast (`dc_widescreen`), Play on only on dual-screen Android for non-split systems/cores, every other row as
+/// Linux's (`applies_in`, Android's profile).
+fn picture_row_shown(key: &str, system: &str, core: Option<&str>, range: Option<crate::render_scale::Range>) -> bool {
     if key == crate::render_scale::KEY {
         range.is_some()
     } else if key == crate::mode7_hd::KEY {
         crate::mode7_hd::here_for(system).is_some()
     } else if key == crate::dc_widescreen::KEY {
         crate::dc_widescreen::applies(system)
+    } else if key == crate::second_display::PLAY_ON_KEY {
+        crate::second_display::play_on_applies(system, core, true, crate::second_display::play_on_available())
     } else {
         crate::option_table::applies_in(key, system, true)
     }
@@ -367,12 +371,17 @@ pub const OVER_GAME_KEY: &str = crate::option_table::OVER_GAME_KEY;
 /// and Resolution last where this handheld has it for the console (`range`: `render_scale::here`). Sharpness and Effect stay
 /// out: Custom is not a Look there.
 pub fn picture_settings(system: &str, range: Option<crate::render_scale::Range>, values: &BTreeMap<String, String>) -> Vec<&'static crate::option_table::Setting> {
+    picture_settings_for(system, None, range, values)
+}
+
+/// [`picture_settings`] with the running core id known so split cores (such as GBA on `gba_ds`) hide `Play on`.
+pub fn picture_settings_for(system: &str, core: Option<&str>, range: Option<crate::render_scale::Range>, values: &BTreeMap<String, String>) -> Vec<&'static crate::option_table::Setting> {
     use crate::option_table::GROUPS;
     let Some(group) = GROUPS.iter().find(|g| g.name == "Picture") else { return Vec::new() };
     group
         .settings
         .iter()
-        .filter(|s| picture_row_shown(s.key, system, range))
+        .filter(|s| picture_row_shown(s.key, system, core, range))
         .filter(|s| s.shown_when.is_none_or(|(key, _)| crate::option_table::sub_choice_shown(s, setting_value_of(key, system, range, values), None)))
         .collect()
 }
@@ -381,9 +390,14 @@ pub fn picture_settings(system: &str, range: Option<crate::render_scale::Range>,
 /// has and the largest set that shows under one value (a frame's finish, the TV's cabinet, LCD colours). The page is laid
 /// out for it, so the preview keeps its place and size while a row comes and goes.
 pub fn picture_max_rows(system: &str, range: Option<crate::render_scale::Range>) -> usize {
+    picture_max_rows_for(system, None, range)
+}
+
+/// [`picture_max_rows`] with the running core id known.
+pub fn picture_max_rows_for(system: &str, core: Option<&str>, range: Option<crate::render_scale::Range>) -> usize {
     use crate::option_table::GROUPS;
     let Some(group) = GROUPS.iter().find(|g| g.name == "Picture") else { return 0 };
-    let shown: Vec<_> = group.settings.iter().filter(|s| picture_row_shown(s.key, system, range)).collect();
+    let shown: Vec<_> = group.settings.iter().filter(|s| picture_row_shown(s.key, system, core, range)).collect();
     let mut under: BTreeMap<(&str, &str), usize> = BTreeMap::new();
     for s in shown.iter().filter_map(|s| s.shown_when) {
         *under.entry(s).or_default() += 1;
@@ -461,10 +475,15 @@ pub fn setting_desc(key: &str, system: &str, range: Option<crate::render_scale::
 
 /// Every line a row of the Picture page can show for `system` (each value's), for the room the page leaves for them.
 pub fn picture_descs(system: &str, range: Option<crate::render_scale::Range>) -> Vec<&'static str> {
+    picture_descs_for(system, None, range)
+}
+
+/// [`picture_descs`] with the running core id known.
+pub fn picture_descs_for(system: &str, core: Option<&str>, range: Option<crate::render_scale::Range>) -> Vec<&'static str> {
     use crate::option_table::{GROUPS, LOOK};
     let Some(group) = GROUPS.iter().find(|g| g.name == "Picture") else { return Vec::new() };
     let mut out = Vec::new();
-    for s in group.settings.iter().filter(|s| picture_row_shown(s.key, system, range)) {
+    for s in group.settings.iter().filter(|s| picture_row_shown(s.key, system, core, range)) {
         for c in setting_choices(s.key, system, range) {
             let mut values = BTreeMap::new();
             if s.key == LOOK {
@@ -1121,7 +1140,7 @@ mod tests {
         ("Runs on", "Linux only: on Android the emulator is chosen before the start (Plays with)"),
     ];
     /// The Controls page's rows Linux has and the player hasn't.
-    const CONTROLS_NOT_ON_ANDROID: &[(&str, &str)] = &[("Controller setup", "Linux only: it opens Linux's Settings → System → Advanced → Controller setup; Android sets its controllers in Android's own settings")];
+    const CONTROLS_NOT_ON_ANDROID: &[(&str, &str)] = &[("Controller setup", "Linux only: it opens Linux's Settings → Controls → Controller setup; Android sets its controllers in Android's own settings")];
     const TOP_ANDROID_ONLY: &[(&str, &str)] = &[("Screenshot", "Android only: Linux takes it with HOME + A, which Android hasn't")];
 
     /// The class of pages, not one page: the Options page of Android's player is Linux's (`linux_entries`, the very list
@@ -1275,5 +1294,32 @@ mod tests {
         crate::type_scale::set(TextSize::Normal);
         crate::i18n::set(crate::i18n::Lang::En);
         assert!(faults.is_empty(), "{}", faults.join("\n"));
+    }
+
+    #[test]
+    fn play_on_in_picture_options_respects_dual_screen_and_split_cores() {
+        use crate::second_display::{with_play_on_available, PLAY_ON_KEY};
+        let empty = BTreeMap::new();
+        // Single-screen Android: Play on is hidden everywhere.
+        with_play_on_available(false, || {
+            assert!(!picture_settings_for("snes", Some("snes9x"), None, &empty).iter().any(|s| s.key == PLAY_ON_KEY));
+            assert!(!picture_settings_for("gba", Some("armgba"), None, &empty).iter().any(|s| s.key == PLAY_ON_KEY));
+        });
+        // Dual-screen Android: shown for single-screen consoles/cores, hidden for DS and GBA DS.
+        with_play_on_available(true, || {
+            assert!(picture_settings_for("snes", Some("snes9x"), None, &empty).iter().any(|s| s.key == PLAY_ON_KEY));
+            assert!(picture_settings_for("gba", Some("armgba"), None, &empty).iter().any(|s| s.key == PLAY_ON_KEY));
+            assert!(!picture_settings_for("gba", Some("gba_ds"), None, &empty).iter().any(|s| s.key == PLAY_ON_KEY), "GBA DS must hide Play on");
+            assert!(!picture_settings_for("nds", Some("melondsds"), None, &empty).iter().any(|s| s.key == PLAY_ON_KEY), "DS must hide Play on");
+            assert_eq!(setting_value_of(PLAY_ON_KEY, "snes", None, &empty), "top");
+            assert_eq!(setting_step(PLAY_ON_KEY, "snes", None, &empty, 1), vec![(PLAY_ON_KEY, "lower".to_string())]);
+            let lower = BTreeMap::from([(PLAY_ON_KEY.to_string(), "lower".to_string())]);
+            assert_eq!(setting_value_of(PLAY_ON_KEY, "snes", None, &lower), "lower");
+            assert_eq!(setting_step(PLAY_ON_KEY, "snes", None, &lower, 1), vec![(PLAY_ON_KEY, "top".to_string())]);
+        });
+        // Linux profile NEVER shows Play on even when dual-screen flag is on.
+        with_play_on_available(true, || {
+            assert!(!crate::option_table::applies_in(PLAY_ON_KEY, "snes", false), "Linux must never show Android Play on");
+        });
     }
 }

@@ -66,12 +66,12 @@ Settings → **System** covers updates, language, sleep/power, battery stats, cl
 | **Sleep & power** | Screen-off timeout, sleep timer, auto-power-off after sleeping and Power button actions (shows current screen-off time, e.g. "2 min"). See [Sleep & power](#sleep--power) |
 | **Battery** | Live charge, runtime estimate, 48-hour graph and per-console battery draw. See [Battery](#battery) |
 | **Time** | Time zone search, network time sync and manual clock setup. See [Time](#time) |
-| **Storage** | Space breakdown across games, saves, states, art and hidden games (shows free space, e.g. "41.2 GB free"). On pocket-ui for Android it has only **Hidden games**. See [Storage](storage.md) |
+| **Storage** | Space breakdown across games, saves, states, art and hidden games on pocket-ui OS and TrimUI Brick (shows free space, e.g. "41.2 GB free"). On pocket-ui for Android, **Hidden games** sits directly under Settings → Games. See [Storage](storage.md) |
 | **Save backup** | pocket-ui for Android only: **Export saves** writes the saves and save states of the games you play in pocket-ui (not those of other emulator apps) into one `pocket-ui-saves-<date>.zip` where you choose (Android asks), **Import saves** brings them back from one. Android deletes an app's saves when it is removed, so make one first. See [Save backup](android-mvp.md#save-backup) |
 | **Pocket Sync** | Sync saves directly between your Pockets using a 6-digit code, with no PC, account or cloud. Off by default. See [Your other Pockets](sync.md#your-other-pockets) |
 | **Backup & reset** | Back up or restore saves and settings to your SD card, or reset settings to defaults. See [Backup & reset](#backup--reset) |
 | **Kids mode** | Curated, PIN-locked shelf for kids with daily play limits and max volume (pocket-ui OS and TrimUI Brick). See [Kids mode](kids-mode.md) |
-| **Advanced** | Overlays, hardware diagnostics, Shelf space, RomM, Cartridge mode, ROCKNIX tools and background running in one place. See [Advanced](#advanced) |
+| **Advanced** | Overlays, performance, boot screens, Cartridge mode, ROCKNIX tools and background running in one place. See [Advanced](#advanced) |
 
 ### Advanced
 
@@ -81,15 +81,11 @@ categories stay calm and short. Nothing is removed; devices show only the rows t
 | Entry | What it holds |
 |---|---|
 | **Screen colour** | White balance from **Cooler 10** through **Neutral** to **Warmer 10**. Adjust live with Left/Right; press A to snap back to Neutral. Synced with [SELECT + Vol](controls-settings.md#volume-and-brightness-keys) |
-| **Controller setup** | Custom per-controller button mapping across menus and games. Pair wireless pads under Connections → [Bluetooth](bluetooth.md). See [Controller setup](settings-sound.md#controller-setup) |
-| **Test buttons** | Live button, trigger and analogue stick tester showing what each input does in menus and games. See [Test buttons](settings-sound.md#test-buttons) |
 | **Console boot screen** | Play the original console boot logo on a fresh start (GB, GBC, GBA, PS1, Dreamcast, Saturn, Mega-CD, PC Engine CD; requires your own BIOS files): **Off** (default) or **On**. Toggle with A or Left/Right. See [Console boot screen](settings-playing.md#console-boot-screen) |
 | **Over the game** | On-screen stats while playing: **Off** (default), **FPS**, **FPS + sensors**, or **Pixel Path** (when enabled in Curator). See [Over the game](settings-playing.md#over-the-game) |
 | **Zoom in the pause menu** | Pin Zoom onto the first page of the pause menu: **Off** (default) or **On** (always available under Options, and auto-shown with Big text). Toggle with A or Left/Right. See [Zoom in the pause menu](settings-playing.md#zoom-in-the-pause-menu) |
 | **Performance & fan** | Default CPU speed, game and menu fan curves, Smooth fan and live temperatures (just **Performance**, the CPU speed, on handhelds without a fan). See [Performance and fan](performance.md) |
-| **Shelf space** | **Off** (default), **10**, **20** or **50**; limits your active shelf to a curated handful while tucking the rest into a crate underneath. Cycle with A or Left/Right. See [Shelf space](settings-playing.md#shelf-space) |
 | **From EmulationStation** | Imports favourites and star ratings from existing `gamelist.xml` files without touching them (shows "No gamelist" if none exist). See [Your gamelists](library-files.md#your-gamelists) |
-| **RomM** | Connect your self-hosted RomM server via QR code (5.0+) or token code (4.8/4.9) so remote games stand on your shelf and download on first launch. Shows game count or "Not paired", plus Refresh, Download BIOS files and Unpair. See [Games from your RomM server](romm.md) |
 | **Cartridge mode** | Handhelds with a second card slot: a games card holding exactly one game starts that game when you power on, and quitting it powers off, like a cartridge console (**Shelf** in the pause menu, or holding a button such as B or SELECT at power on, opens your shelf instead): **Off** (default) or **On**. Toggle with A or Left/Right. See [Cartridge mode](#cartridge-mode) |
 | **Tools** | Launch ROCKNIX utilities: emulator menus, RetroArch, gamepad test/calibration, file manager, terminal and installed tools. See [Tools](#tools) |
 | **Run in background** | pocket-ui for Android only: **On** takes pocket-ui off Android's battery optimisation (Android asks once, no USB debugging), so Android doesn't hold it back in the background, for example a download with the screen off. Android can still close it when it needs the memory. Your progress is saved every time you leave a game either way. A on **On** opens pocket-ui's App info in Android, where **App battery usage** sets it back |
@@ -216,22 +212,22 @@ live under Settings → System → [Advanced](#advanced).
 
 | Entry | What it holds |
 |---|---|
-| **Shortcuts** | One-page cheat sheet of the six essential buttons (HOME, SELECT, Y, X, L2/R2 and quick-save/load or brightness). See [Shortcuts](#shortcuts) |
+| **Shortcuts** | One-page cheat sheet of the core shelf and in-game buttons, tailored to your handheld and look. Also opens with **X** from anywhere in Settings. See [Shortcuts](#shortcuts) |
 | **Manual** | Read this entire guide right on your handheld. See [Manual](#manual) |
 | **Tour** | 7 quick cards covering controls, Continue, saves, Quick settings, adding games, Settings and Big text. See [Features and the Tour](tour.md) |
 | **How you like to play** | One-click presets (The shelf, Easy, Enthusiast or Choose for yourself) for pocket-ui's extras. See [How you like to play](#how-you-like-to-play) |
 | **First-start setup** | Re-run the welcome wizard (language, Wi-Fi on Linux, games, layout) without touching games, saves or settings. See [Getting started](getting-started.md#3-first-start) |
+| **Organize multi-disc games** | Finds disc sets and offers to create a single `.m3u` playlist for each set. Existing playlists and disc files stay in place. On Android, the folder must allow writing. |
 | **Report a problem** | Jumps to About with Report a problem highlighted; press A to save a diagnostic bundle into `reports` on the games share ([Report a problem](troubleshooting.md#report-a-problem)); on Android it is **Share the report** or **Copy the report**. Also available from SELECT + START held |
 | **Last restart** | Only after an unexpected restart, for 30 days: its six-character code (for example `D140AK`). Press A to read what happened, on which version and day. See [Last restart code](safe-mode.md#last-restart-code) |
 | **Licences** | Android only: pocket-ui's licence and each emulator's, with where its source is, its commit and its patches, as a page of this manual (on pocket-ui OS the texts are in `/storage/pocket-ui/licences`, named under About) |
-| **About** | Version, base OS (e.g. "pocket-ui OS 0.10.0 · built on ROCKNIX 20261001 (SM8250)" on SD images, or ROCKNIX version on add-on installs), game count, free space, IP, battery, log paths and open-source licences (`/storage/pocket-ui/licences`). Marks experimental Retroid models ([Other handhelds](other-handhelds.md#other-retroid-devices)). Includes **Report a problem** and **Open EmulationStation…** (with warning, [Safe mode](safe-mode.md#opening-rocknixs-own-menu); omitted on TrimUI Brick and Android) |
+| **About** | Version, base OS (e.g. "pocket-ui OS 0.11.0 · built on ROCKNIX 20261001 (SM8250)" on SD images, or ROCKNIX version on add-on installs), game count, free space, IP, battery, log paths and open-source licences (`/storage/pocket-ui/licences`). Marks experimental Retroid models ([Other handhelds](other-handhelds.md#other-retroid-devices)). Includes **Report a problem** and **Open EmulationStation…** (with warning, [Safe mode](safe-mode.md#opening-rocknixs-own-menu); omitted on TrimUI Brick and Android) |
 
 ### Shortcuts
 
-Settings → Help & tools → **Shortcuts** puts the six everyday buttons on one calm screen (HOME/MENU for Quick settings
-and the pause menu, SELECT for Recent games, Y to star Favourites, X for game cards and console pages, L2/R2 to jump by
-letter, and HOME + R1/L1 for quick-save/load on pocket-ui OS or HOME + Vol for brightness on Android). Press **B** to
-return (or **HOME** to go straight back to your shelf).
+Settings → Help & tools → **Shortcuts** (or press **X** on any Settings list or category bar, right after **START**) puts
+the everyday buttons on one calm screen, tailored to your handheld and active look (Easy omits letter jumps that do not
+exist there). Press **B** to return to the exact row you opened it from, or **HOME** to go straight back to your shelf.
 
 ### How you like to play
 

@@ -16,6 +16,15 @@ public final class DisplayGuardTest {
     }
 
     public static void main(String[] args) throws InterruptedException {
+        DisplayGuard.DeckHandoff deck = new DisplayGuard.DeckHandoff();
+        require(!deck.covers(2), "ordinary hide must dismiss");
+        long insert = deck.reserve(2);
+        require(deck.covers(2) && !deck.covers(3), "hide before startActivity must keep the correct panel covered");
+        long player = deck.reserve(2);
+        require(!deck.expire(insert) && deck.covers(2), "late timeout cannot expose the launcher");
+        deck.reserve(-1);
+        require(!deck.covers(2) && !deck.expire(player), "stop, abort or external launch releases the panel");
+        require(deck.expire(deck.reserve(2)) && !deck.covers(2), "failed takeover releases the panel");
         // Retroid Pocket Duo: launched on lower display (id 2), Android 16 (API 36), default display 0 available.
         require(DisplayGuard.shouldMoveToDefault(36, 2, false, true, true), "launch on display 2 moves to display 0");
         require(DisplayGuard.shouldMoveToDefault(30, 1, false, true, true), "API 30+ secondary display moves");
@@ -107,6 +116,202 @@ public final class DisplayGuardTest {
 
         require(DisplayGuard.runBounded(() -> { throw new RuntimeException("boom"); }, 500, "test-throw"), "throwing flush still completes latch");
 
+        // Secondary-display game launch (`Play on: Lower screen`) and fallback rules.
+        require(DisplayGuard.canLaunchGameOnDisplay(36, 0, 2, true, true, true), "Duo: display 0 -> display 2 allowed for own player / NEW_TASK");
+        require(DisplayGuard.canLaunchGameOnDisplay(26, 0, 1, true, true, true), "API 26+ supports setLaunchDisplayId");
+        require(!DisplayGuard.canLaunchGameOnDisplay(25, 0, 1, true, true, true), "API < 26 cannot use setLaunchDisplayId");
+        require(!DisplayGuard.canLaunchGameOnDisplay(36, 0, -1, true, true, true), "negative target display falls back");
+        require(!DisplayGuard.canLaunchGameOnDisplay(36, 2, 2, true, true, true), "launching onto own display falls back");
+        require(!DisplayGuard.canLaunchGameOnDisplay(36, 0, 2, false, true, true), "unplugged/missing display 2 falls back to display 0");
+        require(!DisplayGuard.canLaunchGameOnDisplay(36, 0, 2, true, false, true), "Android refusing display 2 falls back to display 0");
+        require(!DisplayGuard.canLaunchGameOnDisplay(36, 0, 2, true, true, false), "external intent without NEW_TASK cannot move display");
+
+        // Display inventory validation at player start and pre-launch (`isDisplayUsable`).
+        require(DisplayGuard.isDisplayUsable(true, 2), "present ON display is usable");
+        require(DisplayGuard.isDisplayUsable(true, 3), "present DOZE display is still listed as non-OFF");
+        require(!DisplayGuard.isDisplayUsable(true, DisplayGuard.DISPLAY_STATE_OFF), "present STATE_OFF display is rejected");
+        require(!DisplayGuard.isDisplayUsable(false, 2), "missing display is rejected");
+
+        // PlayerExitGuard: `coreTornDown` MUST NOT be set before nativeTeardown actually returns, and `MSG_PLAYER_ENDED`
+        // MUST NOT be sent on paused GL, timeout, or exception (fall back to process kill + linkToDeath instead).
+        DisplayGuard.PlayerExitGuard pausedExit = new DisplayGuard.PlayerExitGuard();
+        require(!pausedExit.confirmTeardown(false, true, false, () -> true), "paused GL must not confirm teardown");
+        require(!pausedExit.isCoreTornDown(), "coreTornDown stays false when GL is paused");
+        require(!pausedExit.tryClaimEndAck(), "MSG_PLAYER_ENDED blocked while teardown unconfirmed");
+        require(pausedExit.shouldKillProcessOnExit(), "unconfirmed teardown requires process kill for linkToDeath");
+        require(!pausedExit.needsShelfReturn(), "no premature shelf return while core still alive");
+
+        DisplayGuard.PlayerExitGuard timeoutExit = new DisplayGuard.PlayerExitGuard();
+        require(!timeoutExit.confirmTeardown(false, true, true, () -> false), "timed-out teardown must return false");
+        require(!timeoutExit.isCoreTornDown(), "coreTornDown stays false after teardown timeout");
+        require(!timeoutExit.tryClaimEndAck(), "MSG_PLAYER_ENDED blocked after teardown timeout");
+        require(timeoutExit.shouldKillProcessOnExit(), "timed-out teardown requires process kill");
+
+        DisplayGuard.PlayerExitGuard throwExit = new DisplayGuard.PlayerExitGuard();
+        require(!throwExit.confirmTeardown(false, true, true, () -> { throw new RuntimeException("teardown boom"); }), "throwing teardown returns false");
+        require(!throwExit.isCoreTornDown(), "coreTornDown stays false when nativeTeardown throws");
+        require(!throwExit.tryClaimEndAck(), "MSG_PLAYER_ENDED blocked after teardown exception");
+        // If GL later runs teardown cleanly, it can still confirm and send the single ack.
+        require(throwExit.confirmTeardown(false, true, true, () -> true), "retry succeeds once nativeTeardown returns");
+        require(throwExit.isCoreTornDown(), "coreTornDown set only after confirmed nativeTeardown");
+        require(!throwExit.shouldKillProcessOnExit(), "confirmed teardown does not need process kill");
+        require(throwExit.tryClaimEndAck(), "MSG_PLAYER_ENDED claimed once after confirmed teardown");
+        require(!throwExit.tryClaimEndAck(), "duplicate MSG_PLAYER_ENDED suppressed");
+        // Shelf return retry after double failure does not resend MSG_PLAYER_ENDED.
+        require(throwExit.needsShelfReturn(), "confirmed teardown still needs shelf focus return");
+        throwExit.recordShelfReturn(false, false);
+        require(throwExit.needsShelfReturn(), "double shelf-return failure keeps retry open");
+        require(!throwExit.tryClaimEndAck(), "retry still does not resend MSG_PLAYER_ENDED");
+        throwExit.recordShelfReturn(false, true);
+        require(!throwExit.needsShelfReturn() && throwExit.isReturnedToShelf(), "successful fallback completes shelf return");
+
+        // Display unavailable at start before nativeCreate: no core exists, so immediate teardown confirmation is valid.
+        DisplayGuard.PlayerExitGuard preCreateExit = new DisplayGuard.PlayerExitGuard();
+        require(preCreateExit.confirmTeardown(false, false, false, null), "uncreated core confirms teardown immediately");
+        require(preCreateExit.tryClaimEndAck(), "uncreated core sends single MSG_PLAYER_ENDED");
+
+        // Production secondary-display session state machine (`DisplayGuard.SecondarySession`):
+        // separates IDLE / STARTING / RUNNING / ENDED; task queries only route focus (never end session early).
+        DisplayGuard.SecondarySession session = new DisplayGuard.SecondarySession();
+        require(session.phase() == DisplayGuard.SessionPhase.IDLE && !session.isActive() && !session.isDeckLocked(), "fresh session is IDLE and deck unlocked");
+        require(session.onTopResumed(DisplayGuard.TaskQuery.ALIVE, DisplayGuard.TaskQuery.ALIVE) == DisplayGuard.TopResumeDecision.NOT_SECONDARY, "idle top-resume is NOT_SECONDARY");
+        require(!session.onEnded(1, "tok-1"), "end on idle session is ignored");
+
+        DisplayGuard.LaunchTicket t1 = session.begin(2, "tok-1");
+        require(t1.launchId == 1 && "tok-1".equals(t1.token) && t1.displayId == 2, "ticket 1 captures launchId/token/display");
+        require(session.phase() == DisplayGuard.SessionPhase.STARTING && session.isActive() && session.isDeckLocked() && !session.isStarted(), "begin enters STARTING and locks deck");
+        require(session.activeTaskId() == -1, "taskId unknown until PlayerActivity reports start");
+
+        // Wrong token or wrong launchId cannot bind or end session 1.
+        require(!session.onStarted(1, "wrong", 42, 2), "wrong token rejected on start");
+        require(!session.onStarted(99, "tok-1", 42, 2), "wrong launchId rejected on start");
+        require(!session.onEnded(1, "wrong"), "wrong token rejected on end");
+        require(!session.onEnded(99, "tok-1"), "wrong launchId rejected on end");
+        require(session.phase() == DisplayGuard.SessionPhase.STARTING && session.isDeckLocked(), "rejected calls keep STARTING and deck lock intact");
+
+        // Startup phase BEFORE MSG_PLAYER_STARTED: missing or failed task query MUST keep shelf dark (NEVER SESSION_GONE!).
+        require(session.onTopResumed(DisplayGuard.TaskQuery.MISSING, DisplayGuard.TaskQuery.ALIVE) == DisplayGuard.TopResumeDecision.REFOCUS_PLAYER, "STARTING with visible player task refocuses player");
+        require(session.onTopResumed(DisplayGuard.TaskQuery.MISSING, DisplayGuard.TaskQuery.MISSING) == DisplayGuard.TopResumeDecision.KEEP_DARK, "STARTING before task appears stays dark");
+        require(session.onTopResumed(DisplayGuard.TaskQuery.FAILED, DisplayGuard.TaskQuery.FAILED) == DisplayGuard.TopResumeDecision.KEEP_DARK, "STARTING with failed query stays dark");
+        require(session.phase() == DisplayGuard.SessionPhase.STARTING && session.isDeckLocked(), "top-resume queries never end STARTING session");
+
+        // PlayerActivity reports concrete taskId=42 over unexported channel -> transitions STARTING -> RUNNING.
+        require(session.onStarted(1, "tok-1", 42, 2), "valid start binds concrete taskId");
+        require(session.phase() == DisplayGuard.SessionPhase.RUNNING && session.isStarted() && session.activeTaskId() == 42, "RUNNING phase and concrete taskId recorded");
+        require(!session.onLaunchAborted(1), "cannot abort an already RUNNING session");
+        require(session.onTopResumed(DisplayGuard.TaskQuery.ALIVE, DisplayGuard.TaskQuery.ALIVE) == DisplayGuard.TopResumeDecision.REFOCUS_PLAYER, "alive concrete task refocuses player");
+        require(session.onTopResumed(DisplayGuard.TaskQuery.MISSING, DisplayGuard.TaskQuery.ALIVE) == DisplayGuard.TopResumeDecision.KEEP_DARK, "missing concrete task keeps dark until confirmed end or linkToDeath");
+        require(session.onTopResumed(DisplayGuard.TaskQuery.FAILED, DisplayGuard.TaskQuery.FAILED) == DisplayGuard.TopResumeDecision.KEEP_DARK, "failed task query during sleep/wake keeps dark");
+        require(session.phase() == DisplayGuard.SessionPhase.RUNNING && session.isDeckLocked(), "failed/missing task queries never prematurely end RUNNING session");
+
+        // Display removal reports match for display 2, ignores display 3, and keeps deck locked until teardown or process death confirms end.
+        require(!session.onDisplayRemoved(3), "unrelated display removal ignored");
+        require(session.onDisplayRemoved(2) && session.isDisplayRemoved(), "active display removal detected");
+        require(session.isDeckLocked(), "deck stays locked until confirmed session end");
+
+        // Confirmed end clears session -> ENDED and unlocks deck; duplicate end is idempotently ignored.
+        require(session.onEnded(1, "tok-1"), "confirmed end transitions active session");
+        require(session.phase() == DisplayGuard.SessionPhase.ENDED && !session.isActive() && !session.isDeckLocked() && session.activeTaskId() == -1, "end enters ENDED and unlocks deck");
+        require(!session.onEnded(1, "tok-1"), "duplicate end is ignored");
+        require(session.onTopResumed(DisplayGuard.TaskQuery.MISSING, DisplayGuard.TaskQuery.MISSING) == DisplayGuard.TopResumeDecision.NOT_SECONDARY, "ENDED top-resume returns NOT_SECONDARY");
+
+        // Launch 2 starts; a stale end from launch 1 MUST NOT affect launch 2; confirmed process death ends launch 2 cleanly.
+        DisplayGuard.LaunchTicket t2 = session.begin(2, "tok-2");
+        require(t2.launchId == 2 && session.phase() == DisplayGuard.SessionPhase.STARTING, "launchId increments monotonically");
+        require(!session.onEnded(1, "tok-1"), "stale launch 1 end must not kill launch 2");
+        require(session.onStarted(2, "tok-2", 77, 2) && session.phase() == DisplayGuard.SessionPhase.RUNNING, "launch 2 enters RUNNING");
+        require(!session.onProcessDied(2, "wrong"), "wrong token cannot end via process death");
+        require(session.onProcessDied(2, "tok-2"), "confirmed linkToDeath ends RUNNING session");
+        require(session.phase() == DisplayGuard.SessionPhase.ENDED && !session.isActive() && !session.isDeckLocked(), "process death unlocks deck and enters ENDED");
+        require(!session.onEnded(2, "tok-2"), "late MSG_PLAYER_ENDED after linkToDeath is idempotently ignored");
+
+        // Launch 3 hot-unplug BEFORE start: display removed in STARTING, then PlayerActivity validates display on start and sends MSG_PLAYER_ENDED.
+        DisplayGuard.LaunchTicket t3 = session.begin(2, "tok-3");
+        require(session.onDisplayRemoved(2) && session.isDisplayRemoved() && session.isDeckLocked(), "hot-unplug in STARTING keeps deck locked");
+        require(session.onEnded(t3.launchId, t3.token), "PlayerActivity display validation ends STARTING session cleanly");
+        require(session.phase() == DisplayGuard.SessionPhase.ENDED && !session.isDeckLocked(), "pre-start hot-unplug cleanly unlocks deck");
+
+        // Launch 4 fallback abort releases deck lock for matching launchId in STARTING only.
+        DisplayGuard.LaunchTicket t4 = session.begin(2, "tok-4");
+        require(!session.onLaunchAborted(1), "stale abort ignored");
+        require(session.onLaunchAborted(t4.launchId), "matching launch abort clears STARTING session and unlocks deck");
+        require(session.phase() == DisplayGuard.SessionPhase.IDLE && !session.isActive() && !session.isDeckLocked(), "aborted session returns to IDLE and unlocks deck");
+
+        // `returnedToShelf` is set ONLY when a return-to-shelf start attempt actually succeeded.
+        require(DisplayGuard.shouldMarkReturnedToShelf(true, false), "primary return success marks returnedToShelf");
+        require(DisplayGuard.shouldMarkReturnedToShelf(false, true), "fallback return success marks returnedToShelf");
+        require(!DisplayGuard.shouldMarkReturnedToShelf(false, false), "double failure must NOT mark returnedToShelf");
+
+        earlyPlayerDeathEndsTheSessionOnce();
+        displayLossNeverConfirmsBeforeACoreThatIsBeingCreated();
+
         System.out.println("DisplayGuardTest ok");
+    }
+
+    /** A player that dies while it takes `:player` over (before `MSG_PLAYER_STARTED`): the shelf already watches it. */
+    private static void earlyPlayerDeathEndsTheSessionOnce() {
+        DisplayGuard.SecondarySession session = new DisplayGuard.SecondarySession();
+        DisplayGuard.LaunchTicket previous = session.begin(2, "tok-old");
+        require(session.onStarted(previous.launchId, previous.token, 10, 2), "the earlier game runs");
+        require(session.onEnded(previous.launchId, previous.token), "and ended");
+        DisplayGuard.LaunchTicket t = session.begin(2, "tok-new");
+        final java.util.List<String> order = new java.util.ArrayList<>();
+        final boolean[] watched = {false};
+        // The process watch goes out first; the takeover blocks on the stuck predecessor and ends the process.
+        boolean took = DisplayGuard.startPlayer(
+            () -> { order.add("watch"); watched[0] = session.onAttached(t.launchId, t.token); },
+            () -> { order.add("takeover"); return false; });
+        require(!took, "the takeover failed");
+        require(order.equals(java.util.Arrays.asList("watch", "takeover")), "the watch must precede the takeover, got " + order);
+        require(watched[0] && session.isAttached(), "the shelf watches the new process before its first confirmation");
+        require(session.phase() == DisplayGuard.SessionPhase.STARTING, "still starting: no task or display confirmed yet");
+        // The death notice of the watched process resolves the start exactly once and unlocks the deck.
+        require(session.onProcessDied(t.launchId, t.token), "death before MSG_PLAYER_STARTED ends the session");
+        require(!session.isDeckLocked() && !session.isActive(), "the shelf is usable again");
+        require(!session.onProcessDied(t.launchId, t.token), "a second death notice is ignored");
+        // Late messages of the earlier game or of the dead launch change nothing.
+        require(!session.onEnded(previous.launchId, previous.token), "a late end of the predecessor is ignored");
+        require(!session.onAttached(previous.launchId, previous.token), "a late attach of the predecessor is ignored");
+        require(!session.onStarted(t.launchId, t.token, 11, 2), "a start of the dead launch is ignored");
+        // A failing watch never blocks the start itself.
+        require(DisplayGuard.startPlayer(() -> { throw new IllegalStateException("no channel"); }, () -> true), "the start goes on");
+    }
+
+    /** Display loss while the GL thread is about to create or is creating the core (`PlayerActivity`). */
+    private static void displayLossNeverConfirmsBeforeACoreThatIsBeingCreated() throws InterruptedException {
+        // The exit closed the gate before the GL thread got there: no core is ever created.
+        DisplayGuard.CoreGate early = new DisplayGuard.CoreGate();
+        require(early.settle(0) == DisplayGuard.CoreGate.State.NO_CORE, "nothing created: no core");
+        require(!early.tryEnter(), "after an exit no core creation begins");
+
+        // The GL thread is inside nativeCreate when the display goes: the exit waits for it and then sees the core.
+        final DisplayGuard.CoreGate gate = new DisplayGuard.CoreGate();
+        require(gate.tryEnter(), "the GL thread enters");
+        final CountDownLatch release = new CountDownLatch(1);
+        Thread gl = new Thread(() -> {
+            try { release.await(); } catch (InterruptedException ignored) {}
+            gate.finished(true);
+        });
+        gl.setDaemon(true); // a failed check never leaves the JVM waiting for it
+        gl.start();
+        require(gate.settle(50) == DisplayGuard.CoreGate.State.BUSY, "a creation in progress is never confirmed as no core");
+        require(!gate.tryEnter(), "and no second creation begins");
+        release.countDown();
+        require(gate.settle(5000) == DisplayGuard.CoreGate.State.CORE, "once created, the core has to be torn down first");
+        gl.join();
+        gate.tornDown();
+        require(gate.settle(0) == DisplayGuard.CoreGate.State.NO_CORE, "torn down: no core left");
+
+        // A creation that failed leaves nothing behind.
+        DisplayGuard.CoreGate failed = new DisplayGuard.CoreGate();
+        require(failed.tryEnter(), "enters");
+        failed.finished(false);
+        require(failed.settle(0) == DisplayGuard.CoreGate.State.NO_CORE, "a failed creation leaves no core");
+
+        // The end acknowledgement follows the gate: confirmed for no core, withheld while a core exists without teardown.
+        DisplayGuard.PlayerExitGuard noCore = new DisplayGuard.PlayerExitGuard();
+        require(noCore.confirmTeardown(false, false, false, null) && noCore.tryClaimEndAck(), "no core: the end may be acknowledged");
+        DisplayGuard.PlayerExitGuard withCore = new DisplayGuard.PlayerExitGuard();
+        require(!withCore.confirmTeardown(false, true, false, null) && !withCore.tryClaimEndAck(), "a core without confirmed teardown withholds the end");
     }
 }

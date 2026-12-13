@@ -165,7 +165,7 @@ impl App {
 
     /// The cases, spines and pictures of the card on screen (`year_shelf::slots`).
     pub(crate) fn year_stage(&mut self, page: &ReviewPage, w: i32, h: i32) -> Stage {
-        let mut stage = Stage { photos: self.year.photos.clone(), ..Default::default() };
+        let mut stage = Stage { companion: self.companion.visible(), photos: self.year.photos.clone(), ..Default::default() };
         let Some(r) = page.review.as_ref().filter(|_| page.ready()) else { return stage };
         let Some(card) = r.cards.get(page.card) else { return stage };
         let slots = year_shelf::slots(r, card, w, h);
@@ -247,7 +247,7 @@ impl App {
         let (body, dark) = self.year.tv_body.as_ref().map(|(_, b, d)| (b.clone(), d.clone()))?;
         let (gw, gh) = (body.glass.2, body.glass.3);
         let cover = self.cover_file(system, std::path::Path::new(rom));
-        let want = Want { system: system.to_string(), rom: PathBuf::from(rom), cover, w: gw, h: gh, lcd: false, quad: None, played: pocket_ui::look_settings::tv_played() };
+        let want = Want { system: system.to_string(), rom: PathBuf::from(rom), cover, w: gw, h: gh, lcd: false, console_fallback: true, quad: None, played: pocket_ui::look_settings::tv_played() };
         let data_dir = self.data_dir.clone();
         let inline = self.curator.history.here;
         let loader = self.year.tv_loader.get_or_insert_with(|| cabinet_tv::Loader::new(&data_dir));

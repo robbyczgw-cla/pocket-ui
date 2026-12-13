@@ -67,7 +67,11 @@ impl App {
             trophies: pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Trophies),
             seasons: self.seasons.index(),
             tv_played: pocket_ui::look_settings::tv_played(),
-            lower_screen: self.second_screen_chosen(),
+            lower_screen: self.second_screen_mode(),
+            companion: self.companion,
+            colours: pocket_ui::palette::colours(),
+            colours_before: pocket_ui::palette::colours(),
+            desk_charge: pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::DeskCharge),
         }
     }
 
@@ -164,9 +168,26 @@ impl App {
             }
             settings = true;
         }
-        // As Settings › Screen & sound › Lower screen does it (`second_screen_toggle`): at once, kept.
-        if s.lower_screen != self.second_screen_chosen() {
-            self.second_screen_toggle();
+        // As Settings › Screen & sound › Lower screen does it (`set_second_screen_mode`): at once, kept.
+        if s.lower_screen != self.second_screen_mode() {
+            self.set_second_screen_mode(s.lower_screen);
+            settings = true;
+        }
+        // As Settings › Look › Cozy extras › Desk charge mode does it (`switch_extra`): at once, kept.
+        if s.desk_charge != pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::DeskCharge) {
+            self.switch_extra(pocket_ui::cozy_extras::Extra::DeskCharge);
+        }
+        // As Settings › Look › Cozy extras › Companion does it: the room made again, the lower screen too, kept.
+        if s.companion != self.companion {
+            self.companion = s.companion;
+            self.cabinet.room_changed();
+            self.second_redraw();
+            settings = true;
+        }
+        // As Settings › Look › Theme does it (`step_colours`): painted from the next frame on, kept.
+        if s.colours != pocket_ui::palette::colours() {
+            pocket_ui::palette::set_colours(s.colours);
+            self.cases_look_changed();
             settings = true;
         }
         if settings {
@@ -285,7 +306,12 @@ impl App {
     /// (a choice that changes nothing on its picture read as a broken preview), and Split and Easy show
     /// no decorations. Settings › Look › Seasons stays in every look.
     fn tour_offers(&self, i: usize) -> bool {
-        features::FEATURES.get(i).is_some_and(|f| f.id != "seasons" || self.theme == super::Theme::Cabinet)
+        features::FEATURES.get(i).is_some_and(|f| match f.id {
+            "seasons" => self.theme == super::Theme::Cabinet,
+            // Already on Firefly (a test build of this version): nothing to choose.
+            "firefly" => pocket_ui::palette::colours() != pocket_ui::palette::Colours::Firefly,
+            _ => true,
+        })
     }
 
     /// What the tour's pictures of Home are painted from (`UpdateTour::live_for`): the library's shelves and games, the

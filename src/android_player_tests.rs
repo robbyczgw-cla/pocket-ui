@@ -759,8 +759,12 @@ fn a_band_repaint_of_the_touch_pad_equals_a_whole_repaint() {
 
 // ---- The controls card, notes over the game, pads and folders (shared with the handheld view) --------------------------
 
+#[cfg(test)]
+static CARD_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn android_and_in_app_font_preferences_take_the_larger_size_and_reflow_controls() {
+    let _lock = CARD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     type_scale::set(TextSize::Normal);
     type_scale::set_system_scale(2.0);
     assert_eq!(type_scale::px(28), 56);
@@ -782,6 +786,7 @@ fn android_and_in_app_font_preferences_take_the_larger_size_and_reflow_controls(
 #[cfg(test)] // fixtures: cores' raw names and game names, never painted (i18n-extract skips it)
 #[test]
 fn the_android_card_names_console_buttons_by_place_and_never_shows_raw_core_strings() {
+    let _lock = CARD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     pocket_ui::i18n::set(pocket_ui::i18n::Lang::En);
     // What mGBA and friends report: actions and extras no box prints.
     let names = vec![
@@ -800,7 +805,7 @@ fn the_android_card_names_console_buttons_by_place_and_never_shows_raw_core_stri
     );
     assert!(play_cards::remembered_names(data.path(), "another-game").is_empty(), "another game's action names are never guessed");
     assert_eq!(lines[0], "Game Boy Advance");
-    for want in ["Right button: A", "Bottom button: B", "L1: L", "R1: R", "Select: Select", "Start: Start", "Back: Pause menu"] {
+    for want in ["Right button: A", "Bottom button: B", "L1: L", "R1: R", "Select: Select", "Start: Start", "BACK: Pause menu"] {
         assert!(lines.iter().any(|s| s == want), "{want}: {lines:?}");
     }
     for raw in ["Jump", "Run", "Turbo", "Solar", "Android gamepad", "D-pad: D-pad"] {
@@ -814,6 +819,292 @@ fn the_android_card_names_console_buttons_by_place_and_never_shows_raw_core_stri
     // Touch only: the on-screen buttons carry the names; Pause is the menu.
     let touch = play_cards::control_lines("snes", "", &[], true);
     assert!(touch.iter().any(|s| s == "Pause: Pause menu") && touch.iter().any(|s| s.contains("on the screen")), "{touch:?}");
+}
+
+/// Real drawn labels and TalkBack lines on Android's controls help card reflect actual player remaps (swapped buttons,
+/// unbound Off slot, D-pad as analog stick) and differ from the unremapped default.
+#[test]
+fn android_controls_help_reflects_real_remaps_in_graphic_and_talkback() {
+    let _lock = CARD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    pocket_ui::i18n::set(pocket_ui::i18n::Lang::En);
+    type_scale::set_system_scale(1.0);
+    type_scale::set(TextSize::Normal);
+
+    let default_map = pocket_ui::controls::Mapping::defaults("gba");
+    let mut remapped = default_map.clone();
+    // Swap Right button (8 -> default A) with Bottom button (0 -> default B), and unbind L1 (10 -> None).
+    remapped.target[8] = Some(0);
+    remapped.target[0] = Some(8);
+    remapped.target[10] = None;
+
+    fn make_state<'a>(mapping: &'a pocket_ui::controls::Mapping) -> play_cards::ControlsState<'a> {
+        play_cards::ControlsState {
+            split: false,
+            system: "gba",
+            game: "",
+            mapping,
+            core_names: &[],
+            touch: false,
+            pause_key: "BACK",
+            ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+            rewind_on: true,
+            hardcore: false,
+            no_states: None,
+        }
+    }
+
+    let def_lines = play_cards::control_lines_for(&make_state(&default_map));
+    let remap_lines = play_cards::control_lines_for(&make_state(&remapped));
+    assert_ne!(def_lines, remap_lines, "remapping must visibly change the controls card");
+    for want in ["Right button: B", "Bottom button: A", "L1: Off", "R1: R"] {
+        assert!(remap_lines.iter().any(|s| s == want), "TalkBack missing {want}: {remap_lines:?}");
+    }
+
+    let mut text = Text::builtin();
+    let mut p = vec![0; 1280 * 720];
+    let (_, drawn) = pocket_ui::text::boxes::capture_drawn(|| {
+        play_cards::paint_controls_for(&mut Canvas::new(&mut p, 1280, 720), &mut text, &make_state(&remapped), 0)
+    });
+    let painted: Vec<&str> = drawn.iter().map(|(_, _, s)| s.as_str()).collect();
+    assert!(painted.iter().any(|s| s.contains("Off")), "graphic must paint unbound L1 as Off: {painted:?}");
+    assert!(painted.iter().any(|s| s.contains("Options › Controls")), "graphic must show colour-change note: {painted:?}");
+    let label_pos = |lbl: &str| drawn.iter().filter(|(_, _, s)| s == lbl).map(|(r, _, _)| ((r.0 + r.2) / 2, (r.1 + r.3) / 2)).collect::<Vec<_>>();
+    let a_pts = label_pos("A");
+    let b_pts = label_pos("B");
+    assert!(!a_pts.is_empty() && !b_pts.is_empty(), "face labels A/B painted: {painted:?}");
+    assert!(
+        b_pts.iter().any(|(bx, _)| a_pts.iter().any(|(ax, _)| bx > ax)),
+        "after swapping A and B, painted B stands to the right of painted A: A={a_pts:?} B={b_pts:?}"
+    );
+
+    // D-pad remapped to N64 analog stick appears in BOTH graphic and TalkBack.
+    let mut n64_map = pocket_ui::controls::Mapping::defaults("n64");
+    n64_map.dpad_stick = true;
+    let n64_state = play_cards::ControlsState {
+        split: false,
+        system: "n64",
+        game: "",
+        mapping: &n64_map,
+        core_names: &[],
+        touch: false,
+        pause_key: "BACK",
+        ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+        rewind_on: false,
+        hardcore: false,
+        no_states: None,
+    };
+    let n64_lines = play_cards::control_lines_for(&n64_state);
+    assert!(n64_lines.iter().any(|s| s == "D-pad: Control stick"), "N64 dpad_stick in TalkBack: {n64_lines:?}");
+    let (_, n64_drawn) = pocket_ui::text::boxes::capture_drawn(|| {
+        play_cards::paint_controls_for(&mut Canvas::new(&mut p, 1280, 720), &mut text, &n64_state, 0)
+    });
+    assert!(
+        n64_drawn.iter().any(|(_, _, s)| s == "Control stick"),
+        "N64 dpad_stick painted in graphic: {:?}",
+        n64_drawn.iter().map(|d| &d.2).collect::<Vec<_>>()
+    );
+}
+
+/// Graphic and TalkBack text on Android's controls help card name the exact same pause/chord key (BACK vs HOME vs Pause),
+/// active fast-forward speed, rewind availability and player limitations (Rewind off, Hardcore, no-states core, experimental)
+/// in both English and German.
+#[test]
+fn android_controls_help_matches_active_key_speed_rewind_and_limitations_in_graphic_and_text() {
+    let _lock = CARD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    type_scale::set_system_scale(1.0);
+    type_scale::set(TextSize::Normal);
+
+    let gba = pocket_ui::controls::Mapping::defaults("gba");
+    let saturn = pocket_ui::controls::Mapping::defaults("saturn");
+    let paint_and_read = |state: &play_cards::ControlsState<'_>| -> (Vec<String>, Vec<String>) {
+        let mut text = Text::builtin();
+        let mut p = vec![0; 1280 * 720];
+        let (_, drawn) = pocket_ui::text::boxes::capture_drawn(|| {
+            play_cards::paint_controls_for(&mut Canvas::new(&mut p, 1280, 720), &mut text, state, 0)
+        });
+        let painted = drawn.into_iter().map(|(_, _, s)| s).collect();
+        let spoken = play_cards::control_lines_for(state);
+        (painted, spoken)
+    };
+
+    for lang in [pocket_ui::i18n::Lang::En, pocket_ui::i18n::Lang::De] {
+        pocket_ui::i18n::set(lang);
+        let ff_word = if lang == pocket_ui::i18n::Lang::De { "Vorspulen" } else { "Fast-forward" };
+        let rw_word = if lang == pocket_ui::i18n::Lang::De { "Zurückspulen" } else { "Rewind" };
+
+        // 1. Active pause key BACK vs HOME with Rewind ON and custom ff_speed (2x and max): graphic & TalkBack agree 100%.
+        for (key, other, speed, speed_str) in [
+            ("BACK", "HOME", pocket_ui::play_speed::FastForward::Times(2), "2x"),
+            ("HOME", "BACK", pocket_ui::play_speed::FastForward::Max, "max"),
+        ] {
+            let state = play_cards::ControlsState {
+                split: false,
+                system: "gba",
+                game: "",
+                mapping: &gba,
+                core_names: &[],
+                touch: false,
+                pause_key: key,
+                ff_speed: speed,
+                rewind_on: true,
+                hardcore: false,
+                no_states: None,
+            };
+            let (painted, spoken) = paint_and_read(&state);
+            let pjoin = painted.join(" | ");
+            let sjoin = spoken.join(" | ");
+            let want_ff = format!("{ff_word} ({speed_str})");
+            let want_r2 = format!("{key} + R2");
+            let want_l2 = if lang == pocket_ui::i18n::Lang::De { format!("{key} + L2 halten") } else { format!("Hold {key} + L2") };
+            assert!(painted.iter().any(|s| s == key), "{lang:?} {key}: graphic missing keycap {key}: {pjoin}");
+            assert!(spoken.iter().any(|s| s.starts_with(&format!("{key}: "))), "{lang:?} {key}: TalkBack missing {key}: {sjoin}");
+            assert!(!pjoin.contains(other) && !sjoin.contains(other), "{lang:?} {key}: wrong key {other} leaked: graphic={pjoin} spoken={sjoin}");
+            assert!(pjoin.contains(&want_r2) && pjoin.contains(&want_ff), "{lang:?} {key}: graphic missing {want_r2} / {want_ff}: {pjoin}");
+            assert!(sjoin.contains(&format!("{want_r2}: {want_ff}")), "{lang:?} {key}: TalkBack missing {want_r2}: {want_ff}: {sjoin}");
+            assert!(pjoin.contains(&want_l2) && pjoin.contains(rw_word), "{lang:?} {key}: graphic missing rewind chord {want_l2}: {pjoin}");
+            assert!(sjoin.contains(&format!("{want_l2}: {rw_word}")), "{lang:?} {key}: TalkBack missing rewind chord: {sjoin}");
+        }
+
+        // 2. Rewind OFF: neither graphic nor TalkBack claims Hold BACK + L2 works; both explain where to turn it on.
+        let rw_off = play_cards::ControlsState {
+            split: false,
+            system: "gba",
+            game: "",
+            mapping: &gba,
+            core_names: &[],
+            touch: false,
+            pause_key: "BACK",
+            ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+            rewind_on: false,
+            hardcore: false,
+            no_states: None,
+        };
+        let (p, s) = paint_and_read(&rw_off);
+        let (pj, sj) = (p.join(" "), s.join(" "));
+        assert!(!pj.contains("+ L2") && !sj.contains("+ L2"), "{lang:?} rewind_off must not show L2 chord: p={pj} s={sj}");
+        let off_hint = if lang == pocket_ui::i18n::Lang::De { "Tempo & Vibration" } else { "Speed & rumble" };
+        assert!(pj.contains(off_hint) && sj.contains(off_hint), "{lang:?} rewind_off must guide to {off_hint}: p={pj} s={sj}");
+
+        // 3. Hardcore ON (even when rewind_on=true): suppresses L2 chord and explains Hardcore in both graphic and TalkBack.
+        let hc = play_cards::ControlsState {
+            split: false,
+            system: "gba",
+            game: "",
+            mapping: &gba,
+            core_names: &[],
+            touch: false,
+            pause_key: "BACK",
+            ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+            rewind_on: true,
+            hardcore: true,
+            no_states: None,
+        };
+        let (p, s) = paint_and_read(&hc);
+        let (pj, sj) = (p.join(" "), s.join(" "));
+        assert!(!pj.contains("+ L2") && !sj.contains("+ L2"), "{lang:?} hardcore must not show L2 chord: p={pj} s={sj}");
+        assert!(pj.contains("Hardcore") && sj.contains("Hardcore"), "{lang:?} hardcore notice missing: p={pj} s={sj}");
+
+        // 4. Core without save states (no_states) + experimental system: suppresses L2 chord and states both reasons honestly.
+        let no_st = play_cards::ControlsState {
+            split: false,
+            system: "saturn",
+            game: "",
+            mapping: &saturn,
+            core_names: &[],
+            touch: false,
+            pause_key: "BACK",
+            ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+            rewind_on: true,
+            hardcore: false,
+            no_states: Some("Save states are disabled for this core."),
+        };
+        let (p, s) = paint_and_read(&no_st);
+        let (pj, sj) = (p.join(" "), s.join(" "));
+        assert!(!pj.contains("+ L2") && !sj.contains("+ L2"), "{lang:?} no_states must not show L2 chord: p={pj} s={sj}");
+        assert!(pj.contains("Save states are disabled") && sj.contains("Save states are disabled"), "{lang:?} no_states notice missing: p={pj} s={sj}");
+        let exp = if lang == pocket_ui::i18n::Lang::De { "Experimentell" } else { "Experimental" };
+        assert!(pj.contains(exp) && sj.contains(exp), "{lang:?} experimental notice missing: p={pj} s={sj}");
+
+        // 5. Touch-only mode: uses Pause, omits physical BACK/HOME + R2/L2 chords in both graphic and TalkBack.
+        let touch = play_cards::ControlsState {
+            split: false,
+            system: "gba",
+            game: "",
+            mapping: &gba,
+            core_names: &[],
+            touch: true,
+            pause_key: "BACK",
+            ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+            rewind_on: true,
+            hardcore: false,
+            no_states: None,
+        };
+        let (p, s) = paint_and_read(&touch);
+        let (pj, sj) = (p.join(" "), s.join(" "));
+        assert!(p.iter().any(|x| x == "Pause") && s.iter().any(|x| x.starts_with("Pause: ")), "{lang:?} touch uses Pause: p={pj} s={sj}");
+        assert!(!pj.contains("+ R2") && !pj.contains("+ L2") && !sj.contains("+ R2") && !sj.contains("+ L2"), "{lang:?} touch omits physical chords: p={pj} s={sj}");
+    }
+    pocket_ui::i18n::set(pocket_ui::i18n::Lang::En);
+}
+
+/// Controls help card renders cleanly inside canvas bounds across every target screen size, Normal & Large text, and
+/// Barlow + Retro (Departure Mono & Pixelify) styles with zero edge clipping.
+#[test]
+fn android_controls_help_fits_all_target_screens_styles_and_text_sizes() {
+    let _lock = CARD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    pocket_ui::i18n::set(pocket_ui::i18n::Lang::En);
+    type_scale::set_system_scale(1.0);
+
+    let mut remapped = pocket_ui::controls::Mapping::defaults("gba");
+    remapped.target[8] = Some(0);
+    remapped.target[0] = Some(8);
+    let state = play_cards::ControlsState {
+        split: false,
+        system: "gba",
+        game: "",
+        mapping: &remapped,
+        core_names: &[],
+        touch: false,
+        pause_key: "BACK",
+        ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+        rewind_on: true,
+        hardcore: false,
+        no_states: None,
+    };
+
+    let sizes = [(640u32, 480u32), (720, 720), (960, 720), (1024, 768), (1280, 720), (1920, 1080), (2560, 1600)];
+    let styles = [
+        ("barlow", pocket_ui::font_style::FontStyle::Barlow, pocket_ui::font_style::RetroLetters::Departure),
+        ("retro-departure", pocket_ui::font_style::FontStyle::Retro, pocket_ui::font_style::RetroLetters::Departure),
+        ("retro-pixelify", pocket_ui::font_style::FontStyle::Retro, pocket_ui::font_style::RetroLetters::Pixelify),
+    ];
+    let mut faults = Vec::new();
+    for (style_name, style, letters) in styles {
+        let _style = pocket_ui::font_style::for_this_thread(style, letters);
+        for text_size in [TextSize::Normal, TextSize::Large] {
+            type_scale::set(text_size);
+            let mut text = Text::builtin().following_font();
+            for (w, h) in sizes {
+                let mut p = vec![0; (w * h) as usize];
+                let ((back, max), drawn) = pocket_ui::text::boxes::capture_drawn(|| {
+                    play_cards::paint_controls_for(&mut Canvas::new(&mut p, w, h), &mut text, &state, 0)
+                });
+                if max != 0 {
+                    faults.push(format!("{style_name} {text_size:?} {w}x{h}: unexpected scroll max={max}"));
+                }
+                if back.x < 0 || back.y < 0 || back.x + back.w > w as i32 || back.y + back.h > h as i32 {
+                    faults.push(format!("{style_name} {text_size:?} {w}x{h}: Back button out of bounds: {back:?}"));
+                }
+                for (r, _, s) in &drawn {
+                    if r.0 < 0 || r.1 < 0 || r.2 > w as i32 || r.3 > h as i32 {
+                        faults.push(format!("{style_name} {text_size:?} {w}x{h}: {s:?} clipped at ({},{})..({},{})", r.0, r.1, r.2, r.3));
+                    }
+                }
+            }
+        }
+    }
+    type_scale::set(TextSize::Normal);
+    assert!(faults.is_empty(), "{} layout problem(s):\n{}", faults.len(), faults.join("\n"));
 }
 
 #[test]
@@ -1201,4 +1492,372 @@ fn dual_screen_picture_preview_and_loupe_show_only_the_active_screen_for_ds_and_
             }
         }
     }
+}
+
+/// Dual-screen split Top-Lid screen frames for Nintendo DS, GBA DS and Nintendo 3DS:
+/// - `frame == "none"` (`self.picture.frame == 0`) leaves pillarboxes completely black.
+/// - `frame` on (`auto`, `console`, `twin`, `wide`, `clamshell` + finishes) plans the console's native-resolution
+///   `Style::TopLid` in the pillarboxes without shrinking the active single screen or drawing a centre hinge.
+/// - Live gameplay (`Graphics::present`) and `Options › Picture` (`Graphics::render_preview`) paint the exact same
+///   Top-Lid pillarboxes and overwrite 0 pixels of the active game rectangle (both before and after Swap screens).
+#[test]
+fn dual_screen_split_draws_top_lid_frame_for_ds_gba_ds_and_3ds_in_live_and_picture_preview() {
+    use pocket_ui::bezel::{self, Style, TopLid, TopLidFinish};
+    use pocket_ui::ds_dual::{self, Half};
+
+    let dir = pocket_ui::testutil::TestDir::new("dual-split-top-lid");
+
+    // 1. Placement & frame_plan_for checks across 1920x1080, 1280x720 and 2560x1600 for DS, GBA DS and 3DS.
+    let geometry_cases: &[(&str, (u32, u32), f64, (i32, i32), (i32, i32, i32, i32), Style, Style)] = &[
+        (
+            "nds", (256, 192), 4.0 / 3.0, (1920, 1080), (240, 0, 1440, 1080),
+            Style::TopLid(TopLid::Ds(TopLidFinish::Onyx)),
+            Style::TopLid(TopLid::Ds(TopLidFinish::Titanium)),
+        ),
+        (
+            "nds", (256, 192), 4.0 / 3.0, (1280, 720), (160, 0, 960, 720),
+            Style::TopLid(TopLid::Ds(TopLidFinish::Onyx)),
+            Style::TopLid(TopLid::Ds(TopLidFinish::Titanium)),
+        ),
+        (
+            "nds", (256, 192), 4.0 / 3.0, (2560, 1600), (213, 0, 2133, 1600),
+            Style::TopLid(TopLid::Ds(TopLidFinish::Onyx)),
+            Style::TopLid(TopLid::Ds(TopLidFinish::Titanium)),
+        ),
+        (
+            "gba", (480, 320), 1.5, (1920, 1080), (150, 0, 1620, 1080),
+            Style::TopLid(TopLid::GbaDs(TopLidFinish::Graphite)),
+            Style::TopLid(TopLid::GbaDs(TopLidFinish::Indigo)),
+        ),
+        (
+            "3ds", (400, 240), 5.0 / 3.0, (1920, 1080), (60, 0, 1800, 1080),
+            Style::TopLid(TopLid::N3ds(TopLidFinish::Cosmo)),
+            Style::TopLid(TopLid::N3ds(TopLidFinish::Titanium)),
+        ),
+    ];
+
+    for &(system, native, aspect, window, want_rect, want_auto, want_console) in geometry_cases {
+        let view = (0, 0, window.0, window.1);
+        let mut settings = picture::Settings::load(&dir, system, std::path::Path::new("game.rom"), Default::default());
+
+        // Off (`frame == "none"`): no frame planned.
+        settings.set_values(&[("scaling", "aspect".into()), ("frame", "none".into())]).unwrap();
+        assert_eq!(settings.frame, 0);
+        let space = settings.place_for(window, view, window, native, aspect, false, true);
+        assert_eq!((space.game.x, space.game.y, space.game.w, space.game.h), want_rect, "{system} {window:?} none");
+        let room = picture::Settings::frame_room(space.size, false, space.game, (0, space.size.1));
+        assert!(settings.frame_plan_for(system, space.size, space.view, room, space.game, native.0, true).is_none());
+
+        // Auto & Console in split keep the full single-screen geometry and plan the native TopLid style.
+        for (mode, want_style) in [("auto", want_auto), ("console", want_console)] {
+            settings.set_values(&[("scaling", "aspect".into()), ("frame", mode.into())]).unwrap();
+            assert_ne!(settings.frame, 0);
+            let space = settings.place_for(window, view, window, native, aspect, false, true);
+            assert_eq!(
+                (space.game.x, space.game.y, space.game.w, space.game.h),
+                want_rect,
+                "{system} {window:?} {mode}: split frame must not shrink single screen"
+            );
+            let room = picture::Settings::frame_room(space.size, false, space.game, (0, space.size.1));
+            let plan = settings
+                .frame_plan_for(system, space.size, space.view, room, space.game, native.0, true)
+                .unwrap_or_else(|| panic!("{system} {window:?} {mode}: missing split frame_plan"));
+            assert_eq!(plan.style, want_style, "{system} {window:?} {mode}");
+            assert_eq!(plan.room, (0, 0, window.0 as u32, window.1 as u32), "{system} {window:?} {mode}: native display pixels");
+            assert_eq!(
+                (plan.hole.x as i32, plan.hole.y as i32, plan.hole.w as i32, plan.hole.h as i32),
+                want_rect,
+                "{system} {window:?} {mode}: exact hole"
+            );
+            let b = bezel::generate(plan.style, plan.room.2, plan.room.3, plan.hole, plan.px)
+                .unwrap_or_else(|| panic!("{system} {window:?} {mode}: bezel::generate failed"));
+            assert!(b.inlay.is_none(), "{system} {window:?} {mode}: no stacked hinge");
+        }
+    }
+
+    // GBA DS respects existing Clamshell colour finishes and Glow in dual-screen split.
+    let mut gba = picture::Settings::load(&dir, "gba", std::path::Path::new("game.gba"), Default::default());
+    gba.set_values(&[("frame", "clamshell".into()), ("frame_clamshell", "cobalt".into())]).unwrap();
+    assert_eq!(gba.frame_style_for("gba", true), Some(Style::TopLid(TopLid::GbaDs(TopLidFinish::Cobalt))));
+    gba.set_values(&[("frame", "glow".into())]).unwrap();
+    assert_eq!(gba.frame_style_for("gba", true), Some(Style::Glow(bezel::system_colour("gba"))));
+
+    // 2. Real headless GLES live `present` + `Options › Picture` `render_preview` pixel verification.
+    let _lock = GL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (pw, ph) = (640i32, 360i32); // 16:9 panel ratio
+    let pview = (0, 0, pw, ph);
+    if let Some((mut gfx, _context)) = gl_player(pw, ph) {
+        gfx.frame_in_background(false);
+        let empty_overlay = vec![0u32; (pw * ph) as usize];
+
+        let gl_cases: &[(&str, &str, (u32, u32), f64)] = &[
+            ("nds", "melondsds", (256, 384), 256.0 / 384.0),
+            ("gba", "gba_ds", (480, 640), 480.0 / 640.0),
+        ];
+        for &(system, core, (fw, fh), av_aspect) in gl_cases {
+            let mid = fh / 2;
+            let px = (0..fh)
+                .flat_map(|y| {
+                    (0..fw).map(move |_| if y < mid { 0x00c000 } else { 0x0000c0 })
+                })
+                .collect();
+            let image = pocket_ui::image::Image { w: fw, h: fh, px };
+            gfx.system = system.to_string();
+            gfx.core = core.to_string();
+
+            let mut settings = picture::Settings::load(&dir, system, std::path::Path::new("game.rom"), Default::default());
+
+            for half in [Half::Top, Half::Bottom] {
+                let want_colour = if half == Half::Top { "upper" } else { "lower" };
+                let (native, aspect, crop) = ds_dual::main_screen_geometry(core, (fw, fh), av_aspect, Some(half));
+                assert_eq!(crop, Some(half));
+
+                // With frame == "auto": both live `present` and `render_preview` draw the exact same Top-Lid
+                // pillarboxes and leave every pixel of the active game rectangle untouched.
+                settings.set_values(&[("scaling", "aspect".into()), ("frame", "auto".into())]).unwrap();
+                let space = settings.place_for((pw, ph), pview, (pw, ph), native, aspect, false, true);
+                let room = picture::Settings::frame_room(space.size, false, space.game, (0, space.size.1));
+                let plan = settings
+                    .frame_plan_for(system, space.size, space.view, room, space.game, native.0, true)
+                    .expect("TopLid plan");
+
+                let (preview_rgba, drawn) = gfx
+                    .render_preview((pw, ph), pview, (&image, space.game), Some(&plan), (space.size, space.view), crop)
+                    .expect("offscreen TopLid preview");
+                assert!(drawn, "{core} {half:?}: preview frame drawn");
+
+                // `render_preview` restores framebuffer 0 (surfaceless in headless EGL); bind an offscreen target for live `present`.
+                gl_second_target(pw, ph);
+                gfx.crop = crop;
+                gfx.present(&empty_overlay, (pw, ph), pview, Some((&image, space.game)), true, &[], Some(&plan), (space.size, space.view));
+                let live_bottom_up = gl_read(pw, ph);
+                let row_bytes = (pw * 4) as usize;
+                let live_rgba: Vec<u8> = live_bottom_up.chunks_exact(row_bytes).rev().flatten().copied().collect();
+
+                let gx0 = space.game.x as usize;
+                let gx1 = (space.game.x + space.game.w) as usize;
+                let mid_row = (ph as usize / 2) * (pw as usize) * 4;
+
+                let has_lit = |buf: &[u8], mut xs: std::ops::Range<usize>| {
+                    xs.any(|x| {
+                        let i = mid_row + x * 4;
+                        buf[i] > 10 || buf[i + 1] > 10 || buf[i + 2] > 10
+                    })
+                };
+                assert!(has_lit(&live_rgba, 0..gx0), "{core} {half:?}: live left pillarbox must show TopLid");
+                assert!(has_lit(&live_rgba, gx1..pw as usize), "{core} {half:?}: live right pillarbox must show TopLid");
+                assert!(has_lit(&preview_rgba, 0..gx0), "{core} {half:?}: preview left pillarbox must show TopLid");
+                assert!(has_lit(&preview_rgba, gx1..pw as usize), "{core} {half:?}: preview right pillarbox must show TopLid");
+
+                // Preview and live play paint identical pillarboxes.
+                assert_eq!(
+                    &live_rgba[mid_row..mid_row + gx0 * 4],
+                    &preview_rgba[mid_row..mid_row + gx0 * 4],
+                    "{core} {half:?}: Options › Picture preview must match live TopLid left pillarbox"
+                );
+                assert_eq!(
+                    &live_rgba[mid_row + gx1 * 4..mid_row + (pw as usize) * 4],
+                    &preview_rgba[mid_row + gx1 * 4..mid_row + (pw as usize) * 4],
+                    "{core} {half:?}: Options › Picture preview must match live TopLid right pillarbox"
+                );
+
+                // Every active game pixel matches the selected screen half (0 overwritten pixels, no hinge).
+                for y in (space.game.y..space.game.y + space.game.h).step_by(9) {
+                    let row = y as usize * pw as usize * 4;
+                    for x in (gx0..gx1).step_by(9) {
+                        assert_eq!(ds_colour(&live_rgba[row + x * 4..row + x * 4 + 4]), want_colour, "{core} {half:?} live ({x},{y})");
+                        assert_eq!(ds_colour(&preview_rgba[row + x * 4..row + x * 4 + 4]), want_colour, "{core} {half:?} preview ({x},{y})");
+                    }
+                }
+
+                // With frame == "none": pillarboxes stay completely black (0, 0, 0).
+                settings.set_values(&[("scaling", "aspect".into()), ("frame", "none".into())]).unwrap();
+                let none_plan = settings.frame_plan_for(system, space.size, space.view, room, space.game, native.0, true);
+                assert!(none_plan.is_none());
+                let (none_rgba, _) = gfx
+                    .render_preview((pw, ph), pview, (&image, space.game), none_plan.as_ref(), (space.size, space.view), crop)
+                    .expect("offscreen frameless preview");
+                assert!(
+                    (0..gx0).chain(gx1..pw as usize).all(|x| {
+                        let i = mid_row + x * 4;
+                        none_rgba[i] == 0 && none_rgba[i + 1] == 0 && none_rgba[i + 2] == 0
+                    }),
+                    "{core} {half:?}: frame == none must keep pillarboxes pure black"
+                );
+            }
+        }
+    }
+}
+
+/// Guard test (3DS + Azahar dual-screen integration): verifies that `ds_dual::supports("3ds", "azahar")`,
+/// `shown_split_for`, `main_screen_geometry` (5:3 top and 4:3 cropped bottom after Swap, at 1x and 2x),
+/// `picture::Settings::frame_plan_for` (`Style::TopLid(TopLid::N3ds(_))`), and both live `present` and
+/// `Options › Picture` `render_preview` wire 3DS/Azahar end-to-end with zero pillarbox bleed or hinge inlay.
+#[test]
+fn dual_screen_3ds_azahar_top_lid_live_and_picture_with_swap() {
+    use pocket_ui::bezel::{self, Style, TopLid, TopLidFinish};
+    use pocket_ui::ds_dual::{self, DualProfile, Half, Split};
+
+    assert!(ds_dual::supports("3ds", "azahar"), "Azahar 3DS must enable dual-screen split");
+    let dir = crate::testutil::TestDir::new("top-lid-3ds-azahar");
+    let window = (1920i32, 1080i32);
+    let view = (0, 0, window.0, window.1);
+
+    // 1. Live split resolution, geometry, and TopLid::N3ds plan across 1x (400x480) & 2x (800x960), normal & swapped.
+    for frame in [(400u32, 480u32), (800u32, 960u32)] {
+        assert_eq!(ds_dual::profile_for("azahar", frame), Some(DualProfile::N3ds));
+        for (swapped, want_half, want_native, want_rect) in [
+            (false, Half::Top, (frame.0, frame.1 / 2), (60, 0, 1800, 1080)),
+            (true, Half::Bottom, (frame.0 * 4 / 5, frame.1 / 2), (240, 0, 1440, 1080)),
+        ] {
+            let split = Split::new(true, swapped);
+            let active = ds_dual::shown_split_for("azahar", Some(split), Some(frame), true)
+                .expect("3DS split active when second display is ready");
+            assert_eq!(active.main, want_half);
+            let (native, aspect, crop) = ds_dual::main_screen_geometry("azahar", frame, 400.0 / 480.0, Some(active.main));
+            assert_eq!(native, want_native, "frame={frame:?} swapped={swapped}");
+            assert_eq!(crop, Some(want_half));
+
+            let mut settings = picture::Settings::load(&dir, "3ds", std::path::Path::new("game.3ds"), Default::default());
+            for (mode, want_finish) in [("auto", TopLidFinish::Cosmo), ("console", TopLidFinish::Titanium)] {
+                settings.set_values(&[("scaling", "aspect".into()), ("frame", mode.into())]).unwrap();
+                let space = settings.place_for(window, view, window, native, aspect, false, crop.is_some());
+                assert_eq!((space.game.x, space.game.y, space.game.w, space.game.h), want_rect, "frame={frame:?} swapped={swapped} {mode}");
+                let room = picture::Settings::frame_room(space.size, false, space.game, (0, space.size.1));
+                let plan = settings
+                    .frame_plan_for("3ds", space.size, space.view, room, space.game, native.0, crop.is_some())
+                    .expect("3DS TopLid plan");
+                assert_eq!(plan.style, Style::TopLid(TopLid::N3ds(want_finish)));
+                let b = bezel::generate(plan.style, plan.room.2, plan.room.3, plan.hole, plan.px)
+                    .expect("TopLid::N3ds bezel");
+                assert!(b.inlay.is_none(), "3DS TopLid must not draw a centre hinge");
+            }
+        }
+    }
+
+    // 2. Headless GLES pixel verification: live `present` and `Options › Picture` `render_preview` match for both
+    //    5:3 Top screen and 4:3 horizontally-cropped Bottom screen (after Swap), with zero black-margin bleed.
+    let _lock = GL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (pw, ph) = (640i32, 360i32);
+    let pview = (0, 0, pw, ph);
+    if let Some((mut gfx, _context)) = gl_player(pw, ph) {
+        gfx.frame_in_background(false);
+        gfx.system = "3ds".to_string();
+        gfx.core = "azahar".to_string();
+        let empty_overlay = vec![0u32; (pw * ph) as usize];
+
+        let (fw, fh) = (400u32, 480u32);
+        let px: Vec<u32> = (0..fh)
+            .flat_map(|y| {
+                (0..fw).map(move |x| {
+                    if y < fh / 2 {
+                        0x00c000 // top 5:3 screen: green
+                    } else if x >= 40 && x < 360 {
+                        0x0000c0 // bottom 4:3 active screen (u in 0.1..0.9): blue
+                    } else {
+                        0x000000 // Azahar bottom-half side pillarboxes: black (must be cropped out!)
+                    }
+                })
+            })
+            .collect();
+        let image = pocket_ui::image::Image { w: fw, h: fh, px };
+        let mut settings = picture::Settings::load(&dir, "3ds", std::path::Path::new("game.3ds"), Default::default());
+
+        for (swapped, want_colour) in [(false, "upper"), (true, "lower")] {
+            let active = ds_dual::shown_split_for("azahar", Some(Split::new(true, swapped)), Some((fw, fh)), true)
+                .expect("3DS split active");
+            let (native, aspect, crop) = ds_dual::main_screen_geometry("azahar", (fw, fh), 400.0 / 480.0, Some(active.main));
+            assert_eq!(crop, Some(active.main));
+
+            settings.set_values(&[("scaling", "aspect".into()), ("frame", "auto".into())]).unwrap();
+            let space = settings.place_for((pw, ph), pview, (pw, ph), native, aspect, false, true);
+            let room = picture::Settings::frame_room(space.size, false, space.game, (0, space.size.1));
+            let plan = settings
+                .frame_plan_for("3ds", space.size, space.view, room, space.game, native.0, true)
+                .expect("3DS TopLid plan");
+            assert_eq!(plan.style, Style::TopLid(TopLid::N3ds(TopLidFinish::Cosmo)));
+
+            let (preview_rgba, drawn) = gfx
+                .render_preview((pw, ph), pview, (&image, space.game), Some(&plan), (space.size, space.view), crop)
+                .expect("3DS offscreen TopLid preview");
+            assert!(drawn, "3DS swapped={swapped}: preview TopLid frame drawn");
+
+            gl_second_target(pw, ph);
+            gfx.crop = crop;
+            gfx.present(&empty_overlay, (pw, ph), pview, Some((&image, space.game)), true, &[], Some(&plan), (space.size, space.view));
+            let live_bottom_up = gl_read(pw, ph);
+            let row_bytes = (pw * 4) as usize;
+            let live_rgba: Vec<u8> = live_bottom_up.chunks_exact(row_bytes).rev().flatten().copied().collect();
+
+            let gx0 = space.game.x as usize;
+            let gx1 = (space.game.x + space.game.w) as usize;
+            let mid_row = (ph as usize / 2) * (pw as usize) * 4;
+            let has_lit = |buf: &[u8], mut xs: std::ops::Range<usize>| {
+                xs.any(|x| {
+                    let i = mid_row + x * 4;
+                    buf[i] > 10 || buf[i + 1] > 10 || buf[i + 2] > 10
+                })
+            };
+            assert!(has_lit(&live_rgba, 0..gx0), "3DS swapped={swapped}: live left pillarbox must show TopLid::N3ds");
+            assert!(has_lit(&live_rgba, gx1..pw as usize), "3DS swapped={swapped}: live right pillarbox must show TopLid::N3ds");
+            assert_eq!(
+                &live_rgba[mid_row..mid_row + gx0 * 4],
+                &preview_rgba[mid_row..mid_row + gx0 * 4],
+                "3DS swapped={swapped}: Options › Picture left pillarbox must match live"
+            );
+            assert_eq!(
+                &live_rgba[mid_row + gx1 * 4..mid_row + (pw as usize) * 4],
+                &preview_rgba[mid_row + gx1 * 4..mid_row + (pw as usize) * 4],
+                "3DS swapped={swapped}: Options › Picture right pillarbox must match live"
+            );
+
+            // Sample across the entire active screen including near left/right edges to confirm 4:3 crop strips black margins.
+            for y in (space.game.y + 4..space.game.y + space.game.h - 4).step_by(9) {
+                let row = y as usize * pw as usize * 4;
+                for x in (gx0 + 4..gx1 - 4).step_by(9) {
+                    assert_eq!(ds_colour(&live_rgba[row + x * 4..row + x * 4 + 4]), want_colour, "3DS swapped={swapped} live ({x},{y})");
+                    assert_eq!(ds_colour(&preview_rgba[row + x * 4..row + x * 4 + 4]), want_colour, "3DS swapped={swapped} preview ({x},{y})");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn android_split_controls_cards_are_honest_for_nds_3ds_and_gba_ds() {
+    use pocket_ui::controls::Mapping;
+    let nds_mapped = Mapping::defaults_on("nds", false);
+    let nds_unmapped = Mapping::defaults_on("nds", true);
+    let n3ds = Mapping::defaults("3ds");
+    let gba = Mapping::defaults("gba");
+
+    for (sys, m, must_contain) in [
+        ("nds", &nds_mapped, "Swap screens"),
+        ("nds", &nds_unmapped, "Swap screens"),
+        ("3ds", &n3ds, "Swap screens"),
+        ("gba", &gba, "Swap screens"),
+    ] {
+        let state = play_cards::ControlsState {
+            system: sys, game: "Game", mapping: m, core_names: &[], touch: false, split: true,
+            pause_key: "BACK", ff_speed: Default::default(), rewind_on: false, hardcore: false, no_states: None,
+        };
+        let lines = play_cards::control_lines_for(&state);
+        let joined = lines.join(" | ");
+        assert!(joined.contains(must_contain), "{sys}: missing {must_contain} in {joined}");
+        assert!(!joined.to_lowercase().contains("hold"), "{sys}: false hold promise in {joined}");
+        assert!(!joined.contains("R3"), "{sys}: false R3 promise in {joined}");
+        assert!(!joined.contains("next layout"), "{sys}: false next layout promise in {joined}");
+
+        let mut px = vec![0u32; 1280 * 720];
+        let mut c = Canvas::new(&mut px, 1280, 720);
+        let mut text = Text::builtin().following_font();
+        let (back, _) = play_cards::paint_controls_for(&mut c, &mut text, &state, 0);
+        assert!(back.w > 0 && back.h > 0, "{sys}: Back button rendered");
+        let lit = px.iter().filter(|&&p| p != 0).count();
+        assert!(lit > 5000, "{sys}: painted controls card must render visible pixels ({lit})");
+    }
+
+    // Regular GBA (split=false) never mentions Swap screens.
+    let regular_gba = play_cards::control_lines("gba", "Game", &[], false).join(" | ");
+    assert!(!regular_gba.contains("Swap screens"), "regular GBA must not show split swap help: {regular_gba}");
 }

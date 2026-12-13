@@ -2092,11 +2092,19 @@ pub mod linux {
         let remap = std::cell::RefCell::new(super::bindings::Remap::default());
         let tracked = |e: PadEvent| {
             super::publish_lid(&crate::touch::SWIVEL, &e);
-            let e = if matches!(e, PadEvent::Button { .. }) {
-                remap.borrow_mut().event(key, &super::bindings::layout(key), e)
-            } else { e };
-            held.borrow_mut().observe(&e);
-            send(e)
+            if matches!(e, PadEvent::Button { .. }) {
+                let layout = super::bindings::layout(key);
+                for ev in remap.borrow_mut().events(key, &layout, e) {
+                    held.borrow_mut().observe(&ev);
+                    if !send(ev) {
+                        return false;
+                    }
+                }
+                true
+            } else {
+                held.borrow_mut().observe(&e);
+                send(e)
+            }
         };
         // A swivel already turned when this reader starts sends no event (the kernel reports changes only). Read on a
         // second, short-lived fd of the same node, opened after this reader's: EVIOCGSW drops the switch events queued on
@@ -2114,7 +2122,16 @@ pub mod linux {
                 return PumpEnd::Closed;
             }
         }
-        let end = read_loop(source, &mut dev, stop, &tracked);
+        // A Select + Start pause key kept back for its window (`bindings::CHORD_WINDOW`): the reader wakes when it is due.
+        let due = || remap.borrow().due();
+        let fire = || {
+            let late = remap.borrow_mut().tick(std::time::Instant::now());
+            late.into_iter().all(|ev| {
+                held.borrow_mut().observe(&ev);
+                send(ev)
+            })
+        };
+        let end = read_loop(source, &mut dev, stop, &tracked, &due, &fire);
         let undo = held.borrow_mut().release(source);
         // No made-up release of the power key: sleep forgets a pulled device's press instead (`PowerKey::forget_source`);
         // a release would end it as a press (sleep, or run a held power menu entry).
@@ -2125,7 +2142,14 @@ pub mod linux {
         end
     }
 
-    fn read_loop(source: usize, dev: &mut Device, stop: &super::ReaderStop, send: &impl Fn(PadEvent) -> bool) -> PumpEnd {
+    fn read_loop(
+        source: usize,
+        dev: &mut Device,
+        stop: &super::ReaderStop,
+        send: &impl Fn(PadEvent) -> bool,
+        due: &dyn Fn() -> Option<std::time::Instant>,
+        fire: &dyn Fn() -> bool,
+    ) -> PumpEnd {
         use std::os::fd::AsRawFd;
         // poll readiness is not a promise that the following read can block safely (disconnect/revoke can race).
         if dev.set_nonblocking(true).is_err() { return PumpEnd::DeviceGone; }
@@ -2140,11 +2164,23 @@ pub mod linux {
                 libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 },
             ];
             // Only if eventfd creation failed, a bounded wait still lets retirement finish. Normal idle is asleep.
+            // A kept-back pause chord key (`bindings::Remap::due`) bounds the sleep to its window.
+            let idle = if wake < 0 { 100 } else { -1 };
+            let timeout = match due() {
+                Some(at) => {
+                    let left = at.saturating_duration_since(std::time::Instant::now()).as_millis().min(1000) as i32 + 1;
+                    if idle < 0 { left } else { left.min(idle) }
+                }
+                None => idle,
+            };
             // SAFETY: two live descriptors (a negative fd is ignored), and the array lives through poll.
-            let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, if wake < 0 { 100 } else { -1 }) };
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
             if ready < 0 {
                 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted { continue; }
                 return PumpEnd::DeviceGone;
+            }
+            if due().is_some_and(|at| std::time::Instant::now() >= at) && !fire() {
+                return PumpEnd::Closed;
             }
             if !stop.active() || fds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
                 return PumpEnd::DeviceGone;

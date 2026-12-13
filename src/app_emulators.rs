@@ -4,7 +4,7 @@
 //! list; B there comes back here with the row's value read again.
 //!
 //! Choosing the emulator was "extremely hidden" (a console page's START, which its hint bar left out, or a
-//! game card's START → This game). This list is the way every look and both views share: the Linux handhelds, the Brick
+//! game card's START → Game options). This list is the way every look and both views share: the Linux handhelds, the Brick
 //! and Android's handheld view (whose Runs on speaks of its player and the apps, `app_runs_on_android`). Nothing is read
 //! from the card to paint it: the choices come from `emu_choice`'s cache (Android: `play_route`'s), the rows are worked out
 //! when the page opens and again when Runs on closes.

@@ -1985,7 +1985,7 @@ fn settings_chrome_and_the_pages_under_games_grow_with_large_text() {
     let tmp = tempfile::tempdir().unwrap();
     let mut jobs = Vec::new();
     for size in ["normal", "large"] {
-        for (key, state) in [("settings", "settings:5"), ("extras", "setup:extras-art-error"), ("ports", "setup:ports")] {
+        for (key, state) in [("settings", "settings:5"), ("playing", "settings:4"), ("extras", "setup:extras-art-error"), ("ports", "setup:ports")] {
             jobs.push((format!("{key}-{size}"), state.to_string(), size));
         }
     }
@@ -1996,7 +1996,11 @@ fn settings_chrome_and_the_pages_under_games_grow_with_large_text() {
     for size in ["normal", "large"] {
         let settings = get(&format!("settings-{size}"));
         // Names with capitals and no descenders: their ink is the type's cap height.
-        let list = ink_height(settings, "Emulators").expect("Settings › Games has Emulators");
+        let games = ink_height(settings, "Game check").expect("Settings › Games has Game check");
+        let playing = get(&format!("playing-{size}"));
+        // Keep the same reference word across menu moves. Different glyphs can round a pixel apart.
+        let list = ink_height(playing, "Emulators").expect("Settings › Playing has Emulators");
+        assert!((games - list).abs() <= 1, "{size}: Games and Playing use the same list size");
         let extras = ink_height(get(&format!("extras-{size}")), "Pictures").expect("Box art & downloads has Pictures");
         assert!(extras >= list - 1, "{size}: Box art & downloads' rows ({extras} px) as large as the Settings list's ({list} px)");
         let ports = get(&format!("ports-{size}"));

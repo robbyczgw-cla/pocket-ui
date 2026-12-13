@@ -2022,9 +2022,12 @@ fn every_category_by_r1_l1_and_every_row_by_the_dpad(profile: Profile) {
         assert!(rows.len() >= 2, "{}: {name} has rows: {rows:?}", profile.name);
         match name.as_str() {
             "Screen & sound" => assert_eq!(rows[..2], ["Brightness", "Volume"], "{}: the levels first", profile.name),
-            // Android hides Haptics too (only Buttons and Game rumble in Controls).
+            // Android hides Controller setup, Test buttons and Haptics (only Buttons and Game rumble in Controls).
             "Controls" if android => assert_eq!(rows, ["Buttons", "Game rumble"], "{}", profile.name),
-            "Controls" => assert_eq!(rows[..2], ["Buttons", "Haptics"], "{}", profile.name),
+            "Controls" => {
+                assert_eq!(rows[..2], ["Buttons", "Controller setup"], "{}", profile.name);
+                assert!(rows.iter().any(|r| r == "Haptics"), "{}: {rows:?}", profile.name);
+            }
             "Look" => assert!(rows.iter().any(|r| r == "Game start animation"), "{}: {rows:?}", profile.name),
             _ => {}
         }
@@ -2133,8 +2136,8 @@ fn the_brightness_and_volume_rows_change_with_left_and_right() {
     }
 }
 
-/// Controller setup and Test buttons live under System › Advanced; Buttons stays first in Controls (and Controller
-/// setup is not inside Buttons), A opens Controller setup and B comes back to Advanced on its row; L1 from Controls
+/// Controller setup and Test buttons live directly in Controls beside Buttons (not buried in System › Advanced);
+/// A opens Controller setup and B returns to Controls on its row; Advanced holds none of the moved rows; L1 from Controls
 /// is Screen & sound, and B leaves Settings.
 #[test]
 fn controller_setup_is_a_row_of_controls_and_sound_and_b_comes_back_to_it() {
@@ -2143,25 +2146,33 @@ fn controller_setup_is_a_row_of_controls_and_sound_and_b_comes_back_to_it() {
     let mut ui = Ui::start(&card, &profile, true, 1, &[]);
     ui.settled(&["start"]).unwrap();
     let list = open_category(&mut ui, "Controls");
-    let names: Vec<_> = list.controls().into_iter().map(|c| c.name).collect();
-    assert_eq!(names[..3], ["Buttons", "Haptics", "Game rumble"], "Controls stays calm: {names:?}");
-    // Buttons keeps its two rows; Controller setup is not one of them any more.
+    let names = walk_rows(&mut ui, &list);
+    assert_eq!(
+        names[..5],
+        ["Buttons", "Controller setup", "Test buttons", "Haptics", "Game rumble"],
+        "Controls exposes Buttons, Controller setup and Test buttons directly: {names:?}"
+    );
+    // Buttons keeps its two rows; Controller setup is not inside Buttons.
     let buttons = open_named(&mut ui, "Buttons");
     assert!(!buttons.text().contains("Controller setup"), "{}", buttons.text());
     ui.settled(&["b"]).unwrap();
     assert_eq!(ui.settled(&["l1"]).unwrap().at, "settings:List Screen & sound", "L1: the category before");
     assert_eq!(ui.settled(&["r1"]).unwrap().at, "settings:List Controls", "R1: back");
-    // Controller setup under System › Advanced: A opens it, B returns to Advanced on its row.
-    open_category(&mut ui, "System");
-    let adv = open_named(&mut ui, "Advanced");
-    assert_eq!(adv.at, "settings:Advanced");
+    // Controller setup directly under Controls: A opens it, B returns to Controls on its row.
     let row = select_named(&mut ui, "Controller setup");
     let page = ui.settled(&["a"]).unwrap();
     assert_ne!(page.at, row.at, "A opens Controller setup");
     assert!(page.text().contains("Controller setup"), "{}", page.text());
     let back = ui.settled(&["b"]).unwrap();
-    assert_eq!(back.at, row.at, "B comes back to Advanced");
+    assert_eq!(back.at, row.at, "B comes back to Controls");
     assert_eq!(back.focused().as_deref(), Some("Controller setup"), "on its row");
+    // Advanced no longer holds Controller setup, Test buttons, Shelf space or RomM.
+    open_category(&mut ui, "System");
+    let adv = open_named(&mut ui, "Advanced");
+    let adv_rows = walk_rows(&mut ui, &adv);
+    for moved in ["Controller setup", "Test buttons", "Shelf space", "RomM"] {
+        assert!(!adv_rows.iter().any(|r| r == moved), "{moved} must not be in Advanced: {adv_rows:?}");
+    }
     ui.settled(&["b"]).unwrap();
     assert!(leaves(&ui.settled(&["b"]).unwrap().at), "B leaves Settings");
 }
@@ -3135,26 +3146,26 @@ fn the_android_extras_page_by_the_pad_in_every_language() {
     assert!(!walk_rows(&mut ui, &adv).iter().any(|r| r == "Android extras"), "no Android extras in Advanced on Linux");
 }
 
-/// Settings → System → Advanced → RomM on the pad in every language, at 640x480 (the smallest screen) and in Android's handheld view:
-/// its row in System › Advanced, what it says while nothing is paired, its three rows by Down and round again, A on Server opens the
-/// keyboard with its heading, B leaves the keyboard, then the page, back on the RomM row.
+/// Settings → Games → RomM on the pad in every language, at 640x480 (the smallest screen) and in Android's handheld view:
+/// its row sits near the top of Games (right after Shelf space), what it says while nothing is paired, its three rows by
+/// Down and round again, A on Server opens the keyboard with its heading, B leaves the keyboard, then the page, back on
+/// the RomM row in Games.
 #[test]
 fn the_romm_page_by_the_pad_in_every_language() {
     let languages = [
-        ("en", "Advanced", "Not paired", "RomM server", "Pair with QR code"),
-        ("de", "Erweitert", "Nicht gekoppelt", "RomM-Server", "Mit QR-Code koppeln"),
-        ("es", "Avanzado", "Sin vincular", "Servidor de RomM", "Vincular con código QR"),
-        ("fr", "Avancé", "Non associé", "Serveur RomM", "Associer par QR code"),
-        ("it", "Avanzate", "Non associato", "Server RomM", "Associa con QR code"),
-        ("pt", "Avançado", "Não pareado", "Servidor RomM", "Parear com QR code"),
+        ("en", "Not paired", "RomM server", "Pair with QR code"),
+        ("de", "Nicht gekoppelt", "RomM-Server", "Mit QR-Code koppeln"),
+        ("es", "Sin vincular", "Servidor de RomM", "Vincular con código QR"),
+        ("fr", "Non associé", "Serveur RomM", "Associer par QR code"),
+        ("it", "Non associato", "Server RomM", "Associa con QR code"),
+        ("pt", "Não pareado", "Servidor RomM", "Parear com QR code"),
     ];
     for (profile, langs) in [(&RG35XX_PLUS, &languages[..]), (&ANDROID_ODIN, &languages[..1])] {
-        for (lang, adv, unpaired, heading, qr) in langs {
+        for (lang, unpaired, heading, qr) in langs {
             let card = Card::new(profile);
             let mut ui = Ui::start(&card, profile, true, 1, &[("POCKETUI_LANG", lang)]);
             ui.settled(&["start"]).unwrap();
-            open_category(&mut ui, "System");
-            open_named(&mut ui, adv);
+            open_category(&mut ui, "Games");
             let list = select_named(&mut ui, "RomM");
             let page = ui.settled(&["a"]).unwrap();
             assert_eq!(page.at, "settings:Romm", "{lang}: A on RomM opens the page");
@@ -3168,7 +3179,79 @@ fn the_romm_page_by_the_pad_in_every_language() {
             let back = ui.settled(&["b"]).unwrap();
             assert!(back.text().contains(unpaired), "{lang}: B on an empty field leaves the keyboard:\n{}", back.text());
             let out = ui.settled(&["b"]).unwrap();
-            assert!(out.at == list.at && out.same_row(&list), "{lang}: B back to the RomM row: {}", out.at);
+            assert!(out.at == list.at && out.same_row(&list), "{lang}: B back to the RomM row in Games: {}", out.at);
         }
     }
+}
+
+/// START -> X opens Shortcuts consistently from any Settings category list or Advanced, and B returns to the exact
+/// opening row on both Linux and Android.
+#[test]
+fn start_then_x_opens_shortcuts_and_b_returns_to_exact_opening_row() {
+    for (profile, expected_pause) in [(&RG35XX_PLUS, "MENU"), (&ANDROID_ODIN, "BACK")] {
+        let card = Card::new(profile);
+        let mut ui = Ui::start(&card, profile, true, 1, &[]);
+        let look = ui.settled(&["start"]).unwrap();
+        assert!(look.names_hint("x"), "{}: Settings list hints X for Shortcuts: {:?}", profile.name, look.hints);
+        let theme = select_named(&mut ui, "Theme");
+        let sc = ui.settled(&["x"]).unwrap();
+        assert_eq!(sc.at, "settings:Shortcuts", "{}: START -> X opens Shortcuts", profile.name);
+        let sc_words = sc.text().split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(sc_words.contains("Shortcuts") && sc_words.contains(expected_pause), "{}: {sc_words}", profile.name);
+        assert!(sc_words.contains("Open Settings. Press X there for Shortcuts"), "{}: {sc_words}", profile.name);
+        let back = ui.settled(&["b"]).unwrap();
+        assert_eq!(back.at, theme.at, "{}: B returns to Look", profile.name);
+        assert_eq!(back.focused().as_deref(), Some("Theme"), "{}: B lands back on Theme", profile.name);
+
+        // Also works inside System › Advanced and returns to the exact row there.
+        open_category(&mut ui, "System");
+        let adv = open_named(&mut ui, "Advanced");
+        assert!(adv.names_hint("x"), "{}: Advanced hints X for Shortcuts: {:?}", profile.name, adv.hints);
+        let boot = select_named(&mut ui, "Console boot screen");
+        let sc_adv = ui.settled(&["x"]).unwrap();
+        assert_eq!(sc_adv.at, "settings:Shortcuts", "{}: X in Advanced opens Shortcuts", profile.name);
+        let back_adv = ui.settled(&["b"]).unwrap();
+        assert_eq!(back_adv.at, boot.at, "{}: B returns to Advanced", profile.name);
+        assert_eq!(back_adv.focused().as_deref(), Some("Console boot screen"), "{}: B lands back on Console boot screen", profile.name);
+    }
+}
+
+/// Android puts Shelf space and RomM at the top of Games, exposes Hidden games directly under Games (never silently
+/// behind System › Storage), and B returns cleanly to Games › Hidden games; Linux keeps System › Storage.
+#[test]
+fn android_hidden_games_lives_in_games_and_b_returns_to_its_row() {
+    // Android: Games leads with Shelf space & RomM and contains Hidden games; System has no Storage.
+    let card = Card::new(&ANDROID_ODIN);
+    let mut ui = Ui::start(&card, &ANDROID_ODIN, true, 1, &[]);
+    ui.settled(&["start"]).unwrap();
+    let games = open_category(&mut ui, "Games");
+    let rows = walk_rows(&mut ui, &games);
+    assert_eq!(rows[..2], ["Shelf space", "RomM"], "Android Games starts with Shelf space and RomM: {rows:?}");
+    assert!(rows.len() <= 10, "Android Games stays within the 10-row cap: {rows:?}");
+    assert!(rows.iter().any(|r| r == "Hidden games"), "Android Games exposes Hidden games: {rows:?}");
+    let hidden_row = select_named(&mut ui, "Hidden games");
+    let page = ui.settled(&["a"]).unwrap();
+    assert_eq!(page.at, "settings:Hidden games", "A opens Hidden games on Android: {}", page.at);
+    let back = ui.settled(&["b"]).unwrap();
+    assert_eq!(back.at, hidden_row.at, "B returns to Games");
+    assert_eq!(back.focused().as_deref(), Some("Hidden games"), "B returns to the Hidden games row");
+    let system = open_category(&mut ui, "System");
+    let sys_rows = walk_rows(&mut ui, &system);
+    assert!(!sys_rows.iter().any(|r| r == "Storage"), "Android System hides Linux Storage: {sys_rows:?}");
+
+    // Linux: Games also leads with Shelf space & RomM, and System keeps Storage with B returning to Storage.
+    let linux_card = Card::new(&RG35XX_PLUS);
+    let mut lui = Ui::start(&linux_card, &RG35XX_PLUS, true, 1, &[]);
+    lui.settled(&["start"]).unwrap();
+    let lgames = open_category(&mut lui, "Games");
+    let lrows = walk_rows(&mut lui, &lgames);
+    assert_eq!(lrows[..2], ["Shelf space", "RomM"], "Linux Games starts with Shelf space and RomM: {lrows:?}");
+    assert!(!lrows.iter().any(|r| r == "Hidden games"), "Linux keeps hidden games inside Storage: {lrows:?}");
+    open_category(&mut lui, "System");
+    let storage_row = select_named(&mut lui, "Storage");
+    let spage = lui.settled(&["a"]).unwrap();
+    assert_eq!(spage.at, "settings:Storage", "A opens Storage on Linux: {}", spage.at);
+    let sback = lui.settled(&["b"]).unwrap();
+    assert_eq!(sback.at, storage_row.at, "B returns to System");
+    assert_eq!(sback.focused().as_deref(), Some("Storage"), "B returns to the Storage row");
 }

@@ -44,7 +44,7 @@ device, Pixel Path, Screen frames and "Continue your last game" start Off.
 | **Big text** | As it is | As it is | Settings → Look → [Text size](settings.md#text-size) and Settings → Look → [Motion](settings.md#motion) ([Big text](big-text.md#big-text)): On sets Large text + Reduced motion (and adds [Zoom](big-text.md#zoom) to the pause menu); Off restores Normal text + Full motion |
 | **Text size** | As it is | As it is | Settings → Look → [Text size](settings.md#text-size): Normal or Large (the first start asks it on its welcome) |
 | **Seasons in your room** | As it is | As it is | Settings → Look → [Seasons](settings.md#seasons): Off, Lights only or On |
-| **Lower screen** | As it is | As it is | Settings → Screen & sound → [Lower screen](android-mvp.md#two-screens) (dual-screen handhelds only): Off or Game info |
+| **Lower screen** | As it is | As it is | Settings → Screen & sound → [Lower screen](android-mvp.md#two-screens) (dual-screen handhelds only): Off, Game info or Achievements |
 | **Played games on TV** | As it is | As it is | Settings → Look → Cozy extras → [Played games on TV](settings.md#cozy-extras): Where you left off or Playing |
 | **Retro** | As it is | As it is | Settings → Look → [Style](theme.md#style) → Retro (Off returns to Barlow). |
 | **Menu sounds** | As it is | As it is | Settings → Screen & sound → Menu sounds |
@@ -61,6 +61,9 @@ device, Pixel Path, Screen frames and "Continue your last game" start Off.
 | **Trophies on the shelf** | As it is | As it is | Settings → Look → Cozy extras → [Trophies](achievements.md#trophies-on-the-shelf) (Off until you switch it on): your RetroAchievements as bronze, silver and gold cups in the Cabinet and the Shelf look |
 | **Real box pictures** | As it is | As it is | Settings → Games → Box art & downloads → [ScreenScraper](extras.md#screenscraper) (Off until you switch it on). After updating to 0.8.0 this card lists the four kinds of picture with a real example each: A ticks one, START turns ScreenScraper on with the ones ticked, B (Not now) leaves it off |
 | **Shelves by series** | As it is | As it is | Settings → Look → Layout → Order ([Shelves by series](playing.md#shelves-by-series)): On sets By series, Off By console. After updating to 0.8.0 the card starts on Off: A keeps the order, On then A turns it on |
+| **Room companion** | As it is | As it is | Settings → Look → Cozy extras → [Companion](settings.md#cozy-extras): Off, Cat, Jack Russell or Maltese. Off hides only the pet; plants, lamps and candles stay |
+| **Firefly theme** | As it is | As it is | Settings → Look → [Theme](theme.md#theme): Keep current or Firefly. Keep current gives back the theme you had when the tour opened |
+| **Desk charge mode** | As it is | As it is | Settings → Look → Cozy extras → [Desk charge mode](settings.md#cozy-extras): Off or On (Off until you switch it on) |
 
 Info-only cards that follow: **80s, 90s and 2000s rooms**, **Search and the letter jump**, **Console credits**, **Players**, **Run-ahead**, **Runs on**,
 **RetroAchievements**, **Syncthing**, **Tailscale**, **Tools**, **Cozy extras** (real cases, memory cards, stickers and other
@@ -95,7 +98,8 @@ It has at most three pages, and leaves out a page with nothing on it:
 
 1. **The new choice, large**: its picture (where the screen has room for it), its values as pills and one line on what
    the chosen value does. Where the picture shows the feature switched on while it is still off, it says **Preview: On**,
-   so you see what you would get. In 0.10.0 this is **Lower screen** (Off or Game info) on dual-screen handhelds, or
+   so you see what you would get. The **Lower screen** picture shows the console and game. If you choose Off or
+   Achievements, its badge says **Preview: Game info**. In 0.10.0 the first choice is **Lower screen** on dual-screen handhelds, or
    **Played games on TV** (Where you left off or Playing) on single-screen handhelds.
 2. **More choices**: up to two more as rows, each with a small picture (Up/Down picks the row). On dual-screen handhelds
    in 0.10.0, **Played games on TV** appears here under **Lower screen**; on single-screen handhelds this page is skipped.
@@ -103,6 +107,16 @@ It has at most three pages, and leaves out a page with nothing on it:
    it does (in 0.10.0: **Game Table**, **ROM hacks & patches**, **RomM shelf downloads & save sync**, **Ten new console
    colours**, **Import saves from your card** and **Sharper small screens & polished frames** on pocket-ui OS, or the
    four entries that apply on Android). Where Large text leaves too little room, it shows the names alone.
+
+When you upgrade from 0.10.0, the 0.11.0 tour has three pages. Every choice starts on what you have set, and A only
+goes on.
+
+1. **Room companion**, large: Off, Cat, Jack Russell or Maltese, with a picture of your pet on a Firefly shelf. Off hides
+   only the pet; plants, lamps and candles stay. A device without a choice yet starts on Cat.
+2. **Firefly theme** and **Desk charge mode** as rows. Right on Firefly theme switches to Firefly at once, Left gives
+   back the theme you had. Desk charge mode starts on Off.
+3. **Also new**: **Game Details & 3D Box**, **60 pixel-art consoles & 9 new colours**, **RomM 5.5.2 save sync**,
+   **Dual-screen console table**, **Achievements on the game card** and **Organize multi-disc games & DS mic**.
 
 **Real box pictures** (ScreenScraper) is never switched on from the tour: it is a line there, and you switch it on under
 Settings → Games → Box art & downloads → [ScreenScraper](extras.md#screenscraper), where it says what it sends.

@@ -14,6 +14,7 @@ use crate::cabinet_art::{self as art, Look, Pic};
 use crate::gfx::mix;
 use crate::image::Image;
 use crate::room_deco::Figure;
+use crate::room_props::{Breath, Pet};
 use crate::trophies::Tier;
 use crate::system_art::Sprite;
 use crate::text::Text;
@@ -350,6 +351,12 @@ pub fn floppy_of(system: &str) -> Option<Game> {
         "c64" | "c128" | "apple2" | "x68000" | "pc-9800" | "pc98" => Some(Game::Floppy525),
         _ => None,
     }
+}
+
+/// A home computer's cartridge image by its file's extension (`.car`, `.rom`, `.bin`), not its disk or tape images.
+fn is_cartridge_file(rom: &str) -> bool {
+    let ext = rom.rsplit_once('.').map_or("", |(_, e)| e);
+    ["car", "rom", "bin"].iter().any(|e| ext.eq_ignore_ascii_case(e))
 }
 
 /// The systems whose games come on no medium of their own (ports, fantasy consoles, engines, downloads): pocket-ui's
@@ -847,6 +854,8 @@ fn spine_print(m: Medium) -> Option<(Option<u32>, u32)> {
         Medium::Gba => Some((None, 0x463f96)),
         // The PS2's insert: a black spine whatever the cover, a neutral block at its top (no logo).
         Medium::Ps2 => Some((Some(0x111114), 0x2a2a2e)),
+        // The 3DS's retail insert: crisp white paper under the white case's red-accented header.
+        Medium::N3ds => Some((Some(0xf2f2f0), 0xce2828)),
         _ => None,
     }
 }
@@ -1035,6 +1044,16 @@ pub fn front_size(m: Medium, k: f32) -> (i32, i32) {
     ((t.front.0 as f32 * f).round() as i32, (t.front.1 as f32 * f).round() as i32)
 }
 
+/// The same case bridges the end of the insert and the first player frame.
+pub fn launch_case(c: &mut crate::gfx::Canvas, text: &mut Text, system: &str, title: &str, shade: u32) {
+    let medium = Medium::of(system);
+    let look = case_look(system, 0x805038, medium, None);
+    let (cw, ch) = front_size(medium, 1.0);
+    let scale = (c.h as f32 * 0.36 / ch as f32).min(c.w as f32 * 0.6 / cw as f32);
+    let pic = front(text, medium, scale, look, title, None, None, system);
+    art::blit(c, &pic, (c.w - pic.w) / 2, (c.h - pic.h) / 2, shade, (0, c.h));
+}
+
 /// Where the cover sits on the front made at `k` times the shelf size: (x, y, width, height).
 pub fn label_rect(m: Medium, k: f32) -> (i32, i32, i32, i32) {
     m.template().at(m.template().front_label, shelf_scale() * k)
@@ -1188,6 +1207,8 @@ pub enum Game {
     Floppy525,
     /// A cassette tape: a ZX Spectrum's games (its +2 has the deck built in).
     Tape,
+    /// The Famicom Disk System's yellow Quick Disk: it slides flat into the drive's front slot, read window first.
+    QuickDisk,
 }
 
 /// A cartridge's or card's template: its size and where its label is (template pixels), and whether it is drawn in grey
@@ -1201,7 +1222,7 @@ struct GameTemplate {
 // BEGIN GAME TABLE (assets/media/game/tools/table.py)
 /// The games' pictures, in the order of `Game::DRAWN`.
 #[rustfmt::skip]
-const GAME_TEMPLATES: [GameTemplate; 18] = [
+const GAME_TEMPLATES: [GameTemplate; 19] = [
     // snes
     GameTemplate { size: (150, 98), label: (10, 2, 130, 46), tint: false },
     // snes-us
@@ -1238,9 +1259,11 @@ const GAME_TEMPLATES: [GameTemplate; 18] = [
     GameTemplate { size: (142, 142), label: (13, 4, 90, 28), tint: false },
     // tape
     GameTemplate { size: (128, 81), label: (8, 8, 112, 19), tint: false },
+    // quickdisk
+    GameTemplate { size: (108, 128), label: (9, 76, 85, 29), tint: false },
 ];
 
-const GAME_PNGS: [&[u8]; 18] = [
+const GAME_PNGS: [&[u8]; 19] = [
     include_bytes!("../assets/media/game/snes.png"),
     include_bytes!("../assets/media/game/snes-us.png"),
     include_bytes!("../assets/media/game/n64.png"),
@@ -1259,11 +1282,12 @@ const GAME_PNGS: [&[u8]; 18] = [
     include_bytes!("../assets/media/game/floppy35.png"),
     include_bytes!("../assets/media/game/floppy525.png"),
     include_bytes!("../assets/media/game/tape.png"),
+    include_bytes!("../assets/media/game/quickdisk.png"),
 ];
 
 impl Game {
     /// The ones with a picture of their own (the rest stand in for each other, `drawn`, or are painted round).
-    const DRAWN: [Game; 18] = [Game::Snes, Game::SnesUs, Game::N64, Game::Nes, Game::Gb, Game::Gbc, Game::Gba, Game::Cart, Game::MegaDrive, Game::MasterSystem, Game::GameGear, Game::HuCard, Game::NeoGeo, Game::Card, Game::Memory, Game::Floppy35, Game::Floppy525, Game::Tape];
+    const DRAWN: [Game; 19] = [Game::Snes, Game::SnesUs, Game::N64, Game::Nes, Game::Gb, Game::Gbc, Game::Gba, Game::Cart, Game::MegaDrive, Game::MasterSystem, Game::GameGear, Game::HuCard, Game::NeoGeo, Game::Card, Game::Memory, Game::Floppy35, Game::Floppy525, Game::Tape, Game::QuickDisk];
 }
 // END GAME TABLE
 
@@ -1296,9 +1320,13 @@ impl Game {
             "wonderswan" | "wonderswancolor" => Game::WonderSwan,
             "atarilynx" | "lynx" => Game::Lynx,
             "atarijaguar" | "jaguar" => Game::Cart,
+            // The Atari 800's cartridge images go into its cartridge slot (`insert_rig`); its disk images and programs keep
+            // what its case holds.
+            "atari800" if is_cartridge_file(rom) => Game::Cart,
             // Old computers' games came on floppy disks: the size their machine's drive took (`insert_scene` puts it into
             // the drive on the machine's picture).
             "zxspectrum" => Game::Tape,
+            "fds" => Game::QuickDisk,
             _ => floppy_of(system).unwrap_or_else(|| Medium::of(system).game()),
         }
     }
@@ -1308,10 +1336,11 @@ impl Game {
         matches!(self, Game::Floppy35 | Game::Floppy525)
     }
 
-    /// An old computer's floppy disk or tape: it goes into its drive or deck all the way, and without its own label it has
-    /// its name written on by hand, as a copied one had.
+    /// An old computer's floppy disk or tape, or the Famicom Disk System's Quick Disk: it goes into its drive or deck all the
+    /// way, and without its own label it has its name written on by hand, as a copied one had (a Quick Disk rewritten at a
+    /// shop's disk writer too).
     pub fn is_disk_or_tape(self) -> bool {
-        self.is_floppy() || self == Game::Tape
+        self.is_floppy() || matches!(self, Game::Tape | Game::QuickDisk)
     }
 
     /// A disc or a UMD: painted round, not from a template.
@@ -1351,6 +1380,7 @@ impl Game {
             Game::Floppy35 => (90.0, 94.0),
             Game::Floppy525 => (133.0, 133.0),
             Game::Tape => (100.0, 64.0),
+            Game::QuickDisk => (76.0, 90.0),
         }
     }
 
@@ -1441,10 +1471,11 @@ pub fn game_pic_labelled(text: &mut Text, g: Game, h: i32, look: Look, title: &s
     let (lx, ly, lw, lh) = scale_rect(GAME_TEMPLATES[i].label, f);
     let (lw, lh) = (lw.min(p.w - lx), lh.min(p.h - ly));
     // Only the label's own flat grey is printed on: its rounded corners (a GBA's, the top of an N64's) stay plastic.
+    // Floppy labels are rectangular textured paper, with no plastic inside the rectangle.
     let flat = p.px[((ly + lh / 2) * p.w + lx + lw / 2) as usize];
     let shell: Vec<(usize, u32)> = (ly..ly + lh)
         .flat_map(|y| (lx..lx + lw).map(move |x| (y * p.w + x) as usize))
-        .filter(|&i| p.px[i] != flat)
+        .filter(|&i| !g.is_floppy() && p.px[i] != flat)
         .map(|i| (i, p.px[i]))
         .collect();
     let (_, _, tlw, tlh) = GAME_TEMPLATES[i].label;
@@ -1460,14 +1491,29 @@ pub fn game_pic_labelled(text: &mut Text, g: Game, h: i32, look: Look, title: &s
             }
         }
         (None, Some(img)) if img.w > 0 && img.h > 0 => {
-            // A label shows the artwork, not the box's printed side strip (a SNES box's black band, a GBA box's
-            // silver one, a US N64 box's red one) or the margin a case's front left round it.
-            // A cartridge's label is printed edge to edge: the artwork fills it, cut at its sides or top and bottom.
-            let art = label_part(&trim_system_band(&trim_bands(img), g), g, lw, lh);
-            let fitted = art::cover_fill(&art, lw, lh);
-            for y in 0..lh.min(fitted.h as i32) {
-                for x in 0..lw.min(fitted.w as i32) {
-                    p.px[((ly + y) * p.w + lx + x) as usize] = 0xff00_0000 | fitted.px[(y as u32 * fitted.w + x as u32) as usize];
+            // Fit inside the actual recess. Rounded shoulders can cut into the bounding box.
+            let img = trim_bands(img);
+            let (fw, fh) = img.fit(lw, lh);
+            let scale = shell.iter().fold(1.0f32, |scale, &(index, _)| {
+                let x = index as i32 % p.w - lx;
+                let y = index as i32 / p.w - ly;
+                let dx = ((2 * x + 1 - lw).abs() - 1).max(0) as f32 / fw.max(1) as f32;
+                let dy = ((2 * y + 1 - lh).abs() - 1).max(0) as f32 / fh.max(1) as f32;
+                scale.min(dx.max(dy))
+            });
+            let fitted = img.resized((fw as f32 * scale) as i32, (fh as f32 * scale) as i32);
+            let x = lx + (lw - fitted.w as i32) / 2;
+            let y = ly + (lh - fitted.h as i32) / 2;
+            // Tint the unused paper from the upper and lower halves of the artwork.
+            let paper = fitted.resized(1, 2);
+            for row in 0..lh {
+                let colour = mix(paper.px[0], paper.px[1], (row * 255 / lh) as u32);
+                p.fill(lx, ly + row, lw, 1, 0xff00_0000 | colour);
+            }
+            for (row, pixels) in fitted.px.chunks_exact(fitted.w as usize).enumerate() {
+                let at = ((y + row as i32) * p.w + x) as usize;
+                for (dst, src) in p.px[at..at + pixels.len()].iter_mut().zip(pixels) {
+                    *dst = 0xff00_0000 | *src;
                 }
             }
         }
@@ -1509,7 +1555,8 @@ pub fn game_rear(g: Game, plastic: u32) -> Option<Pic> {
     if let Some(p) = game_back(g) {
         return Some(p.clone());
     }
-    if !matches!(g, Game::Lynx | Game::WonderSwan) {
+    // A plain cartridge (the Pokemon mini's) shows its shell where its label was, as the Lynx's and the WonderSwan's do.
+    if !matches!(g, Game::Lynx | Game::WonderSwan | Game::Cart) {
         return None;
     }
     let i = g.drawn()?;
@@ -1770,25 +1817,38 @@ impl DiscKind {
             _ => None,
         }
     }
-
-    /// Where the system's covers carry its printed strip with the console's name and logo (as `band_zones`), which a
-    /// disc does not: the PlayStation's black strip at the left, the band at the top of a PS2, GameCube, Wii, Xbox
-    /// and PSP cover, a Saturn's strip at the left or top, a Dreamcast's band at the top, a Sega CD's at the left.
-    fn band_zones(self) -> &'static [(u8, f32, f32, Option<f32>)] {
-        match self {
-            DiscKind::Ps1 => &[(0, 0.06, 0.25, Some(0.13))],
-            DiscKind::Ps2 | DiscKind::GameCube | DiscKind::Umd => &[(2, 0.05, 0.2, Some(0.11))],
-            DiscKind::Wii | DiscKind::Xbox => &[(2, 0.05, 0.2, Some(0.12))],
-            DiscKind::Saturn => &[(0, 0.05, 0.22, None), (2, 0.05, 0.2, None)],
-            DiscKind::Dreamcast => &[(2, 0.05, 0.2, None)],
-            // A Sega CD's strip at the left (cut where it shows, other CD systems' covers have none).
-            DiscKind::Cd => &[(0, 0.05, 0.2, None)],
-        }
-    }
 }
 
-/// The game's disc (or UMD) `h` pixels high, printed as a real one is: the cover's art fills the print, cut round by
-/// the disc's own shape, and a clean ring at its rim carries the title along its lower arc where the disc is large
+/// Fit a rectangular cover between hub and title ring. The far corners bound its size.
+/// A tall cover goes beside the hub, a wide one above it. A UMD has no hole in its label.
+fn disc_cover(img: &Image, centre: (f32, f32), inner: f32, outer: f32) -> (Image, i32, i32, u32) {
+    let (cx, cy) = centre;
+    let (w, h) = (img.w as f32, img.h as f32);
+    let r = (outer - 2.0).max(1.0);
+    let side = h > w;
+    let (scale, x, y) = if inner <= 0.0 {
+        let scale = 2.0 * r / w.hypot(h);
+        (scale, cx - w * scale / 2.0, cy - h * scale / 2.0)
+    } else {
+        let hub = inner + 1.0;
+        let (depth, half) = if side { (w, h / 2.0) } else { (h, w / 2.0) };
+        // (hub + depth * scale)^2 + (half * scale)^2 = r^2
+        let a = depth * depth + half * half;
+        let b = hub * depth;
+        let scale = (((b * b + a * (r * r - hub * hub)).max(0.0).sqrt() - b) / a).max(0.0);
+        if side {
+            (scale, cx + hub, cy - h * scale / 2.0)
+        } else {
+            (scale, cx - w * scale / 2.0, cy - hub - h * scale)
+        }
+    };
+    let art = img.resized((w * scale) as i32, (h * scale) as i32);
+    let paper = art.resized(1, 1).px[0];
+    (art, x.round() as i32, y.round() as i32, paper)
+}
+
+/// The game's disc (or UMD) `h` pixels high, printed as a real one is: the cover fits inside
+/// the print, and a clean ring at its rim carries the title along its lower arc where the disc is large
 /// enough to read it. Without a cover the print is the cover's colour with the title above the hole. Made once per
 /// case and size (`App::box_game`, the launch's first frame), never per frame.
 pub fn disc_pic(text: &mut Text, kind: DiscKind, h: i32, look: Look, title: &str, cover: Option<&Image>) -> Pic {
@@ -1796,16 +1856,30 @@ pub fn disc_pic(text: &mut Text, kind: DiscKind, h: i32, look: Look, title: &str
 }
 
 /// A round disc's diameter in its template's pixels: the size its real face is made at (`real_label::Target::Disc`).
-/// None for the UMD, whose label is paper on a shell.
+/// None for the UMD, whose circular label sits inside its plastic caddy (`umd_label_cell`).
 pub fn disc_diameter(kind: DiscKind) -> Option<i32> {
     kind.is_round().then(|| (kind.template().edge * 2.0).round() as i32)
 }
 
-/// `disc_pic` with the disc's own face (`real_label::prepare`, a square `LABEL_DETAIL` times `disc_diameter`) as its
-/// print: the real print between the template's hub and its rim, in its own colours at the screen's resolution, cut round by the
-/// disc's own circles, so its hole and its clear hub stay; no title written on it, the real one is printed there.
+/// The PSP UMD template's size and circular label print rect in template pixels (`real_label::Target::Umd`).
+pub fn umd_label_cell() -> ((i32, i32), (i32, i32, i32, i32)) {
+    let t = DiscKind::Umd.template();
+    ((t.sprite.w as i32, t.sprite.h as i32), t.print)
+}
+
+/// `disc_pic` with the disc's own face (`real_label::prepare`, a square `LABEL_DETAIL` times `disc_diameter`, or for
+/// a PSP UMD `LABEL_DETAIL` times its circular print rect) as its print: the real print between the template's hub and
+/// its rim, in its own colours at the screen's resolution, cut round by the disc's own circles, so its hole and its
+/// clear hub (or the UMD's white shell) stay; no title written on it, the real one is printed there.
 pub fn disc_pic_labelled(text: &mut Text, kind: DiscKind, h: i32, look: Look, title: &str, cover: Option<&Image>, label: Option<&Image>) -> Pic {
-    let label = label.filter(|l| kind.is_round() && disc_diameter(kind).map(|d| d * LABEL_DETAIL) == Some(l.w as i32) && l.h == l.w);
+    let label = label.filter(|l| {
+        if kind.is_round() {
+            disc_diameter(kind).map(|d| d * LABEL_DETAIL) == Some(l.w as i32) && l.h == l.w
+        } else {
+            let (_, (_, _, lw, lh)) = umd_label_cell();
+            l.w as i32 == lw * LABEL_DETAIL && l.h as i32 == lh * LABEL_DETAIL
+        }
+    });
     // No box art: a burned disc. A CD-R or DVD-R's plain silver (the GameCube's mini disc and the UMD keep their
     // shape), nothing printed, the name written on it in marker.
     let blank = look.tape && label.is_none() && cover.is_none_or(|c| c.w == 0 || c.h == 0);
@@ -1828,16 +1902,20 @@ pub fn disc_pic_labelled(text: &mut Text, kind: DiscKind, h: i32, look: Look, ti
     // How much of a pixel `d` from a centre lies inside a circle of radius `r`.
     let inside = |d: f32, r: f32| (r - d + 0.5).clamp(0.0, 1.0);
     let cover = cover.filter(|c| c.w > 0 && c.h > 0);
-    // The real face at the disc's size on the screen, its middle on the disc's.
+    // The real face at the disc's size on the screen, its middle on the disc's (or in the UMD's label window).
     let face = label.map(|l| {
-        let d = ((l.w as f32 / LABEL_DETAIL as f32) * f).round().max(1.0) as i32;
-        (l.resized(d, d), cx - d as f32 / 2.0, cy - d as f32 / 2.0)
+        if kind.is_round() {
+            let d = ((l.w as f32 / LABEL_DETAIL as f32) * f).round().max(1.0) as i32;
+            (l.resized(d, d), cx - d as f32 / 2.0, cy - d as f32 / 2.0)
+        } else {
+            (l.resized(bw.max(1), bh.max(1)), bx as f32, by as f32)
+        }
     });
     // The ring at the rim, in the cover's colour darkened: an eighth of the disc's radius, never more than a third of
     // the print (the GameCube's hub is large).
     let ring = (kind.is_round() && kind.has_ring() && !blank && label.is_none()).then(|| r_out - (r_out * 0.13).min((r_out - r_in) / 3.0)).filter(|r| r_out - r > 3.0);
     let ring_c = kind.ring().unwrap_or(mix(look.color, 0x000000, 110));
-    let fitted = cover.map(|img| art::cover_fill(&trim_zones(&trim_bands(img), kind.band_zones()), bw.max(1), bh.max(1)));
+    let fitted = cover.filter(|_| face.is_none()).map(|img| disc_cover(&trim_bands(img), (pcx, pcy), r_in, ring.unwrap_or(r_out)));
     let (sw, sh) = (s.w as i32, s.h as i32);
     let k = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u32;
     for y in 0..h {
@@ -1872,7 +1950,7 @@ pub fn disc_pic_labelled(text: &mut Text, kind: DiscKind, h: i32, look: Look, ti
             let pc = inside(dp, r_out) * if r_in > 0.0 { 1.0 - inside(dp, r_in) } else { 1.0 };
             // A burned disc has no print: its silver all the way (a UMD's label stays, as paper).
             let printed = (pc > 0.0 && !(blank && kind.is_round())).then(|| {
-                let (ax, ay) = ((x - bx).clamp(0, bw.max(1) - 1), (y - by).clamp(0, bh.max(1) - 1));
+                let ay = (y - by).clamp(0, bh.max(1) - 1);
                 // The real face here.
                 if let Some((l, ox, oy)) = &face {
                     let (lx, ly) = ((fx - ox).floor() as i32, (fy - oy).floor() as i32);
@@ -1880,7 +1958,10 @@ pub fn disc_pic_labelled(text: &mut Text, kind: DiscKind, h: i32, look: Look, ti
                     return l.px[(ly * l.w + lx) as usize] & 0xffffff;
                 }
                 let mut c = match &fitted {
-                    Some(f) => f.px[(ay.min(f.h as i32 - 1) as u32 * f.w + ax.min(f.w as i32 - 1) as u32) as usize] & 0xffffff,
+                    Some((art, ox, oy, paper)) => {
+                        let (u, v) = ((x - ox) as u32, (y - oy) as u32);
+                        if u < art.w && v < art.h { art.px[(v * art.w + u) as usize] } else { *paper }
+                    }
                     // Without a cover: the cover's colour, darker down the disc.
                     None => mix(look.color, 0x000000, 20 + (ay as u32 * 90 / bh.max(1) as u32)),
                 };
@@ -2027,27 +2108,32 @@ fn band_zones(g: Game) -> &'static [(u8, f32, f32, Option<f32>)] {
     }
 }
 
-/// The part of the box art a label `w` x `h` shows: a GBA cartridge's wide label the top of the art, where its title
-/// is (as on the real labels), not a band through the middle; every other label the middle (`cabinet_art::cover_fill`).
-fn label_part(img: &Image, g: Game, w: i32, h: i32) -> Image {
-    let rows = (img.w as i64 * h.max(1) as i64 / w.max(1) as i64) as u32;
-    if !matches!(g, Game::Gba | Game::Floppy525 | Game::Tape) || rows == 0 || rows >= img.h {
-        return img.clone();
-    }
-    Image { w: img.w, h: rows, px: img.px[..(img.w * rows) as usize].to_vec() }
-}
-
 /// `img` without its system's printed side strip (`band_zones`): cut at the straightest edge across the picture in the
 /// strip's zone, when there is one (a European or Japanese box without the strip keeps its art whole).
 pub fn trim_system_band(img: &Image, g: Game) -> Image {
     trim_zones(img, band_zones(g))
 }
 
-/// `img` cut at the straightest edge in each of `zones` (`band_zones`).
-fn trim_zones(img: &Image, zones: &[(u8, f32, f32, Option<f32>)]) -> Image {
+/// Dominant cover colours after trimming `g`'s system band, skipping any full-image clone when no band is present.
+pub fn cover_colors_trimmed(img: &Image, g: Game) -> Option<(u32, u32)> {
+    let (w, h) = (img.w as i32, img.h as i32);
+    let (left, right, top) = trim_zones_bounds(img, band_zones(g));
+    if (left, right, top) == (0, w, 0) {
+        return cover_colors(&img.px);
+    }
+    let (nw, nh) = (right - left, h - top);
+    let mut out = Vec::with_capacity((nw * nh) as usize);
+    for y in top..h {
+        out.extend_from_slice(&img.px[(y * w + left) as usize..(y * w + right) as usize]);
+    }
+    cover_colors(&out)
+}
+
+/// Bounds `(left, right, top)` of `img` after trimming each of `zones` (`band_zones`).
+fn trim_zones_bounds(img: &Image, zones: &[(u8, f32, f32, Option<f32>)]) -> (i32, i32, i32) {
     let (w, h) = (img.w as i32, img.h as i32);
     if w < 24 || h < 24 {
-        return img.clone();
+        return (0, w, 0);
     }
     let px = |x: i32, y: i32| img.px[(y * w + x) as usize];
     let d = |a: u32, b: u32| {
@@ -2078,6 +2164,13 @@ fn trim_zones(img: &Image, zones: &[(u8, f32, f32, Option<f32>)]) -> Image {
             _ => {}
         }
     }
+    (left, right, top)
+}
+
+/// `img` cut at the straightest edge in each of `zones` (`band_zones`).
+fn trim_zones(img: &Image, zones: &[(u8, f32, f32, Option<f32>)]) -> Image {
+    let (w, h) = (img.w as i32, img.h as i32);
+    let (left, right, top) = trim_zones_bounds(img, zones);
     if (left, right, top) == (0, w, 0) {
         return img.clone();
     }
@@ -2089,46 +2182,21 @@ fn trim_zones(img: &Image, zones: &[(u8, f32, f32, Option<f32>)]) -> Image {
     Image { w: nw as u32, h: nh as u32, px: out }
 }
 
-/// `img` without the plain margins round its artwork: the even colour a case's front leaves round a cover of another
-/// shape (`cabinet_art::cover_fit`), a scan's white border. A margin row or column is nearly one colour along its length.
+/// Remove only matching solid margins from the case insert. Even a single printed
+/// pixel on either edge stops the trim, so thin titles and system bands survive.
 pub fn trim_bands(img: &Image) -> Image {
-    let (w, h) = (img.w as i32, img.h as i32);
-    if w < 24 || h < 24 {
+    let (w, h) = (img.w, img.h);
+    if w == 0 || h == 0 {
         return img.clone();
     }
-    let px = |x: i32, y: i32| img.px[(y * w + x) as usize];
-    let d = |a: u32, b: u32| {
-        let c = |s: u32| ((a >> s & 0xff) as i32 - (b >> s & 0xff) as i32).abs();
-        c(16) + c(8) + c(0)
-    };
-    // Nearly every pixel of the line within a small step of its first one.
-    let even_col = |x: i32| (0..h).filter(|&y| d(px(x, y), px(x, 0)) <= 24).count() * 50 >= h as usize * 49;
-    let even_row = |y: i32| (0..w).filter(|&x| d(px(x, y), px(0, y)) <= 24).count() * 50 >= w as usize * 49;
-    let mut left = 0;
-    while left < w / 3 && even_col(left) {
-        left += 1;
-    }
-    let mut right = w;
-    while right > w - w / 3 && even_col(right - 1) {
-        right -= 1;
-    }
-    let mut top = 0;
-    while top < h / 3 && even_row(top) {
-        top += 1;
-    }
-    let mut bottom = h;
-    while bottom > h - h / 3 && even_row(bottom - 1) {
-        bottom -= 1;
-    }
-    let (nw, nh) = (right - left, bottom - top);
-    if nw <= 0 || nh <= 0 || (nw == w && nh == h) {
+    let colour = img.px[0];
+    let blank = |x, y| img.px[(y * w + x) as usize] == colour;
+    let dx = (0..w / 2).take_while(|&x| (0..h).all(|y| blank(x, y) && blank(w - 1 - x, y))).count() as u32;
+    let dy = (0..h / 2).take_while(|&y| (0..w).all(|x| blank(x, y) && blank(x, h - 1 - y))).count() as u32;
+    if dx == w / 2 || dy == h / 2 {
         return img.clone();
     }
-    let mut out = Vec::with_capacity((nw * nh) as usize);
-    for y in top..bottom {
-        out.extend_from_slice(&img.px[(y * w + left) as usize..(y * w + right) as usize]);
-    }
-    Image { w: nw as u32, h: nh as u32, px: out }
+    img.part((dx, dy, w - 2 * dx, h - 2 * dy)).unwrap()
 }
 
 /// The cover printed on a front made at `k` times the shelf size, as a picture of its own (to put on the game inside).
@@ -2264,12 +2332,15 @@ pub enum Prop {
     Era00Lava,
     Era00Stereo,
     Era00Planter,
+    MoonLamp,
+    Pet(Pet, Breath),
+    CocoaMug,
     /// A game's cup for its RetroAchievements progress (`trophies`, Cozy extras → Trophies).
     Cup(crate::trophies::Tier),
 }
 
 impl Prop {
-    pub const ALL: [Prop; 27] = [
+    pub const ALL: [Prop; 38] = [
         Prop::Plant,
         Prop::Lamp,
         Prop::Cactus,
@@ -2294,6 +2365,11 @@ impl Prop {
         Prop::Era00Lava,
         Prop::Era00Stereo,
         Prop::Era00Planter,
+        Prop::MoonLamp,
+        Prop::Pet(Pet::Cat, Breath::Rest), Prop::Pet(Pet::Cat, Breath::Rise), Prop::Pet(Pet::Cat, Breath::Full),
+        Prop::Pet(Pet::JackRussell, Breath::Rest), Prop::Pet(Pet::JackRussell, Breath::Rise), Prop::Pet(Pet::JackRussell, Breath::Full),
+        Prop::Pet(Pet::Maltese, Breath::Rest), Prop::Pet(Pet::Maltese, Breath::Rise), Prop::Pet(Pet::Maltese, Breath::Full),
+        Prop::CocoaMug,
         Prop::Cup(Tier::Bronze),
         Prop::Cup(Tier::Silver),
         Prop::Cup(Tier::Gold),
@@ -2306,6 +2382,14 @@ impl Prop {
         // The cups are drawn finer than the other props (their pixel art is bigger): a gold cup about half a case's height.
         let k = if matches!(self, Prop::Cup(_)) { CUP_SCALE } else { 1.0 };
         DECODED[i].get_or_init(|| crate::system_art::decode(self.png()).map_or_else(|| Pic::new(1, 1, 0), |s| scaled(&s, SHELF_SCALE * k, None)))
+    }
+
+    /// The desk uses one pixel grid for the room lamp and the animated decorations.
+    pub fn desk_pic(self, scale: i32, max_width: i32) -> Pic {
+        crate::system_art::decode(self.png()).map_or_else(|| Pic::new(1, 1, 0), |s| {
+            let k = scale.min(max_width / s.w.max(1) as i32).max(1);
+            scaled(&s, k as f32, None)
+        })
     }
 
     fn png(self) -> &'static [u8] {
@@ -2334,6 +2418,9 @@ impl Prop {
             Prop::Era00Lava => include_bytes!("../assets/media/room/era00-lava.png"),
             Prop::Era00Stereo => include_bytes!("../assets/media/room/era00-stereo.png"),
             Prop::Era00Planter => include_bytes!("../assets/media/room/era00-planter.png"),
+            Prop::MoonLamp => include_bytes!("../assets/media/props/lamp_moon.png"),
+            Prop::Pet(pet, frame) => pet.sleeping(frame),
+            Prop::CocoaMug => include_bytes!("../assets/media/props/cocoa.png"),
             Prop::Cup(Tier::Bronze) => include_bytes!("../assets/media/props/cup_bronze.png"),
             Prop::Cup(Tier::Silver) => include_bytes!("../assets/media/props/cup_silver.png"),
             Prop::Cup(Tier::Gold) => include_bytes!("../assets/media/props/cup_gold.png"),
@@ -2350,19 +2437,31 @@ impl Prop {
         }
     }
 
+    /// The lamp on the Cabinet and the matching console deck.
+    pub fn room_lamp(era: crate::era_room::Era) -> Prop {
+        use crate::era_room::Era;
+        match era {
+            Era::Eighties => Prop::Era80Lamp,
+            Era::Nineties => Prop::Era90Lamp,
+            Era::TwoThousands => Prop::Era00Lava,
+            Era::Firefly => Prop::MoonLamp,
+        }
+    }
+
     /// The prop that stands further along a shelf with room, after its bookend: a plant, a lamp or a cactus, picked by a
     /// number the shelf keeps (the same one every time), the tallest that fits `room_h` if the pick doesn't.
     /// Whether it is a lamp: it lights the wall behind it (`app_room_extras::lamp_glow`).
     pub fn glows(self) -> bool {
-        matches!(self, Prop::Lamp | Prop::Era80Lamp | Prop::Era90Lamp | Prop::Era00Lava)
+        matches!(self, Prop::Lamp | Prop::MoonLamp | Prop::Era80Lamp | Prop::Era90Lamp | Prop::Era00Lava)
     }
 
     /// `beside` in an era theme's room (`era_room`): one of that room's own pieces instead of the plant, the lamp or the
     /// cactus, the same for a shelf every time.
-    pub fn beside_in(era: Option<crate::era_room::Era>, seed: u32, room_h: i32) -> Option<Prop> {
+    pub fn beside_in(era: Option<crate::era_room::Era>, seed: u32, room_h: i32, pet: Pet, breath: Breath) -> Option<Prop> {
         let Some(era) = era else { return Prop::beside(seed, room_h) };
         // The room's lamp stands on the top board (`app_cabinet::era_lamp_spot`), once: the shelves get its other pieces.
         let pieces = match era {
+            crate::era_room::Era::Firefly => [pet.visible().map_or(Prop::CocoaMug, |p| Prop::Pet(p, breath)), Prop::CocoaMug],
             crate::era_room::Era::Eighties => [Prop::Era80Turntable, Prop::Era80Records],
             crate::era_room::Era::Nineties => [Prop::Era90Hifi, Prop::Era90Headphones],
             crate::era_room::Era::TwoThousands => [Prop::Era00Stereo, Prop::Era00Planter],
@@ -2732,6 +2831,39 @@ mod tests {
         }
     }
 
+    /// Distinct ink at the four corners and centre must survive both the fit and the shell mask.
+    #[test]
+    fn every_sticker_keeps_the_whole_cover() {
+        let mut text = Text::new();
+        let look = Look { color: 0x3a2a6a, band: 0x7a6cb0, plastic: 0x9c99a2, tape: false };
+        let ink = [0xf01020, 0x10f020, 0x1020f0, 0xf0f020, 0x10f0f0];
+        let mut lost = Vec::new();
+        for (w, h) in [(100, 100), (80, 140), (150, 90)] {
+            let px = (0..w * h).map(|i| {
+                let (x, y) = (i % w * 10 / w, i / w * 10 / h);
+                match (x, y) {
+                    (0, 0) => ink[0], (9, 0) => ink[1], (0, 9) => ink[2], (9, 9) => ink[3],
+                    (4..=5, 4..=5) => ink[4], _ => 0x342858,
+                }
+            }).collect();
+            let cover = Image { w, h, px };
+            let mut check = |name: String, p: Pic| {
+                for colour in ink {
+                    if !p.px.contains(&(0xff00_0000 | colour)) {
+                        lost.push(format!("{name} {w}x{h} lost {colour:06x}"));
+                    }
+                }
+            };
+            for g in Game::DRAWN.into_iter().chain([Game::Card3ds, Game::NeoGeoPocket, Game::WonderSwan, Game::Lynx]) {
+                check(format!("{g:?}"), game_pic(&mut text, g, 240, look, "Game", Some(&cover), None).unwrap());
+            }
+            for k in DiscKind::ALL {
+                check(format!("{k:?}"), disc_pic(&mut text, k, 240, look, "Game", Some(&cover)));
+            }
+        }
+        assert!(lost.is_empty(), "{}", lost.join("\n"));
+    }
+
     /// A GBA cartridge's label keeps its rounded corners (plastic there, cover or not), and shows the top of the box art,
     /// where its title is; an N64 label keeps the rounded top of its recess.
     #[test]
@@ -2755,13 +2887,10 @@ mod tests {
                 assert!(r.abs_diff(gg) < 12 && gg.abs_diff(b) < 12, "{g:?}: the label's corner stays plastic ({c:06x})");
             }
             let pic = game_pic(&mut text, g, 300, look, "Golden Sun", Some(&cover), None).unwrap();
-            let red = (y..y + lh).flat_map(|r| (x..x + lw).map(move |c| (c, r))).filter(|&(c, r)| pic.get(c, r) >> 16 & 0xff > 0xb0).count();
-            let share = red as f32 / (lw * lh) as f32;
-            if g == Game::Gba {
-                assert!(share > 0.85, "GBA: the label is the top of the art ({share:.2} red)");
-            } else {
-                assert!((0.3..0.7).contains(&share), "N64: the label is the art's middle ({share:.2} red)");
-            }
+            // Both the title and the foot of the cover stay inside the rounded shell.
+            let middle = |row| pic.get(x + lw / 2, y + row) & 0xffffff;
+            assert!(middle(lh / 4) >> 16 > 0xb0, "{g:?}: missing title");
+            assert!(middle(lh * 3 / 4) & 0xff > 0xb0, "{g:?}: missing foot");
         }
     }
 
@@ -3049,9 +3178,9 @@ mod tests {
         assert_eq!(fitted.px[(100 * 17) as usize], 0xe8e8e8, "the light body beside it below");
     }
 
-    /// A SNES box's black side strip (and a case front's margin) is not put on a cartridge's label.
+    /// Only the plain margin from the case insert comes off the cover.
     #[test]
-    fn a_box_side_strip_is_trimmed_off_the_label() {
+    fn a_case_margin_stops_at_the_first_printed_pixel() {
         // 120 x 80 artwork in red with a grey margin of 4 round it (a case's front round a cover of another shape).
         let (w, h) = (128u32, 88u32);
         let mut px = vec![0x808080u32; (w * h) as usize];
@@ -3060,7 +3189,10 @@ mod tests {
                 px[(y * w + x) as usize] = 0xc00000 | ((x * 37 + y * 11) % 200) << 8 | (x * 5 % 64);
             }
         }
-        let t = trim_bands(&Image { w, h, px });
+        let mut insert = Image { w, h, px };
+        let t = trim_bands(&insert);
+        insert.px[65] = 0xff2020;
+        assert_eq!(trim_bands(&insert).h, h);
         assert_eq!((t.w, t.h), (120, 80));
         assert!(t.px.iter().all(|p| p >> 16 & 0xff > 0x80), "no grey margin left");
         // A picture without bands stays as it is.
@@ -3068,7 +3200,7 @@ mod tests {
         assert_eq!(trim_bands(&plain).w, 60);
     }
 
-    /// A GBA box's silver strip up its left side is not put on the cartridge's label; a box without one keeps its art.
+    /// Spine colour selection ignores the GBA's silver strip.
     #[test]
     fn a_systems_side_strip_is_cut_off_the_label() {
         let (w, h) = (100u32, 100u32);
@@ -3201,6 +3333,31 @@ mod tests {
                 assert!(d(16) < 40 && d(8) < 40 && d(0) < 40, "{m:?}: band {got:06x}, system {sys:06x}");
             }
         }
+    }
+
+    #[test]
+    fn n3ds_retail_fallback_spine_is_white_with_red_header_and_sharp_dark_title() {
+        let mut text = Text::new();
+        let dark_cover = Look { color: 0x182848, band: 0x305080, plastic: 0x9c99a2, tape: false };
+        let s = &spine(&mut text, Medium::N3ds, 1.0, dark_cover, "Mario Kart 7");
+        let t = Medium::N3ds.template();
+        let f = shelf_scale();
+        let (x, y, w, h) = t.at(t.spine_label, f);
+        // Header above the spine label keeps the white 3DS plastic and red 3DS mark.
+        let red_header = (0..y).flat_map(|r| (0..s.w).map(move |c| s.get(c, r) & 0xffffff))
+            .filter(|&c| (c >> 16 & 0xff) > 150 && (c >> 8 & 0xff) < 70 && (c & 0xff) < 70)
+            .count();
+        assert!(red_header >= 10, "3DS fallback spine header should keep its red mark ({red_header} px)");
+        // Retail 3DS spine insert paper is crisp white even for a dark cover, with dark sharp title ink.
+        let ink = ink_on(0xf2f2f0);
+        let white_paper = (y..y + h).flat_map(|r| (x..x + w).map(move |c| s.get(c, r) & 0xffffff))
+            .filter(|&c| (c >> 16 & 0xff) > 205 && (c >> 8 & 0xff) > 205 && (c & 0xff) > 205)
+            .count();
+        let dark_ink = (y..y + h).flat_map(|r| (x..x + w).map(move |c| s.get(c, r) & 0xffffff))
+            .filter(|&c| c == ink)
+            .count();
+        assert!(white_paper > (w * h) as usize / 2, "3DS fallback spine paper should be retail white ({white_paper} of {})", w * h);
+        assert!(dark_ink > 20, "3DS fallback spine title should render in sharp dark ink ({dark_ink} px)");
     }
 
     /// Every box of one system is exactly the same size, whatever its title and its cover's colours (a white one, a

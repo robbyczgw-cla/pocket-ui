@@ -1,4 +1,16 @@
-//! Raw-state size exceptions shared by the Linux and Android players.
+//! Raw-state size exceptions and cores without save states, shared by the Linux and Android players.
+
+/// Cores whose save states are never used, with the line the pause menu shows instead (`Core::apply_state_policy`
+/// switches them off before the first resume: no slots, no Continue where I quit, no Earlier, no rewind).
+/// - FAKE-08: its pinned adapter copies the cart's Lua state into a fixed 1 MiB buffer without knowing its size, and its
+///   loader takes lengths from the file for its copies without checking them against either buffer, so a large cart
+///   or a damaged file writes outside its memory. PICO-8 carts keep their own saves.
+pub fn core_no_states(core_id: &str) -> Option<&'static str> {
+    match core_id {
+        "fake08" => Some("No save states for PICO-8: carts keep their own saves"),
+        _ => None,
+    }
+}
 /// Only adapters known to bound their reader by the supplied length belong here.
 /// PPSSPP's pinned adapter ignores that length, so it never gets a shorter file as it is: it goes through the padding
 /// path below instead.

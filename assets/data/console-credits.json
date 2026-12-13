@@ -1,6 +1,6 @@
 {
  "version": 1,
- "generated": "2026-11-03",
+ "generated": "2026-12-12",
  "license": "Facts from Wikidata (CC0) and the consoles' English Wikipedia articles (names only, CC BY-SA); summaries and role texts written for pocket-ui",
  "schema": "Built by scripts/build-console-credits.py from scripts/console-credits.in.json; every fact was checked against its source (wikidata:<P>, infobox:<field>, lead). Don't edit by hand.",
  "systems": [
@@ -3093,6 +3093,29 @@
    "sources": {
     "wikidata": "https://www.wikidata.org/wiki/Q23882",
     "wikipedia": "https://en.wikipedia.org/wiki/ZX_Spectrum"
+   }
+  },
+  {
+   "id": "pc-9800",
+   "qid": "Q183505",
+   "summary": "NEC made the PC-98 series. Later models used processors such as the NEC V30.",
+   "makers": [
+    {
+     "name": "NEC",
+     "role": "Manufacturer",
+     "source": "infobox:manufacturer"
+    }
+   ],
+   "chips": [
+    {
+     "role": "CPU",
+     "name": "NEC V30",
+     "source": "infobox:cpu"
+    }
+   ],
+   "sources": {
+    "wikidata": "https://www.wikidata.org/wiki/Q183505",
+    "wikipedia": "https://en.wikipedia.org/wiki/PC-98"
    }
   }
  ]

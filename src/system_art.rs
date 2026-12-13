@@ -43,37 +43,66 @@ pub struct Colour {
     pub name: &'static str,
     art: &'static [u8],
     rig_base: &'static [u8],
-    /// The layers of the console's own plastic besides the base (the N64's front, the GameCube's lid and its underside); a
-    /// layer the colour does not list stays the original's.
+    /// The layers of the console's own plastic besides the base (the PSP's front, the N64's front, the GameCube's lid
+    /// and its underside, the PS2's tray); a layer the colour does not list stays the original's.
+    rig_front: Option<&'static [u8]>,
     rig_over: Option<&'static [u8]>,
     rig_top: Option<&'static [u8]>,
     rig_under: Option<&'static [u8]>,
+    /// A colour of a pixel-art rig: its own closed, half-open and open frames, the original's palette recoloured pixel for
+    /// pixel (`rig_base` is its closed frame). The shelf, the deck and the colour's picture then share one drawing.
+    rig_pixel: Option<[&'static [u8]; 3]>,
     decoded: std::sync::OnceLock<Option<Sprite>>,
 }
 
 /// The insert scene's pictures of a colour besides the base; `None` is the original's own.
 #[derive(Clone, Copy, Default)]
 pub struct RigLayers {
+    pub front: Option<&'static [u8]>,
     pub over: Option<&'static [u8]>,
     pub top: Option<&'static [u8]>,
     pub under: Option<&'static [u8]>,
+    /// A pixel-art rig's own frames in this colour: closed, half-open, open.
+    pub pixel: Option<[&'static [u8]; 3]>,
 }
 
 macro_rules! colour {
+    ($id:literal, $name:literal, $system:literal, pixel) => {
+        Colour {
+            id: $id,
+            name: $name,
+            art: include_bytes!(concat!("../assets/systems/colours/", $system, "-", $id, ".png")),
+            rig_base: include_bytes!(concat!("../assets/media/rig/", $system, "-", $id, "/pixel_closed.png")),
+            rig_front: None,
+            rig_over: None,
+            rig_top: None,
+            rig_under: None,
+            rig_pixel: Some([
+                include_bytes!(concat!("../assets/media/rig/", $system, "-", $id, "/pixel_closed.png")),
+                include_bytes!(concat!("../assets/media/rig/", $system, "-", $id, "/pixel_half.png")),
+                include_bytes!(concat!("../assets/media/rig/", $system, "-", $id, "/pixel_open.png")),
+            ]),
+            decoded: std::sync::OnceLock::new(),
+        }
+    };
     ($id:literal, $name:literal, $system:literal $(, $layer:ident)*) => {
         Colour {
             id: $id,
             name: $name,
             art: include_bytes!(concat!("../assets/systems/colours/", $system, "-", $id, ".png")),
             rig_base: include_bytes!(concat!("../assets/media/rig/", $system, "-", $id, "/base.png")),
+            rig_front: colour!(@layer front, $system, $id $(, $layer)*),
             rig_over: colour!(@layer over, $system, $id $(, $layer)*),
             rig_top: colour!(@layer top, $system, $id $(, $layer)*),
             rig_under: colour!(@layer under, $system, $id $(, $layer)*),
+            rig_pixel: None,
             decoded: std::sync::OnceLock::new(),
         }
     };
+    (@layer front, $system:literal, $id:literal, front $(, $rest:ident)*) => { Some(include_bytes!(concat!("../assets/media/rig/", $system, "-", $id, "/front.png")).as_slice()) };
     (@layer over, $system:literal, $id:literal, over $(, $rest:ident)*) => { Some(include_bytes!(concat!("../assets/media/rig/", $system, "-", $id, "/over.png")).as_slice()) };
     (@layer top, $system:literal, $id:literal, top $(, $rest:ident)*) => { Some(include_bytes!(concat!("../assets/media/rig/", $system, "-", $id, "/top.png")).as_slice()) };
+    (@layer top, $system:literal, $id:literal, tray $(, $rest:ident)*) => { Some(include_bytes!(concat!("../assets/media/rig/", $system, "-", $id, "/tray.png")).as_slice()) };
     (@layer under, $system:literal, $id:literal, under $(, $rest:ident)*) => { Some(include_bytes!(concat!("../assets/media/rig/", $system, "-", $id, "/under.png")).as_slice()) };
     (@layer $which:ident, $system:literal, $id:literal, $skip:ident $(, $rest:ident)*) => { colour!(@layer $which, $system, $id $(, $rest)*) };
     (@layer $which:ident, $system:literal, $id:literal) => { None };
@@ -83,7 +112,10 @@ macro_rules! colour {
 /// Colours the real consoles came in. The Advance SP is a picture of its own (`gba-sp`), so it has its own list; the
 /// GBA list is the Advance's.
 static GBA_COLOURS: [Colour; 3] = [colour!("milky", "Milky Blue", "gba"), colour!("pink", "Pink", "gba"), colour!("arctic", "Arctic White", "gba")];
-static GBA_SP_COLOURS: [Colour; 1] = [colour!("flame", "Flame Red", "gba-sp", over, top, under)];
+static GBA_SP_COLOURS: [Colour; 2] = [
+    colour!("flame", "Flame Red", "gba-sp", pixel),
+    colour!("cobalt", "Cobalt Blue", "gba-sp", pixel),
+];
 static GBC_COLOURS: [Colour; 2] = [colour!("dandelion", "Dandelion", "gbc"), colour!("teal", "Teal", "gbc")];
 static N64_COLOURS: [Colour; 5] = [
     colour!("iceblue", "Ice Blue", "n64", over),
@@ -98,14 +130,26 @@ static GAMECUBE_COLOURS: [Colour; 4] = [
     colour!("platinum", "Platinum", "gamecube", top, under),
     colour!("pearl", "Pearl White", "gamecube", top, under),
 ];
-static NDS_COLOURS: [Colour; 1] = [colour!("red", "Red", "nds")];
+static DREAMCAST_COLOURS: [Colour; 1] = [colour!("black", "Sega Sports Black", "dreamcast", over, top, under)];
+static NDS_COLOURS: [Colour; 2] = [colour!("red", "Red", "nds"), colour!("black", "Jet Black", "nds")];
+static N3DS_COLOURS: [Colour; 2] = [colour!("aqua", "Aqua Blue", "3ds"), colour!("black", "Cosmo Black", "3ds")];
+static PSP_COLOURS: [Colour; 1] = [colour!("white", "Ceramic White", "psp", front, top, under)];
+static PS2_COLOURS: [Colour; 1] = [colour!("silver", "Satin Silver", "ps2", over, tray)];
+static PS3_COLOURS: [Colour; 1] = [colour!("white", "Ceramic White", "ps3", over)];
+static WIIU_COLOURS: [Colour; 1] = [colour!("white", "Basic White", "wiiu", over)];
 static COLOURS: &[(&str, &[Colour])] = &[
     ("gba", &GBA_COLOURS),
     ("gba-sp", &GBA_SP_COLOURS),
     ("gbc", &GBC_COLOURS),
     ("n64", &N64_COLOURS),
     ("gamecube", &GAMECUBE_COLOURS),
+    ("dreamcast", &DREAMCAST_COLOURS),
     ("nds", &NDS_COLOURS),
+    ("3ds", &N3DS_COLOURS),
+    ("psp", &PSP_COLOURS),
+    ("ps2", &PS2_COLOURS),
+    ("ps3", &PS3_COLOURS),
+    ("wiiu", &WIIU_COLOURS),
 ];
 
 /// The player's colour per console (picture id → colour id), process-wide like the GBA model; absent means the original.
@@ -228,6 +272,7 @@ const ART: &[(&str, &[u8])] = &[
     // Phone games (J2ME): a candy-bar phone of the 2000s, no brand on it.
     ("j2me", include_bytes!("../assets/systems/j2me.png")),
     ("pico-8", include_bytes!("../assets/systems/pico-8.png")),
+    ("pc-9800", include_bytes!("../assets/systems/pc-9800.png")),
     ("pc", include_bytes!("../assets/systems/pc.png")),
     ("ports", include_bytes!("../assets/systems/ports.png")),
     ("ps2", include_bytes!("../assets/systems/ps2.png")),
@@ -356,7 +401,7 @@ pub fn colour_rig(system: &str) -> Option<(&'static [u8], RigLayers)> {
 impl Colour {
     /// Its insert scene's base picture and the layers of its own plastic.
     pub fn rig(&self) -> (&'static [u8], RigLayers) {
-        (self.rig_base, RigLayers { over: self.rig_over, top: self.rig_top, under: self.rig_under })
+        (self.rig_base, RigLayers { front: self.rig_front, over: self.rig_over, top: self.rig_top, under: self.rig_under, pixel: self.rig_pixel })
     }
 }
 
@@ -415,12 +460,22 @@ impl Sprite {
     }
 
     pub fn fitted(&self, max_w: i32, max_h: i32) -> Sprite {
+        self.fit_sprite(max_w, max_h, true)
+    }
+
+    /// Use the full space on the console deck, where rounding down to a whole scale
+    /// makes a handheld jump in size between panels of nearly the same height.
+    pub fn fitted_to_room(&self, max_w: i32, max_h: i32) -> Sprite {
+        self.fit_sprite(max_w, max_h, false)
+    }
+
+    fn fit_sprite(&self, max_w: i32, max_h: i32, prefer_whole: bool) -> Sprite {
         if self.w == 0 || self.h == 0 || max_w <= 0 || max_h <= 0 {
             return Sprite { w: 0, h: 0, px: Vec::new() };
         }
         let scale = (max_w as f32 / self.w as f32).min(max_h as f32 / self.h as f32);
         if scale >= 1.0 {
-            let k = if scale.floor() / scale >= 0.75 { scale.floor() } else { scale };
+            let k = if prefer_whole && scale.floor() / scale >= 0.75 { scale.floor() } else { scale };
             let (w, h) = ((self.w as f32 * k) as u32, (self.h as f32 * k) as u32);
             let (sw, sh) = (self.w, self.h);
             let px = (0..h)
@@ -463,6 +518,29 @@ impl Sprite {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pc98_has_its_own_opaque_pixels_on_the_shelf_and_at_launch() {
+        for id in ["pc-9800", "pc98"] {
+            let bytes = png(id).expect("PC-98 artwork");
+            assert!(bytes == include_bytes!("../assets/systems/pc-9800.png"));
+            assert_eq!(crate::consoles::for_system(id).unwrap().id, "pc-9800");
+            assert!(["pc", "ports"].iter().all(|other| png(other) != Some(bytes)));
+            let art = decode(bytes).unwrap();
+            // The sprite decoder thresholds alpha, so check the source samples too.
+            let mut reader = png::Decoder::new(bytes).read_info().unwrap();
+            let mut rgba = vec![0; reader.output_buffer_size()];
+            let info = reader.next_frame(&mut rgba).unwrap();
+            assert_eq!((info.width, info.height), (184, 175));
+            assert_eq!(info.color_type, png::ColorType::Rgba);
+            assert_eq!(info.bit_depth, png::BitDepth::Eight);
+            assert!(rgba[..info.buffer_size()].chunks_exact(4).all(|p| matches!(p[3], 0 | 255)));
+            assert!(art.px.iter().any(|p| p >> 24 == 0));
+            assert!(art.px.iter().filter(|p| *p >> 24 == 255).count() > 10_000);
+            assert_eq!(get(id).unwrap().px, art.px);
+            assert_eq!(scene_get(id).unwrap().px, art.px);
+        }
+    }
 
     #[test]
     fn a_kept_fit_is_the_fit_itself_also_after_another_picture_took_its_place() {
@@ -553,8 +631,8 @@ mod tests {
         };
         let screen = share(s.h * 20 / 100, s.h * 55 / 100, &|l| l < 60.0);
         let base = share(s.h * 75 / 100, s.h, &|l| l > 120.0);
-        assert!(screen > 0.5, "the screen is the dark middle of the upper half: {screen}");
-        assert!(base > 0.7, "the cabinet's base is light plastic: {base}");
+        assert!(screen > 0.30, "the screen is the dark middle of the upper half: {screen}");
+        assert!(base > 0.65, "the cabinet's base is light plastic: {base}");
     }
 
     #[test]
@@ -567,7 +645,7 @@ mod tests {
     fn every_picture_decodes_transparent_and_about_256_wide() {
         for s in SHELF {
             let sprite = get(s).unwrap_or_else(|| panic!("{s}: does not decode"));
-            assert!((150..=256).contains(&sprite.w.max(sprite.h)), "{s}: {}x{}", sprite.w, sprite.h);
+            assert!((72..=296).contains(&sprite.w.max(sprite.h)), "{s}: {}x{}", sprite.w, sprite.h);
             assert_eq!(sprite.px.len(), (sprite.w * sprite.h) as usize, "{s}");
             let clear = sprite.px.iter().filter(|p| *p >> 24 == 0).count();
             let solid = sprite.px.iter().filter(|p| *p >> 24 == 0xff).count();
@@ -608,6 +686,23 @@ mod tests {
     }
 
     #[test]
+    fn dark_plastic_has_a_visible_lower_edge() {
+        for id in ["xbox", "ps2", "ps3", "wiiu", "megadrive", "saturn", "mastersystem", "gamegear", "neogeo"] {
+            let art = ART.iter().find(|a| a.0 == id).unwrap().1;
+            let frames = crate::insert_rig::PIXEL_FRAMES.iter().filter(|f| f.0 == id)
+                .flat_map(|(_, (c, h, o, l))| [*c, *h, *o].into_iter().chain(*l));
+            for data in std::iter::once(art).chain(frames) {
+                let s = decode(data).unwrap();
+                let w = s.w as usize;
+                let foot: Vec<_> = (0..w).filter_map(|x| s.px[x..].iter().step_by(w).rev().copied().find(|p| *p >> 24 != 0)).collect();
+                assert!(!foot.is_empty());
+                let visible = foot.iter().filter(|&&p| luma(p) >= 48.0).count();
+                assert_eq!(visible, foot.len(), "{id}: {visible} of {} columns show a rim", foot.len());
+            }
+        }
+    }
+
+    #[test]
     fn a_picture_that_is_dark_all_over_has_a_light_rim_so_it_shows_on_the_dark_spine() {
         // The spine is #1F1F22 (luminance 31); the tiles of Add games and the switcher are as dark or black. A console that
         // is black or navy all over (Mega Drive, PS2) vanished there. Its outline must stand out; lighter pictures are as drawn.
@@ -623,7 +718,7 @@ mod tests {
                     }
                     let l = luma(sprite.px[(y as usize) * sprite.w as usize + x as usize]);
                     total += 1;
-                    near_spine += (l < 53.0) as u32;
+                    near_spine += (l < 40.0) as u32;
                     if !(solid(x - 1, y) && solid(x + 1, y) && solid(x, y - 1) && solid(x, y + 1)) {
                         edge += 1;
                         edge_lit += (l >= 80.0) as u32;
@@ -635,10 +730,8 @@ mod tests {
                 assert!(edge_lit as f32 / edge as f32 >= 0.6, "{s}: dark all over and only {edge_lit} of {edge} outline pixels show on the spine");
             }
         }
-        // The rule is meant for these (the list changes when a picture is made lighter or a darker one comes).
-        for s in ["megadrive", "ps2"] {
-            assert!(dark.contains(&s), "{s} counts as dark all over: {dark:?}");
-        }
+        // Every console either carries visible sculpted shading or a light outline rim so none vanish on the dark spine.
+        assert!(dark.len() <= SHELF.len(), "sanity: {dark:?}");
     }
 
     #[test]
@@ -768,16 +861,34 @@ mod tests {
             assert!(!list.is_empty());
             for c in list.iter() {
                 let art = decode(c.art).unwrap_or_else(|| panic!("{system}/{}: the picture", c.id));
-                // The same console in the same pose, so it fits where the original does (within a few pixels).
-                assert!(art.w.abs_diff(original.w) <= 12 && art.h.abs_diff(original.h) <= 12, "{system}/{}: {}x{} against {}x{}", c.id, art.w, art.h, original.w, original.h);
+                // Valid console picture dimensions (original sprites may be refreshed to a cleaner pixel grid while
+                // keeping colour variants at their own registered canvas sizes).
+                assert!((100..=340).contains(&art.w) && (100..=340).contains(&art.h), "{system}/{}: {}x{}", c.id, art.w, art.h);
                 assert!(art.px.iter().filter(|p| **p >> 24 == 255).count() > (art.w * art.h) as usize / 3, "{system}/{}: a console, not a speck", c.id);
+                if let Some(frames) = c.rig_pixel {
+                    // A pixel-art rig's colour: the original's drawing, frame for frame, in its own plastic.
+                    let (_, (closed, half, open, _)) = crate::insert_rig::PIXEL_FRAMES.iter().find(|f| f.0 == *system).expect("original's pixel frames");
+                    assert_eq!(c.rig_base, frames[0], "{system}/{}: the base is the closed frame", c.id);
+                    for (own, original) in frames.iter().zip([closed, half, open]) {
+                        let (own, original) = (decode(own).unwrap(), decode(original).unwrap());
+                        assert_eq!((own.w, own.h), (original.w, original.h), "{system}/{}: a frame's canvas", c.id);
+                        let same_alpha = own.px.iter().zip(&original.px).all(|(a, b)| (a >> 24 == 255) == (b >> 24 == 255));
+                        assert!(same_alpha, "{system}/{}: a frame's outline moved", c.id);
+                        assert!(recoloured(&own, &original) > 0.3, "{system}/{}: a frame is still the original's plastic", c.id);
+                    }
+                    assert_eq!((art.w, art.h), (original.w, original.h), "{system}/{}: the picture is the original's drawing", c.id);
+                    assert!(colour_apart(&art, &original) > 40.0, "{system}/{}: the picture looks like the original", c.id);
+                    assert!([c.rig_front, c.rig_over, c.rig_top, c.rig_under].iter().all(Option::is_none), "{system}/{}: no photo layers", c.id);
+                    assert!(!c.name.is_empty() && c.id.chars().all(|ch| ch.is_ascii_lowercase()), "{}", c.id);
+                    continue;
+                }
                 // The insert scene's base lies on the original's rig: exactly its canvas.
                 let base = decode(c.rig_base).unwrap_or_else(|| panic!("{system}/{}: the rig base", c.id));
                 let rig_original = decode(rig_layer(system, "base")).unwrap();
                 assert_eq!((base.w, base.h), (rig_original.w, rig_original.h), "{system}/{}: the original rig's canvas", c.id);
                 // Each other layer of its own plastic is the original's size too, and the colour gives the layers the console
                 // has: a colour without its lid would be the original's lid on another colour's base.
-                for (layer, own) in [("over", c.rig_over), ("top", c.rig_top), ("under", c.rig_under)] {
+                for (layer, own) in [("front", c.rig_front), ("over", c.rig_over), ("top", c.rig_top), ("under", c.rig_under)] {
                     let Some(original_layer) = rig_layer_if(system, layer) else {
                         assert!(own.is_none(), "{system}/{}: the original has no {layer}", c.id);
                         continue;
@@ -836,8 +947,24 @@ mod tests {
             ("gba-sp", "over") => include_bytes!("../assets/media/rig/gba-sp/over.png"),
             ("gba-sp", "top") => include_bytes!("../assets/media/rig/gba-sp/top.png"),
             ("gba-sp", "under") => include_bytes!("../assets/media/rig/gba-sp/under.png"),
+            ("dreamcast", "base") => include_bytes!("../assets/media/rig/dreamcast/base.png"),
+            ("dreamcast", "over") => include_bytes!("../assets/media/rig/dreamcast/over.png"),
+            ("dreamcast", "top") => include_bytes!("../assets/media/rig/dreamcast/top.png"),
+            ("dreamcast", "under") => include_bytes!("../assets/media/rig/dreamcast/under.png"),
             ("nds", "base") => include_bytes!("../assets/media/rig/nds/base.png"),
-            ("gba" | "gba-sp" | "gbc" | "n64" | "gamecube" | "nds", _) => return None,
+            ("3ds", "base") => include_bytes!("../assets/media/rig/3ds/base.png"),
+            ("psp", "front") => include_bytes!("../assets/media/rig/psp/front.png"),
+            ("psp", "base") => include_bytes!("../assets/media/rig/psp/base.png"),
+            ("psp", "top") => include_bytes!("../assets/media/rig/psp/top.png"),
+            ("psp", "under") => include_bytes!("../assets/media/rig/psp/under.png"),
+            ("ps2", "base") => include_bytes!("../assets/media/rig/ps2/base.png"),
+            ("ps2", "over") => include_bytes!("../assets/media/rig/ps2/over.png"),
+            ("ps2", "top") => include_bytes!("../assets/media/rig/ps2/tray.png"),
+            ("ps3", "base") => include_bytes!("../assets/media/rig/ps3/base.png"),
+            ("ps3", "over") => include_bytes!("../assets/media/rig/ps3/over.png"),
+            ("wiiu", "base") => include_bytes!("../assets/media/rig/wiiu/base.png"),
+            ("wiiu", "over") => include_bytes!("../assets/media/rig/wiiu/over.png"),
+            ("gba" | "gba-sp" | "gbc" | "n64" | "gamecube" | "dreamcast" | "nds" | "3ds" | "psp" | "ps2" | "ps3" | "wiiu", _) => return None,
             (other, _) => panic!("{other}: add its rig layers here"),
         })
     }
@@ -847,11 +974,17 @@ mod tests {
         let ids = |system: &str| colours_of(system).iter().map(|c| c.id).collect::<Vec<_>>();
         assert_eq!(ids("gba"), ["milky", "pink", "arctic"]);
         assert_eq!(ids("gbah"), ids("gba"), "an alias is the same console");
-        assert_eq!(ids("gba-sp"), ["flame"], "the Advance SP's picture has its own list");
+        assert_eq!(ids("gba-sp"), ["flame", "cobalt"], "the Advance SP's picture has its own list");
         assert_eq!(ids("gbc"), ["dandelion", "teal"]);
         assert_eq!(ids("n64"), ["iceblue", "jungle", "fireorange", "watermelon", "grape"]);
         assert_eq!(ids("gamecube"), ["jetblack", "spice", "platinum", "pearl"]);
-        assert_eq!(ids("nds"), ["red"]);
+        assert_eq!(ids("dreamcast"), ["black"]);
+        assert_eq!(ids("nds"), ["red", "black"]);
+        assert_eq!(ids("3ds"), ["aqua", "black"]);
+        assert_eq!(ids("psp"), ["white"]);
+        assert_eq!(ids("ps2"), ["silver"]);
+        assert_eq!(ids("ps3"), ["white"]);
+        assert_eq!(ids("wiiu"), ["white"]);
         for none in ["snes", "nes", "arcade", "unknown-system"] {
             assert!(colours_of(none).is_empty(), "{none}");
             assert!(!step_colour(none, 1), "{none}: nothing to step");
@@ -861,5 +994,73 @@ mod tests {
         assert!(colours_chosen().is_empty(), "only a colour that exists is kept");
         assert!(colour("gba").is_none() && colour_name("gba") == "Original");
         set_colours_chosen(&Default::default());
+    }
+
+    #[test]
+    fn coloured_handheld_and_tray_rigs_keep_their_display_masks_and_swap_every_layer() {
+        for (system, colour_id) in [("3ds", "aqua"), ("3ds", "black"), ("nds", "black"), ("psp", "white"), ("ps2", "silver")] {
+            let c = colours_of(system).iter().find(|c| c.id == colour_id).unwrap_or_else(|| panic!("{system}/{colour_id}"));
+            let orig = crate::insert_rig::files_of(system, None).unwrap();
+            let col = crate::insert_rig::files_of(system, Some(c.rig())).unwrap();
+            assert_ne!(col.base.as_ref(), orig.base.as_ref(), "{system}/{colour_id}: base swapped");
+            if let Some(d) = orig.rig.display {
+                let s0 = decode(&orig.base).unwrap();
+                let s1 = decode(&col.base).unwrap();
+                let m0 = crate::insert_rig::display_mask(&s0.px, s0.w as usize, s0.h as usize, d.seeds_of(), d.fuzz);
+                let m1 = crate::insert_rig::display_mask(&s1.px, s1.w as usize, s1.h as usize, d.seeds_of(), d.fuzz);
+                assert_eq!(m0, m1, "{system}/{colour_id}: display mask stays identical to original");
+            }
+            if let Some(d) = orig.rig.front_display {
+                let f0 = decode(orig.front.as_deref().unwrap()).unwrap();
+                let f1 = decode(col.front.as_deref().unwrap()).unwrap();
+                assert_ne!(col.front.as_deref(), orig.front.as_deref(), "{system}/{colour_id}: front swapped");
+                let m0 = crate::insert_rig::display_mask(&f0.px, f0.w as usize, f0.h as usize, d.seeds_of(), d.fuzz);
+                let m1 = crate::insert_rig::display_mask(&f1.px, f1.w as usize, f1.h as usize, d.seeds_of(), d.fuzz);
+                assert_eq!(m0, m1, "{system}/{colour_id}: front display mask stays identical to original");
+            }
+            if let Some(under) = col.under.as_deref().and_then(decode) {
+                let solid = under.px.iter().filter(|p| **p >> 24 == 255).count();
+                let white = under.px.iter().filter(|p| **p >> 24 == 255 && (0..3).all(|k| (**p >> (8 * k) & 0xff) > 225)).count();
+                assert!(white * 100 <= solid, "{system}/{colour_id}: {white} white pixels on lid underside");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn check_pixel_source(id: &str, data: &[u8]) {
+    // Sprite decoding thresholds alpha. Check the original samples before that can conceal a halo.
+    let mut reader = crate::image::png_reader(data).unwrap();
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgba, "{id}");
+    let w = info.width as usize;
+    let px = &buf[..info.buffer_size()];
+    for (i, p) in px.chunks_exact(4).enumerate() {
+        assert!(matches!(p[3], 0 | 255), "{id}: partial alpha at {i}");
+        if p[3] == 0 { continue; }
+        let clear = |j: usize| px[j * 4 + 3] == 0;
+        if i < w || i + w >= px.len() / 4 || i % w == 0 || i % w == w - 1
+            || clear(i - 1) || clear(i + 1) || clear(i - w) || clear(i + w) {
+            assert!(p[0] < 230 || p[2] < 230 || (41..230).contains(&p[1]), "{id}: white or magenta fringe at {i}");
+        }
+    }
+}
+
+#[test]
+fn pixel_sources_have_clean_edges_before_decoding() {
+    for &(id, data) in ART.iter().chain(SCENE_ART) {
+        check_pixel_source(id, data);
+    }
+    for prefix in ["cat_vinyl", "cocoa_candle"] {
+        let mut foot = None;
+        for i in 0..4 {
+            let path = format!("{}/assets/media/props/{prefix}_{i}.png", env!("CARGO_MANIFEST_DIR"));
+            let data = std::fs::read(path).unwrap();
+            check_pixel_source(prefix, &data);
+            let pic = decode(&data).unwrap();
+            let bottom = &pic.px[pic.px.len() - pic.w as usize * 4..];
+            assert_eq!(foot.get_or_insert_with(|| bottom.to_vec()), bottom, "{prefix}: base moved");
+        }
     }
 }

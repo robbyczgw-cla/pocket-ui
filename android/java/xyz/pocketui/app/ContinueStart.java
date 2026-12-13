@@ -47,8 +47,10 @@ public class ContinueStart extends Activity {
             for (android.app.ActivityManager.AppTask task : am.getAppTasks()) {
                 android.app.ActivityManager.RecentTaskInfo info = task.getTaskInfo();
                 android.content.ComponentName base = info.baseActivity, top = info.topActivity;
-                if (base != null && base.getClassName().equals(HandheldActivity.class.getName())
-                        && top != null && top.getClassName().equals(PlayerActivity.class.getName())) { task.moveToFront(); return true; }
+                boolean onShelfTask = base != null && base.getClassName().equals(HandheldActivity.class.getName())
+                        && top != null && top.getClassName().equals(PlayerActivity.class.getName());
+                boolean onSecondaryTask = top != null && top.getClassName().equals(PlayerActivity.class.getName());
+                if (onShelfTask || onSecondaryTask) { task.moveToFront(); return true; }
             }
         } catch (RuntimeException e) { android.util.Log.w("PocketContinue", "start: task not found", e); }
         return false;

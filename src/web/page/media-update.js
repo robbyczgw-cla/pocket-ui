@@ -222,7 +222,7 @@ window.PocketMediaUpdate = (() => {
         } else {
           const emptyAlbum = data.albumOn
             ? t("No album photos yet. Big moments from your saves land here automatically.")
-            : t("No album photos yet. Photos of big moments is off on the Pocket (Settings › Games › Photos of big moments).");
+            : t("No album photos yet. Photos of big moments is off on the Pocket (Settings › Playing › Photos of big moments).");
           parts.push(h("p", { class: "quiet" }, emptyAlbum));
         }
       }
@@ -267,7 +267,7 @@ window.PocketMediaUpdate = (() => {
         ? h("div", { class: "media-grid" }, albumList.map((p) => photoCard(Object.assign({ id: g.id, game: g.name, stripe: g.stripe }, p), { showGame: false, onDelete: reload })))
         : h("p", { class: "quiet" }, g.albumOn
             ? t("No album photos for this game yet.")
-            : t("No album photos yet. Photos of big moments is off on the Pocket (Settings › Games › Photos of big moments).")),
+            : t("No album photos yet. Photos of big moments is off on the Pocket (Settings › Playing › Photos of big moments).")),
     ];
 
     const shotsBlock = [

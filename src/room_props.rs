@@ -4,12 +4,175 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use crate::cabinet_art::Pic;
 use crate::gfx::Canvas;
 use crate::media::{self, Prop};
 use crate::room_deco::Earned;
+use crate::system_art::{self, Sprite};
 use crate::text::{Face, Text};
+
+/// Four-frame animated pixel-art candle & cocoa mug (`assets/media/props/cocoa_candle_0..3.png`, 60x52).
+pub fn cocoa_candle_frame(frame_idx: usize) -> &'static Sprite {
+    static FRAMES: OnceLock<[Sprite; 4]> = OnceLock::new();
+    let frames = FRAMES.get_or_init(|| {
+        let decode = |bytes: &[u8]| system_art::decode(bytes).unwrap_or(Sprite { w: 1, h: 1, px: vec![0] });
+        [
+            decode(include_bytes!("../assets/media/props/cocoa_candle_0.png")),
+            decode(include_bytes!("../assets/media/props/cocoa_candle_1.png")),
+            decode(include_bytes!("../assets/media/props/cocoa_candle_2.png")),
+            decode(include_bytes!("../assets/media/props/cocoa_candle_3.png")),
+        ]
+    });
+    &frames[frame_idx % frames.len()]
+}
+
+/// One choice across the shelf, year in review, charging clock and console desk. `Off` keeps every other decoration
+/// and leaves the pet's spot empty; it comes last so the animals keep their places in `PET_ART`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pet {
+    #[default]
+    Cat,
+    JackRussell,
+    Maltese,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Breath {
+    Rest,
+    Rise,
+    Full,
+}
+
+impl Breath {
+    pub fn at(elapsed_ms: u64) -> Self {
+        [Self::Rest, Self::Rise, Self::Full, Self::Rise][animated_prop_index(elapsed_ms, 700, 4)]
+    }
+}
+
+impl Pet {
+    /// The animals, each with its own art.
+    pub const ALL: [Self; 3] = [Self::Cat, Self::JackRussell, Self::Maltese];
+    /// The Settings row's values in order (Left and Right step through them, round at the ends).
+    pub const CHOICES: [Self; 4] = [Self::Off, Self::Cat, Self::JackRussell, Self::Maltese];
+
+    pub fn is_cat(&self) -> bool {
+        *self == Self::Cat
+    }
+
+    pub fn step(self, left: bool) -> Self {
+        let n = Self::CHOICES.len();
+        let at = Self::CHOICES.iter().position(|p| *p == self).unwrap_or(0);
+        Self::CHOICES[(at + if left { n - 1 } else { 1 }) % n]
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cat => "Cat",
+            Self::JackRussell => "Jack Russell",
+            Self::Maltese => "Maltese",
+            Self::Off => "Off",
+        }
+    }
+
+    /// The animal chosen, or None for `Off`.
+    pub fn animal(self) -> Option<Self> {
+        (self != Self::Off).then_some(self)
+    }
+
+    /// The pet as the rooms show it: none while Decorations is off or the choice is `Off`.
+    pub fn visible(self) -> Option<Self> {
+        self.animal().filter(|_| crate::cozy_extras::on(crate::cozy_extras::Extra::Decorations))
+    }
+
+    /// A sleeping frame's art; `Off` has none of its own and borrows the cat's (callers go through `visible`).
+    pub(crate) fn sleeping(self, frame: Breath) -> &'static [u8] {
+        PET_ART[self.art()][frame as usize]
+    }
+
+    /// The row of `PET_ART`.
+    fn art(self) -> usize {
+        match self {
+            Self::Off => 0,
+            animal => animal as usize,
+        }
+    }
+
+    pub fn resting(self) -> &'static Sprite {
+        self.sprite(0)
+    }
+
+    pub fn awake(self) -> &'static Sprite {
+        self.sprite(3)
+    }
+
+    pub fn vinyl(self, frame: usize) -> &'static Sprite {
+        self.sprite(4 + frame % 4)
+    }
+
+    /// A frame of the pet; `Off` is a clear pixel, so a place that paints the choice as it is shows nothing there.
+    fn sprite(self, frame: usize) -> &'static Sprite {
+        static CACHE: [[OnceLock<Sprite>; 8]; Pet::ALL.len()] = [const { [const { OnceLock::new() }; 8] }; Pet::ALL.len()];
+        static NONE: OnceLock<Sprite> = OnceLock::new();
+        if self == Self::Off {
+            return NONE.get_or_init(|| Sprite { w: 1, h: 1, px: vec![0] });
+        }
+        CACHE[self as usize][frame].get_or_init(|| system_art::decode(PET_ART[self as usize][frame]).expect("embedded pet"))
+    }
+}
+
+// Three breaths, one portrait and four frames by the record player.
+const PET_ART: [[&[u8]; 8]; Pet::ALL.len()] = [
+    [
+        include_bytes!("../assets/media/props/cat_sleep_tabby_0.png"),
+        include_bytes!("../assets/media/props/cat_sleep_tabby_1.png"),
+        include_bytes!("../assets/media/props/cat_sleep_tabby_2.png"),
+        include_bytes!("../assets/media/props/cat_awake_tabby.png"),
+        include_bytes!("../assets/media/props/cat_vinyl_0.png"),
+        include_bytes!("../assets/media/props/cat_vinyl_1.png"),
+        include_bytes!("../assets/media/props/cat_vinyl_2.png"),
+        include_bytes!("../assets/media/props/cat_vinyl_3.png"),
+    ],
+    [
+        include_bytes!("../assets/media/props/jack_russell_sleep_0.png"),
+        include_bytes!("../assets/media/props/jack_russell_sleep_1.png"),
+        include_bytes!("../assets/media/props/jack_russell_sleep_2.png"),
+        include_bytes!("../assets/media/props/jack_russell_awake.png"),
+        include_bytes!("../assets/media/props/jack_russell_vinyl_0.png"),
+        include_bytes!("../assets/media/props/jack_russell_vinyl_1.png"),
+        include_bytes!("../assets/media/props/jack_russell_vinyl_2.png"),
+        include_bytes!("../assets/media/props/jack_russell_vinyl_3.png"),
+    ],
+    [
+        include_bytes!("../assets/media/props/maltese_sleep_0.png"),
+        include_bytes!("../assets/media/props/maltese_sleep_1.png"),
+        include_bytes!("../assets/media/props/maltese_sleep_2.png"),
+        include_bytes!("../assets/media/props/maltese_awake.png"),
+        include_bytes!("../assets/media/props/maltese_vinyl_0.png"),
+        include_bytes!("../assets/media/props/maltese_vinyl_1.png"),
+        include_bytes!("../assets/media/props/maltese_vinyl_2.png"),
+        include_bytes!("../assets/media/props/maltese_vinyl_3.png"),
+    ],
+];
+
+/// The lower desk and Cabinet advance on existing repaints without scheduling idle frames.
+pub fn elapsed_ms() -> u64 {
+    static ORIGIN: OnceLock<std::time::Instant> = OnceLock::new();
+    let now = crate::frame_clock::now();
+    now.saturating_duration_since(*ORIGIN.get_or_init(|| now)).as_millis() as u64
+}
+
+/// Selects the active frame for an animated cozy prop while honouring the Motion setting (`motion != Off`).
+/// When Motion is Off, always returns `0` so cozy props rest completely still.
+pub fn animated_prop_index(elapsed_ms: u64, step_ms: u64, frames: usize) -> usize {
+    if crate::motion::level() == crate::motion::Motion::Off || frames <= 1 {
+        return 0;
+    }
+    ((elapsed_ms / step_ms.max(1)) as usize) % frames
+}
 
 /// The picture cache of [`prop_pic`]: per (prop, scale x 100).
 pub type PropPics = HashMap<(Prop, i32), Rc<Pic>>;
@@ -193,5 +356,82 @@ mod tests {
         assert_eq!(deco_for(&e, Some("gba"), false), vec![]);
         assert_eq!(deco_for(&e, None, true), vec![Prop::Trophy, Prop::Hundred]);
         assert_eq!(deco_for(&Earned { plant: 2, ..Default::default() }, Some("snes"), true), vec![]);
+    }
+
+    #[test]
+    fn animated_cozy_props_decode_cleanly_and_honor_motion_off() {
+        for (name, getter) in [
+            ("cocoa_candle", cocoa_candle_frame as fn(usize) -> &'static Sprite),
+            ("cat_vinyl", |i| Pet::Cat.vinyl(i)),
+        ] {
+            let f0 = getter(0);
+            assert!(f0.w >= 40 && f0.h >= 40, "{name}: {}x{}", f0.w, f0.h);
+            let mut any_diff = false;
+            for i in 0..4 {
+                let f = getter(i);
+                assert_eq!((f.w, f.h), (f0.w, f0.h), "{name} frame {i}: identical dimensions");
+                assert!(f.px.iter().all(|p| *p >> 24 == 0 || *p >> 24 == 255), "{name} frame {i}: binary alpha only");
+                if i > 0 && f.px != f0.px {
+                    any_diff = true;
+                }
+            }
+            assert!(any_diff, "{name}: frames must animate");
+        }
+        let was = crate::motion::level();
+        crate::motion::set_level(crate::settings::Motion::Off);
+        assert_eq!(animated_prop_index(1260, 420, 4), 0, "Motion::Off freezes cozy props on frame 0");
+        crate::motion::set_level(crate::settings::Motion::Full);
+        assert_eq!(animated_prop_index(1260, 420, 4), 3, "Motion::Full advances animated cozy props");
+        crate::motion::set_level(was);
+    }
+
+    /// Settings › Look › Cozy extras › Companion steps Off, Cat, Jack Russell, Maltese and round; Off has no pet anywhere,
+    /// and a place that paints the choice as it is gets a clear sprite (nothing drawn), never another animal.
+    #[test]
+    fn companion_off_is_a_choice_of_its_own_with_nothing_to_paint() {
+        let mut seen = vec![Pet::Off];
+        for _ in 0..4 {
+            seen.push(seen.last().unwrap().step(false));
+        }
+        assert_eq!(seen, [Pet::Off, Pet::Cat, Pet::JackRussell, Pet::Maltese, Pet::Off]);
+        assert_eq!(Pet::Off.step(true), Pet::Maltese);
+        assert_eq!(Pet::Off.label(), "Off");
+        assert_eq!((Pet::Off.animal(), Pet::Off.visible()), (None, None));
+        for frame in [Pet::Off.resting(), Pet::Off.awake(), Pet::Off.vinyl(2)] {
+            assert!(frame.px.iter().all(|p| p >> 24 == 0), "Off paints nothing");
+        }
+        for pet in Pet::ALL {
+            assert_eq!(pet.animal(), Some(pet));
+            assert!(pet.resting().px.iter().any(|p| p >> 24 == 255), "{pet:?} has its art");
+        }
+    }
+
+    #[test]
+    fn companion_sprites_match_the_tabby_grid_and_keep_their_feet_still() {
+        for pet in [Pet::JackRussell, Pet::Maltese] {
+            for (i, data) in PET_ART[pet as usize].iter().enumerate() {
+                system_art::check_pixel_source(pet.label(), data);
+                let sprite = pet.sprite(i);
+                let cat = Pet::Cat.sprite(i);
+                assert_eq!((sprite.w, sprite.h), (cat.w, cat.h), "{pet:?} {i}");
+                let palette: std::collections::HashSet<_> = sprite.px.iter().copied().collect();
+                assert!((10..=32).contains(&palette.len()), "{pet:?} {i}");
+                for colour in [0, 0xff341c21, 0xfffffbed, 0xffe5c7a6] {
+                    assert!(palette.contains(&colour), "{pet:?} {i}: missing {colour:x}");
+                }
+                let dog = if i >= 4 { (29, 20) } else { (0, 0) };
+                let at = |x: usize, y: usize| sprite.px[(y + dog.1) * sprite.w as usize + x + dog.0];
+                let spots = (7..17).flat_map(|y| (26..36).map(move |x| at(x, y))).filter(|c| matches!(*c, 0xff453842 | 0xff30232b | 0xff67565a)).count();
+                assert_eq!(spots >= 3, pet == Pet::JackRussell, "{pet:?} {i}: spotted coat");
+                if i != 3 {
+                    let base = pet.sprite(if i < 3 { 0 } else { 4 });
+                    let feet = sprite.px.len() - 4 * sprite.w as usize;
+                    assert_eq!(sprite.px[feet..], base.px[feet..], "{pet:?} {i}");
+                    if i != 0 && i != 4 {
+                        assert_ne!(base.px, sprite.px, "{pet:?} {i} must move");
+                    }
+                }
+            }
+        }
     }
 }

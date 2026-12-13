@@ -81,6 +81,21 @@ def check(manifest, lock_data, cache, sources=None, downloads=None, root=ROOT):
                 say('patch %s is missing' % p['path'])
             elif sha(f.read_bytes()) != p['sha256']:
                 say('patch %s differs from the recorded one' % p['path'])
+        want_extra = locked.get(cid, {}).get('extra_files', [])
+        if [(e['src'], e['dest'], e['sha256']) for e in c.get('extra_files', [])] != [(e['src'], e['dest'], e['sha256']) for e in want_extra]:
+            say('the extra files built in differ from the lock')
+        for e in want_extra:
+            f = root / e['src']
+            if not f.is_file():
+                say('extra file %s is missing' % e['src'])
+            elif sha(f.read_bytes()) != e['sha256']:
+                say('extra file %s differs from the recorded one' % e['src'])
+        want_subs = locked.get(cid, {}).get('submodule_revisions', {})
+        if c.get('submodule_revisions', {}) != want_subs:
+            say('the submodule revisions built in differ from the lock')
+        for sub_name, sub_spec in want_subs.items():
+            if not str(sub_spec.get('source', '')).startswith('https://') or not HEX40.match(str(sub_spec.get('revision', ''))):
+                say('submodule %s is not pinned to a full commit and https source' % sub_name)
         if not c.get('corresponding_source') or not HEX64.match(str(c.get('source_sha256', ''))):
             say('no corresponding-source archive recorded (build with ANDROID_RELEASE_SOURCES=1)')
         elif sources is not None:
@@ -114,6 +129,9 @@ def check_downloads(cores, downloads, cache):
         need = ['lib%s_libretro.so' % c['id'], 'core.json']
         need += ['licences/' + n['asset'] for n in c.get('notices', [])]
         need += ['licences/PATCH--' + patch_name(p) for p in c.get('patches', [])]
+        asset_prefix = {'ppsspp': 'system/PPSSPP/', 'dolphin': 'system/dolphin-emu/Sys/'}.get(c['id'])
+        if asset_prefix and c.get('system_assets'):
+            need += [asset_prefix + a['path'] for a in c['system_assets']]
         gone = [n for n in need if n not in names]
         if gone:
             say('the package lacks %s' % gone[:4])
@@ -144,6 +162,8 @@ def offer(manifest, version, release_url, optional=frozenset()):
         lines.append('%s (%s), %s' % (c['id'], ', '.join(c.get('systems', [])), how))
         lines.append('    licence:  %s' % c['licence'])
         lines.append('    upstream: %s, commit %s' % (repo_name(c['source']), c['revision']))
+        for sub_name, sub_spec in sorted(c.get('submodule_revisions', {}).items()):
+            lines.append('    engine:   %s (%s), commit %s' % (sub_name, repo_name(sub_spec['source']), sub_spec['revision']))
         lines.append('    source:   %s' % c['corresponding_source'])
         lines.append('              sha256 %s' % c['source_sha256'])
         for p in c.get('patches', []):

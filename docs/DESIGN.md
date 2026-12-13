@@ -714,7 +714,7 @@ title card with the console when there is none, the label's lift shadow in Light
 status with its mark across the column, then Played, Last, Rating, Unlocked, a port's Speed and notes, a note), the
 text column beside the cover or the player's lines, whichever is wider. In it the title starts at Title 50, with up to three main/subtitle lines fitted inside its fixed band, then system · year in Dust (and "Favourite" in amber), the facts one line each with their keys in Dust, and the
 description below them. Facts and description share the scroll area below the fixed title/year (up/down, L1/R1), with the card's 36 px fade and 4 px bar. A picked fact scrolls into view. The data is the box back's (`CardData`, `game_box::about` for the description and its credit). Narrower than
-900 px the cover goes on top and the player's lines under the facts. Hints: A Play, B Back, Y Status, START This game,
+900 px the cover goes on top and the player's lines under the facts. Hints: A Play, B Back, Y Status, START Game options,
 SELECT Details (the full page; SELECT there comes back). Snapshots: `info:<look>:<system>:<name>`.
 
 ## Console page (`src/console_page.rs`)
@@ -825,16 +825,13 @@ the power menu panel, the volume/brightness OSD, notices and toasts, the "Saving
 pocket-core draws (it never sets an appearance). The switcher's screen bezel stays dark too: it is the
 handheld's own screen.
 
-**Theme** (Settings → Look → Theme, `palette::Colours`; the row was called Colours until 0.9.1, settings.json keeps `"colours"`): the table above is **Warm**, the default.
-Four more sets give every token a dark and a light value of their own, named after a feeling, not a product: **Indigo
-Cube** (indigo page and surfaces, lavender paper, a lilac accent), **Grey Brick** (a grey handheld's plastic, its dark
-green for the chips, the band and the accent), **Green X** (green on near-black: the label itself bright green with
-dark ink; on paper, white with deep green), **Blue Station** (cool grey plastic with a deep blue). A set tints the
+**Theme** (Settings → Look → Theme, `palette::Colours`, shared identically across Barlow and Retro; the row was called Colours until 0.9.1, settings.json keeps `"colours"` and migrates legacy `"warm"` and `"retro_colours"`): **Cocoa** is the default (the table above in Barlow, dark chocolate with tangerine focus in Retro).
+Six more colour sets give every token a dark and a light value of their own, named after a feeling, not a product: **Pea** (classic four-green monochrome handheld screen, tuned for both Barlow and Retro), **OLED Black** (true `#000000` black with warm ivory ink and amber accents), **Indigo Cube** (indigo page and surfaces, lavender paper, a lilac accent), **Grey Brick** (a grey handheld's plastic, its dark green for the chips, the band and the accent), **Green X** (green on near-black: the label itself bright green with dark ink; on paper, white with deep green), **Blue Station** (cool grey plastic with a deep blue). Each console set also gets a dedicated Retro selection bar in dark and light so Retro's flat bar pops cleanly on the page. A set tints the
 selection (label, band, select), frames and key caps (keycap, chip, pill), accents (amber, star) and the page and its
 surfaces, and in the Cabinet the wood (stained towards the set's colour with its grain and shading kept), the name
 plates (holder, card, ink) and the slot's light; covers, case art, console pictures and system stripes keep their own.
-Each set passes the same 4.5:1 test in both appearances, its plates too, and has a page colour of its own. The
-overlays over a game stay Warm's dark.
+Each set passes the same 4.5:1 test in both styles and both appearances, its plates too, and has a page colour of its own. The
+overlays over a game stay dark (following Retro's dark scheme while Retro is on).
 
 **Era themes** (`palette::Colours::era`, `src/era_room.rs`; 0.9: the **80s**, **90s** and **2000s**): a set that
 also changes the room. Behind the Cabinet and the Shelf look a wall is painted once into a picture (`era_room::wall`,
@@ -848,9 +845,13 @@ that place changes the frame is painted once more), its light and a glow behind 
 (`era_room::light`, dithered, fading out up the plaster); the room's other pieces (`media::Prop::beside_in`) stand where
 the plant, the lamp or the cactus would. The wall is copied as the screen's buffer once painted (one copy per frame,
 replacing the plain fill). `era_cabinet_taken` gives the room's pieces as rects for the seasons' placement to keep clear of. The 2000s cabinet is brushed aluminium
-(`era_room::metal` in `cabinet_art::wood`, its grain run across instead of up); no era room while the Retro style is
-on (`palette::era_now`: Retro brings its own palette). Static: no light that moves, no
-timer. The TV keeps following each console's era.
+(`era_room::metal` in `cabinet_art::wood`, its grain run across instead of up).
+Retro and Barlow share the active theme and room, so switching Style keeps the room in place. The TV keeps following each console's era.
+
+**Firefly** shares the room cache. Its lake (`src/era_room/firefly.rs`) fills the view above the cherry sill.
+The sky fades into the page behind the header. A veil follows the width of the Shelf caption so a short game
+name leaves the cabin in full colour. Dark shows a crescent moon and amber windows, Light a sunny morning.
+Both scenes are still and need no timer.
 
 **Automatic** is light from 07:00 to 20:00 local time (`localtime_r`, so the zone from the first start), fixed
 times rather than a sunrise guess from a zone name. It looks at the clock every 30 s and switches only after
@@ -883,9 +884,9 @@ Shelf look (`Medium::of`):
   of public-domain / CC0 photos (a CD jewel case, a DVD case, Evan Amos's Wii case; Commons has none of a GameCube,
   Xbox, PSP, DS or 3DS case, so those are the DVD and Wii case fitted to their own size and plastic), at twice the
   template size (`Template::res`), the cover's and title's places one flat grey (`case/<kind>.json`). A cover of
-  another shape (a European Saturn cover) is fitted whole, never cut; a DS or 3DS case's nearly square box art may lose up
-  to `cabinet_art::CASE_TRIM` of its longer side (its scan's margin) and the rest of the insert takes the cover's own
-  edge colour (`cover_fit_case`; thick grey bars above and below). The cardboard boxes, the Mega Drive's
+  another shape (a European Saturn cover) is fitted whole. A DS or 3DS insert may trim up to
+  `cabinet_art::CASE_TRIM` of its longer side only through a plain scan border. The rest of the insert takes
+  the cover's own edge colour (`cover_fit_case`). The cardboard boxes, the Mega Drive's
   and the Master System's cases are still drawn (`draw_media.py`). The table is printed by
   `assets/media/case/tools/table.py`.
 - **What is inside** (`media::Game`, `assets/media/game/<kind>.png`): every cartridge and game card is made from a
@@ -898,7 +899,7 @@ Shelf look (`Medium::of`):
   No public-domain photo exists of a 3DS card, a Neo Geo Pocket, WonderSwan or Lynx cartridge: those use the DS card and
   the neutral cartridge. The label area of each picture is one flat grey (its bounding rectangle in `<kind>.json`; only
   that grey is printed on, so a label's rounded corners stay plastic); the cover is
-  put there at run time edge to edge without the box's printed side strip (`media::trim_system_band`: the Game Boy's and GBA's at the left, the US SNES box's black band and the US N64 box's red strip at the right, the Genesis strip at the left or top; cut at its edge, or at its usual width where the strip runs into dark art) or the even margin round it (`trim_bands`); a GBA label, much wider than its box art, shows the art's top where the title is (`label_part`), or the title written to fit
+  fitted whole inside that shape. The spare paper takes the cover colour. Without a cover the title is written to fit
   (`label_title`: smaller, up to three lines, without the subtitle, only then "…"). Discs and UMDs are printed (below);
   the memory card of the digital systems is still drawn. The table in `src/media.rs` is printed by
   `assets/media/game/tools/table.py`.
@@ -910,25 +911,25 @@ Shelf look (`Medium::of`):
   slot's perspective: on the Mega Drive's front as it goes in from above, on the NES cartridge's top as it lies flat)
   and wherever else the medium is drawn. It keeps its own full colours (owner 26.11.2026: a muted, posterised label
   looked paler than the cover's art it replaced) and is made `media::LABEL_DETAIL` times finer than the template, so it
-  is scaled down to the screen sharp, from the picture itself. A label shaped like its place within `real_label::CUT_UP_TO` fills it edge to edge, its middle cut to the place;
-  one further off (a Genesis label on the Mega Drive's wide recess) is printed whole in the middle on its own edge
-  colour, never stretched. A disc's face is cut by the disc's own circles: the print between its hub and its rim, the
-  hole and the clear hub as the template has them, no title written on it. The UMD's paper label and the memory card
-  keep their art, and so do the Mega Drive's cartridge and the DS and 3DS cards (owner 26.11.2026, from a comparison
-  of six systems: the tall Genesis label sat small in the wide recess, the DS card's real label is white with a small
-  logo; both looked plainer than the cover's art). Disc systems have no ScreenScraper lookup yet (no No-Intro checksum; a serial or name lookup is planned), so a disc is printed from its file only where a `support-2D` or `support-texture` is on the card. Made on the `real-labels` thread the first time a frame asks (`real_label::Labels`), sampled straight at the size it
-  is used at (a huge picture costs no more memory than its label); a frame is asked for when it is there
-  (`UserEvent::RealLabel`). The cover stands in until then, a game without one is looked for again after
-  `real_label::MISSING_AGAIN`, at most `real_label::KEEP` labels stay made, and a ScreenScraper run that brought pictures
-  makes them again (`covers_changed`).
+  is scaled down to the screen sharp, from the picture itself. The full label scan sits in the middle on its own edge
+  colour at its original proportions. A disc's face is cut by the disc's own circles: the print between its hub and its rim, the
+  hole and the clear hub as the template has them, no title written on it. Every physical medium (including DS and 3DS
+  game cards, Mega Drive cartridges, and PSP UMD labels inside their plastic caddy) uses its scraped `support-texture`
+  or `support-2D` label when available and falls back cleanly to the cover art when absent; only the digital memory card
+  has no physical label. For 3DS `support-2D` photos that include the right-hand cartridge tab, the extra right width is
+  trimmed before cropping the sticker area so the label sits cleanly inside the card recess. Made on the `real-labels`
+  thread the first time a frame asks (`real_label::Labels`), sampled straight at the size it is used at (a huge picture
+  costs no more memory than its label); a frame is asked for when it is there (`UserEvent::RealLabel`). The cover stands
+  in until then, a game without one is looked for again after `real_label::MISSING_AGAIN`, at most `real_label::KEEP`
+  labels stay made, and a ScreenScraper run that brought pictures makes them again (`covers_changed`).
 - **Printed discs** (0.1.5, `media::DiscKind`, `media::disc_pic`, `assets/media/disc/<kind>.png`): a disc or a UMD shows
   its label side printed like a real one. Each system has its own disc template, a PixelLab `image-to-pixelart`
   conversion of a public-domain photo of a disc (`assets/media/disc/SOURCES.md`; the libretro collection has no disc
   art, ScreenScraper needs an account), every logo and the publisher's print painted out, its hub and rim kept: the
   PlayStation, PS2, GameCube (the 8 cm mini disc, `Game::MiniDisc`), Wii, Dreamcast, Saturn, Xbox, a plain CD for every
   other disc system, and the UMD's shell. Its print is one flat magenta (`#FF00FF`) that the code finds. The cover's art
-  fills it (centred, cut round by the disc, without the cover's printed system strip: `DiscKind::band_zones`, the
-  PlayStation's at the left, the band at the top of a PS2, GameCube, Wii, Xbox and PSP cover), and a clean ring at the
+  sits above or beside the hub, with all four corners inside the printable circle (`media::disc_cover`).
+  The UMD uses the full circle inside its shell. A clean ring at the
   rim carries the title along its lower arc, upright (`ring_title`; only from 12 px type, smaller the ring stays plain).
   The ring is the system's own where it has one: the PlayStation's black disc showing past its label, the PS2's blue, the Dreamcast's
   silver GD-ROM area with its line, the Wii's white disc, the dark rims of Saturn and Xbox labels; the others take the
@@ -1086,7 +1087,7 @@ Three rows of Settings → Look → Cozy extras, all on from the start, Shelf lo
 
 - **A console's real mechanism** (Cozy + Playful cases, `src/insert_rig.rs`, `insert_scene::Scene::paint`): PS1, GameCube,
   Dreamcast, Saturn (lid); PS2, Xbox (tray, the disc comes from the front lying flat); SNES (US and PAL/JP rigs by the cartridge's
-  region), N64, Mega Drive, Game Boy, Game Boy Color, GBA (cartridge); Master System (cartridge, three fifths out of the top slot); Game Gear and Neo Geo Pocket / Color (the cartridge turns its back to the player and goes in behind the top edge, as on the Game Boy and the GBA; the power light and the display come on);  PC Engine (the HuCard slides in lying on the slot's ramp, contacts first, and stays half out); Neo Geo AES (its big black cartridge, `assets/media/game/neogeo.png`, goes straight down into the slot in its top, label to the front); Lynx and WonderSwan (the card or cartridge turns its back to the player and goes in behind the top edge, at the back, as on the Neo Geo Pocket; the display comes on; their own cartridge pictures are still the stand-in, no public-domain photo exists); 3DS (the card goes in behind, at the rear of the lower half, as on the DS; the DS card stands in for the 3DS card); PSP (it comes up showing its front and turns round to its back in 280 ms, `insert_rig::TURN_MS` and `front.png`, as the game box turns on the card; the UMD cover springs open, the UMD (its shell straight at the top and rounded at the bottom, as a real one looks with its label upright) slides down into the cover rounded end first, label to the player and readable, and the cover shuts over it, `Lid::medium_behind`; the way back turns it to its front again); DS (the card goes in behind the upper screen, where its slot is); Wii (the disc goes into its slot on the front, along the console's depth); NES (front-loader, `Mech::Door`: the door lifts about its hinge at the back, the cartridge turns round on its way from the case and slides in lying flat, label up and connector first, what of it is inside is in the console's shadow and shows only through the opening, `rig.json`'s `mouth`; it is pressed down with the cartridge's click at `IN_AT_COZY` and the door drops shut with the lid's clunk `Sound::DiscShut`; the way back opens the door first; the Famicom keeps the plain animation). The console alone is shown larger than its system picture (2 screen pixels an art pixel). One timeline,
+  region), N64, Mega Drive, Game Boy, Game Boy Color, GBA (cartridge); Master System (cartridge, three fifths out of the top slot); Game Gear and Neo Geo Pocket / Color (the cartridge turns its back to the player and goes in behind the top edge, as on the Game Boy and the GBA; the power light and the display come on);  PC Engine (the HuCard slides in lying on the slot's ramp, contacts first, and stays half out); Neo Geo AES (its big black cartridge, `assets/media/game/neogeo.png`, goes straight down into the slot in its top, label to the front); Lynx and WonderSwan (the card or cartridge turns its back to the player and goes in behind the top edge, at the back, as on the Neo Geo Pocket; the display comes on; their own cartridge pictures are still the stand-in, no public-domain photo exists); 3DS (the card goes in behind, at the rear of the lower half, as on the DS; the DS card stands in for the 3DS card); PSP (it comes up showing its front and turns round to its back in 280 ms, `insert_rig::TURN_MS` and `front.png`, as the game box turns on the card; the UMD cover springs open, the UMD (its shell straight at the top and rounded at the bottom, as a real one looks with its label upright) slides down into the cover rounded end first, label to the player and readable, and the cover shuts over it, `Lid::medium_behind`; the way back turns it to its front again); DS (the card goes in behind the upper screen, where its slot is); Wii (the disc goes into its slot on the front, along the console's depth); NES (front-loader, `Mech::Door`: the door lifts about its hinge at the back, the cartridge turns round on its way from the case and slides in lying flat, label up and connector first, what of it is inside is in the console's shadow and shows only through the opening, `rig.json`'s `mouth`; it is pressed down with the cartridge's click at `IN_AT_COZY` and the door drops shut with the lid's clunk `Sound::DiscShut`; the way back opens the door first; the Famicom keeps the plain animation); 3DO (the GoldStar model: the tray slides out of the slit under its drawer front and the disc is laid on it from above); Virtual Boy (the Game Pak goes up into the slot under the front of its visor, contacts first, `Rig::bottom_slot`; it stands on its own stand, and its displays are inside the visor, unseen); Pokemon mini (the cartridge turns its back to the player and goes in behind the top edge, as on the Game Boy; the display comes on); Famicom Disk System (the yellow Quick Disk, `assets/media/game/quickdisk.png`, slides flat into the slot in the drive's front, read window first, label up, all the way in; Quick takes it into the drive's front too); SuperGrafx (the HuCard slides flat into the slot in its front, contacts first, half of it staying out); SG-1000 and ColecoVision (straight down into the slot in the top, label to the front); Vectrex (flat into the slot low in its right side, label up, connector first). The console alone is shown larger than its system picture (2 screen pixels an art pixel). One timeline,
   `insert_rig::pose`, a pure function of the time since A: in at `IN_AT_COZY` with the sound's hit (`Sound::DiscDrop`), a disc rests on its
   spindle for 110 ms, the lid or tray shut 280 ms after it is down with the clunk (`Sound::DiscShut`; the two are `disc-in.wav`
   cut in two at its quiet point, `scripts/ui-sounds/split_disc_in.py`, the other systems keep the whole sound); a cartridge clicks at

@@ -37,8 +37,8 @@ won't boot.
 
 ## Choose another emulator
 
-1. For a whole console: open Settings → Games → **Emulators**, pick the console and press **A**.
-2. For one game: press **X** on the game (its card), then **START** (**This game**), then **Runs on**.
+1. For a whole console: open Settings → Playing → **Emulators**, pick the console and press **A**.
+2. For one game: press **X** on the game (its card), then **START** (**Game options**), then **Runs on**.
 3. Choose with Left/Right, then **Save changes**.
 
 More: [Emulators](settings-playing.md#emulators) and [Runs on](options.md#runs-on).
@@ -49,7 +49,7 @@ More: [Emulators](settings-playing.md#emulators) and [Runs on](options.md#runs-o
 2. Open Settings → Connections → **Bluetooth** → **Search for devices** and press **A**.
 3. Pick your controller and press **A** to pair, trust and connect in one step.
 
-It reconnects automatically next time you wake it up. Wrong button layout? Remap it in Settings → System → Advanced → [Controller setup](controls-settings.md#controller-setup), and verify presses in Settings → System → Advanced → [Test buttons](settings-sound.md#test-buttons). Bluetooth headphones and speakers pair the exact same way. More:
+It reconnects automatically next time you wake it up. Wrong button layout? Remap it in Settings → Controls → [Controller setup](controls-settings.md#controller-setup), and verify presses in Settings → Controls → [Test buttons](settings-sound.md#test-buttons). Bluetooth headphones and speakers pair the exact same way. More:
 [Bluetooth](bluetooth.md).
 
 ![Bluetooth with a controller found](pictures/bluetooth.webp)

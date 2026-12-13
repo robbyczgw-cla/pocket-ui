@@ -278,6 +278,7 @@ impl App {
                 open.card.focus = None;
             }
             open.card.data.rows = rows;
+            open.card.refresh_sheet();
         }
     }
 
@@ -593,6 +594,7 @@ impl App {
                         p.sel = row.min(p.len().saturating_sub(1));
                     }
                 } else if let Some(open) = self.card.as_mut() {
+                    open.card.show_record();
                     open.card.focus_row(0);
                 }
             }

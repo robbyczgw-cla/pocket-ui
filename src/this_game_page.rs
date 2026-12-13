@@ -1,4 +1,4 @@
-//! The "This game" page: everything that can be set for one game, reachable from its card (START) without starting it.
+//! The "Game options" page: everything that can be set for one game, reachable from its card (START) without starting it.
 //! Picture (scaling, sharpness, effect, screen frame and its sub-choices, orientation), over the game, the extras
 //! (Performance, Fan, Run-ahead, ...), Controls, "Runs on", and the standalone emulators' own rows (Xbox resolution,
 //! PS2/GameCube/Wii/3DS).
@@ -38,6 +38,12 @@ pub struct Subject {
     pub emu: Option<Emu>,
 }
 
+impl Subject {
+    pub fn runner_label(&self) -> String {
+        if self.runs_on.is_empty() { "Default".into() } else { self.runs_on.clone() }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
     /// Opens the Picture settings group (scaling, look, frame, orientation, resolution).
@@ -50,6 +56,7 @@ pub enum Row {
     Standalone(usize),
     Controls,
     RunsOn,
+    Patch,
     /// Takes the game off its own settings.
     Reset,
 }
@@ -70,6 +77,7 @@ pub enum Action {
     Close,
     /// A on "Runs on": the App opens that page over this one.
     RunsOn,
+    Patch,
 }
 
 /// The pause menu's groups inside Speed & shortcuts, in this order.
@@ -94,6 +102,7 @@ pub struct ThisGamePage {
     settings: Option<GameSettings>,
     controls: Option<EmuMenu>,
     standalone: Option<Menu>,
+    patch: Option<String>,
     pub sel: usize,
     pub mode: Mode,
     /// A line under the list: a change that could not be kept, or what a change does.
@@ -119,7 +128,7 @@ impl ThisGamePage {
         }
         let controls = settings.as_ref().map(|s| EmuMenu::offline(&subject.system, s));
         let standalone = subject.emu.and_then(|e| Menu::for_game(e, &subject.system, &subject.rom, None, &files));
-        ThisGamePage { subject, data_dir: data_dir.to_path_buf(), files, settings, controls, standalone, sel: 0, mode: Mode::List, note: None, rev: 0 }
+        ThisGamePage { subject, data_dir: data_dir.to_path_buf(), files, settings, controls, standalone, patch: None, sel: 0, mode: Mode::List, note: None, rev: 0 }
     }
 
     /// The Picture settings for this game (empty when unhosted or when the device hides picture rows).
@@ -145,10 +154,15 @@ impl ThisGamePage {
         rows
     }
 
-    /// The top-level rows of the page: clean groups (Picture, Controls, Speed & shortcuts, Runs on), any standalone
+    pub fn set_patch(&mut self, patch: Option<String>) {
+        self.patch = patch;
+        self.sel = self.sel.min(self.rows().len() - 1);
+    }
+
+    /// The top-level rows of the page: Runs on, Picture, Controls, Speed & shortcuts, any standalone
     /// emulator's rows, and Reset once the game has its own settings.
     pub fn rows(&self) -> Vec<Row> {
-        let mut rows = Vec::new();
+        let mut rows = vec![Row::RunsOn];
         if self.settings.is_some() {
             if !self.picture_rows().is_empty() {
                 rows.push(Row::Picture);
@@ -158,7 +172,9 @@ impl ThisGamePage {
                 rows.push(Row::SpeedShortcuts);
             }
         }
-        rows.push(Row::RunsOn);
+        if self.patch.is_some() {
+            rows.push(Row::Patch);
+        }
         if let Some(m) = self.standalone.as_ref() {
             rows.extend((0..m.len()).filter(|i| !m.is_more(*i) && !m.is_advanced(*i)).map(Row::Standalone));
         }
@@ -189,26 +205,6 @@ impl ThisGamePage {
     }
 
     /// (name, value, explanation) of a row; the value is ">" for one that opens a page, empty for an action.
-    #[cfg(not(feature = "brick"))]
-    pub fn describe(&self, row: Row) -> (String, String, String) {
-        match row {
-            Row::Picture => ("Picture".into(), ">".into(), options::GROUPS.iter().find(|g| g.name == "Picture").map_or("", |g| g.desc).into()),
-            Row::SpeedShortcuts => ("Speed & shortcuts".into(), ">".into(), speed_shortcuts_words().into()),
-            Row::Setting(key) => {
-                let (Some(setting), Some(s)) = (options::setting(key), self.settings.as_ref()) else { return Default::default() };
-                // Rewind and Over the game are in Speed, rumble, fan and Shortcuts both: the shortcut says so.
-                let shortcut = options::GROUPS.iter().any(|g| g.name == "Shortcuts" && g.settings.iter().any(|x| x.key == key));
-                let name = if shortcut { format!("Shortcut: {}", setting.name) } else { setting.name.to_string() };
-                (name, options::label_in(setting, setting.choices[s.index(setting)].value, crate::device::android_profile()).to_string(), options::describe(setting, Some(s)))
-            }
-            Row::Standalone(i) => self.standalone.as_ref().and_then(|m| m.rows().into_iter().nth(i)).unwrap_or_default(),
-            Row::Controls => ("Controls".into(), ">".into(), "Which button does what, and the left stick. The pause menu shows this console's own button names.".into()),
-            Row::RunsOn => ("Runs on".into(), if self.subject.runs_on.is_empty() { "Default".into() } else { self.subject.runs_on.clone() }, runs_on_words().into()),
-            Row::Reset => ("Use the console's settings".into(), String::new(), "Takes this game off its own settings: it starts like the other games on this console.".into()),
-        }
-    }
-
-    #[cfg(feature = "brick")]
     pub fn describe(&self, row: Row) -> (String, String, String) {
         match row {
             Row::Picture => ("Picture".into(), ">".into(), options::GROUPS.iter().find(|g| g.name == "Picture").map_or("", |g| g.desc).into()),
@@ -222,13 +218,14 @@ impl ThisGamePage {
                 #[cfg(feature = "brick")]
                 let label = crate::brick_profile::labelled(key, choice.value, choice.label);
                 #[cfg(not(feature = "brick"))]
-                let label = choice.label.to_string();
+                let label = options::label_in(setting, choice.value, crate::device::android_profile()).to_string();
                 (name, label, options::describe(setting, Some(s)))
             }
             Row::Standalone(i) => self.standalone.as_ref().and_then(|m| m.rows().into_iter().nth(i)).unwrap_or_default(),
             Row::Controls => ("Controls".into(), ">".into(), "Which button does what, and the left stick. The pause menu shows this console's own button names.".into()),
-            Row::RunsOn => ("Runs on".into(), if self.subject.runs_on.is_empty() { "Default".into() } else { self.subject.runs_on.clone() }, runs_on_words().into()),
-            Row::Reset => ("Use the console's settings".into(), String::new(), "Takes this game off its own settings: it starts like the other games on this console.".into()),
+            Row::RunsOn => ("Runs on".into(), self.subject.runner_label(), runs_on_words().into()),
+            Row::Patch => ("ROM patch".into(), self.patch.clone().unwrap_or_default(), "Separate saves".into()),
+            Row::Reset => ("Reset game options".into(), String::new(), "Takes this game off its own settings: it starts like the other games on this console.".into()),
         }
     }
 
@@ -439,6 +436,8 @@ impl ThisGamePage {
                 self.mode = Mode::Controls(0);
             }
             Row::Controls => {}
+            Row::Patch if ok => return Action::Patch,
+            Row::Patch => {}
             Row::RunsOn if ok => return Action::RunsOn,
             Row::RunsOn => {}
             Row::Reset if ok => {
@@ -560,9 +559,10 @@ mod tests {
         let mut p = page(&dir, "gba");
         let rows = p.rows();
         let names: Vec<String> = rows.iter().map(|r| p.describe(*r).0).collect();
-        assert_eq!(names, ["Picture", "Controls", "Speed & shortcuts", "Runs on"]);
-        assert_eq!(rows.last(), Some(&Row::RunsOn), "no Reset before the game has settings of its own");
+        assert_eq!(names, ["Runs on", "Picture", "Controls", "Speed & shortcuts"]);
+        assert!(!rows.contains(&Row::Reset), "no Reset before the game has settings of its own");
 
+        p.press(Button::Down, CONFIRM, CANCEL);
         // Enter Picture, verify its rows, and B returns straight to Picture on the overview.
         p.press(CONFIRM, CONFIRM, CANCEL);
         assert_eq!(p.mode, Mode::Picture(0));
@@ -650,10 +650,22 @@ mod tests {
     }
 
     #[test]
-    fn runs_on_opens_the_emulator_page_and_b_closes() {
+    fn patch_choice_is_available_only_with_an_edition() {
+        let dir = TestDir::new("tg-patch");
+        let mut p = page(&dir, "gba");
+        assert!(!p.rows().contains(&Row::Patch));
+        p.set_patch(Some("Translation".into()));
+        p.press(Button::Up, CONFIRM, CANCEL);
+        assert_eq!(p.describe(p.row()).1, "Translation");
+        assert!(matches!(p.press(CONFIRM, CONFIRM, CANCEL), Action::Patch));
+        p.set_patch(None);
+        assert_ne!(p.row(), Row::Patch);
+    }
+
+    #[test]
+    fn game_card_paths_runs_on_opens_first() {
         let dir = TestDir::new("tg-runs");
         let mut p = page(&dir, "gba");
-        p.sel = p.rows().len() - 1;
         assert_eq!(p.row(), Row::RunsOn);
         assert!(matches!(p.press(CONFIRM, CONFIRM, CANCEL), Action::RunsOn));
         assert!(matches!(p.press(Button::Left, CONFIRM, CANCEL), Action::Nothing), "Left on a page row does nothing");

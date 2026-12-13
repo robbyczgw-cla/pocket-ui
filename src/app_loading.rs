@@ -36,17 +36,18 @@ impl App {
             self.loading.since = None;
             return None;
         };
-        if let Some(next) = self.loading.next.filter(|n| now < *n) {
+        // The worker can start a transfer between two slow-load checks.
+        let downloading = preparing && (self.java_fetch.is_some() || self.romm_downloading());
+        if let Some(next) = self.loading.next.filter(|n| now < *n && (!downloading || self.loading.since.is_some())) {
             return Some(next);
         }
         let age = now.saturating_duration_since(at);
-        // Java for a phone game's first start is said at once and for as long as it loads (`j2me_java`).
-        let java = preparing && (self.java_fetch.is_some() || self.romm_downloading());
-        let on = java || (preparing && age >= Duration::from_secs(3) || pocket_ui::startup::loading_path().exists()) && age < LOAD_MAX;
+        let on = downloading || (preparing && age >= Duration::from_secs(3) || pocket_ui::startup::loading_path().exists()) && age < LOAD_MAX;
         match (on, self.loading.since) {
             (true, None) => {
                 println!("launch: still loading after {age:?}, saying so");
                 self.loading.since = Some(now);
+                self.loading.next = None;
             }
             (false, Some(_)) => {
                 self.loading = Loading { done: true, ..Loading::default() };
@@ -76,13 +77,16 @@ impl App {
     }
 
     pub(crate) fn paint_loading(&mut self, c: &mut Canvas) {
+        if self.launch_at.is_none() { return; }
+        // A phone game from RomM downloads the game before Java. The worker can
+        // start either transfer after the last wake but before this frame.
+        if let Some(fetch) = self.romm.loaded().and_then(|r| r.fetch.as_ref()).filter(|f| f.started.load(std::sync::atomic::Ordering::Relaxed)) {
+            return self.paint_download(c, "Getting the game from RomM, once", &fetch.line(), fetch.progress.fraction());
+        }
+        if let Some(fetch) = &self.java_fetch {
+            return self.paint_download(c, pocket_ui::j2me_java::TITLE, &fetch.line(), fetch.fraction());
+        }
         let Some(since) = self.loading.since else { return };
-        if let Some(fetch) = self.java_fetch.clone() {
-            return self.paint_java(c, &fetch);
-        }
-        if let Some(fetch) = self.romm.loaded().and_then(|r| r.fetch.clone()).filter(|_| self.romm_downloading()) {
-            return self.paint_romm_fetch(c, &fetch);
-        }
         let turn = if pocket_ui::motion::level() == pocket_ui::motion::Motion::Off { 0 } else { (since.elapsed().as_millis() / SPIN_STEP.as_millis()) as i32 };
         let word = "Loading the game…";
         let w = self.text.width(Face::Body, 28, word);
@@ -98,41 +102,105 @@ impl App {
         });
     }
 
-
-    /// B while a phone game's first start loads Java: the load stops at its next look (`j2me_java::Fetch::stop`) and
-    /// the start ends as a failed one, with what happened in the notice. Any other button is the launch's as before.
-    pub(crate) fn java_press(&mut self, b: pocket_ui::pad::Button) -> bool {
-        let Some(fetch) = self.java_fetch.as_ref().filter(|_| b == super::CANCEL) else { return false };
-        println!("j2me: Java load stopped with B");
-        fetch.stop();
+    pub(crate) fn download_press(&mut self, b: pocket_ui::pad::Button) -> bool {
+        if b != super::CANCEL { return false; }
+        let message = if self.romm_downloading() {
+            pocket_ui::romm::Failure::Stopped.words()
+        } else if self.java_fetch.is_some() {
+            pocket_ui::j2me_java::Failure::Stopped.message()
+        } else {
+            return false;
+        };
+        let Some(pending) = self.pending_launch.as_mut() else { return false };
+        pending.cancelled = Some(message);
+        // Cancel both stages, even if the worker has just handed off from RomM to Java.
+        if let Some(fetch) = self.romm.loaded().and_then(|r| r.fetch.as_ref()) {
+            fetch.progress.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(fetch) = &self.java_fetch {
+            fetch.stop();
+        }
         self.request_redraw();
         true
     }
 
-    /// A phone game's first start: "Loading Java, once (about 200 MB)", a bar and how far it is, B to stop in the hint bar, in the same
-    /// dark plate as "Loading the game…" (over any launch scene or picture).
-    pub(crate) fn paint_java(&mut self, c: &mut Canvas, fetch: &pocket_ui::j2me_java::Fetch) {
-        use pocket_ui::j2me_java::TITLE;
-        let line = fetch.line();
-        let tw = self.text.width(Face::Body, 28, TITLE);
-        let lw = self.text.width(Face::Body, 24, &line);
-        let w = tw.max(lw).max(360).min(c.w - 2 * pocket_ui::kit::PAD);
-        let (px, small) = (pocket_ui::type_scale::px(28) as i32, pocket_ui::type_scale::px(24) as i32);
+    /// The launch worker downloads through the same transport as a normal start. The
+    /// snapshot keeps the origin, the half-way frame and the view after B.
+    pub(crate) fn romm_launch_snapshot(&mut self, page: &str, out: &str) {
+        use super::{CONFIRM, CANCEL};
+        self.shelf_snapshot("gb:split:games:0");
+        let Some((system, name, path)) = self.card_game(self.items[self.sel]) else { return };
+        match page {
+            "search" => { self.find_snapshot("search:results:racer"); }
+            "card" => self.curator_snapshot("card:gb:racer"),
+            "series" => self.series_snapshot("split:made-up:card"),
+            "switcher" => {
+                let entry = self.switcher_entry(&system, &name, &path, String::new());
+                self.switcher = Some(pocket_ui::switcher::Switcher::new(vec![entry], false));
+            }
+            _ => {}
+        }
+        let (before, w, h) = self.paint_headless(Instant::now());
+        super::write_png(&before, w, h, &format!("{out}.before"));
+        let origin = self.painted;
+        match page {
+            "search" => self.search_input(CONFIRM),
+            "card" => {
+                self.card_input(CONFIRM); // Play & options
+                self.card_input(CONFIRM); // Play
+            }
+            "switcher" => self.switcher_input(CONFIRM),
+            // Series normally opens a list first. Exercise a direct start over its panel too.
+            _ => self.launch(system, name, path),
+        }
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut stopped = false;
+        while self.pending_launch.is_some() && Instant::now() < deadline {
+            self.loading_wake(Instant::now());
+            let (frame, w, h) = self.paint_headless(Instant::now());
+            self.launch_response_painted();
+            if !stopped && self.loading.since.is_some() && self.romm.loaded().and_then(|r| r.fetch.as_ref()).is_some_and(|f| f.progress.fraction() >= 0.5) {
+                super::write_png(&frame, w, h, out);
+                stopped = self.download_press(CANCEL);
+            }
+            std::thread::sleep(Duration::from_millis(16));
+            self.launch_poll();
+        }
+        self.loading_wake(Instant::now());
+        self.paint_headless(Instant::now());
+        println!("romm-stop {origin:?} -> {:?} stopped={stopped} pending={} running={} notice={}",
+            self.painted, self.pending_launch.is_some(), self.running.is_some(), self.notice.is_some());
+    }
+
+    fn paint_download(&mut self, c: &mut Canvas, title: &str, line: &str, fraction: f32) {
+        let limit = c.w - 2 * pocket_ui::kit::PAD;
+        let (size, title) = self.text.fit_sizes(Face::Body, &[28, 26, 24, 22], title, limit);
+        let tw = self.text.width(Face::Body, size, &title);
+        let percent = format!("{}%", (fraction * 100.0) as u32);
+        let pw = self.text.width(Face::Body, 24, &percent);
+        let lw = self.text.width(Face::Body, 24, line);
+        let w = tw.max(lw + 24 + pw).max(360).min(limit);
+        let (px, small) = (pocket_ui::type_scale::px(size) as i32, pocket_ui::type_scale::px(24) as i32);
         let h = px + 22 + 12 + 20 + small + 20;
         let x = (c.w - w) / 2;
         let y = pocket_ui::kit::hint_bar_top(c.h) - 24 - h;
         pocket_ui::palette::scoped(0, || {
             c.round_rect(x - 24, y, w + 48, h + 16, 12, 0x161616);
             let mut at = y + 12 + px * 4 / 5;
-            self.text.draw(c, Face::Body, 28, x, at, pal().chalk, TITLE);
+            self.text.draw(c, Face::Body, size, x, at, pal().chalk, &title);
             at += 22;
             c.round_rect(x, at, w, 12, 6, 0x3a3a3a);
-            let filled = (w as f32 * fetch.fraction()) as i32;
+            let filled = (w as f32 * fraction) as i32;
             if filled > 0 { c.round_rect(x, at, filled.max(12), 12, 6, pal().chalk); }
             at += 12 + 20 + small * 4 / 5;
+            let line = self.text.fit(Face::Body, 24, line, w - pw - 24);
             self.text.draw(c, Face::Body, 24, x, at, pal().dust, &line);
+            self.text.draw(c, Face::Body, 24, x + w - pw, at, pal().chalk, &percent);
+            // Replace the previous page's entire hint bar, including wider pills.
+            let top = pocket_ui::kit::hint_bar_top(c.h);
+            c.rect(0, top, c.w, c.h - top, pal().void);
+            pocket_ui::kit::page_hints(c, &mut self.text, &[("B", "Stop")]);
         });
-        self.paint_hint_row(c, &[("B", "Stop")]);
     }
 }
 

@@ -8,23 +8,26 @@
 //! the kept file, read once per game and then kept here; a lookup on one worker thread renews it, on Wi-Fi only.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use pocket_ui::achievements::account::Account;
 use pocket_ui::cheats::CheatMenu;
 use pocket_ui::control;
-use pocket_ui::achievements::snapshot::{self, Snapshot, Summary, SNAPSHOT_FILE};
+use pocket_ui::achievements::snapshot::{self, GameSet, Snapshot, Summary, SNAPSHOT_FILE};
 use pocket_ui::achievements::{api, case_line, http, lookup};
 use pocket_ui::achievements_page::{self as page, AchievementsPage, Action, Event, Tone, Typing, View};
+use pocket_ui::game_card::{CuratorRow, RowKind};
 use pocket_ui::gfx::Canvas;
 use pocket_ui::keyboard::Keyboard;
 use pocket_ui::pad::Button;
 use pocket_ui::palette::*;
 use pocket_ui::text::Face;
 use pocket_ui::touch::Area;
+use pocket_ui::trophy_browser::{self, BrowserAction, BrowserState, Filter, LowerTrophiesData, PaintLayout, TrophyBrowser};
 
 use super::{App, QuickMenu, SettingsPage, UserEvent, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD};
 use pocket_ui::achievements::hardcore;
@@ -34,27 +37,75 @@ use pocket_ui::pause_saves::Saves;
 /// The name in the Settings list, to come back to.
 pub(crate) const SETTINGS_NAME: &str = "RetroAchievements";
 
-/// A game to look up on the worker: (system, ROM, fresh: it just ended).
-type Job = (String, PathBuf, bool);
+/// A game to look up on a worker: the system, the ROM, whether fresh (it just ended), and the account it is asked for:
+/// its user name and the generation of the sign-in it was asked under ([`AchievementsUi::switch_account`]).
+struct Job {
+    system: String,
+    rom: PathBuf,
+    fresh: bool,
+    user: String,
+    gen: u64,
+}
+
+/// A worker's answers come back one per job in the order the jobs went (one thread each): the App takes them in that
+/// order and drops one asked under an earlier sign-in.
+type Asked = RefCell<VecDeque<(PathBuf, u64)>>;
+
+/// Where a game's full list stands for the signed-in account. Kept here, so painting only reads it: one fetch at a time,
+/// one per game ended, and a failed or offline one is tried again only after `RETRY_AFTER`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SetFetch {
+    /// Asked; the answer hasn't come.
+    Running,
+    /// Not asked: no Wi-Fi when it would have been.
+    Offline,
+    /// The last fetch failed at this moment.
+    Failed(Instant),
+}
+
+/// How long a game's list waits after a failed fetch before it is asked again.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// How long an answer to "on Wi-Fi?" is kept: the shelf asks for each game it paints.
 const WIFI_KEPT: Duration = Duration::from_secs(10);
 
 /// What the App keeps: the open page, the account's name for the Settings list, the lookups under way, the tallies the
-/// case lines read.
+/// case lines read, and the per-game trophy browser state + cached sets.
 pub(crate) struct AchievementsUi {
     page: Option<AchievementsPage>,
+    pub(crate) browser: Option<TrophyBrowser>,
+    browser_layout: PaintLayout,
+    /// The name shown for the signed-in account.
     signed_in: Option<String>,
+    /// The signed-in account's user name: its own tallies, lists and waiting unlocks.
+    user: Option<String>,
+    /// The sign-in's generation, raised at every sign-in and sign-out; shared with the workers, which drop a job of an
+    /// earlier one before asking anything.
+    gen: Arc<AtomicU64>,
+    /// The jobs sent to the tally worker and to the list worker, in order ([`Asked`]).
+    asked_tallies: Asked,
+    asked_sets: Asked,
+    /// Where each game's full list stands ([`SetFetch`]); none: never asked, or answered.
+    set_fetch: RefCell<HashMap<PathBuf, SetFetch>>,
     /// Games asked about whose answer hasn't come back (one question at a time per game).
     looking_up: RefCell<HashSet<PathBuf>>,
+    /// Games whose full trophy set is currently being fetched in the background.
+    looking_up_sets: RefCell<HashSet<PathBuf>>,
     /// The kept tallies, by game: read at the first look, replaced by each answer (None: no file).
     tallies: RefCell<HashMap<PathBuf, Option<Summary>>>,
+    /// Full cached achievement sets, by game (loaded lazily from disk or offline cache, updated on background fetch).
+    sets: RefCell<HashMap<PathBuf, Option<GameSet>>>,
     /// Games that ended since their numbers were asked: asked fresh at the next look on Wi-Fi.
     ended: RefCell<HashSet<PathBuf>>,
+    /// Games that ended since their full list was fetched: fetched fresh once, then as usual.
+    ended_sets: RefCell<HashSet<PathBuf>>,
     worker: OnceCell<mpsc::Sender<Job>>,
+    set_worker: OnceCell<mpsc::Sender<Job>>,
     wifi: Cell<Option<(Instant, bool)>>,
     /// `POCKETUI_SNAPSHOT_RA=<unlocked>/<total>`: every game's tally (snapshots only; signed in, nothing asked).
     pub(crate) made_up: Option<Summary>,
+    /// Demo trophy set injected for `--snapshot second:trophies:...` (snapshots only).
+    pub(crate) made_up_set: Option<GameSet>,
 }
 
 impl AchievementsUi {
@@ -64,15 +115,28 @@ impl AchievementsUi {
     }
 
     pub fn load(data_dir: &Path) -> AchievementsUi {
+        let account = Account::load(data_dir);
         AchievementsUi {
             page: None,
-            signed_in: Account::load(data_dir).map(|a| a.shown_name().to_string()),
+            browser: None,
+            browser_layout: PaintLayout::default(),
+            signed_in: account.as_ref().map(|a| a.shown_name().to_string()),
+            user: account.map(|a| a.username),
+            gen: Arc::new(AtomicU64::new(0)),
+            asked_tallies: RefCell::default(),
+            asked_sets: RefCell::default(),
+            set_fetch: RefCell::default(),
             looking_up: RefCell::default(),
+            looking_up_sets: RefCell::default(),
             tallies: RefCell::default(),
+            sets: RefCell::default(),
             ended: RefCell::default(),
+            ended_sets: RefCell::default(),
             worker: OnceCell::new(),
+            set_worker: OnceCell::new(),
             wifi: Cell::new(None),
             made_up: None,
+            made_up_set: None,
         }
     }
 
@@ -81,18 +145,121 @@ impl AchievementsUi {
         let Some((unlocked, total)) = spec.split_once('/').and_then(|(u, t)| Some((u.trim().parse().ok()?, t.trim().parse().ok()?))) else { return };
         self.made_up = Some(Summary { game_id: 1, total, unlocked, updated: u64::MAX, ..Default::default() });
         self.signed_in.get_or_insert_with(|| "RetroFan".into());
+        self.user.get_or_insert_with(|| "RetroFan".into());
     }
 
-    /// The game's kept tally: its file at the first look (offline too), then what the answers brought.
+    /// The game's kept tally for the signed-in account: its file at the first look (offline too), then what the answers
+    /// brought. Signed out: none (the numbers are an account's own).
     pub fn tally(&self, data_dir: &Path, system: &str, rom: &Path) -> Option<Summary> {
-        self.tallies.borrow_mut().entry(rom.to_path_buf()).or_insert_with(|| Summary::load(data_dir, system, rom)).clone()
+        let user = self.user.as_deref()?;
+        self.tallies.borrow_mut().entry(rom.to_path_buf()).or_insert_with(|| Summary::load_for(data_dir, Some(user), system, rom)).clone()
+    }
+
+    /// The game's cached full trophy list of the signed-in account (its list, else its offline play-session copy, with its
+    /// unlocks waiting for the server). Signed out: none.
+    pub fn game_set(&self, data_dir: &Path, system: &str, rom: &Path) -> Option<GameSet> {
+        if let Some(m) = &self.made_up_set {
+            return Some(m.clone());
+        }
+        let user = self.user.as_deref()?;
+        self.sets
+            .borrow_mut()
+            .entry(rom.to_path_buf())
+            .or_insert_with(|| GameSet::load_for_view(data_dir, system, rom, Some(user)))
+            .clone()
+    }
+
+    /// The account the next jobs are asked for: its user name and the sign-in's generation.
+    fn asker(&self) -> Option<(String, u64)> {
+        Some((self.user.clone()?, self.gen.load(Ordering::SeqCst)))
+    }
+
+    /// A sign-in or sign-out: nothing of the account before stays on screen or counts for the next one. The kept tallies
+    /// and lists are read again for the new account, questions under way are forgotten (their answers are dropped when
+    /// they come, [`AchievementsUi::answered`]), and the workers drop the jobs still waiting.
+    pub fn switch_account(&mut self, account: Option<&Account>) {
+        self.signed_in = account.map(|a| a.shown_name().to_string());
+        self.user = account.map(|a| a.username.clone());
+        self.gen.fetch_add(1, Ordering::SeqCst);
+        self.tallies.borrow_mut().clear();
+        self.sets.borrow_mut().clear();
+        self.looking_up.borrow_mut().clear();
+        self.looking_up_sets.borrow_mut().clear();
+        self.set_fetch.borrow_mut().clear();
+        self.ended.borrow_mut().clear();
+        self.ended_sets.borrow_mut().clear();
+        self.browser = None;
+    }
+
+    /// Takes the next answer of a worker (`asked`, in the order the jobs went): whether it is still this sign-in's answer
+    /// for `rom`. An answer of an earlier sign-in is dropped, never kept or shown.
+    fn answered(&self, asked: &Asked, rom: &Path) -> bool {
+        let gen = self.gen.load(Ordering::SeqCst);
+        // An answer that isn't the oldest outstanding one can't happen with one thread per worker; drop it anyway.
+        let mut q = asked.borrow_mut();
+        let Some(pos) = q.iter().position(|(r, _)| r == rom) else { return false };
+        let (_, at) = q.remove(pos).expect("position is in the queue");
+        at == gen
+    }
+
+    /// Whether the game's full trophy list should be fetched now (signed in, on Wi-Fi, not already in flight, and
+    /// missing/stale/forced, or the game ended since its last fetch). Marks the game in flight. A fetch that failed is
+    /// asked again only after `RETRY_AFTER` unless `force` (the player asked); without Wi-Fi the game is marked offline.
+    pub fn set_due(
+        &self,
+        rom: &Path,
+        set: Option<&GameSet>,
+        summary: Option<&Summary>,
+        now: u64,
+        force: bool,
+        wifi: impl FnOnce() -> bool,
+    ) -> Option<bool> {
+        if self.made_up.is_some() || self.made_up_set.is_some() || self.user.is_none() || self.looking_up_sets.borrow().contains(rom) {
+            return None;
+        }
+        if !force && matches!(self.set_fetch.borrow().get(rom), Some(SetFetch::Failed(at)) if at.elapsed() < RETRY_AFTER) {
+            return None;
+        }
+        let ended = self.ended_sets.borrow().contains(rom);
+        let wanted = force || ended || lookup::set_wanted(set, summary, now);
+        if !wanted {
+            return None;
+        }
+        let up = match self.wifi.get() {
+            Some((at, up)) if at.elapsed() < WIFI_KEPT => up,
+            _ => {
+                let up = wifi();
+                self.wifi.set(Some((Instant::now(), up)));
+                up
+            }
+        };
+        if !up {
+            self.set_fetch.borrow_mut().insert(rom.to_path_buf(), SetFetch::Offline);
+            return None;
+        }
+        self.looking_up_sets.borrow_mut().insert(rom.to_path_buf());
+        self.set_fetch.borrow_mut().insert(rom.to_path_buf(), SetFetch::Running);
+        // One fresh fetch per game ended: the next look is an ordinary one.
+        self.ended_sets.borrow_mut().remove(rom);
+        Some(force || ended)
+    }
+
+    /// A fetch couldn't be handed to the worker: the game is free again, and counts as failed for now.
+    fn set_not_sent(&self, rom: &Path) {
+        self.looking_up_sets.borrow_mut().remove(rom);
+        self.set_fetch.borrow_mut().insert(rom.to_path_buf(), SetFetch::Failed(Instant::now()));
+    }
+
+    /// Where the game's list stands ([`SetFetch`]); None: nothing under way or failed.
+    pub fn set_fetch(&self, rom: &Path) -> Option<SetFetch> {
+        self.set_fetch.borrow().get(rom).copied()
     }
 
     /// Whether the game is to be looked up now, and then whether fresh (it just ended): signed in, on Wi-Fi, its
     /// numbers old (`lookup::wanted`) or the game ended, and not asked already (`case_line::ask`). `wifi` is asked only
     /// when all else says yes, and kept a moment (the shelf looks at every game it paints). Marks the game asked.
     pub fn due(&self, rom: &Path, known: Option<&Summary>, now: u64, wifi: impl FnOnce() -> bool) -> Option<bool> {
-        if self.made_up.is_some() || self.signed_in.is_none() || self.looking_up.borrow().contains(rom) {
+        if self.made_up.is_some() || self.user.is_none() || self.looking_up.borrow().contains(rom) {
             return None;
         }
         let (wanted, ended) = (lookup::wanted(known, now), self.ended.borrow().contains(rom));
@@ -107,7 +274,7 @@ impl AchievementsUi {
                 up
             }
         };
-        if !case_line::ask(self.signed_in.is_some(), up, wanted, ended) {
+        if !case_line::ask(self.user.is_some(), up, wanted, ended) {
             return None;
         }
         self.looking_up.borrow_mut().insert(rom.to_path_buf());
@@ -120,12 +287,17 @@ impl AchievementsUi {
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn reread(&self) {
         self.tallies.borrow_mut().clear();
+        self.sets.borrow_mut().clear();
     }
 
-    /// A game ended: its tally is read again from its file (pocket-core keeps it after playing) and asked fresh.
+    /// A game ended: its tally is read again from its file (pocket-core keeps it after playing), and its numbers and its
+    /// list are each asked fresh once.
     pub fn forget(&self, rom: &Path) {
         self.tallies.borrow_mut().remove(rom);
+        self.sets.borrow_mut().remove(rom);
+        self.set_fetch.borrow_mut().remove(rom);
         self.ended.borrow_mut().insert(rom.to_path_buf());
+        self.ended_sets.borrow_mut().insert(rom.to_path_buf());
     }
 }
 
@@ -138,14 +310,38 @@ fn wifi_up() -> bool {
 }
 
 /// The one thread that looks games up, one after the other (a shelf of games is one request per console, `lookup`).
-fn start_worker(proxy: winit::event_loop::EventLoopProxy<UserEvent>, data: PathBuf) -> mpsc::Sender<Job> {
+fn start_worker(proxy: winit::event_loop::EventLoopProxy<UserEvent>, data: PathBuf, gen: Arc<AtomicU64>) -> mpsc::Sender<Job> {
     let (tx, rx) = mpsc::channel::<Job>();
     let _ = std::thread::Builder::new().name("ra-lookup".into()).spawn(move || {
         let curl = http::system(http::user_agent(None));
-        for (system, rom, fresh) in rx {
-            // Signed out since it was asked: nothing goes out, and the game is free to be asked again.
-            let summary = Account::load(&data).and_then(|account| lookup::lookup(&*curl, &data, &account, &system, &rom, now_secs(), fresh));
-            let _ = proxy.send_event(UserEvent::Achievements(Event::Tally { system, rom, summary }));
+        for job in rx {
+            // Signed out or in as someone else since it was asked: nothing goes out, nothing is kept.
+            let summary = job_account(&data, &job, &gen).and_then(|account| lookup::lookup(&*curl, &data, &account, &job.system, &job.rom, now_secs(), job.fresh));
+            let _ = proxy.send_event(UserEvent::Achievements(Event::Tally { system: job.system, rom: job.rom, summary }));
+        }
+    });
+    tx
+}
+
+/// The account a job was asked for, when it is still the one signed in under the same sign-in: else the job is dropped.
+fn job_account(data: &Path, job: &Job, gen: &AtomicU64) -> Option<Account> {
+    if gen.load(Ordering::SeqCst) != job.gen {
+        return None;
+    }
+    Account::load(data).filter(|a| a.username == job.user)
+}
+
+/// Background worker fetching full per-game achievement sets (`lookup::lookup_game_set`) non-blocking off the UI thread.
+fn start_set_worker(proxy: winit::event_loop::EventLoopProxy<UserEvent>, data: PathBuf, gen: Arc<AtomicU64>) -> mpsc::Sender<Job> {
+    let (tx, rx) = mpsc::channel::<Job>();
+    let _ = std::thread::Builder::new().name("ra-game-set".into()).spawn(move || {
+        let curl = http::system(http::user_agent(None));
+        for job in rx {
+            let result = match job_account(&data, &job, &gen) {
+                Some(account) => lookup::lookup_game_set(&*curl, &data, &account, &job.system, &job.rom, now_secs(), job.fresh),
+                None => Err("signed in as someone else".into()),
+            };
+            let _ = proxy.send_event(UserEvent::Achievements(Event::GameSet { system: job.system, rom: job.rom, result }));
         }
     });
     tx
@@ -158,6 +354,23 @@ fn view_kind(v: &View) -> u8 {
         View::Keyboard(Typing::Password, _) => 2,
         View::SigningIn => 3,
     }
+}
+
+/// What the lower Achievements panel shows of a game: its list, else its progress with the list on its way (`running`) or
+/// why not (no Wi-Fi, a failed fetch), never a promise of a list nothing fetches. None: the console desk.
+fn lower_data(cached: Option<GameSet>, summary: Option<Summary>, signed_in: bool, running: bool, now: u64) -> Option<LowerTrophiesData> {
+    if let Some(set) = cached {
+        if !set.has_set() {
+            return None;
+        }
+        let offline_cached = signed_in && !running && lookup::set_wanted(Some(&set), summary.as_ref(), now);
+        return Some(LowerTrophiesData::Ready { set, offline_cached });
+    }
+    let sum = summary.filter(|s| s.game_id != 0 && s.total > 0)?;
+    if !signed_in {
+        return None;
+    }
+    Some(if running { LowerTrophiesData::Loading { summary: sum } } else { LowerTrophiesData::Unavailable { summary: sum } })
 }
 
 fn now_secs() -> u64 {
@@ -235,11 +448,17 @@ impl App {
                 if let Some(paths) = pocket_ui::achievements::rocknix::Paths::device(&self.data_dir) {
                     let _ = std::thread::Builder::new().name("ra-rocknix".into()).spawn(move || pocket_ui::achievements::rocknix::forget(&paths));
                 }
-                if !Account::remove(&self.data_dir) {
+                if Account::remove(&self.data_dir) {
+                    println!("achievements: signed out");
+                    self.achievements.switch_account(None);
+                } else {
+                    // The token is still on the card: still signed in, and the page says so again.
+                    println!("achievements: sign-out failed, the account stays");
                     pocket_ui::ui_sound::refuse();
+                    if let Some(page) = self.achievements.page.as_mut() {
+                        page.account = Account::load(&self.data_dir);
+                    }
                 }
-                println!("achievements: signed out");
-                self.achievements.signed_in = None;
             }
         }
         Some(SettingsPage::Achievements)
@@ -249,21 +468,76 @@ impl App {
         match e {
             Event::LoggedIn(result) => {
                 if let Ok(a) = &result {
-                    self.achievements.signed_in = Some(a.shown_name().to_string());
+                    self.achievements.switch_account(Some(a));
+                    self.request_redraw();
+                    self.second_redraw();
                 }
                 if let Some(p) = self.achievements.page.as_mut() {
                     p.event(Event::LoggedIn(result));
                 }
             }
             Event::Tally { system, rom, summary } => {
+                // An answer asked under an earlier sign-in is another account's: dropped.
+                if !self.achievements.answered(&self.achievements.asked_tallies, &rom) {
+                    return;
+                }
                 self.achievements.looking_up.borrow_mut().remove(&rom);
                 let Some(summary) = summary else { return };
+                let before = self.achievements.tallies.borrow_mut().insert(rom.clone(), Some(summary.clone()));
                 if let Some(open) = self.card.as_mut().filter(|o| o.path == rom && o.system == system) {
                     open.card.data.achievements = summary.text();
                 }
-                let before = self.achievements.tallies.borrow_mut().insert(rom, Some(summary.clone()));
+                if self.card.as_ref().is_some_and(|o| o.path == rom && o.system == system) {
+                    let rows = self.card_rows(&system, &rom);
+                    if let Some(open) = self.card.as_mut() {
+                        open.card.data.rows = rows;
+                        open.card.refresh_sheet();
+                    }
+                    self.request_redraw();
+                }
                 if before.flatten().and_then(|b| case_line::line(&b)) != case_line::line(&summary) {
                     self.request_redraw();
+                    self.second_redraw();
+                }
+            }
+            Event::GameSet { system, rom, result } => {
+                if !self.achievements.answered(&self.achievements.asked_sets, &rom) {
+                    return;
+                }
+                self.achievements.looking_up_sets.borrow_mut().remove(&rom);
+                match &result {
+                    Ok(_) => self.achievements.set_fetch.borrow_mut().remove(&rom),
+                    Err(_) => self.achievements.set_fetch.borrow_mut().insert(rom.clone(), SetFetch::Failed(Instant::now())),
+                };
+                match result {
+                    Ok(set) => {
+                        let summary = set.summary();
+                        self.achievements.sets.borrow_mut().insert(rom.clone(), Some(set.clone()));
+                        self.achievements.tallies.borrow_mut().insert(rom.clone(), Some(summary.clone()));
+                        if let Some(open) = self.card.as_mut().filter(|o| o.path == rom && o.system == system) {
+                            open.card.data.achievements = summary.text();
+                        }
+                        if self.card.as_ref().is_some_and(|o| o.path == rom && o.system == system) {
+                            let rows = self.card_rows(&system, &rom);
+                            if let Some(open) = self.card.as_mut() {
+                                open.card.data.rows = rows;
+                                open.card.refresh_sheet();
+                            }
+                        }
+                        if let Some(browser) = self.achievements.browser.as_mut().filter(|b| b.rom == rom && b.system == system) {
+                            browser.apply_fetched(set);
+                        }
+                        self.request_redraw();
+                        self.second_redraw();
+                    }
+                    Err(_) => {
+                        if let Some(browser) = self.achievements.browser.as_mut().filter(|b| b.rom == rom && b.system == system) {
+                            browser.apply_offline();
+                            self.request_redraw();
+                        }
+                        // The lower panel stops promising a list (`SetFetch::Failed`).
+                        self.second_redraw();
+                    }
                 }
             }
         }
@@ -275,15 +549,23 @@ impl App {
     }
 
     /// "12 of 40 achievements" for a game's card: what is known now, and a lookup when that is old or missing
-    /// (signed in, on Wi-Fi; `lookup::wanted` keeps it to once an hour per game).
+    /// (signed in, on Wi-Fi; `lookup::wanted` keeps it to once an hour per game). Also warms the full per-game
+    /// trophy list in the background when the game has a known set so opening the browser is instant.
     pub(crate) fn card_achievements(&mut self, system: &str, path: &Path) -> Option<String> {
         pocket_ui::achievements::consoles::console_id(system)?;
         let known = match &self.achievements.made_up {
             Some(m) => Some(m.clone()),
-            None => Summary::load(&self.data_dir, system, path),
+            None => {
+                // Read again from its file (the card opens rarely; pocket-core may have kept new numbers).
+                self.achievements.tallies.borrow_mut().remove(path);
+                self.achievements.tally(&self.data_dir, system, path)
+            }
         };
-        self.achievements.tallies.borrow_mut().insert(path.to_path_buf(), known.clone());
         self.achievements_refresh(system, path, known.as_ref());
+        if known.as_ref().is_some_and(|s| s.game_id != 0 && s.total > 0) {
+            let cached_set = self.achievements.game_set(&self.data_dir, system, path);
+            let _ = self.achievements_set_refresh(system, path, cached_set.as_ref(), known.as_ref(), false);
+        }
         known.and_then(|s| s.text())
     }
 
@@ -292,9 +574,250 @@ impl App {
         if super::snapshot_run() {
             return;
         }
+        let Some((user, gen)) = self.achievements.asker() else { return };
         let Some(fresh) = self.achievements.due(path, known, now_secs(), wifi_up) else { return };
-        let tx = self.achievements.worker.get_or_init(|| start_worker(self.proxy.clone(), self.data_dir.clone()));
-        let _ = tx.send((system.to_string(), path.to_path_buf(), fresh));
+        let tx = self.achievements.worker.get_or_init(|| start_worker(self.proxy.clone(), self.data_dir.clone(), self.achievements.gen.clone()));
+        let job = Job { system: system.to_string(), rom: path.to_path_buf(), fresh, user, gen };
+        if tx.send(job).is_ok() {
+            self.achievements.asked_tallies.borrow_mut().push_back((path.to_path_buf(), gen));
+        } else {
+            // The worker is gone: the game is free to be asked again.
+            self.achievements.looking_up.borrow_mut().remove(path);
+        }
+    }
+
+    /// Enqueues a non-blocking background fetch for a game's full trophy list when due. Returns true if a fetch is in flight.
+    pub(crate) fn achievements_set_refresh(
+        &self,
+        system: &str,
+        path: &Path,
+        set: Option<&GameSet>,
+        summary: Option<&Summary>,
+        force: bool,
+    ) -> bool {
+        if super::snapshot_run() {
+            return false;
+        }
+        if self.achievements.looking_up_sets.borrow().contains(path) {
+            return true;
+        }
+        let Some((user, gen)) = self.achievements.asker() else { return false };
+        let Some(fresh) = self.achievements.set_due(path, set, summary, now_secs(), force, wifi_up) else {
+            return false;
+        };
+        let tx = self.achievements.set_worker.get_or_init(|| start_set_worker(self.proxy.clone(), self.data_dir.clone(), self.achievements.gen.clone()));
+        let job = Job { system: system.to_string(), rom: path.to_path_buf(), fresh, user, gen };
+        if tx.send(job).is_ok() {
+            self.achievements.asked_sets.borrow_mut().push_back((path.to_path_buf(), gen));
+            true
+        } else {
+            self.achievements.set_not_sent(path);
+            false
+        }
+    }
+
+    /// Game card action row (`RowKind::Achievements`): shown on RetroAchievements-capable
+    /// systems outside Kids mode whenever the player is signed in or a cached achievement set/tally exists for the game.
+    pub(crate) fn card_achievements_row(&self, system: &str, path: &Path) -> Option<CuratorRow> {
+        if self.kids_live() {
+            return None;
+        }
+        pocket_ui::achievements::consoles::console_id(system)?;
+        let summary = self.achievements.made_up.clone().or_else(|| self.achievements.tally(&self.data_dir, system, path));
+        let set = self.achievements.game_set(&self.data_dir, system, path);
+        let has_known_set = set.as_ref().is_some_and(GameSet::has_set)
+            || summary.as_ref().is_some_and(|s| s.game_id != 0 && s.total > 0);
+        let known_no_set = !has_known_set
+            && (set.as_ref().is_some_and(|s| s.game_id == 0 || s.achievements.is_empty())
+                || summary.as_ref().is_some_and(|s| s.game_id == 0));
+        if known_no_set {
+            return None;
+        }
+        if !self.achievements.signed_in() && !has_known_set {
+            return None;
+        }
+        let line = trophy_browser::card_row_line(summary.as_ref(), set.as_ref(), self.achievements.signed_in());
+        Some(CuratorRow {
+            kind: RowKind::Achievements,
+            title: "Achievements".into(),
+            line,
+        })
+    }
+
+    /// True while the per-game RetroAchievements browser is open over a game card.
+    pub(crate) fn trophies_over_card(&self) -> bool {
+        self.running.is_none() && self.settings_page.is_none() && self.achievements.browser.is_some()
+    }
+
+    /// Compact mark for `app_where` sound/haptic feedback.
+    pub(crate) fn trophies_mark(&self) -> Option<(u8, u8, usize, usize, usize)> {
+        self.achievements.browser.as_ref().map(TrophyBrowser::mark)
+    }
+
+    /// Opens the browsable per-game RetroAchievements view from the currently open game card.
+    pub(crate) fn open_trophies_for_card(&mut self) {
+        let Some((system, name, path)) = self.card.as_ref().map(|o| (o.system.clone(), o.name.clone(), o.path.clone())) else {
+            return;
+        };
+        let sys_label = super::system_label(&self.systems, &system);
+        let stripe = super::stripe(&system);
+        let signed_in = self.achievements.signed_in();
+        let cached = self.achievements.game_set(&self.data_dir, &system, &path);
+        let summary = self.achievements.made_up.clone().or_else(|| self.achievements.tally(&self.data_dir, &system, &path));
+        let will_refresh = signed_in && self.achievements_set_refresh(&system, &path, cached.as_ref(), summary.as_ref(), false);
+        self.achievements.browser = Some(TrophyBrowser::open(
+            system,
+            sys_label,
+            name,
+            path,
+            stripe,
+            signed_in,
+            cached,
+            summary,
+            will_refresh,
+        ));
+        self.request_redraw();
+    }
+
+    /// Gamepad input for the open per-game trophy browser.
+    pub(crate) fn trophies_input(&mut self, b: Button) {
+        let Some(browser) = self.achievements.browser.as_mut() else { return };
+        match browser.press(b, CONFIRM, CANCEL) {
+            BrowserAction::Nothing => {}
+            BrowserAction::Close => {
+                self.achievements.browser = None;
+            }
+            BrowserAction::Refresh => {
+                let (system, rom) = (browser.system.clone(), browser.rom.clone());
+                let cached = browser.set().cloned();
+                let summary = self.achievements.tally(&self.data_dir, &system, &rom);
+                if self.achievements_set_refresh(&system, &rom, cached.as_ref(), summary.as_ref(), true) {
+                    if let Some(browser) = self.achievements.browser.as_mut() {
+                        browser.start_refresh();
+                    }
+                } else if let Some(browser) = self.achievements.browser.as_mut() {
+                    browser.apply_offline();
+                }
+            }
+        }
+    }
+
+    /// Touch tap inside the per-game trophy browser: switches filter pills or selects a card row.
+    #[allow(dead_code)]
+    pub(crate) fn trophies_touch_tap(&mut self, x: f32, y: f32) -> bool {
+        let (ix, iy) = (x as i32, y as i32);
+        let filter_hit = self
+            .achievements
+            .browser_layout
+            .filter_areas
+            .into_iter()
+            .find_map(|(filter, area)| {
+                (area.w > 0 && area.h > 0 && ix >= area.x && ix < area.x + area.w && iy >= area.y && iy < area.y + area.h).then_some(filter)
+            });
+        if let Some(filter) = filter_hit {
+            if let Some(browser) = self.achievements.browser.as_mut() {
+                browser.set_filter(filter);
+                return true;
+            }
+        }
+        let card_hit = self
+            .achievements
+            .browser_layout
+            .visible_cards
+            .iter()
+            .find_map(|&(vis_idx, area)| {
+                (ix >= area.x && ix < area.x + area.w && iy >= area.y && iy < area.y + area.h).then_some(vis_idx)
+            });
+        if let Some(vis_idx) = card_hit {
+            if let Some(browser) = self.achievements.browser.as_mut() {
+                browser.sel = vis_idx;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Paints the full-screen per-game RetroAchievements browser.
+    pub(crate) fn paint_trophies(&mut self, c: &mut Canvas) {
+        let Some(mut browser) = self.achievements.browser.take() else { return };
+        self.status_pill(c);
+        let data_dir = self.data_dir.clone();
+        let layout = trophy_browser::paint_trophy_browser(c, &mut self.text, &mut self.hits, &mut browser, Some(&data_dir));
+        self.achievements.browser_layout = layout;
+        self.achievements.browser = Some(browser);
+    }
+
+    /// `--snapshot trophies[:ready|:locked|:unlocked|:mastered|:offline|:loading|:empty|:signed-out]`
+    pub(crate) fn trophies_snapshot(&mut self, state: &str) -> bool {
+        let Some(rest) = state.strip_prefix("trophies").filter(|r| r.is_empty() || r.starts_with(':')) else {
+            return false;
+        };
+        let mode = rest.trim_start_matches(':');
+        let mastered = mode == "mastered";
+        let set = trophy_browser::demo_game_set(mastered);
+        let mut browser = TrophyBrowser {
+            system: "gba".into(),
+            system_label: "Game Boy Advance".into(),
+            game_title: set.title.clone(),
+            rom: PathBuf::from("/roms/gba/Chrono Lantern.gba"),
+            stripe: super::stripe("gba"),
+            state: match mode {
+                "signed-out" => BrowserState::NotSignedIn,
+                "loading" => BrowserState::Loading { summary: Some(set.summary()) },
+                "empty" => BrowserState::NoSet,
+                "offline" => BrowserState::Ready { set, offline_cached: true, refreshing: false },
+                _ => BrowserState::Ready { set, offline_cached: false, refreshing: false },
+            },
+            filter: match mode {
+                "locked" => Filter::Locked,
+                "unlocked" => Filter::Unlocked,
+                _ => Filter::All,
+            },
+            sel: 0,
+            top: 0,
+        };
+        if mode.is_empty() || mode == "ready" {
+            browser.sel = 0;
+        }
+        self.achievements.browser = Some(browser);
+        true
+    }
+
+    /// Data for the optional dual-screen lower achievements panel (`LowerMode::Achievements`).
+    /// Returns `None` when the selected game has no achievements or the player is signed out with no cached list,
+    /// allowing the lower screen to fall back cleanly to the 3D console desk. Only reads: whether a list is being fetched
+    /// is the game's [`SetFetch`], decided when the panel's game changed ([`App::achievements_lower_follow`]).
+    pub(crate) fn lower_deck_achievements(&self, system: &str, path: &Path) -> Option<LowerTrophiesData> {
+        pocket_ui::achievements::consoles::console_id(system)?;
+        let cached = self.achievements.game_set(&self.data_dir, system, path);
+        let summary = self.achievements.made_up.clone().or_else(|| self.achievements.tally(&self.data_dir, system, path));
+        let running = self.achievements.set_fetch(path) == Some(SetFetch::Running);
+        lower_data(cached, summary, self.achievements.signed_in(), running, now_secs())
+    }
+
+    /// The lower panel's game changed (`make_deck`): its full list is asked for when due. Never while painting; a repaint
+    /// reads where the fetch stands ([`App::lower_deck_achievements`]).
+    pub(crate) fn achievements_lower_follow(&self, system: &str, path: &Path) {
+        if self.second_screen_mode() != pocket_ui::second_screen::LowerMode::Achievements || !self.achievements.signed_in() {
+            return;
+        }
+        if pocket_ui::achievements::consoles::console_id(system).is_none() {
+            return;
+        }
+        let cached = self.achievements.game_set(&self.data_dir, system, path);
+        let summary = self.achievements.made_up.clone().or_else(|| self.achievements.tally(&self.data_dir, system, path));
+        match cached {
+            Some(set) if set.has_set() => {
+                let _ = self.achievements_set_refresh(system, path, Some(&set), summary.as_ref(), false);
+            }
+            // RetroAchievements has no list for it.
+            Some(_) => {}
+            // Known to have achievements, or not looked up yet: warmed in the background.
+            None if summary.as_ref().is_none_or(|s| s.game_id != 0 && s.total > 0) => {
+                let _ = self.achievements_set_refresh(system, path, None, summary.as_ref(), false);
+            }
+            None => {}
+        }
     }
 
     /// "34 of 60 achievements · 56%" for a game with a set and at least one unlock, when signed in (`case_line`). Its kept
@@ -624,7 +1147,110 @@ mod tests {
     use std::cell::Cell;
 
     fn signed_in(dir: &Path) -> AchievementsUi {
-        AchievementsUi { signed_in: Some("RetroFan".into()), ..AchievementsUi::load(dir) }
+        AchievementsUi { signed_in: Some("RetroFan".into()), user: Some("RetroFan".into()), ..AchievementsUi::load(dir) }
+    }
+
+    fn account(name: &str, shown: &str) -> Account {
+        Account { username: name.into(), token: "Tk".into(), display_name: shown.into(), hardcore: false }
+    }
+
+    /// A sign-in of another account: an answer asked for the one before is dropped (never kept as the new one's), the
+    /// workers drop the jobs still waiting, and the new account reads its own tallies and its own waiting unlocks, by its
+    /// user name, not the name shown. Before, the card and the lower panel went on showing the account before's numbers,
+    /// and a name shown that differs from the user name hid the account's own waiting unlocks.
+    #[test]
+    fn a_new_sign_in_never_shows_the_account_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let rom = Path::new("/roms/gba/Fusion.gba");
+        let mut ui = signed_in(data);
+        tally(34, 1).save_for(data, Some("RetroFan"), "gba", rom);
+        tally(2, 1).save_for(data, Some("Other"), "gba", rom);
+        assert_eq!(ui.tally(data, "gba", rom).map(|t| t.unlocked), Some(34));
+        // A question goes out for RetroFan (as `achievements_refresh` sends it).
+        let (user, gen) = ui.asker().unwrap();
+        assert_eq!(ui.due(rom, None, 1000, || true), Some(false));
+        ui.asked_tallies.borrow_mut().push_back((rom.to_path_buf(), gen));
+        let job = Job { system: "gba".into(), rom: rom.to_path_buf(), fresh: false, user, gen };
+
+        let other = account("Other", "Captain Other");
+        other.save(data).unwrap();
+        ui.switch_account(Some(&other));
+        assert!(!ui.answered(&ui.asked_tallies, rom), "RetroFan's answer is dropped");
+        assert_eq!(job_account(data, &job, &ui.gen), None, "the worker drops RetroFan's job");
+        let (user, gen) = ui.asker().unwrap();
+        assert_eq!((user.as_str(), ui.signed_in.as_deref()), ("Other", Some("Captain Other")));
+        let now = Job { system: "gba".into(), rom: rom.to_path_buf(), fresh: false, user, gen };
+        assert_eq!(job_account(data, &now, &ui.gen).map(|a| a.username), Some("Other".into()));
+        assert_eq!(ui.tally(data, "gba", rom).map(|t| t.unlocked), Some(2), "Other's own tally");
+
+        // Other's waiting unlock shows in its list although the name shown is another.
+        let list = GameSet {
+            game_id: 7,
+            hash: "ab".into(),
+            updated: 1,
+            achievements: vec![snapshot::Trophy { id: 1, ..Default::default() }, snapshot::Trophy { id: 2, ..Default::default() }],
+            ..Default::default()
+        };
+        list.save_for(data, Some("Other"), "gba", rom);
+        let mut waiting = pocket_ui::achievements::offline::Pending::load(data, "Other");
+        waiting.add(2, "ab", 5, false);
+        waiting.save(data);
+        assert_eq!(ui.game_set(data, "gba", rom).map(|s| s.unlocked_count()), Some(1));
+
+        // Signed out: nothing of either account.
+        ui.switch_account(None);
+        assert_eq!((ui.tally(data, "gba", rom), ui.game_set(data, "gba", rom)), (None, None));
+    }
+
+    /// After a game, its list is fetched fresh once, however often the lower panel or the card looks again (before, the
+    /// mark of a game that ended stayed until the card's numbers were asked, and each answer started the next fetch).
+    /// A fetch that couldn't be sent frees the game, and a failed one waits before it is tried again.
+    #[test]
+    fn a_list_is_fetched_once_after_a_game_and_a_failed_send_frees_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = Path::new("/roms/gba/Fusion.gba");
+        let ui = signed_in(dir.path());
+        let list = GameSet { game_id: 7, hash: "ab".into(), updated: 900, achievements: vec![snapshot::Trophy::default()], ..Default::default() };
+        let sum = Summary { game_id: 7, hash: "ab".into(), total: 1, unlocked: 0, updated: 900, ..Default::default() };
+        ui.forget(rom);
+        let mut sent = 0;
+        for _ in 0..10 {
+            if ui.set_due(rom, Some(&list), Some(&sum), 1000, false, || true).is_some() {
+                sent += 1;
+                // The answer comes (`achievements_event`): the game is free again.
+                ui.looking_up_sets.borrow_mut().remove(rom);
+                ui.set_fetch.borrow_mut().remove(rom);
+            }
+        }
+        assert_eq!(sent, 1, "one fetch after the game, not one per look");
+
+        let other = Path::new("/roms/gba/Zero.gba");
+        assert_eq!(ui.set_due(other, None, None, 1000, false, || true), Some(false));
+        assert_eq!(ui.set_fetch(other), Some(SetFetch::Running));
+        ui.set_not_sent(other);
+        assert!(!ui.looking_up_sets.borrow().contains(other), "not left in flight");
+        assert!(matches!(ui.set_fetch(other), Some(SetFetch::Failed(_))));
+        assert_eq!(ui.set_due(other, None, None, 1000, false, || true), None, "a failed fetch waits");
+        assert_eq!(ui.set_due(other, None, None, 1000, true, || true), Some(true), "the player's Refresh asks at once");
+    }
+
+    /// Without Wi-Fi the lower panel never says the list is loading: a game with known progress and no list says why the
+    /// list isn't there; while a fetch runs it says loading.
+    #[test]
+    fn without_wifi_the_lower_panel_never_promises_a_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let rom = Path::new("/roms/gba/Fusion.gba");
+        let ui = signed_in(dir.path());
+        let sum = Summary { game_id: 7, total: 60, unlocked: 12, updated: 900, ..Default::default() };
+        assert_eq!(ui.set_due(rom, None, Some(&sum), 1000, false, || false), None);
+        assert_eq!(ui.set_fetch(rom), Some(SetFetch::Offline));
+        let running = ui.set_fetch(rom) == Some(SetFetch::Running);
+        let shown = lower_data(None, Some(sum.clone()), true, running, 1000).expect("the progress stays");
+        let words = trophy_browser::lower_waiting_text(&shown).unwrap();
+        assert!(!words.contains("Loading"), "{words}");
+        assert!(matches!(lower_data(None, Some(sum.clone()), true, true, 1000), Some(LowerTrophiesData::Loading { .. })));
+        assert!(lower_data(None, Some(sum), false, false, 1000).is_none(), "signed out: the console desk");
     }
 
     fn tally(unlocked: u32, updated: u64) -> Summary {
@@ -679,13 +1305,13 @@ mod tests {
         let rom = Path::new("/roms/gba/Fusion.gba");
         let ui = signed_in(dir.path());
         assert_eq!(ui.tally(dir.path(), "gba", rom), None);
-        tally(34, 1).save(dir.path(), "gba", rom);
+        tally(34, 1).save_for(dir.path(), Some("RetroFan"), "gba", rom);
         assert_eq!(ui.tally(dir.path(), "gba", rom), None, "kept: the file is read once");
         ui.forget(rom);
         let t = ui.tally(dir.path(), "gba", rom).unwrap();
         assert_eq!(case_line::line(&t).as_deref(), Some("34 of 60 achievements · 56%"));
         // pocket-core keeps 35 after the next game; the line follows once the game is over.
-        tally(35, 2).save(dir.path(), "gba", rom);
+        tally(35, 2).save_for(dir.path(), Some("RetroFan"), "gba", rom);
         ui.forget(rom);
         assert_eq!(ui.tally(dir.path(), "gba", rom).unwrap().unlocked, 35);
     }
@@ -697,9 +1323,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rom = Path::new("/roms/gba/Fusion.gba");
         let ui = signed_in(dir.path());
-        tally(3, 100).save(dir.path(), "gba", rom);
+        tally(3, 100).save_for(dir.path(), Some("RetroFan"), "gba", rom);
         assert_eq!(ui.tally(dir.path(), "gba", rom).map(|t| t.unlocked), Some(3));
-        tally(9, 200).save(dir.path(), "gba", rom);
+        tally(9, 200).save_for(dir.path(), Some("RetroFan"), "gba", rom);
         assert_eq!(ui.tally(dir.path(), "gba", rom).map(|t| t.unlocked), Some(3), "kept from its first look");
         ui.reread();
         assert_eq!(ui.tally(dir.path(), "gba", rom).map(|t| t.unlocked), Some(9), "the newer tally after the Mobile view");

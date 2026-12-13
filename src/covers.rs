@@ -10,9 +10,39 @@ const BASE: &str = "https://thumbnails.libretro.com";
 const GITHUB_API: &str = "https://api.github.com/repos/libretro-thumbnails";
 const GITHUB_RAW: &str = "https://raw.githubusercontent.com/libretro-thumbnails";
 
-/// libretro playlist name for a ROCKNIX system id.
+/// The system whose pictures a folder id gets: another name, a regional name or a model of one console ("gg", "sms",
+/// "megadrive-japan", "saturnjp", "amiga1200") and DOS's ROCKNIX folder `pc`. Both picture services ([`playlist`],
+/// `screenscraper::system_id`) look up by it; the folder's own id still names the cache and the saves
+/// ([`cover_path`]). Hack folders (`gbah`, `snesh`) are not aliases: a hack has no box of its own, and the original's
+/// box would be the wrong cover.
+pub fn art_system(system: &str) -> &str {
+    match system {
+        "32x" | "sega32xjp" | "sega32xna" => "sega32x",
+        "gg" => "gamegear",
+        "sms" => "mastersystem",
+        "lynx" => "atarilynx",
+        "ds" => "nds",
+        "fc" => "nes",
+        "turbografx16" => "pcengine",
+        "tg-cd" | "turbografxcd" => "pcenginecd",
+        "megadrive-japan" | "megadrivejp" => "megadrive",
+        "megacdjp" => "segacd",
+        "saturnjp" => "saturn",
+        "msx1" => "msx",
+        "amiga1200" | "amiga600" => "amiga",
+        "gc" => "gamecube",
+        "playstation" | "ps1" => "psx",
+        "vita" => "psvita",
+        "pc" => "dos",
+        "pico8" => "pico-8",
+        "sgb" => "gb",
+        other => other,
+    }
+}
+
+/// libretro playlist name for a ROCKNIX system id (its [`art_system`]).
 pub fn playlist(system: &str) -> Option<&'static str> {
-    Some(match system {
+    Some(match art_system(system) {
         "gb" => "Nintendo - Game Boy",
         "gbc" => "Nintendo - Game Boy Color",
         "gba" => "Nintendo - Game Boy Advance",
@@ -44,6 +74,7 @@ pub fn playlist(system: &str) -> Option<&'static str> {
         "ps2" => "Sony - PlayStation 2",
         "sg-1000" | "sg1000" => "Sega - SG-1000",
         "xbox" => "Microsoft - Xbox",
+        "xbox360" => "Microsoft - Xbox 360",
         "3ds" | "n3ds" => "Nintendo - Nintendo 3DS",
         "wii" => "Nintendo - Wii",
         "wiiu" => "Nintendo - Wii U",
@@ -54,6 +85,11 @@ pub fn playlist(system: &str) -> Option<&'static str> {
         // Arcade sets are found by their set's title (`arcade_names`), filed as FBNeo or MAME name them.
         "arcade" | "fbneo" | "fbn" | "cps1" | "cps2" | "cps3" => "FBNeo - Arcade Games",
         "mame" => "MAME",
+        // Flycast's arcade boards: a set's title from its board's list (`arcade_names::Board`). Model 3 has no
+        // collection; ScreenScraper knows its sets.
+        "atomiswave" => "Atomiswave",
+        "naomi" => "Sega - Naomi",
+        "naomi2" => "Sega - Naomi 2",
         "neocd" => "SNK - Neo Geo CD",
         "supergrafx" => "NEC - PC Engine SuperGrafx",
         "amiga" => "Commodore - Amiga",
@@ -63,6 +99,11 @@ pub fn playlist(system: &str) -> Option<&'static str> {
         "msx" => "Microsoft - MSX",
         "msx2" => "Microsoft - MSX2",
         "pc-9800" | "pc98" => "NEC - PC-98",
+        "pcfx" => "NEC - PC-FX",
+        "amstradcpc" => "Amstrad - CPC",
+        "satellaview" => "Nintendo - Satellaview",
+        "sufami" => "Nintendo - Sufami Turbo",
+        "lutro" => "Lutro",
         "3do" => "The 3DO Company - 3DO",
         "atarijaguar" | "jaguar" => "Atari - Jaguar",
         "atari5200" => "Atari - 5200",
@@ -776,6 +817,104 @@ mod tests {
             }));
             assert!(!picture_from(playlist, kind.remote(), name, |_| false));
         }
+    }
+
+    /// Every system id pocket-ui knows, with what its pictures come from: both services, one of them, or none and why.
+    /// An Atomiswave folder got no picture at all, and a third of the known ids had no service, unseen.
+    /// A new system (a ROCKNIX folder, a tag, a region name, a console sheet) fails here until it has a line.
+    const PICTURES: &[(&[&str], bool, bool, &str)] = &[
+        (
+            &[
+                "gb", "gbc", "gba", "nes", "famicom", "fc", "fds", "snes", "sfc", "sgb", "n64", "n64dd", "nds", "ds", "virtualboy",
+                "megadrive", "genesis", "megadrive-japan", "megadrivejp", "mastersystem", "sms", "gamegear", "gg", "segacd",
+                "megacd", "megacdjp", "sega32x", "32x", "sega32xjp", "sega32xna", "saturn", "saturnjp", "dreamcast", "psx",
+                "ps1", "playstation", "ps2", "ps3", "psp", "psvita", "vita", "pcengine", "tg16", "turbografx16", "pcenginecd",
+                "tg16cd", "tg-cd", "turbografxcd", "supergrafx", "ngp", "ngpc", "neogeo", "neocd", "atarilynx", "lynx",
+                "atari2600", "atari5200", "atari7800", "atari800", "atarijaguar", "jaguar", "atarist", "wonderswan",
+                "wonderswancolor", "gamecube", "gc", "wii", "wiiu", "3ds", "n3ds", "xbox", "xbox360", "sg-1000", "sg1000",
+                "pokemini", "amiga", "amiga600", "amiga1200", "amigacd32", "c64", "vic20", "msx", "msx1", "msx2", "pc-9800",
+                "pc98", "pcfx", "amstradcpc", "3do", "colecovision", "intellivision", "vectrex", "odyssey2", "videopac",
+                "channelf", "supervision", "cdi", "zxspectrum", "dos", "pc", "scummvm", "tic-80", "tic80", "satellaview",
+                "sufami", "lutro", "arcade", "fbneo", "fbn", "mame", "cps1", "cps2", "cps3", "atomiswave", "naomi",
+            ],
+            true,
+            true,
+            "both services",
+        ),
+        (&["naomi2"], true, false, "ScreenScraper has no board of its own for NAOMI 2"),
+        (&["model3", "msx2+", "msxturbor", "openbor", "pico-8", "pico8", "j2me"], false, true, "libretro has no collection"),
+        (
+            &["gbh", "gbch", "gbah", "gbav", "nesh", "snesh", "genh", "megadriveh", "ggh"],
+            false,
+            false,
+            "a hack has no box of its own; the original's would be the wrong cover",
+        ),
+        (
+            &["wiiware", "ports", "moonlight", "streaming", "macintosh", "moto", "model2", "daphne"],
+            false,
+            false,
+            "no checked collection or id: no guessed pictures (ports bring their own)",
+        ),
+    ];
+
+    /// The ids the other tables know besides the host systems, the folder names and the region names: short names
+    /// (`system_names`), console sheets' aliases (`consoles`), emulator settings (`emu_settings`: Model 3) and the game
+    /// check (Model 2, Daphne).
+    const ALSO_KNOWN: &[&str] = &[
+        "32x", "amiga1200", "amiga600", "ds", "fc", "gg", "lynx", "megadrive-japan", "megadrivejp", "msx1", "pc", "saturnjp",
+        "sega32xjp", "sega32xna", "sms", "turbografx16", "vita", "gbah", "gbav", "gbch", "gbh", "genh", "ggh", "megadriveh",
+        "nesh", "snesh", "satellaview", "sufami", "wiiware", "amstradcpc", "j2me", "lutro", "moonlight", "msx2+", "msxturbor",
+        "openbor", "pcfx", "pico-8", "pico8", "ports", "streaming", "xbox360", "gc", "megacdjp", "playstation", "ps1", "tg-cd",
+        "turbografxcd", "atomiswave", "naomi", "naomi2", "model3", "model2", "daphne", "jaguar", "n3ds", "tic80", "fbn",
+    ];
+
+    #[test]
+    fn every_known_system_id_has_its_picture_sources_explained() {
+        let mut known: std::collections::BTreeSet<&str> = ALSO_KNOWN.iter().copied().collect();
+        known.extend(crate::hostsys::SYSTEMS.iter().flat_map(|s| s.names.iter().copied()));
+        known.extend(crate::layouts::ALIASES.iter().map(|(_, id)| *id));
+        known.extend(crate::layouts::TAGS.iter().flat_map(|(_, ids)| ids.iter().copied()));
+        known.extend(crate::region_pairs::PAIRS.iter().flat_map(|p| p.ids.iter().copied()));
+        known.extend(crate::consoles::all().iter().map(|c| c.id.as_str()));
+        let mut missing = Vec::new();
+        let mut wrong = Vec::new();
+        for id in known {
+            let Some((_, libretro, scraper, why)) = PICTURES.iter().find(|(ids, ..)| ids.contains(&id)) else {
+                missing.push(id);
+                continue;
+            };
+            let got = (playlist(id).is_some(), crate::screenscraper::system_id(id).is_some());
+            if got != (*libretro, *scraper) {
+                wrong.push(format!("{id}: libretro {} ScreenScraper {} ({why})", got.0, got.1));
+            }
+        }
+        assert!(missing.is_empty(), "known ids without a line here: {missing:?}");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The names of `playlist` are libretro-thumbnails' own collections (`<org>/<name with _ for spaces>`), and
+    /// ScreenScraper's ids the boards' and consoles' own: an alias or a region name gets its console's.
+    #[test]
+    fn aliases_and_boards_get_their_consoles_collection_and_id() {
+        for (alias, of) in [("gg", "gamegear"), ("sms", "mastersystem"), ("32x", "sega32x"), ("lynx", "atarilynx"), ("ds", "nds"), ("fc", "nes"),
+            ("turbografx16", "pcengine"), ("megadrivejp", "megadrive"), ("saturnjp", "saturn"), ("amiga1200", "amiga"), ("vita", "psvita"),
+            ("gc", "gamecube"), ("ps1", "psx"), ("tg-cd", "pcenginecd"), ("pc", "dos"), ("sgb", "gb")] {
+            assert_eq!(playlist(alias), playlist(of), "{alias}");
+            assert_eq!(crate::screenscraper::system_id(alias), crate::screenscraper::system_id(of), "{alias}");
+            assert!(playlist(alias).is_some(), "{alias}");
+        }
+        assert_eq!(playlist("pc"), Some("DOS"));
+        assert_eq!(crate::screenscraper::system_id("pc"), Some(135));
+        assert_eq!(playlist("atomiswave"), Some("Atomiswave"));
+        assert_eq!(playlist("naomi"), Some("Sega - Naomi"));
+        assert_eq!(playlist("naomi2"), Some("Sega - Naomi 2"));
+        assert_eq!(playlist("model3"), None);
+        assert_eq!(crate::screenscraper::system_id("atomiswave"), Some(53));
+        assert_eq!(crate::screenscraper::system_id("naomi"), Some(56));
+        assert_eq!(crate::screenscraper::system_id("model3"), Some(55));
+        assert_eq!(crate::screenscraper::system_id("naomi2"), None);
+        // The card's own folder still names the cache.
+        assert!(cover_path(Path::new("/d"), "pc", Path::new("/r/pc/doom.zip")).ends_with("covers/pc/doom.png"));
     }
 
     #[test]

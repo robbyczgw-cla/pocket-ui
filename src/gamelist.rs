@@ -822,10 +822,53 @@ impl Index {
 /// A picture over this size is not used as a cover: decoding it while the shelf scrolls would stall it.
 pub const COVER_MAX_BYTES: u64 = 1 << 20;
 
-/// The first of `candidates` that is a file of at most [`COVER_MAX_BYTES`] (a `stat` for a name its folder has,
-/// `dir_index`; the caller keeps the answer).
+/// The cover a game gets from its candidates, and the better one passed over, with the reason, for the game card.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CoverChoice {
+    pub file: Option<PathBuf>,
+    /// The best ranked candidate that is there and was not used: over [`COVER_MAX_BYTES`], more pixels than the device
+    /// decodes, or not readable (`picture_loader::Refusal`).
+    pub refused: Option<(PathBuf, crate::picture_loader::Refusal)>,
+}
+
+/// Whether a picture that is there may be a cover on this device (`small_memory`): at most [`COVER_MAX_BYTES`], a
+/// header that reads, and a size the device decodes. A few bytes of the header are read, never the picture.
+pub fn cover_check_for(path: &Path, bytes: u64, small_memory: bool) -> Result<(), crate::picture_loader::Refusal> {
+    use crate::picture_loader::{check_for, Refusal};
+    if bytes > COVER_MAX_BYTES {
+        return Err(Refusal::TooLarge { bytes, max: COVER_MAX_BYTES });
+    }
+    check_for(path, small_memory).map(|_| ())
+}
+
+/// The first of `candidates` that is a file of at most [`COVER_MAX_BYTES`] whose header says this device can show it;
+/// one too large, too big in pixels or unreadable is passed over for the next (a `stat` for a name its folder has,
+/// `dir_index`, and a header read for the ones that are there; the caller keeps the answer).
+pub fn choose_cover(candidates: Vec<PathBuf>) -> CoverChoice {
+    choose_cover_for(candidates, crate::device::small_memory())
+}
+
+/// [`choose_cover`] for a device with or without `small_memory`.
+pub fn choose_cover_for(candidates: Vec<PathBuf>, small_memory: bool) -> CoverChoice {
+    let mut out = CoverChoice::default();
+    for p in candidates {
+        let Some(m) = crate::dir_index::file_metadata(&p) else { continue };
+        match cover_check_for(&p, m.len(), small_memory) {
+            Ok(()) => {
+                out.file = Some(p);
+                break;
+            }
+            Err(why) => {
+                out.refused.get_or_insert((p, why));
+            }
+        }
+    }
+    out
+}
+
+/// The file of [`choose_cover`].
 pub fn usable_cover(candidates: Vec<PathBuf>) -> Option<PathBuf> {
-    candidates.into_iter().find(|p| crate::dir_index::file_metadata(p).is_some_and(|m| m.len() <= COVER_MAX_BYTES))
+    choose_cover(candidates).file
 }
 
 // ---- the game card -------------------------------------------------------------------------------------------
@@ -858,12 +901,12 @@ pub fn fill_card(data: &mut crate::game_card::CardData, e: &Entry, wikipedia: bo
     }
 }
 
-/// "2" -> "2 players", "1-4" -> "1–4 players" (the dash `gamedb::players_text` writes, which the German table knows:
+/// "2" -> "2 players", "1-4" -> "1-4 players" (the dash `gamedb::players_text` writes, which the German table knows:
 /// "1-2 players" stayed English on a German card), "1" -> "1 player".
 pub fn players_text(p: &str) -> String {
     let p = p.trim();
     match p.split_once('-') {
-        Some((a, b)) => format!("{}–{} players", a.trim(), b.trim()),
+        Some((a, b)) => format!("{}-{} players", a.trim(), b.trim()),
         None if p == "1" => "1 player".into(),
         None => format!("{p} players"),
     }
@@ -1132,13 +1175,55 @@ mod tests {
     fn a_cover_is_the_first_picture_that_is_there_and_not_too_large() {
         let t = Tmp::new("cover");
         let (small, big, folder) = (t.0.join("small.png"), t.0.join("big.png"), t.0.join("folder.png"));
-        std::fs::write(&small, b"x").unwrap();
+        crate::picture_loader::tests::png(&small, 4, 4);
         std::fs::File::create(&big).unwrap().set_len(COVER_MAX_BYTES + 1).unwrap();
         std::fs::create_dir(&folder).unwrap();
         let missing = t.0.join("missing.png");
         assert_eq!(usable_cover(vec![missing.clone(), folder.clone(), big.clone(), small.clone()]), Some(small.clone()), "not there, a folder and too large are passed over");
         assert_eq!(usable_cover(vec![big, missing, folder]), None);
         assert_eq!(usable_cover(Vec::new()), None);
+    }
+
+    /// A player's cover beside the game never showed and nothing said why. Each limit passes the file
+    /// over for the next candidate, and the best ranked one passed over comes back with its reason for the game card.
+    #[test]
+    fn a_cover_over_a_limit_is_passed_over_for_the_next_and_its_reason_kept() {
+        use crate::picture_loader::{tests::png, Refusal};
+        let t = Tmp::new("cover-why");
+        let (heavy, wide, broken, mix) = (t.0.join("heavy.png"), t.0.join("wide.png"), t.0.join("broken.jpg"), t.0.join("mix.png"));
+        std::fs::File::create(&heavy).unwrap().set_len(COVER_MAX_BYTES + 1).unwrap();
+        png(&wide, 2049, 2048);
+        std::fs::write(&broken, b"\xff\xd8 cut short").unwrap();
+        png(&mix, 300, 400);
+        assert!(std::fs::metadata(&wide).unwrap().len() < COVER_MAX_BYTES, "small on the card, too big in pixels");
+        let small = |c: Vec<PathBuf>| choose_cover_for(c, true);
+        let got = small(vec![heavy.clone(), wide.clone(), broken.clone(), mix.clone()]);
+        assert_eq!(got.file.as_deref(), Some(mix.as_path()), "the next good picture is used");
+        assert_eq!(got.refused, Some((heavy.clone(), Refusal::TooLarge { bytes: COVER_MAX_BYTES + 1, max: COVER_MAX_BYTES })));
+        let got = small(vec![wide.clone(), mix.clone()]);
+        assert_eq!(got.refused, Some((wide.clone(), Refusal::TooManyPixels { w: 2049, h: 2048, max: crate::image::SMALL_MEMORY_MAX_PIXELS })));
+        assert_eq!(small(vec![broken.clone()]), CoverChoice { file: None, refused: Some((broken.clone(), Refusal::Unreadable)) });
+        // A 2 GB handheld reads the wide one; nothing is refused when the best one is used.
+        assert_eq!(choose_cover_for(vec![wide.clone(), mix.clone()], false), CoverChoice { file: Some(wide.clone()), refused: None });
+        assert_eq!(small(vec![mix.clone(), heavy.clone()]), CoverChoice { file: Some(mix.clone()), refused: None }, "worse ones after it are no matter");
+    }
+
+    /// A box too big in pixels for every device (a side over 8192) is no box the card can show: the front cover download
+    /// still looks for one (`has_box_art`), instead of trusting a small file it will never draw.
+    #[test]
+    fn a_box_no_device_can_show_does_not_stop_the_cover_download() {
+        let t = Tmp::new("cover-box-limit");
+        let rom_dir = t.rom_dir();
+        let covers = rom_dir.join("covers");
+        std::fs::create_dir_all(&covers).unwrap();
+        std::fs::write(rom_dir.join("a.gba"), b"rom").unwrap();
+        std::fs::write(rom_dir.join("b.gba"), b"rom").unwrap();
+        crate::picture_loader::tests::png(&covers.join("a.png"), 8193, 1);
+        crate::picture_loader::tests::png(&covers.join("b.png"), 300, 400);
+        crate::dir_index::changed();
+        let i = Index::load(&t.data(), &Locations::none(), &[("gba".to_string(), rom_dir.clone())]);
+        assert!(!i.has_box_art("gba", &rom_dir.join("a.gba")), "an unreadable box is no box");
+        assert!(i.has_box_art("gba", &rom_dir.join("b.gba")));
     }
 
     #[test]
@@ -1172,7 +1257,7 @@ mod tests {
         d.summary = Summary::None;
         fill_card(&mut d, &e, false);
         assert_eq!(d.year, Some(2001));
-        assert_eq!(d.players.as_deref(), Some("1–4 players"), "the dash the game list and the German table use");
+        assert_eq!(d.players.as_deref(), Some("1-4 players"), "the dash the game list and the German table use");
         let labels: Vec<&str> = d.facts.iter().map(|(l, _)| *l).collect();
         assert_eq!(labels, ["Developer", "Publisher", "Genre"]);
         assert_eq!(d.scores.as_deref(), Some("4 of 5 in EmulationStation"));

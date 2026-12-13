@@ -114,6 +114,7 @@ fn a_piece_cut_off_on_the_way_is_taken_back_and_sent_again() {
     let _ = s.read_to_string(&mut out);
     assert!(out.starts_with("HTTP/1.1 400"), "{out}");
     assert!(out.contains("\"received\":4"), "{out}");
+    assert_eq!(r.shared.transfer(std::time::Instant::now()).0.unwrap().bytes, 4);
     // Sent again whole: the two bytes of the cut piece are not in the file.
     assert_eq!(b.part(&id, 4, b"efgh").status, 200);
     assert_eq!(std::fs::read(r.root.join("roms/gba/Cut.gba")).unwrap(), b"abcdefgh");
@@ -299,4 +300,47 @@ fn a_whole_piece_at_the_wrong_place_is_answered_not_reset() {
     let gone = b.part("0000000000000000", 0, &piece);
     assert_eq!((gone.status, gone.json()["gone"].as_bool()), (404, Some(true)), "{}", gone.head);
     assert_eq!(b.part(&id, files::PIECE as usize, &piece).status, 200);
+}
+
+#[test]
+fn live_transfer_draws_the_bytes_on_the_card_and_counts_only_finished_files() {
+    use std::time::Instant;
+    use crate::{gfx::Canvas, palette::pal, text::Text, web_page::paint_transfer};
+    let r = rig("live-transfer", false);
+    let b = Browser::new(&r);
+    let view = || r.shared.transfer(Instant::now());
+    assert_eq!(view(), (None, None));
+    let chunk = vec![37; 250_000];
+    let id = b.id("kind=rom&system=gba&name=Flight.gba", 4 * chunk.len());
+    let mut text = Text::new();
+    let mut render = |s: &super::transfer::Status| {
+        let mut pixels = vec![0; 800 * 240];
+        let mut c = Canvas::new(&mut pixels, 800, 240);
+        c.clear(pal().void);
+        paint_transfer(&mut c, &mut text, s, 40, 60, 720);
+        // Longest horizontal run of the filled colour, independent of the bar's height.
+        pixels.chunks_exact(800).flat_map(|row| row.split(|&v| v != pal().amber)).map(|run| run.len()).max().unwrap()
+    };
+    assert_eq!(b.part(&id, 0, &chunk).status, 200);
+    let first = view().0.unwrap();
+    assert_eq!((&*first.name, &*first.system, first.bytes, first.total), ("Flight.gba", "GBA", 250_000, 1_000_000));
+    std::thread::sleep(Duration::from_millis(180));
+    assert_eq!(b.part(&id, chunk.len(), &chunk).status, 200);
+    let (second, wake) = view();
+    let second = second.unwrap();
+    assert!(wake.is_some() && second.per_second > 0 && !second.finished);
+    assert!((170..=190).contains(&render(&first)));
+    assert!((350..=370).contains(&render(&second)));
+    assert_eq!(r.shared.transfer(Instant::now() + Duration::from_secs(2)).0.unwrap().per_second, 0);
+    assert_eq!(r.shared.transfer(Instant::now() + Duration::from_secs(10)), (None, None));
+    let other = b.id("kind=rom&system=gba&name=Cancelled.gba", 20);
+    assert_eq!(b.post(&format!("/api/upload/cancel?id={other}"), b"").status, 200);
+    assert_eq!(b.part(&id, 2 * chunk.len(), &chunk.repeat(2)).status, 200);
+    assert_eq!(std::fs::read(r.root.join("roms/gba/Flight.gba")).unwrap(), chunk.repeat(4));
+    let saved = view().0.unwrap();
+    assert!(saved.finished && saved.saved == 1 && view().1.is_none());
+    assert_eq!(b.post("/api/upload?kind=bios&name=disksys.rom", b"bios").status, 200);
+    assert_eq!(b.post("/api/upload?kind=bios&name=disksys.rom", b"again").status, 409);
+    let last = view().0.unwrap();
+    assert_eq!((&*last.name, last.saved, view().1), ("disksys.rom", 2, None));
 }

@@ -65,7 +65,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeLowerSlots<'lo
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeLowerTap(_: EnvUnowned, _: JObject, x: jfloat, y: jfloat, slots: jlong) -> jint {
     use pocket_ui::lower_deck::{tapped, Tap};
-    let split = PLAYER.with(|p| p.borrow().as_ref().is_some_and(|p| p.dual.split.is_some()));
+    let split = PLAYER.with(|p| p.borrow().as_ref().is_some_and(|p| p.dual_split_active()));
     let Some(tap) = LOWER.with(|l| l.borrow().as_ref().and_then(|l| l.tap_at(x, y, split))) else { return tapped::NOTHING };
     PLAYER.with(|slot| {
         let mut slot = slot.borrow_mut();
@@ -79,16 +79,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeLowerTap(_: En
                 p.pause(false);
                 tapped::CONTINUED
             }
-            Tap::Slot(i) => match pocket_ui::lower_deck::slot_tap(&p.base, slots as u64, i) {
-                None => {
-                    log::info!("lower display: slot {} tapped on slots that changed since shown; shown anew", i + 1);
-                    tapped::NOTHING
-                }
-                Some(_) => {
-                    log::info!("lower display: slot {} tapped", i + 1);
-                    if p.lower_slot(i) { tapped::SLOT } else { tapped::NOTHING }
-                }
-            },
+            Tap::Slot(i) => p.lower_slot_tap(i, slots as u64),
             Tap::Swap => {
                 log::info!("lower display: Swap screens tapped");
                 if p.swap_screens() { tapped::SWAPPED } else { tapped::NOTHING }

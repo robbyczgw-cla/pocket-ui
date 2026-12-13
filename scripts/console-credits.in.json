@@ -2972,6 +2972,23 @@
      "source": "wikidata:P156"
     }
    ]
+  },
+  "pc-9800": {
+   "summary": "NEC made the PC-98 series. Later models used processors such as the NEC V30.",
+   "makers": [
+    {
+     "name": "NEC",
+     "role": "Manufacturer",
+     "source": "infobox:manufacturer"
+    }
+   ],
+   "chips": [
+    {
+     "role": "CPU",
+     "name": "NEC V30",
+     "source": "infobox:cpu"
+    }
+   ]
   }
  },
  "ids": {

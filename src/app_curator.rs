@@ -982,11 +982,6 @@ impl App {
                 SheetOut::None => Some(Page::Stickers { sheet, path, ids, case, year }),
                 SheetOut::Back => {
                     self.curator_card_refresh();
-                    // The sheet is on the card's page, which the box looks reach with SELECT: a change made there goes back
-                    // to the box, so the case is seen with it (Brick check 14.11.2026: the press was never seen).
-                    if CaseKind::ALL.iter().any(|k| case.has(*k) != self.cabinet.stickers_opened.has(*k)) {
-                        self.card_back_to_box();
-                    }
                     // In the game box, with the sheet gone, what was put on lands on the case and what was taken off lifts
                     // away (`sticker_press`).
                     self.start_sticker_press(&path, self.cabinet.stickers_opened, case);
@@ -1308,11 +1303,14 @@ impl App {
     pub(crate) fn curator_card_refresh(&mut self) {
         let Some((system, path)) = self.card.as_ref().map(|o| (o.system.clone(), o.path.clone())) else { return };
         let rows = self.card_rows(&system, &path);
+        let artwork = self.card_cover_rows(&system, &path);
         if let Some(open) = self.card.as_mut() {
             if open.card.focus.is_some_and(|f| f >= rows.len()) {
                 open.card.focus = None;
             }
             open.card.data.rows = rows;
+            open.card.data.artwork = artwork;
+            open.card.refresh_sheet();
         }
     }
 
@@ -1384,8 +1382,9 @@ impl App {
             RowKind::Stickers => self.open_sticker_sheet(&path),
             // The save's versions (`app_sync_conflicts`).
             RowKind::SaveVersions => self.open_conflicts_for_card(),
-            // Soft-patch edition picker (`softpatch`, `app_card`).
-            RowKind::Patch => self.open_patch_picker_for_card(),
+            RowKind::GameOptions | RowKind::Artwork | RowKind::MatchGame => unreachable!("handled on the card"),
+            // Browsable RetroAchievements list (`trophy_browser`, `app_achievements`).
+            RowKind::Achievements => self.open_trophies_for_card(),
             // Download a RomM game without starting it (`app_romm`).
             RowKind::RommDownload => self.romm_card_download(),
             // Sync a single RomM game's saves and Continue state (`app_romm`).
@@ -1402,6 +1401,7 @@ impl App {
                     self.open_setup_card(app, None);
                 }
             }
+            RowKind::RefreshArtwork => self.card_look_up_again(),
             // The game's own cover, Android's handheld view (`app_cover_pick`).
             RowKind::ChooseCover => self.card_choose_cover(),
             RowKind::ResetCover => self.card_reset_cover(),
@@ -1419,16 +1419,22 @@ impl App {
         let Some(open) = self.card.as_ref().filter(|o| matches!(o.card.mode, game_card::Mode::View)) else { return };
         for (i, area) in open.card.row_areas().into_iter().enumerate() {
             if let Some((y, h)) = area {
-                self.hits.row(Area::new(MARGIN, y, screen_w - 2 * MARGIN, h), i);
+                let x = if open.card.data.rows[i].kind.in_column() { game_card::column_x(screen_w) } else { MARGIN };
+                self.hits.row(Area::new(x, y, screen_w - MARGIN - x, h), i);
             }
         }
     }
 
-    /// A tap on the card at height `y`: on a Curator row (they run the card's width), Some(true) when it was the
+    /// A tap on a visible card row, Some(true) when it was the
     /// selected one (open it, as A does), Some(false) when the selection is on it now; None elsewhere.
-    pub(crate) fn curator_card_tap(&mut self, y: f32) -> Option<bool> {
+    pub(crate) fn curator_card_tap(&mut self, x: f32, y: f32, w: i32) -> Option<bool> {
         let open = self.card.as_mut().filter(|o| matches!(o.card.mode, game_card::Mode::View))?;
+        if open.card.on_grid() { return open.card.tap_section(x, y); }
+        if open.card.info.is_some() { return None; }
         let i = open.card.row_areas().into_iter().position(|a| a.is_some_and(|(top, h)| y >= top as f32 && y < (top + h) as f32))?;
+        if open.card.data.rows.get(i)?.kind.in_column() && x < game_card::column_x(w) as f32 {
+            return None;
+        }
         if open.card.focus == Some(i) {
             return Some(true);
         }
@@ -2296,14 +2302,24 @@ impl App {
         let parts: Vec<&str> = rest.split(':').collect();
         if parts.first() == Some(&"card") {
             let arg = parts.get(3).copied().unwrap_or("");
+            if arg == "artwork" {
+                if let Some(open) = self.card.as_mut() {
+                    if let Some(i) = open.card.data.rows.iter().position(|row| row.kind == RowKind::Artwork) {
+                        open.card.focus_row(i);
+                        open.card.press(Button::East);
+                    }
+                }
+                return;
+            }
             let keys: Vec<char> = match arg.parse::<usize>() {
                 Ok(downs) => vec!['d'; downs],
                 // Only a word of these keys ("battery=game" is the Battery line's, `battery_snapshot`).
-                Err(_) if !arg.chars().all(|k| "ydrlfcuab".contains(k)) => Vec::new(),
+                Err(_) if !arg.chars().all(|k| "xydrlfcuab".contains(k)) => Vec::new(),
                 Err(_) => arg.chars().collect(),
             };
             for k in keys {
                 let b = match k {
+                    'x' => Button::North,
                     'y' => Button::West,
                     'd' => Button::Down,
                     'r' => Button::Right,
@@ -2384,7 +2400,13 @@ fn save_states(system: &str, path: &Path) -> usize {
     let system = pocket_ui::region_pairs::own_system(system, path);
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
     let base = pocket_ui::slots::base_at(system, path);
-    let bases = if system == "nds" { vec![base.clone(), pocket_ui::ds::state_base(&base, "dsperate")] } else { pocket_ui::armgba::bases(system, &base) };
+    let bases = if system == "nds" {
+        vec![base.clone(), pocket_ui::ds::state_base(&base, "dsperate")]
+    } else if system == "psx" {
+        vec![base.clone(), pocket_ui::frozen_phone::swanstation_state_base(&base, pocket_ui::frozen_phone::SWANSTATION_CORE)]
+    } else {
+        pocket_ui::armgba::bases(system, &base)
+    };
     let slots: usize = bases.iter().map(|base| pocket_ui::slots::filled(base).iter().filter(|f| **f).count()).sum();
     let auto = bases.iter().filter(|base| pocket_ui::state_file::exists(&pocket_ui::slots::auto_path(base))).count();
     let retroarch = pocket_ui::slots::states_dir().join(system).join(format!("{stem}.state")).exists() as usize;

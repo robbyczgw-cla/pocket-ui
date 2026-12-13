@@ -515,12 +515,15 @@ pub fn upload(ctx: &Ctx, req: &Request, body: &mut impl BufRead) -> Response {
         Ok(s) => s,
         Err(r) => return r,
     };
-    if let Err(e) = files::receive(body, &staged, &tmp_dir, len, false, &gate) {
+    let progress = super::transfer::Upload::begin(&ctx.shared, &t, &system, len);
+    if let Err(e) = files::receive(&mut progress.reader(body, 0), &staged, &tmp_dir, len, false, &gate) {
         let _ = std::fs::remove_file(&staged);
         return if stop() { game_started() } else { refused(e) };
     }
     let done = put_in_place(ctx, &staged, &t, replace, &stop);
-    if done.is_err() {
+    if done.is_ok() {
+        progress.saved();
+    } else {
         let _ = std::fs::remove_file(&staged);
     }
     put_back_answer(ctx, done, kind, &system, &title, &name, len)
@@ -577,7 +580,7 @@ pub struct PieceSave {
     staged: PathBuf,
     kind: Kind,
     replace: bool,
-    system: String,
+    pub(super) system: String,
     title: String,
     name: String,
     /// `Shared::games_started` at the start: a game that started since, even one already over, ends it.

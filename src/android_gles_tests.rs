@@ -14,7 +14,16 @@ struct Request {
 }
 #[test]
 fn saturn_can_request_gles31_and_desktop_contexts_are_refused() {
+    struct ResetProbe;
+    impl Drop for ResetProbe {
+        fn drop(&mut self) {
+            hw::set_gles_max_minor_override_for_test(None);
+            hw::reset();
+        }
+    }
     let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _reset = ResetProbe;
+    hw::set_gles_max_minor_override_for_test(Some(1));
     let mut r=Request {kind:5,reset:None,framebuffer:None,proc_address:None,depth:true,stencil:true,bottom_left:true,major:3,minor:1,cache:false,destroy:None,debug:false};
     unsafe {
         assert_eq!(hw::environment(14,(&mut r as *mut Request).cast()),Some(true),"YabaSanshiro needs GLES 3.1 before its first frame");
@@ -23,7 +32,135 @@ fn saturn_can_request_gles31_and_desktop_contexts_are_refused() {
         r.kind=5;r.major=4;assert_eq!(hw::environment(14,(&mut r as *mut Request).cast()),Some(false));
         assert_eq!(hw::environment(14,std::ptr::null_mut()),Some(false));
     }
+    hw::set_gles_max_minor_override_for_test(Some(0));
+    let mut r31=Request {kind:5,reset:None,framebuffer:None,proc_address:None,depth:true,stencil:true,bottom_left:true,major:3,minor:1,cache:false,destroy:None,debug:false};
+    assert_eq!(unsafe { hw::environment(14,(&mut r31 as *mut Request).cast()) }, Some(false), "GLES 3.1 must be refused on a 3.0-only EGL");
+}
+
+#[test]
+fn azahar_and_dolphin_gles32_negotiation_fallback_and_shared_context() {
+    struct ResetProbe;
+    impl Drop for ResetProbe {
+        fn drop(&mut self) {
+            hw::set_gles_max_minor_override_for_test(None);
+            hw::reset();
+        }
+    }
+    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _reset = ResetProbe;
+    const ENV_SET_HW_RENDER: u32 = 14;
+    const ENV_SET_HW_SHARED_CONTEXT: u32 = 44 | 0x10000;
+
+    // 1. Bounds: explicit kind=4 3.2/3.1 requests (Azahar) must NOT silently downgrade below minor;
+    //    generic kind=4 (0.0 or 3.0) upgrades 3.2 -> 3.1 -> 3.0. kind=5 stays strict.
+    assert_eq!(hw::gles_minor_bounds(4, 3, 2), Some((2, 2)));
+    assert_eq!(hw::gles_minor_bounds(4, 3, 1), Some((1, 1)));
+    assert_eq!(hw::gles_minor_bounds(4, 3, 0), Some((2, 0)));
+    assert_eq!(hw::gles_minor_bounds(4, 0, 0), Some((2, 0)));
+    assert_eq!(hw::gles_minor_bounds(4, 3, 3), None);
+    assert_eq!(hw::gles_minor_bounds(5, 3, 2), Some((2, 2)));
+    assert_eq!(hw::gles_minor_bounds(5, 3, 1), Some((1, 1)));
+    assert_eq!(hw::gles_minor_bounds(5, 3, 0), Some((0, 0)));
+    assert_eq!(hw::gles_minor_bounds(5, 3, 3), None);
+    assert_eq!(hw::gles_minor_bounds(2, 2, 0), Some((0, 0)));
+    assert_eq!(hw::gles_minor_bounds(3, 3, 2), None);
+
+    // 2. Fallback ladder: generic kind=4 walks 3.2 -> 3.1 -> 3.0; explicit 3.2 (Azahar/Dolphin) refuses downgrade.
+    let mut tried = Vec::new();
+    let res = hw::create_gles_with_fallback(2, 0, |m| {
+        tried.push(m);
+        (m == 2).then_some("es32")
+    });
+    assert_eq!(res, Some(("es32", 2)));
+    assert_eq!(tried, [2]);
+
+    tried.clear();
+    let res = hw::create_gles_with_fallback(2, 0, |m| {
+        tried.push(m);
+        (m == 0).then_some("es30")
+    });
+    assert_eq!(res, Some(("es30", 0)));
+    assert_eq!(tried, [2, 1, 0], "generic kind=4 must walk 3.2 -> 3.1 -> 3.0 on a GLES 3.0-only GPU");
+
+    tried.clear();
+    let res = hw::create_gles_with_fallback(2, 2, |m| {
+        tried.push(m);
+        (m == 0).then_some("es30")
+    });
+    assert_eq!(res, None, "explicit GLES 3.2 (Azahar/Dolphin) must never silently downgrade to 3.0");
+    assert_eq!(tried, [2]);
+
+    // 3. Azahar (kind=4, 3.2): refused when EGL lacks 3.2, accepted only when EGL provides 3.2.
+    let make_req = |kind, major, minor| Request {
+        kind, reset: None, framebuffer: None, proc_address: None,
+        depth: true, stencil: true, bottom_left: true, major, minor,
+        cache: false, destroy: None, debug: false,
+    };
     hw::reset();
+    assert!(!hw::shared_context_requested());
+    for max_minor in [0, 1] {
+        hw::set_gles_max_minor_override_for_test(Some(max_minor));
+        let mut azahar_cb = make_req(4, 3, 2);
+        assert_eq!(
+            unsafe { hw::environment(ENV_SET_HW_RENDER, (&mut azahar_cb as *mut Request).cast()) },
+            Some(false),
+            "Azahar GLES 3.2 must be refused when EGL only reaches 3.{max_minor}"
+        );
+        assert!(azahar_cb.framebuffer.is_none());
+    }
+    hw::set_gles_max_minor_override_for_test(Some(2));
+    let mut azahar_cb = make_req(4, 3, 2);
+    unsafe {
+        assert_eq!(hw::environment(ENV_SET_HW_RENDER, (&mut azahar_cb as *mut Request).cast()), Some(true));
+        assert!(azahar_cb.framebuffer.is_some() && azahar_cb.proc_address.is_some());
+        assert_eq!(hw::environment(ENV_SET_HW_SHARED_CONTEXT, std::ptr::null_mut()), Some(true));
+    }
+    assert!(hw::shared_context_requested(), "SET_HW_SHARED_CONTEXT must be accepted and recorded");
+
+    // 4. Dolphin (kind=5, OPENGLES_VERSION): probes EGL before returning true so Dolphin's
+    //    3.2 -> 3.1 -> 3.0 retry loop selects the exact highest GLES version EGL supports.
+    for (egl_max, expected_accepted) in [(2u32, 2u32), (1, 1), (0, 0)] {
+        hw::reset();
+        hw::set_gles_max_minor_override_for_test(Some(egl_max));
+        let mut accepted = None;
+        let mut tried_minors = Vec::new();
+        for minor in [2u32, 1, 0] {
+            tried_minors.push(minor);
+            let mut cb = make_req(5, 3, minor);
+            if unsafe { hw::environment(ENV_SET_HW_RENDER, (&mut cb as *mut Request).cast()) } == Some(true) {
+                assert!(cb.framebuffer.is_some() && cb.proc_address.is_some());
+                accepted = Some(minor);
+                break;
+            }
+            assert!(cb.framebuffer.is_none(), "refused 3.{minor} must not populate callbacks");
+        }
+        assert_eq!(accepted, Some(expected_accepted), "Dolphin retry on GLES 3.{egl_max} GPU");
+        let want_tries: Vec<u32> = (expected_accepted..=2).rev().collect();
+        assert_eq!(tried_minors, want_tries);
+    }
+
+    // Without an active EGL context (and no test override), GLES 3.2 must never be promised blindly.
+    hw::reset();
+    hw::set_gles_max_minor_override_for_test(None);
+    let mut dolphin_no_egl = make_req(5, 3, 2);
+    assert_eq!(unsafe { hw::environment(ENV_SET_HW_RENDER, (&mut dolphin_no_egl as *mut Request).cast()) }, Some(false));
+    let mut azahar_no_egl = make_req(4, 3, 2);
+    assert_eq!(unsafe { hw::environment(ENV_SET_HW_RENDER, (&mut azahar_no_egl as *mut Request).cast()) }, Some(false));
+
+    // If real headless EGL is available, probing and creating Azahar's context enforces actual 3.2 (never silent 3.0).
+    if let Ok((_gl, _headless)) = crate::headless_gl::context() {
+        hw::reset();
+        let mut cb = make_req(4, 3, 2);
+        if unsafe { hw::environment(ENV_SET_HW_RENDER, (&mut cb as *mut Request).cast()) } == Some(true) {
+            let core = hw::HwContext::create(16, 16).unwrap().unwrap();
+            assert_eq!(core.gles_minor(), Some(2), "accepted Azahar 3.2 must create a 3.2 context");
+            assert_eq!(core.renderer_label(), "GLES 3.2 (isolated EGL context)");
+            drop(core);
+        }
+    }
+
+    hw::reset();
+    assert!(!hw::shared_context_requested(), "reset() must clear shared context flag");
 }
 
 #[test]
@@ -463,10 +600,11 @@ fn android_hw_resize_marks_context_broken_when_rollback_fails() {
 
 #[path = "../android/player/src/player_live.rs"]
 mod player_live;
+/// The liveness flags are process-wide: their tests take turns.
+static LIVE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn player_live_flag_generation_ignores_late_drop_of_previous_session() {
-    static LIVE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LIVE_TEST.lock().unwrap_or_else(|e| e.into_inner());
     assert!(!player_live::is_alive(), "no player active before claim");
     assert_eq!(player_live::current_generation(), 0);
@@ -493,6 +631,327 @@ fn player_live_flag_generation_ignores_late_drop_of_previous_session() {
     drop(second);
     assert!(!player_live::is_alive(), "dropping active generation clears PLAYER_ALIVE");
     assert_eq!(player_live::current_generation(), 0);
+}
+
+#[test]
+fn a_retiring_player_stays_alive_until_its_saves_are_settled_and_noted() {
+    let _guard = LIVE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    // A session: its LiveFlag (and the save lock before it) goes when the player is dropped.
+    struct Session(#[allow(dead_code)] player_live::LiveFlag);
+    let session = Session(player_live::LiveFlag::claim());
+    assert!(player_live::is_alive());
+    let mut seen_while_noting = None;
+    player_live::retire(session, || {
+        // The settle and the launcher's copy-back note run after the lock went; the shelf must not hear "ended" yet.
+        seen_while_noting = Some(player_live::is_alive());
+    });
+    assert_eq!(seen_while_noting, Some(true), "the player counted as gone before its saves were noted");
+    assert!(!player_live::is_alive(), "alive once the teardown finished");
+}
+
+#[test]
+fn vulkan_preferred_hw_render_and_gles_fallback_follow_availability_and_core() {
+    struct OverrideGuard;
+    impl Drop for OverrideGuard {
+        fn drop(&mut self) {
+            hw::vulkan::set_availability_override_for_test(None);
+            hw::reset();
+        }
+    }
+    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = OverrideGuard;
+    const ENV_SET_HW_RENDER: u32 = 14;
+    const ENV_GET_PREFERRED_HW_RENDER: u32 = 56;
+    const ENV_GET_HW_RENDER_INTERFACE: u32 = 0x10029;
+    const ENV_SET_NEGOTIATION: u32 = 0x1002b;
+    const ENV_GET_NEGOTIATION_SUPPORT: u32 = 0x10049;
+
+    // 1. Vulkan available: Vulkan-capable cores get RETRO_HW_CONTEXT_VULKAN (6), GLES-only cores keep GLES 3 (4).
+    hw::vulkan::set_availability_override_for_test(Some(true));
+    for core in ["ppsspp", "swanstation", "dolphin", "azahar", "parallel_n64", "beetle_psx_hw"] {
+        hw::reset();
+        hw::core_loading(core);
+        let mut pref = 0u32;
+        assert_eq!(unsafe { hw::environment(ENV_GET_PREFERRED_HW_RENDER, (&mut pref as *mut u32).cast()) }, Some(true));
+        assert_eq!(pref, hw::vulkan::CONTEXT_VULKAN, "{core}: should prefer Vulkan when available");
+    }
+    for core in ["flycast", "mupen64plus_next", "yabasanshiro", ""] {
+        hw::reset();
+        hw::core_loading(core);
+        let mut pref = 0u32;
+        assert_eq!(unsafe { hw::environment(ENV_GET_PREFERRED_HW_RENDER, (&mut pref as *mut u32).cast()) }, Some(true));
+        assert_eq!(pref, 4, "{core}: GLES-only build must receive GLES 3 as preferred");
+    }
+
+    // SET_HW_RENDER accepts Vulkan (6) even for cores not in the preferred list (e.g. a future Vulkan-enabled Flycast).
+    hw::reset();
+    let mut r = Request {
+        kind: hw::vulkan::CONTEXT_VULKAN, reset: None, framebuffer: None, proc_address: None,
+        depth: false, stencil: false, bottom_left: false, major: 1, minor: 1,
+        cache: true, destroy: None, debug: false,
+    };
+    assert_eq!(unsafe { hw::environment(ENV_SET_HW_RENDER, (&mut r as *mut Request).cast()) }, Some(true));
+    assert!(r.framebuffer.is_none() && r.proc_address.is_none(), "Vulkan leaves GL-only callbacks unset");
+
+    // Negotiation support query returns v2 for Vulkan (0), 0 for other APIs.
+    let mut sup = hw::vulkan::NegotiationHeader { interface_type: hw::vulkan::CONTEXT_NEGOTIATION_INTERFACE_VULKAN, interface_version: 0 };
+    assert_eq!(unsafe { hw::environment(ENV_GET_NEGOTIATION_SUPPORT, (&mut sup as *mut hw::vulkan::NegotiationHeader).cast()) }, Some(true));
+    assert_eq!(sup.interface_version, hw::vulkan::CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION);
+    let mut d3d = hw::vulkan::NegotiationHeader { interface_type: 1, interface_version: 99 };
+    assert_eq!(unsafe { hw::environment(ENV_GET_NEGOTIATION_SUPPORT, (&mut d3d as *mut hw::vulkan::NegotiationHeader).cast()) }, Some(true));
+    assert_eq!(d3d.interface_version, 0, "unknown negotiation API must report version 0");
+
+    // v1 negotiation (5 fields only) and v2 negotiation (7 fields) are both accepted; invalid ones refused.
+    let v1 = hw::vulkan::NegotiationV1 {
+        interface_type: hw::vulkan::CONTEXT_NEGOTIATION_INTERFACE_VULKAN,
+        interface_version: 1,
+        get_application_info: None,
+        create_device: None,
+        destroy_device: None,
+    };
+    assert_eq!(unsafe { hw::environment(ENV_SET_NEGOTIATION, &v1 as *const _ as *mut _) }, Some(true));
+    let v2 = hw::vulkan::NegotiationV2 {
+        v1: hw::vulkan::NegotiationV1 { interface_version: 2, ..v1 },
+        create_instance: None,
+        create_device2: None,
+    };
+    assert_eq!(unsafe { hw::environment(ENV_SET_NEGOTIATION, &v2 as *const _ as *mut _) }, Some(true));
+    let bad_ver = hw::vulkan::NegotiationV1 { interface_version: 0, ..v1 };
+    assert_eq!(unsafe { hw::environment(ENV_SET_NEGOTIATION, &bad_ver as *const _ as *mut _) }, Some(false));
+    let bad_type = hw::vulkan::NegotiationV1 { interface_type: 1, ..v1 };
+    assert_eq!(unsafe { hw::environment(ENV_SET_NEGOTIATION, &bad_type as *const _ as *mut _) }, Some(false));
+    assert_eq!(unsafe { hw::environment(ENV_SET_NEGOTIATION, std::ptr::null_mut()) }, Some(false));
+
+    // GET_HW_RENDER_INTERFACE returns false until a live Vulkan context is created.
+    let mut iface: *const hw::vulkan::RetroHwRenderInterfaceVulkan = std::ptr::null();
+    assert_eq!(unsafe { hw::environment(ENV_GET_HW_RENDER_INTERFACE, (&mut iface as *mut *const hw::vulkan::RetroHwRenderInterfaceVulkan).cast()) }, Some(false));
+    assert!(iface.is_null());
+    assert_eq!(hw::vulkan::HW_RENDER_INTERFACE_VULKAN_VERSION, 5);
+
+    // 2. Vulkan unavailable (device without libvulkan.so): clean fallback to GLES 3 everywhere.
+    hw::vulkan::set_availability_override_for_test(Some(false));
+    hw::reset();
+    hw::core_loading("ppsspp");
+    let mut pref = 0u32;
+    assert_eq!(unsafe { hw::environment(ENV_GET_PREFERRED_HW_RENDER, (&mut pref as *mut u32).cast()) }, Some(true));
+    assert_eq!(pref, 4, "must fall back to GLES 3 when libvulkan.so is unavailable");
+    assert_eq!(unsafe { hw::environment(ENV_SET_HW_RENDER, (&mut r as *mut Request).cast()) }, Some(false), "Vulkan request refused without Vulkan");
+    assert_eq!(unsafe { hw::environment(ENV_SET_NEGOTIATION, &v2 as *const _ as *mut _) }, Some(false));
+    let mut sup_off = hw::vulkan::NegotiationHeader { interface_type: hw::vulkan::CONTEXT_NEGOTIATION_INTERFACE_VULKAN, interface_version: 9 };
+    assert_eq!(unsafe { hw::environment(ENV_GET_NEGOTIATION_SUPPORT, (&mut sup_off as *mut hw::vulkan::NegotiationHeader).cast()) }, Some(true));
+    assert_eq!(sup_off.interface_version, 0, "negotiation support reports 0 without Vulkan");
+    // Core retries GLES 3 after Vulkan refusal and succeeds.
+    r.kind = 4;
+    assert_eq!(unsafe { hw::environment(ENV_SET_HW_RENDER, (&mut r as *mut Request).cast()) }, Some(true));
+    assert!(r.framebuffer.is_some() && r.proc_address.is_some());
+}
+
+#[test]
+fn vulkan_context_lifecycle_runs_reset_wait_destroy_and_destroy_device_in_order() {
+    use std::sync::Mutex;
+    static LOG: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    unsafe extern "C" fn on_reset() { LOG.lock().unwrap().push("context_reset"); }
+    unsafe extern "C" fn on_destroy() { LOG.lock().unwrap().push("context_destroy"); }
+    unsafe extern "C" fn on_destroy_device() { LOG.lock().unwrap().push("destroy_device"); }
+    let take = || std::mem::take(&mut *LOG.lock().unwrap());
+
+    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    take();
+
+    // Core-negotiated Vulkan device: reset -> wait -> context_destroy -> wait -> destroy_device, once only.
+    let mut guard = hw::vulkan::LifecycleGuard::start(Some(on_reset), Some(on_destroy), Some(on_destroy_device), true);
+    assert_eq!(take(), ["context_reset"]);
+    guard.destroy_callback(|| LOG.lock().unwrap().push("vkDeviceWaitIdle"));
+    assert_eq!(take(), ["vkDeviceWaitIdle", "context_destroy", "vkDeviceWaitIdle", "destroy_device"]);
+    guard.destroy_callback(|| LOG.lock().unwrap().push("vkDeviceWaitIdle"));
+    assert!(take().is_empty(), "second destroy_callback must be a no-op");
+
+    // Frontend-created instance and device (the core made neither): destroy_device is not called.
+    let mut guard = hw::vulkan::LifecycleGuard::start(Some(on_reset), Some(on_destroy), Some(on_destroy_device), false);
+    assert_eq!(take(), ["context_reset"]);
+    guard.destroy_callback(|| LOG.lock().unwrap().push("vkDeviceWaitIdle"));
+    assert_eq!(take(), ["vkDeviceWaitIdle", "context_destroy", "vkDeviceWaitIdle"]);
+}
+
+#[test]
+fn an_auto_core_whose_vulkan_start_fails_starts_again_on_gles() {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            hw::vulkan::clear_failed_start_for_test();
+            hw::vulkan::set_availability_override_for_test(None);
+            hw::reset();
+        }
+    }
+    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _restore = Restore;
+    hw::vulkan::clear_failed_start_for_test();
+    // The probe found a Vulkan GPU, but this device's real Vulkan start fails.
+    hw::vulkan::set_availability_override_for_test(Some(true));
+    let mut starts = Vec::new();
+    let started = hw::start_with_gles_fallback(|| {
+        // A fresh load of PPSSPP: it asks what to render with, then requests that.
+        hw::reset();
+        hw::core_loading("ppsspp");
+        let mut preferred = 0u32;
+        assert_eq!(unsafe { hw::environment(56, (&mut preferred as *mut u32).cast()) }, Some(true));
+        let mut r = Request {
+            kind: preferred, reset: None, framebuffer: None, proc_address: None,
+            depth: false, stencil: false, bottom_left: false, major: 3, minor: 0,
+            cache: false, destroy: None, debug: false,
+        };
+        assert_eq!(unsafe { hw::environment(14, (&mut r as *mut Request).cast()) }, Some(true));
+        starts.push(preferred);
+        if hw::vulkan_requested() {
+            hw::Start::VulkanFailed("vkCreateDevice failed (-3)".into())
+        } else {
+            hw::Start::Ready("started on GLES")
+        }
+    });
+    assert_eq!(started, Ok("started on GLES"), "the game starts instead of failing");
+    assert_eq!(starts, [hw::vulkan::CONTEXT_VULKAN, 4], "one Vulkan attempt, then exactly one fresh start on GLES 3");
+
+    // A start that fails for another reason is not repeated.
+    hw::vulkan::clear_failed_start_for_test();
+    let mut attempts = 0;
+    let failed: Result<(), String> = hw::start_with_gles_fallback(|| {
+        attempts += 1;
+        hw::Start::Failed("missing BIOS".into())
+    });
+    assert_eq!((failed, attempts), (Err("missing BIOS".into()), 1));
+
+    // retro_load_game failing AFTER accepting Vulkan (SET_HW_RENDER) still triggers the single GLES fallback retry.
+    hw::vulkan::clear_failed_start_for_test();
+    let mut load_apis = Vec::new();
+    let recovered = hw::start_core_with_gles_fallback(
+        || {
+            hw::reset();
+            hw::core_loading("ppsspp");
+            let mut preferred = 0u32;
+            assert_eq!(unsafe { hw::environment(56, (&mut preferred as *mut u32).cast()) }, Some(true));
+            let mut r = Request {
+                kind: preferred, reset: None, framebuffer: None, proc_address: None,
+                depth: false, stencil: false, bottom_left: false, major: 3, minor: 0,
+                cache: false, destroy: None, debug: false,
+            };
+            assert_eq!(unsafe { hw::environment(14, (&mut r as *mut Request).cast()) }, Some(true));
+            load_apis.push(preferred);
+            if hw::vulkan_requested() {
+                Err("retro_load_game rejected Vulkan".into())
+            } else {
+                Ok("loaded on GLES")
+            }
+        },
+        |core| Ok(core),
+    );
+    assert_eq!(recovered, Ok("loaded on GLES"));
+    assert_eq!(load_apis, [hw::vulkan::CONTEXT_VULKAN, 4]);
+
+    // context_reset requesting RETRO_ENVIRONMENT_SHUTDOWN (cmd 7) fails Vulkan init and retries once on GLES.
+    hw::vulkan::clear_failed_start_for_test();
+    let mut reset_apis = Vec::new();
+    let recovered = hw::start_core_with_gles_fallback(
+        || {
+            hw::reset();
+            hw::core_loading("ppsspp");
+            let mut preferred = 0u32;
+            assert_eq!(unsafe { hw::environment(56, (&mut preferred as *mut u32).cast()) }, Some(true));
+            let mut r = Request {
+                kind: preferred, reset: None, framebuffer: None, proc_address: None,
+                depth: false, stencil: false, bottom_left: false, major: 3, minor: 0,
+                cache: false, destroy: None, debug: false,
+            };
+            assert_eq!(unsafe { hw::environment(14, (&mut r as *mut Request).cast()) }, Some(true));
+            reset_apis.push(preferred);
+            Ok(preferred)
+        },
+        |api| {
+            hw::clear_shutdown_requested();
+            if api == hw::vulkan::CONTEXT_VULKAN {
+                assert_eq!(unsafe { hw::environment(7, std::ptr::null_mut()) }, Some(true));
+                assert!(hw::shutdown_requested());
+                return Err("Vulkan context_reset failed".into());
+            }
+            assert!(!hw::shutdown_requested());
+            Ok("running on GLES")
+        },
+    );
+    assert_eq!(recovered, Ok("running on GLES"));
+    assert_eq!(reset_apis, [hw::vulkan::CONTEXT_VULKAN, 4]);
+
+    // A non-Vulkan retro_load_game failure is never retried.
+    hw::vulkan::clear_failed_start_for_test();
+    let mut non_vk_attempts = 0;
+    let err: Result<(), String> = hw::start_core_with_gles_fallback(
+        || {
+            hw::reset();
+            non_vk_attempts += 1;
+            Err("missing BIOS".into())
+        },
+        |_: ()| Ok(()),
+    );
+    assert_eq!((err, non_vk_attempts), (Err("missing BIOS".into()), 1));
+}
+
+#[test]
+fn vulkan_always_uses_top_left_origin_and_isolates_failed_cores_and_high_ceilings() {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            hw::vulkan::clear_failed_start_for_test();
+            hw::vulkan::set_availability_override_for_test(None);
+            hw::reset();
+        }
+    }
+    let _lock = EGL_TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let _restore = Restore;
+    hw::vulkan::clear_failed_start_for_test();
+    hw::vulkan::set_availability_override_for_test(Some(true));
+
+    // 1. Dolphin leaves bottom_left_origin=true from its shared GLES/Vulkan setup; Vulkan must always use top-left (false).
+    hw::reset();
+    hw::core_loading("dolphin");
+    let mut vk_req = Request {
+        kind: hw::vulkan::CONTEXT_VULKAN, reset: None, framebuffer: None, proc_address: None,
+        depth: true, stencil: false, bottom_left: true, major: 1, minor: 1,
+        cache: false, destroy: None, debug: false,
+    };
+    assert_eq!(unsafe { hw::environment(14, (&mut vk_req as *mut Request).cast()) }, Some(true));
+    assert_eq!(hw::requested_bottom_left(), Some(false), "Vulkan must ignore bottom_left_origin=true");
+
+    // GLES still honors bottom_left_origin=true.
+    hw::reset();
+    hw::core_loading("dolphin");
+    let mut gles_req = Request { kind: 4, major: 3, minor: 0, bottom_left: true, ..vk_req };
+    assert_eq!(unsafe { hw::environment(14, (&mut gles_req as *mut Request).cast()) }, Some(true));
+    assert_eq!(hw::requested_bottom_left(), Some(true), "GLES must keep bottom_left_origin=true");
+
+    // 2. One core failing Vulkan in :player must not poison unrelated cores launched later in the same process.
+    hw::vulkan::clear_failed_start_for_test();
+    hw::vulkan::disable_after_failed_start_for("azahar");
+    for (core, expected) in [("azahar", 4), ("dolphin", hw::vulkan::CONTEXT_VULKAN), ("ppsspp", hw::vulkan::CONTEXT_VULKAN), ("swanstation", hw::vulkan::CONTEXT_VULKAN)] {
+        hw::reset();
+        hw::core_loading(core);
+        let mut pref = 0u32;
+        assert_eq!(unsafe { hw::environment(56, (&mut pref as *mut u32).cast()) }, Some(true));
+        assert_eq!(pref, expected, "core {core}: Vulkan availability must be isolated per core");
+    }
+
+    // 3. High-ceiling max geometry (Azahar 10x: base 800x960, max 4000x4800) clamps safely to <= 4096 while preserving Dolphin 2x (1280x1152).
+    assert_eq!(hw::initial_dimensions(800, 960, 4000, 4800), (4000, 4096));
+    assert_eq!(hw::initial_dimensions(640, 528, 1280, 1152), (1280, 1152));
+    assert_eq!(hw::initial_dimensions(320, 240, 1024, 512), (1024, 512));
+
+    // 4. Vulkan total pixel budget caps frame memory (<= 4096*4096 = 16_777_216 px) while permitting tall dual-screen stacks.
+    assert!(hw::vulkan::frame_within_budget(800, 4800), "tall dual-screen stack 800x4800 fits pixel budget");
+    assert!(hw::vulkan::frame_within_budget(4000, 4096), "clamped Azahar ceiling 4000x4096 fits pixel budget");
+    assert!(hw::vulkan::frame_within_budget(4096, 4096), "4096x4096 fits exact pixel budget");
+    assert!(hw::vulkan::frame_within_budget(8192, 2048), "wide 8192x2048 fits exact pixel budget");
+    assert!(!hw::vulkan::frame_within_budget(8192, 8192), "8192x8192 (512 MiB across 2 slots) must be rejected");
+    assert!(!hw::vulkan::frame_within_budget(4097, 4096), "just above 16_777_216 px budget must be rejected");
+    assert!(!hw::vulkan::frame_within_budget(8193, 1), "edge above 8192 must be rejected");
+    assert!(!hw::vulkan::frame_within_budget(0, 480), "zero edge must be rejected");
+    assert!(!hw::vulkan::frame_within_budget(800, 0), "zero height must be rejected");
 }
 
 #[allow(dead_code)]
@@ -559,4 +1018,16 @@ fn painted_sega_buttons_reach_every_console_button_shown_on_the_controls_card() 
             if system=="dreamcast" {assert!(!areas.iter().any(|(_,b)|[10,11].contains(b)),"Dreamcast L/R are analog-trigger bits, not L1/R1");}
         }
     }
+}
+
+#[test]
+fn sega32x_and_fds_touch_pads_expose_six_buttons_and_disk_side_controls() {
+    for (bit, label) in [(1u8, "A"), (0, "B"), (8, "C"), (10, "X"), (9, "Y"), (11, "Z")] {
+        assert!(cards::touch_bits("sega32x").contains(&bit), "sega32x missing touch {label}");
+        assert_eq!(cards::touch_label("sega32x", bit as usize), label);
+    }
+    assert!(cards::touch_bits("fds").contains(&10), "fds touch pad must include L1 (Side flip)");
+    assert!(cards::touch_bits("fds").contains(&11), "fds touch pad must include R1 (Disk switch)");
+    assert_eq!(cards::touch_label("fds", 10), "Side");
+    assert_eq!(cards::touch_label("fds", 11), "Disk");
 }

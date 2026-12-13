@@ -79,7 +79,10 @@ fn start(tmp: &Path, mode: &str, extra: &[(&str, &str)]) -> (String, PathBuf) {
     let line = stdout.lines().find(|l| l.starts_with("bench-j2me ")).unwrap_or_else(|| panic!("{stdout}")).to_string();
     // `J2ME_SHOTS=<folder>`: the half-way picture kept for a look (one per size and language asked for).
     if let (Some(keep), true) = (std::env::var_os("J2ME_SHOTS"), shot.is_file()) {
-        let tag = extra.iter().map(|(k, v)| format!("{}{v}", k.trim_start_matches("POCKETUI_"))).collect::<Vec<_>>().join("-");
+        let tag = extra.iter()
+            .filter(|(k, _)| matches!(*k, "POCKETUI_LANG" | "POCKETUI_SNAPSHOT_SIZE" | "POCKETUI_TEXT_SIZE"))
+            .map(|(k, v)| format!("{}{v}", k.trim_start_matches("POCKETUI_")))
+            .collect::<Vec<_>>().join("-");
         std::fs::create_dir_all(&keep).unwrap();
         std::fs::copy(&shot, Path::new(&keep).join(format!("j2me{}-{tag}.png", mode.replace(':', "-")))).unwrap();
     }
@@ -141,6 +144,19 @@ fn b_stops_the_java_load_and_leaves_nothing_behind() {
     let (line, _) = start(tmp, ":stop", &[]);
     assert!(line.contains("started=false") && line.contains("Java wasn't loaded"), "{line}");
     assert!(storage(tmp).is_empty(), "a stopped load leaves no half runtime ROCKNIX's script would take for a whole one");
+}
+
+#[test]
+fn java_progress_and_stop_over_search_return_to_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let tmp = dir.path();
+    handheld(tmp);
+    let words = tmp.join("words");
+    let (line, shot) = start(tmp, ":search-stop", &[("POCKETUI_LANG", "en"), ("POCKETUI_VISIBLE_TEXT", words.to_str().unwrap())]);
+    assert!(line.contains("started=false pending=false search=true") && line.contains("Java wasn't loaded"), "{line}");
+    let text = std::fs::read_to_string(words).unwrap();
+    assert!(text.contains("Loading Java") && text.contains("Stop") && text.contains("MB"), "{text}");
+    assert!(shot.is_file() && storage(tmp).is_empty());
 }
 
 /// A phone game's keys are not a console's (15.11.2026, the controls card went): its card says in one line which buttons

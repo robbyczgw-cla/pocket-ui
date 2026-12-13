@@ -160,6 +160,66 @@ pub enum Style {
     Woodgrain,
     /// The Console frame (`frames_v2.rs`): a look-alike of the console with its name, filling the screen.
     V2(crate::frames_v2::Design),
+    /// The upper lid of a dual-screen handheld (DS, GBA DS, 3DS) around a single split screen, with no centre hinge.
+    TopLid(TopLid),
+}
+
+/// Finish for a dual-screen top-lid frame (`Style::TopLid`), calibrated for dark OLED panels.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, Default)]
+pub enum TopLidFinish {
+    #[default]
+    Onyx,
+    Titanium,
+    Graphite,
+    Indigo,
+    Platinum,
+    Cobalt,
+    FlameRed,
+    Cosmo,
+}
+
+/// Console design for a dual-screen top-lid frame (`Style::TopLid`), drawn on the main display while a game splits
+/// across two displays.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum TopLid {
+    Ds(TopLidFinish),
+    GbaDs(TopLidFinish),
+    N3ds(TopLidFinish),
+}
+
+/// The top-lid frame style for `system` while a dual-screen split is active, respecting the chosen `mode` and
+/// Clamshell finish.
+pub fn top_lid_style(system: &str, mode: crate::video::FrameMode, clam: ClamFinish) -> Style {
+    use crate::video::FrameMode;
+    match system {
+        "gba" | "gbah" | "gbav" => {
+            let finish = match mode {
+                FrameMode::Clamshell => match clam {
+                    ClamFinish::Platinum => TopLidFinish::Platinum,
+                    ClamFinish::Cobalt => TopLidFinish::Cobalt,
+                    ClamFinish::FlameRed => TopLidFinish::FlameRed,
+                    ClamFinish::Graphite => TopLidFinish::Graphite,
+                },
+                FrameMode::Console | FrameMode::Wide => TopLidFinish::Indigo,
+                _ => TopLidFinish::Graphite,
+            };
+            Style::TopLid(TopLid::GbaDs(finish))
+        }
+        "3ds" | "n3ds" => {
+            let finish = match mode {
+                FrameMode::Console => TopLidFinish::Titanium,
+                _ => TopLidFinish::Cosmo,
+            };
+            Style::TopLid(TopLid::N3ds(finish))
+        }
+        _ => {
+            let finish = match mode {
+                FrameMode::Console => TopLidFinish::Titanium,
+                _ => TopLidFinish::Onyx,
+            };
+            Style::TopLid(TopLid::Ds(finish))
+        }
+    }
 }
 
 /// A finish of one of the frames: parsed from its setting's value, unknown values are the first.
@@ -312,6 +372,7 @@ fn reach(style: Style) -> f32 {
         Style::Woodgrain => 0.2,
         // Fills the screen; its own window decides where the picture goes (`frames_v2::console_rect`).
         Style::V2(_) => 1.0,
+        Style::TopLid(_) => 0.26,
     }
 }
 
@@ -398,6 +459,7 @@ pub fn generate(style: Style, view_w: u32, view_h: u32, game: Rect, px: f32) -> 
         Style::PortableTv => Some(crate::frames_tv::portable(view_w, view_h, game, px, b)),
         Style::Woodgrain => Some(crate::frames_tv::woodgrain(view_w, view_h, game, px, b)),
         Style::V2(_) => None,
+        Style::TopLid(lid) => Some(crate::frames_more::top_lid(lid, view_w, view_h, game, px, b)),
     }
 }
 
@@ -1606,6 +1668,74 @@ mod tests {
     /// everything a frame holds (pixels, hole, light, inlay) and how long it took. Not run by default:
     /// `cargo test --release --lib frame_fingerprints -- --ignored --nocapture` before and after a
     /// change to the frame code proves the pictures stayed the same pixel for pixel (FRAMES.md).
+    #[test]
+    fn top_lid_frames_render_ds_gba_ds_and_3ds_pillarboxes_without_covering_the_picture() {
+        let cases: &[(&str, Style, u32, u32, Rect, u32, bool)] = &[
+            ("ds-1080p-aspect-onyx", Style::TopLid(TopLid::Ds(TopLidFinish::Onyx)), 1920, 1080, Rect { x: 240, y: 0, w: 1440, h: 1080 }, 256, true),
+            ("ds-1080p-aspect-titanium", Style::TopLid(TopLid::Ds(TopLidFinish::Titanium)), 1920, 1080, Rect { x: 240, y: 0, w: 1440, h: 1080 }, 256, true),
+            ("ds-1080p-integer", Style::TopLid(TopLid::Ds(TopLidFinish::Onyx)), 1920, 1080, Rect { x: 320, y: 60, w: 1280, h: 960 }, 256, true),
+            ("ds-720p-aspect", Style::TopLid(TopLid::Ds(TopLidFinish::Onyx)), 1280, 720, Rect { x: 160, y: 0, w: 960, h: 720 }, 256, true),
+            ("ds-1600p-aspect", Style::TopLid(TopLid::Ds(TopLidFinish::Onyx)), 2560, 1600, Rect { x: 213, y: 0, w: 2134, h: 1600 }, 256, true),
+            ("gbads-1080p-graphite", Style::TopLid(TopLid::GbaDs(TopLidFinish::Graphite)), 1920, 1080, Rect { x: 150, y: 0, w: 1620, h: 1080 }, 480, true),
+            ("gbads-1080p-indigo", Style::TopLid(TopLid::GbaDs(TopLidFinish::Indigo)), 1920, 1080, Rect { x: 150, y: 0, w: 1620, h: 1080 }, 480, true),
+            ("gbads-1080p-cobalt", Style::TopLid(TopLid::GbaDs(TopLidFinish::Cobalt)), 1920, 1080, Rect { x: 150, y: 0, w: 1620, h: 1080 }, 480, true),
+            ("gbads-1080p-integer", Style::TopLid(TopLid::GbaDs(TopLidFinish::Platinum)), 1920, 1080, Rect { x: 240, y: 60, w: 1440, h: 960 }, 480, true),
+            ("3ds-1080p-aspect", Style::TopLid(TopLid::N3ds(TopLidFinish::Cosmo)), 1920, 1080, Rect { x: 60, y: 0, w: 1800, h: 1080 }, 400, true),
+            ("3ds-1080p-integer", Style::TopLid(TopLid::N3ds(TopLidFinish::Titanium)), 1920, 1080, Rect { x: 160, y: 60, w: 1600, h: 960 }, 400, true),
+            ("3ds-720p-aspect", Style::TopLid(TopLid::N3ds(TopLidFinish::Cosmo)), 1280, 720, Rect { x: 40, y: 0, w: 1200, h: 720 }, 400, false),
+        ];
+
+        for &(label, style, vw, vh, game, native_w, expect_led) in cases {
+            let b = generate(style, vw, vh, game, game.w as f32 / native_w as f32)
+                .unwrap_or_else(|| panic!("{label}: expected a TopLid bezel"));
+            assert_eq!((b.w, b.h, b.hole), (vw, vh, game), "{label}: native size and exact hole");
+            assert!(b.inlay.is_none(), "{label}: TopLid must never draw a stacked centre hinge");
+
+            // Zero pixels painted anywhere inside the active game rectangle.
+            for y in game.y..game.y + game.h {
+                for x in game.x..game.x + game.w {
+                    assert_eq!(alpha(&b, x, y), 0, "{label}: painted on game pixel ({x},{y})");
+                }
+            }
+
+            // Both left and right pillarboxes contain visible non-black opaque Top-Lid pixels.
+            let mid_y = game.y + game.h / 2;
+            let left_lit = (0..game.x).any(|x| {
+                let i = ((mid_y * vw + x) * 4) as usize;
+                b.rgba[i + 3] == 255 && (b.rgba[i] > 10 || b.rgba[i + 1] > 10 || b.rgba[i + 2] > 10)
+            });
+            let right_lit = (game.x + game.w..vw).any(|x| {
+                let i = ((mid_y * vw + x) * 4) as usize;
+                b.rgba[i + 3] == 255 && (b.rgba[i] > 10 || b.rgba[i + 1] > 10 || b.rgba[i + 2] > 10)
+            });
+            assert!(left_lit && right_lit, "{label}: both pillarboxes must show Top-Lid pixels");
+
+            // Outer OLED panel edge remains pure black/transparent where the picture leaves room.
+            assert_eq!(alpha(&b, 0, mid_y), 0, "{label}: left panel edge stays black");
+            assert_eq!(alpha(&b, vw - 1, mid_y), 0, "{label}: right panel edge stays black");
+
+            if expect_led {
+                let led = b.led.as_ref().unwrap_or_else(|| panic!("{label}: expected live power LED"));
+                let (lx, ly) = (led.spot.x as u32, led.spot.y as u32);
+                assert!(!in_rect(game, lx, ly), "{label}: LED landed inside game rect");
+                assert_eq!(alpha(&b, lx, ly), 255, "{label}: LED must sit on opaque lid");
+                assert!(led.rect.x + led.rect.w <= vw && led.rect.y + led.rect.h <= vh, "{label}: LED rect clipped");
+            }
+        }
+
+        // top_lid_style maps every Screen frame mode and GBA SP finish cleanly.
+        use crate::video::FrameMode;
+        assert_eq!(top_lid_style("nds", FrameMode::Auto, ClamFinish::Platinum), Style::TopLid(TopLid::Ds(TopLidFinish::Onyx)));
+        assert_eq!(top_lid_style("nds", FrameMode::Twin, ClamFinish::Platinum), Style::TopLid(TopLid::Ds(TopLidFinish::Onyx)));
+        assert_eq!(top_lid_style("nds", FrameMode::Console, ClamFinish::Platinum), Style::TopLid(TopLid::Ds(TopLidFinish::Titanium)));
+        assert_eq!(top_lid_style("gba", FrameMode::Auto, ClamFinish::Platinum), Style::TopLid(TopLid::GbaDs(TopLidFinish::Graphite)));
+        assert_eq!(top_lid_style("gba", FrameMode::Console, ClamFinish::Platinum), Style::TopLid(TopLid::GbaDs(TopLidFinish::Indigo)));
+        assert_eq!(top_lid_style("gba", FrameMode::Clamshell, ClamFinish::Cobalt), Style::TopLid(TopLid::GbaDs(TopLidFinish::Cobalt)));
+        assert_eq!(top_lid_style("gba", FrameMode::Clamshell, ClamFinish::FlameRed), Style::TopLid(TopLid::GbaDs(TopLidFinish::FlameRed)));
+        assert_eq!(top_lid_style("3ds", FrameMode::Auto, ClamFinish::Platinum), Style::TopLid(TopLid::N3ds(TopLidFinish::Cosmo)));
+        assert_eq!(top_lid_style("3ds", FrameMode::Console, ClamFinish::Platinum), Style::TopLid(TopLid::N3ds(TopLidFinish::Titanium)));
+    }
+
     #[test]
     #[ignore]
     fn frame_fingerprints() {

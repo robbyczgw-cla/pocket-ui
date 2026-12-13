@@ -15,20 +15,19 @@ include!("common/root.rs");
 /// Power-user rows live under System › Advanced (`ADVANCED`).
 const TREE: [(&str, &[&str]); 8] = [
     ("Connections", &["Wi-Fi", "Bluetooth", "Web companion", "Remote access (SSH)", "Tailscale", "Syncthing", "PC streaming"]),
-    ("Look", &["Layout", "Appearance", "Theme", "Style", "Text size", "Motion", "Game start animation", "Cozy extras", "Seasons"]),
+    ("Look", &["Layout", "Appearance", "Style", "Theme", "Text size", "Motion", "Game start animation", "Cozy extras", "Seasons"]),
     ("Screen & sound", &["Brightness", "Volume", "Night light", "Menu sounds", "Case sounds", "Mono audio"]),
-    ("Controls", &["Buttons", "Haptics", "Game rumble", "LEDs"]),
-    ("Playing", &["On start", "Continue where I quit", "Remind me where I was", "Screen frames", "RetroAchievements"]),
-    ("Games", &["Add games", "Box art & downloads", "Game check", "Import saves", "Emulators", "Systems on the shelf", "Curator", "Photos of big moments", "Screenshots"]),
+    ("Controls", &["Buttons", "Controller setup", "Test buttons", "Haptics", "Game rumble", "LEDs"]),
+    ("Playing", &["Emulators", "On start", "Continue where I quit", "Remind me where I was", "Screen frames", "Photos of big moments", "RetroAchievements"]),
+    ("Games", &["Shelf space", "RomM", "Add games", "Box art & downloads", "Game check", "Import saves", "Systems on the shelf", "Curator", "Screenshots"]),
     ("System", &["Updates", "Language", "Sleep & power", "Battery", "Time", "Storage", "Pocket Sync", "Backup & reset", "Kids mode", "Advanced"]),
     ("Help & tools", &["Shortcuts", "Manual", "Tour", "How you like to play", "First-start setup", "Report a problem", "About"]),
 ];
 
 /// Rows under Settings › System › Advanced on the mock desktop profile (Linux, no H700-only Cartridge mode, no Android-only rows).
-const ADVANCED: [&str; 11] = [
-    "Screen colour", "Controller setup", "Test buttons", "Console boot screen",
-    "Over the game", "Zoom in the pause menu", "Performance & fan", "Shelf space",
-    "From EmulationStation", "RomM", "Tools",
+const ADVANCED: [&str; 7] = [
+    "Screen colour", "Console boot screen", "Over the game", "Zoom in the pause menu",
+    "Performance & fan", "From EmulationStation", "Tools",
 ];
 
 struct Stub(std::process::Child, PathBuf);
@@ -70,7 +69,7 @@ fn spanish(en: &str) -> String {
 }
 
 /// The rows of Settings → Look → Cozy extras and System → Sleep & power, in their order.
-const COZY: [&str; 23] = ["TV on the cabinet", "TV plays the game", "Stickers on cases", "Printed discs", "Playful cases", "Sealed new games", "Old-TV switch-on", "Old-TV switch-off", "Handheld switch-on", "Power lights", "Light by time of day", "Evening TV glow", "Decorations", "Trophies", "Progress from saves", "Game connections", "Rediscover", "Lived-in shelf", "GBA console", "Mega Drive / Genesis", "SNES / Super Famicom", "NES / Famicom", "PC Engine / TurboGrafx-16"];
+const COZY: [&str; 26] = ["TV on the cabinet", "TV plays the game", "Stickers on cases", "Printed discs", "Playful cases", "Sealed new games", "Old-TV switch-on", "Old-TV switch-off", "Handheld switch-on", "Power lights", "Light by time of day", "Evening TV glow", "Decorations", "Trophies", "Progress from saves", "Game connections", "Rediscover", "Desk charge mode", "Lived-in shelf", "GBA console", "Mega Drive / Genesis", "SNES / Super Famicom", "NES / Famicom", "PC Engine / TurboGrafx-16", "Played games on TV", "Companion"];
 /// The GBA console's row on Cozy extras (the console names follow it).
 fn gba_row() -> usize {
     COZY.iter().position(|r| *r == "GBA console").unwrap()
@@ -375,7 +374,8 @@ fn the_line_under_continue_where_i_quit_says_what_off_does() {
         std::fs::write(data.join("settings.json"), format!(r#"{{"onboarded": true, "forget_where_quit": {forget}}}"#)).unwrap();
         let visible = tmp.join(format!("{forget}.txt"));
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
-        cmd.args(["--snapshot", "settings:4:1", tmp.join(format!("{forget}.png")).to_str().unwrap()])
+        let quit_row = TREE[4].1.iter().position(|r| *r == "Continue where I quit").unwrap();
+        cmd.args(["--snapshot", &format!("settings:4:{quit_row}"), tmp.join(format!("{forget}.png")).to_str().unwrap()])
             .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
             .env("POCKETUI_LANG", "en")
             .env("POCKETUI_VISIBLE_TEXT", &visible)
@@ -512,4 +512,87 @@ fn the_console_name_rows_are_reached_with_the_dpad_and_their_choice_is_kept() {
     }
     drop(stub);
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Easy mode (`theme: "big"`) has no L2/R2 letter jump and no console page on Home: its rendered Shortcuts page must omit
+/// L2 / R2 and any letter-jump wording while normal Shelf keeps them, with zero clipping or overlap in English and German.
+#[test]
+fn easy_mode_shortcuts_omits_letter_jumps_and_shelf_keeps_them() {
+    let dir = tempfile::Builder::new().prefix("pocketui-shortcuts-easy-").tempdir().unwrap();
+    let tmp = dir.path().to_path_buf();
+    std::fs::write(tmp.join("none.cfg"), "<systemList></systemList>").unwrap();
+    let stub = wayland(&tmp);
+    for (lang, size, text) in [("en", "1280x720", "normal"), ("de", "1280x720", "normal"), ("de", "640x480", "large")] {
+        let shelf = shot_with(&tmp, &stub, "settings:shortcuts", lang, size, text, false, r#"{"onboarded": true, "theme": "shelf"}"#, "-shelf");
+        let easy = shot_with(&tmp, &stub, "settings:shortcuts", lang, size, text, false, r#"{"onboarded": true, "theme": "big"}"#, "-easy");
+        assert!(shelf.faults.is_empty(), "{lang} {size} {text} shelf faults: {:?}", shelf.faults);
+        assert!(easy.faults.is_empty(), "{lang} {size} {text} easy faults: {:?}", easy.faults);
+        let shelf_flat = shelf.visible.join("\n");
+        let easy_flat = easy.visible.join("\n");
+        // Shelf keeps L2 / R2 letter jumps; Easy omits them completely.
+        assert!(shelf.visible.iter().any(|v| v == "L2 / R2"), "{lang} {size} {text}: shelf must show L2 / R2: {:?}", shelf.visible);
+        assert!(!easy.visible.iter().any(|v| v == "L2 / R2"), "{lang} {size} {text}: Easy must omit L2 / R2: {:?}", easy.visible);
+        let forbidden = if lang == "de" { "Anfangsbuchstaben" } else { "starting letter" };
+        assert!(shelf_flat.contains(forbidden), "{lang} {size} {text}: shelf names letter jump: {shelf_flat}");
+        assert!(!easy_flat.contains(forbidden), "{lang} {size} {text}: Easy must not mention letter jump: {easy_flat}");
+        let console_page = if lang == "de" { "Konsolenseite" } else { "console's page" };
+        assert!(!easy_flat.contains(console_page), "{lang} {size} {text}: Easy must not mention console page on Home: {easy_flat}");
+        // START hint tells players that Settings -> X opens Shortcuts.
+        assert!(easy.visible.iter().any(|v| v == "START"), "{lang} {size} {text}: START row missing: {:?}", easy.visible);
+        assert!(shelf.visible.iter().any(|v| v == "START"), "{lang} {size} {text}: START row missing: {:?}", shelf.visible);
+    }
+    drop(stub);
+}
+
+/// Settings › Controls, Games, System and Advanced on Android: Shelf space and RomM lead Games, Hidden games is exposed
+/// directly in Games (not hidden under System › Storage), Advanced drops the moved rows, and X › Shortcuts is painted.
+#[test]
+fn android_settings_exposes_hidden_games_in_games_and_keeps_x_shortcuts_hint() {
+    let dir = tempfile::Builder::new().prefix("pocketui-android-ia-").tempdir().unwrap();
+    let tmp = dir.path().to_path_buf();
+    std::fs::write(tmp.join("none.cfg"), "<systemList></systemList>").unwrap();
+    let stub = wayland(&tmp);
+    let paint_android = |state: &str| -> Shot {
+        let name = format!("android-{}", state.replace(':', "_"));
+        let data = tmp.join(&name);
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("settings.json"), r#"{"onboarded": true}"#).unwrap();
+        let (visible, boxes) = (tmp.join(format!("{name}.txt")), tmp.join(format!("{name}.tsv")));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+        cmd.args(["--snapshot", state, tmp.join(format!("{name}.png")).to_str().unwrap()])
+            .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+            .env("POCKETUI_ANDROID_PROFILE", "1")
+            .env("POCKETUI_LANG", "en")
+            .env("POCKETUI_TEXT_SIZE", "normal")
+            .env("POCKETUI_SNAPSHOT_SIZE", "1280x720")
+            .env("POCKETUI_VISIBLE_TEXT", &visible)
+            .env("POCKETUI_TEXT_BOXES", &boxes)
+            .env("POCKETUI_DATA", &data)
+            .env("POCKETUI_ES_SYSTEMS", tmp.join("none.cfg"));
+        if let Some(s) = &stub {
+            cmd.env("WAYLAND_DISPLAY", &s.1);
+        }
+        let out = cmd.output().expect("run pocket-ui");
+        assert!(out.status.success(), "{state}: {}", String::from_utf8_lossy(&out.stderr));
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+        Shot {
+            visible: read(&visible).lines().map(str::to_string).collect(),
+            faults: read(&boxes).lines().filter(|l| l.starts_with('E') || l.starts_with('O')).map(str::to_string).collect(),
+        }
+    };
+    let games_top = paint_android("settings:5:0");
+    let games_mid = paint_android("settings:5:6");
+    let system = paint_android("settings:6:0");
+    let adv = paint_android("settings:advanced:0");
+    for (label, s) in [("games:0", &games_top), ("games:6", &games_mid), ("system", &system), ("advanced", &adv)] {
+        assert!(s.faults.is_empty(), "{label}: {:?}", s.faults);
+        assert!(s.visible.iter().any(|v| v == "X") && s.visible.iter().any(|v| v == "Shortcuts"), "{label}: X Shortcuts hint missing: {:?}", s.visible);
+    }
+    assert!(games_top.visible.iter().any(|v| v == "Shelf space") && games_top.visible.iter().any(|v| v == "RomM"), "Games leads with Shelf space & RomM: {:?}", games_top.visible);
+    assert!(games_mid.visible.iter().any(|v| v == "Hidden games"), "Android exposes Hidden games in Games: {:?}", games_mid.visible);
+    assert!(!system.visible.iter().any(|v| v == "Storage"), "Android hides Linux SD-card Storage in System: {:?}", system.visible);
+    for moved in ["Controller setup", "Test buttons", "Shelf space", "RomM"] {
+        assert!(!adv.visible.iter().any(|v| v == moved), "{moved} must no longer sit in Android Advanced: {:?}", adv.visible);
+    }
+    drop(stub);
 }

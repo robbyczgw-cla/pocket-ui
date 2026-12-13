@@ -9,7 +9,7 @@ public final class GameDirectTest {
         java.nio.ByteBuffer.wrap(bytes).putInt(8,length).putInt(12,version);return bytes;
     }
     public static void main(String[] args){
-        String[][] cartridges={{"mgba","Game.gba"},{"gambatte","Game.gbc"},{"nestopia","Game.nes"},{"bsnes","Game.sfc"},{"gearsystem","Game.sms"},{"clownmdemu","Game.bin"},{"mednafen_wswan","Game.wsc"},{"stella","Game.a26"},{"mednafen_pce_fast","Game.pce"},{"mednafen_ngp","Game.ngp"},{"handy","Game.lnx"},{"melondsds","Game.nds"},{"mupen64plus_next","Game.z64"},{"ppsspp","Game.ISO"},{"pcsx_rearmed","Game.pbp"}};
+        String[][] cartridges={{"mgba","Game.gba"},{"gambatte","Game.gbc"},{"nestopia","Game.nes"},{"nestopia","Game.fds"},{"bsnes","Game.sfc"},{"gearsystem","Game.sms"},{"clownmdemu","Game.bin"},{"picodrive","Game.32x"},{"mednafen_wswan","Game.wsc"},{"stella","Game.a26"},{"mednafen_pce_fast","Game.pce"},{"mednafen_ngp","Game.ngp"},{"handy","Game.lnx"},{"melondsds","Game.nds"},{"mupen64plus_next","Game.z64"},{"ppsspp","Game.ISO"},{"pcsx_rearmed","Game.pbp"}};
         for(String[] game:cartridges)require(GameDirect.policy(game[0],game[1],false)==null,"unnecessary copy: "+game[0]+" "+game[1]);
         for(String suffix:new String[]{"cue","M3U","ccd","mds","gdi"})require(GameDirect.policy("pcsx_rearmed","Game."+suffix,false)!=null,"sibling-dependent format has no safe path plan: "+suffix);
         require(GameDirect.policy("ppsspp","Standalone.chd",false)==null,"standalone CHD must get a descriptor attempt");

@@ -487,3 +487,118 @@ fn the_shortcuts_rows_keep_one_rhythm() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// The first minute on a new handheld, in every language: the welcome, Your games on a card with no games (a handheld with
+/// Wi-Fi, one with a second slot, one without Wi-Fi, and Android's handheld view), Your 4 buttons and Home's empty shelf.
+/// Each page speaks the player's language (no line the English page shows appears word for word in another language,
+/// besides the language names themselves), reads without a dash or a placeholder path ("<system>"), and nothing is cut
+/// or overlapping, at 640x480 and on the 720x720 square, in Normal and Large text.
+#[test]
+fn the_first_minute_speaks_the_players_language_plainly() {
+    let card = Card::new();
+    // A card with no games at all: an empty system list and nothing in the roms folders.
+    let empty = Card::new();
+    std::fs::write(empty.dir.path().join("es_systems.cfg"), "<?xml version=\"1.0\"?>\n<systemList>\n</systemList>\n").unwrap();
+    // (card, state, Android's handheld view)
+    let states: [(&Card, &str, bool); 9] = [
+        (&card, "setup:first:device=rg35xx-plus", false),
+        (&empty, "setup:first-games:device=rg35xx-plus", false),
+        (&empty, "setup:first-games:device=rg35xx-sp", false),
+        (&empty, "setup:first-games:device=rg28xx", false),
+        (&empty, "setup:first-games", true),
+        (&card, "setup:first-buttons:device=rg35xx-plus", false),
+        (&card, "setup:first-buttons", true),
+        (&card, "starter-home:device=rg35xx-plus", false),
+        (&card, "starter-home", true),
+    ];
+    let render = |c: &Card, state: &str, android: bool, lang: &str, size: &str, text: &str| -> (String, String) {
+        let tmp = c.dir.path();
+        let i = SHOTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (png, words, boxes) = (tmp.join(format!("m{i}.png")), tmp.join(format!("m{i}.words")), tmp.join(format!("m{i}.boxes")));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+        if tmp.join("wl").exists() {
+            cmd.env("WAYLAND_DISPLAY", tmp.join("wl"));
+        }
+        if android {
+            cmd.env("POCKETUI_ANDROID_PROFILE", "1");
+        }
+        let out = cmd
+            .args(["--snapshot", state, png.to_str().unwrap()])
+            .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+            .env("POCKETUI_LANG", lang).env("POCKETUI_TEXT_SIZE", text).env("POCKETUI_SNAPSHOT_SIZE", size)
+            .env("POCKETUI_FONTS_DIR", format!("{ROOT}/assets/fonts"))
+            .env("POCKETUI_VISIBLE_TEXT", &words).env("POCKETUI_TEXT_BOXES", &boxes)
+            .env("POCKETUI_DATA", tmp.join("data"))
+            .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
+            .output()
+            .unwrap();
+        assert!(out.status.success() && png.exists(), "{state}: {}", String::from_utf8_lossy(&out.stderr));
+        let shown = (std::fs::read_to_string(&words).unwrap_or_default(), std::fs::read_to_string(&boxes).unwrap_or_default());
+        for f in [png, words, boxes] {
+            let _ = std::fs::remove_file(f);
+        }
+        shown
+    };
+    let mut jobs = Vec::new();
+    for (si, _) in states.iter().enumerate() {
+        for size in ["640x480", "720x720"] {
+            for text in ["normal", "large"] {
+                for lang in all_langs() {
+                    jobs.push((si, size, text, lang));
+                }
+            }
+        }
+    }
+    // English first: the lines each page shows there are what no other language may show.
+    jobs.sort_by_key(|(_, _, _, lang)| lang != "en");
+    let english: std::sync::Mutex<std::collections::HashMap<(usize, &str, &str), Vec<String>>> = Default::default();
+    let (en_jobs, other_jobs): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|(_, _, _, lang)| lang == "en");
+    let names: Vec<&str> = ["English", "Deutsch", "Español", "Português (Brasil)", "Français", "Italiano", "한국어", "简体中文", "Tiếng Việt", "日本語"].to_vec();
+    let failed = std::sync::Mutex::new(Vec::<String>::new());
+    let placeholder = |l: &str| l.split('<').skip(1).any(|rest| rest.split_once('>').is_some_and(|(inner, _)| !inner.is_empty() && inner.chars().all(|c| c.is_alphanumeric() || c == '_')));
+    for (pass, jobs) in [en_jobs, other_jobs].into_iter().enumerate() {
+        let jobs = std::sync::Mutex::new(jobs);
+        std::thread::scope(|s| {
+            for _ in 0..std::thread::available_parallelism().map_or(4, |n| n.get().min(6)) {
+                s.spawn(|| loop {
+                    let Some((si, size, text, lang)) = jobs.lock().unwrap().pop() else { break };
+                    let (c, state, android) = states[si];
+                    let (words, faults) = render(c, state, android, &lang, size, text);
+                    let name = format!("{state}{} {lang} {size} {text}", if android { " (Android)" } else { "" });
+                    let lines: Vec<String> = words.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+                    let mut bad = Vec::new();
+                    if lines.is_empty() {
+                        bad.push("nothing painted".to_string());
+                    }
+                    if !faults.trim().is_empty() {
+                        bad.push(format!("text cut or overlapping: {}", faults.trim()));
+                    }
+                    for l in &lines {
+                        if l.contains('—') || l.contains('–') {
+                            bad.push(format!("a dash in '{l}'"));
+                        }
+                        if placeholder(l) {
+                            bad.push(format!("a placeholder in '{l}'"));
+                        }
+                    }
+                    if pass == 0 {
+                        english.lock().unwrap().insert((si, size, text), lines);
+                    } else if let Some(en) = english.lock().unwrap().get(&(si, size, text)) {
+                        // A sentence or a heading, not a key, a number or a name every language writes the same.
+                        for l in lines.iter().filter(|l| l.chars().filter(|c| c.is_alphabetic()).count() >= 12 && l.contains(' ') && !names.contains(&l.as_str())) {
+                            if en.contains(l) {
+                                bad.push(format!("English line '{l}'"));
+                            }
+                        }
+                    }
+                    if !bad.is_empty() {
+                        failed.lock().unwrap().push(format!("{name}: {}", bad.join("; ")));
+                    }
+                });
+            }
+        });
+    }
+    let mut failed = failed.into_inner().unwrap();
+    failed.sort();
+    assert!(failed.is_empty(), "{} first-minute page(s) read wrong:\n{}", failed.len(), failed.join("\n"));
+}

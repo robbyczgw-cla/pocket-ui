@@ -216,6 +216,8 @@ fast math
 delayed sync
 shadow ram
 VMU A1
+Libretro
+Top
 wild arms xf
 Odin 2 Mini 04.11.2026: after Load, every Quit hung (2/2). PPSSPP's emulation thread waits in a framebuffer read-back for the main thread, which waits in retro_serialize_size for that thread to pause. Without read-backs they never meet.
 crisis core
@@ -1622,6 +1624,9 @@ glSamplerParameteri
 glBindSampler
 glDeleteSamplers
 Cannot allocate a GLES game texture
+GLES 3.2 (isolated EGL context)
+GLES 3.1 (isolated EGL context)
+GLES 3.0 (isolated EGL context)
 
 # src/platform/android_audio.rs: the game stream's numbers in the player's log line; a bridge method's name.
 out_ms={s} aaudio_xruns={s} burst={s} buffer={s} callback_underruns={s} handoff_ms={s} reported_out_ms={s} timestamp_fallback={s}
@@ -2781,3 +2786,114 @@ Cannot resize GLES core framebuffer ({s})
 Incomplete resized core framebuffer ({s})
 GLES core framebuffer is invalid after failed resize
 {s}; rollback to {s}x{s} failed: {s}
+
+# src/platform/android_vulkan.rs, src/platform/android_hw_render.rs: Vulkan/EGL entry points and renderer log diagnostics
+{s}; OpenGL ES start: {s}
+GLES 3 (isolated EGL context)
+eglGetNativeClientBufferANDROID
+eglCreateImageKHR
+eglDestroyImageKHR
+glEGLImageTargetTexture2DOES
+a frame fence never signalled
+vkWaitForFences returned {s}
+vkQueueSubmit returned VK_ERROR_DEVICE_LOST
+vkDeviceWaitIdle ({s}) returned VK_ERROR_DEVICE_LOST
+vkCreateInstance missing
+vkEnumerateInstanceExtensionProperties
+vkEnumerateInstanceVersion
+vkCreateInstance failed ({s})
+vkDestroyInstance missing
+vkDestroySurfaceKHR
+vkCreateHeadlessSurfaceEXT
+vkCreateAndroidSurfaceKHR
+vkEnumeratePhysicalDevices missing
+vkGetPhysicalDeviceProperties missing
+vkGetPhysicalDeviceMemoryProperties
+vkGetPhysicalDeviceMemoryProperties missing
+vkGetPhysicalDeviceQueueFamilyProperties missing
+vkEnumerateDeviceExtensionProperties
+vkEnumerateDeviceExtensionProperties missing
+vkCreateDevice
+vkCreateDevice missing
+vkGetDeviceProcAddr
+vkGetDeviceProcAddr missing
+Failed to enumerate Vulkan physical devices
+No Vulkan GPU with a graphics queue
+vkCreateDevice failed ({s})
+vkGetDeviceQueue
+vkDestroyDevice
+vkGetDeviceQueue missing
+vkDeviceWaitIdle
+vkCreateCommandPool
+vkDestroyCommandPool
+vkAllocateCommandBuffers
+vkResetCommandBuffer
+vkBeginCommandBuffer
+vkEndCommandBuffer
+vkCreateFence
+vkDestroyFence
+vkWaitForFences
+vkResetFences
+vkQueueSubmit
+vkCreateImage
+vkDestroyImage
+vkGetImageMemoryRequirements
+vkAllocateMemory
+vkFreeMemory
+vkBindImageMemory
+vkCreateBuffer
+vkDestroyBuffer
+vkGetBufferMemoryRequirements
+vkBindBufferMemory
+vkMapMemory
+vkUnmapMemory
+vkInvalidateMappedMemoryRanges
+vkCmdPipelineBarrier
+vkCmdCopyImage
+vkCmdBlitImage
+vkCmdCopyImageToBuffer
+vkGetAndroidHardwareBufferPropertiesANDROID
+Vulkan (AHardwareBuffer zero-copy)
+Vulkan (CPU staging fallback)
+vkCreateInstance
+vkDestroyInstance
+vkEnumeratePhysicalDevices
+vkGetPhysicalDeviceProperties
+vkGetPhysicalDeviceQueueFamilyProperties
+
+# src/multidisc.rs: sample game titles for --snapshot multidisc (painted via keep_as_is)
+Final Fantasy VII (USA)
+Metal Gear Solid
+Metal Gear Solid (USA)
+Panzer Dragoon Saga
+Panzer Dragoon Saga (USA)
+Tales of Symphonia
+Tales of Symphonia (USA)
+Tales of Symphonia (USA) (Disc 1).rvz
+Tales of Symphonia (USA) (Disc 2).rvz
+Parasite Eve
+Grandia
+
+# src/platform/android_hw_render.rs: internal Vulkan/GLES framebuffer budget errors
+Core Vulkan framebuffer exceeds pixel budget ({s}x{s}, max edge {s}, max pixels {s})
+Core GLES framebuffer exceeds {s} pixels ({s}x{s})
+# src/desk_dock.rs: deterministic preview snapshot strings
+~18 min
+SNES · 18 h 40 m
+# src/display_out.rs: sway commands, CEA modelines and the log line's mode list (never shown)
+74.25 1280 1390 1430 1650 720 725 730 750 +hsync +vsync
+148.5 1920 2008 2052 2200 1080 1084 1089 1125 +hsync +vsync
+output {s} modeline {s}
+output {s} mode --custom {s}
+no modes
+(no 16:9 mode: its EDID was not read)
+Bluetooth adapter is not powered yet
+NEC - PC-FX
+Amstrad - CPC
+Nintendo - Satellaview
+Nintendo - Sufami Turbo
+Microsoft - Xbox 360
+Sega - Naomi
+Sega - Naomi 2
+changed {s}\n{s}
+refused {s}\n{s}

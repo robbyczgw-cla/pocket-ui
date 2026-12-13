@@ -58,19 +58,20 @@ pub struct Game {
     pub parts: Vec<Part>,
 }
 
-/// A file a game's sheet names: its document, and where it goes beside the sheet's copy (the name as the sheet writes it,
-/// from the sheet's folder, `/` between folders). A name that leaves that folder starts with `../`: the start refuses it.
+/// A file a game's sheet names: its document, and where it goes in the sheet's copy (the name as the sheet writes it, from
+/// the copy's folder, `/` between folders). A sheet naming files beside its own folder comes first itself, with its folder
+/// (`parts_of`); no name leaves the copy's folder.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     pub uri: String,
     pub name: String,
 }
 
-/// Large disc systems exempt from the 512 MiB cartridge cap: their loaders stream the game's path. Other systems
+/// Large disc and archive systems exempt from the 512 MiB cartridge cap: their loaders stream the game's path. Other systems
 /// retain `document_check::MAX_IN_MEMORY` as a product cap, even when their core also sets `need_fullpath`.
 /// `GameCopy.PLAYED_FROM_FILE` names these cores: change them together.
 pub fn plays_from_its_file(system: &str) -> bool {
-    matches!(system, "psp" | "psx" | "saturn" | "dreamcast")
+    matches!(system, "psp" | "psx" | "saturn" | "dreamcast" | "pcenginecd" | "pc" | "gamecube" | "wii" | "3ds")
 }
 
 /// The size of a PlayStation BIOS file.
@@ -92,7 +93,7 @@ pub fn has_ps1_bios(folder: &Path) -> bool {
         entries.flatten().any(|e| is_ps1_bios_name(&e.file_name().to_string_lossy()) && e.metadata().is_ok_and(|m| m.is_file() && m.len() == PS1_BIOS_BYTES as u64))
     })
 }
-/// Missing-BIOS guidance before a start. Saturn requires one; PS1 and Dreamcast can use their built-in replacements.
+/// Missing-BIOS guidance before a start. Saturn, PC Engine CD and Famicom Disk System require one; PS1 and Dreamcast can use their built-in replacements.
 /// The copy worker checks real lengths and readability again, before the core starts.
 pub fn bios_hint(system: &str, among_folders: &[Part], kept: &Path) -> Option<&'static str> {
     let found = among_folders.iter().any(|p| bios_file(&p.name).is_some_and(|b| b.0 == system && (system != "dreamcast" || b.1 == "dc/dc_boot.bin")));
@@ -100,6 +101,10 @@ pub fn bios_hint(system: &str, among_folders: &[Part], kept: &Path) -> Option<&'
         "psx" => has_ps1_bios(kept),
         "saturn" => ["saturn_bios.bin", "sega_101.bin", "mpr-17933.bin"].iter().any(|n| kept.join(n).metadata().is_ok_and(|m| m.is_file() && m.len() == PS1_BIOS_BYTES as u64)),
         "dreamcast" => kept.join("dc/dc_boot.bin").metadata().is_ok_and(|m| m.is_file() && m.len() == 2 << 20),
+        "pcenginecd" => [("syscard3.pce", 256 << 10), ("syscard2.pce", 256 << 10), ("syscard1.pce", 256 << 10), ("gexpress.pce", 32 << 10)]
+            .iter()
+            .any(|(n, sz)| kept.join(n).metadata().is_ok_and(|m| m.is_file() && m.len() == *sz as u64)),
+        "fds" => kept.join("disksys.rom").metadata().is_ok_and(|m| m.is_file() && m.len() == 8 << 10),
         _ => return None,
     };
     if found || kept { return None; }
@@ -107,6 +112,8 @@ pub fn bios_hint(system: &str, among_folders: &[Part], kept: &Path) -> Option<&'
         "psx" => Some(PS1_BIOS_MISSING),
         "saturn" => Some(SATURN_BIOS_MISSING),
         "dreamcast" => Some(DREAMCAST_BIOS_MISSING),
+        "pcenginecd" => Some(PCECD_BIOS_MISSING),
+        "fds" => Some(FDS_BIOS_MISSING),
         _ => None,
     }
 }
@@ -140,10 +147,11 @@ pub fn bios_file(name: &str) -> Option<(&'static str, String, i64)> {
         "gbc_bios.bin" => ("gbc", leaf.to_string(), 2304),
         "gba_bios.bin" => ("gba", leaf.to_string(), 16384),
         "bios_cd_e.bin" | "bios_cd_u.bin" | "bios_cd_j.bin" => ("segacd", format!("bios_CD_{}.bin", leaf[8..9].to_ascii_uppercase()), 128 << 10),
-        // PC Engine CD's System Cards: Android's player plays the CD games from the PC Engine's folder (Beetle PCE Fast,
-        // `android/cores.lock.json`), so they belong to `pcengine`. `BiosFiles.java` takes the same names and sizes.
-        "syscard3.pce" | "syscard2.pce" | "syscard1.pce" => ("pcengine", leaf.to_string(), 256 << 10),
-        "gexpress.pce" => ("pcengine", leaf.to_string(), 32 << 10),
+        // PC Engine CD's System Cards (Beetle PCE Fast, `android/cores.lock.json`) and FDS BIOS (Nestopia).
+        // `BiosFiles.java` takes the same names and sizes.
+        "syscard3.pce" | "syscard2.pce" | "syscard1.pce" => ("pcenginecd", leaf.to_string(), 256 << 10),
+        "gexpress.pce" => ("pcenginecd", leaf.to_string(), 32 << 10),
+        "disksys.rom" => ("fds", leaf.to_string(), 8 << 10),
         _ if is_ps1_bios_name(&name) => ("psx", name, PS1_BIOS_BYTES),
         _ => return None,
     };
@@ -151,6 +159,8 @@ pub fn bios_file(name: &str) -> Option<(&'static str, String, i64)> {
 }
 pub const SATURN_BIOS_MISSING: &str = "Saturn needs a BIOS. Put saturn_bios.bin, sega_101.bin or mpr-17933.bin in a selected folder, then run Game check.";
 pub const DREAMCAST_BIOS_MISSING: &str = "No Dreamcast BIOS. Flycast uses its built-in replacement. For better compatibility, add dc_boot.bin and dc_flash.bin to a selected bios folder.";
+pub const PCECD_BIOS_MISSING: &str = "PC Engine CD needs a BIOS. Put syscard3.pce in a selected folder, then run Game check.";
+pub const FDS_BIOS_MISSING: &str = "Famicom Disk System needs a BIOS. Put disksys.rom in a selected folder, then run Game check.";
 /// All supported BIOS files among the granted folders. Metadata of an unknown size is checked again while copying.
 pub fn player_bios(documents: &[Document]) -> Vec<Part> {
     let mut out: Vec<Part> = Vec::new();
@@ -175,16 +185,19 @@ fn known(id: &str) -> Option<(&'static str, &'static str, &'static str, u32)> {
         "gbc" | "gameboycolor" => ("gbc", "Game Boy Color", "retroarch:gambatte", 0x80a878),
         "gba" | "gameboyadvance" => ("gba", "Game Boy Advance", "retroarch:mgba", 0xa49bc7),
         "nes" | "famicom" => ("nes", "Nintendo Entertainment System", "retroarch:nestopia", 0xc97468),
+        "fds" => ("fds", "Famicom Disk System", "retroarch:nestopia", 0xc97468),
         "sfc" | "smc" | "snes" | "snesna" => ("snes", "Super Nintendo", "retroarch:bsnes", 0xb8a6cc),
         "sms" | "mastersystem" => ("mastersystem", "Master System", "retroarch:gearsystem", 0x7ca9c1),
         "gg" | "gamegear" => ("gamegear", "Game Gear", "retroarch:gearsystem", 0x7ca9c1),
         "md" | "gen" | "genesis" | "megadrive" => ("megadrive", "Mega Drive", "retroarch:clownmdemu", 0x6999bf),
+        "sega32x" | "32x" => ("sega32x", "Sega 32X", "retroarch:picodrive", 0x6999bf),
         "z64" | "n64" | "v64" => ("n64", "Nintendo 64", "retroarch:mupen64plus_next", 0xa49bc7),
         "nds" => ("nds", "Nintendo DS", "nds", 0xa49bc7),
         "ps2" => ("ps2", "PlayStation 2", "ps2", 0x6999bf),
         "psp" | "cso" | "pbp" => ("psp", "PlayStation Portable", "psp", 0x6999bf),
         "psx" | "ps1" => ("psx", "PlayStation", "psx", 0x6999bf),
-        "rvz" | "gcm" | "wii" | "gc" | "gamecube" => ("gamecube", "GameCube / Wii", "dolphin", 0xa49bc7),
+        "wii" | "wbfs" | "wad" => ("wii", "Wii", "dolphin", 0xa49bc7),
+        "rvz" | "gcm" | "gcz" | "ciso" | "gc" | "gamecube" => ("gamecube", "GameCube", "dolphin", 0xa49bc7),
         "3ds" | "n3ds" | "cci" | "cxi" | "3dsx" => ("3ds", "Nintendo 3DS", "3ds", 0xa49bc7),
         // No file type of its own: an Xbox disc is an `.iso` (or `.xiso.iso`) in a folder named for it.
         "xbox" => ("xbox", "Xbox", "xbox", 0x80a878),
@@ -196,6 +209,7 @@ fn known(id: &str) -> Option<(&'static str, &'static str, &'static str, u32)> {
         "dreamcast" | "cdi" => ("dreamcast", "Dreamcast", "retroarch:flycast", 0xb8a6cc),
         "segacd" | "megacd" => ("segacd", "Mega CD", "retroarch:clownmdemu", 0x6999bf),
         "pcengine" | "pce" => ("pcengine", "PC Engine", "retroarch:mednafen_pce_fast", 0xc97468),
+        "pcenginecd" | "pcecd" | "tg16cd" | "tg-cd" => ("pcenginecd", "PC Engine CD", "retroarch:mednafen_pce_fast", 0xc97468),
         "ws" | "wsc" | "wswan" | "wonderswan" => ("wonderswan", "WonderSwan", "retroarch:mednafen_wswan", 0xa49bc7),
         "wonderswancolor" | "wswanc" => ("wonderswancolor", "WonderSwan Color", "retroarch:mednafen_wswan", 0xa49bc7),
         "ngp" | "neogeopocket" => ("ngp", "Neo Geo Pocket", "retroarch:mednafen_ngp", 0x80a878),
@@ -203,6 +217,8 @@ fn known(id: &str) -> Option<(&'static str, &'static str, &'static str, u32)> {
         "lnx" | "lynx" | "atarilynx" => ("atarilynx", "Atari Lynx", "retroarch:handy", 0xc97468),
         "a26" | "atari2600" => ("atari2600", "Atari 2600", "retroarch:stella", 0xc97468),
         "neogeo" | "arcade" | "fbneo" => ("neogeo", "Neo Geo / Arcade", "retroarch:mame", 0x80a878),
+        "p8" | "pico-8" | "pico8" => ("pico-8", "PICO-8", "retroarch:fake08", 0xc97468),
+        "dosz" | "pc" | "dos" => ("pc", "DOS", "retroarch:dosbox_pure", 0x7ca9c1),
         _ => return None,
     })
 }
@@ -213,9 +229,9 @@ pub fn system_name(id: &str) -> String {
     system(id).map_or_else(|| id.to_string(), |s| s.1.to_string())
 }
 /// The canonical id of every system above.
-pub const SYSTEM_IDS: [&str; 29] = [
-    "gb", "gbc", "gba", "nes", "snes", "mastersystem", "gamegear", "megadrive", "n64", "nds", "ps2", "psp", "psx", "gamecube", "3ds", "psvita", "saturn", "dreamcast", "segacd", "pcengine", "wonderswan",
-    "wonderswancolor", "ngp", "ngpc", "atarilynx", "atari2600", "neogeo", "xbox", "wiiu",
+pub const SYSTEM_IDS: [&str; 35] = [
+    "gb", "gbc", "gba", "nes", "fds", "snes", "mastersystem", "gamegear", "megadrive", "sega32x", "n64", "nds", "ps2", "psp", "psx", "gamecube", "wii", "3ds", "psvita", "saturn", "dreamcast", "segacd", "pcengine", "pcenginecd", "wonderswan",
+    "wonderswancolor", "ngp", "ngpc", "atarilynx", "atari2600", "neogeo", "xbox", "wiiu", "pico-8", "pc",
 ];
 /// The file types a system's players open, as far as the shelf lists them (`shelf_type`): its bundled core's or its
 /// emulator app's. Used by the Game check: another type in its folder won't start.
@@ -224,15 +240,18 @@ pub fn takes(id: &str) -> &'static [&'static str] {
         "gb" | "gbc" => &["gb", "gbc", "zip", "7z"],
         "gba" => &["gba", "gb", "gbc", "zip", "7z"],
         "nes" => &["nes", "zip", "7z"],
+        "fds" => &["fds", "zip", "7z"],
         "snes" => &["sfc", "smc", "zip", "7z"],
         "mastersystem" | "gamegear" => &["sms", "gg", "bin", "zip", "7z"],
         "megadrive" => &["md", "gen", "bin", "zip", "7z"],
+        "sega32x" => &["32x", "bin", "md", "zip", "7z"],
         "n64" => &["z64", "n64", "v64", "zip", "7z"],
         "nds" => &["nds", "zip"],
         "ps2" => &["iso", "chd", "cso", "bin", "m3u"],
         "psp" => &["iso", "cso", "pbp", "chd"],
         "psx" => &["cue", "chd", "pbp", "iso", "bin", "m3u"],
-        "gamecube" => &["rvz", "gcm", "iso"],
+        "gamecube" => &["rvz", "gcm", "iso", "gcz", "ciso", "wbfs", "m3u"],
+        "wii" => &["rvz", "gcm", "iso", "gcz", "ciso", "wbfs", "wad"],
         "3ds" => &["3ds", "cci", "cxi", "3dsx"],
         "xbox" => &["iso"],
         "wiiu" => &["wua", "wud", "wux", "wuhb"],
@@ -240,22 +259,52 @@ pub fn takes(id: &str) -> &'static [&'static str] {
         "saturn" => &["cue", "chd", "iso", "m3u"],
         "dreamcast" => &["gdi", "cue", "chd", "cdi", "m3u"],
         "segacd" => &["cue", "chd", "iso", "bin", "m3u"],
-        "pcengine" => &["pce", "cue", "chd", "zip", "7z"],
+        "pcengine" => &["pce", "cue", "chd", "m3u", "zip", "7z"],
+        "pcenginecd" => &["cue", "chd", "ccd", "m3u"],
         "wonderswan" | "wonderswancolor" => &["ws", "wsc", "zip", "7z"],
         "ngp" | "ngpc" => &["ngp", "ngc", "ngpc", "zip", "7z"],
         "atarilynx" => &["lnx", "zip", "7z"],
         "atari2600" => &["a26", "bin", "zip", "7z"],
         "neogeo" => &["zip"],
+        "pico-8" => &["p8"],
+        "pc" => &["zip", "dosz"],
         _ => &[],
     }
 }
 /// A file type the shelf lists at all.
 pub fn shelf_type(ext: &str) -> bool {
-    matches!(ext, "gb" | "gbc" | "gba" | "nes" | "sfc" | "smc" | "sms" | "gg" | "md" | "gen" | "z64" | "n64" | "v64" | "nds" | "zip" | "7z" | "iso" | "chd" | "cue" | "gdi" | "cdi" | "m3u" | "pbp" | "cso" | "rvz" | "gcm" | "3ds" | "cci" | "cxi" | "3dsx" | "vpk" | "ngp" | "ngc" | "ngpc" | "lnx" | "pce" | "bin" | "ws" | "wsc" | "a26" | "wua" | "wud" | "wux" | "wuhb")
+    matches!(ext, "gb" | "gbc" | "gba" | "nes" | "fds" | "sfc" | "smc" | "sms" | "gg" | "md" | "gen" | "32x" | "z64" | "n64" | "v64" | "nds" | "zip" | "7z" | "iso" | "chd" | "cue" | "ccd" | "gdi" | "cdi" | "m3u" | "pbp" | "cso" | "rvz" | "gcm" | "gcz" | "ciso" | "wbfs" | "wad" | "3ds" | "cci" | "cxi" | "3dsx" | "vpk" | "ngp" | "ngc" | "ngpc" | "lnx" | "pce" | "bin" | "ws" | "wsc" | "a26" | "wua" | "wud" | "wux" | "wuhb" | "p8" | "dosz")
 }
-fn extension(path: &str) -> String {
+/// The ending of a PICO-8 cartridge saved as a picture.
+const PICO8_CART_PNG: &str = ".p8.png";
+
+/// A PICO-8 cartridge saved as a picture (`Celeste.p8.png`), by its file name. A plain picture (`cover.png`) is none.
+pub fn is_pico8_cart_png(path: &str) -> bool {
+    let file = path.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    file.len() > PICO8_CART_PNG.len() && file.ends_with(PICO8_CART_PNG)
+}
+
+/// The file type a game file counts as, from its name alone, in lower case: its extension, except that a PICO-8 cartridge
+/// saved as a picture (`Celeste.p8.png`) counts as `p8`. The folder import (`android_handheld::picked`), the shelf
+/// (`scan`, `library`) and Game check (`game_check`, `document_check`) all read a file's type here, so such a cartridge
+/// reaches the shelf by every way in, and a plain picture (`cover.png`) is only ever a `png`, which no system of Android's
+/// list takes (`play_route_cfg::es_systems`).
+pub fn game_type(path: &str) -> String {
+    if is_pico8_cart_png(path) {
+        return "p8".into();
+    }
     Path::new(path).extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase()
 }
+
+/// A game file's name without its type (`game_type`): "Celeste" for `Celeste.p8.png` as for `Celeste.p8`.
+pub fn game_stem(path: &str) -> String {
+    let file = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    if is_pico8_cart_png(file) {
+        return file[..file.len() - PICO8_CART_PNG.len()].to_string();
+    }
+    Path::new(file).file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 fn reference(sheet: &str, file: &str) -> Option<String> {
     let mut parts: Vec<&str> = sheet.rsplit_once('/').map_or(Vec::new(), |(p, _)| p.split('/').collect());
     if file.starts_with('/') || file.contains(':') {
@@ -295,13 +344,28 @@ impl<'a> Paths<'a> {
         self.folded.get(&path.to_lowercase()).copied().flatten().map(str::to_string)
     }
 }
-/// Every file a disc sheet (m3u, cue, gdi) names: the sheet, the file as the sheet writes it, and where that file is among
-/// `documents` (None: it is not there).
+/// The files a disc sheet names, as it writes them: a cue's, playlist's or gdi's lines, and for a CloneCD `.ccd` its `.img`
+/// and, when it is there, its `.sub` (the shelf's rule beside a folder, `library::sheet_tracks_in`).
+fn named_files(d: &Document, paths: &Paths) -> Vec<String> {
+    let kind = game_type(&d.relative);
+    if kind != "ccd" {
+        return crate::library_names::sheet_references(&kind, &d.sheet);
+    }
+    let stem = game_stem(&d.relative);
+    let sub = format!("{stem}.sub");
+    let mut out = vec![format!("{stem}.img")];
+    if reference(&d.relative, &sub).and_then(|p| paths.find(&p)).is_some() {
+        out.push(sub);
+    }
+    out
+}
+/// Every file a disc sheet (m3u, cue, gdi, ccd) names: the sheet, the file as the sheet writes it, and where that file is
+/// among `documents` (None: it is not there).
 pub fn sheet_files(documents: &[Document]) -> Vec<(String, String, Option<String>)> {
     let paths = Paths::new(documents);
     let mut out = Vec::new();
     for d in documents {
-        for file in crate::library_names::sheet_references(&extension(&d.relative), &d.sheet) {
+        for file in named_files(d, &paths) {
             let path = reference(&d.relative, &file).and_then(|path| paths.find(&path));
             out.push((d.relative.clone(), file, path));
         }
@@ -317,25 +381,36 @@ fn relative_to(folder: &str, path: &str) -> String {
     parts.extend(&to[same..]);
     parts.join("/")
 }
+/// The folder that holds both `a` and `b` (folders from the chosen folder's top, `""` for the top itself).
+fn common_folder(a: &str, b: &str) -> String {
+    let (a, b): (Vec<&str>, Vec<&str>) = (a.split('/').filter(|s| !s.is_empty()).collect(), b.split('/').filter(|s| !s.is_empty()).collect());
+    a.iter().zip(&b).take_while(|(x, y)| x == y).map(|(x, _)| *x).collect::<Vec<_>>().join("/")
+}
+fn folder_part(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(f, _)| f)
+}
 /// A sheet's files, down through a playlist's sheets, each once, the sheet itself left out, and their sizes added to its
-/// own (-1 when one isn't known). Names as the sheets write them: the core looks for them by those names.
-fn parts_of(sheet: &Document, by_path: &HashMap<&str, &Document>, paths: &Paths) -> (Vec<Part>, i64) {
-    let folder = sheet.relative.rsplit_once('/').map_or("", |(f, _)| f);
-    let mut parts = Vec::new();
+/// own (-1 when one isn't known), with the paths of the sheets among them. Names as the sheets write them: the core looks
+/// for them by those names. A sheet that names a file in a folder beside its own (`../Tracks/01.bin`) is copied under the
+/// nearest folder that holds them all: the sheet itself is then the first part, placed there with its folder
+/// (`Set/Game.cue`), and no name ever leaves the copy's folder.
+fn parts_of(sheet: &Document, by_path: &HashMap<&str, &Document>, paths: &Paths) -> (Vec<Part>, i64, Vec<String>) {
+    let folder = folder_part(&sheet.relative);
+    let mut found_parts: Vec<(&Document, String)> = Vec::new();
     let mut size = sheet.size;
     let mut seen = HashSet::from([sheet.relative.clone()]);
     // (the sheet's document, its path as written by the sheet above), three deep as `frozen::fingerprint` reads.
     let mut pending = vec![(sheet, sheet.relative.clone(), 0)];
     while let Some((d, written, depth)) = pending.pop() {
         if depth > 0 {
-            parts.push(Part { uri: d.uri.clone(), name: relative_to(folder, &written) });
+            found_parts.push((d, written.clone()));
             size = if size < 0 || d.size < 0 { -1 } else { size + d.size };
         }
         if depth >= 3 {
             continue;
         }
         let mut found = Vec::new();
-        for file in crate::library_names::sheet_references(&extension(&d.relative), &d.sheet) {
+        for file in named_files(d, paths) {
             let (Some(as_written), Some(path)) = (reference(&written, &file), reference(&d.relative, &file).and_then(|p| paths.find(&p))) else { continue };
             let Some(document) = by_path.get(path.as_str()) else { continue };
             if seen.insert(path) {
@@ -345,7 +420,14 @@ fn parts_of(sheet: &Document, by_path: &HashMap<&str, &Document>, paths: &Paths)
         // Depth first, in the sheet's order: a playlist's first disc with its tracks, then the next.
         pending.extend(found.into_iter().rev());
     }
-    (parts, size)
+    let top = found_parts.iter().fold(folder.to_string(), |top, (_, written)| common_folder(&top, folder_part(written)));
+    let mut parts = Vec::new();
+    if top != folder {
+        parts.push(Part { uri: sheet.uri.clone(), name: relative_to(&top, &sheet.relative) });
+    }
+    let nested = found_parts.iter().map(|(d, _)| d.relative.clone()).collect();
+    parts.extend(found_parts.into_iter().map(|(d, written)| Part { uri: d.uri.clone(), name: relative_to(&top, &written) }));
+    (parts, size, nested)
 }
 /// A folder called bios holds a console's BIOS files, none of them a game (a PC Engine card's `syscard3.pce` looks like one).
 pub fn in_bios_folder(relative: &str) -> bool {
@@ -372,8 +454,14 @@ pub fn scan(documents: Vec<Document>) -> Vec<Game> {
     let by_path: HashMap<&str, &Document> = documents.iter().map(|d| (d.relative.as_str(), d)).collect();
     let mut sheets: HashMap<String, (Vec<Part>, i64)> = HashMap::new();
     for d in &documents {
-        if matches!(extension(&d.relative).as_str(), "cue" | "m3u" | "gdi") && !dependencies.contains(&d.relative) {
-            sheets.insert(d.relative.clone(), parts_of(d, &by_path, &paths));
+        if matches!(game_type(&d.relative).as_str(), "cue" | "m3u" | "gdi" | "ccd") && !dependencies.contains(&d.relative) {
+            let (parts, size, nested) = parts_of(d, &by_path, &paths);
+            // A playlist's disc that lacks a track: the playlist lacks it too (the disc's own sheet is no game on the shelf).
+            let lost: Vec<String> = nested.iter().filter_map(|n| missing.get(n)).flatten().cloned().collect();
+            if !lost.is_empty() {
+                missing.entry(d.relative.clone()).or_default().extend(lost);
+            }
+            sheets.insert(d.relative.clone(), (parts, size));
         }
     }
     drop(by_path);
@@ -385,14 +473,14 @@ pub fn scan(documents: Vec<Document>) -> Vec<Game> {
         if !seen.insert(key.clone()) || dependencies.contains(&d.relative) || in_bios_folder(&d.relative) || d.root_name.eq_ignore_ascii_case("bios") || bios_file(d.relative.rsplit('/').next().unwrap_or_default()).is_some() {
             continue;
         }
-        let ext = extension(&d.relative);
+        let ext = game_type(&d.relative);
         if !shelf_type(&ext) {
             continue;
         }
         let Some((system_id, system, profile, color)) = d.folder_system().or_else(|| system(&ext)) else {
             continue;
         };
-        let stem = Path::new(&d.relative).file_stem().unwrap_or_default().to_string_lossy();
+        let stem = game_stem(&d.relative);
         let name = crate::library_names::title_case(&crate::library_names::display_name(&stem.replace('_', " ")));
         let (parts, size) = sheets.remove(&d.relative).unwrap_or((Vec::new(), d.size));
         games.push(Game {
@@ -444,7 +532,7 @@ mod tests {
     fn a_system_s_other_folder_names_are_that_system_and_ngc_stays_neo_geo_pocket_color() {
         // "GCN" was a tester's GameCube folder (Discord #testers 05.12.2026); the full names are Android frontends' lists.
         for (folder, expected) in [
-            ("GCN", "gamecube"), ("gcn", "gamecube"), ("Nintendo GameCube", "gamecube"), ("Nintendo Wii", "gamecube"), ("wii", "gamecube"),
+            ("GCN", "gamecube"), ("gcn", "gamecube"), ("Nintendo GameCube", "gamecube"), ("Nintendo Wii", "wii"), ("wii", "wii"),
             ("Nintendo Wii U", "wiiu"), ("WiiU", "wiiu"), ("Nintendo 3DS", "3ds"), ("N3DS", "3ds"), ("Microsoft Xbox", "xbox"),
             ("Sony PlayStation 2", "ps2"), ("Sony PSP", "psp"), ("PlayStation Portable", "psp"), ("Sony PlayStation", "psx"),
         ] {
@@ -510,7 +598,7 @@ mod tests {
         let java = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/android/java/xyz/pocketui/app/BiosFiles.java")).unwrap();
         let to_an_app = ["segacd"];
         for name in ["saturn_bios.bin", "sega_101.bin", "mpr-17933.bin", "dc_boot.bin", "dc_bios.bin", "dc_flash.bin", "gb_bios.bin", "gbc_bios.bin",
-            "gba_bios.bin", "bios_CD_E.bin", "bios_cd_u.bin", "bios_CD_J.bin", "SYSCARD3.PCE", "syscard2.pce", "syscard1.pce", "gexpress.pce", "scph5501.bin", "SCPH1001.BIN"] {
+            "gba_bios.bin", "bios_CD_E.bin", "bios_cd_u.bin", "bios_CD_J.bin", "SYSCARD3.PCE", "syscard2.pce", "syscard1.pce", "gexpress.pce", "disksys.rom", "DISKSYS.ROM", "scph5501.bin", "SCPH1001.BIN"] {
             let (system, kept, size) = bios_file(name).unwrap_or_else(|| panic!("{name} is a BIOS"));
             if to_an_app.contains(&system) {
                 assert!(crate::play_route::bundled_core(system).is_none(), "{system} plays in our player now: hand {name} over");
@@ -527,7 +615,8 @@ mod tests {
             let bytes = match java_size.split_once("<<") { Some((a, b)) => a.parse::<i64>().unwrap() << b.parse::<i64>().unwrap(), None => java_size.parse().unwrap() };
             assert_eq!(bytes, size, "{kept}: the same size on both sides");
         }
-        assert_eq!(bios_file("SYSCARD3.PCE").map(|b| b.0), Some("pcengine"), "the PC Engine's CD games play from its folder");
+        assert_eq!(bios_file("SYSCARD3.PCE").map(|b| b.0), Some("pcenginecd"), "PC Engine CD uses its own bundled system");
+        assert_eq!(bios_file("DISKSYS.ROM").map(|b| (b.0, b.1, b.2)), Some(("fds", "disksys.rom".into(), 8 << 10)));
     }
 
     #[test]
@@ -594,6 +683,31 @@ mod tests {
         // The other way round too: a track that went blocks Play instead of failing in the core.
         assert!(!same_shelf(&shelf_state(after.iter()), &before));
     }
+    #[test]
+    fn pico8_carts_and_dos_archives_are_listed_without_matching_cover_pngs() {
+        let games = scan(vec![
+            doc("a", "pico-8/Celeste.p8", ""),
+            doc("b", "pico-8/Pico_Kart.p8.png", ""),
+            doc("c", "Downloads/Micro.p8.png", ""),
+            doc("d", "pico-8/cover.png", ""),
+            doc("e", "gb/cover.png", ""),
+            doc("f", "pc/Doom.zip", ""),
+            doc("g", "dos/Commander.dosz", ""),
+            doc("h", "neogeo/mslug.zip", ""),
+        ]);
+        let found: Vec<_> = games.iter().map(|g| (g.relative.as_str(), g.system_id, g.name.as_str(), g.profile)).collect();
+        assert_eq!(found, [
+            ("pico-8/Celeste.p8", "pico-8", "Celeste", "retroarch:fake08"),
+            ("dos/Commander.dosz", "pc", "Commander", "retroarch:dosbox_pure"),
+            ("pc/Doom.zip", "pc", "Doom", "retroarch:dosbox_pure"),
+            ("Downloads/Micro.p8.png", "pico-8", "Micro", "retroarch:fake08"),
+            ("neogeo/mslug.zip", "neogeo", "Mslug", "retroarch:mame"),
+            ("pico-8/Pico_Kart.p8.png", "pico-8", "Pico Kart", "retroarch:fake08"),
+        ]);
+        assert!(plays_from_its_file("pc"));
+        assert!(!shelf_type("png"), "plain cover images must never become shelf games");
+    }
+
     #[test]
     fn xbox_discs_and_3ds_homebrew_are_on_the_shelf() {
         let games = scan(vec![doc("a", "roms/xbox/Top Game (USA).xiso.iso", ""), doc("b", "roms/3ds/Yahtzee3DS.3dsx", ""), doc("c", "Downloads/Other.3dsx", "")]);
@@ -681,10 +795,68 @@ mod tests {
         assert_eq!(games.iter().find(|g| g.system_id == "psx" && g.relative.ends_with(".pbp")).map(|g| g.size), Some(200 << 20), "a PS1 PBP in a psx folder is a PlayStation game");
     }
     #[test]
-    fn a_track_outside_the_sheets_folder_is_named_so_the_start_can_refuse_it() {
+    fn a_track_beside_the_sheets_folder_is_copied_under_the_folder_that_holds_both() {
         let games = scan(vec![doc("cue", "psx/Game/Game.cue", "FILE \"../Shared.bin\" BINARY"), doc("bin", "psx/Shared.bin", "")]);
         let game = games.iter().find(|g| g.relative.ends_with(".cue")).unwrap();
-        assert_eq!(game.parts[0].name, "../Shared.bin", "PocketBase refuses a name that leaves the copy's folder");
+        let names: Vec<(&str, &str)> = game.parts.iter().map(|p| (p.uri.rsplit('/').next().unwrap(), p.name.as_str())).collect();
+        // The sheet first, with its folder: the copy starts from `Game/Game.cue` and finds `../Shared.bin` beside it.
+        assert_eq!(names, [("cue", "Game/Game.cue"), ("bin", "Shared.bin")]);
+        assert!(game.parts.iter().all(|p| !p.name.split('/').any(|s| s == ".." || s == "." || s.is_empty())), "{:?}", game.parts);
+        // Two folders up, into another folder: the nearest folder that holds them all.
+        let games = scan(vec![
+            doc("m3u", "psx/RPG/Set/Game.m3u", "Disc 1/Game.cue"),
+            doc("cue", "psx/RPG/Set/Disc 1/Game.cue", "FILE \"../../Tracks/01.bin\" BINARY"),
+            doc("bin", "psx/RPG/Tracks/01.bin", ""),
+        ]);
+        let game = games.iter().find(|g| g.relative.ends_with(".m3u")).unwrap();
+        let names: Vec<&str> = game.parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Set/Game.m3u", "Set/Disc 1/Game.cue", "Tracks/01.bin"]);
+        // A sheet with everything in its own folder keeps the plain names, the sheet not among them.
+        let games = scan(vec![doc("cue", "psx/Game/Game.cue", "FILE \"Game.bin\" BINARY"), doc("bin", "psx/Game/Game.bin", "")]);
+        assert_eq!(games[0].parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Game.bin"]);
+    }
+    #[test]
+    fn a_clonecd_game_brings_its_image_and_subchannel_also_behind_a_playlist() {
+        let games = scan(vec![
+            doc("ccd", "pcenginecd/Ys.ccd", "[CloneCD]"),
+            doc("img", "pcenginecd/Ys.img", ""),
+            doc("sub", "pcenginecd/Ys.sub", ""),
+            doc("ccd2", "pcenginecd/Plain.ccd", "[CloneCD]"),
+            doc("img2", "pcenginecd/plain.IMG", ""),
+            doc("ccd3", "pcenginecd/Lost.ccd", "[CloneCD]"),
+        ]);
+        let of = |name: &str| games.iter().find(|g| g.relative.ends_with(name)).unwrap_or_else(|| panic!("{name}: {:?}", games.iter().map(|g| &g.relative).collect::<Vec<_>>()));
+        assert_eq!(games.len(), 3, "the image and subchannel files are parts, not games");
+        assert_eq!(of("Ys.ccd").parts.iter().map(|p| (p.uri.rsplit('/').next().unwrap(), p.name.as_str())).collect::<Vec<_>>(), [("img", "Ys.img"), ("sub", "Ys.sub")]);
+        assert!(of("Ys.ccd").missing.is_empty());
+        // A missing `.sub` is fine; a missing `.img` is said.
+        assert_eq!(of("Plain.ccd").parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Plain.img"]);
+        assert!(of("Plain.ccd").missing.is_empty());
+        assert_eq!(of("Lost.ccd").missing, ["Lost.img"]);
+        assert!(of("Lost.ccd").parts.is_empty());
+
+        let games = scan(vec![
+            doc("m3u", "pcenginecd/Set.m3u", "Disc 1/Game.ccd"),
+            doc("ccd", "pcenginecd/Disc 1/Game.ccd", "[CloneCD]"),
+            doc("img", "pcenginecd/Disc 1/Game.img", ""),
+            doc("sub", "pcenginecd/Disc 1/Game.sub", ""),
+        ]);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].parts.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Disc 1/Game.ccd", "Disc 1/Game.img", "Disc 1/Game.sub"]);
+        // Game check names the image a `.ccd` lacks, as it does a cue's track.
+        let files = sheet_files(&[doc("ccd", "pcenginecd/Lost.ccd", "[CloneCD]")]);
+        assert_eq!(files, [("pcenginecd/Lost.ccd".to_string(), "Lost.img".to_string(), None)]);
+    }
+    #[test]
+    fn a_playlist_names_the_track_its_disc_lacks() {
+        let games = scan(vec![
+            doc("m3u", "psx/Set.m3u", "Disc 1.cue\nDisc 2.cue"),
+            doc("c1", "psx/Disc 1.cue", "FILE \"Track 1.bin\" BINARY"),
+            doc("c2", "psx/Disc 2.cue", "FILE \"Track 2.bin\" BINARY"),
+            doc("t2", "psx/Track 2.bin", ""),
+        ]);
+        assert_eq!(games.len(), 1, "{:?}", games.iter().map(|g| &g.relative).collect::<Vec<_>>());
+        assert_eq!(games[0].missing, ["Track 1.bin"]);
     }
     #[test]
     fn a_playstation_bios_is_no_game_wherever_it_lies_and_is_found_for_the_player() {
@@ -747,7 +919,12 @@ mod tests {
             ("GameCube", "Melee.rvz", "gamecube"),
             ("Nintendo GameCube", "Wind.iso", "gamecube"),
             ("GCN", "Prime.rvz", "gamecube"),
-            ("Nintendo Wii", "Galaxy.rvz", "gamecube"),
+            ("Nintendo Wii", "Galaxy.rvz", "wii"),
+            ("wii", "Galaxy.rvz", "wii"),
+            ("wii", "Island.wbfs", "wii"),
+            ("wii", "Channel.wad", "wii"),
+            ("GameCube", "Island.gcz", "gamecube"),
+            ("Wii", "Island.ciso", "wii"),
             ("Nintendo 3DS", "Link.3ds", "3ds"),
             ("n3ds", "Kart7.cci", "3ds"),
             ("New Nintendo 3DS", "Homebrew.3dsx", "3ds"),
@@ -765,5 +942,62 @@ mod tests {
             assert_eq!(direct.len(), 1, "picked root {folder}/{file}");
             assert_eq!(direct[0].system_id, *expected, "picked root {folder}/{file}");
         }
+    }
+
+    #[test]
+    fn pcenginecd_fds_and_sega32x_scan_stream_and_check_bios_on_android() {
+        assert!(plays_from_its_file("pcenginecd"), "PC Engine CD discs must stream from disk rather than hit the 512 MiB cartridge cap");
+        assert!(!plays_from_its_file("sega32x"));
+        assert!(!plays_from_its_file("fds"));
+
+        // Community folder names and multi-disc .m3u for PC Engine CD.
+        let pce_m3u = scan(vec![
+            sized("m3u", "tg-cd/Set.m3u", "Disc 1.chd\nDisc 2.chd", 32),
+            sized("d1", "tg-cd/Disc 1.chd", "", 350 << 20),
+            sized("d2", "tg-cd/Disc 2.chd", "", 360 << 20),
+        ]);
+        assert_eq!(pce_m3u.len(), 1);
+        assert_eq!(pce_m3u[0].system_id, "pcenginecd");
+        assert_eq!(pce_m3u[0].parts.len(), 2);
+
+        for (folder, file, expected) in [
+            ("32x", "Doom.32x", "sega32x"),
+            ("sega32x", "Chaotix.md", "sega32x"),
+            ("pcecd", "Rondo.chd", "pcenginecd"),
+            ("tg16cd", "Lords.cue", "pcenginecd"),
+            ("fds", "Zelda.fds", "fds"),
+        ] {
+            let found = scan(vec![doc("g", &format!("{folder}/{file}"), "")]);
+            assert_eq!(found.len(), 1, "{folder}/{file}");
+            assert_eq!(found[0].system_id, expected, "{folder}/{file}");
+        }
+
+        // BIOS hints for PC Engine CD (syscard3.pce) and FDS (disksys.rom) require exact lengths.
+        let kept = tempfile::tempdir().unwrap();
+        assert_eq!(bios_hint("pcenginecd", &[], kept.path()), Some(PCECD_BIOS_MISSING));
+        assert_eq!(bios_hint("fds", &[], kept.path()), Some(FDS_BIOS_MISSING));
+        assert_eq!(bios_hint("sega32x", &[], kept.path()), None);
+
+        std::fs::write(kept.path().join("syscard3.pce"), vec![0u8; 64]).unwrap();
+        std::fs::write(kept.path().join("disksys.rom"), vec![0u8; 64]).unwrap();
+        assert_eq!(bios_hint("pcenginecd", &[], kept.path()), Some(PCECD_BIOS_MISSING), "wrong-size syscard3.pce must not count");
+        assert_eq!(bios_hint("fds", &[], kept.path()), Some(FDS_BIOS_MISSING), "wrong-size disksys.rom must not count");
+
+        std::fs::write(kept.path().join("syscard3.pce"), vec![0u8; 256 << 10]).unwrap();
+        std::fs::write(kept.path().join("disksys.rom"), vec![0u8; 8 << 10]).unwrap();
+        assert_eq!(bios_hint("pcenginecd", &[], kept.path()), None);
+        assert_eq!(bios_hint("fds", &[], kept.path()), None);
+
+        // Among granted folders (not yet copied to kept): clears the hint too, and disksys.rom never becomes a game.
+        let docs = vec![
+            sized("b1", "bios/SYSCARD3.PCE", "", 256 << 10),
+            sized("b2", "bios/DISKSYS.ROM", "", 8 << 10),
+            sized("b3", "fds/disksys.rom", "", 8 << 10),
+        ];
+        let found_bios = player_bios(&docs);
+        assert!(scan(docs).is_empty(), "BIOS files never appear as games");
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(bios_hint("pcenginecd", &found_bios, empty.path()), None);
+        assert_eq!(bios_hint("fds", &found_bios, empty.path()), None);
     }
 }

@@ -62,7 +62,8 @@ three pages (`src/update_tour.rs`, one consistent tour instead of a card per fea
 1. `Page::Big`: the first *choice* (a `switch` or `values`), or the one named in `update_tour::SHOWPIECE` when it is due
    (0.9.0: `seasons`): its preview large (painted at 1240 x 1080 by `features::render_preview_full`, scaled into the room
    the page leaves), its values as pills, the line of the chosen value (`update_tour::VALUE_LINES`) and the way to the
-   setting. While the value isn't the last one ("On"), the picture carries "Preview: On". A choice in
+   setting. When the selection differs from the static picture, the badge names the value shown
+   (`Values::preview_value`, or On for a switch). The lower screen picture shows Game info. A choice in
    `update_tour::LIVE` (0.9.0: `seasons`) shows the player's own Home instead, with the value chosen, painted by the
    shelf's own code at the screen's size in the frame the value changes (`App::tour_live_preview`, `UpdateTour::wants_live`
    / `give_live`), so it shows exactly what Home will (no badge then); in a look Seasons doesn't decorate (Split, Easy)
@@ -71,7 +72,7 @@ three pages (`src/update_tour.rs`, one consistent tour instead of a card per fea
 3. `Page::Also`: up to `MAX_ALSO` features without a switch, title and `line`, plus choices that did not fit and
    `update_tour::LINE_ONLY` (ScreenScraper: switched on only on its own page, where it says what it sends). Lines that
    don't fit whole are left out, never cut. `paint_also` tries, in order: up to two lines each, the same closer together,
-   the same closer still without the footer; the first where every entry fits with its line wins, else the names alone.
+   the same closer still without the footer, then the lines in smaller type (21 and 18 px: six entries on a 720-line screen, Large text, longer languages); the first where every entry fits with its line wins, else the names alone. A name too wide for the page gets smaller (28, 24, 22 px) before it is cut; so do the titles of the other two pages.
    So every entry has its line or none has. Keep each `line` one line on the Brick (1024x768) in Normal text in every
    language: six entries have room for one line each there. `tests/onboarding_share.rs`
    (`also_new_shows_every_line_or_none`) fails when some entries show their line and others don't, and in Normal text
@@ -85,6 +86,8 @@ Dev builds report Cargo's version; to see the tour, build with `POCKETUI_VERSION
 `TourUi::shown_this_run` tells other once-only notes (Your year's) to wait for the next start. The single cards of before
 0.9 stay reachable as `--snapshot tour-card:<ids>` (the text-fit test of their ScreenScraper picker); `try_it` is not used
 by the tour.
+For an update with more than six notes and no choices, the tour uses up to three pages of three notes each. The 0.11.0 tour shows Room companion large (Off, Cat, Jack Russell, Maltese; its picture follows the value, `update_tour::BY_VALUE`), Firefly theme and Desk charge mode as rows, and six notes. Firefly's "Keep current" gives back the theme the tour started on (`Switches::colours_before`); the row is left out while Firefly is on already.
+
 **Writing an entry for the tour:** a title a beginner understands, a `line` of one sentence that says what it does (no
 feature names, no emulator names), the place in Settings; a hint-only feature puts its place into `line` if it matters.
 The first start's "How cozy should it be?" shows the first of `setup::COZY_EXTRA` (0.9.0: `seasons`) as a row under its

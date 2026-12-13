@@ -13,7 +13,7 @@ import java.util.Set;
 /** Capability-checked SAF access. No ROM bytes are written by this path. */
 final class GameDirect {
     // These pinned loaders (bundled or optional) accept a path with its original suffix. See ANDROID-MVP.md, "Direct documents".
-    private static final Set<String> CORES=new HashSet<>(Arrays.asList("mgba","gambatte","nestopia","bsnes","gearsystem","clownmdemu","mednafen_wswan","stella","mednafen_pce_fast","mednafen_ngp","handy","ppsspp","melondsds","mupen64plus_next","pcsx_rearmed"));
+    private static final Set<String> CORES=new HashSet<>(Arrays.asList("mgba","gambatte","nestopia","bsnes","gearsystem","clownmdemu","picodrive","mednafen_wswan","stella","mednafen_pce_fast","mednafen_ngp","handy","ppsspp","melondsds","mupen64plus_next","pcsx_rearmed"));
     static String policy(String core,String name,boolean parts){
         if(!CORES.contains(core))return "core has not been checked for descriptor paths";
         String suffix=name.substring(name.lastIndexOf('.')+1).toLowerCase(Locale.ROOT);

@@ -11,6 +11,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// Keys kept apart from the picture: which display a game plays on (`second_display::PLAY_ON_KEY`). A game's own value
+/// of one is no picture exception: only a nonempty file made up of separate keys inherits the console's picture. Each
+/// separate key is inherited on its own, the game's value first, else the console's (`Files::read`). Before 0.11 a
+/// display choice for one game copied every picture value of its console into the game's file, so later console
+/// changes never reached that game again.
+pub const SEPARATE: &[&str] = &["play_on"];
+
 /// Where the values in use came from.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Level {
@@ -48,11 +55,20 @@ impl Files {
     /// The values saved for the game, else for its console, and which; with the renames every reader needs.
     pub fn read(&self) -> (BTreeMap<String, String>, Level) {
         let read = |p: PathBuf| crate::fsutil::read_json_or_backup::<BTreeMap<String, String>>(&p);
-        let (mut values, level) = match (read(self.game_file()), read(self.console_file())) {
-            (Some(v), _) => (v, Level::Game),
-            (None, Some(v)) => (v, Level::Console),
-            (None, None) => (BTreeMap::new(), Level::Defaults),
+        let (game, console) = (read(self.game_file()), read(self.console_file()));
+        // An empty game file explicitly resets every picture option to its default.
+        let picture = |m: &BTreeMap<String, String>| m.is_empty() || m.keys().any(|k| !SEPARATE.contains(&k.as_str()));
+        let (mut values, level) = match (&game, &console) {
+            (Some(v), _) if picture(v) => (v.clone(), Level::Game),
+            (_, Some(v)) => (v.clone(), Level::Console),
+            (_, None) => (BTreeMap::new(), Level::Defaults),
         };
+        for key in SEPARATE {
+            values.remove(*key);
+            if let Some(v) = game.as_ref().and_then(|g| g.get(*key)).or_else(|| console.as_ref().and_then(|c| c.get(*key))) {
+                values.insert((*key).to_string(), v.clone());
+            }
+        }
         // "Aspect screen" was dropped on 2026-10-24 (it always matched Fullscreen): an old choice shows as Fullscreen.
         if values.get("scaling").map(String::as_str) == Some("aspect-screen") {
             values.insert("scaling".into(), "fullscreen".into());
@@ -68,7 +84,21 @@ impl Files {
 
     /// The values become this game's own. False when the card refused.
     pub fn save_for_game(&self, values: &BTreeMap<String, String>) -> bool {
-        crate::fsutil::write_json(&self.game_file(), values).is_ok()
+        crate::fsutil::write_json(&self.game_file(), &self.own_values(values)).is_ok()
+    }
+
+    /// What a game's file keeps of `values` (`read`'s, maybe changed): a separate key the console set and the game had
+    /// no value of stays inherited, unless it was changed here.
+    fn own_values(&self, values: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        let read = |p: PathBuf| crate::fsutil::read_json_or_backup::<BTreeMap<String, String>>(&p);
+        let (game, console) = (read(self.game_file()).unwrap_or_default(), read(self.console_file()).unwrap_or_default());
+        let mut own = values.clone();
+        for key in SEPARATE {
+            if !game.contains_key(*key) && own.get(*key).is_some_and(|v| console.get(*key) == Some(v)) {
+                own.remove(*key);
+            }
+        }
+        own
     }
 
     /// Keeps the values where `level` says after a change (the console's file for `Console`, else the game's), written
@@ -78,8 +108,25 @@ impl Files {
             crate::fsutil::write_json_soon(&self.console_file(), values);
             Level::Console
         } else {
-            crate::fsutil::write_json_soon(&self.game_file(), values);
+            crate::fsutil::write_json_soon(&self.game_file(), &self.own_values(values));
             Level::Game
+        }
+    }
+
+    /// One game's own value of a separate key (`SEPARATE`), None to follow the console again: only that key changes in
+    /// the game's file, nothing of the console's picture is copied in. A file left with nothing goes. False when the card
+    /// refused.
+    pub fn set_game_separate(&self, key: &str, value: Option<&str>) -> bool {
+        debug_assert!(SEPARATE.contains(&key));
+        let mut map = crate::fsutil::read_json_or_backup::<BTreeMap<String, String>>(&self.game_file()).unwrap_or_default();
+        match value {
+            Some(v) => map.insert(key.to_string(), v.to_string()),
+            None => map.remove(key),
+        };
+        if map.is_empty() {
+            crate::fsutil::remove_json(&self.game_file())
+        } else {
+            crate::fsutil::write_json(&self.game_file(), &map).is_ok()
         }
     }
 
@@ -139,6 +186,48 @@ mod tests {
         std::fs::remove_dir(backup).unwrap();
         assert!(files.save_for_console(&console));
         assert_eq!(files.read(), (console, Level::Console));
+    }
+
+    /// 0.11: Aspect for the console, then "Play on: Lower screen" for one game only, then Integer for
+    /// the console, a restart, and the display back for the game. Before, the game's display choice had copied Aspect
+    /// into its own file and the game never saw Integer. The display choice is its own key now; a real picture exception
+    /// of the game stays its own.
+    #[test]
+    fn a_display_choice_for_one_game_never_freezes_its_consoles_picture() {
+        let dir = crate::testutil::TestDir::new("game-settings-play-on");
+        let f = Files::new(&dir, "snes", Path::new("/roms/snes/Chrono Trigger.sfc"));
+        let console = |scaling: &str, play_on: Option<&str>| {
+            let mut m = BTreeMap::from([("scaling".to_string(), scaling.to_string())]);
+            if let Some(p) = play_on { m.insert("play_on".into(), p.into()); }
+            m
+        };
+        assert!(f.save_for_console(&console("aspect", None)));
+        assert!(f.set_game_separate("play_on", Some("lower")));
+        let only_display: BTreeMap<String, String> = crate::fsutil::read_json_or_backup(&f.game_file()).unwrap();
+        assert_eq!(only_display, BTreeMap::from([("play_on".to_string(), "lower".to_string())]), "nothing of the console copied");
+        assert_eq!(f.read(), (console("aspect", Some("lower")), Level::Console), "the picture is the console's");
+        // The console changes its picture: the game follows, and keeps its own display.
+        assert!(std::fs::write(f.console_file(), r#"{"scaling":"integer","play_on":"top"}"#).is_ok());
+        let again = Files::new(&dir, "snes", Path::new("/roms/snes/Chrono Trigger.sfc"));
+        assert_eq!(again.read(), (console("integer", Some("lower")), Level::Console), "after a restart too");
+        // The display back to the console's: the game's file goes, the console's display counts.
+        assert!(again.set_game_separate("play_on", None));
+        assert!(!again.game_file().exists());
+        assert_eq!(again.read(), (console("integer", Some("top")), Level::Console));
+        // A real picture exception stays the game's own; its display still follows the console unless set.
+        let own = BTreeMap::from([("scaling".to_string(), "native".to_string())]);
+        assert!(again.save_for_game(&own));
+        assert_eq!(again.read(), (console("native", Some("top")), Level::Game));
+        assert!(again.set_game_separate("play_on", Some("lower")));
+        assert_eq!(again.read(), (console("native", Some("lower")), Level::Game));
+        assert!(again.set_game_separate("play_on", None));
+        assert_eq!(again.read(), (console("native", Some("top")), Level::Game), "the exception survives the display reset");
+        // Saving the game's picture again (a pause menu change) doesn't pin the console's display into the game.
+        let (mut values, _) = again.read();
+        values.insert("scaling".into(), "fullscreen".into());
+        assert!(again.save_for_game(&values));
+        let stored: BTreeMap<String, String> = crate::fsutil::read_json_or_backup(&again.game_file()).unwrap();
+        assert!(!stored.contains_key("play_on"), "{stored:?}");
     }
 
     #[test]

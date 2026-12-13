@@ -5,7 +5,7 @@
 //!   screen use them directly and stay dark in both appearances: the OSD, notices, toasts, the power menu, and
 //!   pocket-core's in-game overlays (pocket-core never sets an appearance).
 //! - `pal()` is the palette of the appearance in use (Settings > Look > Appearance), the dark or light one of the
-//!   colours in use (Settings > Look > Theme > Colours, `Colours`: Warm's are `DARK` and `LIGHT`), or a mix of the two
+//!   colours in use (Settings > Look > Theme, `Colours`: Cocoa uses `DARK` and `LIGHT` in Barlow, `retro::COCOA` in Retro), or a mix of the two
 //!   while the screen crossfades from one to the other. Every full screen of pocket-ui (the shelf in its four looks,
 //!   the game card, Settings, the manual, setup, the switcher) takes its colours from it. The colours' `Scheme` also
 //!   tints the Cabinet's wood, its shelves' name plates and the light of its slot (`scheme`); box art, the cases'
@@ -206,14 +206,13 @@ pub fn set_blend(t: u8) {
     CURRENT.with(|c| c.set((Palette::mixed(&s.dark, &s.light, t), now)));
 }
 
-/// The colours in use and their number for `CURRENT`: a Retro style's own (`retro`, from 100 on), else Settings → Look
-/// → Theme's.
+/// The colours in use and their number for `CURRENT`: Retro's scheme for the active theme (from 100 on), else Barlow's.
 fn active() -> (u8, &'static Scheme) {
+    let c = colours();
     if crate::retro::on() {
-        let r = crate::retro::colours();
-        return (100 + r as u8, r.scheme());
+        return (100 + c as u8, crate::retro::scheme(c));
     }
-    (colours() as u8, colours().scheme())
+    (c as u8, c.scheme())
 }
 
 /// Runs `f` with the palette at `t` (0 dark, 255 light) and puts the one in use back afterwards.
@@ -225,16 +224,23 @@ pub fn scoped<R>(t: u8, f: impl FnOnce() -> R) -> R {
     out
 }
 
-/// Settings → Look → **Theme** (called Colours until 0.9.1): eight sets of the tokens above (three of them era rooms), each a dark and a light
-/// palette, with the Cabinet's wood, plates and light to match. Warm is the design's own (`DARK`, `LIGHT`); the others
-/// lean on the colours of well-known consoles without their names. Every text pair of each is checked for WCAG AA in
-/// both appearances (the tests below).
+/// Settings → Look → **Theme** (called Colours until 0.9.1): eleven sets shared across Barlow and Retro (seven colour
+/// sets and four rooms), each with dark and light palettes and matching Cabinet wood, plates and slot light. Cocoa is
+/// the default (`DARK`/`LIGHT` in Barlow, `retro::COCOA` in Retro; legacy `"warm"` in settings.json migrates to Cocoa);
+/// Pea brings monochrome handheld greens to both styles; OLED Black keeps true `#000000` panels with warm ivory ink;
+/// the four console sets lean on classic handheld/console colours without their names. Every text pair is checked for
+/// WCAG AA in both styles and both appearances (the tests below).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Colours {
-    /// Paper and walnut.
+    /// Paper and walnut in Barlow; warm brown, cream and tangerine in Retro.
     #[default]
-    Warm,
+    #[serde(alias = "warm")]
+    Cocoa,
+    /// Four greens of a classic monochrome handheld screen.
+    Pea,
+    /// True black for OLED screens, with warm ivory ink and amber accents.
+    OledBlack,
     /// A deep indigo with lilac, like a small cube-shaped console.
     IndigoCube,
     /// A grey handheld's plastic with its dark green.
@@ -249,15 +255,31 @@ pub enum Colours {
     Nineties,
     /// The 2000s studio: sky-pearl walls, a brushed-aluminium cabinet (`era_room`).
     TwoThousands,
+    /// Cherry wood shelves and a lakeside cabin (`era_room`).
+    Firefly,
 }
 
 impl Colours {
-    pub const ALL: [Colours; 8] = [Colours::Warm, Colours::IndigoCube, Colours::GreyBrick, Colours::GreenX, Colours::BlueStation, Colours::Eighties, Colours::Nineties, Colours::TwoThousands];
+    pub const ALL: [Colours; 11] = [
+        Colours::Cocoa,
+        Colours::Pea,
+        Colours::OledBlack,
+        Colours::IndigoCube,
+        Colours::GreyBrick,
+        Colours::GreenX,
+        Colours::BlueStation,
+        Colours::Eighties,
+        Colours::Nineties,
+        Colours::TwoThousands,
+        Colours::Firefly,
+    ];
 
-    /// The value on the Theme page.
+    /// The value on the Theme row, identical in Barlow and Retro.
     pub fn label(self) -> &'static str {
         match self {
-            Colours::Warm => "Warm",
+            Colours::Cocoa => "Cocoa",
+            Colours::Pea => "Pea",
+            Colours::OledBlack => "OLED Black",
             Colours::IndigoCube => "Indigo Cube",
             Colours::GreyBrick => "Grey Brick",
             Colours::GreenX => "Green X",
@@ -265,13 +287,17 @@ impl Colours {
             Colours::Eighties => "80s",
             Colours::Nineties => "90s",
             Colours::TwoThousands => "2000s",
+            Colours::Firefly => "Firefly",
         }
     }
 
-    /// The line under the Theme page's list.
+    /// The line under the Theme row in setup.
     pub fn blurb(self) -> &'static str {
         match self {
-            Colours::Warm => "Paper and walnut, the shelf's own colours.",
+            Colours::Cocoa if crate::retro::on() => "Cocoa: warm brown and cream, a tangerine selection.",
+            Colours::Cocoa => "Paper and walnut, the shelf's own colours.",
+            Colours::Pea => "Pea: the four greens of an old handheld's screen.",
+            Colours::OledBlack => "True black for OLED screens, with warm ivory ink.",
             Colours::IndigoCube => "Deep indigo with lilac, like a little cube of a console.",
             Colours::GreyBrick => "Grey handheld plastic with its dark green.",
             Colours::GreenX => "Bright green on black.",
@@ -279,6 +305,7 @@ impl Colours {
             Colours::Eighties => "An 80s den: teak panels, a warm lamp, records.",
             Colours::Nineties => "A 90s late evening: slate walls, a desk lamp, a hi-fi.",
             Colours::TwoThousands => "A 2000s studio: sky-pearl walls, brushed aluminium, a lava lamp.",
+            Colours::Firefly => "Cherry wood and a cabin by the lake.",
         }
     }
 
@@ -288,6 +315,7 @@ impl Colours {
             Colours::Eighties => Some(crate::era_room::Era::Eighties),
             Colours::Nineties => Some(crate::era_room::Era::Nineties),
             Colours::TwoThousands => Some(crate::era_room::Era::TwoThousands),
+            Colours::Firefly => Some(crate::era_room::Era::Firefly),
             _ => None,
         }
     }
@@ -308,18 +336,39 @@ impl Colours {
     }
 
     fn from_u8(v: u8) -> Colours {
-        Colours::ALL.get(v as usize).copied().unwrap_or(Colours::Warm)
+        Colours::ALL.get(v as usize).copied().unwrap_or(Colours::Cocoa)
     }
 
-    /// `POCKETUI_COLOURS=warm|indigo-cube|grey-brick|green-x|blue-station|eighties|nineties|two-thousands`: the snapshots' choice over settings.json's.
+    /// Resolves the unified active theme from saved `settings.json` fields.
+    ///
+    /// Legacy files saved `"colours"` (Barlow, previously `"warm"` by default) and `"retro_colours"`
+    /// separately. When `"font"` is Retro and a legacy `"retro_colours"` value is present, that Retro
+    /// choice wins so upgrading players keep the theme they were viewing; otherwise `"colours"` wins.
+    pub fn resolve_saved(
+        font: crate::font_style::FontStyle,
+        colours: Option<Colours>,
+        retro_colours: Option<Colours>,
+    ) -> Colours {
+        if font == crate::font_style::FontStyle::Retro {
+            retro_colours.or(colours).unwrap_or_default()
+        } else {
+            colours.unwrap_or_default()
+        }
+    }
+
+    /// `POCKETUI_COLOURS=cocoa|pea|oled-black|indigo-cube|grey-brick|green-x|blue-station|eighties|nineties|two-thousands|firefly`
+    /// (`warm` is accepted as an alias for `cocoa`): overrides settings.json for snapshots and tests.
     pub fn from_env() -> Option<Colours> {
         let v = std::env::var("POCKETUI_COLOURS").ok()?;
         serde_json::from_str(&format!("\"{}\"", v.trim().to_ascii_lowercase())).ok()
     }
 
+    /// The Barlow style's `Scheme` for this theme (`retro::scheme` returns the Retro style's).
     pub fn scheme(self) -> &'static Scheme {
         match self {
-            Colours::Warm => &WARM,
+            Colours::Cocoa => &WARM,
+            Colours::Pea => &PEA,
+            Colours::OledBlack => &OLED_BLACK,
             Colours::IndigoCube => &INDIGO_CUBE,
             Colours::GreyBrick => &GREY_BRICK,
             Colours::GreenX => &GREEN_X,
@@ -327,12 +376,12 @@ impl Colours {
             Colours::Eighties => &EIGHTIES,
             Colours::Nineties => &NINETIES,
             Colours::TwoThousands => &TWO_THOUSANDS,
+            Colours::Firefly => &FIREFLY,
         }
     }
 }
 
-/// The colours in use, process wide (the previews are painted on the UI thread too); Warm until settings.json is read.
-/// Per thread in the unit tests, which run side by side.
+/// The active theme, shared across Barlow and Retro (process wide; per thread in unit tests). Cocoa until settings.json is read.
 #[cfg(not(test))]
 static COLOURS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 #[cfg(test)]
@@ -347,11 +396,8 @@ pub fn set_colours(c: Colours) {
     COLOURS.with(|v| v.store(c as u8, std::sync::atomic::Ordering::Relaxed));
 }
 
-/// The era room in use (`era_room`): the Theme row's, Retro's own choice while the Retro style is on (`retro::Colours`).
+/// The room in use (`era_room`): shared across Barlow and Retro.
 pub fn era_now() -> Option<crate::era_room::Era> {
-    if crate::retro::on() {
-        return crate::retro::colours().era();
-    }
     colours().era()
 }
 
@@ -366,6 +412,13 @@ pub fn colours() -> Colours {
 /// The colours in use: their palettes and what they give the Cabinet.
 pub fn scheme() -> &'static Scheme {
     active().1
+}
+
+/// Cache key combining the active colour scheme ID and the current blended page colour (`void`),
+/// so two schemes sharing true `#000000` (Warm dark and OLED Black dark) never reuse each other's
+/// stained wood or room light caches.
+pub fn page_key() -> u32 {
+    ((active().0 as u32) << 24) | (pal().void & 0x00ff_ffff)
 }
 
 /// One set of colours: the dark and the light palette, and the Cabinet's.
@@ -386,6 +439,131 @@ pub struct Scheme {
 }
 
 pub const WARM: Scheme = Scheme { dark: DARK, light: LIGHT, wood: [0, 0], stain: 0, holder: 0x8a7350, card: 0xe6dfcf, card_ink: 0x3a3026, lamp: 0xfff4d8 };
+
+/// Pea in Barlow: warm olive-moss dark surfaces with pale pea-cream labels, and sunlit monochrome-LCD pea parchment by day.
+pub const PEA: Scheme = Scheme {
+    dark: Palette {
+        void: 0x182010,
+        spine: 0x2a371b,
+        label: 0xe3eca8,
+        ink: 0x12190b,
+        chalk: 0xd9e4a2,
+        dust: 0x9eb265,
+        keycap: 0x334421,
+        alert: 0xe89248,
+        on_alert: 0x12190b,
+        label_dust: 0x3b4d22,
+        off: 0x526430,
+        text: 0xedf4c4,
+        soft: 0xd9e4a2,
+        quiet: 0xaab974,
+        pill: 0x222d15,
+        chip: 0xa4ba60,
+        band: 0x455926,
+        select: 0xe3eca8,
+        amber: 0xc2d85a,
+        star: 0xe5f078,
+        split_bg: 0x1d2614,
+        split_dim: 0xa8b970,
+        on_wash: 0xedf4c4,
+        t: 0,
+    },
+    light: Palette {
+        void: 0xe2eab4,
+        spine: 0xcfd998,
+        label: 0xf6fad6,
+        ink: 0x11180a,
+        chalk: 0x1c2611,
+        dust: 0x3f4e22,
+        keycap: 0xbdcb82,
+        alert: 0x8f3314,
+        on_alert: 0xf6fad6,
+        label_dust: 0x3b4b1f,
+        off: 0x8d9a5c,
+        text: 0x141b0c,
+        soft: 0x273416,
+        quiet: 0x394820,
+        pill: 0xd2dd99,
+        chip: 0x2e4216,
+        band: 0xb4c676,
+        select: 0xf6fad6,
+        amber: 0x38540f,
+        star: 0x4c6b15,
+        split_bg: 0xd8e2a3,
+        split_dim: 0x394820,
+        on_wash: 0x141b0c,
+        t: 255,
+    },
+    wood: [0x3b4a22, 0x9cae5e],
+    stain: 210,
+    holder: 0x5d7034,
+    card: 0xcdd89a,
+    card_ink: 0x182010,
+    lamp: 0xdfe8ac,
+};
+
+/// True `#000000` OLED dark palette with warm ivory ink, hairline dark surfaces, and warm amber-copper accents;
+/// in Light appearance, high-contrast ivory paper with obsidian labels so every screen stays razor sharp.
+pub const OLED_BLACK: Scheme = Scheme {
+    dark: Palette {
+        void: 0x000000,
+        spine: 0x101013,
+        label: 0xf2ece0,
+        ink: 0x12100d,
+        chalk: 0xefeae0,
+        dust: 0x9c968b,
+        keycap: 0x1a1a1f,
+        alert: 0xe8735e,
+        on_alert: 0x12100d,
+        label_dust: 0x595348,
+        off: 0x464440,
+        text: 0xf7f3ea,
+        soft: 0xd8d3c8,
+        quiet: 0xb2aca0,
+        pill: 0x0e0e11,
+        chip: 0xd99b52,
+        band: 0x5a3e22,
+        select: 0xf2ece0,
+        amber: 0xe3a14e,
+        star: 0xf5be58,
+        split_bg: 0x060608,
+        split_dim: 0xb0aaa0,
+        on_wash: 0xffffff,
+        t: 0,
+    },
+    light: Palette {
+        void: 0xf7f5f0,
+        spine: 0xe8e4db,
+        label: 0x1a1816,
+        ink: 0xf7f3ea,
+        chalk: 0x1e1c19,
+        dust: 0x544f47,
+        keycap: 0xdcd7cc,
+        alert: 0xa63a28,
+        on_alert: 0xfffdf8,
+        label_dust: 0xcfc9bc,
+        off: 0x9e988e,
+        text: 0x141210,
+        soft: 0x2b2824,
+        quiet: 0x4c4740,
+        pill: 0xe6e1d7,
+        chip: 0x6b441a,
+        band: 0xd8ccb8,
+        select: 0x1a1816,
+        amber: 0x854d12,
+        star: 0xa66314,
+        split_bg: 0xefeae0,
+        split_dim: 0x4d4841,
+        on_wash: 0x141210,
+        t: 255,
+    },
+    wood: [0x24201c, 0x70665c],
+    stain: 235,
+    holder: 0x9c7244,
+    card: 0xefe9dd,
+    card_ink: 0x1c1814,
+    lamp: 0xffd8a6,
+};
 
 pub const INDIGO_CUBE: Scheme = Scheme {
     dark: Palette {
@@ -631,6 +809,69 @@ pub const BLUE_STATION: Scheme = Scheme {
     lamp: 0xcfe0ff,
 };
 
+/// Firefly: cherry boards, a spruce enamel hint bar and brass keys. The focus changes
+/// from lamplight on deep violet to a berry red label on warm paper.
+pub const FIREFLY: Scheme = Scheme {
+    dark: Palette {
+        void: 0x19152e,
+        spine: 0x312741,
+        label: 0xffc365,
+        ink: 0x291832,
+        chalk: 0xffefd0,
+        dust: 0xb9e8d8,
+        keycap: 0x334557,
+        alert: 0xff8979,
+        on_alert: 0x291832,
+        label_dust: 0x583139,
+        off: 0x66556e,
+        text: 0xfff6df,
+        soft: 0xffefd0,
+        quiet: 0xdec5d8,
+        pill: 0x16363e,
+        chip: 0xffce79,
+        band: 0x67334c,
+        select: 0xffc365,
+        amber: 0xffaa78,
+        star: 0xffdf77,
+        split_bg: 0x221b36,
+        split_dim: 0xead6e8,
+        on_wash: 0xfff9e9,
+        t: 0,
+    },
+    light: Palette {
+        void: 0xffefd3,
+        spine: 0xefd6bd,
+        label: 0x92294a,
+        ink: 0xfff8dc,
+        chalk: 0x321d37,
+        dust: 0x154044,
+        keycap: 0xebc99e,
+        alert: 0x9b2828,
+        on_alert: 0xfffbe6,
+        label_dust: 0xffeac8,
+        off: 0xaf907e,
+        text: 0x271930,
+        soft: 0x173739,
+        quiet: 0x674253,
+        pill: 0xc5e2ce,
+        chip: 0x83334b,
+        band: 0xf6b67d,
+        select: 0x92294a,
+        amber: 0x924020,
+        star: 0x9b4416,
+        split_bg: 0xf9e4ca,
+        split_dim: 0x493441,
+        on_wash: 0x23162a,
+        t: 255,
+    },
+    wood: [0xa4523f, 0xe9a364],
+    stain: 218,
+    holder: 0xb86a3f,
+    card: 0xffdfa1,
+    card_ink: 0x412034,
+    lamp: 0xffda73,
+};
+
 /// The 80s den (05.12.2026 era-room review): umber plaster, cream text, honey teak; by day cream linen and golden oak.
 /// The selected name stays on light paper with dark letters, as the label it shares `ink` with.
 pub const EIGHTIES: Scheme = Scheme {
@@ -872,14 +1113,14 @@ mod tests {
         assert!(low.is_empty(), "below 4.5:1:\n{}", low.join("\n"));
     }
 
-    /// Settings → Look → Style → Retro's palettes (`retro`, Cocoa and Pea), dark and light: every pair above at WCAG AA,
+    /// Settings → Look → Style → Retro's palettes (`retro`, all 11 unified themes), dark and light: every pair above at WCAG AA,
     /// plus the text Retro puts in its windows (the hint bar, the pause menu, notices, quick settings), and the frame's
     /// line and the selection bar at 3:1 against the page (WCAG's non-text contrast).
     #[test]
     fn retro_palettes_are_readable_wcag_aa_in_dark_and_light() {
         let mut low = Vec::new();
         for c in crate::retro::Colours::ALL {
-            let s = c.scheme();
+            let s = crate::retro::scheme(c);
             for (look, p) in [("dark", &s.dark), ("light", &s.light)] {
                 let mut text = pairs(p);
                 text.extend([
@@ -895,7 +1136,7 @@ mod tests {
                         low.push(format!("{}: {look}: {what}: {fg:06x} on {bg:06x} is {r:.2}:1", c.label()));
                     }
                 }
-                let line = mix(p.chalk, p.pill, 40);
+                let line = crate::retro::frame_line(*p);
                 for (what, fg, bg) in [("the frame's line on the page", line, p.void), ("the frame's line on its window", line, p.pill), ("the selection bar on the page", p.select, p.void)] {
                     let r = contrast(fg, bg);
                     if r < 3.0 {
@@ -911,30 +1152,47 @@ mod tests {
         assert!(low.is_empty(), "too low:\n{}", low.join("\n"));
     }
 
-    /// Each set is its own: a page colour of its own in each appearance (the Cabinet keeps its wood per page colour), a
-    /// dark one that is dark and a light one that is light, and the selection, frames and accents tinted.
+    /// Each set is its own: a unique `(scheme, page)` key in each appearance (so Cabinet wood and room light caches
+    /// never collide even when Cocoa dark and OLED Black dark share true `#000000`), a dark one that is dark and a light one that
+    /// is light, and the selection, frames and accents tinted.
     #[test]
     fn the_colours_differ_and_follow_the_appearance() {
-        let mut pages = std::collections::HashSet::new();
+        let mut keys = std::collections::HashSet::new();
+        let mut light_pages = std::collections::HashSet::new();
         for c in Colours::ALL {
             let s = c.scheme();
-            assert!(pages.insert(s.dark.void) && pages.insert(s.light.void), "{}: a page colour of its own", c.label());
+            assert!(light_pages.insert(s.light.void), "{}: a light page colour of its own", c.label());
+            set_colours(c);
+            set_blend(0);
+            assert!(keys.insert(page_key()), "{}: unique dark page_key", c.label());
+            set_blend(255);
+            assert!(keys.insert(page_key()), "{}: unique light page_key", c.label());
             assert_eq!((s.dark.t, s.light.t), (0, 255), "{}", c.label());
             assert!(luminance(s.dark.void) < 0.02 && luminance(s.light.void) > 0.7, "{}", c.label());
-            if c != Colours::Warm {
+            if c != Colours::Cocoa {
                 assert!(s.dark.band != DARK.band && s.dark.chip != DARK.chip && s.light.amber != LIGHT.amber, "{}: tinted", c.label());
                 assert!(s.stain > 0, "{}: the wood is stained", c.label());
             }
             let json = serde_json::to_string(&c).unwrap();
             assert_eq!(serde_json::from_str::<Colours>(&json).unwrap(), c, "{json}");
         }
+        set_colours(Colours::Cocoa);
+        set_blend(0);
+        assert_eq!(OLED_BLACK.dark.void, 0x000000, "OLED Black dark background must be true #000000");
+        assert_eq!(serde_json::to_string(&Colours::Cocoa).unwrap(), "\"cocoa\"");
+        assert_eq!(serde_json::from_str::<Colours>("\"warm\"").unwrap(), Colours::Cocoa, "legacy warm alias");
+        assert_eq!(serde_json::to_string(&Colours::Pea).unwrap(), "\"pea\"");
+        assert_eq!(serde_json::to_string(&Colours::OledBlack).unwrap(), "\"oled-black\"");
         assert_eq!(serde_json::to_string(&Colours::IndigoCube).unwrap(), "\"indigo-cube\"");
-        assert_eq!(Colours::Warm.step_on(false, false), Colours::TwoThousands);
+        assert_eq!(Colours::Cocoa.step_on(true, false), Colours::Pea);
+        assert_eq!(Colours::Cocoa.step_on(true, true), Colours::Pea);
+        assert_eq!(Colours::Pea.step_on(true, false), Colours::OledBlack);
+        assert_eq!(Colours::Cocoa.step_on(false, false), Colours::Firefly);
         // The Mobile view doesn't offer the era sets (it paints no room); Android's handheld view does, as Linux.
-        assert_eq!(Colours::Warm.step_on(false, true), Colours::BlueStation);
-        assert_eq!(Colours::BlueStation.step_on(true, true), Colours::Warm);
-        // An era set the handheld view chose, stepped in the Mobile view: on to Warm (or back to the last offered).
-        assert_eq!(Colours::Eighties.step_on(true, true), Colours::Warm);
+        assert_eq!(Colours::Cocoa.step_on(false, true), Colours::BlueStation);
+        assert_eq!(Colours::BlueStation.step_on(true, true), Colours::Cocoa);
+        // An era set the handheld view chose, stepped in the Mobile view: on to Cocoa (or back to the last offered).
+        assert_eq!(Colours::Eighties.step_on(true, true), Colours::Cocoa);
         assert_eq!(Colours::TwoThousands.step_on(false, true), Colours::BlueStation);
     }
 
@@ -949,7 +1207,7 @@ mod tests {
             assert_eq!(pal(), GREEN_X.dark);
             assert_eq!(scoped(255, pal), GREEN_X.light);
             assert_eq!(pal(), GREEN_X.dark);
-            set_colours(Colours::Warm);
+            set_colours(Colours::Cocoa);
             assert_eq!(pal(), DARK);
         });
         h.join().unwrap();
@@ -995,6 +1253,7 @@ mod tests {
         };
         let band_of = |w: &crate::era_room::WallSpec| match w.lower {
             crate::era_room::Lower::Panels { band, .. }
+            | crate::era_room::Lower::Lake { band, .. }
             | crate::era_room::Lower::Grooves { band, .. }
             | crate::era_room::Lower::Tint { band, .. } => band,
         };
@@ -1025,5 +1284,73 @@ mod tests {
     fn the_dark_tokens_are_the_old_constants() {
         assert_eq!((DARK.void, DARK.spine, DARK.label, DARK.ink), (VOID, SPINE, LABEL, INK));
         assert_eq!((DARK.chalk, DARK.dust, DARK.keycap, DARK.alert), (CHALK, DUST, KEYCAP, ALERT));
+    }
+
+    /// All 11 unified themes stay distinct across both Barlow and Retro (unique `page_key` across all 44
+    /// style/theme/appearance combinations, unique light page colours, dark/light luminance bounds, perceptual
+    /// separation of Pea vs Grey Brick and Green X) and preserve the active theme when switching Style.
+    #[test]
+    fn all_eleven_themes_are_distinct_and_consistent_across_styles() {
+        use crate::font_style::{for_this_thread, FontStyle, RetroLetters};
+        let lab = |c: u32| -> [f64; 3] {
+            let lin = |s: u32| {
+                let v = ((c >> s) & 0xff) as f64 / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            let (r, g, b) = (lin(16), lin(8), lin(0));
+            let f = |t: f64| if t > 0.008856 { t.cbrt() } else { 7.787 * t + 16.0 / 116.0 };
+            let fx = f((r * 0.4124564 + g * 0.3575761 + b * 0.1804375) / 0.95047);
+            let fy = f(r * 0.2126729 + g * 0.7151522 + b * 0.0721750);
+            let fz = f((r * 0.0193339 + g * 0.1191920 + b * 0.9503041) / 1.08883);
+            [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
+        };
+        let delta_e = |a: u32, b: u32| -> f64 {
+            let (la, lb) = (lab(a), lab(b));
+            ((la[0] - lb[0]).powi(2) + (la[1] - lb[1]).powi(2) + (la[2] - lb[2]).powi(2)).sqrt()
+        };
+
+        let mut all_keys = std::collections::HashSet::new();
+        let mut retro_light_pages = std::collections::HashSet::new();
+
+        for c in Colours::ALL {
+            let rs = crate::retro::scheme(c);
+            assert!(retro_light_pages.insert(rs.light.void), "Retro {}: unique light void", c.label());
+            assert_eq!((rs.dark.t, rs.light.t), (0, 255), "Retro {}", c.label());
+            assert!(luminance(rs.dark.void) < 0.02 && luminance(rs.light.void) > 0.7, "Retro {}", c.label());
+
+            set_colours(c);
+            for (style, letters) in [
+                (FontStyle::Barlow, RetroLetters::Departure),
+                (FontStyle::Retro, RetroLetters::Departure),
+            ] {
+                let _s = for_this_thread(style, letters);
+                assert_eq!(colours(), c, "switching to {style:?} preserves {c:?}");
+                assert_eq!(era_now(), c.era(), "switching to {style:?} preserves era for {c:?}");
+                let want = if style == FontStyle::Retro { rs } else { c.scheme() };
+                set_blend(0);
+                assert_eq!(pal(), want.dark, "{style:?} {c:?} dark palette");
+                assert!(all_keys.insert(page_key()), "{style:?} {c:?} dark unique page_key");
+                set_blend(255);
+                assert_eq!(pal(), want.light, "{style:?} {c:?} light palette");
+                assert!(all_keys.insert(page_key()), "{style:?} {c:?} light unique page_key");
+            }
+            // Retro Pixelify keeps the exact same active theme and Retro scheme too.
+            {
+                let _s = for_this_thread(FontStyle::Retro, RetroLetters::Pixelify);
+                assert_eq!(colours(), c);
+                set_blend(0);
+                assert_eq!(pal(), rs.dark);
+            }
+        }
+        assert_eq!(all_keys.len(), Colours::ALL.len() * 4, "44 unique style/theme/appearance cache keys");
+
+        // Pea is perceptually distinct from both Grey Brick and Green X in Barlow.
+        assert!(delta_e(PEA.light.void, GREY_BRICK.light.void) >= 8.0);
+        assert!(delta_e(PEA.light.void, GREEN_X.light.void) >= 12.0);
+        assert!(delta_e(PEA.dark.chip, GREY_BRICK.dark.chip) >= 20.0);
+        assert!(delta_e(PEA.dark.band, GREEN_X.dark.band) >= 15.0);
+
+        set_colours(Colours::Cocoa);
+        set_blend(0);
     }
 }

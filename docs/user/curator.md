@@ -37,8 +37,8 @@ Lens lets you stack filters effortlessly, like "Game Boy Advance · Racing · Ne
   (short or long sessions), Pace, Difficulty, Story, Grinding, Status, My rating, Played (never, this month, long ago),
   Reading, Language (read from filenames, including fan translations), Controls (plays well on a D-pad, two screens …),
   Era, Setting (fantasy, sci-fi …), Mood (cosy, tense …) and Favourites. Empty facets stay hidden automatically.
-- **Length:** **Under 5 hours**, **5–15 hours**, **15–40 hours**, **40+ hours** or **Endless** (high-score chasers,
-  sports, versus). Rough buckets (give or take one step); picking adjacent ranges merges cleanly: selecting Under 5 hours **and** 5–15
+- **Length:** **Under 5 hours**, **5-15 hours**, **15-40 hours**, **40+ hours** or **Endless** (high-score chasers,
+  sports, versus). Rough buckets (give or take one step); picking adjacent ranges merges cleanly: selecting Under 5 hours **and** 5-15
   hours reads "under 15 hours".
 - **Story:** **Story-driven**, **Some story**, **Cinematic** (cutscene-heavy), **Rich world and lore** or **Little
   story**.

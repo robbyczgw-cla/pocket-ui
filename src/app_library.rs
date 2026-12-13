@@ -67,6 +67,9 @@ pub(crate) struct LibraryUi {
     pub unread: Option<usize>,
     /// The same count as the rescan thread saw it last, plus one (0: not yet), to tell a rise from what was known.
     unread_seen: Arc<AtomicUsize>,
+    /// True when startup scanned folders before `library::names_ready` was enabled, so the first completed
+    /// `identify` pass should refresh the shelf if any cached title differs from the raw filename.
+    pub scanned_without_known_names: bool,
 }
 
 impl LibraryUi {
@@ -77,8 +80,22 @@ impl LibraryUi {
             Start::Scanned { key: Some(k), .. } if enabled => (AfterStart::Store(k.clone()), None),
             Start::Scanned { .. } => (AfterStart::Nothing, None),
         };
-        LibraryUi { after_start, key, ..Default::default() }
+        let scanned_without_known_names = matches!(start, Start::Scanned { .. }) && !library::names_are_ready();
+        LibraryUi { after_start, key, scanned_without_known_names, ..Default::default() }
     }
+}
+
+/// Whether `old` and `fresh` contain the exact same systems, display names, and game paths in order:
+/// metadata-only updates (emulator choices or regional parts across an app version jump) still update
+/// `App::systems`, without forcing Curator and Search to rebuild their full catalog indexes.
+pub(crate) fn catalog_content_same(old: &[System], fresh: &[System]) -> bool {
+    old.len() == fresh.len()
+        && old.iter().zip(fresh).all(|(a, b)| {
+            a.name == b.name
+                && a.fullname == b.fullname
+                && a.games.len() == b.games.len()
+                && a.games.iter().zip(&b.games).all(|(ga, gb)| ga.path == gb.path && ga.name == gb.name)
+        })
 }
 
 /// Whether a Settings page keeps a game or a system by its place in the list (an index): then the list waits until it
@@ -111,6 +128,7 @@ pub(crate) fn settings_page_holds_games(page: &SettingsPage) -> bool {
         | SettingsPage::PerfFan
         | SettingsPage::Achievements
         | SettingsPage::Tools
+        | SettingsPage::MultiDisc
         | SettingsPage::TestButtons
         | SettingsPage::GameCheck
         | SettingsPage::PcStreaming
@@ -355,6 +373,8 @@ impl App {
 
     /// A rescan found another list: it goes in now or at the next moment it can (`library_apply_pending`).
     pub(crate) fn library_rescanned(&mut self, fresh: Vec<System>, key: Option<Key>) {
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        super::app_android::forget_keys();
         self.library_ui.key = key;
         // Pictures may have come with the games: the covers' folder lists are checked again (`dir_index`).
         pocket_ui::dir_index::changed();
@@ -392,6 +412,7 @@ impl App {
 
     /// The positional state of the old library is reconciled at every live replacement.
     pub(crate) fn library_replace_systems(&mut self, fresh: Vec<System>) {
+        let same_catalog = catalog_content_same(&self.systems, &fresh);
         let home_item = self.home_item.map(|i| picked(i, &self.systems));
         let screen_system = match self.screen {
             Screen::Games(s) => Some(self.systems.get(s).map(|s| s.name.clone())),
@@ -416,8 +437,10 @@ impl App {
             Picked::Game(_) => None,
         });
         self.recents.follow_library(&self.systems);
-        self.curator.library_changed();
-        self.find_library_changed();
+        if !same_catalog {
+            self.curator.library_changed();
+            self.find_library_changed();
+        }
         // A Settings page open under the swap counts from the list: what it worked out is made again (the offers of
         // From EmulationStation for a game shown again in Storage).
         self.gamelist_library_changed();
@@ -541,6 +564,23 @@ mod tests {
             assert!(!settings_page_holds_games(&page));
         }
         assert!(settings_page_holds_games(&SettingsPage::Curator));
+    }
+
+    #[test]
+    fn metadata_only_library_replacement_keeps_curator_catalog_untouched() {
+        let old = vec![sys("gb", &["a", "b"]), sys("gba", &["c", "d"])];
+        let mut fresh = old.clone();
+        fresh[0].emulator = Some("retroarch".into());
+        fresh[0].core = Some("gambatte".into());
+        assert_ne!(old, fresh, "system metadata changed across versions");
+        assert!(catalog_content_same(&old, &fresh), "same systems and games keep Curator catalog valid");
+
+        let mut renamed = old.clone();
+        renamed[0].games[0].name = "Alleyway".into();
+        assert!(!catalog_content_same(&old, &renamed), "a renamed game invalidates the catalog");
+
+        let added = vec![sys("gb", &["a", "b", "e"]), sys("gba", &["c", "d"])];
+        assert!(!catalog_content_same(&old, &added), "an added game invalidates the catalog");
     }
 }
 

@@ -136,10 +136,18 @@ pub fn load(es_systems: &Path) -> Result<Vec<System>, String> {
 /// Whether the checksum cache may be read for cartridge names (`names_ready`).
 static NAMES_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(test)]
+pub(crate) static NAMES_READY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The app has read its games' checksums once: lists made from now on show a cartridge by the name its checksum gave
 /// ("Supar Mario Land 2" is "Super Mario Land 2"). Before, a list shows file names, as it did before the checksums.
 pub fn names_ready(on: bool) {
     NAMES_READY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether cached cartridge checksum names are currently applied during [`load_with`].
+pub fn names_are_ready() -> bool {
+    NAMES_READY.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Where the EmulationStation gamelists are read from and cached while the list is made (`gamelist`).
@@ -152,6 +160,11 @@ pub struct Gamelists<'a> {
 /// `gamelists` says where to look. The names are in the list before it is sorted and told apart, and so in the cache,
 /// the search, Recent and Favorites, which all follow the list.
 pub fn load_with(es_systems: &Path, gamelists: Option<&Gamelists>) -> Result<Vec<System>, String> {
+    load_with_known(es_systems, gamelists, names_are_ready())
+}
+
+/// [`load_with`] with explicit control over whether cached cartridge checksum names are applied.
+pub fn load_with_known(es_systems: &Path, gamelists: Option<&Gamelists>, use_cartridge_names: bool) -> Result<Vec<System>, String> {
     let (xml, _) = system_list::read(es_systems);
     let doc = roxmltree::Document::parse(&xml).map_err(|e| format!("{}: {e}", es_systems.display()))?;
     let child_text = |node: roxmltree::Node, tag: &str| {
@@ -166,6 +179,8 @@ pub fn load_with(es_systems: &Path, gamelists: Option<&Gamelists>) -> Result<Vec
     // Show games: Downloaded (`romm_shelf`) keeps them off the shelf, aside for Search; read once per read of the library.
     let downloaded_only = std::cell::OnceCell::new();
     let off_shelf: std::cell::RefCell<Vec<System>> = Default::default();
+    // Checksum/serial cache loaded at most once across all systems in this scan.
+    let known_lookup = std::cell::RefCell::new(crate::rom_id::KnownLookup::default());
     let systems: Vec<(System, Vec<PathBuf>)> = doc
         .descendants()
         .filter(|n| n.has_tag_name("system"))
@@ -266,13 +281,13 @@ pub fn load_with(es_systems: &Path, gamelists: Option<&Gamelists>) -> Result<Vec
             // "Street Fighter II': Champion Edition", read from the card only; before the list's first download, the
             // file's name.
             let arcade = crate::arcade_names::is_arcade(&name);
-            let identifiable = arcade || crate::disc_serial::dat(&name).is_some() || (crate::rom_id::dat_name(&name).is_some() && NAMES_READY.load(std::sync::atomic::Ordering::Relaxed));
+            let identifiable = arcade || crate::disc_serial::dat(&name).is_some() || (crate::rom_id::dat_name(&name).is_some() && use_cartridge_names);
             if let Some(g) = gamelists.filter(|_| identifiable) {
                 let identifiable: Vec<(String, PathBuf)> = games.iter().filter(|g| !from_list.contains(&g.path)).map(|g| (name.clone(), g.path.clone())).collect();
                 if arcade {
                     take_arcade_titles(&mut games, &crate::arcade_names::shelf_titles(&crate::arcade_names::known(g.data_dir, &identifiable)));
                 } else {
-                    take_known_names(&mut games, &crate::rom_id::known(g.data_dir, &identifiable));
+                    take_known_names(&mut games, &known_lookup.borrow_mut().lookup(g.data_dir, &identifiable));
                 }
             }
             games.sort_by_key(|g| g.name.to_lowercase());
@@ -493,8 +508,13 @@ pub fn without_hidden(systems: &mut Vec<System>, hidden: &std::collections::Hash
 /// `load` with the names of EmulationStation's gamelists (`load_with`), without the games `data_dir`'s library.json
 /// says are hidden.
 pub fn load_shown(es_systems: &Path, data_dir: &Path) -> Result<Vec<System>, String> {
+    load_shown_with_known(es_systems, data_dir, names_are_ready())
+}
+
+/// [`load_shown`] with explicit control over whether cached cartridge checksum names are applied.
+pub fn load_shown_with_known(es_systems: &Path, data_dir: &Path, use_cartridge_names: bool) -> Result<Vec<System>, String> {
     let places = crate::gamelist::Locations::device();
-    let mut systems = load_with(es_systems, Some(&Gamelists { data_dir, places: &places }))?;
+    let mut systems = load_with_known(es_systems, Some(&Gamelists { data_dir, places: &places }), use_cartridge_names)?;
     crate::gamelist::flush(data_dir);
     without_hidden(&mut systems, &crate::library_meta::hidden_paths(data_dir));
     Ok(systems)
@@ -603,6 +623,7 @@ pub fn misfiled_count(catalog: &[SysInfo]) -> usize {
         // The folder and one level below it: wrong types. Two levels below: any file the system does take.
         let mut subs: Vec<PathBuf> = Vec::new();
         let mut look = |dir: &Path, mut subs: Option<&mut Vec<PathBuf>>, deep: bool| {
+            let tracks = if deep { Default::default() } else { sheet_tracks_in(dir, &mine) };
             for e in fs::read_dir(dir).into_iter().flatten().flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if computer_litter(&name) {
@@ -616,6 +637,9 @@ pub fn misfiled_count(catalog: &[SysInfo]) -> usize {
                             subs.push(path);
                         }
                     }
+                    continue;
+                }
+                if !deep && tracks.contains(&name.to_lowercase()) {
                     continue;
                 }
                 let ext = path.extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
@@ -643,6 +667,52 @@ pub fn misfiled_count(catalog: &[SysInfo]) -> usize {
         }
     }
     n
+}
+
+/// File names (lowercased) in `dir` that belong to a disc sheet (`.cue`, `.m3u`, `.gdi`, or `.ccd`
+/// companion `.img`/`.sub`) that `exts` accepts. Used so `misfiled_count` and `game_check` do not
+/// flag a disc's tracks as files from another system (for example `.bin` beside a `.cue` in
+/// `pcenginecd`, `saturn`, `segacd`, or `dreamcast`).
+pub(crate) fn sheet_tracks_in(dir: &Path, exts: &[&str]) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    if !exts.iter().any(|e| matches!(*e, "cue" | "m3u" | "gdi" | "ccd")) {
+        return out;
+    }
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if computer_litter(&name) {
+            continue;
+        }
+        let Ok(kind) = e.file_type() else { continue };
+        let path = e.path();
+        if kind.is_dir() || (kind.is_symlink() && !path.is_file()) {
+            continue;
+        }
+        let ext = path.extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+        if !exts.contains(&ext.as_str()) {
+            continue;
+        }
+        if ext == "ccd" {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                let stem = stem.to_lowercase();
+                out.insert(format!("{stem}.img"));
+                out.insert(format!("{stem}.sub"));
+            }
+            continue;
+        }
+        if !matches!(ext.as_str(), "cue" | "m3u" | "gdi") || fs::metadata(&path).map_or(true, |m| m.len() > SHEET_MAX_BYTES) {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else { continue };
+        let own = name.to_lowercase();
+        for target in sheet_references(&ext, &sheet_text(bytes)) {
+            let target = target.strip_prefix("./").unwrap_or(&target);
+            if !target.contains(['/', '\\']) && target.to_lowercase() != own {
+                out.insert(target.to_lowercase());
+            }
+        }
+    }
+    out
 }
 
 /// A folder in `roms` that is no system's folder, so nothing in it is read.
@@ -711,7 +781,7 @@ pub fn stray_folders(roms: &Path, catalog: &[SysInfo]) -> Vec<StrayFolder> {
 fn holds_games(dir: &Path, exts: &std::collections::HashSet<&str>) -> bool {
     let takes = |p: &Path| {
         let hidden = p.file_name().and_then(|n| n.to_str()).is_none_or(|n| n.starts_with('.'));
-        !hidden && p.extension().and_then(|e| e.to_str()).is_some_and(|e| exts.contains(e.to_ascii_lowercase().as_str()))
+        !hidden && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| exts.contains(crate::document_library::game_type(n).as_str()))
     };
     let Ok(entries) = fs::read_dir(dir) else { return false };
     let mut subs = Vec::new();
@@ -871,11 +941,15 @@ fn scan_files(files: Vec<PathBuf>, exts: &[String], broken: &mut Vec<BrokenDisc>
     let mut games: Vec<Game> = files
         .iter()
         .filter(|p| {
-            let ext = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-            let hidden = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'));
-            !hidden && ext.is_some_and(|e| exts.contains(&e))
+            // By the type the shelf reads (`document_library::game_type`): `Celeste.p8.png` is a `p8`, `cover.png` a `png`.
+            let name = p.file_name().and_then(|n| n.to_str());
+            let hidden = name.is_some_and(|n| n.starts_with('.'));
+            !hidden && name.is_some_and(|n| exts.contains(&crate::document_library::game_type(n)))
         })
-        .map(|p| Game { name: display_name(p.file_stem().and_then(|s| s.to_str()).unwrap_or("?")), path: p.clone() })
+        .map(|p| {
+            let stem = p.file_name().and_then(|n| n.to_str()).map(crate::document_library::game_stem);
+            Game { name: display_name(stem.as_deref().unwrap_or("?")), path: p.clone() }
+        })
         .collect();
     // A disc image that a sheet or playlist of the folder names is part of that game, not a game of its own
     // (RetroArch's playlist scan does the same): Twelve Snakes.cue + Twelve Snakes.iso is one entry, the .cue.
@@ -922,6 +996,52 @@ fn scan_files(files: Vec<PathBuf>, exts: &[String], broken: &mut Vec<BrokenDisc>
 /// Sheets and playlists are read up to this size; a real one is a few hundred bytes.
 const SHEET_MAX_BYTES: u64 = 1 << 20;
 
+/// A validated relative path inside a `.cue`, `.m3u` or `.gdi` sheet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SheetRef {
+    /// A plain file name next to the sheet (`"Game (Disc 1).chd"`).
+    SameDir(String),
+    /// A file one subfolder down from the sheet (`"Game/Disc 1.iso"`).
+    OneSubdir(String, String),
+}
+
+/// Validates a path written inside a `.cue`, `.m3u` or `.gdi` sheet, rejecting absolute paths,
+/// Windows drive prefixes (`C:...`), `..` traversal, `.` file names, hidden segments and NUL bytes.
+pub(crate) fn safe_sheet_ref(raw: &str) -> Option<SheetRef> {
+    let s = raw.trim();
+    if s.is_empty() || s.contains('\0') {
+        return None;
+    }
+    let norm = s.replace('\\', "/");
+    let drive = norm.as_bytes().len() >= 2 && norm.as_bytes()[0].is_ascii_alphabetic() && norm.as_bytes()[1] == b':';
+    if norm.starts_with('/') || drive {
+        return None;
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in norm.split('/') {
+        match seg {
+            "" => return None,
+            "." => {
+                if !parts.is_empty() {
+                    return None;
+                }
+            }
+            ".." => return None,
+            other => {
+                if other.starts_with('.') {
+                    return None;
+                }
+                parts.push(other);
+            }
+        }
+    }
+    match parts.as_slice() {
+        [file] => Some(SheetRef::SameDir((*file).to_string())),
+        [folder, file] => Some(SheetRef::OneSubdir((*folder).to_string(), (*file).to_string())),
+        _ => None,
+    }
+}
+
 /// The `.cue`, `.m3u` and `.gdi` sheets among `games`, each with the file names (no folder, as the sheet writes them)
 /// it points at, not counting a file that names itself, and whether it names a disc that is there in a folder beside it
 /// (`nested_disc_here`). Only sheets that are
@@ -936,28 +1056,27 @@ fn read_sheets(games: &[Game]) -> Vec<(PathBuf, Vec<String>, bool)> {
         }
         let Ok(bytes) = fs::read(&g.path) else { continue };
         let text = sheet_text(bytes);
-        let names: Vec<String> = sheet_references(&kind, &text)
-            .into_iter()
-            // Only files next to the sheet are in this folder's list.
-            .map(|name| name.strip_prefix("./").map(str::to_string).unwrap_or(name))
-            .collect();
-        let nested = names.iter().any(|name| nested_disc_here(&g.path, name));
-        let names = names.into_iter().filter(|name| !name.contains(['/', '\\']) && name.to_lowercase() != own).collect();
+        let mut names = Vec::new();
+        let mut nested = false;
+        for raw in sheet_references(&kind, &text) {
+            match safe_sheet_ref(&raw) {
+                Some(SheetRef::SameDir(file)) if file.to_lowercase() != own => names.push(file),
+                Some(SheetRef::OneSubdir(folder, file)) => {
+                    if nested_disc_here(&g.path, &folder, &file) {
+                        nested = true;
+                    }
+                }
+                _ => {}
+            }
+        }
         out.push((g.path.clone(), names, nested));
     }
     out
 }
 
-/// Whether `name` (as `sheet` writes it) is a file one folder down from the sheet that is there: "Game/Disc 1.iso", `\\`
-/// and `./` as written on Windows, the folder's and the file's letters in any case (a card that ignores case, a sheet
-/// written on Windows).
-fn nested_disc_here(sheet: &Path, name: &str) -> bool {
-    let name = name.replace('\\', "/");
-    let name = name.trim_start_matches("./");
-    let Some((folder, file)) = name.split_once('/') else { return false };
-    if folder.is_empty() || matches!(folder, "." | "..") || file.is_empty() || file.contains('/') {
-        return false;
-    }
+/// Whether `folder/file` (already validated by [`safe_sheet_ref`]) is a file one folder down from `sheet` that is
+/// there, matching names case-insensitively.
+fn nested_disc_here(sheet: &Path, folder: &str, file: &str) -> bool {
     let Some(dir) = sheet.parent() else { return false };
     if dir.join(folder).join(file).is_file() {
         return true;
@@ -969,7 +1088,7 @@ fn nested_disc_here(sheet: &Path, name: &str) -> bool {
 }
 
 /// The files one folder down that the sheets among `games` name ("Game/Disc 1.iso", `\\` and `./` as written on
-/// Windows), as "folder/file" in lower case. Deeper files aren't on the shelf (`scan` reads one level), so they don't count.
+/// Windows), as "folder/file" in lower case. Deeper files and traversal paths are ignored.
 fn nested_references(games: &[Game]) -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
     for g in games {
@@ -978,13 +1097,9 @@ fn nested_references(games: &[Game]) -> std::collections::HashSet<String> {
             continue;
         }
         let Ok(bytes) = fs::read(&g.path) else { continue };
-        for name in sheet_references(&kind, &sheet_text(bytes)) {
-            let name = name.replace('\\', "/");
-            let name = name.trim_start_matches("./");
-            if let Some((folder, file)) = name.split_once('/') {
-                if !folder.is_empty() && !matches!(folder, "." | "..") && !file.is_empty() && !file.contains('/') {
-                    out.insert(format!("{folder}/{file}").to_lowercase());
-                }
+        for raw in sheet_references(&kind, &sheet_text(bytes)) {
+            if let Some(SheetRef::OneSubdir(folder, file)) = safe_sheet_ref(&raw) {
+                out.insert(format!("{folder}/{file}").to_lowercase());
             }
         }
     }
@@ -1397,6 +1512,8 @@ mod tests {
     #[test]
     fn a_cartridge_the_checksum_names_shows_its_proper_title_not_the_typo() {
         use super::{load_with, Gamelists};
+        let _guard = super::NAMES_READY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = super::names_are_ready();
         super::names_ready(true);
         let dir = TestDir::new("cart-names");
         let roms = dir.join("gba");
@@ -1434,6 +1551,7 @@ mod tests {
         let fresh = dir.join("fresh-data");
         let plain = load_with(&cfg, Some(&Gamelists { data_dir: &fresh, places: &places })).unwrap();
         assert_eq!(names(plain), ["Homebrew Thing", "Metroid - Fusoin", "Supar Mario Land 2", "Tetris"]);
+        super::names_ready(prev);
     }
 
     /// A big card where the checksums named every game (the R36S card: 13,500 SNES games): naming them looked each one
@@ -1967,6 +2085,46 @@ mod tests {
         assert_eq!(super::misfiled_count(&catalog), 2, "plus the folder two levels down, once");
         std::fs::write(snes.join("Collection/Right.sfc"), b"x").unwrap();
         assert_eq!(super::misfiled_count(&catalog), 2, "one level down is read, so it is no trouble");
+    }
+
+    #[test]
+    fn disc_tracks_named_by_sheets_are_not_counted_as_misfiled() {
+        let roms = TestDir::new("disc-tracks-not-misfiled");
+        let sys = |id: &str, ext: &[&str]| SysInfo {
+            id: id.into(),
+            name: id.into(),
+            folder: id.into(),
+            path: roms.join(id),
+            extensions: ext.iter().map(|e| e.to_string()).collect(),
+        };
+        let catalog = vec![
+            sys("psx", &["cue", "chd", "bin", "img"]),
+            sys("pcenginecd", &["cue", "chd", "ccd", "m3u"]),
+            sys("saturn", &["cue", "chd", "m3u", "iso"]),
+            sys("segacd", &["cue", "chd", "m3u", "iso"]),
+            sys("dreamcast", &["cdi", "gdi", "chd", "m3u", "cue"]),
+        ];
+        for s in &catalog {
+            std::fs::create_dir_all(&s.path).unwrap();
+        }
+        // .cue + .bin across CD systems that do not list .bin themselves.
+        for (dir, game) in [("pcenginecd", "Ys Book I"), ("saturn", "NiGHTS"), ("segacd", "Sonic CD")] {
+            std::fs::write(roms.join(dir).join(format!("{game}.cue")), format!("FILE \"{game}.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n")).unwrap();
+            std::fs::write(roms.join(dir).join(format!("{game}.bin")), b"disc").unwrap();
+        }
+        // CloneCD .ccd + .img + .sub in pcenginecd.
+        std::fs::write(roms.join("pcenginecd/Rondo.ccd"), b"[CloneCD]\n").unwrap();
+        std::fs::write(roms.join("pcenginecd/Rondo.img"), b"disc").unwrap();
+        std::fs::write(roms.join("pcenginecd/Rondo.sub"), b"sub").unwrap();
+        // Dreamcast .gdi + track01.bin.
+        std::fs::write(roms.join("dreamcast/Crazy Taxi.gdi"), b"1\n1 0 4 2352 track01.bin 0\n").unwrap();
+        std::fs::write(roms.join("dreamcast/track01.bin"), b"track").unwrap();
+
+        assert_eq!(super::misfiled_count(&catalog), 0, "tracks referenced by cue, gdi or ccd sheets are part of their disc");
+
+        // An unreferenced stray .bin in pcenginecd still counts as misfiled.
+        std::fs::write(roms.join("pcenginecd/Stray.bin"), b"stray").unwrap();
+        assert_eq!(super::misfiled_count(&catalog), 1, "an unreferenced .bin still counts as misfiled");
     }
 
     /// Beginner journeys 05.12.2026: a card with only a .rar, a copy that stopped, a typo in the file type or a game

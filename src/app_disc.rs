@@ -3,8 +3,9 @@
 //!
 //! When the menu opens, the row is built from what pocket-core wrote about the game's discs (`disc::FILE`, one small
 //! read on tmpfs); a game with one disc, a core without disc control or no file at all leave the menu as it was.
-//! Left/Right choose a disc, A sends `disc <n>` on pocket-core's FIFO and goes back to the game, which then sees the
-//! tray open and close. pocket-core shows "Disc 2 of 3" over the game and writes the file again.
+//! Left/Right choose a disc, A sends `disc <n>` on pocket-core's FIFO and waits for its answer: a disc the core read
+//! back goes back to the game, which saw the tray open and close, and pocket-core shows "Disc 2 of 3" over it. A
+//! refusal keeps the menu open and A tries again (`disc::Answer`).
 
 use pocket_ui::control;
 use pocket_ui::disc::{DiscRow, Discs};
@@ -20,15 +21,26 @@ impl App {
         Discs::read(&run.path).and_then(DiscRow::new)
     }
 
-    /// A on the Disc row: the disc goes in and the game goes on. When pocket-core can't be told, the menu stays and
-    /// says no with its sound.
+    /// A on the Disc row: pocket-core puts the disc in and answers with the disc it read back (`disc::Answer`); only
+    /// then does the game go on. A refusal, no answer in time, or a pocket-core that can't be told keep the menu open on
+    /// the disc really in the drive, the row on the disc asked for, and A tries again.
     pub(crate) fn put_in_disc(&mut self) {
-        let Some(cmd) = self.menu.as_ref().and_then(|m| m.disc).map(|d| d.command()) else { return };
-        if control::pocket_core(&cmd) {
+        let Some(row) = self.menu.as_ref().and_then(|m| m.disc) else { return };
+        let Some(rom) = self.running.as_ref().map(|r| r.path.clone()) else { return };
+        let target = row.target();
+        pocket_ui::disc::Answer::clear();
+        let answer = control::pocket_core(&row.command()).then(|| pocket_ui::disc::Answer::wait(&rom, pocket_ui::disc::ANSWER_WAIT)).flatten();
+        if answer == Some(pocket_ui::disc::Answer::Changed(target)) {
             self.resume_game(None);
-        } else {
-            pocket_ui::ui_sound::refuse();
+            return;
         }
+        println!("disc {}: {answer:?}, the menu stays", target + 1);
+        let now = Discs::read(&rom).unwrap_or(row.discs);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.disc = DiscRow::after_refusal(now, target);
+        }
+        pocket_ui::ui_sound::refuse();
+        self.request_redraw();
     }
 
     /// Snapshots: "…:disc=<in>/<count>" gives the menu a Disc row (`?` for the disc in the drive: the core named none)

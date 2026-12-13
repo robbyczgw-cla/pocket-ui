@@ -52,7 +52,11 @@ fn make(dir: &Path, w: &Want) -> Option<Pic> {
     if w.lcd {
         return img.map(|img| lcd_for(&img, w.w, w.h, w.quad));
     }
-    img.map(|img| crt(&img, w.w, w.h)).or_else(|| console_screen(&w.system, w.w, w.h))
+    match img {
+        Some(img) => Some(crt(&img, w.w, w.h)),
+        None if w.console_fallback => console_screen(&w.system, w.w, w.h),
+        None => None,
+    }
 }
 
 /// The player's newest own picture of a game: armGBA and DSperate keep their moments apart from the other cores'
@@ -108,6 +112,8 @@ pub struct Want {
     pub h: i32,
     /// For a handheld's display (`handheld`): the LCD look instead of the CRT's.
     pub lcd: bool,
+    /// Only a TV without a live console desk may substitute the hardware for missing artwork.
+    pub console_fallback: bool,
     /// The handheld's glass as it stands in its picture (`Body::quad`): the LCD picture is laid into it, tilted with it.
     pub quad: Option<ScreenQuads>,
     /// Played-game mode (`TvPlayed::Saved` vs `TvPlayed::Playing`), part of the cache key so toggling refreshes cleanly.
@@ -237,7 +243,7 @@ mod tests {
     #[test]
     fn invalidation_reuses_the_worker_and_ignores_old_replies_for_the_same_picture() {
         let dir = crate::testutil::TestDir::new("tv-generation");
-        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 4, h: 4, lcd: false, quad: None, played: crate::look_settings::TvPlayed::Saved };
+        let want = Want { system: "snes".into(), rom: PathBuf::from("Game.sfc"), cover: None, w: 4, h: 4, lcd: false, console_fallback: true, quad: None, played: crate::look_settings::TvPlayed::Saved };
         let mut loader = Loader::new(&dir);
         // Use the worker's real channels, controlling when it answers instead of racing the filesystem decoder.
         let (tx, jobs) = channel();
@@ -295,6 +301,22 @@ mod tests {
         assert!(red(at(25, 41)) < red(at(25, 40)) || red(at(25, 40)) < red(at(25, 41)), "scanlines");
         assert!(red(at(2, 2)) < red(at(25, 40)), "darker at the rim");
         assert_eq!(crt(&Image { w: 0, h: 0, px: vec![] }, 10, 10).px[0] & 0xffffff, TUBE);
+    }
+
+    #[test]
+    fn a_live_desk_prevents_the_tube_from_repeating_the_console_even_from_cache() {
+        let dir = crate::testutil::TestDir::new("desk-tube");
+        let mut loader = Loader::new(&dir);
+        for system in ["gba", "nds", "snes", "psx"] {
+            let single = Want { system: system.into(), rom: dir.join("Game"), cover: None, w: 90, h: 70,
+                lcd: false, console_fallback: true, quad: None, played: crate::look_settings::TvPlayed::Saved };
+            let desk = Want { console_fallback: false, ..single.clone() };
+            loader.settle(&single);
+            assert!(matches!(loader.get(&single), Some(Some(_))), "{system}: single-screen fallback");
+            loader.settle(&desk);
+            assert!(matches!(loader.get(&desk), Some(None)), "{system}: console duplicated in the TV");
+            assert!(matches!(loader.get(&single), Some(Some(_))), "{system}: single-screen fallback lost");
+        }
     }
 
     #[test]

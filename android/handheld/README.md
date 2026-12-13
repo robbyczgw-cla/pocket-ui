@@ -26,6 +26,8 @@ view (`PocketActivity`, `libpocket_android.so`) was removed after 0.9.
   RetroAchievements: the sign-in file and the tallies folder are the app's (`account::share_in`, `share_account`), the pages
   reach the server through Android's HTTPS (`achievements::http::system`). QA builds only: `--features ra-replay` answers
   RetroAchievements from the device (`android/player/src/ra_replay.rs`), as in the player.
+- Android Back goes through the Activity. The native input queue passes the key back to Android without emitting
+  a second pad press. On the top shelf Back opens Quick settings. Inside a menu it closes one level.
 - A dual-screen handheld's second display shows the console deck in a Presentation (`app_android_second.rs`,
   `SecondDisplay.java`, docs/ANDROID-DUAL-SCREEN.md).
 - Linux-only settings pages and quick settings rows are hidden (`device::ANDROID_HIDES`); a category left empty is not

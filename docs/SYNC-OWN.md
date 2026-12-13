@@ -92,7 +92,7 @@ save and the cartridge clock (`.srm`, `.rtc`) are separate saves of one game. Th
 saves folder (`SAVE_EXTS`, a test keeps them equal).
 
 On ROCKNIX the saves are in `/storage/roms/<system>/` and one subfolder level below (`scan`), without `savestates`,
-`sync-backups`, `backup`, `bios` and Azahar's data. The CRCs are cached by path, size and time (`CrcCache`).
+`sync-backups`, `backup`, `bios` and Azahar's data. The CRC cache checks the open game file and its path against device, inode, length and nanosecond change and modification times. On cards with coarse clocks the scan shares reads within one batch and checks the chosen game again by content before writing.
 
 ## The record
 

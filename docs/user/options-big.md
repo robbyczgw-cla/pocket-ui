@@ -44,7 +44,7 @@ scaling names; `pocket_states` is `on` or `off`).
 
 Options for PSP games running on PPSSPP on its own (chosen under the game's or the console's **Runs on**). PPSSPP can't take a
 change while the game runs, and the game saves inside itself, so changes **take effect the next time you start the game**
-(the menu says so). They are kept for this game, and you find the same rows on the game's This game page (START on its card), whose note under the list says they apply at the
+(the menu says so). They are kept for this game, and you find the same rows in Game options (START on its card), whose note under the list says they apply at the
 next start on PPSSPP (the picture rows above them are pocket-core's):
 
 | Option | PSP |
@@ -63,7 +63,7 @@ there's no Game rumble row.
 ## PlayStation, N64 and Dreamcast on their own emulators
 
 Games you set to DuckStation (PlayStation), Mupen64Plus (N64) or Flycast (Dreamcast) under **Runs on** get Options in
-the pause menu and on This game too. As with PPSSPP, changes are kept for this game and **take effect the next time you
+the pause menu and in Game options too. As with PPSSPP, changes are kept for this game and **take effect the next time you
 start it**. Each first value is what ROCKNIX uses when nothing is chosen:
 
 | Option | PlayStation (DuckStation) | N64 (Mupen64Plus) | Dreamcast (Flycast) |

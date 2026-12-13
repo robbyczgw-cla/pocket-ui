@@ -10,6 +10,28 @@ package xyz.pocketui.app;
 final class BackDedupe {
     static final long WINDOW_MS = 300;
     private boolean pending;
+    private boolean down;
+
+    /** Only an uncancelled release commits a launcher press. Android can invoke system Back
+     * while the native queue is returning the key to the Activity, even on a long hold. */
+    boolean launcherKey(long now, boolean pressed, int repeat, boolean cancelled) {
+        if (pressed) {
+            if (repeat == 0) down = true;
+            return false;
+        }
+        boolean commit = down && !cancelled;
+        down = false;
+        if (commit) onPhysicalBack(now, true);
+        return commit;
+    }
+
+    boolean launcherCallback(long now) {
+        if (down) {
+            down = false;
+            return true;
+        }
+        return !consumePhysicalBackDuplicate(now);
+    }
     private long lastPhysicalMs;
 
     /**

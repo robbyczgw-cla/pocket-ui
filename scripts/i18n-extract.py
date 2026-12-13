@@ -43,7 +43,9 @@ SKIP_FILES = {"doc_checks.rs", "bin/store_tool.rs", "manual.rs", "curator/tests.
               # held to a line in every table by `series_facts`' own tests.
               "series_facts_data.rs",
               # ScreenScraper: the fake server of the tests (made-up games, the API's French error lines), never painted.
-              "screenscraper_tests.rs"}
+              "screenscraper_tests.rs",
+              # Android Vulkan FFI loader & EGLImage bridge: Vulkan symbol names and log diagnostics, never painted.
+              "platform/android_vulkan.rs"}
 # Calls whose strings are for a log, a developer or the machine.
 SKIP_CALLS = {
     "println", "eprintln", "print", "eprint", "panic", "assert", "assert_eq", "assert_ne", "debug_assert",

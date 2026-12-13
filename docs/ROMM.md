@@ -191,25 +191,57 @@ reads). The in-game save of a RomM game goes to RomM after the game and comes ba
 RomM (`romm_saves`, `app_romm::SaveSync`). How others do it was looked at first: rommapp/grout, Argosy, romm-tender, lodor
 and RomM's own player in the browser all use the slot `autosave` and MD5.
 
-- **RomM's side.** `POST /api/saves?rom_id&slot=autosave&emulator=pocket-ui&content_hash&overwrite&device_id` (multipart
-  `saveFile`, `Net::upload`: curl's `form` on Linux, `romm_net::multipart` through `Plain`, `RommHttp.upload` for
-  `https://` on Android), `GET /api/saves?rom_id&slot=autosave` (the newest of the slot is the save; other slots and
-  archival saves without a slot are left alone), `GET /api/saves/{id}/content?device_id` (through `Net::fetch` into
-  `<data>/romm/save-work/`, never through the bridge's text). Every upload of a slot stays on RomM as a version; the
-  same bytes again add nothing. RomM refuses an upload with `overwrite=false` from a device that hasn't seen the slot's
-  newest version (409, tried on RomM 5.4.1). `GET /api/devices/{id}` names the handheld a save came from.
+- **RomM's side.** `GET /api/saves?rom_id` and `GET /api/roms/{id}` work together to separate confirmed RomM 5.5+
+  save channels from legacy slot servers (RomM 5.4 and older). On RomM 5.5+, `GET /api/roms/{id}` is always queried
+  (even when `/api/saves` is empty) and `user_channels` is parsed strictly: if the detail call fails (including HTTP
+  404, 5xx, or timeouts), returns invalid channel data, contradicts `/api/saves`, or leaves multiple own `default`
+  channels ambiguous across unresolved files, the sync ends as `Waiting` without installing, uploading, or advancing
+  the saved base. Only a valid HTTP 200 JSON response from `GET /api/roms/{id}` with matching `id` and no
+  `user_channels` field confirms a legacy server. Once `GET /api/roms/{id}` confirms `user_channels`, uploads always
+  use native `POST /api/snapshots` and never fall back to legacy `POST /api/saves` (even when the `default` channel is
+  still empty or uncreated alongside older legacy slot rows, which may still be read before the first snapshot push).
+  When an own `default` channel is confirmed, it is bound to the launched ROM file (`rom_file_id`, falling back to
+  RomM's primary `channel_file_id`), only its validated `current` snapshot is used (never a branch, custom channel, or
+  newer legacy row), and an unusable current (missing on disk, empty, neutral, or multi-file) is reported as a failure
+  instead of falling back to older saves.
+  Confirmed RomM 5.5+ channels upload atomically via `POST /api/snapshots` (multipart `manifest` plus `save`) with
+  explicit `channel_id`, `rom_file_id` (or `rom_id` for physical games), `expected_current_id`, and the same
+  `parent_snapshot_id` so the channel's existing state bank is carried forward and Hardcore protection is respected
+  (`is_hardcore: false`, `approve_hardcore_downgrade: false`). On a game's very first snapshot push (no own `default`
+  channel yet), pocket-ui derives a deterministic RFC 9562 UUIDv8 `channel_id` from the signed-in RomM `user_id`
+  (`rom_user.user_id` or `GET /api/users/me`) and target `rom_file_id` (or physical `rom_id`), and sends it alongside
+  `label: "default"` and `expected_current_id: null` (skipping the deterministic UUID if a channel with that ID already
+  exists under another label). RomM's primary key and channel lock on `channels.id` prevent parallel Pocket clients
+  from creating duplicate `default` channels for the same file. On HTTP 409, the local save stays waiting so the next
+  sync reads and compares against the new `current` without displacing another client's save. After a snapshot push,
+  pocket-ui verifies the `current` snapshot of that exact channel UUID; if a new-channel push discovers a sibling own
+  `default` channel on the same file (for example from a parallel browser upload), it reports a conflict and waits
+  without advancing the base, and subsequent syncs deterministically converge on the single canonical `default` channel
+  for that resolved file (populated first, then earliest `created_at`, then UUID) so sync never deadlocks permanently.
+  Proven legacy servers without `user_channels` keep the existing
+  `POST /api/saves?rom_id&slot&emulator&content_hash&overwrite=false&device_id`
+  path (`autosave` or `default`, never custom named slots or unslotted backups). Multipart requests go through curl's
+  stdin config (`form-string` plus `form`) on Linux, `romm_net::multipart_with_fields` through `Plain`, and
+  `RommHttp.uploadFields` for `https://` on Android.
+  `GET /api/saves/{id}/content?device_id` downloads through `Net::fetch` into `<data>/romm/save-work/`, never through
+  the bridge's text. Every upload stays on RomM as a version; the same bytes again add nothing. RomM refuses an upload
+  with `overwrite=false` from a device that hasn't seen the slot's newest version (409, tried on RomM 5.4.1).
+  `GET /api/devices/{id}` names the handheld a save came from.
   `/api/sync/negotiate` is not used: its rules change between 4.9, 5.4 and 5.5 (save channels).
-- **Deciding** (`decide`). `<data>/romm/save-sync.json` keeps per game the version both sides last agreed on (MD5 and
-  RomM's id). Only RomM's changed: it comes down. Only ours: it goes up. Neither: nothing. Both, or never agreed and
-  different: played apart. A Pocket's first meeting with a game (no agreement in its book yet) takes RomM's save and
-  keeps its own in Older saves: a save made before pairing, or a core's empty memory card from a first start offline,
-  never goes over the save the other Pockets play on by its newer file time. Otherwise the newer wins (`ours_newer`: the file's time against RomM's `updated_at`; a file time before
+- **Deciding** (`decide`). `<data>/romm/save-sync.json` keeps per game the version both sides last agreed on (MD5,
+  RomM's save id, and for RomM 5.5+ channels the bound `channel_id`, `rom_file_id`, and `snapshot_id`). An older
+  ROM-wide base is adopted only once the channel target is unambiguous, then bound to that channel and file; a base
+  from a different channel is never reused across channels. Only RomM's changed: it comes down. Only ours: it goes up.
+  Neither: nothing. Both, or never agreed and different: played apart. A Pocket's first meeting with a game (no
+  agreement in its book yet) takes RomM's save and keeps its own in Older saves: a save made before pairing, or a core's
+  empty memory card from a first start offline, never goes over the save the other Pockets play on by its newer file
+  time. Otherwise the newer wins (`ours_newer`: the file's time against RomM's `updated_at`; a file time before
   2024 never wins, the same second goes to RomM's): RomM's is downloaded and kept on the Pocket (`Place::keep`; RomM keeps
-  older versions too, but `MAX_SAVES_PER_SLOT` can make it keep fewer) and ours goes up without `overwrite` (the
-  download registered RomM's version, so only a save that arrived meanwhile makes RomM refuse), or RomM's
-  comes down and ours is kept (below). A 409 on a plain upload: when RomM's newest is still the version we agreed on
-  (RomM only didn't know this Pocket has it), ours goes on top; else it is the played-apart case. A save without RomM's
-  MD5 is left alone (never downloaded, never passed over).
+  older versions too, but `MAX_SAVES_PER_SLOT` can make it keep fewer) and ours goes up without `overwrite` (or with
+  explicit `expected_current_id` on RomM 5.5+, so any concurrent save still makes RomM refuse with 409), or RomM's
+  comes down and ours is kept (below). On legacy slots, a 409 on a plain upload checks whether RomM's newest is still
+  the version we agreed on (RomM only didn't know this Pocket has it) before retrying without `overwrite=true`, else
+  treats it as played apart. A save without RomM's MD5 is left alone (never downloaded, never passed over).
 - **Continue states.** Decisions are about battery saves only. One guard right before a save comes down
   (`Run::fetch`): when this Pocket's Continue state (`Place::continue_time`: `save_history::auto_state_time`, every state
   a restore would park; Android: `<files>/states/<key>`) is newer than its battery save (or there is none) and newer play

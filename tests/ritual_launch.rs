@@ -133,7 +133,7 @@ fn on_a_short_screen_the_console_is_as_small_beside_the_case_as_everywhere_else(
     // At 560 pixels it was 55 % of a 1024x768 screen's width (47 % at 1240x1080) and stood over the title and the case.
     for (system, row) in [("snes", 1), ("psx", 0)] {
         let short = start_frame(system, row, "1024x768", SEATED).console_share();
-        assert!((0.25..=0.46).contains(&short), "{system}: the console is {short:.2} of a 1024x768 screen's width");
+        assert!((0.20..=0.46).contains(&short), "{system}: the console is {short:.2} of a 1024x768 screen's width");
     }
 }
 

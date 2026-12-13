@@ -198,12 +198,22 @@ def main(argv):
         (ok if not unlisted and listed else fail)("the licence list names all %d cores" % len(listed) if not unlisted and listed
                                                  else "assets/licences/CORES.tsv lacks %s" % (unlisted or "every core"))
         if lock is not None:
-            wanted = {c["id"] for c in json.loads(lock.read_text())["cores"]}
-            missing = sorted(wanted - {c["id"] for c in cores})
-            (ok if not missing else fail)("every core of %s is in the APK (%d)" % (lock.name, len(wanted)) if not missing
+            lock_cores = json.loads(lock.read_text())["cores"]
+            wanted_bundled = {c["id"] for c in lock_cores if c.get("delivery") != "download"}
+            wanted_downloads = {c["id"] for c in lock_cores if c.get("delivery") == "download"}
+            bundled_ids = {c["id"] for c in cores}
+            missing = sorted(wanted_bundled - bundled_ids)
+            (ok if not missing else fail)("every core of %s is in the APK (%d)" % (lock.name, len(wanted_bundled)) if not missing
                                           else "cores of %s missing from the APK: %s" % (lock.name, missing))
-            (ok if not offered else fail)("no core is a download (core-downloads.json offers nothing)" if not offered
-                                          else "cores offered as downloads instead of bundled: %s" % sorted(offered))
+            unexpected_in_apk = sorted(wanted_downloads & bundled_ids)
+            if unexpected_in_apk:
+                fail("optional download cores unexpectedly bundled in the APK: %s" % unexpected_in_apk)
+            if not wanted_downloads:
+                (ok if not offered else fail)("no core is a download (core-downloads.json offers nothing)" if not offered
+                                              else "cores offered as downloads instead of bundled: %s" % sorted(offered))
+            else:
+                (ok if offered == wanted_downloads else fail)("download catalog matches lock optional cores (%d)" % len(wanted_downloads) if offered == wanted_downloads
+                                                              else "core-downloads.json offers %s, expected %s" % (sorted(offered), sorted(wanted_downloads)))
         no_text = sorted(c["id"] for c in cores if not c.get("notices") or any("assets/licences/" + n.get("asset", "?") not in names for n in c["notices"]))
         (ok if not no_text else fail)("every bundled core's licence texts are packed" if not no_text else "licence texts missing from the APK for %s" % no_text)
         no_source = [c["id"] for c in cores if not c.get("corresponding_source") or not c.get("source_sha256")]

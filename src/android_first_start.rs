@@ -301,7 +301,7 @@ pub struct AppOffer {
 }
 
 impl AppOffer {
-    /// The row's words: "Dolphin (GameCube / Wii)", names only.
+    /// The row's words: "Dolphin (GameCube)", names only.
     pub fn row(&self) -> String {
         format!("{} ({})", self.app.label, crate::document_library::system_name(self.system))
     }
@@ -323,15 +323,22 @@ pub fn app_only_systems() -> impl Iterator<Item = &'static str> {
 /// (Continue on the first start, run again, never replaces what is set; `missing_choices` says so instead). A system
 /// without games is offered nothing: the first start talks about what is there (the Mini V2 offered RetroArch twice for
 /// systems it had no game of, 18.11.).
+///
+/// The app offered is the one Play itself starts without a choice (`Phone::way`): a system our player has a core for here
+/// (bundled, or an optional core already on the phone) is offered no app, so "Your games" never recommends another app
+/// over the way the game really starts.
 pub fn app_offers(phone: &Phone, plays_with: &BTreeMap<String, String>, found: &[&str]) -> Vec<AppOffer> {
     found
         .iter()
-        .filter(|s| crate::play_route::bundled_core(s).is_none())
         .filter_map(|&system| {
             let system = crate::document_library::SYSTEM_IDS.into_iter().find(|id| *id == system)?;
-            let apps = phone.apps_for(system);
-            let chosen = plays_with.contains_key(system);
-            (!chosen).then(|| apps.first().map(|app| AppOffer { system, app: app.clone() })).flatten()
+            if crate::play_route::system_choice(plays_with, system).is_some() {
+                return None;
+            }
+            match phone.way(system, None, None) {
+                crate::play_route::Way::App(app) => Some(AppOffer { system, app }),
+                _ => None,
+            }
         })
         .collect()
 }
@@ -344,8 +351,8 @@ pub fn missing_choices(phone: &Phone, plays_with: &BTreeMap<String, String>, fou
         .filter_map(|&system| {
             let system = crate::document_library::SYSTEM_IDS.into_iter().find(|id| *id == system)?;
             // A built-in core chosen (`own`, armGBA, the DS's two cores) is no app to install.
-            let package = plays_with.get(system).filter(|p| !crate::play_route::own_choice(p))?;
-            let installed = phone.apps_for(system).iter().any(|a| &a.package == package);
+            let package = crate::play_route::system_choice(plays_with, system).filter(|p| !crate::play_route::own_choice(p))?;
+            let installed = phone.apps_for(system).iter().any(|a| a.package == package);
             (!installed).then(|| (system, format!("{} is set to {}, which isn't installed. Change it on a game's Runs on page.", crate::document_library::system_name(system), package)))
         })
         .collect()
@@ -380,6 +387,7 @@ pub fn take_offers(plays_with: &mut BTreeMap<String, String>, offers: &[AppOffer
 pub const APP_DOWNLOADS: &[(&str, &str, &str)] = &[
     ("ps2", "ARMSX2", "https://github.com/ARMSX2/ARMSX2/releases"),
     ("gamecube", "Dolphin", "https://dolphin-emu.org/download/"),
+    ("wii", "Dolphin", "https://dolphin-emu.org/download/"),
     ("3ds", "Azahar", "https://github.com/azahar-emu/azahar/releases"),
     ("xbox", "hakuX", "https://github.com/rfandango/hakuX/releases"),
     // Cemu's Android build is a port of its own (the Cemu team publishes none), as the Android guides link it.
@@ -397,19 +405,27 @@ pub struct AppToGet {
 impl AppToGet {
     /// The row's words: "Get ARMSX2 (PlayStation 2)".
     pub fn row(&self) -> String {
-        format!("Get {} ({})", self.app, crate::document_library::system_name(self.system))
+        let name = match self.system {
+            "gamecube" | "wii" => "GameCube / Wii".to_owned(),
+            id => crate::document_library::system_name(id),
+        };
+        format!("Get {} ({})", self.app, name)
     }
 }
 
 /// What the row about an app to get says over it.
 pub const GET_NOTE: &str = "Opens the app's official page in your browser; pocket-ui doesn't download or install it.";
 
-/// The systems among `found` (with games) that only an app plays and no installed app takes: its app's official page.
+/// The systems among `found` (with games) that nothing here plays (`Phone::way` is `NoApp`: no installed app, and no core of
+/// our player on the phone or offered): its app's official page. An optional core already on the phone (Azahar on a test
+/// copy) plays the system, so no app is recommended over it.
 pub fn apps_to_get(phone: &Phone, found: &[&str]) -> Vec<AppToGet> {
+    let mut pages = std::collections::HashSet::new();
     found
         .iter()
-        .filter(|s| crate::play_route::bundled_core(s).is_none() && phone.apps_for(s).is_empty())
+        .filter(|s| matches!(phone.way(s, None, None), crate::play_route::Way::NoApp { .. }))
         .filter_map(|s| APP_DOWNLOADS.iter().find(|(sys, ..)| sys == s).map(|(system, app, url)| AppToGet { system, app, url }))
+        .filter(|offer| pages.insert(offer.url))
         .collect()
 }
 
@@ -452,6 +468,10 @@ impl BiosNeed {
         match (self.system, in_chosen) {
             ("saturn", false) => "Saturn needs a BIOS: put saturn_bios.bin, sega_101.bin or mpr-17933.bin in ROMs/bios.",
             ("saturn", true) => "Saturn needs a BIOS: put saturn_bios.bin, sega_101.bin or mpr-17933.bin in a folder named bios beside your games.",
+            ("pcenginecd", false) => "PC Engine CD needs a BIOS: put syscard3.pce in ROMs/bios.",
+            ("pcenginecd", true) => "PC Engine CD needs a BIOS: put syscard3.pce in a folder named bios beside your games.",
+            ("fds", false) => "Famicom Disk System needs a BIOS: put disksys.rom in ROMs/bios.",
+            ("fds", true) => "Famicom Disk System needs a BIOS: put disksys.rom in a folder named bios beside your games.",
             ("dreamcast", false) => "Dreamcast plays without a BIOS. For better compatibility, put dc_boot.bin and dc_flash.bin in ROMs/bios.",
             ("dreamcast", true) => "Dreamcast plays without a BIOS. For better compatibility, put dc_boot.bin and dc_flash.bin in a folder named bios beside your games.",
             (_, false) => "PlayStation plays without a BIOS. If a game hangs, put scph5501.bin in ROMs/bios.",
@@ -460,10 +480,10 @@ impl BiosNeed {
     }
 }
 
-/// The systems among `found` that want a BIOS, in the order needed first: Saturn, then PlayStation and Dreamcast.
+/// The systems among `found` that want a BIOS, in the order needed first: Saturn, PC Engine CD, FDS, then PlayStation and Dreamcast.
 /// `has(system)`: a BIOS for it is there already (in the games' bios folder or the player's own copy).
 pub fn missing_bios(found: &[&str], has: impl Fn(&str) -> bool) -> Vec<BiosNeed> {
-    [("saturn", true), ("psx", false), ("dreamcast", false)]
+    [("saturn", true), ("pcenginecd", true), ("fds", true), ("psx", false), ("dreamcast", false)]
         .into_iter()
         .filter(|(s, _)| found.contains(s) && !has(s))
         .map(|(system, required)| BiosNeed { system, required })
@@ -727,7 +747,7 @@ mod tests {
         );
         let offers = app_offers(&p, &Map::new(), &["3ds", "gba", "ps2", "gamecube", "psp"]);
         let rows: Vec<String> = offers.iter().map(AppOffer::row).collect();
-        assert_eq!(rows, ["Azahar (Nintendo 3DS)", "ARMSX2 (PlayStation 2)", "Dolphin Emulator (GameCube / Wii)"]);
+        assert_eq!(rows, ["Azahar (Nintendo 3DS)", "ARMSX2 (PlayStation 2)", "Dolphin Emulator (GameCube)"]);
         // Systems without games get no offer, however many apps are installed (RetroArch takes many).
         assert!(app_offers(&p, &Map::new(), &["gba"]).is_empty());
         let ra = phone(r#"{"retroarch:clownmdemu": [{"p": "com.retroarch.aarch64", "l": "RetroArch"}], "retroarch:mame": [{"p": "com.retroarch.aarch64", "l": "RetroArch"}]}"#);
@@ -780,13 +800,39 @@ mod tests {
         for system in app_only_systems().filter(|s| crate::play_route::profile_of(s).is_some_and(|p| startable.contains(&p))) {
             assert!(APP_DOWNLOADS.iter().any(|(s, ..)| *s == system), "{system} has no download page");
         }
-        assert_eq!(APP_DOWNLOADS.len(), startable.len());
+        assert_eq!(apps_to_get(&Phone::default(), &["wii", "gamecube"]).len(), 1);
+        assert_eq!(apps_to_get(&Phone::default(), &["wii"])[0].row(), "Get Dolphin (GameCube / Wii)");
         let p = phone(r#"{"dolphin": [{"p": "org.dolphinemu.dolphinemu", "l": "Dolphin"}]}"#);
         let get = apps_to_get(&p, &["gba", "ps2", "gamecube", "3ds"]);
         assert_eq!(get.iter().map(AppToGet::row).collect::<Vec<_>>(), ["Get ARMSX2 (PlayStation 2)", "Get Azahar (Nintendo 3DS)"]);
         // No such game found: nothing to get.
         assert!(apps_to_get(&Phone::default(), &["gba"]).is_empty());
         assert!(!official_page("https://example.com/armsx2.apk"));
+    }
+
+    /// 0.11: with Azahar's core on the phone (a test build) and no Azahar app, "Your games" still said "Get
+    /// Azahar" while Play started the game in our player. The first start now asks the same `Phone::way` as Play.
+    #[test]
+    fn the_first_start_recommends_what_play_really_starts() {
+        let found = ["3ds", "gamecube", "ps2"];
+        // Optional cores on the phone, no apps: our player plays 3DS and GameCube, only PS2 needs an app.
+        let cores = Phone { cores: ["azahar".to_string(), "dolphin".into()].into(), ..Phone::default() };
+        let get: Vec<&str> = apps_to_get(&cores, &found).iter().map(|g| g.system).collect();
+        assert_eq!(get, ["ps2"]);
+        assert!(app_offers(&cores, &Map::new(), &found).is_empty());
+        for system in ["3ds", "gamecube"] {
+            assert!(matches!(cores.way(system, None, None), crate::play_route::Way::Own { .. }), "{system}");
+        }
+        // Nothing on the phone and no download channel: every one of them needs its app.
+        let bare = Phone::default();
+        let get: Vec<&str> = apps_to_get(&bare, &found).iter().map(|g| g.system).collect();
+        assert_eq!(get, ["3ds", "gamecube", "ps2"]);
+        // The core and the app both there: Play starts the app (`app_first`), and that is the app offered.
+        let both = Phone { cores: ["azahar".to_string()].into(), ..phone(r#"{"3ds": [{"p": "org.azahar_emu.azahar", "l": "Azahar"}]}"#) };
+        let offers = app_offers(&both, &Map::new(), &["3ds"]);
+        assert_eq!(offers.iter().map(AppOffer::row).collect::<Vec<_>>(), ["Azahar (Nintendo 3DS)"]);
+        assert_eq!(both.way("3ds", None, None), crate::play_route::Way::App(offers[0].app.clone()));
+        assert!(apps_to_get(&both, &["3ds"]).is_empty());
     }
 
     #[test]
@@ -861,9 +907,9 @@ mod tests {
             FoundFolder { games: None, systems: vec![("gba", None)], ..top.clone() }.row(),
             apps_note(&[AppOffer { system: "ps2", app: PhoneApp { package: "com.armsx2".into(), label: "ARMSX2".into() } }]),
         ];
-        for system in ["saturn", "psx", "dreamcast"] {
+        for system in ["saturn", "pcenginecd", "fds", "psx", "dreamcast"] {
             for in_chosen in [false, true] {
-                lines.push(BiosNeed { system, required: system == "saturn" }.line(in_chosen).to_string());
+                lines.push(BiosNeed { system, required: matches!(system, "saturn" | "pcenginecd" | "fds") }.line(in_chosen).to_string());
             }
         }
         // The words the two views add around them (`setup.rs` "Your games").

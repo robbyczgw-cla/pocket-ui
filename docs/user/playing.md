@@ -355,6 +355,10 @@ or dock that supports DisplayPort Alt Mode (plain charging cables and hubs witho
   as quick as on the handheld's own screen. Games get crisp integer scaling: NES and PlayStation fill the full height at
   3x, SNES at 3x leaves a thin border. The Mini V2 uses 1920 x 1080 at 60 Hz (6x on Game Boy Advance). Your TV upscales
   either one.
+- **Picture shape:** games keep their shape on the TV, with the screen frame beside them. pocket-ui always sends the TV a
+  wide picture, also through cables and adapters that don't pass on the TV's picture sizes (it then uses 1280 x 720, or
+  1920 x 1080 on the Mini V2). If games still look stretched, check that your TV's picture size is set to 16:9 or
+  "Just scan", not 4:3 or Zoom.
 - **Sound on Anbernic handhelds:** stays on the handheld's speaker or headphones for now, because the system doesn't
   support HDMI sound on these handhelds yet. Home says so when you plug in: "Sound stays on this handheld."
 - **Sound on the Mini V2:** the system switches it to the TV, but this hasn't been tested on real hardware yet.

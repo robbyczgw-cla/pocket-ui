@@ -24,8 +24,8 @@ use super::{App, SettingsPage, UserEvent, CANCEL, CONFIRM, NU_BTN_PAD, NU_PAD};
 
 /// How often the open page looks at the devices.
 const POLL_EVERY: Duration = Duration::from_secs(2);
-/// How long a search waits for the adapter after Bluetooth was switched on.
-const READY_WITHIN: Duration = Duration::from_secs(10);
+/// How long a search waits for the adapter after Bluetooth was switched on (slow UART chips can take 15-25 s).
+const READY_WITHIN: Duration = Duration::from_secs(30);
 /// Where ROCKNIX keeps `controllers.bluetooth.enabled`, which `rocknix-bluetooth enable|disable` sets.
 const SYSTEM_CFG: &str = "/storage/.config/system/configs/system.cfg";
 /// The Settings list has the switch read from system.cfg (on a thread, `kept`) at most this often.
@@ -101,27 +101,32 @@ fn enabled_in(cfg: &str) -> bool {
     cfg.lines().any(|l| l.trim() == "controllers.bluetooth.enabled=1")
 }
 
-/// What the page sees: the switch as the quick settings read it, and BlueZ's devices while it is on.
-fn look(hw: &SharedHw, bt: &dyn Bluetooth) -> Snapshot {
+/// What the page sees: the switch as the quick settings read it, and BlueZ's devices while it is on. With
+/// `confirm_power` it also makes sure the adapter is switched on (`bluetooth::poll_devices_recovering`).
+fn look(hw: &SharedHw, bt: &dyn Bluetooth, confirm_power: bool) -> Snapshot {
     let on = hw.bluetooth();
     if on != Some(true) {
         return Snapshot { on, ..Snapshot::default() };
     }
-    match bt.devices() {
-        Ok(devices) => Snapshot { on, devices, error: None },
-        Err(e) => Snapshot {
-            on,
-            devices: Vec::new(),
-            error: Some(e),
-        },
+    let polled = bluetooth::poll_devices_recovering(bt, confirm_power);
+    Snapshot {
+        on,
+        devices: polled.devices,
+        error: polled.error,
     }
 }
 
 /// Switches with `rocknix-bluetooth`, like the quick settings, and says whether it took.
-fn switch(hw: &SharedHw, on: bool) -> Result<(), String> {
+fn switch(hw: &SharedHw, bt: &dyn Bluetooth, on: bool) -> Result<(), String> {
     hw.set_bluetooth(on);
     match hw.bluetooth() {
-        Some(now) if now == on => Ok(()),
+        Some(now) if now == on => {
+            if on {
+                // Best-effort nudge to unblock rfkill or power on hci0 right away; slow bring-up finishes via polling.
+                let _ = bt.ready();
+            }
+            Ok(())
+        }
         _ if on => Err("Bluetooth did not start. Try again in a moment.".into()),
         _ => Err("Bluetooth did not stop. Try again in a moment.".into()),
     }
@@ -177,8 +182,15 @@ impl App {
         let (alive, proxy, hw, bt) = (page.alive.clone(), self.proxy.clone(), self.bluetooth.hw.clone(), self.bluetooth.bt.clone());
         // Every call is bounded by a timeout, and the UI never waits for one.
         std::thread::spawn(move || {
+            // Stored pairings show before the adapter is on: until a look confirms it is usable, each look switches
+            // it on again (the first one too, the adapter may be off from boot).
+            let mut confirm_power = true;
             while alive.load(Ordering::Relaxed) {
-                let snap = look(&hw, &*bt);
+                let snap = look(&hw, &*bt, confirm_power);
+                confirm_power = !snap.confirmed();
+                if !alive.load(Ordering::Relaxed) {
+                    break;
+                }
                 let _ = proxy.send_event(UserEvent::Bluetooth(Event::Poll(snap)));
                 let until = Instant::now() + POLL_EVERY;
                 while alive.load(Ordering::Relaxed) && Instant::now() < until {
@@ -220,7 +232,7 @@ impl App {
             Action::SetEnabled(on) => {
                 bluetooth::spawn(
                     "bt-switch",
-                    move || switch(&hw, on),
+                    move || switch(&hw, &*bt, on),
                     move |result| Self::send_bluetooth(&proxy, Event::Switched { on, result }),
                 );
             }
@@ -231,7 +243,7 @@ impl App {
                     "bt-search",
                     move || {
                         if switch_on {
-                            let result = switch(&hw, true);
+                            let result = switch(&hw, &*bt, true);
                             Self::send_bluetooth(
                                 &tx,
                                 Event::Switched {
@@ -359,7 +371,14 @@ impl App {
                 }
             });
         }
+        let open = self.settings_page == Some(SettingsPage::Bluetooth);
         let ui = self.bluetooth.get_mut();
+        if !open && ui.page.is_some() {
+            // Left without B (HOME, another page): the page and its poller end here.
+            ui.page = None;
+            ui.seen.stale();
+            return;
+        }
         if let Some(page) = ui.page.as_mut() {
             page.event(e);
             if page.snap.is_some() {
@@ -373,10 +392,13 @@ impl App {
         self.bluetooth.page.as_ref().map(|p| (p.sel, p.on(), p.confirm_forget.is_some()))
     }
 
-    /// Something moves on screen: work under way, or the search counting down.
+    /// Something moves on screen: work under way, the search counting down, or the adapter starting.
     pub(crate) fn bluetooth_animating(&self) -> bool {
         // Asked after every frame: never waits for the state read after the first frame (`startup::Later`).
-        self.bluetooth.loaded().and_then(|b| b.page.as_ref()).is_some_and(|p| p.busy.is_some() || p.searching.is_some())
+        self.bluetooth
+            .loaded()
+            .and_then(|b| b.page.as_ref())
+            .is_some_and(|p| p.busy.is_some() || p.searching.is_some() || p.is_starting() || p.waiting_for_adapter())
     }
 
     /// `--snapshot bluetooth[:off|:empty|:search|:found|:pairing|:connected|:error|:forget|:audio|:audio-off]` draws the
@@ -625,6 +647,26 @@ impl App {
                 pal().dust,
             );
             (vec!["Switch it on, or just select Search: that switches it on first.".into()], pal().dust)
+        } else if page.is_starting() {
+            let title = "Starting Bluetooth";
+            headline(self, c, &format!("{title}{dots}"), pal().chalk);
+            (
+                vec!["Waiting for the Bluetooth adapter to get ready. This can take a few seconds after reboot.".into()],
+                pal().dust,
+            )
+        } else if page.waiting_for_adapter() {
+            let title = "Waiting for Bluetooth adapter";
+            headline(self, c, &format!("{title}{dots}"), pal().chalk);
+            (
+                vec!["The Bluetooth chip is still starting up. This can take a few minutes after reboot on some handhelds. This screen updates by itself when it is ready.".into()],
+                pal().dust,
+            )
+        } else if page.gave_up() {
+            headline(self, c, "Bluetooth is not ready", pal().alert);
+            (
+                vec!["It did not get ready within 3 minutes. Select Search for devices to try again, or switch Bluetooth off and on.".into()],
+                pal().text,
+            )
         } else if let Some(e) = page.snap.as_ref().and_then(|s| s.error.as_ref()) {
             headline(self, c, "Bluetooth does not answer", pal().alert);
             (vec![bluetooth::explain(Step::Looking, e)], pal().dust)

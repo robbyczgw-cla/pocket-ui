@@ -143,15 +143,20 @@ fn shelf_line(h: i32) -> i32 {
     floor - (10.0 * f).round() as i32 - 12
 }
 
-/// The widths of what stands on the shelf along that line, left to right (runs of pixels that differ from the page). A
-/// snapshot is the layout's canvas: 640x480 is laid out at 1280x960 (`scaled_layout`) and that is what it measures.
-fn widths(png: &Path) -> Vec<i32> {
+/// The widths of what stands on the shelf along that line, left to right (runs of pixels that differ from the page),
+/// paired with the divider tab's width on that screen so tabs between letter groups are told apart from game spines.
+fn widths(png: &Path) -> (Vec<i32>, i32) {
     let decoder = png::Decoder::new(std::fs::File::open(png).unwrap());
     let mut reader = decoder.read_info().unwrap();
     let mut buf = vec![0; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).unwrap();
     let w = info.width as i32;
-    let y = shelf_line(info.height as i32);
+    let h = info.height as i32;
+    let y = shelf_line(h);
+    let (lh, div) = if h <= 480 { (h * 2, 2) } else { (h, 1) };
+    let top = if lh < 600 { 80 } else { 104 };
+    let f = (((lh - 112 - top).max(200) as f32 * 0.42 / 120.0 * 2.0).floor() / 2.0).clamp(1.0, 4.0);
+    let tab_w = pocket_ui::shelf_tabs::tab_width(f) / div;
     let at = |x: i32| {
         let i = ((y * w + x) * 3) as usize;
         (buf[i], buf[i + 1], buf[i + 2])
@@ -167,7 +172,7 @@ fn widths(png: &Path) -> Vec<i32> {
             _ => runs.push((x, x)),
         }
     }
-    runs.iter().map(|r| r.1 - r.0 + 1).collect()
+    (runs.iter().map(|r| r.1 - r.0 + 1).collect(), tab_w)
 }
 
 /// "same platform, different sizes?" Every box of one system stands on the shelf exactly as wide
@@ -183,14 +188,16 @@ fn every_box_of_one_system_stands_as_wide_as_the_others() {
         for state in ["shelf:snes:shelf:games:0", "shelf:gba:shelf:games:2", "shelf:ps2:shelf:games:1"] {
             cuts(&tmp, &lib, &stub, "shelf", size, "normal", state, "barlow");
             let png = tmp.join(format!("shelf-{size}-normal-barlow-{}.png", state.replace(':', "_")));
-            let runs = widths(&png);
-            // The spines come first, all one width; after them only the bookend and the props (at most four runs: the
-            // bookend, the cat, the trophy and the plant stand apart on 1280x720's native shelf): a spine a pixel off would
-            // end the run of equal widths among the spines, with more of them after it.
-            let first = runs.first().copied().unwrap_or(0);
-            let n = runs.iter().take_while(|w| **w == first).count();
-            if n < 4 || runs.len() - n > 4 {
-                wrong.push(format!("{state} at {size}: {runs:?}"));
+            let (runs, tab_w) = widths(&png);
+            // The spines come first, all one width (with uniform divider tabs between letter groups when shown);
+            // after them only the bookend and the props (at most four runs: the bookend, the cat, the trophy and the
+            // plant stand apart on 1280x720's native shelf): a spine a pixel off ends the run of equal widths early.
+            let has_tabs = runs.first().copied() == Some(tab_w);
+            let spine_w = runs.iter().copied().find(|&w| !has_tabs || w != tab_w).unwrap_or(0);
+            let row_end = runs.iter().take_while(|&&w| w == spine_w || (has_tabs && w == tab_w)).count();
+            let spines = runs[..row_end].iter().filter(|&&w| w == spine_w).count();
+            if spines < 4 || runs.len() - row_end > 4 {
+                wrong.push(format!("{state} at {size}: {runs:?} (spine_w={spine_w}, tab_w={tab_w})"));
             }
         }
     }

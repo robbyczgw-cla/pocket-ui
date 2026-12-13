@@ -305,7 +305,7 @@ const VERTEX: &str = "#version 300 es\nout vec2 uv; void main() { vec2 p = vec2(
 /// `bg`; `mixing` shows it over the picture `before` (1 only the new one: a page transition; between: a crossfade between two windows).
 /// `gain` and `gain_before` are each picture's Soft look (`Presenter::set_gain`): the colour temperature, night light and extra dim that
 /// pocket-ui multiplied into every pixel on the CPU before (5 ms of a Brick frame), in highp, so it rounds as the CPU's multiply does.
-const FRAGMENT: &str = "#version 300 es\nprecision highp float; uniform sampler2D picture; uniform sampler2D before; uniform vec2 shift; uniform float fade; uniform vec3 bg; uniform float mixing; uniform vec3 gain; uniform vec3 gain_before; in vec2 uv; out vec4 colour; void main() { vec3 now = mix(texture(picture, clamp(uv - shift, 0.0, 1.0)).bgr, bg, fade) * gain; vec3 was = texture(before, uv).bgr * gain_before; colour = vec4(mix(was, now, mixing), 1.0); }";
+const FRAGMENT: &str = "#version 300 es\nprecision highp float; uniform sampler2D picture; uniform sampler2D before; uniform vec2 shift; uniform float fade; uniform vec3 bg; uniform float mixing; uniform vec3 gain; uniform vec3 gain_before; in vec2 uv; out vec4 colour; void main() { vec3 now = mix(texture(picture, clamp(uv - shift, 0.0, 1.0)).bgr, bg, fade) * gain; vec3 col = mixing < 1.0 ? mix(texture(before, uv).bgr * gain_before, now, mixing) : now; colour = vec4(col, 1.0); }";
 
 /// No Soft look: every channel times one (`Look::multipliers`' fixed point).
 pub const NO_GAIN: [u32; 3] = [65536; 3];

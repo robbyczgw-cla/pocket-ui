@@ -1,4 +1,4 @@
-//! The era themes' rooms (Settings › Look › Theme: 80s, 90s, 2000s, in Barlow and in Retro): the wall behind the Cabinet and the Shelf,
+//! The themed rooms (Settings › Look › Theme: 80s, 90s, 2000s, Firefly, in Barlow and in Retro): the wall behind the Cabinet and the Shelf,
 //! painted once into a picture and kept (`Backdrop`), so a frame only copies it where the plain page colour was
 //! filled before. Static on purpose: no light that breathes, no timer (battery handhelds).
 //!
@@ -13,17 +13,23 @@
 
 use crate::cabinet_art::Pic;
 
+mod firefly;
+pub use firefly::lake_caption;
+
 /// Which era's room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Era {
     Eighties,
     Nineties,
     TwoThousands,
+    Firefly,
 }
 
 /// The lower wall, between the rail and the board.
 #[derive(Clone, Copy, Debug)]
 pub enum Lower {
+    /// A lake above the shelf rail, or down to the desk in the Cabinet.
+    Lake { day: bool, band: u32 },
     /// The panel texture's light and dark in this colour (its brightness kept, its own colour dropped); in the Shelf
     /// look's one-colour band (`wall`'s `uniform_from`) just `band`.
     Panels { tint: u32, contrast: f32, band: u32 },
@@ -170,6 +176,7 @@ pub struct Lights {
 
 pub fn lights(era: Era) -> Lights {
     match era {
+        Era::Firefly => Lights { lamp: 0xff9a41, tv: 0x68efd9, tv_k: 0.21, tv_wide: 0.96 },
         Era::Eighties => Lights { lamp: 0xffae3d, tv: 0xffcf8a, tv_k: 0.2, tv_wide: 0.85 },
         // Warm tungsten from the desk lamp on the left, a cool phosphor halo round the CRT on the right.
         Era::Nineties => Lights { lamp: 0xffc259, tv: 0x4ea4eb, tv_k: 0.28, tv_wide: 1.02 },
@@ -259,6 +266,10 @@ pub fn wall(spec: &WallSpec, w: i32, h: i32, board: i32, rail: Option<i32>, unif
     let rail_y = rail.unwrap_or((board as f32 * spec.rail_at) as i32).clamp(0, board);
     let rail_h = spec.rail_h * UNIT;
     let (r0, r1) = (rail_y - rail_h / 2, rail_y + rail_h / 2);
+    if let Lower::Lake { day, band } = spec.lower {
+        let cliff = if uniform_from.is_some() { r0 } else { board };
+        return firefly::lake(spec, w, h, cliff, board, k, day, band);
+    }
     let top = [rgb(spec.top[0]), rgb(spec.top[1])];
     let floor = rgb(spec.floor);
     let panel = panel_luma();
@@ -295,6 +306,7 @@ pub fn wall(spec: &WallSpec, w: i32, h: i32, board: i32, rail: Option<i32>, unif
                 let v = (xv * yv).clamp(0.52, 1.05);
                 match spec.lower {
                     // The Shelf look's band behind its spines: the panels' colour without their grooves.
+                    Lower::Lake { .. } => unreachable!(),
                     Lower::Panels { band, .. } if uniform => rgb(band).map(|ch| ch * v),
                     Lower::Panels { tint, contrast, .. } => {
                         let (tw, th, tp) = panel;
@@ -514,6 +526,8 @@ pub struct Backdrop {
 /// The wall spec of `era` on the dark (`light_page` false) or light page; `None` while an era has no spec for it yet.
 pub fn spec(era: Era, light_page: bool) -> Option<&'static WallSpec> {
     match (era, light_page) {
+        (Era::Firefly, false) => Some(&firefly::NIGHT),
+        (Era::Firefly, true) => Some(&firefly::DAY),
         (Era::Eighties, false) => Some(&EIGHTIES_DARK),
         (Era::Eighties, true) => Some(&EIGHTIES_LIGHT),
         (Era::Nineties, false) => Some(&NINETIES_DARK),
@@ -659,7 +673,7 @@ mod tests {
     #[test]
     fn the_header_reads_on_every_light_era_wall_at_night() {
         let night = crate::room_light::at(3.0 * 60.0, true);
-        for (era, scheme) in [(Era::Eighties, &crate::palette::EIGHTIES), (Era::Nineties, &crate::palette::NINETIES), (Era::TwoThousands, &crate::palette::TWO_THOUSANDS)] {
+        for (era, scheme) in [(Era::Eighties, &crate::palette::EIGHTIES), (Era::Nineties, &crate::palette::NINETIES), (Era::TwoThousands, &crate::palette::TWO_THOUSANDS), (Era::Firefly, &crate::palette::FIREFLY)] {
             let spec = spec(era, true).unwrap();
             // The screens whose header ends within the top 23 % (640x480 and 720x720 paint at twice the size, with another
             // wall geometry than this test's).
@@ -681,12 +695,12 @@ mod tests {
         }
     }
 
-    /// In the Shelf look on every handheld height (especially TrimUI Brick 1024x768) and across all three era themes,
+    /// In the Shelf look on every handheld height (especially TrimUI Brick 1024x768) and across all rooms,
     /// the dado rail's top edge clears the bottom console-fact row's descenders while its bottom edge stays above the
     /// resting spines' uniform tile band (even with frozen games peeking out).
     #[test]
     fn shelf_rail_clears_fact_descenders_and_stays_above_resting_spines() {
-        for era in [Era::Eighties, Era::Nineties, Era::TwoThousands] {
+        for era in [Era::Eighties, Era::Nineties, Era::TwoThousands, Era::Firefly] {
             for light in [false, true] {
                 let s = spec(era, light).unwrap();
                 let half = s.rail_h * UNIT / 2;

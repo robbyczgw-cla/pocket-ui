@@ -200,12 +200,21 @@ struct Pointer {
     dy: i16,
 }
 
+mod ds_mic;
+
 #[derive(Default)]
 struct Shared {
+    mic: Option<ds_mic::Mic>,
     pixel_format: c_uint,
     frame: Option<Frame>,
     /// Interleaved stereo samples produced during the current `run()`.
     audio: Vec<i16>,
+    /// A frame the caller is done with (`Core::recycle`): the next `video_refresh` copies into its buffer instead of a
+    /// fresh one. Frames past 128 KiB (NDS, SNES hi-res, PS1) are their own `mmap` in the allocator, so a new one every
+    /// frame meant thousands of zero-filled page faults a second.
+    spare_frame: Option<Frame>,
+    /// The same for the sound (`Core::recycle`): emptied, it keeps its room for the next frame's samples.
+    spare_audio: Vec<i16>,
     /// RETRO_DEVICE_ID_JOYPAD_* bits of player 1.
     buttons: u16,
     input_probe: bool,
@@ -266,12 +275,28 @@ struct ControllerInfo {
     num_types: c_uint,
 }
 
+/// Why a disc change didn't happen (`Core::change_disc`): the step the core refused, or a result it didn't confirm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiscChange {
+    /// The core has no disc control.
+    NoControl,
+    /// The game has one disc, or there is no such disc.
+    NoSuchDisc,
+    /// The core refused to open the tray.
+    Open,
+    /// The core refused the disc; the tray was closed again on the disc that was in.
+    Insert,
+    /// The core refused to close the tray.
+    Close,
+    /// Every step said yes, but the core reads back an open tray or another disc.
+    Unconfirmed,
+}
+
 /// The core's disc-swap callbacks (retro_disk_control_callback; the first five entries of the
 /// extended version are the same).
 #[derive(Clone, Copy)]
 struct DiskControl {
     set_eject_state: unsafe extern "C" fn(bool) -> bool,
-    #[allow(dead_code)]
     get_eject_state: unsafe extern "C" fn() -> bool,
     get_image_index: unsafe extern "C" fn() -> c_uint,
     set_image_index: unsafe extern "C" fn(c_uint) -> bool,
@@ -423,6 +448,7 @@ unsafe extern "C" fn environment(cmd: c_uint, data: *mut c_void) -> bool {
         return handled;
     }
     SHARED.with_borrow_mut(|s| match cmd {
+        ds_mic::GET_INTERFACE => s.mic.is_some() && ds_mic::provide(data),
         ENV_GET_CAN_DUPE => {
             *(data as *mut bool) = true;
             true
@@ -724,6 +750,9 @@ unsafe extern "C" fn video_refresh(data: *const c_void, width: c_uint, height: c
         let bpp = if s.pixel_format == PIXEL_XRGB8888 { 4 } else { 2 };
         let len = (h - 1) * pitch + w * bpp;
         let bytes = std::slice::from_raw_parts(data as *const u8, len);
+        if s.frame.is_none() {
+            s.frame = s.spare_frame.take();
+        }
         let frame = s.frame.get_or_insert_with(|| Frame { width: 0, height: 0, pitch: 0, format: 0, data: Vec::new() });
         frame.width = width;
         frame.height = height;
@@ -878,9 +907,36 @@ pub struct Core {
     size_queries: std::cell::Cell<(u32, f32)>,
     /// A shorter state of at least this many bytes is padded with zeros to the core's size now (`pad_short_states`).
     pad_min: Option<usize>,
+    /// The entry points called every frame, looked up once (`CoreFns`).
+    fns: CoreFns,
+    /// The state size the core last reported (0: not asked yet), for the states taken every frame (`save_state_into`).
+    state_len: std::cell::Cell<usize>,
+    fixed_size: bool,
+    state_generation: std::cell::Cell<u64>,
 }
 
 type VoidFn = unsafe extern "C" fn();
+
+/// The core's per-frame entry points, looked up once at load instead of a `dlsym` per call. Plain function pointers:
+/// they stay valid as long as the library, which the same `Core` owns.
+#[derive(Clone, Copy, Default)]
+struct CoreFns {
+    run: Option<VoidFn>,
+    serialize_size: Option<unsafe extern "C" fn() -> usize>,
+    serialize: Option<unsafe extern "C" fn(*mut c_void, usize) -> bool>,
+    unserialize: Option<unsafe extern "C" fn(*const c_void, usize) -> bool>,
+}
+
+impl CoreFns {
+    unsafe fn of(lib: &Library) -> CoreFns {
+        CoreFns {
+            run: lib.get::<VoidFn>(b"retro_run").ok().map(|f| *f),
+            serialize_size: lib.get::<unsafe extern "C" fn() -> usize>(b"retro_serialize_size").ok().map(|f| *f),
+            serialize: lib.get::<unsafe extern "C" fn(*mut c_void, usize) -> bool>(b"retro_serialize").ok().map(|f| *f),
+            unserialize: lib.get::<unsafe extern "C" fn(*const c_void, usize) -> bool>(b"retro_unserialize").ok().map(|f| *f),
+        }
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -999,6 +1055,9 @@ impl Core {
             *s = Shared::default();
             let saved: Vec<(String, String)> = options.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             let id = core_id.as_str();
+            s.mic = (id == "dsperate").then(ds_mic::Mic::default);
+            #[cfg(target_os = "android")]
+            crate::hw_render::core_loading(id);
             let profile = if cfg!(target_os = "android") { core_options::android_curation(id) } else { core_options::curation(id) };
             s.opts = OptionSet::new(profile, &saved);
             #[cfg(feature = "brick")]
@@ -1155,7 +1214,12 @@ impl Core {
 
             // Patched games get a deterministic patch-isolated save stem so the original and other patches stay apart.
             let stem = crate::softpatch::save_stem(rom, patches);
+            let fns = CoreFns::of(&lib);
             let mut core = Core {
+                fns,
+                state_len: Default::default(),
+                fixed_size: false,
+                state_generation: Default::default(),
                 lib,
                 av,
                 name,
@@ -1546,9 +1610,15 @@ impl Core {
         }
     }
 
+    fn invalidate_state_format(&self) {
+        self.state_len.set(0);
+        self.state_generation.set(self.state_generation.get().wrapping_add(1));
+    }
+
     /// The core's states vary in size though it didn't say so (`hostsys::HostSystem::states_vary`): shorter ones are
     /// handed to it, as RetroArch hands every state file whatever its length.
     pub fn states_vary_in_size(&self) {
+        self.invalidate_state_format();
         SHARED.with_borrow_mut(|s| s.serialization_quirks |= QUIRK_CORE_VARIABLE_SIZE);
     }
 
@@ -1559,12 +1629,20 @@ impl Core {
     /// of another game or a damaged one is not recognised (the core's own checks and its version/RAM header decide).
     /// A RetroArch container ("RASTATE\1") must have every section length inside the real file bytes (`rastate_sections_fit`).
     pub fn pad_short_states(&mut self, min: usize) {
+        self.invalidate_state_format();
         self.pad_min = Some(min);
     }
 
-    /// What the shared policy (`state_policy`) says about this core's state sizes: states that vary, or that are padded
-    /// to the size asked now. Linux and Android both call it, so a core is treated alike on either.
+    /// What the shared policy (`state_policy`) says about this core's states: none at all (`core_no_states`), states that
+    /// vary, or states padded to the size asked now. Linux and Android both call it before the first resume, so a core is
+    /// treated alike on either.
     pub fn apply_state_policy(&mut self, core_id: &str) {
+        if crate::state_policy::core_no_states(core_id).is_some() {
+            self.disable_states();
+        }
+        self.invalidate_state_format();
+        // Only a known constant-size writer can safely reuse a length. The test pattern writes two ints.
+        self.fixed_size = core_id == "testpattern";
         if crate::state_policy::core_states_vary(core_id) {
             self.states_vary_in_size();
         }
@@ -1575,7 +1653,13 @@ impl Core {
 
     /// No saving, loading or rewinding from here on, whatever the core offers (`hostsys::HostSystem::no_states`).
     pub fn disable_states(&mut self) {
+        self.invalidate_state_format();
         self.no_states = true;
+    }
+
+    /// Whether states were switched off (`disable_states`). Unlike `has_states` it never asks the core.
+    pub fn states_off(&self) -> bool {
+        self.no_states
     }
 
     /// Whether the core has save states at all (ScummVM's state size is 0) and they are not switched off.
@@ -1594,16 +1678,76 @@ impl Core {
     }
 
     /// Like `save_state`, into a buffer that is reused from frame to frame (rewind takes one per frame).
+    ///
+    /// Reusing capacity is safe for any writer. Reusing the length requires a fixed format.
     pub fn save_state_into(&self, buf: &mut Vec<u8>) -> bool {
-        if self.no_states {
+        self.capture(buf, false)
+    }
+
+    fn capture(&self, buf: &mut Vec<u8>, quick: bool) -> bool {
+        if self.no_states || self.saves_blocked {
             return false;
         }
-        unsafe {
-            let Ok(size) = self.lib.get::<unsafe extern "C" fn() -> usize>(b"retro_serialize_size") else { return false };
-            let Ok(save) = self.lib.get::<unsafe extern "C" fn(*mut c_void, usize) -> bool>(b"retro_serialize") else { return false };
-            buf.resize(size(), 0);
-            !buf.is_empty() && save(buf.as_mut_ptr() as *mut c_void, buf.len())
+        let (Some(size), Some(save)) = (self.fns.serialize_size, self.fns.serialize) else { return false };
+        let fixed = self.fixed_size && self.pad_min.is_none()
+            && SHARED.with_borrow(|s| s.serialization_quirks & QUIRK_CORE_VARIABLE_SIZE == 0);
+        let write = |buf: &mut Vec<u8>, n: usize| {
+            buf.clear();
+            if n == 0 || buf.try_reserve_exact(n).is_err() { return false; }
+            buf.resize(n, 0);
+            unsafe { save(buf.as_mut_ptr().cast(), n) }
+        };
+        let kept = self.state_len.take();
+        if fixed && kept > 0 && write(buf, kept) {
+            self.state_len.set(kept);
+            return true;
         }
+        let start = quick.then(std::time::Instant::now);
+        let n = unsafe { size() };
+        if let Some(t) = start {
+            let (calls, ms) = self.size_queries.get();
+            self.size_queries.set((calls + 1, ms + t.elapsed().as_secs_f32() * 1000.0));
+        }
+        let ok = write(buf, n);
+        if fixed && ok { self.state_len.set(n); }
+        if !ok { buf.clear(); }
+        ok
+    }
+
+    /// Run-ahead already captured the real frame, in the same serialization format.
+    pub fn remember_frame(&self, history: &mut crate::rewind::Rewind, state: &[u8]) {
+        history.bind(self.state_generation.get());
+        if state.is_empty() { history.clear(); } else { history.push(state); }
+    }
+
+    /// A failed capture ends the previous format's history even if the next size happens to match.
+    pub fn capture_rewind(&self, history: &mut crate::rewind::Rewind, buf: &mut Vec<u8>) -> bool {
+        if self.save_state_into(buf) {
+            self.remember_frame(history, buf);
+            true
+        } else {
+            history.clear();
+            false
+        }
+    }
+
+    /// Neither player may advance a partially restored game. Recovery must load a valid moment first.
+    pub fn rewind_frame(&mut self, history: &mut crate::rewind::Rewind) -> Option<(Option<Frame>, Vec<i16>, Option<AvInfo>, Option<Geometry>)> {
+        if self.saves_blocked { return None; }
+        history.bind(self.state_generation.get());
+        let state = history.step_back()?;
+        if let Err((reached, why)) = self.load_own_state(state) {
+            history.clear();
+            if reached { self.block_saves(true); }
+            eprintln!("rewind: {why}");
+            return None;
+        }
+        Some(self.run(0))
+    }
+
+    /// The last capture may predate a change in the core's expected size.
+    pub fn load_own_state(&self, data: &[u8]) -> Result<(), (bool, String)> {
+        self.load_state_reached(data)
     }
 
     /// Loads a state (libretro unserialize). One shorter than the core's state size (an empty or cut-off file,
@@ -1623,12 +1767,13 @@ impl Core {
             return refused("no save states here".into());
         }
         unsafe {
-            let Ok(size) = self.lib.get::<unsafe extern "C" fn() -> usize>(b"retro_serialize_size") else { return refused("the core has no states".into()) };
-            let Ok(load) = self.lib.get::<unsafe extern "C" fn(*const c_void, usize) -> bool>(b"retro_unserialize") else {
+            let (Some(size), Some(load)) = (self.fns.serialize_size, self.fns.unserialize) else {
                 return refused("the core has no states".into());
             };
-            let variable = SHARED.with_borrow(|s| s.serialization_quirks & QUIRK_CORE_VARIABLE_SIZE != 0);
+            let variable = self.pad_min.is_none() && SHARED.with_borrow(|s| s.serialization_quirks & QUIRK_CORE_VARIABLE_SIZE != 0);
             let expected = size();
+            if expected != self.state_len.get() { self.state_len.set(0); }
+            if expected == 0 && !variable { return refused("the core has no states".into()); }
             if data.is_empty() {
                 return refused("the file is empty".into());
             }
@@ -1639,7 +1784,8 @@ impl Core {
                         if !rastate_sections_fit(data) {
                             return refused("the state is damaged".into());
                         }
-                        let mut buf = Vec::with_capacity(expected);
+                        let mut buf = Vec::new();
+                        if buf.try_reserve_exact(expected).is_err() { return refused(format!("wrong size ({} of {expected} bytes)", data.len())); }
                         buf.extend_from_slice(data);
                         buf.resize(expected, 0);
                         padded = buf;
@@ -1653,6 +1799,7 @@ impl Core {
             if load(data.as_ptr() as *const c_void, data.len()) {
                 Ok(())
             } else {
+                self.state_len.set(0);
                 Err((true, "the core refused it".into()))
             }
         }
@@ -1680,6 +1827,10 @@ impl Core {
     /// session that wrote it had started from. Without that, the next quit would retire the intact moment with the
     /// damaged one.
     pub fn resume(&mut self, auto: &Path) -> Resume {
+        // States switched off: the core never sees one, and a state file left from before stays as it is.
+        if self.no_states {
+            return Resume::NoState;
+        }
         let mut groups = vec![auto.to_path_buf()];
         if let Some(old) = crate::state_file::legacy_path(auto) { groups.push(old); }
         let group_of = |state: &Path| groups.iter().find(|p| **p == state || crate::slots::taken_auto_path(p) == state).unwrap().clone();
@@ -1863,6 +2014,7 @@ impl Core {
 
     /// retro_reset: the console's reset button.
     fn reset(&self) {
+        self.invalidate_state_format();
         unsafe {
             if let Ok(f) = self.lib.get::<VoidFn>(b"retro_reset") {
                 f();
@@ -1910,6 +2062,7 @@ impl Core {
     }
 
     fn notify_options(&self) {
+        self.invalidate_state_format();
         // Outside the borrow: the core answers with SET_CORE_OPTIONS_DISPLAY calls.
         if let Some(cb) = SHARED.with_borrow(|s| s.update_display) {
             unsafe { cb() };
@@ -2075,26 +2228,45 @@ impl Core {
         unsafe { Some(((d.get_image_index)(), (d.get_num_images)())) }
     }
 
-    /// Swaps to the next disc of a multi-disc game (wraps around); returns the new 1-based number.
+    /// Swaps to the next disc of a multi-disc game (wraps around); returns the new 1-based number the core confirmed.
     pub fn next_disc(&self) -> Option<u32> {
         let (at, n) = self.disc()?;
         let next = (at + 1) % n.max(1);
-        self.set_disc(next).then_some(next + 1)
+        self.change_disc(next).ok().map(|i| i + 1)
+    }
+
+    /// Puts disc `index` (0-based) in (`change_disc`). False on any refusal or an unconfirmed result.
+    pub fn set_disc(&self, index: u32) -> bool {
+        self.change_disc(index).is_ok()
     }
 
     /// Puts disc `index` (0-based) in, the way the disk control interface asks for it: tray open, the disc set, tray
-    /// closed, in one go as `next_disc` always did. False when the game has one disc, the core has no disc control or
-    /// refuses.
-    pub fn set_disc(&self, index: u32) -> bool {
-        let Some(d) = SHARED.with_borrow(|s| s.disk) else { return false };
+    /// closed. Every step's answer counts, and the disc is only taken as changed when the core reads back the tray closed
+    /// and `index` in the drive. Returns the confirmed index. When setting the disc is refused, the tray is closed again
+    /// on the disc that was in, so the game goes on as before.
+    pub fn change_disc(&self, index: u32) -> Result<u32, DiscChange> {
+        let Some(d) = SHARED.with_borrow(|s| s.disk) else { return Err(DiscChange::NoControl) };
         unsafe {
-            if index >= (d.get_num_images)() || (d.get_num_images)() < 2 {
-                return false;
+            let count = (d.get_num_images)();
+            if count < 2 || index >= count {
+                return Err(DiscChange::NoSuchDisc);
             }
-            (d.set_eject_state)(true);
-            let ok = (d.set_image_index)(index);
-            (d.set_eject_state)(false);
-            ok
+            if !(d.set_eject_state)(true) {
+                return Err(DiscChange::Open);
+            }
+            if !(d.set_image_index)(index) {
+                if !(d.set_eject_state)(false) {
+                    return Err(DiscChange::Close);
+                }
+                return Err(DiscChange::Insert);
+            }
+            if !(d.set_eject_state)(false) {
+                return Err(DiscChange::Close);
+            }
+            if (d.get_eject_state)() || (d.get_image_index)() != index {
+                return Err(DiscChange::Unconfirmed);
+            }
+            Ok(index)
         }
     }
 
@@ -2119,9 +2291,14 @@ impl Core {
     /// (GET_AUDIO_VIDEO_ENABLE) can skip drawing or mixing it. For frames that are never shown or heard:
     /// run-ahead's (`run_ahead`) and fast-forward's.
     pub fn run_with(&self, buttons: u16, enable: u32) -> (Option<Frame>, Vec<i16>, Option<AvInfo>, Option<Geometry>) {
+        if self.saves_blocked { return (None, Vec::new(), None, None); }
         let frame_time = SHARED.with_borrow_mut(|s| {
             s.buttons = buttons;
             s.av_skip = AV_ALL & !enable;
+            // This frame's sound goes into the handed-back buffer (`recycle`), unless a threaded core already began it.
+            if s.audio.is_empty() && s.audio.capacity() < s.spare_audio.capacity() {
+                s.audio = std::mem::take(&mut s.spare_audio);
+            }
             s.frame_time
         });
         unsafe {
@@ -2129,7 +2306,7 @@ impl Core {
             if let Some(FrameTime { callback: Some(cb), reference }) = frame_time {
                 cb(reference);
             }
-            if let Ok(run) = self.lib.get::<VoidFn>(b"retro_run") {
+            if let Some(run) = self.fns.run {
                 run();
             }
         }
@@ -2139,6 +2316,22 @@ impl Core {
         })
     }
 
+    /// Hands back what `run` returned once the caller is done with it: the next frames reuse the buffers (`spare_frame`).
+    /// Optional; whatever is not handed back is simply freed. One spare of each is kept.
+    pub fn recycle(&self, frame: Option<Frame>, mut audio: Vec<i16>) {
+        audio.clear();
+        SHARED.with_borrow_mut(|s| {
+            if let Some(f) = frame {
+                if s.spare_frame.as_ref().is_none_or(|k| k.data.capacity() < f.data.capacity()) {
+                    s.spare_frame = Some(f);
+                }
+            }
+            if audio.capacity() > s.spare_audio.capacity() {
+                s.spare_audio = audio;
+            }
+        });
+    }
+
     /// What the core said about its states (SET_SERIALIZATION_QUIRKS, `QUIRK_*`).
     pub fn serialization_quirks(&self) -> u64 {
         SHARED.with_borrow(|s| s.serialization_quirks)
@@ -2146,34 +2339,9 @@ impl Core {
 
     /// `save_state_into` for run-ahead: the state stays in memory and this core loads it again
     /// (`load_quick`), which the core hears as "fast savestates" (GET_AUDIO_VIDEO_ENABLE).
-    ///
-    /// The buffer keeps the size of the last state and is tried first: the size is asked for only when the core
-    /// refuses it (the first time, or a state that grew). mGBA makes a whole state to tell its size, so asking every
-    /// time cost as much as the save itself.
     pub fn save_quick(&self, buf: &mut Vec<u8>) -> bool {
-        if self.no_states {
-            return false;
-        }
         SHARED.with_borrow_mut(|s| s.quick_state = true);
-        let ok = unsafe {
-            let size = self.lib.get::<unsafe extern "C" fn() -> usize>(b"retro_serialize_size");
-            let save = self.lib.get::<unsafe extern "C" fn(*mut c_void, usize) -> bool>(b"retro_serialize");
-            match (size, save) {
-                (Ok(size), Ok(save)) => {
-                    let mut ok = !buf.is_empty() && save(buf.as_mut_ptr() as *mut c_void, buf.len());
-                    if !ok {
-                        let t = std::time::Instant::now();
-                        let n = size();
-                        let (calls, ms) = self.size_queries.get();
-                        self.size_queries.set((calls + 1, ms + t.elapsed().as_secs_f32() * 1000.0));
-                        buf.resize(n, 0);
-                        ok = n > 0 && save(buf.as_mut_ptr() as *mut c_void, buf.len());
-                    }
-                    ok
-                }
-                _ => false,
-            }
-        };
+        let ok = self.capture(buf, true);
         SHARED.with_borrow_mut(|s| s.quick_state = false);
         ok
     }
@@ -2183,18 +2351,13 @@ impl Core {
         self.size_queries.take()
     }
 
-    /// Loads a state `save_quick` took, without `load_state`'s size checks (it is this core's own, from a moment ago).
-    pub fn load_quick(&self, data: &[u8]) -> bool {
-        if self.no_states || data.is_empty() {
-            return false;
-        }
-        unsafe {
-            let Ok(load) = self.lib.get::<unsafe extern "C" fn(*const c_void, usize) -> bool>(b"retro_unserialize") else { return false };
-            SHARED.with_borrow_mut(|s| s.quick_state = true);
-            let ok = load(data.as_ptr() as *const c_void, data.len());
-            SHARED.with_borrow_mut(|s| s.quick_state = false);
-            ok
-        }
+    /// Run-ahead shares rewind's size and padding checks.
+    pub fn load_quick(&mut self, data: &[u8]) -> bool {
+        SHARED.with_borrow_mut(|s| s.quick_state = true);
+        let result = self.load_own_state(data);
+        SHARED.with_borrow_mut(|s| s.quick_state = false);
+        if matches!(result, Err((true, _))) { self.block_saves(true); }
+        result.is_ok()
     }
 }
 
@@ -2964,6 +3127,31 @@ with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED) as z:
         bytes.resize(64, 0);
         std::fs::write(g.battery_save(), bytes).unwrap();
         age(&g.battery_save(), secs);
+    }
+
+    #[test]
+    fn hardened_rewind_never_runs_or_flushes_a_partially_restored_game() {
+        let _l = globals();
+        let g = Game::new("rewind-refusal", "srm");
+        put_battery_save(&g, b"SAVE-B", 10);
+        let (mut core, _) = g.start();
+        let mut history = crate::rewind::Rewind::new(4096, 8);
+        let mut bytes = core.save_state().unwrap();
+        history.push(&bytes);
+        bytes[..6].copy_from_slice(b"SAVE-A");
+        bytes[65] = 0xee;
+        history.push(&bytes);
+        history.push(&bytes);
+        let before = position(&core);
+        let frame = core.rewind_frame(&mut history);
+        assert!(frame.is_none() && history.is_empty());
+        core.run(0);
+        assert_eq!(position(&core), before);
+        assert_eq!(sram(&mut core), "SAVE-A", "the native reader changed SRAM before refusing");
+        assert!(!core.write_sram_in_background());
+        assert!(core.write_sram().is_err());
+        drop(core);
+        assert_eq!(g.saved(), "SAVE-B");
     }
 
     #[test]
@@ -4122,6 +4310,26 @@ static env_t env;
 static video_t video;
 static struct var vars[] = { { "stub_speed", "Speed; slow|fast|turbo" }, { "gpsp_rtc_time_source", "RTC Time Source; deterministic|system" }, { NULL, NULL } };
 void retro_set_environment(env_t f) { env = f; }
+struct mic_api {
+    unsigned version;
+    void *(*open)(const unsigned *);
+    void (*close)(void *);
+    bool (*params)(void *, unsigned *);
+    bool (*set)(void *, bool);
+    bool (*get)(void *);
+    int (*read)(void *, short *, size_t);
+};
+int stub_mic(short *pcm, size_t count) {
+    struct mic_api api = { .version = 1 };
+    if (!env(75 | 0x10000, &api)) return -1;
+    unsigned rate = 48000, actual = 0;
+    void *mic = api.open(&rate);
+    if (!mic || !api.params(mic, &actual) || actual != rate || api.get(mic)) return -2;
+    if (!api.set(mic, true) || !api.get(mic)) return -3;
+    int n = api.read(mic, pcm, count);
+    api.close(mic);
+    return n;
+}
 void retro_set_video_refresh(video_t f) { video = f; }
 typedef size_t (*batch_t)(const short *, size_t);
 static batch_t batch;
@@ -4190,10 +4398,16 @@ static bool variable_size;
 /* Flycast: the size it reports moves with the machine (53 MB at the start, 36 MB at quit), and a state that grew since the
    size was asked is refused by retro_serialize. */
 static size_t extra, asked_extra;
+void stub_size_shrinks(void) { extra = 0; }
 void stub_size_grows(void) { extra = 40; }
 void stub_grows_after_asked(void) { asked_extra = 40; }
-size_t retro_serialize_size(void) { if (upper_bound) return ready() ? bound_size : 134217728; size_t n = sizeof state + extra; if (asked_extra) { extra = asked_extra; asked_extra = 0; } return n; }
+static size_t serialize_n;
+size_t stub_serialize_calls(void) { return serialize_n; }
+static size_t size_calls;
+size_t stub_size_calls(void) { return size_calls; }
+size_t retro_serialize_size(void) { size_calls++; if (upper_bound) return ready() ? bound_size : 134217728; size_t n = sizeof state + extra; if (asked_extra) { extra = asked_extra; asked_extra = 0; } return n; }
 bool retro_serialize(void *d, size_t n) {
+    serialize_n++;
     av_state = ask_av();
     if (upper_bound) {
         if (!ready() || n < bound_size) return false;
@@ -4476,6 +4690,43 @@ void stub_frame(unsigned w, unsigned h, size_t pitch, unsigned bpp) {
     }
 
     #[test]
+    fn ds_mic_delivers_noise_only_while_the_assigned_button_is_held() {
+        let _l = globals();
+        let mut stub = Stub::new("ds-mic");
+        let mut pcm = [1i16; 2048];
+        let capture = |core: &Core, pcm: &mut [i16]| unsafe {
+            let read: unsafe extern "C" fn(*mut i16, usize) -> i32 = hook(core, "stub_mic");
+            read(pcm.as_mut_ptr(), pcm.len())
+        };
+        assert_eq!(capture(&stub.load(), &mut pcm), -1, "other systems have no microphone");
+        for name in ["dsperate_libretro.so", "libdsperate_libretro.so", "melondsds_libretro.so"] {
+            let path = stub.dir.join(name);
+            std::fs::rename(&stub.core, &path).unwrap();
+            stub.core = path;
+            let core = stub.load();
+            let mut mapping = crate::controls::Mapping::defaults_on("nds", false);
+            mapping.assign(2, Some(joypad::L3 as u8));
+            let mut ds = crate::ds_pad::Pad::default();
+            for held in [false, true, true, false] {
+                let frame = ds.apply("nds", &mapping, if held { 1 << 2 } else { 0 }, [0; 4]);
+                core.run(mapping.translate(frame.raw) | frame.buttons);
+                if name.starts_with("melon") {
+                    let read: unsafe extern "C" fn(u32, u32, u32, u32) -> i16 = unsafe { hook(&core, "stub_read") };
+                    assert_eq!(unsafe { read(0, DEVICE_JOYPAD, 0, JOYPAD_MASK) } as u16, if held { 1 << joypad::L3 } else { 0 });
+                } else {
+                    assert_eq!(capture(&core, &mut pcm), pcm.len() as i32);
+                    if held {
+                        assert!(pcm.iter().any(|&v| v < -8000) && pcm.iter().any(|&v| v > 8000));
+                        assert!(pcm.windows(2).filter(|p| p[0].signum() != p[1].signum()).count() > 500);
+                    } else {
+                        assert!(pcm.iter().all(|&v| v == 0));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn remapped_ds_actions_reach_the_core_as_stylus_touch_and_layout() {
         let _l = globals();
         let stub = Stub::new("ds-actions");
@@ -4687,6 +4938,76 @@ void stub_frame(unsigned w, unsigned h, size_t pitch, unsigned bpp) {
         unsafe { assert!(environment(ENV_SET_DISK_CONTROL_INTERFACE, std::ptr::null_mut())) };
     }
 
+    /// 0.11: the answers to opening the tray, setting the disc and closing the tray were thrown away,
+    /// and the disc read back was never asked, so a refusing core still showed "Disc 2 of 3". Each step's refusal is
+    /// its own error now, a refused disc closes the tray on the old one, and only a read-back disc counts.
+    #[test]
+    fn a_refused_or_unconfirmed_disc_change_is_never_reported_as_done() {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+        static AT: AtomicU32 = AtomicU32::new(0);
+        static OPEN: AtomicBool = AtomicBool::new(false);
+        // Which step refuses: 1 open, 2 set, 3 close, 4 the core ignores the disc it said yes to.
+        static REFUSE: AtomicU32 = AtomicU32::new(0);
+        static TRAY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn eject(open: bool) -> bool {
+            TRAY.lock().unwrap().push(if open { "open" } else { "close" }.into());
+            let step = REFUSE.load(SeqCst);
+            if (open && step == 1) || (!open && step == 3) {
+                return false;
+            }
+            OPEN.store(open, SeqCst);
+            true
+        }
+        unsafe extern "C" fn ejected() -> bool {
+            OPEN.load(SeqCst)
+        }
+        unsafe extern "C" fn index() -> c_uint {
+            AT.load(SeqCst)
+        }
+        unsafe extern "C" fn set(i: c_uint) -> bool {
+            TRAY.lock().unwrap().push(format!("disc {i}"));
+            match REFUSE.load(SeqCst) {
+                2 => false,
+                4 => true,
+                _ => {
+                    AT.store(i, SeqCst);
+                    true
+                }
+            }
+        }
+        unsafe extern "C" fn count() -> c_uint {
+            3
+        }
+        let _l = globals();
+        let stub = Stub::new("disc-refuse");
+        let core = stub.load();
+        let mut dc = DiskControl { set_eject_state: eject, get_eject_state: ejected, get_image_index: index, set_image_index: set, get_num_images: count };
+        unsafe { assert!(environment(ENV_SET_DISK_CONTROL_INTERFACE, &mut dc as *mut DiskControl as *mut c_void)) };
+        let try_step = |step: u32| {
+            REFUSE.store(step, SeqCst);
+            AT.store(0, SeqCst);
+            OPEN.store(false, SeqCst);
+            TRAY.lock().unwrap().clear();
+            let r = core.change_disc(1);
+            (r, TRAY.lock().unwrap().clone(), core.disc())
+        };
+        let (r, tray, _) = try_step(1);
+        assert_eq!((r, tray), (Err(DiscChange::Open), vec!["open".to_string()]), "no disc set behind a closed tray");
+        let (r, tray, now) = try_step(2);
+        assert_eq!(r, Err(DiscChange::Insert));
+        assert_eq!(tray, ["open", "disc 1", "close"], "the tray closes again on the old disc");
+        assert_eq!((now, OPEN.load(SeqCst)), (Some((0, 3)), false));
+        let (r, _, _) = try_step(3);
+        assert_eq!(r, Err(DiscChange::Close));
+        let (r, tray, now) = try_step(4);
+        assert_eq!((r, now), (Err(DiscChange::Unconfirmed), Some((0, 3))), "every step said yes, the core kept disc 1");
+        assert_eq!(tray, ["open", "disc 1", "close"]);
+        assert!(!core.set_disc(1) && core.next_disc().is_none(), "the bool and next forms say no too");
+        let (r, _, now) = try_step(0);
+        assert_eq!((r, now), (Ok(1), Some((1, 3))));
+        unsafe { assert!(environment(ENV_SET_DISK_CONTROL_INTERFACE, std::ptr::null_mut())) };
+    }
+
     /// B15: a state shorter than the core's state size (an empty or cut-off file, another core version) is
     /// refused: a core that trusts the size would read past its end.
     #[test]
@@ -4727,7 +5048,7 @@ void stub_frame(unsigned w, unsigned h, size_t pitch, unsigned bpp) {
     fn frames_for_nobody_are_dropped_and_the_core_is_told() {
         let _l = globals();
         let stub = Stub::new("avenable");
-        let core = stub.load();
+        let mut core = stub.load();
         let (av_run, av_state): (unsafe extern "C" fn() -> i32, unsafe extern "C" fn() -> i32) = unsafe { (hook(&core, "stub_av_run"), hook(&core, "stub_av_state")) };
         let (frame, samples, ..) = core.run(0);
         assert!(frame.is_some() && samples.len() == 4, "an ordinary frame");
@@ -4754,6 +5075,161 @@ void stub_frame(unsigned w, unsigned h, size_t pitch, unsigned bpp) {
         assert!(unsafe { environment(ENV_GET_AUDIO_VIDEO_ENABLE, std::ptr::null_mut()) });
     }
 
+    /// `Core::recycle`: a frame and its sound handed back are the buffers the next frame is copied into, so a frame
+    /// past 128 KiB is not a fresh `mmap` (and its page faults) 60 times a second. Without the hand-back, every frame
+    /// still arrives whole.
+    #[test]
+    fn handed_back_frame_and_sound_buffers_are_reused() {
+        let _l = globals();
+        let stub = Stub::new("recycle");
+        let core = stub.load();
+        let (frame, samples, ..) = core.run(0);
+        let (frame, samples) = (frame.unwrap(), samples);
+        assert_eq!(samples, [1, 2, 3, 4]);
+        let (picture, sound) = (frame.data.as_ptr(), samples.as_ptr());
+        let first = frame.data[0];
+        core.recycle(Some(frame), samples);
+        let (frame, samples, ..) = core.run(0);
+        let frame = frame.unwrap();
+        assert_eq!(frame.data.as_ptr(), picture, "the handed-back picture buffer");
+        assert_eq!(samples.as_ptr(), sound, "the handed-back sound buffer");
+        assert_eq!((frame.data[0], frame.data.len(), frame.width, frame.height), (first.wrapping_add(1), 160 * 144 * 2, 160, 144));
+        assert_eq!(samples, [1, 2, 3, 4], "this frame's sound only");
+        // Kept by the caller (not handed back): the next frame has a buffer of its own, and both stay intact.
+        let (next, ..) = core.run(0);
+        let next = next.unwrap();
+        assert_ne!(next.data.as_ptr(), frame.data.as_ptr());
+        assert_eq!((frame.data[0], next.data[0]), (first.wrapping_add(1), first.wrapping_add(2)));
+        // A frame nobody sees leaves the spare for the next one that is seen.
+        core.recycle(Some(next), Vec::new());
+        let (none, ..) = core.run_with(0, 0);
+        assert!(none.is_none());
+        core.recycle(None, Vec::new());
+        assert!(core.run(0).0.is_some_and(|f| f.data[0] == first.wrapping_add(4)));
+    }
+
+    #[test]
+    fn hardened_rewind_reset_drops_the_old_format_even_at_the_same_length() {
+        let _l = globals();
+        let stub = Stub::new("rewind-reset");
+        let mut core = stub.load();
+        let mut history = crate::rewind::Rewind::new(4096, 8);
+        let mut buf = Vec::new();
+        for _ in 0..3 {
+            core.run(0);
+            assert!(core.capture_rewind(&mut history, &mut buf));
+        }
+        core.reset();
+        assert!(core.rewind_frame(&mut history).is_none());
+        assert_eq!(core.save_state().unwrap()[0], 0);
+        assert!(history.is_empty());
+    }
+
+    #[test]
+    fn hardened_rewind_checks_growth_before_the_next_capture() {
+        let _l = globals();
+        let stub = Stub::new("rewind-growth");
+        let mut core = stub.load();
+        let mut history = crate::rewind::Rewind::new(4096, 8);
+        for _ in 0..3 {
+            core.run(0);
+            history.push(&core.save_state().unwrap());
+        }
+        unsafe { hook::<unsafe extern "C" fn()>(&core, "stub_size_grows")() };
+        let frame = core.rewind_frame(&mut history);
+        assert_eq!(unsafe { hook::<unsafe extern "C" fn() -> usize>(&core, "stub_unserialize_calls")() }, 0);
+        assert!(history.is_empty() && frame.is_none() && !core.saves_blocked());
+        assert_eq!(core.save_state().unwrap()[0], 3);
+    }
+
+    #[test]
+    fn hardened_rewind_pads_both_upper_bound_adapters_even_with_variable_quirk() {
+        let _l = globals();
+        for id in ["ppsspp", "flycast"] {
+            let stub = Stub::new(id);
+            let mut core = stub.load();
+            core.apply_state_policy(id);
+            let bound = unsafe { hook::<unsafe extern "C" fn(usize)>(&core, "stub_bound_size") };
+            unsafe {
+                hook::<unsafe extern "C" fn()>(&core, "stub_upper_bound")();
+                bound(1 << 20);
+            }
+            for _ in 0..3 { core.run(0); }
+            for variable in [false, true] {
+                if variable { core.states_vary_in_size(); }
+                let mut history = crate::rewind::Rewind::new(8 << 20, 8);
+                unsafe { bound(1 << 20) };
+                let bytes = core.save_state().unwrap();
+                history.push(&bytes);
+                core.run(0);
+                history.push(&core.save_state().unwrap());
+                unsafe { bound(2 << 20) };
+                let frame = core.rewind_frame(&mut history).unwrap().0.unwrap();
+                assert_eq!(frame.data[0], bytes[8] + 1);
+                assert_eq!(unsafe { hook::<unsafe extern "C" fn() -> usize>(&core, "stub_last_unserialize_len")() }, 2 << 20, "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn hardened_rewind_discards_a_longer_capture_after_shrink() {
+        let _l = globals();
+        let stub = Stub::new("rewind-shrink");
+        let core = stub.load();
+        let mut bytes = Vec::new();
+        let mut history = crate::rewind::Rewind::new(4096, 8);
+        unsafe { hook::<unsafe extern "C" fn()>(&core, "stub_size_grows")() };
+        assert!(core.save_state_into(&mut bytes));
+        history.push(&bytes);
+        unsafe { hook::<unsafe extern "C" fn()>(&core, "stub_size_shrinks")() };
+        assert!(core.save_state_into(&mut bytes));
+        history.push(&bytes);
+        assert_eq!(bytes.len(), 80);
+        assert!(history.step_back().is_none());
+    }
+
+    /// A fixed format asks once per game. A refused buffer is measured again, and a variable format
+    /// is asked every time. Restoring any state checks the current size.
+    #[test]
+    fn rewind_states_ask_the_size_once_per_game() {
+        let _l = globals();
+        let stub = Stub::new("size-once");
+        let mut core = stub.load();
+        core.apply_state_policy("testpattern");
+        let (calls, grows): (unsafe extern "C" fn() -> usize, unsafe extern "C" fn()) = unsafe { (hook(&core, "stub_size_calls"), hook(&core, "stub_size_grows")) };
+        let before = unsafe { calls() };
+        let mut buf = Vec::new();
+        for _ in 0..30 {
+            core.run(0);
+            assert!(core.save_state_into(&mut buf));
+            assert_eq!(buf.len(), 80);
+        }
+        assert_eq!(unsafe { calls() } - before, 1, "asked once for 30 states");
+        let kept = buf.clone();
+        core.run(0);
+        assert!(core.load_own_state(&kept).is_ok());
+        assert_eq!(unsafe { calls() } - before, 2, "restore checks the current size");
+        assert_eq!(core.run(0).0.unwrap().data[0], kept[0].wrapping_add(1), "the game went back to the state");
+        // The state grew (a core breaking the rule): the kept size is refused, the size asked again, the state saved whole.
+        unsafe { grows() };
+        assert!(core.save_state_into(&mut buf));
+        assert_eq!((buf.len(), unsafe { calls() } - before), (120, 3));
+        assert!(core.save_state_into(&mut buf));
+        assert_eq!(unsafe { calls() } - before, 3, "and kept again");
+        // States of varying size (QUIRK_CORE_VARIABLE_SIZE): asked every time, as before.
+        let variable: unsafe extern "C" fn() = unsafe { hook(&core, "stub_variable_size") };
+        unsafe { variable() };
+        for _ in 0..3 {
+            assert!(core.save_state_into(&mut buf));
+        }
+        assert_eq!(unsafe { calls() } - before, 6);
+        // Switched off: nothing is asked or loaded.
+        drop(core);
+        let mut off = stub.load();
+        off.disable_states();
+        assert!(!off.save_state_into(&mut buf) && off.load_own_state(&kept).is_err());
+    }
+
     /// Run-ahead (`run_ahead`) through the real host side: the picture shown is two frames ahead, the game
     /// itself (its state) is where the real frames left it, one frame of sound per refresh, and the pictures
     /// ahead match the real frames that come later.
@@ -4763,6 +5239,7 @@ void stub_frame(unsigned w, unsigned h, size_t pitch, unsigned bpp) {
         let _l = globals();
         let stub = Stub::new("runahead");
         let mut core = stub.load();
+        core.apply_state_policy("testpattern");
         let mut ra = RunAhead::new();
         ra.set_core(&stub.core, "gbc");
         ra.configure(2);
@@ -4802,6 +5279,66 @@ void stub_frame(unsigned w, unsigned h, size_t pitch, unsigned bpp) {
         unsafe { hook::<unsafe extern "C" fn()>(&core, "stub_variable_size")() };
         assert_eq!(core.serialization_quirks(), QUIRK_CORE_VARIABLE_SIZE);
         assert_eq!(core.load_state(&state[..40]), Ok(()));
+    }
+
+    /// FAKE-08's states can write outside its memory (`state_policy::core_no_states`). Once the policy is applied, as both
+    /// players do before the first resume, the core is never asked to write or read a state by any path (Continue, a slot,
+    /// rewind, run-ahead, Earlier's size check), a state file left from before stays exactly as it was and none is taken
+    /// for the start. The same stub under its own name keeps its states, so the calls are counted where they happen.
+    #[test]
+    fn a_core_without_safe_states_is_never_asked_for_one() {
+        let _l = globals();
+        let stub = Stub::new("no-safe-states");
+        fn calls(c: &Core) -> (usize, usize) {
+            unsafe {
+                (hook::<unsafe extern "C" fn() -> usize>(c, "stub_serialize_calls")(), hook::<unsafe extern "C" fn() -> usize>(c, "stub_unserialize_calls")())
+            }
+        }
+        // A start of each core: load, a few frames, the players' policy (core named from its file), Continue.
+        let start = |library: &Path, base: &Path| {
+            let mut core = Core::load(library, &stub.dir.join("Game.gb"), &stub.dir, &stub.dir, &[]).unwrap();
+            for _ in 0..3 {
+                core.run(0);
+            }
+            core.apply_state_policy(&crate::frozen_phone::core_of(library));
+            let auto = crate::slots::auto_path(base);
+            let resumed = core.resume(&auto);
+            (core, resumed)
+        };
+        let fake08 = stub.dir.join("libfake08_libretro.so");
+        std::fs::copy(&stub.core, &fake08).unwrap();
+        for (library, name) in [(&fake08, "Cart"), (&stub.core, "Game")] {
+            let base = stub.dir.join(name);
+            let auto = crate::slots::auto_path(&base);
+            crate::state_file::write(&auto, &[0u8; 80]).unwrap();
+            let before = std::fs::read(&auto).unwrap();
+            let (mut core, resumed) = start(library, &base);
+            let unsafe_states = library == &fake08;
+            let mut scratch = vec![0u8; 80];
+            let tried = [
+                core.save_state().is_some(),
+                core.save_state_into(&mut scratch),
+                core.save_quick(&mut scratch),
+                core.load_quick(&[0u8; 80]),
+                core.load_state(&[0u8; 80]).is_ok(),
+                core.state_size().is_some(),
+                core.has_states(),
+            ];
+            if unsafe_states {
+                assert_eq!(resumed, Resume::NoState, "no Continue from a state");
+                assert_eq!(std::fs::read(&auto).unwrap(), before, "the old state stays as it was, where it was");
+                assert!(!crate::slots::taken_auto_path(&auto).exists() && !crate::slots::retry_auto_path(&auto).exists());
+                assert_eq!(tried, [false; 7], "no save, load, rewind, run-ahead or size check");
+                assert_eq!(calls(&core), (0, 0), "the core never serialized or unserialized");
+                core.keep_resume_point(&auto);
+                assert_eq!(std::fs::read(&auto).unwrap(), before, "a quit leaves it alone too");
+            } else {
+                assert_eq!(resumed, Resume::Resumed);
+                assert_eq!(tried, [true; 7]);
+                let (saved, loaded) = calls(&core);
+                assert!(saved > 0 && loaded > 0, "the counters see a core with states: {saved} {loaded}");
+            }
+        }
     }
 
     /// Flycast's state size moves (53 MB at the start, 36 MB at quit): a shorter state of a core that pads goes to the core in

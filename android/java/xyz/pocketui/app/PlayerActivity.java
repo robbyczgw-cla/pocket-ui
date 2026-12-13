@@ -13,13 +13,31 @@ import javax.microedition.khronos.opengles.GL10;
 /** pocket-core's own EGL/GLES 3 Activity. Every core call stays on the GL thread. */
 public final class PlayerActivity extends Activity {
     static { System.loadLibrary("pocket_core_android"); }
+    /** Set by SecondDisplay.prepareSecondaryLaunch when this player was launched on a secondary display (`Play on: Lower screen`). */
+    static final String EXTRA_SECONDARY_DISPLAY = "secondaryDisplay";
+    static final String EXTRA_RETURN_DISPLAY = "returnDisplay";
+    static final String EXTRA_LAUNCH_ID = "launchId";
+    static final String EXTRA_SESSION_TOKEN = "sessionToken";
+    static final String EXTRA_SESSION_MESSENGER = "sessionMessenger";
+    private boolean launchedSecondary;
+    private int launchedDisplayId = -1;
+    private int returnDisplay = android.view.Display.DEFAULT_DISPLAY;
+    private long launchId;
+    private String sessionToken;
+    private android.os.Messenger sessionMessenger;
+    private final android.os.Binder processToken = new android.os.Binder();
+    private final DisplayGuard.PlayerExitGuard exitGuard = new DisplayGuard.PlayerExitGuard();
+    /** The one way into `nativeCreate`: every exit closes it before it reports (DisplayGuard.CoreGate). */
+    private final DisplayGuard.CoreGate coreGate = new DisplayGuard.CoreGate();
+    private volatile boolean glPaused = true;
+    private android.hardware.display.DisplayManager secondaryDisplayManager;
+    private android.hardware.display.DisplayManager.DisplayListener secondaryDisplayListener;
     private GLSurfaceView surface;
     private SemanticView semantics;
     private android.media.AudioFocusRequest focus;
     private volatile boolean ready;
     private volatile boolean tornDown;
     private volatile boolean teardownStopped;
-    private volatile boolean glCreating;
     private final PlayerSlot.Handle slotHandle = this::teardownForReplacement;
     private AlertDialog startError;
     private volatile boolean paused;
@@ -106,12 +124,15 @@ public final class PlayerActivity extends Activity {
     private native void nativeStop(boolean hasContext);
     private native boolean nativeIsAlive();
     private native void nativeFocusLost();
+    private native void nativeTeardown();
+    /** Android replaced the EGL context under the running game: ends the session without the old context (GL thread). */
+    private native void nativeContextLost();
     /** A dual-screen handheld's lower display (PlayerSecond, android/player/src/player_lower.rs); GL thread. */
     private native void nativeLowerOpen(String mode,String picture);
     private native int nativeLowerState();
     /** The first four slots for the paused deck, their fingerprint first (lower_deck::slot_snapshot). */
     private native String nativeLowerSlots();
-    /** What a tap on the paused deck did (lower_deck::tapped): 0 nothing, 1 Continue, 2 a slot loaded or saved, 3 swapped. */
+    /** What a tap on the paused deck did (lower_deck::tapped): 0 nothing, 1 Continue, 2 a slot saved, 3 swapped, 4 confirmation opened. */
     /** `slots`: the fingerprint of the slots the deck showed (PlayerSecond's snapshot), so a tap acts on those. */
     private native int nativeLowerTap(float x,float y,long slots);
     /** The lower display while this game runs, null without one (the view names it in the launch). */
@@ -144,11 +165,145 @@ public final class PlayerActivity extends Activity {
         ready = false;
         android.util.Log.w("PocketMvp", "player: EGL context replaced; returning to the shelf");
         runOnUiThread(() -> {
+            // nativeContextLost already ended the core on the GL thread, its saves settled and noted.
+            endSecondarySession("lost context", true);
             finish();
             // The old core may still have an emulation thread with invalid GL
             // state. This Activity is alone in the :player process.
             android.os.Process.killProcess(android.os.Process.myPid());
         });
+    }
+    /** Hands `:handheld` this process's death watch for the launch before anything here may block or end the process
+     *  (`PlayerSlot.activate`), so a player that dies before `MSG_PLAYER_STARTED` still ends the session. */
+    private void reportSecondaryAttached() {
+        if (!launchedSecondary || sessionMessenger == null || launchId == 0L || sessionToken == null) return;
+        android.os.Message msg = android.os.Message.obtain(null, SecondDisplay.MSG_PLAYER_ATTACHED);
+        android.os.Bundle data = new android.os.Bundle();
+        data.putLong(SecondDisplay.KEY_LAUNCH_ID, launchId);
+        data.putString(SecondDisplay.KEY_SESSION_TOKEN, sessionToken);
+        data.putBinder(SecondDisplay.KEY_PROCESS_BINDER, processToken);
+        msg.setData(data);
+        try { sessionMessenger.send(msg); }
+        catch (android.os.RemoteException e) { android.util.Log.w("PocketMvp", "player: failed to hand over the process watch", e); }
+    }
+    /** Reports concrete taskId and process Binder token to `:handheld` over the unexported internal Messenger. */
+    private void reportSecondaryStarted() {
+        if (!launchedSecondary || sessionMessenger == null || launchId == 0L || sessionToken == null) return;
+        android.os.Message msg = android.os.Message.obtain(null, SecondDisplay.MSG_PLAYER_STARTED);
+        android.os.Bundle data = new android.os.Bundle();
+        data.putLong(SecondDisplay.KEY_LAUNCH_ID, launchId);
+        data.putString(SecondDisplay.KEY_SESSION_TOKEN, sessionToken);
+        data.putInt(SecondDisplay.KEY_TASK_ID, getTaskId());
+        data.putInt(SecondDisplay.KEY_DISPLAY_ID, activityDisplay().getDisplayId());
+        data.putBinder(SecondDisplay.KEY_PROCESS_BINDER, processToken);
+        msg.setData(data);
+        try { sessionMessenger.send(msg); }
+        catch (android.os.RemoteException e) { android.util.Log.w("PocketMvp", "player: failed to report secondary start", e); }
+    }
+    /**
+     * Tears down the running core on the GL thread within a bounded budget so save locks and writes finish first.
+     * Returns true ONLY once `nativeTeardown()` actually returned cleanly (or when no core was ever created).
+     * Never marks teardown confirmed when GL is paused, `nativeTeardown()` throws, or the wait times out.
+     */
+    private boolean teardownCoreBounded() {
+        final GLSurfaceView s = surface;
+        // Closes the way into nativeCreate and waits out a creation already running before deciding.
+        DisplayGuard.CoreGate.State core = coreGate.settle(DisplayGuard.NATIVE_FLUSH_BUDGET_MS);
+        if (core == DisplayGuard.CoreGate.State.BUSY) {
+            android.util.Log.w("PocketMvp", "player: core creation still running at exit");
+            return false;
+        }
+        return exitGuard.confirmTeardown(false, core == DisplayGuard.CoreGate.State.CORE, s != null && !glPaused, () -> {
+            final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            final java.util.concurrent.atomic.AtomicBoolean succeeded = new java.util.concurrent.atomic.AtomicBoolean(false);
+            s.queueEvent(() -> {
+                try {
+                    nativeTeardown();
+                    coreGate.tornDown();
+                    succeeded.set(true);
+                } catch (Throwable t) {
+                    android.util.Log.w("PocketMvp", "player: nativeTeardown", t);
+                } finally {
+                    done.countDown();
+                }
+            });
+            try {
+                if (!done.await(DisplayGuard.NATIVE_FLUSH_BUDGET_MS, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    android.util.Log.w("PocketMvp", "player: core teardown exceeded budget");
+                    return false;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            return succeeded.get();
+        });
+    }
+    /**
+     * Unified idempotent secondary-display exit used for normal quit, start error, lost EGL context, display removal,
+     * and Activity destruction:
+     * 1. Confirms core teardown first (releasing core and save lock). If teardown cannot be confirmed (GL paused,
+     *    timeout, or exception), returns false WITHOUT sending `MSG_PLAYER_ENDED` so the caller terminates `:player`
+     *    and lets `linkToDeath` confirm process death instead.
+     * 2. Acknowledges session end ONCE over the app-internal unexported Messenger with `(launchId, sessionToken)`.
+     * 3. Separately hands window focus back to `HandheldActivity` on `returnDisplay` (without trusting any Activity extra),
+     *    marking shelf return ONLY after a return start attempt actually succeeded.
+     */
+    private boolean endSecondarySession(String reason, boolean coreAlreadyTornDown) {
+        // Every exit closes the way into nativeCreate first, also without a second display.
+        coreGate.close();
+        if (!launchedSecondary) return true;
+        boolean confirmed = coreAlreadyTornDown
+            ? exitGuard.confirmTeardown(true, false, false, null)
+            : teardownCoreBounded();
+        if (!confirmed) {
+            android.util.Log.w("PocketMvp", "player: withholding MSG_PLAYER_ENDED (" + reason + ") until process death");
+            return false;
+        }
+        if (exitGuard.tryClaimEndAck() && sessionMessenger != null && launchId != 0L && sessionToken != null) {
+            android.os.Message msg = android.os.Message.obtain(null, SecondDisplay.MSG_PLAYER_ENDED);
+            android.os.Bundle data = new android.os.Bundle();
+            data.putLong(SecondDisplay.KEY_LAUNCH_ID, launchId);
+            data.putString(SecondDisplay.KEY_SESSION_TOKEN, sessionToken);
+            data.putInt(SecondDisplay.KEY_TASK_ID, getTaskId());
+            data.putString(SecondDisplay.KEY_REASON, reason);
+            msg.setData(data);
+            try { sessionMessenger.send(msg); }
+            catch (android.os.RemoteException e) { android.util.Log.w("PocketMvp", "player: failed to acknowledge secondary end", e); }
+        }
+        if (!exitGuard.needsShelfReturn()) return true;
+        android.content.Intent back = new android.content.Intent(this, HandheldActivity.class)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                | android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        android.os.Bundle options = null;
+        if (returnDisplay >= 0 && android.os.Build.VERSION.SDK_INT >= 26) {
+            boolean allowed = true;
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+                allowed = am == null || am.isActivityStartAllowedOnDisplay(this, returnDisplay, back);
+            }
+            if (allowed) {
+                options = android.app.ActivityOptions.makeBasic().setLaunchDisplayId(returnDisplay).toBundle();
+            }
+        }
+        boolean primaryOk = false;
+        boolean fallbackOk = false;
+        try {
+            if (options != null) startActivity(back, options); else startActivity(back);
+            primaryOk = true;
+        } catch (RuntimeException e) {
+            android.util.Log.w("PocketMvp", "player: return to shelf display " + returnDisplay + " failed, retrying without options", e);
+            try {
+                startActivity(back);
+                fallbackOk = true;
+            } catch (RuntimeException fallbackErr) {
+                android.util.Log.e("PocketMvp", "player: fallback return to shelf also failed", fallbackErr);
+            }
+        }
+        exitGuard.recordShelfReturn(primaryOk, fallbackOk);
+        return true;
     }
     /** The screen went off while the game was in front (onPause saw it): waking goes on with the game (`android_wake`). */
     private boolean screenWentOff;
@@ -186,6 +341,7 @@ public final class PlayerActivity extends Activity {
         if(tornDown&&teardownStopped)return true;
         boolean firstTeardown=!tornDown;
         tornDown=true;
+        coreGate.close();
         ready=false;
         if(firstTeardown){
             if(startError!=null){
@@ -202,7 +358,7 @@ public final class PlayerActivity extends Activity {
         final GLSurfaceView gl=surface;
         if(gl!=null){
             stopped=PlayerSlot.awaitTeardown(
-                ()->glCreating||nativeIsAlive(),
+                ()->coreGate.isCreating()||nativeIsAlive(),
                 gl::queueEvent,
                 ()->nativeStop(hasCurrentContext()),
                 2000L
@@ -222,6 +378,7 @@ public final class PlayerActivity extends Activity {
     }
     private void abortAfterTeardownTimeout(){
         tornDown=true;
+        coreGate.close();
         teardownStopped=true;
         ready=false;
         android.util.Log.e("PocketMvp","player: previous session teardown timed out; aborting start and resetting :player process");
@@ -237,10 +394,25 @@ public final class PlayerActivity extends Activity {
         android.os.Process.killProcess(android.os.Process.myPid());
     }
     @Override protected void onDestroy(){
+        if(secondaryDisplayManager!=null&&secondaryDisplayListener!=null){
+            secondaryDisplayManager.unregisterDisplayListener(secondaryDisplayListener);
+            secondaryDisplayListener=null;
+        }
         boolean stopped=teardownSession(false);
+        boolean killAfterDestroy=false;
+        if(isFinishing()){
+            boolean confirmed=endSecondarySession("destroy",stopped);
+            if(launchedSecondary&&!confirmed&&exitGuard.shouldKillProcessOnExit()){
+                killAfterDestroy=true;
+            }
+        }
         if(accessibility!=null)accessibility.removeAccessibilityStateChangeListener(accessibilityListener);
         super.onDestroy();
         PlayerSlot.releaseIfStopped(slotHandle,stopped,this::resetProcessAfterDestroyTimeout);
+        if(killAfterDestroy){
+            android.util.Log.w("PocketMvp","player: core teardown not confirmed in onDestroy; ending :player process");
+            android.os.Process.killProcess(android.os.Process.myPid());
+        }
     }
     /** RetroAchievements (`achievements::http::AndroidHttp`): one HTTPS request, one answer; worker threads only. */
     public String raRequest(String address, String post, String contentType, String userAgent) { return RaHttp.request(address, post, contentType, userAgent); }
@@ -289,13 +461,18 @@ public final class PlayerActivity extends Activity {
         return "false";
     }
     public String language(){return java.util.Locale.getDefault().getLanguage();}
-    @SuppressWarnings("deprecation") public String displayRefreshRate(){return Float.toString(getWindowManager().getDefaultDisplay().getRefreshRate());}
+    /** The display this player Activity is actually hosted on (display 2 when playing on the lower screen). */
+    @SuppressWarnings("deprecation") private android.view.Display activityDisplay(){
+        android.view.Display d=android.os.Build.VERSION.SDK_INT>=30?getDisplay():null;
+        return d!=null?d:getWindowManager().getDefaultDisplay();
+    }
+    @SuppressWarnings("deprecation") public String displayRefreshRate(){return Float.toString(activityDisplay().getRefreshRate());}
     /** The game's rate voted to the compositor (FrameRate), kept so a new Surface (back from the background) gets it again. */
     private volatile float frameRateVote=0f;
     /** `core_pacing`: the core's frame rate to Android (FrameRate); "" when voted, else why not (the player logs it). */
     @SuppressWarnings("deprecation") public String requestFrameRate(String fps){
         float core;try{core=Float.parseFloat(fps.trim());}catch(RuntimeException e){return "core rate "+fps;}
-        android.view.Display.Mode[] modes=getWindowManager().getDefaultDisplay().getSupportedModes();
+        android.view.Display.Mode[] modes=activityDisplay().getSupportedModes();
         float[] rates=new float[modes.length];for(int i=0;i<modes.length;i++)rates[i]=modes[i].getRefreshRate();
         float vote=FrameRate.vote(android.os.Build.VERSION.SDK_INT,rates,core);
         synchronized(this){
@@ -309,7 +486,7 @@ public final class PlayerActivity extends Activity {
     }
     /** "true" when the panel has a mode of 80 Hz or more (FrameRate.fast): the player reads its rate every second. */
     @SuppressWarnings("deprecation") public String fastPanel(){
-        android.view.Display.Mode[] modes=getWindowManager().getDefaultDisplay().getSupportedModes();
+        android.view.Display.Mode[] modes=activityDisplay().getSupportedModes();
         float[] rates=new float[modes.length];for(int i=0;i<modes.length;i++)rates[i]=modes[i].getRefreshRate();
         return Boolean.toString(FrameRate.fast(rates));
     }
@@ -357,15 +534,55 @@ public final class PlayerActivity extends Activity {
     /** A step of the media volume, without Android's panel: pocket-ui's level bar shows it (`nativeVolumeKey`). */
     public String setVolumeIndex(String index){try{AudioManager a=(AudioManager)getSystemService(AUDIO_SERVICE);a.setStreamVolume(AudioManager.STREAM_MUSIC,Math.max(0,Math.min(a.getStreamMaxVolume(AudioManager.STREAM_MUSIC),Integer.parseInt(index.trim()))),0);return "";}catch(RuntimeException e){return "Volume not changed: "+e.getMessage();}}
     public String volumeState(){AudioManager a=(AudioManager)getSystemService(AUDIO_SERVICE);int max=a.getStreamMaxVolume(AudioManager.STREAM_MUSIC);return (max==0?0:a.getStreamVolume(AudioManager.STREAM_MUSIC)*100/max)+","+a.isStreamMute(AudioManager.STREAM_MUSIC);}
+    @SuppressWarnings("deprecation")
     @Override protected void onCreate(Bundle saved) {
         ShippedFonts.install(this); // as PocketBase: before the native code
         super.onCreate(saved); setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        launchedDisplayId=getIntent().getIntExtra(EXTRA_SECONDARY_DISPLAY,-1);
+        launchedSecondary=launchedDisplayId>=0;
+        returnDisplay=getIntent().getIntExtra(EXTRA_RETURN_DISPLAY,android.view.Display.DEFAULT_DISPLAY);
+        launchId=getIntent().getLongExtra(EXTRA_LAUNCH_ID,0L);
+        sessionToken=getIntent().getStringExtra(EXTRA_SESSION_TOKEN);
+        sessionMessenger=getIntent().getParcelableExtra(EXTRA_SESSION_MESSENGER);
         // Tear down any paused background PlayerActivity in this :player process before creating a new
         // GLSurfaceView or PlayerSecond so core memory and the per-game flock lock are released first.
         // If teardown times out while the old session is still alive, abort before creating a second
         // GLThread or calling nativeCreate so process-wide libretro state (SHARED) is never shared concurrently.
-        if(!PlayerSlot.activate(slotHandle,this::abortAfterTeardownTimeout)){
+        // The shelf watches this process before that (it may block, then end the process).
+        if(!DisplayGuard.startPlayer(this::reportSecondaryAttached,()->PlayerSlot.activate(slotHandle,this::abortAfterTeardownTimeout))){
             return;
+        }
+        if(launchedSecondary){
+            secondaryDisplayManager=(android.hardware.display.DisplayManager)getSystemService(DISPLAY_SERVICE);
+            if(secondaryDisplayManager!=null){
+                secondaryDisplayListener=new android.hardware.display.DisplayManager.DisplayListener(){
+                    @Override public void onDisplayAdded(int id){}
+                    @Override public void onDisplayChanged(int id){}
+                    @Override public void onDisplayRemoved(int id){
+                        if(id==launchedDisplayId){
+                            android.util.Log.w("PocketMvp","player: secondary display "+id+" removed; tearing down and returning to shelf");
+                            runOnUiThread(()->{
+                                ready=false;
+                                boolean confirmed=endSecondarySession("display removed",false);
+                                finish();
+                                if(!confirmed&&exitGuard.shouldKillProcessOnExit()){
+                                    android.util.Log.w("PocketMvp","player: core teardown not confirmed on display removal; ending :player process");
+                                    android.os.Process.killProcess(android.os.Process.myPid());
+                                }
+                            });
+                        }
+                    }
+                };
+                secondaryDisplayManager.registerDisplayListener(secondaryDisplayListener,new android.os.Handler(android.os.Looper.getMainLooper()));
+            }
+            android.view.Display target=secondaryDisplayManager!=null?secondaryDisplayManager.getDisplay(launchedDisplayId):null;
+            if(!DisplayGuard.isDisplayUsable(target!=null,target!=null?target.getState():DisplayGuard.DISPLAY_STATE_OFF)){
+                android.util.Log.w("PocketMvp","player: secondary display "+launchedDisplayId+" unavailable at start; ending session without loading core");
+                endSecondarySession("display unavailable on start",true);
+                finish();
+                return;
+            }
+            reportSecondaryStarted();
         }
         diagnosticInput=getIntent().getBooleanExtra("diagnosticInput",false);
         orientFor("true".equals(hasGamepad()));
@@ -384,36 +601,41 @@ public final class PlayerActivity extends Activity {
             task->{queuePlayer(task);surface.requestRender();});
         surface.setRenderer(new GLSurfaceView.Renderer() {
             public void onSurfaceCreated(GL10 unused,EGLConfig config) {
-                glCreating=true;
-                if (tornDown) {
-                    glCreating=false;
-                    return;
-                }
                 if (ready) {
-                    glCreating=false;
+                    // Android replaced the EGL context under the running game: the core goes here, on this thread,
+                    // without touching a GL object of the old context, before the shelf hears the game ended.
+                    ready=false;
+                    coreGate.close();
+                    try { nativeContextLost(); coreGate.tornDown(); }
+                    catch (Throwable t) { android.util.Log.w("PocketMvp", "player: nativeContextLost", t); }
                     leaveLostContext();
                     return;
                 }
-                String error;
+                if (tornDown || !coreGate.tryEnter()) return;
+                String made=null;
                 try {
-                    error=nativeCreate(getIntent().getStringExtra("core"),getIntent().getStringExtra("rom"),getIntent().getStringExtra("system"),getIntent().getStringExtra("key"),getIntent().getStringExtra("title"));
+                    made=nativeCreate(getIntent().getStringExtra("core"),getIntent().getStringExtra("rom"),getIntent().getStringExtra("system"),getIntent().getStringExtra("key"),getIntent().getStringExtra("title"));
                 } finally {
-                    glCreating=false;
+                    coreGate.finished(made!=null&&made.isEmpty());
                 }
-                ready=error.isEmpty();
+                final String error=made;
+                // An exit that closed the gate meanwhile waited for this creation (CoreGate.settle) and tears the core down.
+                ready=error.isEmpty()&&!coreGate.isClosed();
+                if(error.isEmpty()&&!ready)return;
                 if(ready)nativeRoster(rosterText);
                 if(ready&&lower!=null&&!lower.mode.isEmpty())nativeLowerOpen(lower.mode,lower.picture);
                 // A game from the Handheld view: no Android dialog; the shelf says why in its own notice (nativeCreate left it).
                 // Couldn't it be left (a full or broken app folder), the dialog stays: the shelf would have nothing to say.
-                if (!ready && fromHandheld() && new java.io.File(getFilesDir(),"player-start-error").isFile()) { runOnUiThread(() -> finish()); return; }
+                if (!ready && fromHandheld() && new java.io.File(getFilesDir(),"player-start-error").isFile()) { runOnUiThread(() -> { endSecondarySession("start error", true); finish(); }); return; }
                 if (!ready) runOnUiThread(() -> {
                     if(isFinishing()||isDestroyed())return;
-                    startError=new AlertDialog.Builder(PlayerActivity.this).setTitle(nativeTranslate("Game couldn't start")).setMessage(error).setPositiveButton("OK",(d,w)->finish()).setOnCancelListener(d->finish()).create();
+                    startError=new AlertDialog.Builder(PlayerActivity.this).setTitle(nativeTranslate("Game couldn't start")).setMessage(error).setPositiveButton("OK",(d,w)->{endSecondarySession("start error", true);finish();}).setOnCancelListener(d->{endSecondarySession("start error", true);finish();}).create();
                     startError.setOnKeyListener((dialog,key,event)->closeStartError(key,event));
                     startError.show();
                 });
             }
             public void onSurfaceChanged(GL10 unused,int width,int height) { }
+            private boolean gameVisible;
             public void onDrawFrame(GL10 unused) {
                 if (tornDown || !ready) return;
                 if (deferredSuspend) {
@@ -428,8 +650,12 @@ public final class PlayerActivity extends Activity {
                 paused=state==1||state==3;
                 // Black / live DS surface while playing, the paused deck under the menu: told to the lower display only when it changes.
                 final PlayerSecond below=lower;
+                if (below != null && !gameVisible && state != 4 && state != 2) {
+                    gameVisible = true;
+                    runOnUiThread(below::gameVisible);
+                }
                 if(below!=null&&!below.mode.isEmpty()&&state!=2){final int shows=nativeLowerState();if(shows>=0){final String slots=(shows&PlayerSecond.SLOTS_CHANGED)!=0?nativeLowerSlots():null;runOnUiThread(()->below.show(shows&0xf,slots));}}
-                if (state==2) {ready=false;runOnUiThread(()->finish());}
+                if (state==2) {ready=false;coreGate.close();coreGate.tornDown();runOnUiThread(()->{endSecondarySession("quit", true);finish();});}
                 else if (state==1) surface.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
                 else if (state==3) surface.setRenderMode(GLSurfaceView.RENDERMODE_CONTINUOUSLY);
             }
@@ -540,11 +766,11 @@ public final class PlayerActivity extends Activity {
     @Override public void onBackPressed(){backRequested();}
     private boolean closeStartError(int key,KeyEvent event){
         if(startError==null||!PlayerExitKeys.closesError(key))return false;
-        if(event.getAction()==KeyEvent.ACTION_UP){startError.dismiss();finish();}
+        if(event.getAction()==KeyEvent.ACTION_UP){startError.dismiss();endSecondarySession("start error", true);finish();}
         return true;
     }
     private void backRequested(){
-        if(startError!=null){startError.dismiss();finish();return;}
+        if(startError!=null){startError.dismiss();endSecondarySession("start error",true);finish();return;}
         if(tornDown||surface==null)return;
         final long uptimeMs=android.os.SystemClock.uptimeMillis();
         android.util.Log.i("PocketMvp","player system back");
@@ -554,6 +780,7 @@ public final class PlayerActivity extends Activity {
     @Override protected void onResume(){super.onResume();if(tornDown)return;if(lower!=null)lower.resumed(true);
         final boolean wake=screenWentOff;screenWentOff=false;
         foregroundRequest.set(wake ? 2 : 1);
+        glPaused=false;
         surface.onResume();immersive();
         inputs.registerInputDeviceListener(inputListener,null);surface.requestRender();
         // Woken over a plain lock screen: it goes, so leaving the game later lands on the shelf, not on the lock screen.
@@ -566,5 +793,5 @@ public final class PlayerActivity extends Activity {
         screenWentOff=!((android.os.PowerManager)getSystemService(POWER_SERVICE)).isInteractive();
         if(screenWentOff){wakeIntoGame();android.util.Log.i("PocketMvp","player: the screen went off");}
         // GLSurfaceView.onPause waits for the GL thread: the queued save completes before its context is parked.
-        queueSuspend();surface.onPause();if(focus!=null)((AudioManager)getSystemService(AUDIO_SERVICE)).abandonAudioFocusRequest(focus);super.onPause();}
+        queueSuspend();surface.onPause();glPaused=true;if(focus!=null)((AudioManager)getSystemService(AUDIO_SERVICE)).abandonAudioFocusRequest(focus);super.onPause();}
 }

@@ -7,24 +7,39 @@ its single window without it.
 
 The upper screen is pocket-ui as on every handheld, unchanged. The lower one is the **console deck** (Variant C of
 the RG DS Plus concept): the console of the game the shelf rests on stands on a wooden
-table, the game's box and its cartridge, DS card or disc stand on the table in front of it, and an info card below says
-where you are, with its save slots at a glance (a square a slot, lit where it holds a save) and the game's trophy cup at
-its end, when it has one. The box and its medium keep the table's left part (`console_deck::Layout::lane`): however wide
-a console lies on the table (a GBA, a PSP), the box stands beside it, never left out. A screen taller than 4:3 (Android's
+table, its cartridge, DS card or disc lies on the table beside it, and an info card below says where you are, with its
+save slots at a glance (a square a slot, lit where it holds a save) and the game's trophy cup at its end, when it has
+one. The table is calm: the console and its medium stand as one group in its middle (`console_deck::group_shift`), and
+the game's box stays the upper screen's, whose cover stands large right above, so it never shows twice. The medium keeps
+the table's left part (`console_deck::Layout::lane`): however wide a console lies on the table (a GBA, a PSP), the
+medium lies beside it, never left out. While the deck shows, a system's case on the upper shelf leaves its console off
+its front (`App::case_console_shown`): the console stands once, below. A screen taller than 4:3 (Android's
 lower panels, the AYN Thor's 1240x1080) gives its extra height to the card and a deeper table, the table's back edge
 higher. In Retro the card is Retro's pixel window (`retro::frame`), in the other styles a rounded card.
 
-The deck stands in the upper screen's room: in an era theme (80s, 90s, 2000s) the wall behind it is that room's wall
+A handheld on the table is the one-screen start's rig, in the colour the player chose: the deck and the shelf start
+draw one rig, one seat and one slot for it (`insert_rig::is_desk_pixel_rig`, `HANDHELD_RIGS`), so its cartridge or card
+goes in square behind the middle of its screen (the Vita's card left of the middle, as on the PCH-1000) and closes flush
+with the case on both screens alike (`assets/media/rig/<system>/rig.json`). Its display shows the game: the player's own
+last moment (the Continue picture) or the downloaded screenshot (`cabinet_tv::source`, Settings › Look › Played games on
+TV), laid into the display of the frame the rig draws, tilted as the handheld stands, a DS's or 3DS's frame split over
+both of its screens (`insert_scene::Rigged::display_frame`, `console_deck::rig_glass`). A game without a picture keeps the
+handheld's own dark display. The picture is made on the TV's thread and laid in once per rig (`Deck::rig_lit`), so the
+deck's frames only copy it. The PSP turns round and takes its UMD in the door at its back, as at the one-screen start.
+
+The deck stands in the upper screen's room: in a room theme (80s, 90s, 2000s, Firefly) the wall behind it is that room's wall
 (`era_room::wall`, its board at the desk's back edge), the desk is the room's wood or brushed aluminium, the era's lamp
-stands at the desk's back left and its light is baked into the wall and the desk (`era_room::light`). The other themes
-keep the page's colour behind the table, under a soft warm studio light over the box and the console (`era_room::light` on
+stands at the desk's back left and its light is baked into the wall and the desk (`era_room::light`). The lamp
+and the decorations use whole multiples of their original pixels. The lamp fits the space left by the widest
+console and medium. The handheld fills its room without rounding its scale down to the next integer. The other themes
+keep the page's colour behind the table, under a soft warm studio light over the console and its medium (`era_room::light` on
 the page's colour, in Retro's pixel blocks under Retro). Seasons (On) adds the small wreath on the wall at Christmas and New Year and the
-snow globe on the desk in winter, never over the console, the box or the strip. All of it is painted once per size,
+snow globe on the desk right of the console in winter, never over the console, the medium or the strip. All of it is painted once per size,
 theme, appearance and room light (`deck_room_kept`) and only copied afterwards.
 
 | | Upper screen | Lower screen |
 |---|---|---|
-| Home, a game | pocket-ui as on every handheld, in every look | its console on the table, its box and medium in front of it; the info card: its name, "Last played …, … in total" (or "Not played yet"), what its case knows (Case Knows, else the achievements line), and "Save slots" with a square a slot at its right end (where the card is too narrow for them, "3 of 8 save slots" in the line instead) |
+| Home, a game | pocket-ui as on every handheld, in every look | its console and its medium as one group in the table's middle (its box is the upper screen's); the info card: its name, "Last played …, … in total" (or "Not played yet"), what its case knows (Case Knows, else the achievements line), and "Save slots" with a square a slot at its right end (where the card is too narrow for them, "3 of 8 save slots" in the line instead) |
 | A on that game | the shelf stays; the game's window comes as soon as it is ready (nothing is held for the start below) | the medium goes into the console's slot, the slot lights, the screen fades (Cozy 1.6 s, Quick 0.43 s, the shelf start's own clock), with the shelf start's sounds |
 | A system | as always | its console on the table, its name and how many games |
 | Any other row | as always | the table and "Choose a game: its console shows here." |
@@ -135,8 +150,7 @@ Screenshots and the pause menu's picture of a one-screen game take the upper out
 `second_screen::grim_output`); while the DS emulator plays over both, a screenshot keeps both DS screens.
 
 Not done yet (the concept's later steps): the touch keyboard below, the pause menu's rows on the lower screen, dimming
-the lower screen after 30 s idle and off after 2 min, the rig mechanisms (lids, trays) in the start below (it plays the
-plain way: into the slot), and real-device acceptance and performance measurements on the 1 GB RK3568. The deck has no animation at rest: after its pictures have come (three
+the lower screen after 30 s idle and off after 2 min, and real-device acceptance and performance measurements on the 1 GB RK3568. The deck has no animation at rest: after its pictures have come (three
 repaints at most, `AGAIN_MS`) no lower-window frame deadline remains.
 
 The lower window keeps its own image dependencies: a decoded cover requests a frame only on the window using it.

@@ -477,6 +477,42 @@ fn a_first_sync_of_a_big_library_goes_in_bundles_both_ways() {
     assert_eq!((r.same, r.sent.len(), r.fetched.len()), (300, 0, 0));
 }
 
+/// A first sync of saves for games the other Pocket has under its own names: each save is placed beside its game by
+/// the game's CRC. One CRC cache serves the whole bundle and is kept, so every game file there is read once, not
+/// once per save (40 saves of 40 games: 40 reads, not 1600), and the next sync reads none.
+#[test]
+fn saves_placed_by_crc_read_each_game_file_once() {
+    let (a, b) = (Pocket::new("A"), Pocket::new("B"));
+    paired(&a, &b);
+    for i in 0..40 {
+        a.write(&format!("gb/g{i:02}.gb"), format!("rom {i}").as_bytes());
+        a.write(&format!("gb/g{i:02}.srm"), format!("save {i}").as_bytes());
+        b.write(&format!("gb/Game {i:02} (USA).gb"), format!("rom {i}").as_bytes());
+    }
+    let reads_on_b = || {
+        let reads = crate::pocket_sync::GAME_READS.lock().unwrap_or_else(|e| e.into_inner());
+        reads.iter().filter(|(p, _)| p.starts_with(&b.roms)).map(|(p, n)| (p.clone(), *n)).collect::<Vec<_>>()
+    };
+    let r = a.sync(&b).unwrap();
+    assert_eq!((r.sent.len(), r.failed.len()), (40, 0), "{r:?}");
+    for i in [0, 17, 39] {
+        assert_eq!(b.read(&format!("gb/Game {i:02} (USA).srm")).unwrap(), format!("save {i}").as_bytes(), "beside B's game");
+    }
+    let reads = reads_on_b();
+    assert_eq!(reads.len(), 40, "every game of the system looked at");
+    assert!(reads.iter().all(|(_, n)| *n == 1), "each game file read once: {reads:?}");
+    // The cache was kept: a new save for a game B has none of yet reads nothing again.
+    a.write("gb/g40.gb", b"rom 40");
+    a.write("gb/g40.srm", b"save 40");
+    b.write("gb/Game 40 (USA).gb", b"rom 40");
+    let r = a.sync(&b).unwrap();
+    assert_eq!(r.sent, ["gb/g40.srm"]);
+    assert_eq!(b.read("gb/Game 40 (USA).srm").as_deref(), Some(&b"save 40"[..]));
+    let reads = reads_on_b();
+    assert_eq!(reads.len(), 41);
+    assert!(reads.iter().all(|(_, n)| *n == 1), "nothing read twice: {reads:?}");
+}
+
 #[test]
 fn a_bundle_from_the_network_is_checked() {
     let parts: [&[u8]; 2] = [b"one", b"three"];
@@ -828,7 +864,7 @@ fn restoring_back_to_previously_synced_bytes_never_lets_peer_silently_overwrite(
 
     // 1. An in-flight Push (`put_one`) from peer B expecting `sha(A)` MUST return 409 because A's
     //    recorded vector advanced past B's planned vector!
-    let put_res = a.store.versions(|vs| put_one(&a.store, vs, &b_entry_c, "gba/Zelda.srm", &a_sha, b"VERSION-C")).unwrap();
+    let put_res = a.store.versions(|vs| put_one(&a.store, vs, &mut CrcCache::default(), &b_entry_c, "gba/Zelda.srm", &a_sha, b"VERSION-C")).unwrap();
     assert_eq!(put_res, Err(409), "in-flight push must not overwrite restored A");
     assert_eq!(a.read("gba/Zelda.srm").as_deref(), Some(&b"VERSION-A"[..]));
 
@@ -978,4 +1014,47 @@ fn legacy_v2_rtc_remove_journal_clears_rtc_and_blocks_stale_peer_resurrection() 
     assert!(r.fetched.is_empty(), "peer's stale RTC must not be pulled back: {r:?}");
     assert_eq!(a.read("gba/Pokemon.rtc").as_deref(), Some(&b""[..]));
     assert_eq!(b.read("gba/Pokemon.rtc").as_deref(), Some(&b""[..]));
+}
+
+#[test]
+fn hardened_crc_swap_cannot_redirect_a_first_save_or_overwrite_by_name() {
+    for android in [false, true] {
+        for pull in [false, true] {
+            let (a, b) = (Pocket::new("sender"), Pocket::made("receiver", android));
+            paired(&a, &b);
+            a.write("gb/A.gb", b"AAA");
+            a.write("gb/A.srm", b"new save");
+            b.write("gb/B.gb", b"AAA");
+            let game = b.roms.join("gb/B.gb");
+            let time = game.metadata().unwrap().modified().unwrap();
+            let mut crcs = b.store.crcs();
+            assert_eq!(crcs.crc(&game), Some(crc32fast::hash(b"AAA")));
+            b.store.keep_crcs(&crcs);
+            b.write("gb/B.gb", b"BBB");
+            std::fs::File::options().write(true).open(&game).unwrap().set_modified(time).unwrap();
+            b.write("gb/C.gb", b"AAA");
+            let report = if pull { b.sync(&a).unwrap() } else { a.sync(&b).unwrap() };
+            assert_eq!(b.read("gb/C.srm").as_deref(), Some(&b"new save"[..]), "android={android} pull={pull} {report:?}");
+            assert!(b.read("gb/B.srm").is_none());
+            let e = a.store.index().remove(0);
+            b.write("gb/B.srm", b"keep");
+            let old = sha256_hex(b"keep");
+            let result = b.store.versions(|v| put_one(&b.store, v, &mut crcs, &e, "gb/B.srm", &old, b"new save")).unwrap();
+            assert!(result.is_err());
+            assert_eq!(b.read("gb/B.srm").unwrap(), b"keep");
+        }
+    }
+}
+
+#[test]
+fn hardened_crc_equal_sized_updates_survive_in_either_order() {
+    let a = Pocket::new("updates");
+    let (mut x, mut y) = (a.store.crcs(), a.store.crcs());
+    a.write("gb/A.gb", b"AAA");
+    a.write("gb/B.gb", b"BBB");
+    x.crc(&a.roms.join("gb/A.gb")).unwrap();
+    y.crc(&a.roms.join("gb/B.gb")).unwrap();
+    a.store.keep_crcs(&x);
+    a.store.keep_crcs(&y);
+    assert_eq!(a.store.crcs().0.len(), 2);
 }

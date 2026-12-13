@@ -1,4 +1,4 @@
-//! Android's handheld view (2026-11-13, HANDHELD-ROUGH-EDGES): the About page and a game's "This game" page show only what
+//! Android's handheld view (2026-11-13, HANDHELD-ROUGH-EDGES): the About page and a game's "Game options" page show only what
 //! Android has. The real program paints each page in Android's profile (`POCKETUI_ANDROID_PROFILE=1`, the Odin 2 Mini's size);
 //! the words on the screen are read back, as the other page tests do.
 
@@ -131,20 +131,23 @@ fn select_start_asks_to_restart_or_report_on_android() {
     }
 }
 
-/// "This game" on Android: the picture rows, Controls and Runs on; none of the pocket-core rows the Android player has no
+/// "Game options" on Android: the picture rows, Controls and Runs on; none of the pocket-core rows the Android player has no
 /// switch for (Rewind, Earlier states, the shortcuts ...). Linux's page keeps them.
 #[test]
 fn this_game_shows_only_the_rows_the_android_player_has() {
     let card = Card::new();
     let page = card.screen("this-game:gba", true);
     for gone in ["Speed & shortcuts", "Rewind", "Earlier states", "Rumble", "Fast-forward", "Fan", "Performance", "Run-ahead", "Screen orientation", "Over the game", "Shortcut:", "runs on pocket-core"] {
-        assert!(!sees(&page, gone), "{gone} on Android's This game: {page}");
+        assert!(!sees(&page, gone), "{gone} on Android's Game options: {page}");
     }
     for want in ["Picture", "Controls", "Runs on"] {
         assert!(sees(&page, want), "{want} is missing: {page}");
     }
-    // Linux's This game has the four calm groups, and Speed & shortcuts holds its shortcuts.
+    // Linux's Game options has the four calm groups, and Speed & shortcuts holds its shortcuts.
     let linux = card.screen("this-game:gba", false);
+    for view in [&page, &linux] {
+        assert!(view.find("Runs on").unwrap() < view.find("Picture").unwrap(), "{view}");
+    }
     for want in ["Picture", "Controls", "Speed & shortcuts", "Runs on"] {
         assert!(sees(&linux, want), "{want} is missing on Linux: {linux}");
     }
@@ -159,7 +162,7 @@ fn this_game_s_picture_rows_are_the_players() {
     let card = Card::new();
     let page = card.screen("this-game:gba:picture", true);
     for gone in ["Sharpness", "Effect", "LCD colours", "GBC colour", "Ambient", "Glow", "Woodgrain", "Integer, smaller"] {
-        assert!(!sees(&page, gone), "{gone} on Android's This game: {page}");
+        assert!(!sees(&page, gone), "{gone} on Android's Game options: {page}");
     }
     for want in ["Screen scaling", "Look", "Screen frame"] {
         assert!(sees(&page, want), "{want} is missing: {page}");
@@ -257,10 +260,12 @@ fn the_card_offers_choose_cover_on_android_and_reset_once_one_is_chosen() {
     // The card from its top down to its end (Down n times), all its words.
     let whole = |android: bool| [0, 4, 8, 12, 16, 20, 24, 60].iter().map(|n| card.screen_default(&format!("curator:card:snes:chrono:{n}"), android)).collect::<Vec<_>>().join("\n");
     let linux = whole(false);
+    let menu = card.screen_default("curator:card:snes:chrono:artwork", false);
+    assert!(sees(&menu, "Wrong game? Choose another") && !sees(&menu, "Choose cover"), "{menu}");
     assert!(sees(&linux, "Hide from the shelf"), "the card's end: {linux}");
     assert!(!sees(&linux, "Choose cover"), "Linux chooses covers in the web companion: {linux}");
 
-    let android = whole(true);
+    let android = card.screen_default("curator:card:snes:chrono:artwork", true);
     assert!(sees(&android, "Choose cover…"), "Android's card: {android}");
     assert!(!sees(&android, "Reset to automatic"), "nothing to reset yet: {android}");
 
@@ -275,7 +280,7 @@ fn the_card_offers_choose_cover_on_android_and_reset_once_one_is_chosen() {
         enc.write_header().unwrap().write_image_data(&[0x80; 8 * 8 * 3]).unwrap();
     }
     std::fs::write(&chosen, png).unwrap();
-    let android = whole(true);
+    let android = card.screen_default("curator:card:snes:chrono:artwork", true);
     assert!(sees(&android, "Choose cover…") && sees(&android, "Reset to automatic"), "a chosen cover can be reset: {android}");
 }
 

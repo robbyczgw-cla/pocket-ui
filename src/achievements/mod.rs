@@ -50,8 +50,73 @@ pub fn dir(data_dir: &Path) -> std::path::PathBuf {
     data_dir.join("achievements")
 }
 
+/// The folder name of a RetroAchievements account: its user name in lower case (the server reads user names without
+/// regard to case), or a hash of it when the name holds anything a folder name can't. Never `~none`, the folder of
+/// what is kept while nobody is signed in.
+pub fn account_key(username: &str) -> String {
+    let lower = username.trim().to_lowercase();
+    let plain = !lower.is_empty() && !lower.starts_with('.') && lower.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    if plain {
+        return lower;
+    }
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in lower.bytes() {
+        hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3);
+    }
+    format!("u{hash:016x}")
+}
+
+/// Everything one account keeps for itself (tallies, lists with its unlocks, its offline sessions, its unlocks waiting
+/// for the server): `<data>/achievements/users/<account_key>`. None: nobody is signed in.
+pub fn user_dir(data_dir: &Path, username: Option<&str>) -> PathBuf {
+    let key = username.map_or_else(|| "~none".to_string(), account_key);
+    dir(data_dir).join("users").join(key)
+}
+
+/// Whether the files kept before every account had a folder of its own (`games/`, `sets/`, `progress/`, `pending.json`
+/// and the unlocks in `offline/`) are `username`'s: they go to the first account that looks for them, once, and never to
+/// another one after it.
+pub fn owns_legacy(data_dir: &Path, username: &str) -> bool {
+    let marker = dir(data_dir).join("users").join("legacy-owner");
+    let key = account_key(username);
+    match std::fs::read_to_string(&marker) {
+        Ok(owner) => owner.trim() == key,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let had_legacy = ["games", "sets", "progress", "offline", "pending.json"].iter().any(|n| dir(data_dir).join(n).exists());
+            had_legacy && crate::fsutil::write_atomic(&marker, key.as_bytes()).is_ok()
+        }
+        Err(_) => false,
+    }
+}
+
+/// A short, stable name for the file at `rom` (FNV-1a of its path): two games with one file name in two folders keep
+/// two lists.
+pub fn path_tag(rom: &Path) -> String {
+    let mut hash: u32 = 0x811c9dc5;
+    for b in rom.as_os_str().as_encoded_bytes() {
+        hash = (hash ^ u32::from(*b)).wrapping_mul(0x01000193);
+    }
+    format!("{hash:08x}")
+}
+
+/// A game of a folder Android's handheld view reads through Android: the file on the shelf is a placeholder, not the
+/// game's bytes, so nothing can be hashed from it.
+pub fn is_placeholder(rom: &Path) -> bool {
+    #[cfg(any(not(target_os = "android"), feature = "handheld"))]
+    return crate::android_handheld::picked::is_placeholder(rom);
+    #[cfg(not(any(not(target_os = "android"), feature = "handheld")))]
+    {
+        let _ = rom;
+        false
+    }
+}
+
 /// RetroAchievements' hash of the game in `rom` for `console` under explicit `patches` (empty = unpatched original).
 pub fn hash_rom_with_patches(console: u32, rom: &Path, patches: &[PathBuf]) -> Option<String> {
+    // A placeholder's bytes describe the document, not the game: their hash would name no game, or another one.
+    if is_placeholder(rom) && !consoles::hashes_file_name(console) {
+        return None;
+    }
     let archive = crate::archive::archive_type(rom);
     // rcheevos reads a DOS game's zip itself, and no 7z.
     if archive == Some("7z") && consoles::hashes_zip(console) {

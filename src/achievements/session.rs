@@ -99,6 +99,11 @@ enum Work {
     Stop,
 }
 
+/// The snapshot's message when the game's file couldn't be read to identify it (`achievements_page::menu_rows`).
+pub const UNREADABLE: &str = "Couldn't read the game to identify it";
+/// The same for a CHD disc, which pocket-ui has no reader for.
+pub const CHD_UNREADABLE: &str = "A CHD disc can't be identified. A CUE/BIN, ISO or M3U copy of it can";
+
 /// How far the session got, for the snapshot.
 struct Status {
     state: State,
@@ -445,9 +450,9 @@ fn work_loop(shared: Arc<Shared>, client: Ptr, rx: Receiver<Work>) {
             eprintln!("achievements: couldn't hash {}", cfg.rom.display());
             if super::is_chd(&cfg.rom) {
                 // No CHD reader in pocket-ui (rcheevos has none of its own): said as it is, the game plays on.
-                shared.set_state(State::Failed, "A CHD disc can't be identified. A CUE/BIN, ISO or M3U copy of it can");
+                shared.set_state(State::Failed, CHD_UNREADABLE);
             } else {
-                shared.set_state(State::Failed, "Couldn't read the game to identify it");
+                shared.set_state(State::Failed, UNREADABLE);
             }
         }
     }
@@ -493,6 +498,64 @@ fn work_loop(shared: Arc<Shared>, client: Ptr, rx: Receiver<Work>) {
                 let h = CString::new(h).unwrap_or_default();
                 unsafe { ffi::pocket_rc_begin_load_game(client.0, h.as_ptr()) };
             }
+        }
+    }
+}
+
+/// Sessions whose end took longer than `Session::close` waited: their requests finish on their own thread, then the
+/// session is taken apart there (`finish`). Android's player runs game after game in one process, so none may stay.
+static LATE: AtomicUsize = AtomicUsize::new(0);
+
+/// How many ended sessions are still finishing requests on their way (the log, tests).
+pub fn late_sessions() -> usize {
+    LATE.load(Ordering::Acquire)
+}
+
+/// What a session's end takes apart: rc_client, its threads and what they share.
+struct Parts {
+    shared: Arc<Shared>,
+    client: Ptr,
+    net: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+/// Takes a session apart once nothing can call rc_client any more: the worker has stopped, no new request reaches the
+/// network thread, and the network thread has answered the last one. Waits for them as long as they take.
+fn finish(mut parts: Parts) {
+    parts.shared.closing.store(true, Ordering::Release);
+    parts.shared.send(Work::Stop);
+    if let Some(w) = parts.worker.take() {
+        let _ = w.join();
+    }
+    parts.shared.work.lock().unwrap_or_else(|e| e.into_inner()).take();
+    parts.shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(n) = parts.net.take() {
+        let _ = n.join();
+    }
+    if !parts.client.0.is_null() {
+        unsafe { ffi::pocket_rc_destroy(parts.client.0) };
+    }
+    parts.shared.client.store(std::ptr::null_mut(), Ordering::Release);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: a session thread that this thread fails to start, as the system can refuse one.
+    static REFUSE_THREAD: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    /// Tests: what the last session started on this thread shares, to see that its end really let go of it.
+    static LAST_SHARED: std::cell::RefCell<std::sync::Weak<Shared>> = std::cell::RefCell::new(std::sync::Weak::new());
+}
+
+fn spawn(name: &'static str, f: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {
+    #[cfg(test)]
+    if REFUSE_THREAD.with(|r| r.get()) == Some(name) {
+        return None;
+    }
+    match std::thread::Builder::new().name(name.into()).spawn(f) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            eprintln!("achievements: thread {name} didn't start: {e}");
+            None
         }
     }
 }
@@ -562,18 +625,28 @@ impl Session {
             net: None,
             worker: None,
         };
+        #[cfg(test)]
+        LAST_SHARED.with(|l| *l.borrow_mut() = Arc::downgrade(&shared));
         s.init_memory();
         let net_shared = shared.clone();
-        s.net = std::thread::Builder::new()
-            .name("achievements-net".into())
-            .spawn(move || net_loop(net_shared, job_rx))
-            .ok();
-        let ptr = Ptr(client);
-        s.worker = std::thread::Builder::new()
-            .name("achievements".into())
-            .spawn(move || work_loop(shared, ptr, work_rx))
-            .ok();
+        s.net = spawn("achievements-net", move || net_loop(net_shared, job_rx));
+        if s.net.is_some() {
+            let ptr = Ptr(client);
+            s.worker = spawn("achievements", move || work_loop(shared, ptr, work_rx));
+        }
+        if s.net.is_none() || s.worker.is_none() {
+            // Without both threads nothing would sign in or send an unlock: no session, nothing left behind.
+            eprintln!("achievements: the session's threads didn't start; the game plays without achievements");
+            finish(s.into_parts());
+            return None;
+        }
         Some(s)
+    }
+
+    fn into_parts(mut self) -> Parts {
+        let parts = Parts { shared: self.shared.clone(), client: Ptr(self.client), net: self.net.take(), worker: self.worker.take() };
+        self.client = std::ptr::null_mut();
+        parts
     }
 
     /// Points rc_client at the core's memory; once it works, the worker may load the set.
@@ -673,25 +746,30 @@ impl Session {
             std::thread::sleep(Duration::from_millis(5));
         }
         let worker_done = self.worker.as_ref().is_none_or(|w| w.is_finished());
-        if !worker_done || self.shared.outstanding.load(Ordering::Acquire) > 0 {
-            eprintln!(
-                "achievements: {} requests still on their way at the end",
-                self.shared.outstanding.load(Ordering::Acquire)
-            );
-            // rc_client may still be called back: it stays, the process ends anyway.
-            std::mem::forget(self);
+        let parts = self.into_parts();
+        if worker_done && parts.shared.outstanding.load(Ordering::Acquire) == 0 {
+            finish(parts);
             return;
         }
-        if let Some(w) = self.worker.take() {
-            let _ = w.join();
+        // rc_client may still be called back: the session is taken apart on a thread of its own once the requests on
+        // their way are answered (an unlock is in `pending.json` already). The game's end doesn't wait for it.
+        eprintln!("achievements: {} requests still on their way at the end", parts.shared.outstanding.load(Ordering::Acquire));
+        LATE.fetch_add(1, Ordering::AcqRel);
+        let held = Arc::new(Mutex::new(Some(parts)));
+        let mine = held.clone();
+        let started = spawn("achievements-end", move || {
+            if let Some(parts) = mine.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                finish(parts);
+            }
+            LATE.fetch_sub(1, Ordering::AcqRel);
+        });
+        if started.is_none() {
+            // No thread for it: the end waits here instead of leaving rc_client behind.
+            if let Some(parts) = held.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                finish(parts);
+            }
+            LATE.fetch_sub(1, Ordering::AcqRel);
         }
-        self.shared.jobs.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(n) = self.net.take() {
-            let _ = n.join();
-        }
-        unsafe { ffi::pocket_rc_destroy(self.client) };
-        self.shared.client.store(std::ptr::null_mut(), Ordering::Release);
-        self.client = std::ptr::null_mut();
     }
 
     /// Waits until the network thread has nothing to do and the worker has handled what it got (tests).
@@ -1076,6 +1154,61 @@ mod tests {
         assert!(started < crate::testutil::timeout(Duration::from_millis(250)), "starting took {started:?}");
         assert!(worst < crate::testutil::timeout(Duration::from_millis(60)), "a frame took {worst:?}");
         assert!(closed < crate::testutil::timeout(Duration::from_millis(1000)), "closing took {closed:?}");
+    }
+
+    /// 0.11: an end that waited too long left the whole session behind (`mem::forget`), and Android's
+    /// player runs game after game in one process. 20 quick ends with requests still on their way: each session is taken
+    /// apart once its last answer is in, and nothing of them stays.
+    #[test]
+    fn quick_ends_with_requests_on_their_way_leave_no_session_behind() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        *RAM.lock().unwrap() = [0; 0x800];
+        let mut gone = Vec::new();
+        for i in 0..20 {
+            let dir = scratch(&format!("quick-end-{i}"));
+            let s = start_with(&dir, Box::new(Hanging(Duration::from_millis(150))), None);
+            let shared = LAST_SHARED.with(|l| l.borrow().clone());
+            // The sign-in is on its way: the end can't wait for it.
+            crate::testutil::clock::wait_for(|| shared.upgrade().is_some_and(|s| s.outstanding.load(Ordering::Acquire) > 0), Duration::from_secs(5), "a request on its way");
+            let ended = Instant::now();
+            s.close(Duration::ZERO);
+            assert!(ended.elapsed() < crate::testutil::timeout(Duration::from_millis(100)), "the end didn't wait");
+            gone.push((shared, dir));
+        }
+        crate::testutil::clock::wait_for(|| gone.iter().all(|(w, _)| w.upgrade().is_none()), Duration::from_secs(20), "every ended session taken apart");
+        crate::testutil::clock::wait_for(|| late_sessions() == 0, Duration::from_secs(5), "no late session counted");
+    }
+
+    /// 0.11: a session thread that doesn't start (the system refuses one) took the session down without its other thread
+    /// or rc_client: they stayed for good. Now the start gives up cleanly and leaves nothing.
+    #[test]
+    fn a_thread_that_does_not_start_leaves_no_half_session() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        *RAM.lock().unwrap() = [0; 0x800];
+        for refused in ["achievements", "achievements-net"] {
+            let dir = scratch(&format!("refused-{refused}"));
+            let rom = dir.join("Game.nes");
+            std::fs::write(&rom, vec![0x42u8; 0x8000]).unwrap();
+            let config = Config {
+                data_dir: dir.to_path_buf(),
+                account: Account { username: "Alex".into(), token: "ApiToken".into(), display_name: String::new(), hardcore: false },
+                system: "nes".into(),
+                rom,
+                console: 7,
+                core_name: "Nestopia".into(),
+                snapshot: dir.join("snapshot.json"),
+                verbose: false,
+                mastery_key: None,
+                hardcore: false,
+            };
+            let memory = AchievementMemory { descriptors: Vec::new(), data: Some(memory_data), size: Some(memory_size) };
+            REFUSE_THREAD.with(|r| r.set(Some(refused)));
+            let started = Session::start(config, memory, Box::new(Hanging(Duration::from_millis(50))));
+            REFUSE_THREAD.with(|r| r.set(None));
+            assert!(started.is_none(), "{refused}: no half session");
+            let shared = LAST_SHARED.with(|l| l.borrow().clone());
+            assert!(shared.upgrade().is_none(), "{refused}: the other thread and rc_client are gone at once");
+        }
     }
 
     /// A server that also has badges: it writes a small PNG for every download and counts them.

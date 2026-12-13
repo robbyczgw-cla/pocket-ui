@@ -147,19 +147,15 @@ pub struct CardData {
     pub port: Option<(String, bool)>,
     /// PortMaster has a newer version of this port: a quiet note under the Speed line (A updates it in Extras).
     pub port_update: bool,
-    /// An Android game (Android's handheld view): its app starts it, so the card has no "This game" (START does nothing).
+    /// An Android game (Android's handheld view): its app starts it, so the card has no "Game options" (START does nothing).
     pub app_game: bool,
-    /// Android's handheld view: X More offers "This game" (START's page, where Runs on is). A full hint bar drops START, and
-    /// on Android an external emulator app is often the reason to look there (Android walk 03.12.2026).
-    pub this_game_in_more: bool,
+    /// Actions in Artwork & match, including local covers where supported.
+    pub artwork: Vec<CuratorRow>,
     /// The game's console has a console page (`consoles::for_system`): X More offers "Console", the way to it from every look,
     /// the Cabinet too (it has no console to select).
     pub console_page: bool,
     /// Opened by X on Just Play: why this game ("Not played for 3 months · you like platformers"); Right picks again.
     pub surprise: Option<String>,
-    /// The game's pictures come from the libretro collection: the status picker offers "Wrong pictures? Look up
-    /// again" (`Out::LookUpAgain`).
-    pub look_up: bool,
     /// Some of the facts above (year, players, Developer, Publisher, Genre, the rating line) come from the player's
     /// EmulationStation gamelist (`gamelist::fill_card`): the card says so under them.
     pub from_gamelist: bool,
@@ -174,6 +170,9 @@ pub struct CardData {
     /// Why the game can't be played, in a sentence ("its file is empty"); every card surface shows the cause and
     /// remedy in the alert colour, separately from its facts and Connections (`app_card`).
     pub broken: Option<String>,
+    /// A cover file beside the game or from a gamelist that is not shown, and how to fix it ("Box.png is not shown: 1.4
+    /// MB, covers can be up to 1 MB. …", `App::card_cover_note`).
+    pub cover_note: Option<String>,
     /// The game is one of the player's Favourites (the info page says so, `game_info`).
     pub favorite: bool,
     /// Its save slots in pocket-core, shown on their save medium (`save_media`); None where pocket-core doesn't keep
@@ -300,8 +299,11 @@ pub enum RowKind {
     Stickers,
     /// Not Curator's: "Two versions of this game's save. Choose one…" (`sync_conflicts`), first of the rows.
     SaveVersions,
-    /// "Patch": pick between Original and any discovered soft patches (`softpatch`).
-    Patch,
+    GameOptions,
+    Artwork,
+    MatchGame,
+    /// "Achievements": browsable per-game RetroAchievements list (`trophy_browser`).
+    Achievements,
     /// Download this RomM game to the console folder without starting it (`romm_download`).
     RommDownload,
     /// Sync this RomM game's save and Continue state now (`romm_saves`, `romm_states`).
@@ -318,6 +320,8 @@ pub enum RowKind {
     /// (`rescue::DialogKind::AppSetup`). The app's key (`rescue::SetupApp::key`): this module is also built for Android's
     /// player library, which has no `rescue`.
     AppSetup(&'static str),
+    /// Fetch fresh pictures and check the game match again.
+    RefreshArtwork,
     /// "Choose cover…": Android's handheld view, Android's photo picker for the game's own cover (`app_cover_pick`).
     ChooseCover,
     /// "Reset to automatic": a game with a chosen cover, the usual one again (`app_cover_pick`).
@@ -327,6 +331,12 @@ pub enum RowKind {
     Delete,
     /// "Hide from the shelf": the last row (`app_storage`); the file stays, Settings › System › Storage shows it again.
     Hide,
+}
+
+impl RowKind {
+    pub fn in_column(self) -> bool {
+        matches!(self, Self::GameOptions | Self::Artwork)
+    }
 }
 
 /// A Curator row on the card: "Echoes" and what it holds in one line ("Burnout 3 · Need for Speed · R4").

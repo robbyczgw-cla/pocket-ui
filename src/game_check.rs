@@ -840,6 +840,8 @@ impl Run<'_> {
     }
 
     fn look_at_files(&mut self, info: &SysInfo, catalog: &[SysInfo], exts: &[String], dir: &Path, subs: &mut Vec<PathBuf>) -> Option<()> {
+        let ext_refs: Vec<&str> = exts.iter().map(String::as_str).collect();
+        let tracks = crate::library::sheet_tracks_in(dir, &ext_refs);
         for (n, entry) in read_capped(dir, &mut self.found.capped).into_iter().enumerate() {
             self.step(n)?;
             let path = entry.path();
@@ -852,6 +854,9 @@ impl Run<'_> {
                 if !name.starts_with('_') && !DATA_FOLDERS.contains(&name.to_lowercase().as_str()) {
                     subs.push(path);
                 }
+                continue;
+            }
+            if tracks.contains(&name.to_lowercase()) {
                 continue;
             }
             let ext = extension(&path);
@@ -1249,8 +1254,9 @@ fn crc_of(path: &Path, stop: &AtomicBool) -> Option<Option<u32>> {
     }
 }
 
+/// A file's type as the shelf reads it (`document_library::game_type`: `Celeste.p8.png` is a `p8`).
 pub(crate) fn extension(path: &Path) -> String {
-    path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default()
+    path.file_name().map(|n| crate::document_library::game_type(&n.to_string_lossy())).unwrap_or_default()
 }
 
 /// The name a finding's row shows.
@@ -1882,6 +1888,9 @@ mod tests {
     #[test]
     fn a_name_that_is_not_utf8_is_no_panic() {
         use std::os::unix::ffi::OsStrExt;
+        for (name, expected) in [(b"M\xfcller.gba".as_slice(), "gba"), (b"M\xfcller.p8.png", "p8"), (b"M\xfcller.CUE", "cue")] {
+            assert_eq!(extension(Path::new(std::ffi::OsStr::from_bytes(name))), expected);
+        }
         let c = Card::new("notutf8");
         let p = c.roms().join("snes").join(std::ffi::OsStr::from_bytes(b"M\xfcller.gba"));
         std::fs::write(&p, b"game").unwrap();
@@ -2294,5 +2303,33 @@ mod tests {
         assert_eq!(r.total, 5000);
         assert!(took < Duration::from_secs(30), "{took:?}");
         assert!(r.findings.len() <= 8 * MAX_PER_GROUP);
+    }
+
+    #[test]
+    fn disc_tracks_beside_cue_or_ccd_are_never_flagged_as_wrong_file() {
+        let c = Card::new("cue-tracks-place");
+        let mut catalog = c.catalog.clone();
+        catalog.push(SysInfo {
+            id: "pcenginecd".into(),
+            name: "PC Engine CD".into(),
+            folder: "pcenginecd".into(),
+            path: c.roms().join("pcenginecd"),
+            extensions: vec!["cue".into(), "chd".into(), "ccd".into(), "m3u".into()],
+        });
+        c.put("pcenginecd/Ys.cue", b"FILE \"Ys.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n");
+        c.put("pcenginecd/Ys.bin", b"disc");
+        c.put("pcenginecd/Rondo.ccd", b"[CloneCD]\n");
+        c.put("pcenginecd/Rondo.img", b"disc");
+        c.put("pcenginecd/Rondo.sub", b"sub");
+        let input = Input { catalog: catalog.clone(), ..c.input(false) };
+        let r = check(&input, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
+        assert!(only(&r, Group::Place).is_empty(), "referenced cue/ccd tracks should not raise Place findings: {:?}", only(&r, Group::Place));
+
+        c.put("pcenginecd/Stray.bin", b"stray");
+        let input = Input { catalog, ..c.input(false) };
+        let r = check(&input, &AtomicBool::new(false), &mut |_, _, _| {}).unwrap();
+        let place = only(&r, Group::Place);
+        assert_eq!(place.len(), 1, "unreferenced .bin must still be flagged: {place:?}");
+        assert_eq!(place[0].name, "Stray.bin");
     }
 }

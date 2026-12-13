@@ -264,11 +264,11 @@ an exception to the general system-picture licence below; `assets/media/rig/gba-
 | `assets/media/rig/gba-sp/under.png` | Evan-Amos; photo retouch SerhioMagpie | [Gameboy-Advance-SP-Mk2.jpg](https://commons.wikimedia.org/wiki/File:Gameboy-Advance-SP-Mk2.jpg) | Public domain (PD-self) | modified via PixelLab; photographed screen panel registered to hinge |
 | `assets/media/rig/gba-sp/top.png` | PiaCarrot | [Game Boy Advance SP Close.jpg](https://commons.wikimedia.org/wiki/File:Game_Boy_Advance_SP_Close.jpg) | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) (the derived picture too) | modified via PixelLab; the closed lid's face warped onto the lid's shape, Nintendo plate left out, recoloured Pearl Blue |
 
-**Flame Red** (`assets/systems/colours/gba-sp-flame.png`, `assets/media/rig/gba-sp-flame/`): each file is the Pearl Blue
-file of the same name above, its blue plastic laid onto a flame red chosen by hand (no colour photo), pixel for pixel,
-with no new conversion. Each keeps the licence of the file it comes from: `assets/media/rig/gba-sp-flame/top.png` is
-**[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)** (PiaCarrot, as `gba-sp/top.png`), the other four
-**CC0 1.0**.
+**Flame Red** and **Cobalt Blue** (`assets/systems/colours/gba-sp-flame.png`, `gba-sp-cobalt.png`,
+`assets/media/rig/gba-sp-flame/`, `gba-sp-cobalt/`): the Pearl Blue SP's pixel-art picture and rig frames
+(`assets/systems/gba-sp.png`, `assets/media/rig/gba-sp/pixel_*.png`) with only their palette recoloured to a colour
+chosen by hand (no colour photo, no new conversion). They share the licence of those pixel-art files (the pixel-art
+console pictures, below).
 
 The SP reuses the GBA cartridge faces, including the **CC BY-SA 4.0** rear asset credited above;
 the console picture's CC0 dedication does not change that cartridge licence.
@@ -281,6 +281,7 @@ described in full, file by file, in [assets/systems/SOURCES.md](assets/systems/S
 - **Conversion:** each photo was converted to pixel art with [PixelLab](https://www.pixellab.ai)
   (`image-to-pixelart`), then cut out and cleaned with our own scripts in `assets/systems/tools/`. Every logo,
   brand name and model lettering was painted over, so the pictures carry no trademarks.
+- **NEC PC-98:** `pc-9800.png` was generated from text with OpenAI GPT Image 2 and retouched at sprite size.
 - **Generated from text:** `supergrafx.png` and `pokemini.png`: no public-domain photo of these two exists, so they were
   made with PixelLab (`create-image-pixflux`) from text prompts alone, no photo and no input image, on 2026-10-27
   (prompts and seeds in `assets/systems/SOURCES.md` and `pixellab-assets.json`). They are in the style of the others

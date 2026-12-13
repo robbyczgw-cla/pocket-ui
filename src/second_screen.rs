@@ -215,6 +215,61 @@ pub fn running_key<'a>(system: &'a str, hosted: bool) -> &'a str {
 /// `running_key` of a game in pocket-core.
 pub const HOSTED: &str = "pocket-core";
 
+/// What the lower screen shows while browsing the shelf or a game card (`Settings › Screen & sound › Lower screen`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LowerMode {
+    /// 3D console desk with cartridge/disc and info strip.
+    #[default]
+    GameInfo,
+    /// Live RetroAchievements progress and trophies for the selected game, falling back to the 3D console desk when none.
+    Achievements,
+    /// Lower screen switched off outside dual-screen emulators.
+    Off,
+}
+
+impl LowerMode {
+    pub fn from_flags(on: bool, achievements: bool) -> LowerMode {
+        if !on {
+            LowerMode::Off
+        } else if achievements {
+            LowerMode::Achievements
+        } else {
+            LowerMode::GameInfo
+        }
+    }
+
+    pub fn to_flags(self) -> (bool, bool) {
+        match self {
+            LowerMode::GameInfo => (true, false),
+            LowerMode::Achievements => (true, true),
+            LowerMode::Off => (false, false),
+        }
+    }
+
+    pub fn step(self, forward: bool) -> LowerMode {
+        match (self, forward) {
+            (LowerMode::GameInfo, true) => LowerMode::Achievements,
+            (LowerMode::Achievements, true) => LowerMode::Off,
+            (LowerMode::Off, true) => LowerMode::GameInfo,
+            (LowerMode::GameInfo, false) => LowerMode::Off,
+            (LowerMode::Off, false) => LowerMode::Achievements,
+            (LowerMode::Achievements, false) => LowerMode::GameInfo,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LowerMode::GameInfo => "Game info",
+            LowerMode::Achievements => "Achievements",
+            LowerMode::Off => "Off",
+        }
+    }
+
+    pub fn is_on(self) -> bool {
+        !matches!(self, LowerMode::Off)
+    }
+}
+
 /// What the second screen does now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Power {
@@ -778,4 +833,32 @@ mod tests {
         assert!(!eject_on_deck(off_plan.deck.is_some(), off_wanted, true));
     }
 
+    #[test]
+    fn lower_mode_cycles_between_game_info_achievements_and_off() {
+        assert_eq!(LowerMode::from_flags(true, false), LowerMode::GameInfo);
+        assert_eq!(LowerMode::from_flags(true, true), LowerMode::Achievements);
+        assert_eq!(LowerMode::from_flags(false, false), LowerMode::Off);
+        assert_eq!(LowerMode::from_flags(false, true), LowerMode::Off);
+
+        let m = LowerMode::GameInfo;
+        assert_eq!(m.label(), "Game info");
+        assert!(m.is_on());
+        let m = m.step(true);
+        assert_eq!(m, LowerMode::Achievements);
+        assert_eq!(m.label(), "Achievements");
+        assert!(m.is_on());
+        let m = m.step(true);
+        assert_eq!(m, LowerMode::Off);
+        assert_eq!(m.label(), "Off");
+        assert!(!m.is_on());
+        assert_eq!(m.step(true), LowerMode::GameInfo);
+        assert_eq!(LowerMode::GameInfo.step(false), LowerMode::Off);
+        assert_eq!(LowerMode::Off.step(false), LowerMode::Achievements);
+        assert_eq!(LowerMode::Achievements.step(false), LowerMode::GameInfo);
+
+        for mode in [LowerMode::GameInfo, LowerMode::Achievements, LowerMode::Off] {
+            let (on, ach) = mode.to_flags();
+            assert_eq!(LowerMode::from_flags(on, ach), mode);
+        }
+    }
 }

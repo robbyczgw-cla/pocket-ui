@@ -9,20 +9,49 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crate::bluetooth::{Device, Kind, Step, SEARCH_SECS};
+use crate::bluetooth::{is_not_ready, Device, Kind, Step, SEARCH_SECS};
 use crate::bt_latency::{codec_word, Choices, Outcome};
 use crate::pad::Button;
+
+/// How long the page says "Starting Bluetooth" for a not-ready adapter (e.g. UART HCI firmware loading after reboot
+/// or Bluetooth toggle) before it says it is still waiting for the chip.
+pub const STARTUP_GRACE: Duration = Duration::from_secs(30);
+/// How long every not-ready answer stays a calm wait (slow UART chips like RTL8821CS take 2-3 minutes after reboot).
+/// After that the page says it did not get ready and offers Search as the way to try again. Polling still continues
+/// and recovers automatically whenever the adapter answers.
+pub const RECOVERY_WINDOW: Duration = Duration::from_secs(180);
+
+/// Where a not-ready adapter stands within `RECOVERY_WINDOW`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Recovery {
+    /// The first `STARTUP_GRACE`.
+    #[default]
+    Starting,
+    /// Up to `RECOVERY_WINDOW`.
+    Waiting,
+    /// Past `RECOVERY_WINDOW`: Search tries again.
+    GaveUp,
+}
 
 /// What the page knows of Bluetooth from its last look.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     /// The service runs (`systemctl is-active bluetooth`, as the quick settings read it); `None`: no Bluetooth.
     pub on: Option<bool>,
+    /// What BlueZ lists, its stored pairings included: they can show while the adapter is still starting.
     pub devices: Vec<Device>,
-    /// Why `devices` is empty while Bluetooth is on (bluetoothctl did not answer).
+    /// Why the adapter is not usable while Bluetooth is on (bluetoothctl did not answer, or the adapter did not
+    /// confirm it is powered). `devices` may still hold BlueZ's stored list beside it.
     pub error: Option<String>,
+}
+
+impl Snapshot {
+    /// Bluetooth is on and the adapter confirmed it is usable: the poller stops switching it on.
+    pub fn confirmed(&self) -> bool {
+        self.on == Some(true) && self.error.is_none()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -142,6 +171,20 @@ pub struct BluetoothPage {
     pub latency: Option<Choices>,
     /// A poll that was already under way when something changed still tells the old state: not believed.
     skip_polls: u8,
+    /// When the page first saw Bluetooth on with a not-ready adapter (still booting / bringing up hci0).
+    starting_since: Option<Instant>,
+    /// How far `RECOVERY_WINDOW` has gone; back to `Starting` as soon as a poll succeeds.
+    recovery: Recovery,
+    /// True when `error` came from a transient not-ready state (cleared automatically once the adapter recovers).
+    error_transient: bool,
+}
+
+impl Drop for BluetoothPage {
+    /// However the page goes (B, HOME, a new page), its poller and search end with it.
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Relaxed);
+        self.scan_stop.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Default for BluetoothPage {
@@ -171,7 +214,43 @@ impl BluetoothPage {
             alive: Arc::new(AtomicBool::new(true)),
             latency: None,
             skip_polls: 0,
+            starting_since: None,
+            recovery: Recovery::Starting,
+            error_transient: false,
         }
+    }
+
+    /// Bluetooth is on and the last look said the adapter is not ready (whatever the stored list shows).
+    fn not_ready(&self) -> bool {
+        self.on() && self.snap.as_ref().and_then(|s| s.error.as_deref()).is_some_and(is_not_ready)
+    }
+
+    /// True while Bluetooth is enabled and the HCI adapter / bluetoothd is still starting within `STARTUP_GRACE`.
+    pub fn is_starting(&self) -> bool {
+        self.not_ready() && self.starting_since.is_some() && self.recovery == Recovery::Starting
+    }
+
+    /// True after `STARTUP_GRACE` and within `RECOVERY_WINDOW` while the adapter is still not ready (for example a
+    /// slow UART chip like RTL8821CS taking 2-3 minutes to finish firmware loading after reboot). Polling keeps
+    /// running and switches automatically to a usable list as soon as the adapter is ready.
+    pub fn waiting_for_adapter(&self) -> bool {
+        self.not_ready() && self.recovery == Recovery::Waiting
+    }
+
+    /// True once `RECOVERY_WINDOW` passed and the adapter is still not ready: Search tries again.
+    pub fn gave_up(&self) -> bool {
+        self.not_ready() && self.recovery == Recovery::GaveUp
+    }
+
+    /// The calm wait starts over (Bluetooth switched on, or Search after it gave up).
+    fn restart_recovery(&mut self, now: Instant) {
+        self.starting_since = Some(now);
+        self.recovery = Recovery::Starting;
+    }
+
+    fn end_recovery(&mut self) {
+        self.starting_since = None;
+        self.recovery = Recovery::Starting;
     }
 
     /// Switched on as far as the user can tell: the service runs.
@@ -329,6 +408,7 @@ impl BluetoothPage {
             return Action::Nothing;
         }
         self.error = None;
+        self.error_transient = false;
         self.notice = None;
         match self.row() {
             Row::Switch => {
@@ -344,6 +424,9 @@ impl BluetoothPage {
                 Action::StopSearch
             }
             Row::Search => {
+                if self.gave_up() {
+                    self.restart_recovery(Instant::now());
+                }
                 let switch_on = !self.on();
                 if switch_on {
                     self.busy = Some(Busy::Switching(true));
@@ -476,12 +559,36 @@ impl BluetoothPage {
     }
 
     pub fn event(&mut self, e: Event) {
+        self.event_at(e, Instant::now());
+    }
+
+    pub fn event_at(&mut self, e: Event, now: Instant) {
         match e {
             Event::Poll(_) if self.skip_polls > 0 => self.skip_polls -= 1,
             Event::Poll(snap) => {
                 if snap.on == Some(false) && !matches!(self.busy, Some(Busy::Switching(true))) {
                     // Switched off elsewhere (the quick settings, a deep sleep): no search can run.
                     self.searching = None;
+                }
+                if snap.on == Some(true) {
+                    if snap.error.as_deref().is_some_and(is_not_ready) {
+                        let waited = now.saturating_duration_since(*self.starting_since.get_or_insert(now));
+                        self.recovery = if waited < STARTUP_GRACE {
+                            Recovery::Starting
+                        } else if waited < RECOVERY_WINDOW {
+                            Recovery::Waiting
+                        } else {
+                            Recovery::GaveUp
+                        };
+                    } else if snap.error.is_none() {
+                        self.end_recovery();
+                        if self.error_transient {
+                            self.error = None;
+                            self.error_transient = false;
+                        }
+                    }
+                } else {
+                    self.end_recovery();
                 }
                 self.snap = Some(snap);
                 self.rebuild();
@@ -495,15 +602,21 @@ impl BluetoothPage {
                         let snap = self.snap.get_or_insert_with(Snapshot::default);
                         snap.on = Some(on);
                         snap.error = None;
-                        if !on {
+                        self.error = None;
+                        self.error_transient = false;
+                        if on {
+                            self.restart_recovery(now);
+                        } else {
                             snap.devices.clear();
                             self.searching = None;
+                            self.end_recovery();
                         }
                         self.skip_polls = 1;
                         self.rebuild();
                     }
                     Err(msg) => {
                         self.error = Some(msg);
+                        self.error_transient = false;
                         self.searching = None;
                     }
                 }
@@ -511,7 +624,12 @@ impl BluetoothPage {
             Event::SearchDone(result) => {
                 self.searching = None;
                 if let Err(msg) = result {
-                    self.error = Some(msg);
+                    let transient = msg.contains("not ready");
+                    // Within the calm wait the page keeps saying it is starting; the search is offered again after.
+                    if !(transient && (self.is_starting() || self.waiting_for_adapter())) {
+                        self.error_transient = transient;
+                        self.error = Some(msg);
+                    }
                 }
             }
             Event::Progress { address, step } => {
@@ -528,7 +646,10 @@ impl BluetoothPage {
                         self.notice = Some(format!("{} is connected. It reconnects by itself, even after sleep.", self.name_of(&address)));
                         self.update(&address, |d| (d.paired, d.trusted, d.connected) = (true, true, true));
                     }
-                    Err(msg) => self.error = Some(msg),
+                    Err(msg) => {
+                        self.error_transient = false;
+                        self.error = Some(msg);
+                    }
                 }
             }
             Event::Connected { address, connected, result } => {
@@ -543,7 +664,10 @@ impl BluetoothPage {
                         });
                         self.update(&address, |d| d.connected = connected);
                     }
-                    Err(msg) => self.error = Some(msg),
+                    Err(msg) => {
+                        self.error_transient = false;
+                        self.error = Some(msg);
+                    }
                 }
             }
             Event::LowLatencySet { address, on, result } => {
@@ -558,6 +682,7 @@ impl BluetoothPage {
                     Ok(_) => {}
                     Err(e) => {
                         eprintln!("bluetooth audio: {e}");
+                        self.error_transient = false;
                         self.error = Some("The sound did not switch. Disconnect the device, then connect it again.".into());
                     }
                 }
@@ -573,7 +698,10 @@ impl BluetoothPage {
                         self.skip_polls = 1;
                         self.rebuild();
                     }
-                    Err(msg) => self.error = Some(msg),
+                    Err(msg) => {
+                        self.error_transient = false;
+                        self.error = Some(msg);
+                    }
                 }
             }
         }
@@ -792,6 +920,122 @@ mod tests {
         assert_eq!(p.value(p.row()), "Controller", "still just found");
         assert_eq!(press(&mut p, CONFIRM), Action::Pair("98:B6:E9:12:34:56".into()), "and can be tried again");
         assert_eq!(p.error, None);
+    }
+
+    #[test]
+    fn delayed_adapter_shows_starting_during_grace_and_recovers_automatically() {
+        let t0 = Instant::now();
+        let not_ready = Snapshot {
+            on: Some(true),
+            devices: Vec::new(),
+            error: Some("No default controller available".into()),
+        };
+
+        // Scenario A: adapter comes up 15 s after opening the page (within STARTUP_GRACE).
+        let mut p = BluetoothPage::new();
+        p.event_at(Event::Poll(not_ready.clone()), t0);
+        assert!(p.is_starting(), "initial not-ready must show Starting Bluetooth, not a red error");
+        p.event_at(Event::Poll(not_ready.clone()), t0 + Duration::from_secs(15));
+        assert!(p.is_starting(), "still starting at 15 s");
+        p.event_at(Event::Poll(snap(true, room())), t0 + Duration::from_secs(18));
+        assert!(!p.is_starting(), "ready once devices arrive");
+        assert_eq!(p.shown.len(), 5);
+        assert!(p.error.is_none());
+
+        // Scenario B: slow UART chip (e.g. RTL8821CS taking ~3 minutes to attach hci0):
+        // after STARTUP_GRACE (30 s), No default controller transitions to waiting_for_adapter() instead of a dead-end
+        // error, and auto-recovers cleanly at t=191 s when hci0 finally comes up (even if an earlier search timed out).
+        let mut q = BluetoothPage::new();
+        q.event_at(Event::Poll(not_ready.clone()), t0);
+        assert!(q.is_starting() && !q.waiting_for_adapter());
+        q.event_at(Event::Poll(not_ready.clone()), t0 + STARTUP_GRACE);
+        assert!(!q.is_starting() && q.waiting_for_adapter(), "after STARTUP_GRACE No default controller waits calmly for hci0");
+        q.event_at(
+            Event::SearchDone(Err("Bluetooth is not ready. Switch it off and on, then try again.".into())),
+            t0 + STARTUP_GRACE + Duration::from_secs(1),
+        );
+        assert!(q.error.is_none() && q.waiting_for_adapter(), "a search that timed out inside the wait stays calm");
+        q.event_at(Event::Poll(not_ready.clone()), t0 + Duration::from_secs(150));
+        assert!(q.waiting_for_adapter(), "still waiting calmly at 150 s");
+        q.event_at(Event::Poll(snap(true, room())), t0 + Duration::from_secs(171));
+        assert!(!q.is_starting() && !q.waiting_for_adapter());
+        assert!(q.error.is_none(), "healthy poll clears stale transient not-ready error");
+        assert_eq!(q.shown.len(), 5, "page recovers automatically once hci0 appears at 171 s");
+
+        // Scenario C: every not-ready answer (here bluetoothd timing out) waits as calmly as No default controller.
+        let mut r = BluetoothPage::new();
+        let timeout_snap = Snapshot {
+            on: Some(true),
+            devices: Vec::new(),
+            error: Some("bluetoothctl devices: timed out".into()),
+        };
+        r.event_at(Event::Poll(timeout_snap.clone()), t0);
+        assert!(r.is_starting());
+        r.event_at(Event::Poll(timeout_snap), t0 + STARTUP_GRACE);
+        assert!(r.waiting_for_adapter() && !r.gave_up(), "a timeout after STARTUP_GRACE is still a calm wait");
+    }
+
+    /// The stored pairings BlueZ lists while the adapter is still off, beside the not-ready state.
+    fn stored_but_off(secs: u64) -> Snapshot {
+        Snapshot {
+            on: Some(true),
+            devices: room().into_iter().filter(|d| d.paired).collect(),
+            error: Some(format!("{}: Failed to set power on: org.bluez.Error.Failed ({secs} s)", crate::bluetooth::NOT_POWERED)),
+        }
+    }
+
+    #[test]
+    fn the_three_minute_wait_keeps_stored_devices_and_offers_a_retry_after() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let no_controller = Snapshot {
+            on: Some(true),
+            devices: Vec::new(),
+            error: Some("No default controller available".into()),
+        };
+        let mut p = BluetoothPage::new();
+        let phase = |p: &BluetoothPage| (p.is_starting(), p.waiting_for_adapter(), p.gave_up());
+        p.event_at(Event::Poll(no_controller.clone()), at(0));
+        assert_eq!(phase(&p), (true, false, false), "0 s: starting");
+        // hci0 registers, BlueZ lists its stored pairings, switching the adapter on fails: still starting, list shown.
+        p.event_at(Event::Poll(stored_but_off(29)), at(29));
+        assert_eq!(phase(&p), (true, false, false), "29 s: starting, stored pairings do not end the recovery");
+        assert!(!p.shown.is_empty() && p.shown.iter().all(|d| d.paired), "the stored list shows meanwhile");
+        p.event_at(Event::Poll(stored_but_off(31)), at(31));
+        assert_eq!(phase(&p), (false, true, false), "31 s: waiting, a second failed power-on is no error yet");
+        assert!(p.error.is_none());
+        p.event_at(Event::Poll(no_controller.clone()), at(120));
+        assert_eq!(phase(&p), (false, true, false), "120 s: still waiting");
+        p.event_at(Event::Poll(stored_but_off(179)), at(179));
+        assert_eq!(phase(&p), (false, true, false), "179 s: still waiting");
+        p.event_at(Event::Poll(stored_but_off(181)), at(181));
+        assert_eq!(phase(&p), (false, false, true), "181 s: gave up and says so");
+        assert!(!p.shown.is_empty(), "the stored list stays");
+        // Search is the way to try again: the calm wait starts over, and the search runs (it switches on first).
+        p.select(Row::Search);
+        assert_eq!(press(&mut p, CONFIRM), Action::Search { switch_on: false });
+        assert!(p.is_starting(), "a retry starts the calm wait over");
+        // The adapter is finally ready.
+        p.event_at(Event::Poll(snap(true, room())), at(200));
+        assert_eq!(phase(&p), (false, false, false));
+        assert!(p.error.is_none() && p.snap.as_ref().is_some_and(Snapshot::confirmed));
+    }
+
+    #[test]
+    fn switching_off_or_leaving_ends_the_wait_and_its_poller() {
+        let t0 = Instant::now();
+        let mut p = BluetoothPage::new();
+        p.event_at(Event::Poll(stored_but_off(0)), t0);
+        assert!(p.is_starting());
+        p.event_at(Event::Poll(snap(false, Vec::new())), t0 + Duration::from_secs(5));
+        assert!(!p.is_starting() && !p.waiting_for_adapter() && !p.gave_up());
+        // Back on much later: a new wait from there, not the old one run out.
+        p.event_at(Event::Poll(stored_but_off(400)), t0 + Duration::from_secs(400));
+        assert!(p.is_starting(), "a new wait after switching off and on");
+        let (alive, scan) = (p.alive.clone(), p.scan_stop.clone());
+        drop(p);
+        assert!(!alive.load(Ordering::Relaxed), "the poller of a page left by HOME ends too");
+        assert!(scan.load(Ordering::Relaxed));
     }
 
     #[test]

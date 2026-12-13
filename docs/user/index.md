@@ -54,7 +54,7 @@ pages cover what works today and clearly flag anything that is still experimenta
 - Pairs Bluetooth controllers and headphones in one press, remembering per-controller button layouts
   ([Bluetooth](bluetooth.md), [Controller setup](controls-settings.md#controller-setup),
   [Test buttons](settings-sound.md#test-buttons)).
-- Switches every menu to classic pixel art in one toggle: [Retro style](theme.md#style) in Cocoa, Pea or an 80s, 90s or 2000s room.
+- Switches every menu to classic pixel art in one toggle: [Retro style](theme.md#style) across all eleven colour themes and rooms (including 80s, 90s, 2000s and Firefly).
 - Walks you through first boot in five quick steps: language, Wi-Fi, games, layout and coziness
   ([First start](getting-started.md#3-first-start)). Re-run it any time under Settings → Help & tools →
   First-start setup.

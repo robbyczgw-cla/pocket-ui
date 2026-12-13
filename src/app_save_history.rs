@@ -1,6 +1,5 @@
 //! Part of the pocket-ui binary: the App's side of `pocket_ui::save_history` and
-//! `pocket_ui::save_history_page`. Opens from a game's card (More → Older saves, or the
-//! Older saves row on the detail page), lists automatic older battery-save versions on a
+//! `pocket_ui::save_history_page`. Opens from Older saves on the Details page, lists automatic older battery-save versions on a
 //! background thread, and runs crash-safe restores serialized with Pocket Sync when enabled.
 
 use std::path::{Path, PathBuf};
@@ -443,7 +442,6 @@ impl App {
             self.systems[s].games[g].path.clone(),
         );
         if what == "more" {
-            self.game_box = true;
             self.cabinet.inline = true;
         }
         self.show_card(Item::Game(s, g), system.clone(), name.clone(), path.clone());
@@ -456,11 +454,9 @@ impl App {
                         line: "Restore an earlier in-game save".into(),
                     });
                 }
-                open.card.press(Button::North);
-                // Move selection onto "Older saves" (Details -> Note -> Older saves) so the
-                // snapshot shows both the menu entry and its highlighted styling.
-                open.card.press(Button::Down);
-                open.card.press(Button::Down);
+                open.card.press(Button::Right);
+                open.card.press(Button::East);
+                open.card.press(Button::Up);
             }
             return true;
         }

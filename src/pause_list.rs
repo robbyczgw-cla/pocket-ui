@@ -12,6 +12,8 @@ pub enum Item {
     Earlier,
     /// Which disc is in the drive, for a game of several (Linux's `MainItem::Disc`, `disc::DiscRow`).
     Disc,
+    /// Swap top and bottom displays while a dual-screen game (`nds`, `3ds`, `gba_ds`) is actively split.
+    SwapScreens,
     Options,
     Achievements,
     Quit,
@@ -32,6 +34,7 @@ impl Item {
             Item::Load => "Load",
             Item::Earlier => "Earlier",
             Item::Disc => "Disc",
+            Item::SwapScreens => "Swap screens",
             Item::Options => "Options",
             Item::Achievements => "Achievements",
             Item::Quit => "Quit",
@@ -51,6 +54,7 @@ impl Item {
             Item::Save => Icon::Save,
             Item::Load | Item::Earlier => Icon::Load,
             Item::Disc => Icon::Games,
+            Item::SwapScreens => Icon::Look,
             Item::Options => Icon::Options,
             Item::Achievements => Icon::Playing,
             Item::Quit => Icon::Quit,
@@ -59,16 +63,28 @@ impl Item {
 }
 
 /// The main page's rows in Linux's order (`main.rs` `main_items`, `arrange_items`) for a game of Android's player:
-/// Continue, Save, Load, Earlier while it has a row, Disc for a game of several, Options, Achievements while signed in,
-/// Quit. The rows Linux has and the player hasn't (Zoom as a row of its own, Pixel Path, Players) are in the
-/// comparison test's exceptions, each with why.
-pub fn order(earlier: bool, disc: bool, achievements: bool) -> Vec<Item> {
-    let mut v = vec![Item::Continue, Item::Save, Item::Load];
-    if earlier {
+/// Continue, Save, Load and Earlier while the core has save states (`states`; Earlier while it has a row), Disc for a
+/// game of several, Options, Achievements while signed in, Quit. A core without states (`state_policy::core_no_states`)
+/// has no Save, Load or Earlier, as Linux's menu for a game that saves only inside itself. The rows Linux has and the
+/// player hasn't (Zoom as a row of its own, Pixel Path, Players) are in the comparison test's exceptions, each with why.
+pub fn order(states: bool, earlier: bool, disc: bool, achievements: bool) -> Vec<Item> {
+    order_for(states, earlier, disc, achievements, false)
+}
+
+/// Like [`order`], adding `Item::SwapScreens` right above `Options` while a dual-screen split is active (`split`).
+pub fn order_for(states: bool, earlier: bool, disc: bool, achievements: bool, split: bool) -> Vec<Item> {
+    let mut v = vec![Item::Continue];
+    if states {
+        v.extend([Item::Save, Item::Load]);
+    }
+    if states && earlier {
         v.push(Item::Earlier);
     }
     if disc {
         v.push(Item::Disc);
+    }
+    if split {
+        v.push(Item::SwapScreens);
     }
     v.push(Item::Options);
     if achievements {
@@ -146,6 +162,69 @@ impl Cursors {
             self.save = self.load;
         }
     }
+}
+
+/// Which button class stepped a pause-menu row horizontally (`step_row`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepKind {
+    /// Left or Right on the D-pad.
+    Arrow,
+    /// L1 or R1 shoulder buttons: only active when a slot value (Save or Load) is focused.
+    Shoulder,
+}
+
+/// What a horizontal or shoulder key did on the pause menu's main page (`step_row`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepEffect {
+    None,
+    /// Save or Load stepped its slot cursor (`Cursors` updated).
+    Slot,
+    /// Earlier stepped its timeline cursor by `delta` (-1 or +1).
+    Earlier(i32),
+    /// Disc stepped its disc cursor by `delta` (-1 or +1).
+    Disc(i32),
+}
+
+/// Applies Left/Right (`StepKind::Arrow`) or L1/R1 (`StepKind::Shoulder`) on the main pause menu row `item`.
+/// Shoulders never change slots silently on `Continue` or any other non-slot row, and neither arrows nor shoulders
+/// move Save/Load while slots are locked (`!slots_allowed`: Hardcore, Kids Mode, recovery, or core without states).
+#[allow(clippy::too_many_arguments)]
+pub fn step_row(
+    cur: &mut Cursors,
+    item: Option<Item>,
+    kind: StepKind,
+    back: bool,
+    slots: usize,
+    places: usize,
+    slots_allowed: bool,
+    has_earlier: bool,
+) -> StepEffect {
+    let delta = if back { -1 } else { 1 };
+    match item {
+        Some(Item::Disc) if kind == StepKind::Arrow => StepEffect::Disc(delta),
+        Some(Item::Earlier) if kind == StepKind::Arrow && slots_allowed && has_earlier => StepEffect::Earlier(delta),
+        Some(Item::Load) if slots_allowed && places > 0 => {
+            cur.step_load(slots, places, back);
+            StepEffect::Slot
+        }
+        Some(Item::Save) if slots_allowed && places > 0 => {
+            cur.step_save(places, back);
+            StepEffect::Slot
+        }
+        _ => StepEffect::None,
+    }
+}
+
+/// Whether L1/R1 may step the shared slot picker on the touch pause sheet: only while focus is on the slot picker,
+/// Save, or Load (never on Continue or other buttons) and slots are allowed.
+pub fn sheet_shoulder_allowed(row: usize, picker_row: usize, slots_allowed: bool) -> bool {
+    slots_allowed && (row == picker_row || row == 1 || row == 2)
+}
+
+/// Whether a touch tap on an unselected row of the handheld pause list should select it first (so the player sees the
+/// target slot/state/disc and its preview) before a second tap executes it.
+pub fn touch_selects_first(item: Item) -> bool {
+    matches!(item, Item::Save | Item::Load | Item::Earlier | Item::Disc)
 }
 
 /// Linux's slot blocks under the picture (`app_save_media`'s `ROW_BLOCK`, `ROW_GAP`).
@@ -236,5 +315,76 @@ mod tests {
         for line in [FROM_START, FROM_START_NOTE, FROM_START_DONE] {
             assert!(de.lines().any(|l| l.split('\t').next() == Some(line)), "no German line for {line:?}");
         }
+    }
+
+    /// L1/R1 never change Save or Load slots while Continue (or any non-slot row) is selected, nor in locked modes;
+    /// on Save and Load they match Left/Right exactly.
+    #[test]
+    fn shoulders_never_change_slots_on_continue_or_locked_modes() {
+        let mut cur = Cursors { save: 0, load: 2, start: false };
+        let initial = cur;
+        for item in [
+            None,
+            Some(Item::Continue),
+            Some(Item::Earlier),
+            Some(Item::Disc),
+            Some(Item::SwapScreens),
+            Some(Item::Options),
+            Some(Item::Achievements),
+            Some(Item::Quit),
+        ] {
+            for back in [false, true] {
+                assert_eq!(
+                    step_row(&mut cur, item, StepKind::Shoulder, back, 8, 8, true, true),
+                    StepEffect::None,
+                    "L1/R1 must do nothing on {item:?} (back={back})"
+                );
+                assert_eq!(cur, initial, "cursors changed on {item:?}");
+            }
+        }
+        // Locked modes (Hardcore, Kids, recovery, no states) block both arrows and shoulders on Save, Load, Earlier.
+        for item in [Some(Item::Save), Some(Item::Load), Some(Item::Earlier)] {
+            for kind in [StepKind::Arrow, StepKind::Shoulder] {
+                assert_eq!(step_row(&mut cur, item, kind, false, 8, 8, false, true), StepEffect::None);
+                assert_eq!(cur, initial);
+            }
+        }
+        // On Save and Load when allowed, L1/R1 match Left/Right identically.
+        let mut via_arrow = initial;
+        let mut via_shoulder = initial;
+        assert_eq!(step_row(&mut via_arrow, Some(Item::Save), StepKind::Arrow, false, 8, 8, true, false), StepEffect::Slot);
+        assert_eq!(step_row(&mut via_shoulder, Some(Item::Save), StepKind::Shoulder, false, 8, 8, true, false), StepEffect::Slot);
+        assert_eq!(via_shoulder, via_arrow);
+        assert_eq!(via_shoulder, Cursors { save: 1, load: 1, start: false });
+
+        let mut load_arrow = initial;
+        let mut load_shoulder = initial;
+        assert_eq!(step_row(&mut load_arrow, Some(Item::Load), StepKind::Arrow, true, 8, 8, true, false), StepEffect::Slot);
+        assert_eq!(step_row(&mut load_shoulder, Some(Item::Load), StepKind::Shoulder, true, 8, 8, true, false), StepEffect::Slot);
+        assert_eq!(load_shoulder, load_arrow);
+
+        // Touch sheet shoulders: blocked on Continue (row 0) and other non-slot buttons, allowed on Save/Load/picker only.
+        assert!(!sheet_shoulder_allowed(0, 100, true), "Continue must ignore L1/R1");
+        assert!(!sheet_shoulder_allowed(4, 100, true), "Options must ignore L1/R1");
+        assert!(sheet_shoulder_allowed(1, 100, true));
+        assert!(sheet_shoulder_allowed(2, 100, true));
+        assert!(sheet_shoulder_allowed(100, 100, true));
+        assert!(!sheet_shoulder_allowed(100, 100, false), "locked mode blocks sheet shoulders");
+    }
+
+    /// Dual-screen split adds `Item::SwapScreens` right before `Options`; single-screen games never show it.
+    #[test]
+    fn split_pause_order_includes_swap_screens_only_when_split() {
+        let single = order_for(true, true, false, false, false);
+        assert!(!single.contains(&Item::SwapScreens));
+        let split = order_for(true, true, false, false, true);
+        let swap_pos = split.iter().position(|&i| i == Item::SwapScreens).expect("Swap screens row present in split");
+        let opt_pos = split.iter().position(|&i| i == Item::Options).unwrap();
+        assert_eq!(swap_pos + 1, opt_pos, "Swap screens sits right before Options");
+        assert_eq!(Item::SwapScreens.label(), "Swap screens");
+        assert!(!Item::SwapScreens.opens_page());
+        // Even on a core without states (no Save/Load), split still exposes Swap screens.
+        let no_states_split = order_for(false, false, false, false, true);
+        assert_eq!(no_states_split, [Item::Continue, Item::SwapScreens, Item::Options, Item::Quit]);
     }
 }

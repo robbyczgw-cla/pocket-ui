@@ -1015,7 +1015,7 @@ All games	Tous
 under {n} hours	moins de {n} heures
 any length	toute durée
 {n}+ hours	{n}+ heures
-{n}–{m} hours	{n}–{m} heures
+{n}-{m} hours	{n}-{m} heures
 Pick	Choisir
 Show	Afficher
 Clear	Effacer
@@ -1243,7 +1243,7 @@ Sample game 2 · Sample game 3 · Sample game 4	Jeu d'exemple 2 · Jeu d'exemple
 Runs on pocket-ui's own host	Tourne sur l'hôte de pocket-ui
 Saves: {n} slots, played {n2} h	Sauvegardes : {n} slots, {n2} h de jeu
 Saves: none yet	Sauvegardes : aucune pour l'instant
-1–2 players	1–2 joueurs
+1-2 players	1-2 joueurs
 Racing	Course
 A made-up game, to show what the card holds.	Un jeu inventé, pour montrer ce que contient la fiche.
 Couch co-op · Short sessions	Coop sur canapé · Sessions courtes
@@ -1271,7 +1271,7 @@ On: the next start continues from this moment.	Activé : le prochain démarrage
 Off: only the game's own saves are kept.	Désactivé : seules les sauvegardes du jeu sont gardées.
 Fast-forward speed	Vitesse d'avance rapide
 Fan	Fan
-Cuts 1–2 frames of input lag by predicting ahead.	Le jeu répond à tes boutons 1 ou 2 images plus tôt.
+Cuts 1-2 frames of input lag by predicting ahead.	Le jeu répond à tes boutons 1 ou 2 images plus tôt.
 Auto-disables if a game can't keep full speed.	Il se désactive tout seul là où un jeu ne suit pas.
 Which emulator plays this console's games.	Quel émulateur lance les jeux de cette console.
 Which emulator plays each console's games. For one game: X on it, then START.	Quel émulateur lance les jeux de chaque console. Pour un seul jeu : X dessus, puis START.
@@ -1338,7 +1338,7 @@ Console history, hardware specs and family tree, linked straight to your games.	
 X on a console page (X on a system on Home)	X sur la page d'une console (X sur un système dans Home)
 Up to 4 players in pocket-ui's player; each new controller joins as the next player.	Jusqu'à quatre joueurs sur l'hôte de pocket-ui : chaque manette connectée est le joueur suivant.
 Pause menu (HOME) › Players	Menu pause (HOME) › Joueurs
-Shaves 1–2 frames off input lag on lighter consoles.	Le jeu répond à tes boutons une ou deux images plus tôt, sur les consoles légères.
+Shaves 1-2 frames off input lag on lighter consoles.	Le jeu répond à tes boutons une ou deux images plus tôt, sur les consoles légères.
 Pause menu › Options › Speed, rumble, fan	Menu pause › Options › Vitesse, vibration, ventilateur
 Pick the emulator per console or per game, plus RetroArch picture settings.	Quel émulateur lance une console, ou un seul jeu, et les réglages d'image propres à RetroArch.
 START on a game card or a console page	START sur une fiche de jeu ou une page de console
@@ -1420,13 +1420,13 @@ These games aren't on this Pocket any more.	Ces jeux ne sont plus sur ce Pocket.
 {t}, in your library	{t}, dans ta bibliothèque
 Facts: Wikidata, CC0	Données : Wikidata, CC0
 Wrong game? Choose another	Mauvais jeu ? Choisis-en un autre
-Wrong pictures? Look up again	Mauvaises images ? Cherche encore
+Refresh artwork	Actualiser les images
 Which game is this?	Quel est ce jeu ?
 by {s}	de {s}
 , part of the {s} series	, de la série {s}
 
 # --- Game facts (gamedb)
-{n}–{m} players	{n}–{m} joueurs
+{n}-{m} players	{n}-{m} joueurs
 1 player	1 joueur
 {n} players	{n} joueurs
 Single-player	Solo
@@ -1689,7 +1689,7 @@ This system update would break pocket-ui ({s} is missing: pocket-ui can't open i
 Starting {s}	Démarrage de {s}
 Looking for your PC	Recherche de ton PC
 No games yet	Pas encore de jeux
-Copy games into /storage/roms/<system> and restart.	Copie des jeux dans /storage/roms/<système> et redémarre.
+Copy your games into /storage/roms, one folder per system, then restart.	Copie tes jeux dans /storage/roms, un dossier par système, puis redémarre.
 Play your PC's games over Wi-Fi with Moonlight	Joue aux jeux de ton PC en Wi-Fi avec Moonlight
 Find any game by its name, typos and all	Trouve un jeu par son nom, fautes comprises
 {n} you starred	{n} favoris
@@ -3018,8 +3018,8 @@ frantic pace	rythme frénétique
 short sessions	sessions courtes
 long sessions	sessions longues
 under 5 hours	moins de 5 h
-5–15 hours	5–15 h
-15–40 hours	15–40 h
+5-15 hours	5-15 h
+15-40 hours	15-40 h
 40+ hours	plus de 40 h
 endless	sans fin
 easy-going	tranquille
@@ -3596,7 +3596,7 @@ Starter pack	Pack de départ
 A few free games to start with, downloaded to this handheld.	Quelques jeux gratuits pour démarrer, téléchargés sur cette console.
 Get the starter pack	Prendre le pack
 Grab a few free games and start playing now.	Récupère quelques jeux gratuits pour jouer tout de suite.
-Or add your own: Settings › Games › Add games (phone, file sharing).	Ou copie les tiens : Paramètres › Jeux › Ajouter des jeux montre comment (téléphone, partage de fichiers).
+Or bring your own from a phone or computer with Add games.	Ou ajoute les tiens depuis un téléphone ou un ordinateur avec Ajouter des jeux.
 Needs Wi-Fi. Connect in Settings › Connections › Wi-Fi first.	Wi-Fi nécessaire. Connecte-toi d'abord dans Paramètres › Connexions › Wi-Fi.
 {n} free homebrew games, shared by their creators.	{n} petits jeux gratuits, partagés par leurs auteurs.
 Get all games	Récupérer tous les jeux
@@ -4277,7 +4277,7 @@ Look​	Visuel
 Help & tools	Aide et outils
 Shelf, Cabinet, Minimal, Cards or Split, with a live preview.	Étagère, Vitrine, Minimal, Fiches ou Divisé, avec aperçu en direct.
 Dark, Light, or Automatic by the time of day.	Sombre, Clair ou Automatique selon l'heure.
-Pick a colour set or a full 80s, 90s or 2000s room. Left/right changes it.	Choisis des couleurs ou tout un salon des années 80, 90 ou 2000. Gauche/Droite pour changer.
+Press left or right for colours, Firefly or an 80s, 90s or 2000s room.	Gauche/Droite pour choisir des couleurs, Luciole ou un salon des années 80, 90 ou 2000.
 Which systems are on Home. Their games stay either way.	Quels systèmes sont sur Home. Leurs jeux restent dans tous les cas.
 Full: selections glide. Reduced: only fades. Off: nothing moves.	Complet : les sélections glissent. Réduit : fondus seulement. Désactivé : rien ne bouge.
 Which button confirms, and how the buttons look in the hints.	Quel bouton confirme, et l'apparence des boutons dans les indications.
@@ -4860,20 +4860,20 @@ The update's core or data file is damaged. Nothing was changed.	Un core ou fichi
 How your games stand: Shelf, Easy, Split or Cabinet, with a live preview.	La disposition de tes jeux : Étagère, Simple, Divisé ou Vitrine, avec aperçu en direct.
 First-start setup	Configuration initiale
 Language, Wi-Fi, your games and the look again, step by step. Your games and saves stay.	Langue, Wi-Fi, tes jeux et l'aspect à nouveau, pas à pas. Tes jeux et sauvegardes restent.
-Copy over Wi-Fi from a PC or phone, or use a second SD card. If Windows asks to format the card, click Cancel.	Copie-les par Wi-Fi depuis un ordinateur ou un téléphone, ou utilise une deuxième carte SD. Si Windows propose de formater une carte, appuie sur Annuler.
-Copy over Wi-Fi from a PC or phone. If you plug the card into a PC and Windows asks to format it, click Cancel.	Copie-les par Wi-Fi depuis un ordinateur ou un téléphone. Si tu mets la carte dans un ordinateur et que Windows propose de la formater, appuie sur Annuler.
+Send them over Wi-Fi from a phone or computer, or use a second SD card. If Windows asks to format this card, click Cancel.	Envoie-les par Wi-Fi depuis un téléphone ou un ordinateur, ou utilise une deuxième carte SD. Si Windows propose de formater cette carte, clique sur Annuler.
+Send them over Wi-Fi from a phone or computer. Using the card in a computer? If Windows asks to format it, click Cancel.	Envoie-les par Wi-Fi depuis un téléphone ou un ordinateur. Tu mets la carte dans un ordinateur ? Si Windows propose de la formater, clique sur Annuler.
 Pop the card into a computer and copy games to the Roms folder, one folder per system.	Mets la carte dans ton ordinateur et copie les jeux dans son dossier Roms, un dossier par système.
 Fetches real box art in the background while online. Only the game's title is sent.	Trouve la vraie boîte de chaque jeu, en arrière-plan quand tu es en ligne. Seul le nom du jeu est envoyé.
 Up next: your games, then pick a look.	Ensuite : tes jeux, puis un aspect qui te plaît.
 Up next: time zone, your games, then pick a look.	Ensuite : ton fuseau horaire, tes jeux, puis un aspect qui te plaît.
 Up next: Wi-Fi, your games, then pick a look.	Ensuite : le Wi-Fi, tes jeux, puis un aspect qui te plaît.
-For a child: Kids Mode is set up after your games.	Pour un enfant : le mode enfant se configure après tes jeux.
+Kids Mode is set up right after your games.	Le mode enfant se configure juste après tes jeux.
 Not for a child	Pas pour un enfant
 For a child…	Pour un enfant…
 Aa  On	Aa  Activé
 Aa	Aa
 Your games, lined up in their real boxes.	Ils sont sur ton étagère, dans leurs vraies boîtes.
-Add your games and see them lined up in their real boxes.	Mets tes jeux ici et ils seront sur ton étagère, dans leurs vraies boîtes.
+They'll line up on the shelf in their real boxes.	Ils s'aligneront sur l'étagère, dans leurs vraies boîtes.
 Looking for your games{s}	Recherche de tes jeux{s}
 Found 1 game	1 jeu trouvé
 Found {s} games	{s} jeux trouvés
@@ -5168,9 +5168,9 @@ Invalid Android core package	Paquet de core Android non valide
 Invalid Android core archive	Archive de core Android non valide
 Core checksum does not match	La somme de contrôle du core ne correspond pas
 Core source reference does not match	La référence source du core ne correspond pas
-Missing PSP system files	Fichiers système PSP manquants
-Invalid PSP system file	Fichier système PSP non valide
-PSP system file checksum does not match	La somme de contrôle d'un fichier système PSP ne correspond pas
+Missing system files for this core	Fichiers système manquants pour ce cœur
+Invalid system file for this core	Fichier système non valide pour ce cœur
+System file checksum for this core does not match	La somme de contrôle d'un fichier système de ce cœur ne correspond pas
 The Android update list is invalid. Nothing was installed.	La liste des mises à jour Android n'est pas valide. Rien n'a été installé.
 Cancel download	Annuler le téléchargement
 Optional systems. Wi-Fi only. You can add them later in Extras.	Systèmes facultatifs. Wi-Fi uniquement. Tu pourras les ajouter plus tard dans Extras.
@@ -5280,11 +5280,17 @@ Jungle Green	Vert jungle
 Jet Black	Noir de jais
 Arctic White	Blanc arctique
 Flame Red	Rouge flamme
+Sega Sports Black	Sega Sports noir
+Cobalt Blue	Bleu cobalt
 Fire Orange	Orange feu
 Watermelon Red	Rouge pastèque
 Grape Purple	Violet raisin
 Spice Orange	Orange épice
 Pearl White	Blanc nacré
+Aqua Blue	Bleu lagon
+Cosmo Black	Noir cosmos
+Ceramic White	Blanc céramique
+Satin Silver	Argent satiné
 View	Interface
 Mobile	Mobile
 Handheld	Console portable
@@ -5405,8 +5411,8 @@ Waiting for a network	En attente d'un réseau
 Other browsers need a code; your Tailscale devices skip it. Pauses while gaming.	Les autres navigateurs ont besoin d'un code ; tes propres appareils Tailscale entrent sans. Se met en pause pendant un jeu.
 Every browser needs a code. Pauses while gaming.	Chaque navigateur a besoin d'un code, le tien aussi. En pause pendant qu'un jeu tourne.
 RetroAchievements needs the internet; this handheld has no Wi-Fi.	RetroAchievements demande Internet, et cette console n'a pas de Wi-Fi.
-Or add your own: Settings › Games › Add games.	Ou copie les tiens : Paramètres › Jeux › Ajouter des jeux montre comment.
-Or copy your own into ROMs (one folder per system) via USB or file manager. See Settings › Games › Add games.	Ou copie les tiens dans le dossier ROMs, un dossier par système (par USB ou avec un gestionnaire de fichiers). Paramètres › Jeux › Ajouter des jeux montre les dossiers.
+Or bring your own: Add games shows how.	Ou ajoute les tiens : Ajouter des jeux montre comment.
+Or bring your own from any folder on this device with Add games.	Ou ajoute les tiens depuis n'importe quel dossier de cet appareil avec Ajouter des jeux.
 No Wi-Fi	Pas de Wi-Fi
 No Wi-Fi here: put box art from a scraper on your computer in a covers folder beside the games, named like each game (roms/gba/covers/Game.png).	Pas de Wi-Fi ici : mets les jaquettes d'un scraper sur ton PC dans un dossier covers à côté des jeux, nommées comme chaque jeu (roms/gba/covers/Game.png).
 This handheld has no Wi-Fi, so file sharing can't copy them. Copy them to the folder above the way you add games (Settings › Games › Add games).	Cette console n'a pas de Wi-Fi, le partage de fichiers ne peut donc pas les copier. Copie-les dans le dossier ci-dessus comme tu ajoutes des jeux (Paramètres › Jeux › Ajouter des jeux).
@@ -5584,9 +5590,9 @@ Deleting pictures	Suppression des images
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	Les jeux de ton propre serveur RomM, sur l'étagère. Chacun se télécharge au premier lancement.
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	Impossible de joindre ton serveur RomM. Vérifie le Wi-Fi et que le serveur est allumé.
 That address answers, but not as a RomM server. Check the address.	Cette adresse répond, mais pas comme un serveur RomM. Vérifie l'adresse.
-RomM doesn't accept this Pocket any more. Pair it again in Settings › System › Advanced › RomM.	RomM n'accepte plus ce Pocket. Associe-le à nouveau dans Paramètres › Système › Avancé › RomM.
+RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	RomM n'accepte plus ce Pocket. Associe-le à nouveau dans Paramètres › Jeux › RomM.
 Your RomM account may not do this. Ask the server's owner for access.	Ton compte RomM n'a pas le droit de faire ça. Demande l'accès au propriétaire du serveur.
-RomM doesn't have this game any more. Refresh the list in Settings › System › Advanced › RomM.	RomM n'a plus ce jeu. Actualise la liste dans Paramètres › Système › Avancé › RomM.
+RomM doesn't have this game any more. Refresh the list in Settings › Games › RomM.	RomM n'a plus ce jeu. Actualise la liste dans Paramètres › Jeux › RomM.
 This RomM is older than 5.0 and can't pair by QR code. Choose Pair with a code.	Ce RomM est antérieur à la 5.0 et ne peut pas associer par QR code. Choisis Associer avec un code.
 RomM didn't accept that code. Codes work once and for 5 minutes: make a new one.	RomM n'a pas accepté ce code. Un code marche une fois et pendant 5 minutes : crée-en un nouveau.
 The pairing was declined in RomM.	L'association a été refusée dans RomM.
@@ -5725,7 +5731,7 @@ Badge {n}	Badge {n}
 Agahnim beaten	Agahnim vaincu
 No photos yet. When your save shows a new badge, a boss beaten or a new level, a photo of that moment lands here.	Pas encore de photos. Quand ta sauvegarde montre un nouveau badge, un boss vaincu ou un nouveau niveau, une photo de ce moment arrive ici.
 No photos yet. pocket-ui takes them for games whose save it can read, and this one isn't among them yet.	Pas encore de photos. pocket-ui en prend pour les jeux dont il sait lire la sauvegarde, et celui-ci n'en fait pas encore partie.
-No photos yet. Photos of big moments are off: Settings › Games.	Pas encore de photos. Photos des grands moments est désactivé : Paramètres › Jeux.
+No photos yet. Photos of big moments are off: Settings › Playing.	Pas encore de photos. Photos des grands moments est désactivé : Paramètres › En jeu.
 No photos yet. They come from your saves, and Progress from saves is off: Settings › Look › Cozy extras.	Pas encore de photos. Elles viennent de tes sauvegardes, et Progrès des saves est désactivé : Paramètres › Visuel › Extras cosy.
 New	Nouvelle
 Also in play	Aussi en jeu
@@ -5952,7 +5958,7 @@ Download game ZIP	Télécharger le ZIP du jeu
 {n} album photos	{n} photos d'album
 Showing the newest {n} of {n2}.	Affichage des {n} plus récentes sur {n2}.
 No album photos yet. Big moments from your saves land here automatically.	Pas encore de photos d'album. Les grands moments de tes sauvegardes arrivent ici tout seuls.
-No album photos yet. Photos of big moments is off on the Pocket (Settings › Games › Photos of big moments).	Pas encore de photos d'album. Photos des grands moments est désactivé sur le Pocket (Paramètres › Jeux › Photos des grands moments).
+No album photos yet. Photos of big moments is off on the Pocket (Settings › Playing › Photos of big moments).	Pas encore de photos d'album. Photos des grands moments est désactivé sur le Pocket (Paramètres › En jeu › Photos des grands moments).
 No album photos for this game yet.	Pas encore de photos d'album pour ce jeu.
 No screenshots yet. Press HOME + A during a game to take one.	Pas encore de captures. Appuie sur HOME + A en jeu pour en prendre une.
 No screenshots for this game yet. Press HOME + A during a game to take one.	Pas encore de captures pour ce jeu. Appuie sur HOME + A en jeu pour en prendre une.
@@ -6499,7 +6505,7 @@ Off: your saves stay on this Pocket.	Désactivé : tes sauvegardes restent sur 
 Saves sync with RomM after you play. Switch it off above anytime.	Les sauvegardes se synchronisent avec RomM après la partie. Désactivable ci-dessus à tout moment.
 1 save will go to RomM with the next sync.	1 sauvegarde partira sur RomM à la prochaine synchro.
 {n} saves will go to RomM with the next sync.	{n} sauvegardes partiront sur RomM à la prochaine synchro.
-Can't sync saves · Pair again in Settings › System › Advanced › RomM	Synchro impossible · Associe à nouveau dans Paramètres › Système › Avancé › RomM
+Can't sync saves · Pair again in Settings › Games › RomM	Synchro impossible · Associe à nouveau dans Paramètres › Jeux › RomM
 Couldn't reach RomM · playing this Pocket's save	RomM injoignable · la sauvegarde de ce Pocket est utilisée
 Couldn't reach RomM · {s} goes up with the next sync	RomM injoignable · {s} part à la prochaine synchro
 {s} couldn't sync · your save here stays as it is	{s} non synchronisé · ta sauvegarde ici reste telle quelle
@@ -6650,7 +6656,7 @@ In the Cabinet look, press Up on the top shelf to search.	Avec Vitrine, Haut sur
 Home: Up on the top shelf	Home : Haut sur l'étagère du haut
 Aa  Large	Aa  Grand
 Bigger menus and game info, on every page.	Menus et infos de jeu plus grands, sur chaque page.
-Bigger menus and game info. L2 on every page.	Menus et infos de jeu plus grands. L2 sur chaque page.
+Bigger menus and game info. L2 switches it during setup.	Menus et infos de jeu plus grands. L2 le change pendant la configuration.
 Change it later in {t}.	À changer plus tard dans {t}.
 Preview: {t}	Aperçu : {t}
 Two more choices	Deux autres choix
@@ -6667,7 +6673,7 @@ Game Boy Advance runs lighter	Game Boy Advance plus léger
 Lighter than mGBA, with the same picture and in-game saves.	Plus léger que mGBA, même image et mêmes sauvegardes du jeu.
 Settings › Look › Text size	Paramètres › Visuel › Taille du texte
 Settings › Look › Layout › Cabinet	Paramètres › Visuel › Disposition › Vitrine
-Settings › Games › Emulators › Game Boy Advance	Paramètres › Jeux › Émulateurs › Game Boy Advance
+Settings › Playing › Emulators › Game Boy Advance	Paramètres › En jeu › Émulateurs › Game Boy Advance
 Old computer games start on disk	Les vieux ordis sur disquette
 Disks slide into the drive, ZX Spectrum tapes into the deck.	Disquettes dans le lecteur, cassettes ZX Spectrum au magnéto.
 Settings › Look › Game start animation	Paramètres › Visuel › Animation de lancement
@@ -6679,16 +6685,16 @@ Could not save: is the storage full?	Impossible d'enregistrer : le stockage est-
 Stays in its folder. Storage brings it back	Reste dans son dossier. Stockage le fait revenir
 # --- Settings 0.9: System › Advanced and Quick settings Night light
 Advanced	Avancé
-Overlays, hardware tools and extra options.	Incrustations, outils matériel et options avancées.
-Boot screens, shelf space, RomM and background running.	Écrans de démarrage, espace d'étagère, RomM et arrière-plan.
+Overlays, performance, boot screens and extra tools.	Incrustations, performances, démarrage et outils.
+Console boot screens and background running.	Écrans de démarrage et arrière-plan.
 Off: normal screen colours. Press A or Left/Right for On or Scheduled.	Désactivé : couleurs normales. A ou Gauche/Droite pour Activé ou Programmée.
 On: warmer, low-blue tint in menus and games. Strength: Settings › Screen & sound › Night light.	Activé : teinte chaude avec moins de bleu dans les menus et jeux. Intensité : Paramètres › Écran et son › Lumière nocturne.
 Scheduled: warmer colours each evening. Hours and strength: Settings › Screen & sound › Night light.	Programmée : couleurs plus chaudes chaque soir. Horaires et intensité : Paramètres › Écran et son › Lumière nocturne.
 Full​	Pleine
 On: warmer, low-blue tint in menus and pocket-core games. Strength: Settings › Screen & sound › Night light.	Activé : teinte chaude avec moins de bleu dans les menus et jeux pocket-core. Intensité : Paramètres › Écran et son › Lumière nocturne.
 Couldn't save Night light.	Impossible d'enregistrer Lumière nocturne.
-Boot screens, shelf space and RomM.	Écrans de démarrage, espace d'étagère et RomM.
-Screen colour, controllers, boot screens, shelf space and RomM.	Couleur de l'écran, manettes, écrans de démarrage, espace d'étagère et RomM.
+Console boot screens.	Écrans de démarrage de console.
+Screen colour, boot screens and zoom in the pause menu.	Couleur d'écran, démarrage et zoom en pause.
 Sleep is off for testing.	Veille désactivée pour les tests.
 Your year on pocket-ui	Ton année sur pocket-ui
 Your year in review, card by card, in Curator.	Ton année en cartes, une par une, dans Curator.
@@ -6759,7 +6765,7 @@ Last restart {s}: {t} on {s2} (version {s3}). Share this code when you report a 
 pocket-ui stopped unexpectedly	pocket-ui s'est arrêté de façon inattendue
 the device shut down unexpectedly	l'appareil s'est éteint de façon inattendue
 a game stopped unexpectedly	un jeu s'est arrêté de façon inattendue
-Previewing. Confirm to keep, or restore.	Aperçu. Confirme pour appliquer ou restaure.
+Just a preview. Keep it, or switch back.	Juste un aperçu. Garde-la ou reviens à la précédente.
 Your 4 buttons	Tes 4 boutons
 Everything you need to play and get around.	Tout ce qu'il faut pour jouer et naviguer.
 Open, pick, or start a game.	Ouvrir, choisir ou lancer un jeu.
@@ -7013,3 +7019,236 @@ A bright matte LCD micro-texture with a fine pixel grid that keeps full brightne
 Bright Trinitron CRT look with adaptive scanlines, fine RGB grille and crisp glow.	Rendu CRT Trinitron lumineux avec scanlines adaptatives, fine grille RVB et lueur nette.
 Bright flat CRT with adaptive scanlines, fine RGB aperture grille and subtle phosphor glow.	CRT plat lumineux avec scanlines adaptatives, fine grille d'ouverture RVB et subtile lueur de phosphore.
 A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertical RGB aperture grille and a subtle horizontal phosphor glow, mixed in linear light. It looks like a studio CRT monitor, not like the console's own pixels.	Rendu CRT Sony Trinitron plat avec lignes de balayage adaptées à la luminosité, une fine grille verticale d'ouverture RVB et une subtile lueur horizontale de phosphore, mélangés en lumière linéaire. On dirait un moniteur CRT de studio, pas les pixels de la console.
+PC Engine CD needs a BIOS. Put syscard3.pce in a selected folder, then run Game check.	PC Engine CD a besoin d'un BIOS. Mets syscard3.pce dans un dossier sélectionné, puis lance la Vérification des jeux.
+PC Engine CD needs a BIOS: put syscard3.pce in ROMs/bios.	PC Engine CD a besoin d'un BIOS : mets syscard3.pce dans ROMs/bios.
+PC Engine CD needs a BIOS: put syscard3.pce in a folder named bios beside your games.	PC Engine CD a besoin d'un BIOS : mets syscard3.pce dans un dossier nommé bios à côté de tes jeux.
+Famicom Disk System needs a BIOS. Put disksys.rom in a selected folder, then run Game check.	Famicom Disk System a besoin d'un BIOS. Mets disksys.rom dans un dossier sélectionné, puis lance la Vérification des jeux.
+Famicom Disk System needs a BIOS: put disksys.rom in ROMs/bios.	Famicom Disk System a besoin d'un BIOS : mets disksys.rom dans ROMs/bios.
+Famicom Disk System needs a BIOS: put disksys.rom in a folder named bios beside your games.	Famicom Disk System a besoin d'un BIOS : mets disksys.rom dans un dossier nommé bios à côté de tes jeux.
+Play on	Jouer sur
+Top screen	Écran du haut
+Which display plays this game on a dual-screen handheld.	Sur quel écran ce jeu s'affiche sur une console portable à double écran.
+Which display plays this console's games on a dual-screen handheld.	Sur quel écran les jeux de cette console s'affichent sur une portable à double écran.
+Which display this game plays on (dual-screen handhelds).\nTop screen: the upper display (default).\nLower screen: plays on the lower display. Applies on next launch.	Écran utilisé pour ce jeu (consoles portables à double écran).\nÉcran du haut : l'écran supérieur (par défaut).\nÉcran du bas : joue sur l'écran inférieur. S'applique au prochain lancement.
+Plays on the upper display. Takes effect the next time the game starts.	Joue sur l'écran supérieur. Prend effet au prochain lancement du jeu.
+Plays on the lower display. Takes effect the next time the game starts.	Joue sur l'écran inférieur. Prend effet au prochain lancement du jeu.
+
+# --- Per-game achievements browser & dual-screen trophy panel
+Below the shelf: the game's console and cartridge, its achievements, or off. DS games use both screens.	Sous l'étagère : la console et la cartouche du jeu, ses succès ou éteint. Les jeux DS utilisent les deux écrans.
+{n} more · Offline, showing cached list	{n} autres · Hors ligne, liste en cache
+{n} more achievements · Open game card to browse all	{n} autres succès · Ouvrir la fiche pour tout voir
+Open game card to browse all achievements	Ouvrir la fiche du jeu pour voir tous les succès
+1 pt	1 pt
+{n} pts	{n} pts
+{n} of 1 achievement · {m}% · {k} of {n2} pts	{n} sur 1 succès · {m} % · {k} sur {n2} pts
+{n} of {m} achievements · {k}% · {n2} of {m2} pts	{n} sur {m} succès · {k} % · {n2} sur {m2} pts
+Mastered · {n} of {m} achievements	Maîtrisé · {n} sur {m} succès
+Browse this game's achievements	Parcourir les succès de ce jeu
+Sign in under Settings to track achievements	Connecte-toi dans Paramètres pour suivre tes succès
+Filter	Filtre
+Locked	Verrouillé
+Offline, showing cached list	Hors ligne, affichage de la liste en cache
+Mastered (Hardcore)	Maîtrisé (Hardcore)
+Mastered	Maîtrisé
+Sign in under Settings › Playing › RetroAchievements to browse and unlock achievements for your games.	Connecte-toi dans Paramètres › En jeu › RetroAchievements pour parcourir et débloquer les succès de tes jeux.
+Loading achievements…	Chargement des succès…
+Fetching this game's achievement list from RetroAchievements.	Récupération de la liste des succès depuis RetroAchievements.
+No achievements for this game	Aucun succès pour ce jeu
+RetroAchievements has no achievement set for this version of the game.	RetroAchievements ne propose aucun ensemble de succès pour cette version du jeu.
+Couldn't reach RetroAchievements and no cached list is saved yet. Connect to Wi-Fi and press Y to refresh.	Impossible de joindre RetroAchievements et aucune liste n'est en cache. Connecte-toi au Wi-Fi et appuie sur Y pour actualiser.
+Every achievement of this game is unlocked.	Tous les succès de ce jeu sont débloqués.
+No unlocked achievements yet.	Aucun succès débloqué pour le moment.
+No achievements for this game.	Aucun succès pour ce jeu.
+Next to unlock	Prochains à débloquer
+Unlocked achievements	Succès débloqués
+OLED Black	Noir OLED
+True black for OLED screens, with warm ivory ink.	Noir pur pour écrans OLED, avec texte ivoire chaleureux.
+Multi-disc games	Jeux multidisques
+Organize multi-disc games	Organiser les jeux multidisques
+Group loose multi-disc games into .m3u playlists so each shows once on the shelf.	Regroupe les jeux multidisques en listes .m3u pour qu'ils n'apparaissent qu'une fois sur l'étagère.
+Looking for multi-disc games{s}	Recherche de jeux multidisques{s}
+Creating .m3u playlists{s}	Création des listes .m3u{s}
+Could not scan ROM folders	Impossible d'analyser les dossiers de ROMs
+{n} could not be written.	{n} n'ont pas pu être créées.
+Multi-disc games organized	Jeux multidisques organisés
+Folders are read-only	Dossiers en lecture seule
+Allow All files access in Android settings so pocket-ui can create .m3u playlists next to your discs.	Autorise l'accès à tous les fichiers dans les paramètres Android pour que pocket-ui puisse créer des listes .m3u à côté de tes disques.
+All multi-disc games are organized	Tous les jeux multidisques sont organisés
+No loose multi-disc sets were found. Games with an existing .m3u playlist are already grouped.	Aucun jeu multidisque non regroupé trouvé. Les jeux disposant déjà d'une liste .m3u sont déjà regroupés.
+Create .m3u	Créer .m3u
+Your disc files stay where they are. Read-only folders were skipped.	Tes fichiers de disques restent en place. Les dossiers en lecture seule ont été ignorés.
+Your disc files stay where they are. Existing .m3u playlists are untouched.	Tes fichiers de disques restent en place. Les listes .m3u existantes ne sont pas modifiées.
+Not every disc of this set is here.	Il manque des disques de ce jeu.
+A disc of this set is missing a track file.	Il manque un fichier de piste à un disque de ce jeu.
+A file name of this set can't go into a playlist.	Un nom de fichier de ce jeu ne peut pas aller dans une liste.
+More than one disc has its own saves, so the discs stay apart.	Plusieurs disques ont leurs propres sauvegardes, ils restent donc séparés.
+A later disc has its own saves, so the discs stay apart.	Un disque suivant a ses propres sauvegardes, ils restent donc séparés.
+Another game or its saves already use this name.	Un autre jeu ou ses sauvegardes utilisent déjà ce nom.
+This folder holds other games too, so its discs stay apart.	Ce dossier contient aussi d'autres jeux, ses disques restent donc séparés.
+Some sets were left as they are	Certains jeux restent tels quels
+1 more set was left as it is.	1 autre jeu reste tel quel.
+{n} more sets were left as they are.	{n} autres jeux restent tels quels.
+This is a PC Engine CD game. It starts from a folder named pcenginecd.	C'est un jeu PC Engine CD. Il démarre depuis un dossier nommé pcenginecd.
+Move it with its tracks into a pcenginecd folder, then run Game check again.	Déplace-le avec ses pistes dans un dossier pcenginecd, puis relance la Vérification des jeux.
+Found 1 multi-disc game in 1 system.	1 jeu multidisque trouvé dans 1 système.
+Found {n} multi-disc games in 1 system.	{n} jeux multidisques trouvés dans 1 système.
+Found {n} multi-disc games across {m} systems.	{n} jeux multidisques trouvés dans {m} systèmes.
+No playlists were created.	Aucune liste n'a été créée.
+Created 1 playlist in 1 system. Refreshing your shelf.	1 liste créée dans 1 système. Actualisation de l'étagère.
+Created {n} playlists in 1 system. Refreshing your shelf.	{n} listes créées dans 1 système. Actualisation de l'étagère.
+Created {n} playlists across {m} systems. Refreshing your shelf.	{n} listes créées dans {m} systèmes. Actualisation de l'étagère.
+{s} · {n} discs	{s} · {n} disques
+Basic White	Blanc basique
+Couldn't save the screen choice.	Impossible d'enregistrer le choix d'écran.
+Desk charge mode	Mode charge de bureau
+While charging idle on the shelf, shows a dark desk clock with battery and your last game.	Pendant la charge, affiche une horloge tamisée, le niveau de batterie et ton dernier jeu quand l'étagère est au repos.
+BATTERY · {s}%	BATTERIE · {s} %
+BATTERY	BATTERIE
+USB-C · Full	USB-C · Pleine
+USB-C · Charging	USB-C · En charge
+READY TO CONTINUE	PRÊT À CONTINUER
+FULL · 100%	PLEINE · 100 %
+CHARGING · {s}%	EN CHARGE · {s} %
+CHARGING	EN CHARGE
+DESK MODE	MODE BUREAU
+Press any button to return	Appuie sur un bouton pour revenir
+Starting Bluetooth	Démarrage du Bluetooth
+Waiting for the Bluetooth adapter to get ready. This can take a few seconds after reboot.	En attente que l'adaptateur Bluetooth soit prêt. Cela peut prendre quelques secondes après un redémarrage.
+Select + Start	Select + Start
+Opens the pause menu in games and Quick settings on Home. Select + Start works on controllers without a Home button.	Ouvre le menu pause en jeu et Paramètres rapides sur l'accueil. Select + Start fonctionne sur les manettes sans bouton Home.
+Waiting for Bluetooth adapter	En attente de l'adaptateur Bluetooth
+The Bluetooth chip is still starting up. This can take a few minutes after reboot on some handhelds. This screen updates by itself when it is ready.	La puce Bluetooth est encore en cours de démarrage. Cela peut prendre quelques minutes après un redémarrage sur certaines consoles. Cet écran se met à jour automatiquement dès qu'elle est prête.
+Bluetooth is not ready	Le Bluetooth n'est pas prêt
+It did not get ready within 3 minutes. Select Search for devices to try again, or switch Bluetooth off and on.	Il n'est pas prêt après 3 minutes. Choisis Rechercher des appareils pour réessayer, ou éteins puis rallume le Bluetooth.
+{s} is not shown: {s2} MB, covers can be up to 1 MB.	{s} n'est pas affichée : {s2} Mo, une jaquette peut faire jusqu'à 1 Mo.
+Save it under 1 MB, as JPEG for example.	Enregistre-la sous 1 Mo, en JPEG par exemple.
+{s} is not shown: {n} x {n2} pixels ({s2} MP), this device reads up to {s3} MP.	{s} n'est pas affichée : {n} x {n2} pixels ({s2} MP), cet appareil lit jusqu'à {s3} MP.
+Resize it to {n} x {n2} pixels or smaller.	Réduis-la à {n} x {n2} pixels ou moins.
+{s} is not shown: it can't be read.	{s} n'est pas affichée : impossible de la lire.
+Save it again as PNG or JPEG.	Enregistre-la à nouveau en PNG ou JPEG.
+Screen layout is on {s}: tap to swap the screens, hold to show the next layout.	Disposition écrans est sur {s} : appuie pour échanger les écrans, maintiens pour la disposition suivante.
+Screen layout has no button: {s} shows the next layout.	Disposition écrans n'a pas de bouton : {s} affiche la disposition suivante.
+Screen layout has no button.	Disposition écrans n'a pas de bouton.
+Give a button Screen layout to swap the screens with a tap.	Donne Disposition écrans à un bouton pour échanger les écrans d'un appui.
+It shows the next Nintendo DS layout.	Il affiche la disposition Nintendo DS suivante.
+Couldn't reach RetroAchievements. Check this device's internet connection in Android's settings. Unlocks are kept and sent at the next online start.	Impossible de joindre RetroAchievements. Vérifie la connexion internet de cet appareil dans les paramètres d'Android. Les succès sont gardés et envoyés au prochain lancement connecté.
+Couldn't reach RetroAchievements. Check Wi-Fi under Settings › Connections › Wi-Fi. Unlocks are kept and sent at the next online start.	Impossible de joindre RetroAchievements. Vérifie le Wi-Fi dans Paramètres › Connexions › Wi-Fi. Les succès sont gardés et envoyés au prochain lancement connecté.
+Can't reach RetroAchievements	RetroAchievements injoignable
+RetroAchievements didn't accept your sign-in any more. Sign in again under Settings › Playing › RetroAchievements.	RetroAchievements n'accepte plus ta connexion. Reconnecte-toi dans Paramètres › En jeu › RetroAchievements.
+Can't read the game	Jeu illisible
+pocket-ui couldn't read this game's file to identify it. Check that the file is complete, then start the game again.	pocket-ui n'a pas pu lire le fichier de ce jeu pour l'identifier. Vérifie que le fichier est complet, puis relance le jeu.
+Can't identify this disc	Disque non identifiable
+Connect this device to the internet in Android's settings first, then sign in.	Connecte d'abord cet appareil à internet dans les paramètres d'Android, puis ouvre ta session.
+Disc {n} didn't go in, disc {m} is still in. A tries again.	Le disque {n} n'est pas entré, le disque {m} est toujours dedans. A réessaie.
+Disc {n} didn't go in. A tries again.	Le disque {n} n'est pas entré. A réessaie.
+This game's saved way can't play here in this version. Choose another one under Runs on.	La façon enregistrée pour ce jeu ne marche pas ici dans cette version. Choisis-en une autre dans Tourne sur.
+pocket-ui's own player can't play this system in this version. Press Left to choose {s} or the default, then Save changes.	Le lecteur de pocket-ui ne peut pas jouer à ce système dans cette version. Appuie sur Gauche pour choisir {s} ou le réglage par défaut, puis Enregistrer.
+pocket-ui's own player can't play this system in this version, and no emulator app on this device plays it. Install one, then choose it here.	Le lecteur de pocket-ui ne peut pas jouer à ce système dans cette version, et aucune app d'émulation de cet appareil n'y joue. Installe-en une, puis choisis-la ici.
+Your game on the table below	Ton jeu sur la table du bas
+The lower screen shows the selected game on a table with its console and box. It plays on the upper screen.	L'écran du bas montre le jeu choisi sur une table avec sa console et sa boîte. On joue sur l'écran du haut.
+Achievements on the game card	Succès sur la fiche du jeu
+Press X on a game and choose Achievements to browse its whole list, also before you play.	Appuie sur X sur un jeu et choisis Succès pour voir toute sa liste, même avant de jouer.
+Game card (X) › Achievements	Fiche du jeu (X) › Succès
+Shows the selected game's achievements.	Affiche les succès du jeu sélectionné.
+Blow into mic	Souffler dans le micro
+Hold to blow into the DS microphone.	Maintenez le bouton pour souffler dans le micro de la DS.
+Files saved: {n}	Fichiers enregistrés : {n}
+Save here	Sauver ici
+Load · {n}	Charger · {n}
+Overwrite	Écraser
+Load slot {n}?	Charger le slot {n} ?
+Saved {t}. Replaces your current progress.	Sauvé {t}. Remplace ta progression actuelle.
+Replaces your current progress.	Remplace ta progression actuelle.
+Replaces the save in slot {n}.	Remplace la sauvegarde du slot {n}.
+Slots changed. Check again.	Les slots ont changé. Vérifie à nouveau.
+Screens swapped	Écrans inversés
+Swap top and bottom displays.	Inverse l'écran du haut et celui du bas.
+Swap top and bottom displays. Also tap {s} in play.	Inverse l'écran du haut et celui du bas. Tu peux aussi appuyer sur {s} en jeu.
+Swap top and bottom displays. Also press {s} in play.	Inverse l'écran du haut et celui du bas. Tu peux aussi presser {s} en jeu.
+Screen layout is on {s}: tap to swap the two displays, or use Swap screens in the pause menu.	Disposition écrans est sur {s} : appuie pour inverser les deux écrans, ou passe par Inverser les écrans dans le menu pause.
+Screen layout has no button. Use Swap screens in the pause menu, or assign Screen layout to a button.	Disposition écrans n'a aucun bouton. Passe par Inverser les écrans dans le menu pause ou attribue Disposition écrans à un bouton.
+Press {s} to swap the two displays, or use Swap screens in the pause menu.	Appuie sur {s} pour inverser les deux écrans, ou passe par Inverser les écrans dans le menu pause.
+Use Swap screens in the pause menu to swap the two displays.	Passe par Inverser les écrans dans le menu pause pour inverser les deux écrans.
+Tap to swap the two displays.	Appuie pour inverser les deux écrans.
+Press to swap the two displays.	Presse pour inverser les deux écrans.
+{s} is off while screens are split.	{s} est désactivé tant que les écrans sont séparés.
+Open Settings. Press X there for Shortcuts.	Ouvre les Paramètres. Appuie sur X pour les Raccourcis.
+Fast-forward (R2) and hold to rewind (L2) in a game.	Avance rapide (R2) et maintiens pour rembobiner (L2) en jeu.
+Fast-forward (R2) and hold to rewind (L2) in the built-in player.	Avance rapide (R2) et maintiens pour rembobiner (L2) dans le lecteur intégré.
+Game card and details.	Fiche et détails du jeu.
+Stays in its folder. Hidden games brings it back	Reste dans son dossier. Jeux masqués le fait revenir
+Hidden: {s}. Settings › Games › Hidden games brings it back.	Masqué : {s}. Paramètres › Jeux › Jeux masqués le ramène.
+Hidden. Settings › Games › Hidden games brings it back.	Masqué. Paramètres › Jeux › Jeux masqués le rétablit.
+Hold BACK + L2	Maintiens BACK + L2
+Rewind is off. Switch it on under Options › Speed & rumble.	Rembobiner est désactivé. Active-le dans Options › Vitesse et vibration.
+Hardcore: save states and rewind are off.	Hardcore : sauvegardes rapides et rembobinage désactivés.
+Game options	Options du jeu
+Artwork & match	Images et fiche
+Look up artwork again	Rechercher les images
+ROM patch	Patch ROM
+Reset game options	Réinitialiser les options du jeu
+Game options · {s}	Options du jeu · {s}
+Firefly	Luciole
+Cherry wood and a cabin by the lake.	Du merisier et un chalet au bord du lac.
+Try the lakeside cabin in one of 11 themes shared by Retro and Barlow.	Découvre la cabane du lac, un des 11 thèmes de Retro et Barlow.
+Turn it on in Cozy extras to see a clock while charging.	Active ce mode dans Extras cosy pour voir l’heure pendant la charge.
+See 60 redrawn consoles and new PC-98 artwork.	Découvre 60 consoles redessinées et la nouvelle illustration du PC-98.
+See 60 redrawn consoles on your shelf.	Découvre 60 consoles redessinées sur ton étagère.
+On the game card, press START to pick an emulator or Y to set your status.	Sur la fiche, START permet de choisir l’émulateur et Y de changer le statut.
+Group all discs into one game under Help & tools.	Regroupe les disques en un seul jeu dans Aide et outils.
+Hold L3 to blow into the Nintendo DS microphone.	Maintiens L3 pour souffler dans le micro de la Nintendo DS.
+Keep Web companion open to see upload progress and speed in MB/s.	Garde le Compagnon web ouvert pour suivre l’envoi et sa vitesse en Mo/s.
+Play 32X, PC Engine CD and Famicom Disk System games in the app.	Joue à la 32X, au PC Engine CD et au Famicom Disk System dans l’appli.
+Check the slot number before you confirm a load or overwrite.	Vérifie le numéro de l’emplacement avant de charger ou d’écraser une sauvegarde.
+Game details	Détails du jeu
+3D Box	Boîte 3D
+Play & options	Jeu et options
+Manual & media	Manuel et médias
+Remove from Favourites	Retirer des favoris
+Companion	Compagnon
+Cat	Chat
+Jack Russell	Jack Russell
+Maltese	Bichon maltais
+Choose a pet for the Firefly shelves and the desk.	Choisis un animal pour les étagères de Luciole et le bureau.
+Turn on Decorations to see your pet.	Active les décorations pour voir ton animal.
+RomM's save channel is in Hardcore mode	Le canal de sauvegarde RomM est en mode Hardcore
+RomM's current save snapshot has no battery save	L'instantané RomM actuel ne contient pas de sauvegarde interne
+RomM's current save snapshot has an invalid save id	L'instantané RomM actuel a un identifiant de sauvegarde invalide
+RomM's current save file is missing on the server	Le fichier de sauvegarde actuel est absent sur le serveur RomM
+RomM's current save is empty	La sauvegarde RomM actuelle est vide
+RomM's current save uses a format this Pocket can't install directly	La sauvegarde RomM actuelle utilise un format que ce Pocket ne peut pas installer directement
+No pet on your shelves or the desk. Your other decorations stay.	Pas d'animal sur tes étagères ni sur le bureau. Tes autres décorations restent.
+Room companion	Compagnon de la pièce
+a pet on your shelves and desk	un animal sur tes étagères et ton bureau
+Pick a pet for your Firefly shelves and desk, or none at all.	Choisis un animal pour les étagères de Luciole et le bureau, ou aucun.
+Firefly theme	Thème Luciole
+a lakeside cabin theme	un thème de cabane au bord du lac
+Cherry wood shelves by a lake full of fireflies, in Retro and Barlow.	Des étagères en merisier au bord d'un lac plein de lucioles, en Retro et Barlow.
+Keep current	Garder l'actuel
+a calm clock while charging	une horloge calme pendant la charge
+A calm bedside clock while your handheld charges.	Une horloge de chevet calme pendant que ta console charge.
+Game Details & 3D Box	Détails du jeu et boîte 3D
+Press X for five clean cards, or SELECT or tap the box to spin it in 3D.	X ouvre cinq fiches, SELECT ou un appui fait tourner la boîte en 3D.
+Game card (X)	Fiche du jeu (X)
+60 pixel-art consoles & 9 new colours	60 consoles pixel art et 9 coloris
+Unified pixel-art consoles, polished launch animations and nine new colour variants.	Consoles pixel art unifiées, animations soignées et neuf coloris.
+RomM 5.5.2 save sync	Synchro des sauvegardes RomM 5.5.2
+Native save channels and conflict-safe snapshots under Saves.	Canaux de sauvegarde et instantanés sans conflit dans Sauvegardes.
+Game card › Saves › Sync saves	Fiche du jeu › Sauvegardes › Synchroniser les sauvegardes
+Dual-screen console table	Table de consoles à deux écrans
+Every console and handheld now uses its animated rig on the lower screen.	Chaque console et portable s'anime maintenant sur l'écran du bas.
+Browse a game's full achievement list under Info, even before playing.	Tous les succès d'un jeu dans Info, même avant d'y jouer.
+Game card (X) › Info › Achievements	Fiche du jeu (X) › Info › Succès
+Organize multi-disc games & DS mic	Organiser les jeux multidisques et micro DS
+Group multi-disc games under Help & tools, and hold L3 to blow into the DS mic.	Regroupe les disques dans Aide et outils, L3 pour souffler au DS.
+No pet. Your plants, lamps and candles stay.	Pas d'animal. Tes plantes, lampes et bougies restent.
+A tabby cat naps on your Firefly shelves and desk.	Un chat tigré fait la sieste sur tes étagères Luciole et ton bureau.
+A Jack Russell naps on your Firefly shelves and desk.	Un Jack Russell fait la sieste sur tes étagères Luciole et ton bureau.
+A Maltese naps on your Firefly shelves and desk.	Un bichon maltais fait la sieste sur tes étagères Luciole et ton bureau.
+Your theme stays as it is.	Ton thème reste comme il est.
+Cherry wood shelves by a lake full of fireflies.	Des étagères en merisier au bord d'un lac plein de lucioles.
+Your shelf stays as it is while charging.	Ton étagère reste comme elle est pendant la charge.
+Settings › Look › Cozy extras › Companion	Paramètres › Visuel › Extras cosy › Compagnon
+Settings › Look › Cozy extras › Desk charge mode	Paramètres › Visuel › Extras cosy › Mode charge de bureau
+Settings › Help & tools › Organize multi-disc games	Paramètres › Aide et outils › Organiser les jeux multidisques
+Settings › Screen & sound › Lower screen	Paramètres › Écran et son › Écran du bas

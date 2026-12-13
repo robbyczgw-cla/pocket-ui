@@ -15,6 +15,7 @@ int main(void) {{
     struct {{ unsigned wanted; int on; unsigned raster; unsigned want; const char* what; }} c[] = {{
         {{2, 1, 4, 2, "Vulkan raster at 2x"}},
         {{3, 1, 6, 3, "Vulkan raster at 3x"}},
+        {{4, 1, 8, 4, "Vulkan raster at 4x"}},
         {{2, 1, 2, 1, "OpenGL ES raster: draws at 1x, so 1x"}},
         {{3, 1, 4, 1, "a raster at another factor than asked: 1x"}},
         {{2, 0, 2, 1, "no GPU raster: the CPU at 1x"}},

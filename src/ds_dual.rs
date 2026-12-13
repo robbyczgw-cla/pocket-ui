@@ -69,33 +69,187 @@ impl Split {
     }
 }
 
-/// Whether our player splits a game of `system` running on `core` across two displays: Nintendo DS cores, and GBA DS
-/// (`gba_ds`) on Game Boy Advance.
+/// Systems whose dual screens can split across two displays on a dual-screen handheld (DS and 3DS, with touch screen).
+pub fn is_dual_system(system: &str) -> bool {
+    matches!(system, "nds" | "3ds")
+}
+
+/// Whether our player splits a game of `system` running on `core` across two displays: Nintendo DS cores, Nintendo 3DS
+/// (Azahar), and GBA DS (`gba_ds`) on Game Boy Advance.
 pub fn supports(system: &str, core: &str) -> bool {
-    system == "nds" || (system == "gba" && core == crate::armgba::GBA_DS_CORE)
+    is_dual_system(system) || (system == "gba" && core == crate::armgba::GBA_DS_CORE)
 }
 
-/// The frame is a DS core's two screens stacked with no gap: exactly 2:3 (256x384, or a multiple when the core renders
-/// larger). A frame of another shape (side by side, one screen, a gap) is not split.
-pub fn stacked(frame: (u32, u32)) -> bool {
-    let (w, h) = frame;
-    w > 0 && h > 0 && h % 2 == 0 && w as u64 * 3 == h as u64 * 2
-}
-
-/// Whether `frame` is `core_id`'s two screens stacked with no gap:
-/// - `gba_ds`: two 3:2 halves stacked (480x640, or a multiple -> exact 3:4); a plain 240x160 or 480x320 single-screen
-///   GBA frame is not split.
-/// - Nintendo DS cores (`dsperate`, `melondsds`): two 4:3 halves stacked (256x384, or a multiple -> exact 2:3).
-pub fn stacked_for(core_id: &str, frame: (u32, u32)) -> bool {
-    let (w, h) = frame;
-    if core_id == crate::armgba::GBA_DS_CORE {
-        w > 0 && h > 0 && h % 2 == 0 && w as u64 * 4 == h as u64 * 3
-    } else {
-        stacked(frame)
+/// Whether the pause menu should offer the `Swap screens` pad action for (`system`, `core_id`) right now:
+/// only when the core supports dual-screen split, the second display is actively split (`split_active`), and (once
+/// a frame size is known) the frame is actually stacked for that core (so `gba_ds` on a single-screen 240x160 GBA
+/// frame and regular GBA cores `mgba`/`armgba` never show Swap screens).
+pub fn split_swap_available(system: &str, core_id: &str, split_active: bool, frame: Option<(u32, u32)>) -> bool {
+    if !supports(system, core_id) || !split_active {
+        return false;
+    }
+    match frame {
+        Some(size) => stacked_for(core_id, size),
+        None => is_dual_system(system),
     }
 }
 
-/// One DS screen's pixels in a stacked frame.
+/// Physical buttons currently mapped to RetroPad `target_id` (for honest 3DS `L3` swap hints).
+fn mapped_buttons(mapping: &crate::controls::Mapping, target_id: u8, label: impl Fn(u8) -> &'static str) -> Vec<&'static str> {
+    mapping
+        .target
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| **t == Some(target_id))
+        .map(|(i, _)| label(i as u8))
+        .collect()
+}
+
+/// Honest help line for swapping screens while a dual-screen split is active (`nds`, `3ds`, or `gba` with `gba_ds`).
+/// Never promises a hold-for-next-layout action or R3 while split (R3 is stripped by [`SplitButtons`]).
+pub fn split_swap_help(system: &str, mapping: &crate::controls::Mapping, label: impl Fn(u8) -> &'static str) -> String {
+    match system {
+        "nds" => crate::ds_pad::layout_help_for(mapping, label, true),
+        "3ds" => {
+            let l3 = mapped_buttons(mapping, 14, label);
+            if l3.is_empty() {
+                "Use Swap screens in the pause menu to swap the two displays.".into()
+            } else {
+                format!("Press {} to swap the two displays, or use Swap screens in the pause menu.", l3.join(" + "))
+            }
+        }
+        "gba" => "Use Swap screens in the pause menu to swap the two displays.".into(),
+        _ => String::new(),
+    }
+}
+
+/// Short note under the pause preview window while `Swap screens` is selected in the pause menu.
+pub fn split_swap_pause_note(system: &str, mapping: &crate::controls::Mapping, label: impl Fn(u8) -> &'static str) -> String {
+    match system {
+        "nds" => {
+            let bound = mapped_buttons(mapping, crate::ds_pad::LAYOUT, label);
+            if bound.is_empty() {
+                "Swap top and bottom displays.".into()
+            } else {
+                format!("Swap top and bottom displays. Also tap {} in play.", bound.join(" + "))
+            }
+        }
+        "3ds" => {
+            let bound = mapped_buttons(mapping, 14, label);
+            if bound.is_empty() {
+                "Swap top and bottom displays.".into()
+            } else {
+                format!("Swap top and bottom displays. Also press {} in play.", bound.join(" + "))
+            }
+        }
+        _ => "Swap top and bottom displays.".into(),
+    }
+}
+
+/// Normalised UV crop rectangle inside a stacked frame (`u`: left→right 0..1, `v`: top→bottom 0..1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UvRect {
+    pub u0: f32,
+    pub u1: f32,
+    pub v0: f32,
+    pub v1: f32,
+}
+
+/// Stacked frame geometry of a dual-screen handheld core:
+/// - `Nds`: 2:3 stacked frame (`256x384 * scale`), both halves full width (4:3).
+/// - `N3ds`: 5:6 stacked frame (`400x480 * scale`, Azahar `citra_layout_option = "default"`),
+///   top screen `400x240` (5:3, `u ∈ [0.0, 1.0]`), bottom screen `320x240` (4:3, horizontally
+///   centred at `u ∈ [0.1, 0.9]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DualProfile {
+    Nds,
+    N3ds,
+}
+
+impl DualProfile {
+    /// Dual-screen profile for a system id (`"nds"` or `"3ds"`), if any.
+    pub fn for_system(system: &str) -> Option<DualProfile> {
+        match system {
+            "nds" => Some(DualProfile::Nds),
+            "3ds" => Some(DualProfile::N3ds),
+            _ => None,
+        }
+    }
+
+    /// UV sub-rectangle of `half` inside the core's stacked frame.
+    pub const fn uv(self, half: Half) -> UvRect {
+        match (self, half) {
+            (DualProfile::Nds, Half::Top) => UvRect { u0: 0.0, u1: 1.0, v0: 0.0, v1: 0.5 },
+            (DualProfile::Nds, Half::Bottom) => UvRect { u0: 0.0, u1: 1.0, v0: 0.5, v1: 1.0 },
+            (DualProfile::N3ds, Half::Top) => UvRect { u0: 0.0, u1: 1.0, v0: 0.0, v1: 0.5 },
+            (DualProfile::N3ds, Half::Bottom) => UvRect { u0: 0.1, u1: 0.9, v0: 0.5, v1: 1.0 },
+        }
+    }
+
+    /// Native touch-screen dimensions in console pixels.
+    pub const fn touch_screen(self) -> (u32, u32) {
+        match self {
+            DualProfile::Nds => DS_SCREEN,
+            DualProfile::N3ds => N3DS_BOTTOM_SCREEN,
+        }
+    }
+}
+
+/// Detects the dual-screen stacked frame profile:
+/// - 2:3 (`256x384 * scale`) for Nintendo DS,
+/// - 5:6 (`400x480 * scale`) for Nintendo 3DS.
+/// Any other shape (side by side, single screen, gap) is not split (`None`).
+pub fn profile(frame: (u32, u32)) -> Option<DualProfile> {
+    let (w, h) = frame;
+    if w == 0 || h == 0 || h % 2 != 0 {
+        return None;
+    }
+    if w as u64 * 3 == h as u64 * 2 {
+        Some(DualProfile::Nds)
+    } else if w as u64 * 6 == h as u64 * 5 {
+        Some(DualProfile::N3ds)
+    } else {
+        None
+    }
+}
+
+/// Detects the dual-screen stacked frame profile for `core_id`:
+/// - `gba_ds`: two 3:2 halves stacked (480x640, or a multiple -> exact 3:4, equal-width halves); a plain 240x160 or
+///   480x320 single-screen GBA frame is not split.
+/// - Other cores: 2:3 (`256x384 * scale`, `DualProfile::Nds`) or 5:6 (`400x480 * scale`, `DualProfile::N3ds`).
+pub fn profile_for(core_id: &str, frame: (u32, u32)) -> Option<DualProfile> {
+    let (w, h) = frame;
+    if w == 0 || h == 0 || h % 2 != 0 {
+        return None;
+    }
+    if core_id == crate::armgba::GBA_DS_CORE {
+        (w as u64 * 4 == h as u64 * 3).then_some(DualProfile::Nds)
+    } else {
+        profile(frame)
+    }
+}
+
+/// The frame is the core's two screens stacked with no gap (2:3 for DS, 5:6 for 3DS).
+/// A frame of another shape (side by side, one screen, a gap) is not split.
+pub fn stacked(frame: (u32, u32)) -> bool {
+    profile(frame).is_some()
+}
+
+/// Whether `frame` is `core_id`'s two screens stacked with no gap (`profile_for`).
+pub fn stacked_for(core_id: &str, frame: (u32, u32)) -> bool {
+    profile_for(core_id, frame).is_some()
+}
+
+/// One screen's active pixels in a stacked frame: full width for DS, GBA DS, and the 3DS top screen
+/// (`400x240`, 5:3), and horizontally cropped (`80%` width, `320x240`, 4:3) for the 3DS bottom screen.
+pub fn screen_size(frame: (u32, u32), half: Half) -> (u32, u32) {
+    match (profile(frame), half) {
+        (Some(DualProfile::N3ds), Half::Bottom) => (frame.0 * 4 / 5, frame.1 / 2),
+        _ => (frame.0, frame.1 / 2),
+    }
+}
+
+/// One DS screen's pixels in a stacked frame (for equal-width top/bottom halves).
 pub fn half_size(frame: (u32, u32)) -> (u32, u32) {
     (frame.0, frame.1 / 2)
 }
@@ -115,7 +269,7 @@ pub fn main_screen_geometry(
 ) -> ((u32, u32), f64, Option<Half>) {
     match crop.filter(|_| stacked_for(core_id, frame)) {
         Some(half) => {
-            let (hw, hh) = half_size(frame);
+            let (hw, hh) = screen_size(frame, half);
             ((hw, hh), hw as f64 / hh.max(1) as f64, Some(half))
         }
         None => (frame, av_aspect, None),
@@ -135,19 +289,57 @@ pub fn fit(surface: (i32, i32), screen: (u32, u32)) -> Rect {
     Rect::new((sw - w) / 2, (sh - h) / 2, w, h)
 }
 
-/// Where to draw the whole stacked frame (GL, y up) so that `half` of it lands exactly on `rect` (GL, y up): the frame
-/// is twice as tall as the rectangle and reaches past it on the other half's side. The scissor is `rect` itself.
-pub fn stacked_viewport(rect: Rect, half: Half) -> Rect {
+/// Where to draw the whole stacked frame (GL, y up) so that `half` of `profile` lands exactly on `rect` (GL, y up):
+/// for DS (and the 3DS upper screen) the frame is twice as tall and equal width; for the 3DS lower screen (`u ∈ [0.1, 0.9]`),
+/// the viewport also expands horizontally (`1.25×` width, shifted left by `0.1 × viewport_w`) so the black pillarboxes fall
+/// outside the scissor (`rect`), leaving a pure 4:3 picture locked to the game's pixels.
+pub fn stacked_viewport_for(profile: DualProfile, rect: Rect, half: Half) -> Rect {
+    let uv = profile.uv(half);
+    let vw = (rect.w as f64 / f64::from(uv.u1 - uv.u0)).round() as i32;
+    let vx = rect.x - (vw as f64 * f64::from(uv.u0)).round() as i32;
     match half {
         // The upper half on the rectangle: the lower half hangs below it.
-        Half::Top => Rect::new(rect.x, rect.y - rect.h, rect.w, rect.h * 2),
+        Half::Top => Rect::new(vx, rect.y - rect.h, vw, rect.h * 2),
         // The lower half on the rectangle: the upper half stands above it.
-        Half::Bottom => Rect::new(rect.x, rect.y, rect.w, rect.h * 2),
+        Half::Bottom => Rect::new(vx, rect.y, vw, rect.h * 2),
     }
+}
+
+/// Where to draw a stacked 2:3 DS frame (GL, y up) so that `half` of it lands exactly on `rect` (GL, y up).
+pub fn stacked_viewport(rect: Rect, half: Half) -> Rect {
+    stacked_viewport_for(DualProfile::Nds, rect, half)
 }
 
 /// The DS's screen, as both cores count its touch positions.
 pub const DS_SCREEN: (u32, u32) = (256, 192);
+/// The Nintendo 3DS top screen's native resolution (5:3).
+pub const N3DS_TOP_SCREEN: (u32, u32) = (400, 240);
+/// The Nintendo 3DS bottom touch screen's native resolution (4:3).
+pub const N3DS_BOTTOM_SCREEN: (u32, u32) = (320, 240);
+
+/// Like [`pointer`], for any [`DualProfile`] (DS `x ∈ [0..1], y ∈ [0.5..1]`; 3DS `x ∈ [0.1..0.9], y ∈ [0.5..1]`).
+pub fn pointer_for(profile: DualProfile, half: Half, rect: Rect, at: (f32, f32), held: bool) -> Option<(i16, i16)> {
+    if half == Half::Top || rect.w <= 0 || rect.h <= 0 {
+        return None;
+    }
+    let fx = (at.0 - rect.x as f32) / rect.w as f32;
+    let fy = (at.1 - rect.y as f32) / rect.h as f32;
+    let inside = (0.0..1.0).contains(&fx) && (0.0..1.0).contains(&fy);
+    if !inside && !held {
+        return None;
+    }
+    let (sw, sh) = profile.touch_screen();
+    let (sw, sh) = (sw as f32, sh as f32);
+    // The console pixel under the finger, then its centre.
+    let tx = ((fx * sw).floor().clamp(0.0, sw - 1.0) + 0.5) / sw;
+    let ty = ((fy * sh).floor().clamp(0.0, sh - 1.0) + 0.5) / sh;
+    // Remap onto the lower screen's active UV region inside the stacked frame.
+    let uv = profile.uv(Half::Bottom);
+    let frame_x = uv.u0 + (uv.u1 - uv.u0) * tx;
+    let frame_y = uv.v0 + (uv.v1 - uv.v0) * ty;
+    let to_range = |f: f32| (f * 65534.0 - 32767.0).round().clamp(-32767.0, 32767.0) as i16;
+    Some((to_range(frame_x), to_range(frame_y)))
+}
 
 /// A finger at `at` (the surface's pixels) on a display that shows `half` in `rect` (the same pixels): where the core's
 /// pointer goes, -32767..32767 across the stacked frame (`libretro::Core::set_pointer`). None: no stylus.
@@ -158,23 +350,7 @@ pub const DS_SCREEN: (u32, u32) = (256, 192);
 /// - A finger that comes down on the black around the picture is None. One that is already the stylus (`held`) and
 ///   slides off the picture stays on its nearest edge: the stylus neither jumps nor lifts.
 pub fn pointer(half: Half, rect: Rect, at: (f32, f32), held: bool) -> Option<(i16, i16)> {
-    if half == Half::Top || rect.w <= 0 || rect.h <= 0 {
-        return None;
-    }
-    let fx = (at.0 - rect.x as f32) / rect.w as f32;
-    let fy = (at.1 - rect.y as f32) / rect.h as f32;
-    let inside = (0.0..1.0).contains(&fx) && (0.0..1.0).contains(&fy);
-    if !inside && !held {
-        return None;
-    }
-    let (sw, sh) = (DS_SCREEN.0 as f32, DS_SCREEN.1 as f32);
-    // The DS pixel under the finger, then its centre.
-    let px = (fx * sw).floor().clamp(0.0, sw - 1.0) + 0.5;
-    let py = (fy * sh).floor().clamp(0.0, sh - 1.0) + 0.5;
-    // In the stacked frame the lower screen is the second half.
-    let (frame_x, frame_y) = (px / sw, (py + sh) / (2.0 * sh));
-    let to_range = |f: f32| (f * 65534.0 - 32767.0).round().clamp(-32767.0, 32767.0) as i16;
-    Some((to_range(frame_x), to_range(frame_y)))
+    pointer_for(DualProfile::Nds, half, rect, at, held)
 }
 
 /// The halves a frame of a split DS game shows: the display wish (`split`, the second display Java found) only while the
@@ -214,24 +390,89 @@ pub mod phase {
 ///   that comes after its surface went); the main display's stylus is left alone.
 /// - A finger coming down on the DS's lower screen takes the stylus when nothing holds it; it moves it while it holds
 ///   it, along the picture's nearest edge when it slides off; its UP lifts it.
-pub fn lower_touch(holder: Option<i32>, id: i32, at: (f32, f32), phase: i32, paused: bool, shown: Option<(Half, Rect)>) -> (Option<i32>, Option<Option<(i16, i16)>>) {
+pub fn lower_touch_for(
+    profile: DualProfile,
+    holder: Option<i32>,
+    id: i32,
+    at: (f32, f32),
+    phase: i32,
+    paused: bool,
+    shown: Option<(Half, Rect)>,
+) -> (Option<i32>, Option<Option<(i16, i16)>>) {
     let ours = holder.is_some_and(|f| f & LOWER_FINGER != 0);
     let Some((half, rect)) = shown.filter(|_| phase != phase::CANCEL && !paused) else {
         return if ours { (None, Some(None)) } else { (holder, None) };
     };
     let finger = id | LOWER_FINGER;
-    let holder = if phase == phase::DOWN && holder.is_none() && pointer(half, rect, at, false).is_some() { Some(finger) } else { holder };
+    let holder = if phase == phase::DOWN && holder.is_none() && pointer_for(profile, half, rect, at, false).is_some() { Some(finger) } else { holder };
     if holder != Some(finger) {
         return (holder, None);
     }
     if phase == phase::UP {
         return (None, Some(None));
     }
-    (holder, Some(pointer(half, rect, at, true)))
+    (holder, Some(pointer_for(profile, half, rect, at, true)))
 }
 
-/// The options a dual-screen core gets while the split is on: its two screens one above the other, no gap, no other
-/// layout to cycle to. Empty for any other core.
+pub fn lower_touch(holder: Option<i32>, id: i32, at: (f32, f32), phase: i32, paused: bool, shown: Option<(Half, Rect)>) -> (Option<i32>, Option<Option<(i16, i16)>>) {
+    lower_touch_for(DualProfile::Nds, holder, id, at, phase, paused, shown)
+}
+
+/// RetroPad button bitmasks intercepted during an active dual-screen split.
+pub const BUTTON_L3: u16 = 1 << 14;
+pub const BUTTON_R3: u16 = 1 << 15;
+
+/// Filters RetroPad buttons while a dual-screen split is active so the core never flips or cycles
+/// its own internal layout out from under the frontend's crop and touch mapping:
+/// - `DualProfile::Nds`: masks `R3` (held layout cycle in melonDS DS / DSperate).
+/// - `DualProfile::N3ds` (Azahar): masks `L3` (Azahar's internal screen-swap button) so the core's
+///   stacked `Top`/`Bottom` layout and `[0.1..0.9]` bottom crop stay synchronized, and converts a
+///   fresh `L3` press into a frontend screen swap (`swap_screens()`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SplitButtons {
+    l3_held: bool,
+    l3_blocked: bool,
+}
+
+impl SplitButtons {
+    /// Marks a currently held `L3` as blocked until released (e.g. while HOME shortcuts are held).
+    pub fn suppress(&mut self, buttons: u16) {
+        let l3 = buttons & BUTTON_L3 != 0;
+        self.l3_held = l3;
+        if l3 {
+            self.l3_blocked = true;
+        }
+    }
+
+    /// Returns `(buttons_for_core, swap_displays)` for `profile` and current `split` state.
+    pub fn apply(&mut self, profile: DualProfile, split: bool, buttons: u16) -> (u16, bool) {
+        let l3 = buttons & BUTTON_L3 != 0;
+        if !l3 {
+            self.l3_blocked = false;
+        }
+        if !split {
+            self.l3_held = l3;
+            return (buttons, false);
+        }
+        match profile {
+            DualProfile::Nds => {
+                self.l3_held = l3;
+                // Held, the layout button would cycle the core to the next layout: none while split.
+                (buttons & !BUTTON_R3, false)
+            }
+            DualProfile::N3ds => {
+                let swap = l3 && !self.l3_held && !self.l3_blocked;
+                self.l3_held = l3;
+                // Never pass L3 to Azahar during split: Azahar swaps its own internal top/bottom
+                // screens on L3, breaking the frontend's [0.1..0.9] bottom crop and touch mapping.
+                (buttons & !BUTTON_L3, swap)
+            }
+        }
+    }
+}
+
+/// The options a dual-screen core (DS, 3DS or GBA DS) gets while the split is on: its two screens one above the other,
+/// no gap, no other layout to cycle to. Empty for any other core.
 pub fn forced(core_id: &str) -> &'static [(&'static str, &'static str)] {
     match core_id {
         "dsperate" => &[("dsperate_screen_layout", "top-bottom")],
@@ -243,6 +484,10 @@ pub fn forced(core_id: &str) -> &'static [(&'static str, &'static str)] {
         crate::armgba::GBA_DS_CORE => &[
             ("gbads_screens", "game_top"),
             ("gbads_views", "disabled"),
+        ],
+        "azahar" => &[
+            ("citra_layout_option", "default"),
+            ("citra_swap_screen", "Top"),
         ],
         _ => &[],
     }
@@ -310,11 +555,13 @@ impl Override {
     }
 }
 
-/// Settings → Screen & sound → Lower screen as the game's start hands it (`android_handheld::launch_settings`): the
-/// built-in lower panel is on unless switched off, an external display off unless switched on (`second_display::wanted`).
+/// Which second displays a DS, 3DS or GBA DS game may split onto, from the settings the game's start hands over
+/// (`android_handheld::launch_settings`): a built-in panel always, an external display (Retroid's add-on) only once
+/// Settings → Screen & sound → Lower screen is switched on for it (`second_display::wanted`). Lower screen Off on a
+/// built-in panel hides the console deck below the shelf only; the game's own second screen stays.
 pub fn lower_screen_settings(settings: &serde_json::Value) -> (bool, bool) {
     let flag = |k: &str| settings.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
-    (!flag("second_screen_off"), flag("second_screen_external"))
+    (true, flag("second_screen_external"))
 }
 
 /// The display the DS's other screen goes on, and whether it is below the main one: a second panel the handheld has
@@ -351,22 +598,36 @@ pub fn second_display_for(
 }
 
 /// One half of a stacked frame as its own picture (the paused menu's background on one display); None for a frame
-/// that isn't stacked.
+/// that isn't stacked. For a 3DS lower half (`5:6`), crops out the left and right pillarboxes (`x ∈ [0.1, 0.9]`).
 pub fn half_image(image: &crate::image::Image, half: Half) -> Option<crate::image::Image> {
     half_image_for("", image, half)
 }
 
-/// [`half_image`] using `core_id`'s stacked frame shape (`stacked_for`).
+/// [`half_image`] using `core_id`'s stacked frame shape (`profile_for`).
 pub fn half_image_for(core_id: &str, image: &crate::image::Image, half: Half) -> Option<crate::image::Image> {
-    if !stacked_for(core_id, (image.w, image.h)) || image.px.len() < (image.w * image.h) as usize {
+    let kind = profile_for(core_id, (image.w, image.h))?;
+    if image.px.len() < (image.w * image.h) as usize {
         return None;
     }
-    let (w, h) = half_size((image.w, image.h));
-    let start = match half {
+    let (w, h) = screen_size((image.w, image.h), half);
+    let y0 = match half {
         Half::Top => 0,
-        Half::Bottom => (w * h) as usize,
+        Half::Bottom => image.h / 2,
     };
-    Some(crate::image::Image { w, h, px: image.px[start..start + (w * h) as usize].to_vec() })
+    let x0 = match (kind, half) {
+        (DualProfile::N3ds, Half::Bottom) => image.w / 10,
+        _ => 0,
+    };
+    if x0 == 0 && w == image.w {
+        let start = (y0 * image.w) as usize;
+        return Some(crate::image::Image { w, h, px: image.px[start..start + (w * h) as usize].to_vec() });
+    }
+    let mut px = Vec::with_capacity((w * h) as usize);
+    for y in y0..y0 + h {
+        let row = (y * image.w + x0) as usize;
+        px.extend_from_slice(&image.px[row..row + w as usize]);
+    }
+    Some(crate::image::Image { w, h, px })
 }
 
 #[cfg(test)]
@@ -662,7 +923,7 @@ mod tests {
     }
 
     #[test]
-    fn a_ds_game_splits_onto_a_built_in_lower_panel_unless_lower_screen_is_off() {
+    fn a_ds_game_splits_onto_a_built_in_lower_panel_also_with_the_deck_switched_off() {
         let on = lower_screen_settings(&serde_json::json!({}));
         assert_eq!(on, (true, false), "unset: the built-in panel on, an external one off");
         // Retroid Pocket Duo: 1920x1080 above, 1280x960 below (offered for presentations).
@@ -671,9 +932,10 @@ mod tests {
         // AYN Thor, even where Android hides the panel's type.
         let thor = table(&[(0, "Built-in Screen", 1920, 1080, 0, -1), (2, "Second Screen", 1240, 1080, 8, -1)]);
         assert_eq!(second_display(&thor, &device("AYN", "Thor"), on.0, on.1), Some((2, true)));
-        // Settings → Screen & sound → Lower screen off: one screen.
+        // Settings → Screen & sound → Lower screen Off hides the console deck only: the DS game keeps both screens.
         let off = lower_screen_settings(&serde_json::json!({"second_screen_off": true}));
-        assert_eq!(second_display(&duo, &device("Retroid", "Retroid Pocket Duo"), off.0, off.1), None);
+        assert_eq!(second_display(&duo, &device("Retroid", "Retroid Pocket Duo"), off.0, off.1), Some((4, true)));
+        assert_eq!(second_display(&thor, &device("AYN", "Thor"), off.0, off.1), Some((2, true)));
         // One display (the Mini V2 on its own): one screen.
         let one = table(&[(0, "Built-in Screen", 1240, 1080, 0, 1)]);
         assert_eq!(second_display(&one, &device("Retroid", "Retroid Pocket Mini V2"), on.0, on.1), None);
@@ -810,5 +1072,263 @@ mod tests {
         let (sz, aspect, crop) = main_screen_geometry("gba_ds", (240, 160), 1.5, Some(Half::Top));
         assert_eq!((sz, crop), ((240, 160), None));
         assert!((aspect - 1.5).abs() < 1e-6);
+    }
+
+    /// Mirrors Azahar's `libretro_window.cpp` stacked `400x480 * scale` touch conversion:
+    /// libretro pointer `-32767..32767` maps onto the whole `400x480` frame, where the bottom
+    /// touch screen (`320x240`) sits horizontally centred at `x ∈ [40, 360), y ∈ [240, 480)`.
+    fn azahar_touch(p: (i16, i16), scale: u32) -> Option<(i32, i32)> {
+        let (fw, fh) = (400.0 * scale as f32, 480.0 * scale as f32);
+        let x = (p.0 as f32 + 32767.0) / 65534.0 * fw;
+        let y = (p.1 as f32 + 32767.0) / 65534.0 * fh;
+        let bx = x / scale as f32 - 40.0;
+        let by = y / scale as f32 - 240.0;
+        ((0.0..320.0).contains(&bx) && (0.0..240.0).contains(&by)).then_some((bx.floor() as i32, by.floor() as i32))
+    }
+
+    #[test]
+    fn n3ds_stacked_frame_splits_5_to_3_top_and_cropped_4_to_3_bottom_without_pillarboxes() {
+        assert!(is_dual_system("nds") && is_dual_system("3ds"));
+        assert!(!is_dual_system("gba") && !is_dual_system("gamecube") && !is_dual_system("wii"));
+
+        // 5:6 stacked 3DS frames at 1x..4x render scale are recognised as N3ds; non-stacked shapes are not.
+        for scale in [1u32, 2, 3, 4] {
+            let frame = (400 * scale, 480 * scale);
+            assert_eq!(profile(frame), Some(DualProfile::N3ds), "{scale}x");
+            assert!(stacked(frame), "{scale}x");
+            assert_eq!(screen_size(frame, Half::Top), (400 * scale, 240 * scale));
+            assert_eq!(screen_size(frame, Half::Bottom), (320 * scale, 240 * scale));
+        }
+        assert_eq!(profile((720, 240)), None, "3DS side-by-side is not split");
+        assert_eq!(profile((400, 240)), None, "3DS single top screen is not split");
+        assert_eq!(profile((320, 240)), None, "3DS single bottom screen is not split");
+
+        // Exact UV rects for Azahar's stacked 5:6 output.
+        assert_eq!(DualProfile::N3ds.uv(Half::Top), UvRect { u0: 0.0, u1: 1.0, v0: 0.0, v1: 0.5 });
+        assert_eq!(DualProfile::N3ds.uv(Half::Bottom), UvRect { u0: 0.1, u1: 0.9, v0: 0.5, v1: 1.0 });
+
+        // Retroid Pocket Duo normal: top 1920x1080 shows 5:3 (1800x1080), bottom 1280x960 is 100% filled (4:3).
+        let top_rect = fit(TOP_DISPLAY, screen_size((400, 480), Half::Top)).gl(TOP_DISPLAY.1);
+        assert_eq!(top_rect, Rect::new(60, 0, 1800, 1080));
+        let top_vp = stacked_viewport_for(DualProfile::N3ds, top_rect, Half::Top);
+        assert_eq!(top_vp, Rect::new(60, -1080, 1800, 2160));
+        assert_eq!((top_vp.y + top_vp.h / 2, top_vp.y + top_vp.h), (top_rect.y, top_rect.y + top_rect.h));
+
+        let bot_rect = fit((1280, 960), screen_size((400, 480), Half::Bottom)).gl(960);
+        assert_eq!(bot_rect, Rect::new(0, 0, 1280, 960), "3DS bottom fills Duo's 4:3 OLED edge to edge");
+        let bot_vp = stacked_viewport_for(DualProfile::N3ds, bot_rect, Half::Bottom);
+        assert_eq!(bot_vp, Rect::new(-160, 0, 1600, 1920), "left/right 10% pillarboxes clipped outside scissor");
+        // Verify exact UV mapping at the scissor's left and right edges: u = 0.1 and u = 0.9.
+        let u_left = (bot_rect.x - bot_vp.x) as f64 / bot_vp.w as f64;
+        let u_right = (bot_rect.x + bot_rect.w - bot_vp.x) as f64 / bot_vp.w as f64;
+        assert!((u_left - 0.1).abs() < 1e-6 && (u_right - 0.9).abs() < 1e-6, "u=[{u_left}, {u_right}]");
+
+        // Swapped on Duo: main 1920x1080 shows 4:3 bottom screen (1440x1080), lower 1280x960 shows 5:3 top (1280x768).
+        let swap_main = fit(TOP_DISPLAY, screen_size((400, 480), Half::Bottom)).gl(TOP_DISPLAY.1);
+        assert_eq!(swap_main, Rect::new(240, 0, 1440, 1080));
+        let swap_main_vp = stacked_viewport_for(DualProfile::N3ds, swap_main, Half::Bottom);
+        assert_eq!(swap_main_vp, Rect::new(60, 0, 1800, 2160));
+        let u_left = (swap_main.x - swap_main_vp.x) as f64 / swap_main_vp.w as f64;
+        let u_right = (swap_main.x + swap_main.w - swap_main_vp.x) as f64 / swap_main_vp.w as f64;
+        assert!((u_left - 0.1).abs() < 1e-6 && (u_right - 0.9).abs() < 1e-6, "swapped u=[{u_left}, {u_right}]");
+
+        let swap_low = fit((1280, 960), screen_size((400, 480), Half::Top));
+        assert_eq!(swap_low, Rect::new(0, 96, 1280, 768));
+
+        // Paused-menu CPU crop strips the black pillarboxes from the 3DS bottom half.
+        let mut px = vec![0x111111u32; 400 * 240];
+        for _y in 0..240 {
+            px.extend(std::iter::repeat_n(0x000000u32, 40));
+            px.extend(std::iter::repeat_n(0x336699u32, 320));
+            px.extend(std::iter::repeat_n(0x000000u32, 40));
+        }
+        let img = crate::image::Image { w: 400, h: 480, px };
+        let top_img = half_image(&img, Half::Top).unwrap();
+        let bot_img = half_image(&img, Half::Bottom).unwrap();
+        assert_eq!((top_img.w, top_img.h), (400, 240));
+        assert!(top_img.px.iter().all(|&p| p == 0x111111));
+        assert_eq!((bot_img.w, bot_img.h), (320, 240));
+        assert!(bot_img.px.iter().all(|&p| p == 0x336699), "no pillarbox pixels leak into cropped 3DS bottom image");
+    }
+
+    #[test]
+    fn n3ds_touch_remaps_onto_x_01_to_09_and_y_05_to_10_normal_and_swapped() {
+        // Normal on Duo lower display (1280x960), Thor lower display (1240x1080), and swapped on Duo main display (1920x1080).
+        let surfaces = [
+            ((1280, 960), fit((1280, 960), N3DS_BOTTOM_SCREEN)),
+            ((1240, 1080), fit((1240, 1080), N3DS_BOTTOM_SCREEN)),
+            (TOP_DISPLAY, fit(TOP_DISPLAY, N3DS_BOTTOM_SCREEN)),
+        ];
+        for (surface, rect) in surfaces {
+            let at = |tx: f32, ty: f32| (rect.x as f32 + tx * rect.w as f32, rect.y as f32 + ty * rect.h as f32);
+            let cases = [
+                ((0.0, 0.0), (0, 0)),
+                ((0.5, 0.5), (160, 120)),
+                ((0.9999, 0.0), (319, 0)),
+                ((0.0, 0.9999), (0, 239)),
+                ((0.9999, 0.9999), (319, 239)),
+                ((0.25, 0.75), (80, 180)),
+            ];
+            for ((tx, ty), want) in cases {
+                let p = pointer_for(DualProfile::N3ds, Half::Bottom, rect, at(tx, ty), false)
+                    .unwrap_or_else(|| panic!("{surface:?} {tx},{ty}: no stylus"));
+                // Verify exact normalized core range: x_core ∈ [0.1, 0.9], y_core ∈ [0.5, 1.0].
+                let x_core = (p.0 as f32 + 32767.0) / 65534.0;
+                let y_core = (p.1 as f32 + 32767.0) / 65534.0;
+                assert!((0.1..=0.9).contains(&x_core), "x_core={x_core} outside [0.1, 0.9] for {tx},{ty}");
+                assert!((0.5..=1.0).contains(&y_core), "y_core={y_core} outside [0.5, 1.0] for {tx},{ty}");
+                for scale in [1u32, 2, 3, 4] {
+                    assert_eq!(azahar_touch(p, scale), Some(want), "Azahar {scale}x {surface:?} at {tx},{ty}: {p:?}");
+                }
+            }
+            // Top screen never takes stylus, whether normal or swapped.
+            assert_eq!(pointer_for(DualProfile::N3ds, Half::Top, rect, at(0.5, 0.5), false), None);
+            assert_eq!(pointer_for(DualProfile::N3ds, Half::Top, rect, at(0.5, 0.5), true), None);
+        }
+
+        // Every single 320x240 bottom-screen pixel on Duo (4 physical pixels per 3DS pixel) reaches its exact pixel.
+        let duo_bot = fit((1280, 960), N3DS_BOTTOM_SCREEN);
+        for y in 0..240 {
+            for x in 0..320 {
+                let p = pointer_for(DualProfile::N3ds, Half::Bottom, duo_bot, (x as f32 * 4.0 + 2.0, y as f32 * 4.0 + 2.0), false).unwrap();
+                assert_eq!(azahar_touch(p, 2), Some((x, y)), "pixel ({x}, {y})");
+            }
+        }
+
+        // Swapped lower display shows Half::Top -> lower_touch_for rejects taps; normal lower shows Half::Bottom -> maps via 3DS profile.
+        let (h, ev) = lower_touch_for(DualProfile::N3ds, None, 0, (640.0, 480.0), phase::DOWN, false, Some((Half::Bottom, duo_bot)));
+        assert_eq!(h, Some(LOWER_FINGER));
+        assert_eq!(azahar_touch(ev.unwrap().unwrap(), 1), Some((160, 120)));
+        assert_eq!(
+            lower_touch_for(DualProfile::N3ds, None, 0, (640.0, 480.0), phase::DOWN, false, Some((Half::Top, fit((1280, 960), N3DS_TOP_SCREEN)))),
+            (None, None),
+            "swapped lower display showing 3DS top screen takes no stylus"
+        );
+    }
+
+    #[test]
+    fn azahar_split_forces_default_stacked_layout_and_restores_saved_layout_when_display_goes() {
+        let mut now: BTreeMap<String, String> = [
+            ("citra_layout_option".to_string(), "side_by_side".to_string()),
+            ("citra_swap_screen".to_string(), "Bottom".to_string()),
+        ].into();
+        let saved = now.clone();
+        let mut o = Override::default();
+        let set = o.step("azahar", true, |k| now.get(k).cloned(), |k| saved.get(k).cloned());
+        for (k, v) in &set {
+            now.insert(k.clone(), v.clone());
+        }
+        assert_eq!(now["citra_layout_option"], "default");
+        assert_eq!(now["citra_swap_screen"], "Top");
+        let restore = o.step("azahar", false, |k| now.get(k).cloned(), |k| saved.get(k).cloned());
+        for (k, v) in &restore {
+            now.insert(k.clone(), v.clone());
+        }
+        assert_eq!(now, saved);
+
+        let mut opts = vec![("citra_layout_option", "side_by_side"), ("citra_resolution_factor", "2")];
+        place("azahar", &mut opts);
+        assert!(opts.contains(&("citra_layout_option", "default")));
+        assert!(opts.contains(&("citra_swap_screen", "Top")));
+        assert!(opts.contains(&("citra_resolution_factor", "2")));
+    }
+
+    #[test]
+    fn azahar_split_intercepts_l3_and_swaps_displays_without_leaking_to_core() {
+        let mut sb = SplitButtons::default();
+        let a_and_l3 = (1 << 8) | BUTTON_L3;
+        // Rising edge of L3 in active 3DS split: L3 is stripped from Azahar, A stays intact, frontend swaps once.
+        assert_eq!(sb.apply(DualProfile::N3ds, true, a_and_l3), (1 << 8, true));
+        // Held L3 on subsequent frames: still stripped, no repeated swap.
+        assert_eq!(sb.apply(DualProfile::N3ds, true, a_and_l3), (1 << 8, false));
+        // Release, then fresh press swaps back once while still never reaching Azahar.
+        assert_eq!(sb.apply(DualProfile::N3ds, true, 0), (0, false));
+        assert_eq!(sb.apply(DualProfile::N3ds, true, BUTTON_L3), (0, true));
+
+        // Suppressed L3 (e.g. HOME shortcut held) neither triggers a spurious swap nor leaks to Azahar.
+        sb.suppress(BUTTON_L3);
+        assert_eq!(sb.apply(DualProfile::N3ds, true, BUTTON_L3), (0, false));
+        assert_eq!(sb.apply(DualProfile::N3ds, true, 0), (0, false));
+        assert_eq!(sb.apply(DualProfile::N3ds, true, BUTTON_L3), (0, true));
+
+        // Single-screen 3DS (split off): L3 reaches Azahar normally and triggers no frontend split swap.
+        assert_eq!(sb.apply(DualProfile::N3ds, false, a_and_l3), (a_and_l3, false));
+
+        // Active NDS split: masks R3 (layout cycle) and leaves L3 alone.
+        assert_eq!(sb.apply(DualProfile::Nds, true, BUTTON_R3 | BUTTON_L3 | (1 << 8)), (BUTTON_L3 | (1 << 8), false));
+        assert_eq!(DualProfile::for_system("3ds"), Some(DualProfile::N3ds));
+        assert_eq!(DualProfile::for_system("nds"), Some(DualProfile::Nds));
+        assert_eq!(DualProfile::for_system("gba"), None);
+    }
+
+    #[test]
+    fn split_swap_availability_distinguishes_nds_3ds_gba_ds_and_regular_gba() {
+        // NDS: available while split on any supported core, off when single-screen.
+        assert!(split_swap_available("nds", "melondsds", true, Some((256, 384))));
+        assert!(split_swap_available("nds", "dsperate", true, Some((256, 384))));
+        assert!(split_swap_available("nds", "dsperate", true, None));
+        assert!(!split_swap_available("nds", "dsperate", false, Some((256, 384))));
+
+        // 3DS: available while split on Azahar, off when single-screen.
+        assert!(split_swap_available("3ds", "azahar", true, Some((400, 480))));
+        assert!(split_swap_available("3ds", "azahar", true, None));
+        assert!(!split_swap_available("3ds", "azahar", false, Some((400, 480))));
+
+        // GBA DS: available only when split AND a stacked 3:4 frame is actually live (not before first frame or on 240x160 single-screen).
+        assert!(split_swap_available("gba", "gba_ds", true, Some((480, 640))));
+        assert!(split_swap_available("gba", "gba_ds", true, Some((240, 320))));
+        assert!(!split_swap_available("gba", "gba_ds", true, None), "GBA DS waits for a stacked frame before claiming split swap");
+        assert!(!split_swap_available("gba", "gba_ds", true, Some((240, 160))), "single-screen GBA DS game does not split");
+        assert!(!split_swap_available("gba", "gba_ds", false, Some((480, 640))));
+
+        // Regular GBA cores: NEVER offer split swap.
+        for core in ["mgba", "armgba", ""] {
+            assert!(!split_swap_available("gba", core, true, Some((240, 160))), "regular GBA {core}");
+            assert!(!split_swap_available("gba", core, true, Some((480, 640))), "regular GBA {core}");
+            assert!(!split_swap_available("gba", core, true, None), "regular GBA {core}");
+        }
+        assert!(!split_swap_available("snes", "bsnes", true, None));
+    }
+
+    #[test]
+    fn split_swap_help_and_pause_notes_are_honest_for_nds_3ds_and_gba_ds() {
+        let label = crate::controls::physical_label;
+
+        // NDS with Screen layout mapped (R2): tap swaps, pause menu Swap screens named, zero hold/R3 promise.
+        let nds_mapped = crate::controls::Mapping::defaults_on("nds", false);
+        let help = split_swap_help("nds", &nds_mapped, label);
+        assert!(help.contains("R2") && help.contains("Swap screens"), "{help}");
+        assert!(!help.to_lowercase().contains("hold") && !help.contains("R3") && !help.contains("next layout"), "{help}");
+        let note = split_swap_pause_note("nds", &nds_mapped, label);
+        assert!(note.contains("R2") && !note.to_lowercase().contains("hold") && !note.contains("R3"), "{note}");
+
+        // NDS without Screen layout mapped (stick pad): honest pause-menu instruction, zero R3/hold promise.
+        let nds_unmapped = crate::controls::Mapping::defaults_on("nds", true);
+        let help = split_swap_help("nds", &nds_unmapped, label);
+        assert!(help.contains("Swap screens"), "{help}");
+        assert!(!help.to_lowercase().contains("hold") && !help.contains("R3") && !help.contains("next layout"), "{help}");
+        let note = split_swap_pause_note("nds", &nds_unmapped, label);
+        assert_eq!(note, "Swap top and bottom displays.");
+
+        // 3DS with L3 mapped (default) and with L3 unmapped.
+        let n3ds = crate::controls::Mapping::defaults("3ds");
+        let help = split_swap_help("3ds", &n3ds, label);
+        assert!(help.contains("L3") && help.contains("Swap screens"), "{help}");
+        assert!(!help.to_lowercase().contains("hold") && !help.contains("R3"), "{help}");
+        let note = split_swap_pause_note("3ds", &n3ds, label);
+        assert!(note.contains("L3") && !note.to_lowercase().contains("hold") && !note.contains("R3"), "{note}");
+
+        let mut n3ds_unmapped = n3ds;
+        n3ds_unmapped.assign(14, None);
+        let help = split_swap_help("3ds", &n3ds_unmapped, label);
+        assert!(help.contains("Swap screens") && !help.contains("L3") && !help.contains("R3"), "{help}");
+        assert_eq!(split_swap_pause_note("3ds", &n3ds_unmapped, label), "Swap top and bottom displays.");
+
+        // GBA DS vs non-dual systems.
+        let gba = crate::controls::Mapping::defaults("gba");
+        let help = split_swap_help("gba", &gba, label);
+        assert!(help.contains("Swap screens") && !help.contains("R3") && !help.to_lowercase().contains("hold"), "{help}");
+        assert_eq!(split_swap_pause_note("gba", &gba, label), "Swap top and bottom displays.");
+        assert_eq!(split_swap_help("snes", &crate::controls::Mapping::defaults("snes"), label), "");
     }
 }

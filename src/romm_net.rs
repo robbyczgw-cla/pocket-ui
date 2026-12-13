@@ -42,6 +42,14 @@ pub trait Net: Send + Sync {
         let _ = (url, token, field, name, file);
         Answer::none()
     }
+    /// Sends a `multipart/form-data` POST with text `fields` (`(name, value)`) plus the file at `file` as form field
+    /// `field` named `name`: how RomM 5.5+ takes a native snapshot push (`POST /api/snapshots`).
+    fn upload_with_fields(&self, url: &str, token: &str, fields: &[(&str, &str)], field: &str, name: &str, file: &Path) -> Answer {
+        if fields.is_empty() {
+            return self.upload(url, token, field, name, file);
+        }
+        Answer::none()
+    }
 }
 
 /// A file name as it goes into a form: what a header and curl's form syntax can carry (no quotes, `;`, `\\` or line
@@ -53,13 +61,26 @@ pub fn form_name(name: &str) -> String {
 
 /// The multipart body of one file in the form field `field`: (the `Content-Type` value, the body).
 pub fn multipart(field: &str, name: &str, bytes: &[u8]) -> (String, Vec<u8>) {
-    // The boundary must not occur in the bytes: a fixed word plus the bytes' own MD5 can't (the MD5 would have to
-    // contain itself), and the check below makes sure.
+    multipart_with_fields(&[], field, name, bytes)
+}
+
+/// The multipart body of text `fields` followed by one file in `field`: (the `Content-Type` value, the body).
+pub fn multipart_with_fields(fields: &[(&str, &str)], field: &str, name: &str, bytes: &[u8]) -> (String, Vec<u8>) {
+    // The boundary must not occur in the bytes or text fields: a fixed word plus the bytes' own MD5 can't (the MD5
+    // would have to contain itself), and the check below makes sure.
     let mut boundary = format!("pocket-ui-{}", crate::md5::hex(bytes));
-    while bytes.windows(boundary.len()).any(|w| w == boundary.as_bytes()) {
+    while bytes.windows(boundary.len()).any(|w| w == boundary.as_bytes())
+        || fields.iter().any(|(k, v)| k.contains(&boundary) || v.contains(&boundary))
+    {
         boundary.push('x');
     }
-    let mut body = Vec::with_capacity(bytes.len() + 256);
+    let extra_len: usize = fields.iter().map(|(k, v)| k.len() + v.len() + 96).sum();
+    let mut body = Vec::with_capacity(bytes.len() + extra_len + 256);
+    for &(k, v) in fields {
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{v}\r\n", form_name(k)).as_bytes(),
+        );
+    }
     body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: application/octet-stream\r\n\r\n", form_name(field), form_name(name)).as_bytes());
     body.extend_from_slice(bytes);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
@@ -189,8 +210,12 @@ impl Net for Curl {
     }
 
     fn upload(&self, url: &str, token: &str, field: &str, name: &str, file: &Path) -> Answer {
+        self.upload_with_fields(url, token, &[], field, name, file)
+    }
+
+    fn upload_with_fields(&self, url: &str, token: &str, fields: &[(&str, &str)], field: &str, name: &str, file: &Path) -> Answer {
         use std::process::{Command, Stdio};
-        let Some(cfg) = Self::upload_config(url, token, field, name, file) else { return Answer::none() };
+        let Some(cfg) = Self::upload_config(url, token, fields, field, name, file) else { return Answer::none() };
         let mut cmd = Command::new("curl");
         // No redirects: curl would send the save on to another host too (the plain and Android ways follow a 307/308
         // within the same host only).
@@ -281,13 +306,19 @@ impl Net for Curl {
 }
 
 impl Curl {
-    fn upload_config(url: &str, token: &str, field: &str, name: &str, file: &Path) -> Option<String> {
+    fn upload_config(url: &str, token: &str, fields: &[(&str, &str)], field: &str, name: &str, file: &Path) -> Option<String> {
         let path = file.to_str()?;
         // curl's form syntax: `field=@path;filename=name`; a path with `;` or `"` can't be said in it (ours never has one).
         if path.contains([';', '"', '\n', '\r']) {
             return None;
         }
         let mut cfg = curl_config("POST", url, Some(token).filter(|t| !t.is_empty()), None);
+        for &(k, v) in fields {
+            if v.contains('\0') {
+                return None;
+            }
+            cfg.push_str(&format!("form-string = {}\n", quoted(&format!("{}={v}", form_name(k)))));
+        }
         // The path and name in quotes: a `,` or `;` in them is theirs, not curl's form syntax.
         cfg.push_str(&format!("form = {}\n", quoted(&format!("{}=@\"{path}\";filename=\"{}\"", form_name(field), form_name(name)))));
         Some(cfg)
@@ -574,8 +605,12 @@ impl Net for Plain {
     }
 
     fn upload(&self, url: &str, token: &str, field: &str, name: &str, file: &Path) -> Answer {
+        self.upload_with_fields(url, token, &[], field, name, file)
+    }
+
+    fn upload_with_fields(&self, url: &str, token: &str, fields: &[(&str, &str)], field: &str, name: &str, file: &Path) -> Answer {
         let Ok(bytes) = std::fs::read(file) else { return Answer::none() };
-        let (content_type, body) = multipart(field, name, &bytes);
+        let (content_type, body) = multipart_with_fields(fields, field, name, &bytes);
         self.post_form(url, token, &content_type, &body).unwrap_or_else(|_| Answer::none())
     }
 
@@ -648,6 +683,18 @@ impl Drop for AwakeHold {
     }
 }
 
+/// Encodes extra multipart text fields as UTF-8 byte-length-framed records (`<klen>:<vlen>\n<k><v>`) for the Android
+/// HTTPS bridge (`RommHttp.uploadFields`).
+#[cfg(any(target_os = "android", test))]
+fn encode_upload_fields(fields: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    for &(k, v) in fields {
+        let k = form_name(k);
+        out.push_str(&format!("{}:{}\n{k}{v}", k.len(), v.len()));
+    }
+    out
+}
+
 /// Android: `https://` through the Activity (`RommHttp.java`), plain `http://` through [`Plain`].
 #[cfg(target_os = "android")]
 pub struct AndroidNet {
@@ -672,6 +719,21 @@ impl Net for AndroidNet {
         }
         let Some(path) = file.to_str() else { return Answer::none() };
         match crate::platform::android::strings("rommUpload", &[url, token, path, &form_name(field), &form_name(name), &self.plain.user_agent]) {
+            Ok(reply) => parse_bridge(&reply),
+            Err(_) => Answer::none(),
+        }
+    }
+
+    fn upload_with_fields(&self, url: &str, token: &str, fields: &[(&str, &str)], field: &str, name: &str, file: &Path) -> Answer {
+        if url.starts_with("http://") {
+            return self.plain.upload_with_fields(url, token, fields, field, name, file);
+        }
+        if fields.is_empty() {
+            return self.upload(url, token, field, name, file);
+        }
+        let Some(path) = file.to_str() else { return Answer::none() };
+        let encoded = encode_upload_fields(fields);
+        match crate::platform::android::strings("rommUploadFields", &[url, token, &encoded, path, &form_name(field), &form_name(name), &self.plain.user_agent]) {
             Ok(reply) => parse_bridge(&reply),
             Err(_) => Answer::none(),
         }
@@ -809,5 +871,24 @@ mod tests {
         for none in ["", "ERR\nunreachable", "OK\nx\n", "OK\n0\n"] {
             assert_eq!(parse_bridge(none).status, 0, "{none:?}");
         }
+    }
+
+    #[test]
+    fn multipart_upload_with_fields_encodes_manifest_and_file_safely() {
+        let manifest = r#"{"rom_file_id":101,"channel_id":"ch-1","expected_current_id":10}"#;
+        let (ct, body) = multipart_with_fields(&[("manifest", manifest)], "save", "Golden Sun.srm", b"SRAMDATA");
+        assert!(ct.starts_with("multipart/form-data; boundary=pocket-ui-"), "{ct}");
+        let text = String::from_utf8(body).unwrap();
+        assert!(text.contains("Content-Disposition: form-data; name=\"manifest\"\r\n\r\n"));
+        assert!(text.contains(manifest));
+        assert!(text.contains("Content-Disposition: form-data; name=\"save\"; filename=\"Golden Sun.srm\"\r\n"));
+        assert!(text.contains("SRAMDATA"));
+
+        let cfg = Curl::upload_config("http://romm/api/snapshots", "tok", &[("manifest", manifest)], "save", "Golden Sun.srm", Path::new("/tmp/up-7")).unwrap();
+        assert!(cfg.contains("form-string = \"manifest={\\\"rom_file_id\\\":101"), "{cfg}");
+        assert!(cfg.contains("form = \"save=@\\\"/tmp/up-7\\\";filename=\\\"Golden Sun.srm\\\"\""), "{cfg}");
+
+        let enc = encode_upload_fields(&[("manifest", manifest)]);
+        assert_eq!(enc, format!("8:{}\nmanifest{manifest}", manifest.len()));
     }
 }

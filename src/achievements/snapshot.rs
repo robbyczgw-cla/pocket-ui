@@ -147,26 +147,66 @@ pub struct Summary {
     pub updated: u64,
 }
 
+/// The signed-in account's user name, for callers that don't carry an account (pocket-core's session writes the tally of
+/// the account it was started with, which is the one in the file).
+fn signed_in(data_dir: &Path) -> Option<String> {
+    super::account::Account::load(data_dir).map(|a| a.username)
+}
+
+/// The file `path_of(system)` read for `rom` in its own system's folder and in the other Android view's ([`other_view_for`]),
+/// the newer counting.
+fn read_newest<T: serde::de::DeserializeOwned>(path_of: impl Fn(&str) -> PathBuf, system: &str, rom: &Path, updated: impl Fn(&T) -> u64) -> Option<T> {
+    let read = |system: &str| std::fs::read(path_of(system)).ok().and_then(|b| serde_json::from_slice::<T>(&b).ok());
+    let own = read(system);
+    match other_view_for(crate::region_pairs::own_system(system, rom), rom).and_then(read) {
+        Some(other) if own.as_ref().is_none_or(|o| updated(&other) > updated(o)) => Some(other),
+        _ => own,
+    }
+}
+
 impl Summary {
+    /// The tally of the signed-in account ([`Summary::path_for`]).
     pub fn path(data_dir: &Path, system: &str, rom: &Path) -> PathBuf {
+        Self::path_for(data_dir, signed_in(data_dir).as_deref(), system, rom)
+    }
+
+    /// `<data>/achievements/users/<account>/games/<system>/<rom stem>.json`: every account keeps its own numbers. By the
+    /// file's stem, as the player names it wherever it opened the game from.
+    pub fn path_for(data_dir: &Path, user: Option<&str>, system: &str, rom: &Path) -> PathBuf {
         let system = crate::region_pairs::own_system(system, rom);
         let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or("game");
-        data_dir.join("achievements").join("games").join(system).join(format!("{stem}.json"))
+        super::user_dir(data_dir, user).join("games").join(system).join(format!("{stem}.json"))
     }
 
-    /// The game's kept tally; where its own folder has none, the one the other Android view keeps for it ([`other_view`]).
+    fn legacy_path(data_dir: &Path, system: &str, rom: &Path) -> PathBuf {
+        let system = crate::region_pairs::own_system(system, rom);
+        let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or("game");
+        super::dir(data_dir).join("games").join(system).join(format!("{stem}.json"))
+    }
+
+    /// The signed-in account's tally of the game ([`Summary::load_for`]).
     pub fn load(data_dir: &Path, system: &str, rom: &Path) -> Option<Summary> {
-        let read = |system: &str| std::fs::read(Self::path(data_dir, system, rom)).ok().and_then(|b| serde_json::from_slice::<Summary>(&b).ok());
-        let own = read(system);
-        match other_view_for(crate::region_pairs::own_system(system, rom), rom).and_then(read) {
-            Some(other) if own.as_ref().is_none_or(|o| other.updated > o.updated) => Some(other),
-            _ => own,
-        }
+        Self::load_for(data_dir, signed_in(data_dir).as_deref(), system, rom)
     }
 
+    /// `user`'s kept tally; where its own folder has none, the one the other Android view keeps for it ([`other_view`]).
+    /// A tally from before accounts had folders counts only for the account they went to ([`super::owns_legacy`]).
+    pub fn load_for(data_dir: &Path, user: Option<&str>, system: &str, rom: &Path) -> Option<Summary> {
+        read_newest(|s| Self::path_for(data_dir, user, s, rom), system, rom, |s: &Summary| s.updated).or_else(|| {
+            user.filter(|u| super::owns_legacy(data_dir, u))
+                .and_then(|_| read_newest(|s| Self::legacy_path(data_dir, s, rom), system, rom, |s: &Summary| s.updated))
+        })
+    }
+
+    /// Kept for the signed-in account ([`Summary::save_for`]).
     pub fn save(&self, data_dir: &Path, system: &str, rom: &Path) {
+        self.save_for(data_dir, signed_in(data_dir).as_deref(), system, rom);
+    }
+
+    /// Kept for `user`, the account the numbers were asked with, whoever is signed in by now.
+    pub fn save_for(&self, data_dir: &Path, user: Option<&str>, system: &str, rom: &Path) {
         if let Ok(bytes) = serde_json::to_vec(self) {
-            if let Err(e) = crate::fsutil::write_atomic(&Self::path(data_dir, system, rom), &bytes) {
+            if let Err(e) = crate::fsutil::write_atomic(&Self::path_for(data_dir, user, system, rom), &bytes) {
                 eprintln!("achievements: can't keep the tally: {e}");
             }
         }
@@ -179,6 +219,177 @@ impl Summary {
             0 => None,
             1 => Some(format!("{} of 1 achievement", self.unlocked)),
             total => Some(format!("{} of {total} achievements", self.unlocked)),
+        }
+    }
+}
+
+/// One cached achievement of a game for browsing from the game card and the dual-screen lower panel.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct Trophy {
+    pub id: u32,
+    pub title: String,
+    pub description: String,
+    pub points: u32,
+    /// Unlocked in softcore or hardcore.
+    #[serde(default)]
+    pub unlocked: bool,
+    /// Unlocked in hardcore mode (counts as unlocked as well).
+    #[serde(default)]
+    pub hardcore: bool,
+    /// RetroAchievements badge name (matches `<data>/achievements/badges/<badge>.png` when cached).
+    #[serde(default)]
+    pub badge: String,
+    /// Achievement type from rcheevos (0 standard, 1 missable, 2 progression, 3 win).
+    #[serde(default)]
+    pub kind: u8,
+}
+
+impl Trophy {
+    /// True when earned in either hardcore or softcore.
+    pub fn is_unlocked(&self) -> bool {
+        self.unlocked || self.hardcore
+    }
+}
+
+/// The full cached achievement list of one game, kept atomically under `<data>/achievements/sets/<system>/<stem>.json`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct GameSet {
+    /// 0: RetroAchievements knows no game for this hash.
+    pub game_id: u32,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub hash: String,
+    /// Unix seconds of the last refresh.
+    #[serde(default)]
+    pub updated: u64,
+    #[serde(default)]
+    pub achievements: Vec<Trophy>,
+}
+
+impl GameSet {
+    /// `<data>/achievements/users/<account>/sets/<system>/<rom stem>~<path tag>.json`: the list holds the account's own
+    /// unlocks, and two games with one file name in two folders keep a list each ([`super::path_tag`]).
+    pub fn path_for(data_dir: &Path, user: Option<&str>, system: &str, rom: &Path) -> PathBuf {
+        let system = crate::region_pairs::own_system(system, rom);
+        let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or("game");
+        super::user_dir(data_dir, user).join("sets").join(system).join(format!("{stem}~{}.json", super::path_tag(rom)))
+    }
+
+    fn legacy_path(data_dir: &Path, system: &str, rom: &Path) -> PathBuf {
+        let system = crate::region_pairs::own_system(system, rom);
+        let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or("game");
+        super::dir(data_dir).join("sets").join(system).join(format!("{stem}.json"))
+    }
+
+    /// The signed-in account's cached list of the game ([`GameSet::load_for`]).
+    pub fn load(data_dir: &Path, system: &str, rom: &Path) -> Option<GameSet> {
+        Self::load_for(data_dir, signed_in(data_dir).as_deref(), system, rom)
+    }
+
+    /// `user`'s cached achievement list of the game, preferring the newer copy across Android's paired folder view. A
+    /// list from before accounts had folders counts only for the account they went to ([`super::owns_legacy`]).
+    pub fn load_for(data_dir: &Path, user: Option<&str>, system: &str, rom: &Path) -> Option<GameSet> {
+        read_newest(|s| Self::path_for(data_dir, user, s, rom), system, rom, |s: &GameSet| s.updated).or_else(|| {
+            user.filter(|u| super::owns_legacy(data_dir, u))
+                .and_then(|_| read_newest(|s| Self::legacy_path(data_dir, s, rom), system, rom, |s: &GameSet| s.updated))
+        })
+    }
+
+    /// Loads `username`'s cached list, falling back to that account's offline session (`offline/<hash>.json`) when a game
+    /// was already played before its set cache was fetched, and always merges the account's pending offline unlocks.
+    /// Signed out (`None`): nothing personal is shown, so no list.
+    pub fn load_for_view(data_dir: &Path, system: &str, rom: &Path, username: Option<&str>) -> Option<GameSet> {
+        let username = username?;
+        let pending = super::offline::Pending::load(data_dir, username);
+        let mut set = Self::load_for(data_dir, Some(username), system, rom).or_else(|| {
+            let summary = Summary::load_for(data_dir, Some(username), system, rom)?;
+            if summary.hash.is_empty() {
+                return None;
+            }
+            super::offline::load_game_set_from_offline(data_dir, &summary.hash, Some(&pending))
+        })?;
+        set.apply_pending(&pending);
+        Some(set)
+    }
+
+    /// Kept for `user`, the account the list was asked with.
+    pub fn save_for(&self, data_dir: &Path, user: Option<&str>, system: &str, rom: &Path) {
+        if let Ok(bytes) = serde_json::to_vec(self) {
+            if let Err(e) = crate::fsutil::write_atomic(&Self::path_for(data_dir, user, system, rom), &bytes) {
+                eprintln!("achievements: can't keep the game's list: {e}");
+            }
+        }
+    }
+
+    /// Merges unconfirmed offline unlocks belonging to this game's hash so they appear unlocked immediately.
+    pub fn apply_pending(&mut self, pending: &super::offline::Pending) {
+        if self.hash.is_empty() {
+            return;
+        }
+        let ids = pending.ids_for(&self.hash);
+        let hard = pending.hardcore_ids_for(&self.hash);
+        if ids.is_empty() && hard.is_empty() {
+            return;
+        }
+        for a in &mut self.achievements {
+            if hard.contains(&a.id) {
+                a.unlocked = true;
+                a.hardcore = true;
+            } else if ids.contains(&a.id) {
+                a.unlocked = true;
+            }
+        }
+    }
+
+    pub fn has_set(&self) -> bool {
+        self.game_id != 0 && !self.achievements.is_empty()
+    }
+
+    pub fn total(&self) -> u32 {
+        self.achievements.len() as u32
+    }
+
+    pub fn unlocked_count(&self) -> u32 {
+        self.achievements.iter().filter(|a| a.is_unlocked()).count() as u32
+    }
+
+    pub fn hardcore_count(&self) -> u32 {
+        self.achievements.iter().filter(|a| a.hardcore).count() as u32
+    }
+
+    pub fn total_points(&self) -> u32 {
+        self.achievements.iter().map(|a| a.points).sum()
+    }
+
+    pub fn earned_points(&self) -> u32 {
+        self.achievements.iter().filter(|a| a.is_unlocked()).map(|a| a.points).sum()
+    }
+
+    pub fn percent(&self) -> u32 {
+        if self.achievements.is_empty() {
+            return 0;
+        }
+        super::case_line::percent(self.unlocked_count(), self.total())
+    }
+
+    pub fn mastered(&self) -> bool {
+        self.has_set() && self.unlocked_count() == self.total()
+    }
+
+    pub fn mastered_hardcore(&self) -> bool {
+        self.has_set() && self.hardcore_count() == self.total()
+    }
+
+    /// Matching `Summary` tally derived from this list, keeping the card and console page in sync.
+    pub fn summary(&self) -> Summary {
+        Summary {
+            game_id: self.game_id,
+            title: self.title.clone(),
+            hash: self.hash.clone(),
+            total: self.total(),
+            unlocked: self.unlocked_count(),
+            updated: self.updated,
         }
     }
 }
@@ -208,29 +419,47 @@ pub fn other_view_for(system: &str, rom: &Path) -> Option<&'static str> {
 /// The tallies of a console's games that have a set: (unlocked, total, games), for the console page. Reads the
 /// console's folder of tallies once (only games played or looked up have one), not a file per game.
 pub fn console_tally<'a>(data_dir: &Path, system: &str, roms: impl Iterator<Item = &'a Path>) -> Option<(u32, u32, usize)> {
-    let dir = data_dir.join("achievements").join("games").join(system);
-    let mut kept = std::collections::HashMap::new();
-    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let path = e.path();
-        if let (Some(stem), Ok(bytes)) = (path.file_stem().and_then(|s| s.to_str()).map(str::to_string), std::fs::read(&path)) {
-            if let Ok(s) = serde_json::from_slice::<Summary>(&bytes) {
-                kept.insert(stem, s);
-            }
-        }
+    console_tally_for(data_dir, signed_in(data_dir).as_deref(), system, roms)
+}
+
+/// The folders of the signed-in account's tallies (`<root>/<system>/<stem>.json`), the later one counting over the earlier:
+/// those from before accounts had folders when they went to this account, then its own. Signed out: the folder of what was
+/// kept while nobody was signed in.
+pub fn tally_roots(data_dir: &Path) -> Vec<PathBuf> {
+    let user = signed_in(data_dir);
+    let mut roots = Vec::new();
+    if user.as_deref().is_some_and(|u| super::owns_legacy(data_dir, u)) {
+        roots.push(super::dir(data_dir).join("games"));
     }
-    // The other Android view's folder for the same games (`other_view_for`: games in a folder of another name only), the
-    // newer tally of a game counting.
-    let mut others: std::collections::HashMap<String, Summary> = std::collections::HashMap::new();
-    if let Some(other) = other_view(system) {
-        for e in std::fs::read_dir(data_dir.join("achievements").join("games").join(other)).into_iter().flatten().flatten() {
-            let path = e.path();
-            if let (Some(stem), Ok(bytes)) = (path.file_stem().and_then(|s| s.to_str()).map(str::to_string), std::fs::read(&path)) {
-                if let Ok(s) = serde_json::from_slice::<Summary>(&bytes) {
-                    others.insert(stem, s);
+    roots.push(super::user_dir(data_dir, user.as_deref()).join("games"));
+    roots
+}
+
+/// [`console_tally`] of `user`'s tallies (signed out: those kept while nobody was signed in, none in practice).
+pub fn console_tally_for<'a>(data_dir: &Path, user: Option<&str>, system: &str, roms: impl Iterator<Item = &'a Path>) -> Option<(u32, u32, usize)> {
+    // The account's folder, over the tallies from before accounts had folders when they went to this account.
+    let mut roots = vec![super::user_dir(data_dir, user).join("games")];
+    if user.is_some_and(|u| super::owns_legacy(data_dir, u)) {
+        roots.insert(0, super::dir(data_dir).join("games"));
+    }
+    let read = |system: &str| {
+        let mut kept: std::collections::HashMap<String, Summary> = std::collections::HashMap::new();
+        for root in &roots {
+            for e in std::fs::read_dir(root.join(system)).into_iter().flatten().flatten() {
+                let path = e.path();
+                if let (Some(stem), Ok(bytes)) = (path.file_stem().and_then(|s| s.to_str()).map(str::to_string), std::fs::read(&path)) {
+                    if let Ok(s) = serde_json::from_slice::<Summary>(&bytes) {
+                        kept.insert(stem, s);
+                    }
                 }
             }
         }
-    }
+        kept
+    };
+    let kept = read(system);
+    // The other Android view's folder for the same games (`other_view_for`: games in a folder of another name only), the
+    // newer tally of a game counting.
+    let others = other_view(system).map(read).unwrap_or_default();
     let (mut unlocked, mut total, mut games) = (0, 0, 0);
     for rom in roms {
         let stem = rom.file_stem().and_then(|s| s.to_str()).unwrap_or_default();

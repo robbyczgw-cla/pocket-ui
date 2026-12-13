@@ -34,5 +34,12 @@ class SourceArchives(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):archive(src,dest,'core-pinned')
                 self.assertFalse(dest.exists(),'A partial source archive must never be accepted on the next build')
             finally:globals()['git']=real_git
+    def test_extra_files_land_in_corresponding_source_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=self.repo(root/'core');(src/'file').write_text('source');self.commit(src)
+            (src/'src').mkdir();(src/'src/gpu_scale.h').write_text('/* header */\n')
+            dest=root/'source.tar.gz';archive(src,dest,'core-pinned',(),('src/gpu_scale.h',))
+            with tarfile.open(dest) as tar:
+                self.assertEqual(tar.extractfile('core-pinned/src/gpu_scale.h').read(),b'/* header */\n')
 
 if __name__=='__main__':unittest.main()

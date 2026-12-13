@@ -16,6 +16,10 @@ phone upload. Saves still download from the Saves tab, and a game's page still p
 Just want to drop a few ROMs from your phone without enabling the web companion? Press Y inside Add games
 ([From your phone](phone-upload.md)) for a one-off upload page that closes as soon as you leave.
 
+Leave **Web companion** open on your handheld during an upload to see the file name, destination, progress
+and speed. Once the file is in place, the page shows its name and how many files you have saved since you
+turned the companion on.
+
 ## Turn it on
 
 1. Connect to Wi-Fi (Settings → Connections → **Wi-Fi**) on the same network as your phone or PC, or connect both to the

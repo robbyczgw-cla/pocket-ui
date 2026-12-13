@@ -295,6 +295,8 @@ pub(super) struct Dual {
     pub core: String,
     /// The layout options as the split wants them (`ds_dual::Override`).
     pub options: pocket_ui::ds_dual::Override,
+    /// Per-frame RetroPad filter while split (`ds_dual::SplitButtons`: R3 on DS, L3 on 3DS).
+    pub buttons: pocket_ui::ds_dual::SplitButtons,
     /// The layout button turned the two screens round.
     pub swapped: bool,
     /// This frame's split, None for one screen.

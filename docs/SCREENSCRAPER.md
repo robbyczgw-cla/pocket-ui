@@ -57,26 +57,31 @@ token), never logged or put on a command line. `forget_login` signs out; the pic
   only (`Client::game_by_name`): a romset zip's CRC and size are the packer's, and a wrong one only makes a miss. Not asked:
   a name that isn't a set's (`Street Fighter II (World).zip`), a BIOS (`neogeo.zip`), and once the FBNeo list is on the
   card a set it doesn't have (`arcade_names::worth_asking`). Their index line has `crc` 0 and the file's size.
-- **Discs** (`disc::is_disc`: PlayStation 1/2, PSP, Saturn, Sega CD, Dreamcast, GameCube, Wii, PC Engine CD, Neo Geo
-  CD, 3DO, CD32, CD-i, Xbox): see [Discs](#discs) below; no checksum.
-- **Left out** (no request, counted as `no_checksum`): cartridge systems without a No-Intro list in `rom_id`, rar, a zip
-  of several games, files over `rom_id::MAX_HASH`, systems ScreenScraper has no id for (`system_id`, the same numbers
-  as ROCKNIX's EmulationStation scraper, with pocket-ui's aliases `gc`, `ps1`, `megacdjp`, `neogeocd`, `turbografxcd`,
-  `tg-cd`), a disc whose file can't be read now.
+- **Discs and large game cards** (`disc::is_disc`: PlayStation 1/2/3, PSP, PS Vita, Saturn, Sega CD, Dreamcast,
+  GameCube, Wii, Wii U, Nintendo 3DS, PC Engine CD, Neo Geo CD, 3DO, CD32, CD-i, Xbox; plus > 64 MB Nintendo DS ROMs
+  and Android picked-folder placeholders): see [Discs and large cards](#discs) below; no checksum.
+- **Left out** (no request, counted as `no_checksum`): `.rar` archives, multi-game `.zip`/`.7z` archives, and systems
+  ScreenScraper has no id for (`system_id`, the same numbers as ROCKNIX's EmulationStation scraper, with pocket-ui's
+  aliases `gc`, `ps1`, `n3ds`, `megacdjp`, `neogeocd`, `turbografxcd`, `tg-cd`), or an image whose file can't be read now.
 
 ## Discs
 
-A disc image is gigabytes, and a CHD's, CSO's or RVZ's checksum is the packer's, never Redump's: discs are asked for by
-what they say of themselves and by their name (`src/screenscraper_disc.rs`), `romtype=iso`, never with `crc`.
+A disc image or modern game card (3DS, Wii U, PS3, Vita, > 64 MB DS ROM) is hundreds of MB to gigabytes, and a CHD's,
+CSO's, CIA's or RVZ's checksum is the packer's, never Redump's: these games are asked for by what they say of themselves
+and by their name (`src/screenscraper_disc.rs`), `romtype=iso` for optical discs and `romtype=rom` for cards/cartridges
+(3DS, DS, PS Vita), never with `crc`.
 
 - **The serial** (`disc_serial::serial_for`, read by the identify thread into `<data>/identify/discs.tsv`, or here when
   that has no line yet): PlayStation 1/2 `SYSTEM.CNF` (`SLUS-20946`), PSP `UMD_DATA.BIN` or a `.pbp`'s `DISC_ID`
   (`ULUS-10041`), Saturn sector 0 at 0x20 (`MK-81009`), Sega CD at 0x183 (`T-93175`), Dreamcast `IP.BIN` at 0x40 on
-  track 3 (`T-8101N`), GameCube/Wii the disc id (`GALE01`). Formats (`disc_image`, a few KB each, never the whole
-  image): `.iso`/`.bin`/`.img`/`.gcm`, `.cue` (its first data track, past audio tracks, at its `INDEX 01`), `.gdi`
-  (track 3), `.m3u`, `.chd` v5 (`chd.rs`: deflate, LZMA and huff hunks, chdman's defaults, CD and DVD; zstd and FLAC hunks and parent
-  images are not read; nothing past its first 256 MB is read, every hunk must unpack to its full size), `.cso` (CISO v1), `.pbp`, `.rvz`/`.wia` (the disc header at 0x58), `.wbfs`, GameCube `.ciso`,
-  `.gcz`. Not read (asked by name): `.cdi`, `.zso`, a disc with no serial (PC Engine CD, Neo Geo CD, 3DO, …).
+  track 3 (`T-8101N`), GameCube/Wii the disc id (`GALE01`), Nintendo 3DS the NCCH product code at 0x150 of partition 0
+  (`CTR-P-AMKP`, `KTR-P-BFGE`), Nintendo DS the 4-byte game code at 0x0C verified by the logo CRC (`NTR-IPKE`,
+  `TWL-IRBO`). Formats (`disc_image`, a few KB each, never the whole image): `.iso`/`.bin`/`.img`/`.gcm`,
+  `.3ds`/`.cci`/`.cxi`/`.app`, `.nds`/`.dsi`, `.cue` (its first data track, past audio tracks, at its `INDEX 01`),
+  `.gdi` (track 3), `.m3u`, `.chd` v5 (`chd.rs`: deflate, LZMA and huff hunks, chdman's defaults, CD and DVD; zstd and
+  FLAC hunks and parent images are not read; nothing past its first 256 MB is read, every hunk must unpack to its full
+  size), `.cso` (CISO v1), `.pbp`, `.rvz`/`.wia` (the disc header at 0x58), `.wbfs`, GameCube `.ciso`, `.gcz`. Not read
+  (asked by name): `.cdi`, `.zso`, `.cia`, `.zcci`, `.3dsx`, a disc with no serial (PC Engine CD, Neo Geo CD, 3DO, …).
 - **The questions** (`disc::steps`), one `jeuInfos` each, the next only when the one before brought nothing sure:
   `serialnum` alone (dashed as Redump writes it; no `romnom`, so its answer can't be a guess by a name); then, for a raw image only, the data file's
   `romnom` with its `romtaille` (a container's size is no disc's; never for a track named by its place, `track03.bin`);
@@ -100,9 +105,9 @@ what they say of themselves and by their name (`src/screenscraper_disc.rs`), `ro
   `misses_to_spare`); a disc with one asks its serial like a cartridge its checksum, and its name questions only while
   `misses_to_spare`.
 - **Order** (`prioritize_recognized`): recognised cartridges, discs with a serial, the rest, arcade sets last.
-- **Labels**: a disc's face (`support-2D`) is what `real_label` draws first; its `support-texture` is fetched only when
-  it has no face.
-- **Correcting a match**: "Look up again" on the card (`app_identify::look_up_again`) also calls
+- **Labels**: each medium fetches its preferred label face first (`support-2D` for discs and UMDs, `support-texture` for
+  cartridges and cards); the secondary face is fetched only when the preferred face is missing or unusable.
+- **Correcting a match**: "Look up artwork again" on the card (`app_identify::look_up_again`) also calls
   `screenscraper::forget_all` (the index line, spine, back, box texture, labels, logo, facts) and starts a run.
 - **Live probe** (03.12.2026, the developer id as a guest, 10 requests, header-only test discs named by their serial;
   answers in `testdata/screenscraper/jeuInfos-disc-*.json`): `serialnum` finds the game (`SCUS-94163` Final Fantasy
@@ -111,10 +116,10 @@ what they say of themselves and by their name (`src/screenscraper_disc.rs`), `ro
   can't be checked against the answer. The same files asked by name (with or without `romtaille`) were 404 (not counted
   as unknown games that day: `requestskotoday` stayed 0).
 - **The pictures** come from `mediaJeu.php` by `jeuid`, `systemeid` and `media=<type>(<region>)`, as PNG
-  (`outputformat=png`) and at most `Face::max_edge` pixels on a side (`maxwidth`, `maxheight`: 1024 for box faces and labels,
-  2048 for textures, 640 for screenshots). A file is kept only when its PNG header is one pocket-ui decodes
-  (`image::png_size`); a `NOMEDIA` text, an error page or a broken file leaves nothing behind. At most
-  `MAX_MEDIA_BYTES` each.
+  (`outputformat=png`) and at most `Face::max_edge` pixels on a side (`maxwidth`, `maxheight`: 1024 for box faces,
+  512 for `support-2D` cartridge and disc photos, 2048 for textures, 640 for screenshots). A file is kept only when its
+  PNG header is one pocket-ui decodes (`image::png_size`); a `NOMEDIA` text, an error page or a broken file leaves
+  nothing behind. At most `MAX_MEDIA_BYTES` each.
 
 ## Regions
 
@@ -234,7 +239,7 @@ it; `@<system id>` when the game is under another system than the folder's, a Ga
 and `mediaJeu` wants that one; a picture `mediaJeu` answered with `NOMEDIA` is taken off the list, so it is not asked
 for again). It is
 valid while the file's CRC and size are the same. A stopped run goes on from it: a known game's missing pictures are
-fetched by its id without asking for the game again. `forget` drops a game's line ("Look up again").
+fetched by its id without asking for the game again. `forget` drops a game's line ("Look up artwork again").
 
 ## Licence and credit
 

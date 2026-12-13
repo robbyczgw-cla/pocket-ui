@@ -6,7 +6,7 @@
 #[allow(dead_code)]
 mod picture;
 
-use crate::render_scale::{range, Class};
+use crate::render_scale::{range, range_for_core, Class};
 use crate::testutil::TestDir;
 use std::path::Path;
 
@@ -22,6 +22,7 @@ fn the_chosen_resolution_is_the_core_s_option_at_the_next_start() {
         ("psp", "libppsspp_libretro.so", "ppsspp_internal_resolution", "480x272", "960x544"),
         ("dreamcast", "libflycast_libretro.so", "flycast_internal_resolution", "640x480", "1280x960"),
         ("psx", "libpcsx_rearmed_libretro.so", "pcsx_rearmed_neon_enhancement_enable", "disabled", "enabled"),
+        ("nds", "libdsperate_libretro.so", "dsperate_gpu3d_scale", "1", "2"),
     ] {
         let r = range(Class::Sm8250, system);
         let core = Path::new(core);
@@ -47,6 +48,78 @@ fn the_chosen_resolution_is_the_core_s_option_at_the_next_start() {
         }
         // Not measured here (another chip): no row, nothing set.
         assert!(s.start_resolution(None, core).is_none(), "{system}");
+    }
+}
+
+#[test]
+fn retroid_duo_dsperate_supports_2x_3x_4x_and_melonds_stays_untouched() {
+    let dir = TestDir::new("android-duo-dsperate-resolution");
+    let duo = crate::render_scale::android_class("CQ7790S", "").expect("CQ7790S class");
+    let ds_range = range(duo, "nds").expect("DS resolution row on Android high-end class");
+    assert_eq!(ds_range, crate::render_scale::Range { default: 2, max: 4 });
+    let dsperate = Path::new("libdsperate_libretro.so");
+    let melonds = Path::new("libmelondsds_libretro.so");
+    let mut s = picture::Settings::load(&dir, "nds", Path::new(KEY), Default::default());
+    // Default is 2x for DSperate, untouched for melonDS DS.
+    let default = s.start_resolution(Some(ds_range), dsperate).expect("DSperate default");
+    assert_eq!((default.key, default.value.as_str(), default.first), ("dsperate_gpu3d_scale", "2", false));
+    assert!(s.start_resolution(Some(ds_range), melonds).is_none(), "melonDS DS must never receive dsperate_gpu3d_scale");
+    // Explicit 1x, 2x, 3x, 4x choices persist and override saved options.
+    for factor in 1u8..=4 {
+        s.set_resolution(factor).unwrap();
+        let reloaded = picture::Settings::load(&dir, "nds", Path::new(KEY), Default::default());
+        let opt = reloaded.start_resolution(Some(ds_range), dsperate).expect("DSperate chosen factor");
+        assert_eq!((opt.key, opt.value, opt.first), ("dsperate_gpu3d_scale", factor.to_string(), true));
+        assert!(reloaded.start_resolution(Some(ds_range), melonds).is_none());
+    }
+}
+
+#[test]
+fn swanstation_resolution_scales_up_to_4x_on_android_player() {
+    let dir = TestDir::new("android-swanstation-resolution");
+    let core = Path::new("libswanstation_libretro.so");
+    let key = "swanstation_GPU_ResolutionScale";
+    let r = range_for_core(Class::Sm8250, "psx", "swanstation");
+    assert_eq!(r, Some(crate::render_scale::Range { default: 2, max: 4 }));
+    let mut s = picture::Settings::load(&dir, "psx", Path::new(KEY), Default::default());
+    let start = |settings: &picture::Settings, saved: &[(&'static str, &'static str)]| {
+        let o = settings.start_resolution(r, core).expect("SwanStation has a Resolution row");
+        let mut options = saved.to_vec();
+        o.place(&mut options);
+        options.iter().find(|(k, _)| *k == key).map(|(_, v)| v.to_string())
+    };
+    assert_eq!(start(&s, &[]).as_deref(), Some("2"), "default 2x on Snapdragon handhelds");
+    assert_eq!(start(&s, &[(key, "3")]).as_deref(), Some("3"), "saved Emulator-page choice stays until row changes");
+    for factor in 1..=4u8 {
+        s.set_resolution(factor).unwrap();
+        let again = picture::Settings::load(&dir, "psx", Path::new(KEY), Default::default());
+        assert_eq!(again.resolution, Some(factor));
+        assert_eq!(start(&again, &[(key, "1")]).as_deref(), Some(factor.to_string().as_str()), "SwanStation {factor}x");
+    }
+    assert!(s.start_resolution(None, core).is_none());
+}
+
+#[test]
+fn retroid_duo_azahar_and_dolphin_scale_from_1x_to_4x_with_2x_default() {
+    let dir = TestDir::new("android-duo-azahar-dolphin-resolution");
+    let duo = crate::render_scale::android_class("CQ7790S", "").expect("CQ7790S class");
+    for (system, lib, key) in [
+        ("3ds", "libazahar_libretro.so", "citra_resolution_factor"),
+        ("gamecube", "libdolphin_libretro.so", "dolphin_efb_scale"),
+        ("wii", "libdolphin_libretro.so", "dolphin_efb_scale"),
+    ] {
+        let r = range(duo, system).unwrap_or_else(|| panic!("{system}: missing Duo resolution range"));
+        assert_eq!(r, crate::render_scale::Range { default: 2, max: 4 }, "{system}");
+        let core = Path::new(lib);
+        let mut s = picture::Settings::load(&dir, system, Path::new(KEY), Default::default());
+        let def = s.start_resolution(Some(r), core).expect("default option");
+        assert_eq!((def.key, def.value.as_str(), def.first), (key, "2", false), "{system} default");
+        for factor in 1u8..=4 {
+            s.set_resolution(factor).unwrap();
+            let reloaded = picture::Settings::load(&dir, system, Path::new(KEY), Default::default());
+            let opt = reloaded.start_resolution(Some(r), core).expect("chosen option");
+            assert_eq!((opt.key, opt.value, opt.first), (key, factor.to_string(), true), "{system} {factor}x");
+        }
     }
 }
 

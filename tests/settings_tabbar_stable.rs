@@ -161,9 +161,12 @@ fn check(card: &Card, screen: Option<&str>, lang: &str, (retro, font): (&str, &s
             let state = format!("{page}:{g}");
             let placed = paint(dir.path(), wl.as_deref(), &format!("{state}{suffix}"), &env);
             let mut at = header_and_focus(&placed);
-            // With the focus on the tabs no row is selected: the first row's name says where the rows are.
+            // With the focus on the tabs no row is selected: the first row's name in the list says where the rows are.
             if page == "settings-tabs" {
-                at.1 = first_name.as_ref().and_then(|(n, _)| placed.iter().find(|(_, s)| s == n)).map_or(-1, |(r, _)| r.1);
+                let bottom = placed.iter().filter(|(_, s)| s.starts_with("‹hints")).map(|(r, _)| r.1).min().unwrap_or(i32::MAX);
+                at.1 = first_name.as_ref().and_then(|(n, _)| {
+                    placed.iter().filter(|(r, s)| s == n && r.0 < 200 && r.3 <= bottom).min_by_key(|(r, _)| r.1)
+                }).map_or(-1, |(r, _)| r.1);
             }
             let state = format!("{state} {}", if bat == &battery { "charging" } else { "no battery" });
             if at.0 < 0 || at.1 < 0 {

@@ -520,14 +520,15 @@ impl Graphics {
                     rect.h * pic_view.3 / pic_size.1,
                 );
                 let (iw, ih) = image.size();
-                // A DS game split over two displays: the whole stacked frame twice the rectangle's height, its other half
-                // cut off by the scissor (`ds_dual::stacked_viewport`), so every Look stays on the game's own pixels.
-                let crop = self.crop.filter(|_| pocket_ui::ds_dual::stacked_for(&self.core, (iw, ih)));
+                // A dual-screen game (DS, 3DS or GBA DS) split over two displays: draw the stacked frame stretched so the
+                // shown screen lands exactly in `rect` and its other half (plus 3DS bottom pillarboxes) is clipped by the
+                // scissor, so every Look stays locked to the game's own pixels.
+                let crop = self.crop.and_then(|half| pocket_ui::ds_dual::profile_for(&self.core, (iw, ih)).map(|profile| (profile, half)));
                 let (x, y, w, h) = match crop {
-                    Some(half) => {
+                    Some((profile, half)) => {
                         gl.enable(glow::SCISSOR_TEST);
                         gl.scissor(x, y, w, h);
-                        let v = pocket_ui::ds_dual::stacked_viewport(pocket_ui::ds_dual::Rect::new(x, y, w, h), half);
+                        let v = pocket_ui::ds_dual::stacked_viewport_for(profile, pocket_ui::ds_dual::Rect::new(x, y, w, h), half);
                         (v.x, v.y, v.w, v.h)
                     }
                     None => (x, y, w, h),
@@ -591,11 +592,11 @@ impl Graphics {
             gl.clear(glow::COLOR_BUFFER_BIT);
             let (Some(half), Some(last)) = (half, self.last) else { return };
             let frame = (last.size.0 as u32, last.size.1 as u32);
-            if !pocket_ui::ds_dual::stacked_for(&self.core, frame) {
+            let Some(profile) = pocket_ui::ds_dual::profile_for(&self.core, frame) else {
                 return;
-            }
-            let rect = pocket_ui::ds_dual::fit(surface, pocket_ui::ds_dual::half_size(frame)).gl(surface.1);
-            let v = pocket_ui::ds_dual::stacked_viewport(rect, half);
+            };
+            let rect = pocket_ui::ds_dual::fit(surface, pocket_ui::ds_dual::screen_size(frame, half)).gl(surface.1);
+            let v = pocket_ui::ds_dual::stacked_viewport_for(profile, rect, half);
             gl.disable(glow::BLEND);
             gl.enable(glow::SCISSOR_TEST);
             gl.scissor(rect.x, rect.y, rect.w, rect.h);

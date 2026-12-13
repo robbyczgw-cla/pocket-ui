@@ -108,9 +108,18 @@ pub struct Turn {
 impl RewindHold {
     /// `held`: HOME + L2 is down; `on`: Rewind is switched on; `hardcore`: RetroAchievements' Hardcore runs (no rewind).
     pub fn turn(&mut self, held: bool, on: bool, hardcore: bool) -> Turn {
+        self.turn_with(held, on, hardcore, None)
+    }
+
+    /// Like [`turn`], with an optional `no_states` reason when the core has save states disabled
+    /// (`state_policy::core_no_states` / `hostsys::HostSystem::no_states`): holding rewind never
+    /// stalls emulation and instead reports the reason once per press.
+    pub fn turn_with(&mut self, held: bool, on: bool, hardcore: bool, no_states: Option<&'static str>) -> Turn {
         let mut t = Turn::default();
         if held && !self.was_held {
-            if hardcore {
+            if let Some(reason) = no_states {
+                t.notice = Some(reason);
+            } else if hardcore {
                 t.notice = Some(crate::achievements::hardcore::NO_REWIND);
             } else if !on {
                 t.notice = Some(REWIND_OFF);
@@ -120,7 +129,7 @@ impl RewindHold {
             t.ended = Some(std::mem::take(&mut self.rewound));
         }
         self.was_held = held;
-        t.back = held && on && !hardcore;
+        t.back = held && on && !hardcore && no_states.is_none();
         t
     }
 }
@@ -173,5 +182,20 @@ mod tests {
         h.rewound = 30;
         assert_eq!(h.turn(false, true, false).ended, Some(30));
         assert_eq!(h.rewound, 0);
+    }
+
+    #[test]
+    fn no_states_core_never_stalls_emulation_on_rewind() {
+        let reason = crate::state_policy::core_no_states("fake08").expect("FAKE-08 has no save states");
+        let mut h = RewindHold::default();
+        let first = h.turn_with(true, true, false, Some(reason));
+        assert_eq!((first.back, first.notice, first.ended), (false, Some(reason), None));
+        let held = h.turn_with(true, true, false, Some(reason));
+        assert_eq!((held.back, held.notice, held.ended), (false, None, None), "notice fires once per hold and never pauses emulation");
+        let released = h.turn_with(false, true, false, Some(reason));
+        assert_eq!((released.back, released.notice, released.ended), (false, None, None));
+        // Even with rewind off or hardcore on, a no-states core still reports its reason and never rewinds.
+        let off = h.turn_with(true, false, true, Some(reason));
+        assert_eq!((off.back, off.notice), (false, Some(reason)));
     }
 }

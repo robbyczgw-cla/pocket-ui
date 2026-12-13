@@ -1,7 +1,7 @@
 # Storage
 
-On pocket-ui for Android, Settings → System → **Storage** has one row, **Hidden games**: the games you hid, to bring
-back. The rest of this page is about pocket-ui OS and the TrimUI Brick.
+On pocket-ui for Android, **Hidden games** sits directly under Settings → Games → **Hidden games** so you can restore
+hidden titles without looking under Storage. The rest of this page is about pocket-ui OS and the TrimUI Brick.
 
 Settings → System → **Storage** gives you a single breakdown of everything on your SD card and how much room it takes.
 Sizes calculate in the background whenever you open the page ("Counting…" on your first visit; after that, cached numbers
@@ -16,7 +16,7 @@ what pressing A does.
 | **Save states** | Manual and automatic save states across all games | clears old automatic states (details below) |
 | **Earlier states** | Automatic snapshots kept by [Earlier](pause-menu-saves.md#earlier) (part of Save states; capped at 1 GB total and 100 MB per game, oldest dropped first) | nothing (cleaned up with Save states) |
 | **Saves** | In-game saves and virtual memory cards | nothing (never deleted here) |
-| **Older saves** | Automatic copies of older in-game saves (up to 64 MB total, 10 per game; oldest dropped first) | nothing (restore from a game's card → More → **Older saves**, [details below](#older-saves)) |
+| **Older saves** | Automatic copies of older in-game saves (up to 64 MB total, 10 per game; oldest dropped first) | nothing (restore from a game's card → Details → **Older saves**, [details below](#older-saves)) |
 | **Screenshots** | Screenshots taken with HOME + A | nothing (delete in [Settings → Games → Screenshots](playing.md#looking-at-your-screenshots) or from your PC) |
 | **Box art and pictures** | Downloaded box art, screenshots and title screens | clears the cache |
 | **Logs** | pocket-ui log files | clears logs from earlier boots |
@@ -43,8 +43,7 @@ the second A confirms, while B or moving to another row cancels. Here's what eac
   ([Backup & reset](settings-system.md#backup--reset)). Your save backups and any other files in the backup folder stay
   untouched; delete those over File sharing if you want them gone.
 
-Need more room? Delete games you're done with from their game card → **Delete from the card** (press SELECT to view card
-rows; [Hide or delete a game](library.md#hide-or-delete-a-game)).
+Need more room? Delete games you're done with under **Cozy extras** → [Delete from the card](library.md#hide-or-delete-a-game).
 
 ## Older saves
 
@@ -53,8 +52,7 @@ automatically keeps a copy of the previous version in the background, up to 10 v
 (oldest removed first). Older saves stay local on the SD card, are never distributed by Sync or Pocket Sync, and are
 never deleted by Storage's clean-ups (they are only removed if you delete a game **with saves**).
 
-To roll back an accidental overwrite, open the game's card, press **X** (**More**) and choose **Older saves** (also
-listed on the Details page). Restoring asks twice and always backs up your current save at the top of the list first so
+To roll back an accidental overwrite, press X on the game, choose **Saves**, then **Older saves**. Restoring asks twice and always backs up your current save at the top of the list first so
 you can undo a restore at any time.
 
 ## When the SD card is nearly full

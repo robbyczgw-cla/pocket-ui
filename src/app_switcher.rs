@@ -63,7 +63,11 @@ impl App {
             ),
             _ => return,
         };
-        let starred = self.favorites.toggle(&system, &name, &path);
+        self.toggle_game_favorite(&system, &name, &path);
+    }
+
+    pub(crate) fn toggle_game_favorite(&mut self, system: &str, name: &str, path: &std::path::Path) -> bool {
+        let starred = self.favorites.toggle(system, name, path);
         self.curator.touch();
         self.toast = Some((
             if starred { "Added to Favourites" } else { "Removed from Favourites" }.to_string(),
@@ -78,6 +82,7 @@ impl App {
             self.sel = Item::first_row(&self.items);
             self.prev_sel = self.sel;
         }
+        starred
     }
 
     /// Heading of a game shelf.
@@ -140,7 +145,7 @@ impl App {
         switcher::star(c, x + px as i32 / 5 + r, baseline - px as i32 * 36 / 100, r, star);
     }
 
-    fn switcher_entry(&self, system: &str, name: &str, path: &std::path::Path, meta: String) -> Entry {
+    pub(crate) fn switcher_entry(&self, system: &str, name: &str, path: &std::path::Path, meta: String) -> Entry {
         let mut cover = pocket_ui::covers::active_cover_path(&self.data_dir, system, path);
         // No box art of its own: the picture in the player's EmulationStation gamelist (`app_gamelist`).
         if !cover.exists() {
@@ -279,8 +284,7 @@ impl App {
                 let e = &sw.entries[i];
                 let target = (e.system.clone(), e.name.clone(), e.path.clone());
                 if !sw.in_game {
-                    self.switcher = None;
-                    self.launch(target.0, target.1, target.2);
+                    self.launch_from_overlay(target.0, target.1, target.2);
                 } else if e.current {
                     self.switcher = None;
                     self.resume_game(None);

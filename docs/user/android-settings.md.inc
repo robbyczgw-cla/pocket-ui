@@ -3,21 +3,21 @@
 
 # Settings
 
-Press **START** on the shelf to open Settings on **Look**. Use **L1** and **R1** to switch categories, Up/Down to pick a row, **A** to open or toggle it, and **B** to go back. A short description appears beneath the highlighted row.
+Press **START** on the shelf to open Settings on **Look**. Use **L1** and **R1** to switch categories, Up/Down to pick a row, **A** to open or toggle it, **X** to open **Shortcuts** (B returns to the row you came from), and **B** to go back. A short description appears beneath the highlighted row.
 
 | Category | What is inside |
 |---|---|
-| Look | Layout (Shelf, Easy, Split or Cabinet), appearance, colours (80s, 90s and 2000s also furnish the room behind Shelf and Cabinet), style, text size, motion, game start animation, cozy extras (including Lived-in shelf and Trophies) and Seasons. |
-| Screen & sound | Brightness and volume (matching quick settings), menu sounds, case sounds and mono audio. On a handheld with two screens also Lower screen: the selected game's console, box and cartridge on the second screen, in the same room as the shelf. It is on by default for a built-in second screen and off for a TV or a clip-on screen. While it is on, DS games in the built-in player use both screens, with the touch screen below. |
+| Look | Layout (Shelf, Easy, Split or Cabinet), appearance, style, theme (seven colour themes plus 80s, 90s, 2000s and Firefly rooms, shared across Barlow and Retro), text size, motion, game start animation, cozy extras (including Lived-in shelf and Trophies) and Seasons. |
+| Screen & sound | Brightness and volume (matching quick settings), menu sounds, case sounds and mono audio. On a handheld with two screens also Lower screen: the selected game's console, box and cartridge on the second screen, in the same room as the shelf. It is on by default for a built-in second screen and off for a TV or a clip-on screen. DS and 3DS games in the built-in player use both screens, with the touch screen below, also while it is off. |
 | Controls | Buttons (Button symbols and Game buttons: Auto, Xbox or Nintendo, in case A and B are swapped in games) and Game rumble (global On/Off; Off overrides each game's own Rumble option). Pair external controllers in Android's settings. |
-| Playing | Remind me where I was, screen frames and RetroAchievements. |
-| Games | Add games (with **Pick a folder…** for any games folder of your own, through Android's folder picker), box art & downloads (including the starter pack), Game check, Emulators (pick the player or app per console, plus pause menu in emulator apps), Systems on the shelf, Curator, Photos of big moments, Screenshots and Ports & apps. |
-| System | Updates, Language, Home app, Android extras, Storage (Hidden games to unhide titles), Save backup (export and import your saves and save states), Pocket Sync (sync saves directly between your handhelds with no computer needed) and Advanced (console boot screen, shelf space, RomM and Run in background). |
-| Help & tools | Shortcuts (essential controls on one page), this guide, the Tour, How you like to play, First-start setup, Report a problem (share or copy a diagnostic report), Licences (pocket-ui's licence and every bundled emulator's licence, source and patches) and About. |
+| Playing | Emulators (pick the player or app per console, plus pause menu in emulator apps), Remind me where I was, screen frames, Photos of big moments and RetroAchievements. |
+| Games | Shelf space, RomM, Add games (with **Pick a folder…** for any games folder of your own, through Android's folder picker), box art & downloads (including the starter pack), Game check, Systems on the shelf, Hidden games (restore titles you hid from the shelf), Curator, Screenshots and Ports & apps. |
+| System | Updates, Language, Home app, Android extras, Save backup (export and import your saves and save states), Pocket Sync (sync saves directly between your handhelds with no computer needed) and Advanced (console boot screen and Run in background). |
+| Help & tools | Shortcuts (essential controls on one page; also opens with **X** anywhere in Settings), this guide, the Tour, How you like to play, First-start setup, Report a problem (share or copy a diagnostic report), Licences (pocket-ui's licence and every bundled emulator's licence, source and patches) and About. |
 
 ## Emulators
 
-Settings › Games › **Emulators** lists every console with games and shows what plays it (**Default · …** until you change
+Settings › Playing › **Emulators** lists every console with games and shows what plays it (**Default · …** until you change
 it, your chosen emulator, or **No emulator yet** if nothing installed can run it). Highlight a console and press **A** to
 open its **Runs on** page and pick between pocket-ui's built-in player and installed emulator apps. Choose with Left/Right,
 then pick **Save changes** › **For this console**; press **B** to return to the list.
@@ -26,7 +26,7 @@ The first row is **Pause menu in emulator apps**: press **A** to jump to that sw
 **Android extras** (below), and **B** to come back.
 
 You can also open **Runs on** from any console page (press X on a console, then **START**) or for a single game from its
-card (press X on the game, **START** for **This game**, then **Runs on**). Runs on does not appear in the pause menu; set
+card (press X on the game, **START** for **Game options**, then **Runs on**). Runs on does not appear in the pause menu; set
 it before launching a game.
 
 ## Android extras

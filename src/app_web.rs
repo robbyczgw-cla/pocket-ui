@@ -517,6 +517,7 @@ impl App {
         let running = self.web.server.is_some();
         let problem = shared.problem.lock().unwrap().clone();
         let Some(page) = self.web.page.as_mut() else { return };
+        (page.transfer, page.transfer_wake) = if running { shared.transfer(Instant::now()) } else { (None, None) };
         page.problem = problem.filter(|_| page.prefs.enabled);
         page.browsers = browsers;
         if let View::Browsers { sel, .. } = &mut page.view {
@@ -586,8 +587,16 @@ impl App {
 
     /// The pairing code counts down on screen: a frame a second while it shows (and the page notices when it ran out).
     pub(crate) fn web_wake(&mut self, now: Instant) -> Option<Instant> {
-        let showing = self.settings_page == Some(SettingsPage::Web) && self.web.page.as_ref().is_some_and(|p| p.view == View::Pairing) && self.web.server.is_some();
-        if !showing {
+        if self.settings_page != Some(SettingsPage::Web) || self.web.server.is_none() { return None; }
+        let page = self.web.page.as_ref()?;
+        if page.view == View::List {
+            let at = page.transfer_wake?;
+            if now < at { return Some(at); }
+            self.web_page_refresh();
+            self.request_redraw();
+            return self.web.page.as_ref()?.transfer_wake;
+        }
+        if page.view != View::Pairing {
             return None;
         }
         self.request_redraw();
@@ -606,7 +615,7 @@ impl App {
         })
     }
 
-    /// `--snapshot web[:off|:on|:pair|:browsers|:revoke|:waiting|:busy|:none][:<row>]`: the page with made-up data.
+    /// `--snapshot web[:off|:on|:transfer|:saved|:pair|:browsers|:revoke|:waiting|:busy|:none][:<row>]`: the page with made-up data.
     pub(crate) fn web_snapshot(&mut self, state: &str) -> bool {
         let Some(rest) = state.strip_prefix("web") else { return false };
         let mut parts = rest.trim_start_matches(':').split(':');
@@ -633,6 +642,14 @@ impl App {
             page.address = page.addresses.first().cloned();
         }
         match mode {
+            "transfer" | "saved" => {
+                let finished = mode == "saved";
+                page.transfer = Some(web::transfer::Status {
+                    name: "The Legend of Zelda - Phantom Hourglass (Europe) (En,Fr,De,Es,It).nds".into(),
+                    system: "NDS".into(), bytes: if finished { 64000000 } else { 24800000 },
+                    total: 64000000, per_second: 4200000, saved: if finished { 3 } else { 2 }, finished,
+                });
+            }
             "pair" => {
                 page.view = View::Pairing;
                 page.code = Some("042917".into());
@@ -695,45 +712,54 @@ impl App {
         // Where to open it, or why it isn't there yet.
         let (left, width) = (pad + NU_BTN_PAD, c.w - 2 * (pad + NU_BTN_PAD));
         let mut y = top + ROWS.len() as i32 * row + 40;
-        if page.prefs.enabled {
-            self.text.draw(c, Face::Body, 24, left, y, pal().dust, "Open on your phone or computer");
-        }
-        y += 58;
-        match (&page.address, page.prefs.enabled) {
-            (Some(a), _) => {
-                let a = self.text.fit(Face::Title, 50, a, width);
-                self.text.draw(c, Face::Title, 50, left, y, pal().chalk, &a);
-                y += 48;
-                let also: Vec<&str> = page.addresses.iter().map(String::as_str).filter(|x| Some(*x) != page.address.as_deref()).take(2).collect();
-                if !also.is_empty() {
-                    let line = self.text.fit(Face::Body, 26, &format!("or {}", also.join("  ·  ")), width);
-                    self.text.draw(c, Face::Body, 26, left, y, pal().dust, &line);
-                    y += 40;
-                }
+        if let Some(transfer) = &page.transfer {
+            if let Some(address) = &page.address {
+                let address = self.text.fit_name(Face::Body, 28, address, width);
+                self.text.draw_name(c, Face::Body, 28, left, y, pal().dust, &address);
+                y += pocket_ui::type_scale::line(34, 20);
             }
-            (None, true) if page.problem.is_some() => {
-                self.text.draw(c, Face::Title, 44, left, y, pal().alert, "Not listening");
-                y += 44;
-                let why = format!("{} It tries again every 30 seconds.", page.problem.as_deref().unwrap_or_default());
-                for l in self.text.wrap_prose(Face::Body, 26, &why, width) {
-                    self.text.draw(c, Face::Body, 26, left, y, pal().dust, &l);
-                    y += pocket_ui::type_scale::line(26, 8);
-                }
+            y = web_page::paint_transfer(c, &mut self.text, transfer, left, y, width);
+        } else {
+            if page.prefs.enabled {
+                self.text.draw(c, Face::Body, 24, left, y, pal().dust, "Open on your phone or computer");
             }
-            (None, true) => {
-                self.text.draw(c, Face::Title, 44, left, y, pal().dust, pocket_ui::device::wifi_or(WAITING, WAITING_NO_WIFI));
-                y += 44;
-                for l in self.text.wrap_prose(Face::Body, 26, if pocket_ui::device::darkos_port() && !pocket_ui::device::no_wifi_chip() { WAITING_NOTE_DARKOS } else { pocket_ui::device::wifi_or(WAITING_NOTE, pocket_ui::device::NEEDS_NETWORK) }, width) {
-                    self.text.draw(c, Face::Body, 26, left, y, pal().dust, &l);
-                    y += pocket_ui::type_scale::line(26, 8);
+            y += 58;
+            match (&page.address, page.prefs.enabled) {
+                (Some(a), _) => {
+                    let a = self.text.fit(Face::Title, 50, a, width);
+                    self.text.draw(c, Face::Title, 50, left, y, pal().chalk, &a);
+                    y += 48;
+                    let also: Vec<&str> = page.addresses.iter().map(String::as_str).filter(|x| Some(*x) != page.address.as_deref()).take(2).collect();
+                    if !also.is_empty() {
+                        let line = self.text.fit(Face::Body, 26, &format!("or {}", also.join("  ·  ")), width);
+                        self.text.draw(c, Face::Body, 26, left, y, pal().dust, &line);
+                        y += 40;
+                    }
                 }
-            }
-            (None, false) => {
-                self.text.draw(c, Face::Title, 44, left, y, pal().dust, "Off");
-                y += 44;
-                for l in self.text.wrap_prose(Face::Body, 26, if pocket_ui::device::darkos_port() && !pocket_ui::device::no_wifi_chip() { OFF_NOTE_DARKOS } else { pocket_ui::device::wifi_or(OFF_NOTE, pocket_ui::device::NEEDS_NETWORK) }, width) {
-                    self.text.draw(c, Face::Body, 26, left, y, pal().dust, &l);
-                    y += pocket_ui::type_scale::line(26, 8);
+                (None, true) if page.problem.is_some() => {
+                    self.text.draw(c, Face::Title, 44, left, y, pal().alert, "Not listening");
+                    y += 44;
+                    let why = format!("{} It tries again every 30 seconds.", page.problem.as_deref().unwrap_or_default());
+                    for l in self.text.wrap_prose(Face::Body, 26, &why, width) {
+                        self.text.draw(c, Face::Body, 26, left, y, pal().dust, &l);
+                        y += pocket_ui::type_scale::line(26, 8);
+                    }
+                }
+                (None, true) => {
+                    self.text.draw(c, Face::Title, 44, left, y, pal().dust, pocket_ui::device::wifi_or(WAITING, WAITING_NO_WIFI));
+                    y += 44;
+                    for l in self.text.wrap_prose(Face::Body, 26, if pocket_ui::device::darkos_port() && !pocket_ui::device::no_wifi_chip() { WAITING_NOTE_DARKOS } else { pocket_ui::device::wifi_or(WAITING_NOTE, pocket_ui::device::NEEDS_NETWORK) }, width) {
+                        self.text.draw(c, Face::Body, 26, left, y, pal().dust, &l);
+                        y += pocket_ui::type_scale::line(26, 8);
+                    }
+                }
+                (None, false) => {
+                    self.text.draw(c, Face::Title, 44, left, y, pal().dust, "Off");
+                    y += 44;
+                    for l in self.text.wrap_prose(Face::Body, 26, if pocket_ui::device::darkos_port() && !pocket_ui::device::no_wifi_chip() { OFF_NOTE_DARKOS } else { pocket_ui::device::wifi_or(OFF_NOTE, pocket_ui::device::NEEDS_NETWORK) }, width) {
+                        self.text.draw(c, Face::Body, 26, left, y, pal().dust, &l);
+                        y += pocket_ui::type_scale::line(26, 8);
+                    }
                 }
             }
         }

@@ -181,6 +181,86 @@ enum Slot<T> {
     Missing,
 }
 
+/// The shelf owns one reference to each cached photo. Eviction leaves a displayed
+/// image alive until the frame releases its own reference. Bound paths and jobs too.
+struct SpinePhotos {
+    map: HashMap<PathBuf, (Slot<Rc<Image>>, u64)>,
+    bytes: usize,
+    budget: usize,
+    tick: u64,
+}
+
+impl SpinePhotos {
+    const MAX_ENTRIES: usize = 1024;
+    const MAX_PENDING: usize = 64;
+
+    fn new(budget: usize) -> Self {
+        SpinePhotos { map: HashMap::new(), bytes: 0, budget, tick: 0 }
+    }
+
+    /// The budget for this device: tighter on 1 GB boards (`device::small_memory`).
+    fn budget_here() -> usize {
+        if pocket_ui::device::small_memory() { 32 << 20 } else { 64 << 20 }
+    }
+
+    fn cost(file: &PathBuf, slot: &Slot<Rc<Image>>) -> usize {
+        let entry = file.capacity() + std::mem::size_of::<(PathBuf, Slot<Rc<Image>>, u64)>();
+        entry + match slot {
+            Slot::Ready(img) => img.px.capacity() * 4 + std::mem::size_of::<Image>() + 2 * std::mem::size_of::<usize>(),
+            Slot::Pending => file.capacity() + std::mem::size_of::<(PathBuf, Kind)>(),
+            Slot::Missing => 0,
+        }
+    }
+
+    fn contains_key(&self, file: &Path) -> bool {
+        self.map.contains_key(file)
+    }
+
+    /// The photo's slot, marked as used now.
+    fn get(&mut self, file: &Path) -> Option<&Slot<Rc<Image>>> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.get_mut(file).map(|(slot, used)| {
+            *used = tick;
+            &*slot
+        })
+    }
+
+    /// Never evict a pending request: that would let the next paint queue it again.
+    fn insert(&mut self, file: PathBuf, slot: Slot<Rc<Image>>) -> bool {
+        if matches!(slot, Slot::Pending) && (self.contains_key(&file)
+            || self.map.values().filter(|(s, _)| matches!(s, Slot::Pending)).count() >= Self::MAX_PENDING) {
+            return false;
+        }
+        if let Some((old_file, (old, _))) = self.map.remove_entry(&file) {
+            self.bytes -= Self::cost(&old_file, &old);
+        }
+        let cost = Self::cost(&file, &slot);
+        if cost > self.budget { return false; }
+        while self.bytes > self.budget - cost || self.map.len() >= Self::MAX_ENTRIES {
+            let oldest = self.map.iter().filter(|(_, (s, _))| !matches!(s, Slot::Pending))
+                .min_by_key(|(_, (_, tick))| *tick).map(|(f, _)| f.clone());
+            let Some(name) = oldest else { return false };
+            if let Some((path, (old, _))) = self.map.remove_entry(&name) {
+                self.bytes -= Self::cost(&path, &old);
+            }
+        }
+        self.tick += 1;
+        self.bytes += cost;
+        self.map.insert(file, (slot, self.tick));
+        true
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&PathBuf, &Slot<Rc<Image>>) -> bool) {
+        let bytes = &mut self.bytes;
+        self.map.retain(|file, (slot, _)| {
+            let k = keep(file, slot);
+            if !k { *bytes -= Self::cost(file, slot); }
+            k
+        });
+    }
+}
+
 /// The reader thread: covers asked for first, spine colours after, one at a time; then the covers the selection is
 /// heading for (`soon`, `App::cover_prefetch`), when nothing else waits and no game runs.
 #[derive(Clone)]
@@ -210,6 +290,14 @@ impl Reader {
         std::thread::Builder::new()
             .name("cabinet-art".into())
             .spawn(move || {
+                let _unpause = pocket_ui::background_io::on_unpause({
+                    let queue = worker.queue.clone();
+                    move || {
+                        let (lock, cv) = &*queue;
+                        let _g = lock.lock();
+                        cv.notify_all();
+                    }
+                });
                 // The media's templates first: the first case of each kind then costs no decoding in a frame.
                 media::warm();
                 loop {
@@ -221,11 +309,7 @@ impl Reader {
                                 break None;
                             }
                             if pocket_ui::background_io::paused() {
-                                q = if q.now.is_empty() && q.soon.is_empty() {
-                                    cv.wait(q).unwrap()
-                                } else {
-                                    cv.wait_timeout(q, Duration::from_millis(150)).unwrap().0
-                                };
+                                q = cv.wait(q).unwrap();
                                 continue;
                             }
                             if let Some(job) = q.now.pop_front() {
@@ -288,21 +372,43 @@ impl Reader {
 
 /// Reads one cover: its spine colour, or the picture cut for a case's front.
 fn read(path: &Path, kind: Kind, loaded: Option<&Image>) -> Got {
-    let owned;
-    let img = match loaded {
-        Some(img) => Some(img),
-        None => {
-            owned = image::load_image(path);
-            owned.as_ref()
-        }
-    };
     match kind {
-        Kind::Color(m) => Got::Color(img.and_then(|i| media::cover_colors(&media::trim_system_band(i, m.game()).px))),
-        Kind::Cover(m, h) => Got::Cover(img.map(|i| {
+        Kind::Color(m) => {
+            let owned;
+            let img = match loaded {
+                Some(img) => Some(img),
+                None => {
+                    // Dominant spine colour extraction only needs a compact fitted sample, not a full-res raster.
+                    owned = image::load_image_bounded(path, 128, 128);
+                    owned.as_ref()
+                }
+            };
+            Got::Color(img.and_then(|i| media::cover_colors_trimmed(i, m.game())))
+        }
+        Kind::Cover(m, h) => {
             let (_, _, lw, lh) = media::label_rect(m, h as f32 / m.size().h as f32);
-            art::cover_fit_case(i, lw, lh, m)
-        })),
-        Kind::Spine => Got::Spine(img.and_then(media::upright_spine)),
+            let owned;
+            let img = match loaded {
+                Some(img) => Some(img),
+                None => {
+                    // Stream-decode up to 2x the target case label so box-filtering keeps sharp edges without full-res spikes.
+                    owned = image::load_image_bounded(path, (lw * 2).max(256), (lh * 2).max(256));
+                    owned.as_ref()
+                }
+            };
+            Got::Cover(img.map(|i| art::cover_fit_case(i, lw, lh, m)))
+        }
+        Kind::Spine => {
+            let owned;
+            let img = match loaded {
+                Some(img) => Some(img),
+                None => {
+                    owned = image::load_image(path);
+                    owned.as_ref()
+                }
+            };
+            Got::Spine(img.and_then(media::upright_spine))
+        }
     }
 }
 
@@ -327,6 +433,11 @@ struct CaseKey {
     photo: bool,
     /// Soft-patched game without a custom cover: paints the warm "Fan Edition" collector's obi (`fan_edition`).
     fan_edition: bool,
+    /// Playtime patina baked into cardboard box pictures (`case_patina`).
+    patina: pocket_ui::case_patina::PatinaTier,
+    /// A system's case shows its console on its front (`App::case_console_shown`): not while the lower screen's deck
+    /// shows that console larger right below.
+    console: bool,
 }
 
 /// A case's big spine (built lazily if a caller only asked for the front) and front, whether the front has its cover yet, and its last-use stamp.
@@ -591,7 +702,7 @@ pub(crate) struct CabinetUi {
     scroll_x: HashMap<ShelfKey, Tween>,
     placed: bool,
     /// The wood, per (width, inner height, grain, page colour: walnut when dark, oak when light).
-    walls: HashMap<(i32, i32, u32, u32), Rc<Pic>>,
+    walls: HashMap<(i32, i32, u32, u32, bool), Rc<Pic>>,
     /// Light by time of day and the decorations earned (`app_room_extras`); the wood and the Shelf look's tiles in
     /// these caches are made in its light.
     pub(crate) room: super::app_room_extras::Room,
@@ -628,7 +739,7 @@ pub(crate) struct CabinetUi {
     /// Per ROM: cached "Fan Edition" collector's band state so painting visible spines never hits the filesystem per frame.
     fan_edition: HashMap<PathBuf, bool>,
     /// The spine photos read, stood up (`media::upright_spine`), per file.
-    photos: HashMap<PathBuf, Slot<Rc<Image>>>,
+    photos: SpinePhotos,
     /// Per series (by name) and front size: its cover of its games' cases (`series_look::collage`), made once; None: no
     /// game of it has box art (its plain front).
     series_fronts: HashMap<(String, i32), Option<Rc<Pic>>>,
@@ -725,6 +836,8 @@ pub(crate) struct CabinetUi {
     pub(crate) wrap_fronts: super::app_shrink_wrap::SealedFronts,
     /// A sticker landing on or lifting off the box's case (`app_case_stickers::Press`).
     pub(crate) press: Option<super::app_case_stickers::Press>,
+    /// Sticker changes waiting for a covering section sheet to close before pressing onto the header case.
+    pub(crate) pending_press: Option<(PathBuf, pocket_ui::case_stickers::CaseStickers, pocket_ui::case_stickers::CaseStickers)>,
     /// The game's stickers when its Stickers sheet opened: what the press at its closing is measured against.
     pub(crate) stickers_opened: pocket_ui::case_stickers::CaseStickers,
     /// The TV on the top board (`app_cabinet_tv`).
@@ -774,7 +887,7 @@ impl Default for CabinetUi {
             cover_files: HashMap::new(),
             side_files: HashMap::new(),
             fan_edition: HashMap::new(),
-            photos: HashMap::new(),
+            photos: SpinePhotos::new(SpinePhotos::budget_here()),
             series_fronts: HashMap::new(),
             series_composing: Default::default(),
             series_gen: 0,
@@ -822,6 +935,7 @@ impl Default for CabinetUi {
             bare_fronts: Default::default(),
             wrap_fronts: Default::default(),
             press: None,
+            pending_press: None,
             stickers_opened: Default::default(),
             tv: Default::default(),
             last_out: None,
@@ -905,6 +1019,40 @@ impl CabinetUi {
         // those by Rc ownership, and releases evicted inactive fronts even when no new sticker is painted.
         self.bare_fronts.prune();
         self.wrap_fronts.prune();
+    }
+
+    /// Releases cold sprite and backdrop bitmaps when a game launches without a shelf animation on
+    /// a 1 GB handheld so the emulator starts with more free RAM.
+    pub(crate) fn release_cold_for_game(&mut self) -> usize {
+        let mut freed = 0usize;
+        freed += self.spines.values().map(|(p, _)| p.image_bytes(false)).sum::<usize>();
+        self.spines.clear();
+        freed += self.stand.values().map(|(p, _)| p.image_bytes(false)).sum::<usize>();
+        self.stand.clear();
+        self.shelf_row = None;
+        if let Some((_, _, _, ref p)) = self.shelf_board {
+            freed += p.image_bytes(false);
+        }
+        self.shelf_board = None;
+        if let Some((_, ref a, ref b)) = self.boards {
+            freed += a.image_bytes(false) + b.image_bytes(false);
+        }
+        self.boards = None;
+        self.backdrop = [None, None, None, None];
+        freed += self.shelf_props.values().map(|p| p.image_bytes(false)).sum::<usize>();
+        self.shelf_props.clear();
+        self.labels.clear();
+        freed += self.series_fronts.values().flatten().map(|p| p.image_bytes(false)).sum::<usize>();
+        self.series_fronts.clear();
+        freed += self.launch_px.capacity() * 4;
+        self.launch_px.clear();
+        self.launch_px.shrink_to_fit();
+        freed += self.strip_px.capacity() * 4;
+        self.strip_px.clear();
+        self.strip_px.shrink_to_fit();
+        self.bare_fronts.prune();
+        self.wrap_fronts.prune();
+        freed
     }
 
     /// Every picture carrying translated words, including the Shelf's outer row/tile caches.
@@ -1792,7 +1940,9 @@ impl App {
         let (front, from) = if self.theme == super::Theme::Cabinet {
             let Some(from) = self.cabinet.last_out.filter(|(i, _)| *i == item).map(|(_, r)| r) else { return false };
             let fan_edition = matches!(item, Item::Game(..) | Item::Recent(_)) && self.fan_edition_of(&info.system, &info.rom);
-            let key = CaseKey { rom: info.rom.clone(), medium, look, case: self.case_stickers_of(&info.rom), ajar: self.is_frozen_item(item), sealed: self.sealed(&info.rom), photo: self.spine_photo(&info.system, &info.rom).is_some(), fan_edition };
+            let sealed = self.sealed(&info.rom);
+            let patina = self.patina_of(medium, &info.rom, sealed);
+            let key = CaseKey { rom: info.rom.clone(), medium, look, case: self.case_stickers_of(&info.rom), ajar: self.is_frozen_item(item), sealed, photo: self.spine_photo(&info.system, &info.rom).is_some(), fan_edition, patina, console: self.case_console_shown(item) };
             let Some((_, front, _, _)) = self.cabinet.shown.get(&key).cloned() else { return false };
             (front, from)
         } else {
@@ -1827,6 +1977,7 @@ impl App {
                 power_on: None,
                 plain_lit: None,
                 plain_foot: None,
+                plain_shadow: None,
                 tucked: Vec::new(),
                 tuck_p: None,
             },
@@ -1861,11 +2012,17 @@ impl App {
     /// labels' thread the first time, so a frame never reads or decodes it. None for a game without one, a system whose
     /// medium takes none, and a game whose label is still being made (the cover's art stands in).
     pub(crate) fn real_label(&mut self, system: &str, rom: &Path) -> Option<std::sync::Arc<Image>> {
+        let target = pocket_ui::real_label::Target::of(system, &rom.to_string_lossy())?;
+        self.real_label_for(system, rom, target)
+    }
+
+    /// `real_label` for an explicit rendered medium `target` (e.g. when `insert_scene::scene_system` maps a system
+    /// onto another console's template, while the file still lives under `system`).
+    pub(crate) fn real_label_for(&mut self, system: &str, rom: &Path, target: pocket_ui::real_label::Target) -> Option<std::sync::Arc<Image>> {
         // Real labels Off: the cover's art on the label, exactly as without ScreenScraper.
         if rom.as_os_str().is_empty() || system == "curator" || system == "sticker" || !self.screenscraper_shows(pocket_ui::screenscraper::Face::SupportTexture) {
             return None;
         }
-        let target = pocket_ui::real_label::Target::of(system, &rom.to_string_lossy())?;
         let sync = self.pictures.sync;
         let proxy = self.proxy.clone();
         let labels = self.cabinet.real_labels.get_or_insert_with(|| {
@@ -1930,6 +2087,9 @@ impl App {
             Some(f) => f.clone(),
             None => {
                 let f = pocket_ui::screenscraper::existing(&self.data_dir, pocket_ui::screenscraper::Face::BoxSide, system, rom);
+                if self.cabinet.side_files.len() >= SpinePhotos::MAX_ENTRIES {
+                    self.cabinet.side_files.clear();
+                }
                 self.cabinet.side_files.insert(rom.to_path_buf(), f.clone());
                 f
             }
@@ -1968,7 +2128,7 @@ impl App {
                 self.cabinet.labels.insert((file.to_path_buf(), m, h), Slot::Pending);
             }
             Kind::Spine => {
-                self.cabinet.photos.insert(file.to_path_buf(), Slot::Pending);
+                if !self.cabinet.photos.insert(file.to_path_buf(), Slot::Pending) { return; }
             }
         }
         self.cabinet.pending += 1;
@@ -2079,20 +2239,62 @@ impl App {
         show
     }
 
+    pub(crate) fn play_secs_of(&self, rom: &Path) -> u64 {
+        if !rom.is_absolute() {
+            return 0;
+        }
+        let meta_secs = self.library.get(rom).secs;
+        let recent_secs = self.recents.list.iter().find(|r| r.path == rom).map_or(0, |r| r.play_secs);
+        meta_secs.max(recent_secs)
+    }
+
+    fn patina_of(&self, m: Medium, rom: &Path, sealed: bool) -> pocket_ui::case_patina::PatinaTier {
+        if !pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Decorations) {
+            return pocket_ui::case_patina::PatinaTier::None;
+        }
+        pocket_ui::case_patina::PatinaTier::of(m, self.play_secs_of(rom), sealed)
+    }
+
+    fn patina_seed(rom: &Path) -> u64 {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for &b in rom.to_string_lossy().as_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+
+    fn bookmark_of(&self, item: Item) -> pocket_ui::shelf_tabs::BookmarkKind {
+        if !pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Decorations) {
+            return pocket_ui::shelf_tabs::BookmarkKind::None;
+        }
+        let Some((_, rom)) = self.item_rom(item) else {
+            return pocket_ui::shelf_tabs::BookmarkKind::None;
+        };
+        let status = self.library.status(&rom);
+        let stickers = self.case_stickers_of(&rom);
+        let recent_playing = self.recents.list.iter().take(6).any(|r| r.path == rom);
+        pocket_ui::shelf_tabs::BookmarkKind::of(status, stickers, recent_playing)
+    }
+
     pub(crate) fn spine_pic(&mut self, item: Item, m: Medium) -> Rc<Pic> {
         let info = self.case_info(item);
         let look = self.case_look(&info, m);
         let photo = self.spine_photo(&info.system, &info.rom);
         let fan_edition = matches!(item, Item::Game(..) | Item::Recent(_)) && self.fan_edition_of(&info.system, &info.rom);
+        let sealed = self.sealed(&info.rom);
+        let patina = self.patina_of(m, &info.rom, sealed);
         let key = CaseKey {
             case: self.case_stickers_of(&info.rom),
             rom: info.rom.clone(),
             medium: m,
             look,
             ajar: self.is_frozen_item(item),
-            sealed: self.sealed(&info.rom),
+            sealed,
             photo: photo.is_some(),
             fan_edition,
+            patina,
+            console: self.case_console_shown(item),
         };
         let frame = self.cabinet.frame;
         if let Some((pic, used)) = self.cabinet.spines.get_mut(&key) {
@@ -2102,7 +2304,8 @@ impl App {
         let t0 = Instant::now();
         // As large as the label takes (37 px at most): readable at arm's length on the Mini V2
         // (2026-10-28: "Legend of…" at 21 px was not).
-        let pic = self.spine_or_photo(photo.as_deref(), m, 1.0, look, &media::printed_title(&info.title, item.title_is_name()), 37.0);
+        let mut pic = self.spine_or_photo(photo.as_deref(), m, 1.0, look, &media::printed_title(&info.title, item.title_is_name()), 37.0);
+        pocket_ui::case_patina::apply_spine(&mut pic, key.patina, Self::patina_seed(&info.rom));
         let pic = self.stuck_spine(pic, m, 1.0, &info.rom, key.case);
         let pic = self.sealed_spine(pic, 1.0, &info.rom, key.sealed);
         let pic = Rc::new(if key.ajar { ajar_spine(&mut self.text, pic, &info.system, &info.rom, media::shelf_scale(), look) } else { pic });
@@ -2217,15 +2420,19 @@ impl App {
         let label = file.and_then(|f| self.cover_label(&f, m, lh));
         let photo = self.spine_photo(&info.system, &info.rom);
         let fan_edition = matches!(item, Item::Game(..) | Item::Recent(_)) && self.fan_edition_of(&info.system, &info.rom);
+        let sealed = self.sealed(&info.rom);
+        let patina = self.patina_of(m, &info.rom, sealed);
         let key = CaseKey {
             case: self.case_stickers_of(&info.rom),
             rom: info.rom.clone(),
             medium: m,
             look,
             ajar: self.is_frozen_item(item),
-            sealed: self.sealed(&info.rom),
+            sealed,
             photo: photo.is_some(),
             fan_edition,
+            patina,
+            console: self.case_console_shown(item),
         };
         let frame = self.cabinet.frame;
         let fh = media::front_size(m, k).1;
@@ -2236,9 +2443,10 @@ impl App {
                 return (spine.clone(), front.clone());
             }
         }
-        let sprite = pocket_ui::system_art::get(&info.system).or_else(|| emblem(item));
+        let sprite = pocket_ui::system_art::get(&info.system).filter(|_| self.case_console_shown(item)).or_else(|| emblem(item));
         let t0 = Instant::now();
-        let spine = self.spine_or_photo(photo.as_deref(), m, k, look, &media::printed_title(&info.title, item.title_is_name()), media::spine_size(m, k));
+        let mut spine = self.spine_or_photo(photo.as_deref(), m, k, look, &media::printed_title(&info.title, item.title_is_name()), media::spine_size(m, k));
+        pocket_ui::case_patina::apply_spine(&mut spine, key.patina, Self::patina_seed(&info.rom));
         let spine = self.stuck_spine(spine, m, k, &info.rom, key.case);
         let spine = Rc::new(self.sealed_spine(spine, k, &info.rom, key.sealed));
         self.cabinet.made("big spine", t0);
@@ -2249,6 +2457,7 @@ impl App {
         if key.fan_edition {
             pocket_ui::fan_edition::on_front(&mut self.text, &mut front, media::label_rect(m, k));
         }
+        pocket_ui::case_patina::apply_front(&mut front, key.patina, Self::patina_seed(&info.rom));
         let front = self.stuck_front(front, m, k, &info.rom, key.case, (&printed, label.is_some(), sprite));
         let front = self.sealed_front(front, k, &info.rom, key.sealed);
         self.cabinet.made(if label.is_some() { "front" } else { "plain front" }, t0);
@@ -2257,7 +2466,8 @@ impl App {
     }
 
     fn wall_pic(&mut self, inner: i32, seed: u32, w: i32) -> Rc<Pic> {
-        if let Some(p) = self.cabinet.walls.get(&(w, inner, seed, pal().void)) {
+        let pkey = pocket_ui::palette::page_key();
+        if let Some(p) = self.cabinet.walls.get(&(w, inner, seed, pkey, false)) {
             return p.clone();
         }
         let t0 = Instant::now();
@@ -2265,7 +2475,7 @@ impl App {
         self.cabinet.room.lit.tint_all(&mut p.px);
         let p = Rc::new(p);
         self.cabinet.made("wood", t0);
-        self.cabinet.walls.insert((w, inner, seed, pal().void), p.clone());
+        self.cabinet.walls.insert((w, inner, seed, pkey, false), p.clone());
         p
     }
 
@@ -2359,11 +2569,7 @@ impl App {
     fn era_lamp_spot(&mut self, w: i32, board: i32, earned: &pocket_ui::room_deco::Earned) -> Option<(Rc<Pic>, i32, i32)> {
         let era = pocket_ui::palette::era_now()?;
         let left = self.cabinet.tv.left?;
-        let prop = match era {
-            pocket_ui::era_room::Era::Eighties => Prop::Era80Lamp,
-            pocket_ui::era_room::Era::Nineties => Prop::Era90Lamp,
-            pocket_ui::era_room::Era::TwoThousands => Prop::Era00Lava,
-        };
+        let prop = Prop::room_lamp(era);
         let pic = self.room_prop_pic(prop, earned, media::shelf_scale());
         let gap = (media::shelf_scale() * 12.0).round() as i32;
         let x = left - gap - pic.w;
@@ -2712,14 +2918,15 @@ impl App {
                 c.clear(pal().void);
             }
             // The cabinet's top board and plinth, at its ends.
-            if self.cabinet.boards.as_ref().is_none_or(|(page, b, _)| b.w != cab_w || *page != pal().void) {
-                self.cabinet.walls.retain(|(w, _, _, _), _| *w == cab_w);
+            let pkey = pocket_ui::palette::page_key();
+            if self.cabinet.boards.as_ref().is_none_or(|(page, b, _)| b.w != cab_w || *page != pkey) {
+                self.cabinet.walls.retain(|(w, _, _, _, _), _| *w == cab_w);
                 let lit = |mut p: Pic| {
                     self.cabinet.room.lit.tint_all(&mut p.px);
                     Rc::new(p)
                 };
                 let boards = (lit(art::top_board(cab_w, TOP_H)), lit(art::top_board(cab_w, PLINTH_H)));
-                self.cabinet.boards = Some((pal().void, boards.0, boards.1));
+                self.cabinet.boards = Some((pkey, boards.0, boards.1));
             }
             let (_, top_board, plinth) = self.cabinet.boards.clone().unwrap();
             // Settings → Look → Seasons: the garland or the string of lights on the top board's face, in the board's
@@ -2944,11 +3151,10 @@ impl App {
         self.hits.row(pocket_ui::touch::Area::new(0, SCENE_TOP - lift(c.h), c.w, scene_bottom(c.h) - SCENE_TOP + lift(c.h)), ci);
         self.hits.list(ci, len, 44.0, 250.0);
 
-        // Pictures not used for a while go.
+        // Pictures not used for a while or over the device's sprite byte budget go.
         let frame = self.cabinet.frame;
-        if self.cabinet.spines.len() > 360 {
-            self.cabinet.spines.retain(|_, (_, used)| frame - *used < 90);
-        }
+        let (max_entries, max_bytes) = spine_cache_limits(pocket_ui::device::small_memory(), 360);
+        prune_pic_cache(&mut self.cabinet.spines, frame, max_entries, 90, max_bytes);
         if self.cabinet.shown.len() > 8 {
             self.cabinet.shown.retain(|_, (_, _, _, used)| frame - *used < 30);
         }
@@ -3014,7 +3220,8 @@ impl App {
             free_from = free_from.max(x + deco[i].w + 30);
             plan.push((deco[i].clone(), x, false));
         }
-        if let Some(prop) = media::Prop::beside_in(pocket_ui::palette::era_now(), seed, room) {
+        let breath = pocket_ui::room_props::Breath::at(pocket_ui::room_props::elapsed_ms());
+        if let Some(prop) = media::Prop::beside_in(pocket_ui::palette::era_now(), seed, room, self.companion, breath) {
             let pic = self.room_prop_pic(prop, earned, media::shelf_scale());
             // Somewhere in the free part of the shelf, the same place every time.
             let free = right - pic.w - free_from;
@@ -3041,9 +3248,9 @@ impl App {
     /// shelf, place and strength and kept with the wood (`CabinetUi::room_changed` clears it with the light).
     fn lit_wall(&mut self, s: usize, cab_w: i32, lamp: (Rc<Pic>, i32), strength: u8) -> Rc<Pic> {
         let inner = self.cabinet.cab.shelves[s].height;
-        // In the plain walls' cache: the grain, the lamp's place and strength in the third slot, the page colour turned
-        // over in the fourth (no page colour is that high, so it never meets a plain wall).
-        let key = (cab_w, inner, s as u32 % 3 | (lamp.1 as u32) << 8 | (strength as u32) << 24, u32::MAX - pal().void);
+        // In the plain walls' cache: the grain, the lamp's place and strength in the third slot, `page_key()` in the
+        // fourth, and `lit = true` in the fifth so lit walls never collide with plain walls.
+        let key = (cab_w, inner, s as u32 % 3 | (lamp.1 as u32) << 8 | (strength as u32) << 24, pocket_ui::palette::page_key(), true);
         if let Some(p) = self.cabinet.walls.get(&key) {
             return p.clone();
         }
@@ -3236,7 +3443,12 @@ impl App {
             art::blit_sheared(c, &front, x, y, rock * front.h as f32, 256, (0, scene_bottom(c.h)));
             (x, y, front.w, front.h)
         } else {
-            art::draw_turning(
+            let info = self.case_info(case.item);
+            let sealed = self.sealed(&info.rom);
+            let stickers = self.case_stickers_of(&info.rom);
+            let gold_foil = stickers.hundred || stickers.favourite || stickers.goty.is_some();
+            let glint = pocket_ui::case_patina::tilt_glint(case.medium, sealed, turned, gold_foil);
+            art::draw_turning_glint(
                 c,
                 &spine,
                 &front,
@@ -3248,6 +3460,7 @@ impl App {
                     turned,
                     shade: 256,
                 },
+                glint,
                 (0, scene_bottom(c.h)),
             )
         };
@@ -3561,8 +3774,8 @@ impl App {
         } else {
             game.size_beside(medium, from_h).1
         };
-        // The label is the game's own (its system's folder, not the console the scene shows).
-        let label = self.real_label(own_system, rom);
+        // The label is the game's own (its system's folder, fitted to the rendered medium template).
+        let label = pocket_ui::real_label::Target::of_game(game, system).and_then(|t| self.real_label_for(own_system, rom, t));
         if let Some((cached, pic)) = &self.cabinet.launch_game {
             if Rc::ptr_eq(&cached.front, front)
                 && cached.system == system
@@ -3631,7 +3844,9 @@ impl App {
         }
         let front = if self.theme == super::Theme::Cabinet {
             let fan_edition = matches!(item, Item::Game(..) | Item::Recent(_)) && self.fan_edition_of(&info.system, &info.rom);
-            let key = CaseKey { rom: info.rom.clone(), medium, look, case: self.case_stickers_of(&info.rom), ajar: self.is_frozen_item(item), sealed: self.sealed(&info.rom), photo: self.spine_photo(&info.system, &info.rom).is_some(), fan_edition };
+            let sealed = self.sealed(&info.rom);
+            let patina = self.patina_of(medium, &info.rom, sealed);
+            let key = CaseKey { rom: info.rom.clone(), medium, look, case: self.case_stickers_of(&info.rom), ajar: self.is_frozen_item(item), sealed, photo: self.spine_photo(&info.system, &info.rom).is_some(), fan_edition, patina, console: self.case_console_shown(item) };
             self.cabinet.shown.get(&key).map(|(_, f, _, _)| f.clone())
         } else {
             self.cabinet.shelf_lit.as_ref().map(|(f, _, _)| f.clone())
@@ -3714,8 +3929,8 @@ impl App {
             let (look, title, has_cover, item) = (ins.scene.look, ins.scene.title.clone(), ins.scene.has_cover, ins.item);
             let info = self.case_info(item);
             let pic = self.launch_game_pic(&system, medium, game, &front, from.3, look, &title, has_cover, c.h, stage_k, seated, (&info.system, &info.rom));
-            if let Some(ins) = self.cabinet.insert.as_mut() {
-                ins.scene.game = pic;
+            if let (Some(ins), Some(pic)) = (self.cabinet.insert.as_mut(), pic) {
+                ins.scene.set_game_picture(pic);
             }
         }
         let has_rig = self.cabinet.insert.as_ref().is_some_and(|i| i.scene.rig.is_some());
@@ -5025,6 +5240,8 @@ pub(crate) struct ShelfRow {
     lived: Vec<(pocket_ui::lived_in::Plan, i32, i32)>,
     /// The leaning and lying spines as painted last, with the colours' generation they were made in.
     posed: Vec<Option<(u64, Rc<Pic>)>>,
+    /// Record-store cardstock divider tabs placed at letter boundaries on larger alphabetical game shelves.
+    tabs: Vec<pocket_ui::shelf_tabs::DividerTab>,
 }
 
 impl App {
@@ -5091,9 +5308,8 @@ impl App {
             self.cabinet.colors_gen += 1;
         }
         let frame = self.cabinet.frame;
-        if self.cabinet.stand.len() > 400 {
-            self.cabinet.stand.retain(|_, (_, used)| frame - *used < 60);
-        }
+        let (max_entries, max_bytes) = spine_cache_limits(pocket_ui::device::small_memory(), 400);
+        prune_pic_cache(&mut self.cabinet.stand, frame, max_entries, 60, max_bytes);
         self.cabinet.frame += 1;
     }
 
@@ -5101,8 +5317,9 @@ impl App {
     fn shelf_key(&mut self, item: Item, m: Medium) -> (Info, CaseKey) {
         let mut info = self.case_info(item);
         let look = self.case_look(&info, m);
-        // Only a game can be sealed: asked before an entry without a ROM gets its stand-in key.
+        // Only a game can be sealed or earn patina: asked before an entry without a ROM gets its stand-in key.
         let sealed = self.sealed(&info.rom);
+        let patina = self.patina_of(m, &info.rom, sealed);
         if let Item::Series(_) = item {
             // A series by its name and the cabinet's series generation (`CabinetUi::series_changed`): a new list of series,
             // new covers or logos make its spine and front again, and a series that took another's place never shows its.
@@ -5124,6 +5341,8 @@ impl App {
             sealed,
             photo,
             fan_edition,
+            patina,
+            console: self.case_console_shown(item),
         };
         (info, key)
     }
@@ -5171,7 +5390,8 @@ impl App {
         };
         let t0 = Instant::now();
         let photo = if key.0.photo { self.spine_photo(&info.system, &info.rom) } else { None };
-        let pic = self.spine_or_photo(photo.as_deref(), m, f / media::shelf_scale(), key.0.look, &media::printed_title(&title, item.title_is_name()), want);
+        let mut pic = self.spine_or_photo(photo.as_deref(), m, f / media::shelf_scale(), key.0.look, &media::printed_title(&title, item.title_is_name()), want);
+        pocket_ui::case_patina::apply_spine(&mut pic, key.0.patina, Self::patina_seed(&info.rom));
         let pic = self.stuck_spine(pic, m, f / media::shelf_scale(), &info.rom, key.0.case);
         let pic = self.sealed_spine(pic, f / media::shelf_scale(), &info.rom, key.0.sealed);
         let pic = Rc::new(if key.0.ajar { ajar_spine(&mut self.text, pic, &info.system, &info.rom, f, key.0.look) } else { pic });
@@ -5223,11 +5443,12 @@ impl App {
             self.cabinet.shelf_spine_only = Some((key, spine.clone()));
             return (spine, None);
         }
-        let sprite = pocket_ui::system_art::get(&info.system).or_else(|| emblem(item));
+        let sprite = pocket_ui::system_art::get(&info.system).filter(|_| self.case_console_shown(item)).or_else(|| emblem(item));
         let title = media::printed_title(if reading { "" } else { info.title.as_str() }, item.title_is_name());
         let t0 = Instant::now();
         let photo = if key.0.photo { self.spine_photo(&info.system, &info.rom) } else { None };
-        let spine = self.spine_or_photo(photo.as_deref(), m, k, key.0.look, "", media::spine_size(m, k));
+        let mut spine = self.spine_or_photo(photo.as_deref(), m, k, key.0.look, "", media::spine_size(m, k));
+        pocket_ui::case_patina::apply_spine(&mut spine, key.0.patina, Self::patina_seed(&info.rom));
         let spine = self.stuck_spine(spine, m, k, &info.rom, key.0.case);
         let spine = Rc::new(self.sealed_spine(spine, k, &info.rom, key.0.sealed));
         if let Some(SeriesFront::Cases(front)) = series {
@@ -5248,6 +5469,7 @@ impl App {
         if key.0.fan_edition {
             pocket_ui::fan_edition::on_front(&mut self.text, &mut front, media::label_rect(m, k));
         }
+        pocket_ui::case_patina::apply_front(&mut front, key.0.patina, Self::patina_seed(&info.rom));
         let front = self.stuck_front(front, m, k, &info.rom, key.0.case, (&title, label.is_some(), if reading { None } else { sprite }));
         let front = self.sealed_front(front, k, &info.rom, key.0.sealed);
         self.cabinet.made("shown front", t0);
@@ -5282,7 +5504,7 @@ impl App {
         if later {
             return None;
         }
-        let sprite = pocket_ui::system_art::get(&info.system).or_else(|| emblem(item));
+        let sprite = pocket_ui::system_art::get(&info.system).filter(|_| self.case_console_shown(item)).or_else(|| emblem(item));
         let title = media::printed_title(if reading { "" } else { info.title.as_str() }, item.title_is_name());
         let t0 = Instant::now();
         if let Some(SeriesFront::Cases(front)) = series {
@@ -5303,6 +5525,7 @@ impl App {
         if key.0.fan_edition {
             pocket_ui::fan_edition::on_front(&mut self.text, &mut front, media::label_rect(m, k));
         }
+        pocket_ui::case_patina::apply_front(&mut front, key.0.patina, Self::patina_seed(&info.rom));
         let front = self.stuck_front(front, m, k, &info.rom, key.0.case, (&title, label.is_some(), if reading { None } else { sprite }));
         let front = self.sealed_front(front, k, &info.rom, key.0.sealed);
         self.cabinet.made("shown front", t0);
@@ -5347,19 +5570,35 @@ impl App {
         // Settings → Look → Lived-in shelf: the row's poses (`pocket_ui::lived_in`). A row that fits the shelf standing
         // straight (its props after its end) never grows past it: no stack then, and if it still would, no wider spaces,
         // and last no leaning either (0.5.2, mixed rows at 1280x720 had to scroll only for their stacks).
-        let mut plans = self.lived_in_plans(true, &media);
-        let (mut spines, mut lived, mut tallest) = self.lay_row(f, lead, &plans, &media);
+        // Record-store divider tabs on larger alphabetical game shelves (12+ games, 2+ letter groups).
+        // Keep a row that already fits with room for its bookend and props from overflowing or losing that space.
+        let mut tab_groups: Option<Vec<char>> = if matches!(self.screen, super::Screen::Games(_) | super::Screen::Favorites) {
+            let favs = (self.favourites_first && matches!(self.screen, super::Screen::Games(_))).then(|| self.favorites.path_set());
+            let groups: Vec<char> = self.items.iter().map(|&i| self.letter_group_with(i, favs.as_ref())).collect();
+            pocket_ui::shelf_tabs::should_show_tabs(&groups, view).then_some(groups)
+        } else {
+            None
+        };
         let fits_straight = lead + natural <= view;
+        if tab_groups.is_some() && lead + natural + 80 < view {
+            let (straight, _, _, _) = self.lay_row(f, lead, &[], &media, tab_groups.as_deref());
+            let straight_end = straight.iter().map(|&(x, w, _)| x + w).max().unwrap_or(0);
+            if straight_end + 80 >= view {
+                tab_groups = None;
+            }
+        }
+        let mut plans = self.lived_in_plans(true, &media);
+        let (mut spines, mut lived, mut tallest, mut tabs) = self.lay_row(f, lead, &plans, &media, tab_groups.as_deref());
         let past = |spines: &[(i32, i32, Medium)]| spines.iter().map(|&(x, w, _)| x + w).max().unwrap_or(0) > view;
         if !plans.is_empty() && fits_straight && past(&spines) {
             plans = self.lived_in_plans(false, &media);
-            (spines, lived, tallest) = self.lay_row(f, lead, &plans, &media);
+            (spines, lived, tallest, tabs) = self.lay_row(f, lead, &plans, &media, tab_groups.as_deref());
             if past(&spines) {
                 plans.iter_mut().for_each(|p| p.extra = 0);
-                (spines, lived, tallest) = self.lay_row(f, lead, &plans, &media);
+                (spines, lived, tallest, tabs) = self.lay_row(f, lead, &plans, &media, tab_groups.as_deref());
             }
             if past(&spines) {
-                (spines, lived, tallest) = self.lay_row(f, lead, &[], &media);
+                (spines, lived, tallest, tabs) = self.lay_row(f, lead, &[], &media, tab_groups.as_deref());
             }
         }
         let spines_end = spines.iter().map(|&(x, w, _)| x + w).max().unwrap_or(0);
@@ -5384,6 +5623,7 @@ impl App {
             tallest,
             kinds,
             lived,
+            tabs,
         });
         true
     }
@@ -5392,20 +5632,51 @@ impl App {
     /// with its plan's pose where `plans` has one (Lived-in shelf; empty: every case standing straight), and the tallest
     /// case in template pixels. `media`: each entry's case (`row_media`).
     #[allow(clippy::type_complexity)]
-    fn lay_row(&self, f: f32, lead: i32, plans: &[pocket_ui::lived_in::Plan], media: &[Medium]) -> (Vec<(i32, i32, Medium)>, Vec<(pocket_ui::lived_in::Plan, i32, i32)>, f32) {
+    fn lay_row(
+        &self,
+        f: f32,
+        lead: i32,
+        plans: &[pocket_ui::lived_in::Plan],
+        media: &[Medium],
+        tab_groups: Option<&[char]>,
+    ) -> (Vec<(i32, i32, Medium)>, Vec<(pocket_ui::lived_in::Plan, i32, i32)>, f32, Vec<pocket_ui::shelf_tabs::DividerTab>) {
         let up4 = |v: i32| (v + 3) / 4 * 4;
         let gap = (2.0 * f).round() as i32;
         let group_gap = up4((12.0 * f).round() as i32);
+        let tab_w = pocket_ui::shelf_tabs::tab_width(f);
+        let lift = (16.0 * f).round() as i32;
+        let tab_peek = pocket_ui::shelf_tabs::tab_peek(f, lift);
         let mut spines = Vec::with_capacity(self.items.len());
         let mut lived = Vec::with_capacity(if plans.is_empty() { 0 } else { self.items.len() });
+        let mut tabs = Vec::new();
         // The stack being laid: where it starts, its right end so far and how high it is.
         let mut stack: Option<(i32, i32, i32, i32)> = None;
         // The case before, when it leans left: its left end, width, angle and outline's width (`Lean` dominoes).
         let mut prev_lean: Option<(i32, i32, f32, i32)> = None;
+        let mut prev_letter: Option<char> = None;
         let (mut x, mut tallest) = (lead, 0.0f32);
         for (i, &item) in self.items.iter().enumerate() {
             if i > 0 && shelf_group(item) != shelf_group(self.items[i - 1]) {
                 x += group_gap;
+            }
+            if let Some(groups) = tab_groups {
+                let ch = groups[i];
+                if prev_letter != Some(ch) {
+                    prev_letter = Some(ch);
+                    prev_lean = None;
+                    stack = None;
+                    let accent = stripe(self.item_system(item));
+                    let tx = up4(x);
+                    tabs.push(pocket_ui::shelf_tabs::DividerTab {
+                        letter: ch,
+                        x: tx,
+                        w: tab_w,
+                        h: 0,
+                        first_item: i,
+                        accent,
+                    });
+                    x = tx + up4(tab_w + gap);
+                }
             }
             let m = media[i];
             let w = row_width_of(item, m, f);
@@ -5459,7 +5730,11 @@ impl App {
                 }
             }
         }
-        (spines, lived, tallest)
+        let tab_h = (tallest * f).round() as i32 + tab_peek;
+        for tab in &mut tabs {
+            tab.h = tab_h;
+        }
+        (spines, lived, tallest, tabs)
     }
 
     /// Lived-in shelf: lying case `i`, selected, `slide` pixels out of its stack to the left (the stack keeps that room,
@@ -5732,13 +6007,14 @@ impl App {
 
     /// The shelf board, as wide as the shelf (walnut on the dark page, oak on the light one).
     pub(crate) fn shelf_board(&mut self, w: i32, h: i32) -> Rc<Pic> {
+        let pkey = pocket_ui::palette::page_key();
         match &self.cabinet.shelf_board {
-            Some((bw, bh, page, pic)) if (*bw, *bh, *page) == (w, h, pal().void) => pic.clone(),
+            Some((bw, bh, page, pic)) if (*bw, *bh, *page) == (w, h, pkey) => pic.clone(),
             _ => {
                 let mut pic = art::top_board(w, h);
                 self.cabinet.room.lit.tint_all(&mut pic.px);
                 let pic = Rc::new(pic);
-                self.cabinet.shelf_board = Some((w, h, pal().void, pic.clone()));
+                self.cabinet.shelf_board = Some((w, h, pkey, pic.clone()));
                 pic
             }
         }
@@ -5805,8 +6081,11 @@ impl App {
         if new_row || !playful {
             self.cabinet.lean.reset();
         }
-        // Frozen games: their game stands a little out of the case's top (`ajar_spine`).
-        let room = (row.tallest * lay.f).round() as i32 + if self.frozen.is_empty() { 0 } else { ajar_peek(lay.f) };
+        // Frozen games, record-store divider tabs, and cloth bookmark ribbons peek cleanly above resting spines.
+        let ajar_extra = if self.frozen.is_empty() { 0 } else { ajar_peek(lay.f) };
+        let tab_extra = if row.tabs.is_empty() { 0 } else { pocket_ui::shelf_tabs::tab_peek(lay.f, lay.lift) };
+        let ribbon_extra = pocket_ui::shelf_tabs::ribbon_peek(lay.f);
+        let room = (row.tallest * lay.f).round() as i32 + ajar_extra.max(tab_extra).max(ribbon_extra);
         let lean_px = if playful { self.cabinet.lean.at(self.cabinet.shelf_scroll.segment(), lay.f, now) * room as f32 * 0.035 } else { 0.0 };
 
         // The board, and the spines standing on it.
@@ -5922,6 +6201,17 @@ impl App {
             let (d, n) = LIVED_FEET.get();
             LIVED_FEET.set((d + thread_cpu().saturating_sub(t0), n + 1));
         }
+        // Highlight the active record-store divider tab for the selected game's letter group (0 tile rebuilds).
+        if let Some(ti) = pocket_ui::shelf_tabs::active_tab_index(&row.tabs, sel) {
+            let tab = row.tabs[ti];
+            let tx = lay.left + tab.x - scroll;
+            if tx + tab.w > lay.left && tx < lay.right {
+                let tab_lift = if playful && pocket_ui::motion::allowed(pocket_ui::motion::Kind::Move) { 2 } else { 0 };
+                let clip_top = (lay.show.1 + lay.show.3).max(0);
+                pocket_ui::shelf_tabs::paint_divider(c, &mut self.text, &tab, tx, lay.floor, true, tab_lift, pal().is_light(), (clip_top, lay.floor));
+            }
+        }
+        let mut lifted_bookmarks: Vec<(pocket_ui::shelf_tabs::BookmarkKind, i32, i32, i32)> = Vec::new();
         for i in 0..n {
             let (x0, w, m) = row.spines[i];
             let x = lay.left + x0 - scroll;
@@ -5966,9 +6256,9 @@ impl App {
                         scene_replace(i, px, py, pic.w, pic.h, pocket_ui::scene_check::Rests::Raised("the selected case, out of the row"), true);
                     }
                 } else if lean_px == 0.0 {
-                    c.rect(hx, lay.floor - pic.h, hw, pic.h, pal().void);
+                    c.rect(hx, lay.floor - pic.h - ribbon_extra, hw, pic.h + ribbon_extra, pal().void);
                 } else {
-                    for y in (lay.floor - pic.h).max(strip)..lay.floor {
+                    for y in (lay.floor - pic.h - ribbon_extra).max(strip)..lay.floor {
                         let d = shift(y - strip);
                         let (l, r) = ((hx + d).max(lay.left), (hx + hw + d).min(lay.right));
                         c.rect(l, y, r - l, 1, pal().void);
@@ -5976,6 +6266,10 @@ impl App {
                 }
                 if posed.is_none() {
                     self.blit_between(c, &pic, x, lay.floor - pic.h - rise, 256, (0, lay.floor), lay.left, lay.right);
+                    let bm = self.bookmark_of(self.items[i]);
+                    if bm != pocket_ui::shelf_tabs::BookmarkKind::None {
+                        lifted_bookmarks.push((bm, x, pic.w, lay.floor - pic.h - rise));
+                    }
                     pocket_ui::scene_check::set_origin(0, 0);
                     scene_replace(i, x, lay.floor - pic.h - rise, pic.w, pic.h, pocket_ui::scene_check::Rests::Raised("the selected case, out of the row"), true);
                 }
@@ -6039,6 +6333,11 @@ impl App {
             // Nor a series' stack of cases: each has its own shadow, `series_look::collage`.)
             art::soft_shadow(c, fx + 10, fy + 12, fw, fh, 24, 0.45 * turned, (0, lay.floor));
         }
+        // Paint lifted spine bookmarks after the showcase wall shadow so the shadow never dims the ribbon peeking above the spine.
+        let clip_top = (lay.show.1 + lay.show.3).max(0);
+        for (bm, bx, bw, btop) in lifted_bookmarks {
+            pocket_ui::shelf_tabs::paint_bookmark(c, bm, bx, bw, btop, lay.f, pal().is_light(), (clip_top, lay.floor));
+        }
         match front {
             Some(front) if turned >= 1.0 => {
                 // On its way into the console (`paint_insert`): not here as well.
@@ -6092,7 +6391,12 @@ impl App {
                         turned,
                         shade: 256,
                     };
-                    art::draw_turning(c, &spine, &front, sm.size(), turn, show_clip);
+                    let info = self.case_info(item);
+                    let sealed = self.sealed(&info.rom);
+                    let stickers = self.case_stickers_of(&info.rom);
+                    let gold_foil = stickers.hundred || stickers.favourite || stickers.goty.is_some();
+                    let glint = pocket_ui::case_patina::tilt_glint(sm, sealed, turned, gold_foil);
+                    art::draw_turning_glint(c, &spine, &front, sm.size(), turn, glint, show_clip);
                 }
                 // A pressed while it still turns: the scene starts from its front all the same (until 14.11. there was
                 // no scene and no hold then, and a quick player saw the game come straight up).
@@ -6127,6 +6431,13 @@ impl App {
         } else {
             panel.as_ref().and_then(|p| p.kicker)
         };
+        // Let the light through between a game's name and its play time. Console
+        // facts and panels can fill the whole column. Keep the clock above it clear.
+        let lake = era_now() == Some(pocket_ui::era_room::Era::Firefly) && self.screen != Screen::Crate;
+        let separate = lake && matches!(item, Item::Game(..) | Item::Recent(_)) && panel.is_none() && kicker.is_none();
+        if lake && !separate {
+            pocket_ui::era_room::lake_caption(c, (x, top, w, bottom + 12), (top, bottom + 12), pal());
+        }
         let mut y = top;
         if let Some(kicker) = kicker {
             y += px(28) as i32 + 4;
@@ -6162,6 +6473,12 @@ impl App {
                 step = title_block::step(&self.text, px);
             }
             let first = y + line(67, 0) - 6;
+            if separate {
+                let width = lines.iter().map(|l| self.text.width_plain(Face::Title, l.px, &l.text)).max().unwrap_or(w);
+                let last = first + (lines.len() as i32 - 1) * step;
+                let end = last + px(67) as i32 / 3;
+                pocket_ui::era_room::lake_caption(c, (x, top, (width + star).min(w), end), (top, bottom + 12), pal());
+            }
             let (end, base) = title_block::paint(&mut self.text, c, Face::Title, &lines, x, first, pal().chalk, pal().dust, false);
             if fav {
                 App::paint_title_star(c, end, base, lines[0].px, pal().chalk);
@@ -6222,6 +6539,11 @@ impl App {
             let (lines, translated, up, said) = meta_choice(&mut self.text, &meta, short.as_deref(), w - indent, fit, most);
             let said = said.to_string();
             y -= up as i32 * step;
+            if separate {
+                let width = lines.iter().map(|l| if translated { self.text.width_plain(Face::Body, 28, l) } else { self.text.width(Face::Body, 28, l) }).max().unwrap_or(w);
+                let end = y + lines.len() as i32 * step + 12;
+                pocket_ui::era_room::lake_caption(c, (x, y, width + indent, end), (name_end + px(67) as i32 / 3, bottom + 12), pal());
+            }
             let whole = self.text.translated(&said).to_string();
             pocket_ui::text::boxes::note_meta(&whole, &lines);
             for (k, l) in lines.iter().enumerate() {
@@ -6308,10 +6630,21 @@ impl App {
         {
             let mut c = Canvas::new(&mut buf, TILE_W as u32, room as u32);
             let x0 = t * TILE_W;
+            let light = pal().is_light();
             let checking = pocket_ui::scene_check::recording();
             if checking {
                 let (ox, oy) = SHELF_ORIGIN.get();
                 pocket_ui::scene_check::set_origin(ox + x0, oy);
+            }
+            for &tab in &row.tabs {
+                if tab.x + tab.w + 8 <= x0 || tab.x >= x0 + TILE_W {
+                    continue;
+                }
+                let tx = tab.x - x0;
+                pocket_ui::shelf_tabs::paint_divider(&mut c, &mut self.text, &tab, tx, room, false, 0, light, (0, room));
+                if page != 0 {
+                    art::soft_shadow(&mut c, tx + tab.w, room - tab.h + 4, 3, tab.h - 4, 5, 0.3, (0, room));
+                }
             }
             for i in 0..row.spines.len() {
                 let (x, w, _) = row.spines[i];
@@ -6349,6 +6682,10 @@ impl App {
                 let pic = self.row_pic(row, i, row.f);
                 let (x, y) = (x - x0, room - pic.h + drop);
                 art::blit(&mut c, &pic, x, y, shade, (0, room));
+                let bm = self.bookmark_of(row.items[i]);
+                if bm != pocket_ui::shelf_tabs::BookmarkKind::None {
+                    pocket_ui::shelf_tabs::paint_bookmark(&mut c, bm, x, pic.w, y, row.f, light, (0, room));
+                }
                 if checking {
                     pocket_ui::scene_check::put_pic(format!("case {i}"), &pic, x, y, pocket_ui::scene_check::Rests::Settled, true);
                 }
@@ -6397,7 +6734,9 @@ impl App {
             x = at + deco[i].w;
         }
         // The shelf's own prop, centred in what is left.
-        let prop = Prop::beside_in(pocket_ui::palette::era_now(), seed, room * 2 / 3).map(|prop| (prop, self.room_prop_pic(prop, &earned, f))).and_then(|(prop, pic)| {
+        let prop = Prop::beside_in(pocket_ui::palette::era_now(), seed, room * 2 / 3, self.companion, pocket_ui::room_props::Breath::Rest);
+        let prop = prop.and_then(|prop| {
+            let pic = self.room_prop_pic(prop, &earned, f);
             let at = x + ((right - x - pic.w) / 2).max(0);
             (at + pic.w <= right && pic.h <= room).then_some((prop, pic, at))
         });
@@ -6540,7 +6879,7 @@ impl App {
         let shown = pocket_ui::insert_scene::scene_system(&info.system).to_string();
         let kind = media::Game::of(&shown, &info.rom.to_string_lossy());
         let has_cover = self.cover_file(&info.system, &info.rom).is_some();
-        let label = self.real_label(&info.system, &info.rom);
+        let label = pocket_ui::real_label::Target::of_game(kind, &shown).and_then(|t| self.real_label_for(&info.system, &info.rom, t));
         let k = front.h as f32 / medium.size().front_h.max(1) as f32;
         let cover = media::cover_of(&self.bare_front(&front), medium, k);
         let cover = has_cover.then_some(&cover);
@@ -6568,9 +6907,12 @@ impl App {
     }
 
     /// Whether `game` is still as `deck_game` would make it at `case_h`: the same case front (a cover read since makes a
-    /// new one), and its real label if one has been made since.
+    /// new one), and its real label state matches (arrived since or switched off).
     pub(crate) fn deck_game_current(&mut self, item: Item, case_h: i32, game: &DeckGame) -> bool {
-        self.box_front(item, case_h).2.is_some_and(|f| Rc::ptr_eq(&f, &game.front)) && (game.label || self.real_label(&game.system, &game.rom).is_none())
+        let has_label = pocket_ui::real_label::Target::of_game(game.kind, &game.shown)
+            .and_then(|t| self.real_label_for(&game.system, &game.rom, t))
+            .is_some();
+        self.box_front(item, case_h).2.is_some_and(|f| Rc::ptr_eq(&f, &game.front)) && game.label == has_label
     }
 
     /// The deck's table top, `w` x `h`, in the room's light as the shelf's board is (`shelf_board`).
@@ -6612,6 +6954,84 @@ pub(crate) fn era_rail(h: i32, top: i32, room: i32) -> i32 {
 #[cfg(test)]
 mod shelf_tests {
     use super::*;
+
+    fn photo(px: usize) -> Slot<Rc<Image>> {
+        Slot::Ready(Rc::new(Image { w: px as u32, h: 1, px: vec![0; px] }))
+    }
+
+    #[test]
+    fn hardened_spines_bound_missing_and_outstanding_reads() {
+        let mut cache = SpinePhotos::new(32 << 20);
+        for i in 0..4096 {
+            cache.insert(format!("missing-{i}").into(), Slot::Missing);
+            cache.insert(format!("waiting-{i}").into(), Slot::Pending);
+        }
+        assert!(cache.map.len() < 2048);
+        assert!(cache.contains_key(Path::new("waiting-0")), "never evict an in-flight job");
+        assert!(!cache.contains_key(Path::new("missing-0")));
+        assert!(cache.contains_key(Path::new("missing-4095")));
+    }
+
+    #[test]
+    fn hardened_spines_never_exempt_recent_pixels_from_the_budget() {
+        let mut cache = SpinePhotos::new(4096);
+        cache.insert("a".into(), photo(800));
+        let displayed = match cache.get(Path::new("a")).unwrap() {
+            Slot::Ready(img) => img.clone(),
+            _ => panic!("missing visible image"),
+        };
+        cache.insert("b".into(), photo(800));
+        assert_eq!(displayed.px.len(), 800);
+        assert!(!cache.contains_key(Path::new("a")) && cache.contains_key(Path::new("b")));
+        cache.insert("c".into(), photo(1024));
+        assert!(!cache.contains_key(Path::new("c")), "path and slot also need room");
+    }
+
+    /// Spine photos stay under their byte budget over a long browse: the ones used longest ago go first, the ones
+    /// on screen (used last) stay within budget, pending reads remain unique,
+    /// and a photo dropped is read again when its spine comes back (`contains_key` false).
+    #[test]
+    fn spine_photos_keep_a_byte_budget_and_drop_the_longest_unused() {
+        const PHOTO: usize = 53 * 1024; // ~212 KiB as 0RGB, ScreenScraper's spine size
+        let budget = 150 * PHOTO * 4;
+        let mut photos = SpinePhotos::new(budget);
+        let file = |i: usize| PathBuf::from(format!("boxsides/{i}.png"));
+        photos.insert(PathBuf::from("missing.png"), Slot::Missing);
+        photos.insert(PathBuf::from("pending.png"), Slot::Pending);
+        // A long session: 1000 games' spines, a screen of 40 at a time, each screen painted a few times.
+        for screen in 0..25 {
+            for _ in 0..3 {
+                for i in screen * 40..screen * 40 + 40 {
+                    if !photos.contains_key(&file(i)) {
+                        photos.insert(file(i), photo(PHOTO));
+                    }
+                    assert!(matches!(photos.get(&file(i)), Some(Slot::Ready(_))), "a spine on screen keeps its photo");
+                }
+            }
+            assert!(photos.bytes <= budget, "screen {screen}: {} bytes over the budget {budget}", photos.bytes);
+        }
+        let ready = photos.map.values().filter(|(s, _)| matches!(s, Slot::Ready(_))).count();
+        assert!(photos.bytes > ready * PHOTO * 4 && photos.bytes <= budget);
+        assert!(ready >= 120 && ready <= 150, "{ready} photos kept");
+        assert!(photos.contains_key(&file(999)) && !photos.contains_key(&file(0)), "the latest kept, the first gone");
+        assert!(photos.contains_key(Path::new("pending.png")));
+        // An early spine used again recently survives the next round of trimming; untouched old ones go.
+        let kept = file(900);
+        for i in 1000..1100 {
+            photos.get(&kept);
+            photos.insert(file(i), photo(PHOTO));
+        }
+        assert!(photos.contains_key(&kept) && !photos.contains_key(&file(901)));
+        // `retain` (`spines_changed`) keeps the count right.
+        photos.retain(|_, s| !matches!(s, Slot::Missing));
+        let ready = photos.map.values().filter(|(s, _)| matches!(s, Slot::Ready(_))).count();
+        assert!(photos.bytes > ready * PHOTO * 4 && photos.bytes <= budget);
+        assert!(!photos.contains_key(Path::new("missing.png")));
+        // A photo larger than the entire budget cannot occupy the cache.
+        let mut tight = SpinePhotos::new(1);
+        assert!(!tight.insert(file(0), photo(PHOTO)));
+        assert!(!tight.contains_key(&file(0)));
+    }
 
     #[test]
     fn r36s_readers_cabinet_waits_for_the_game_before_reading_a_requested_cover() {
@@ -6727,6 +7147,8 @@ mod shelf_tests {
             sealed: false,
             photo: false,
             fan_edition: false,
+            patina: pocket_ui::case_patina::PatinaTier::None,
+            console: true,
         }, 3000);
         let mut probes = Vec::new();
         for i in 0..100 {
@@ -6752,6 +7174,7 @@ mod shelf_tests {
                         power_on: None,
                         plain_lit: None,
                         plain_foot: None,
+                        plain_shadow: None,
                         tucked: Vec::new(),
                         tuck_p: None,
                     },
@@ -6957,6 +7380,85 @@ mod shelf_tests {
             "Large text, larger titles where the label has room"
         );
         assert_eq!(media::spine_px(10, 30.0), 21, "never smaller than the shelf's smallest");
+    }
+
+    #[test]
+    fn small_memory_spine_cache_prunes_oldest_entries_to_byte_budget_including_half_copies() {
+        // 160x320 Pic = 204,800 B base; after a half-scale blit its materialized half copy adds
+        // ~206 KB more (as on 640x480 H700 panels where design scale is 2:1).
+        let (max_entries, max_bytes) = spine_cache_limits(true, 360);
+        assert_eq!(max_entries, 180);
+        assert_eq!(max_bytes, SPINE_CACHE_BYTES_SMALL);
+        let (large_entries, large_bytes) = spine_cache_limits(false, 360);
+        assert_eq!((large_entries, large_bytes), (360, SPINE_CACHE_BYTES_LARGE));
+
+        // 80 entries * ~256 KiB = ~20 MiB: far below the 180-entry cap, yet well over 12 MiB.
+        let mut cache: HashMap<u32, (Rc<Pic>, u64)> = HashMap::new();
+        let mut buf = vec![0u32; 320 * 240];
+        let mut canvas = Canvas::screen(&mut buf, (320, 240), 2);
+        for i in 0..80u32 {
+            let pic = Rc::new(Pic::new(160, 320, 0xff22_4466));
+            art::blit(&mut canvas, &pic, 0, 0, 256, (0, 480));
+            assert!(pic.image_bytes(false) > (160 * 320 * 4) as usize, "half copy must count in image_bytes");
+            // Entries 78 and 79 are touched on the current frame (100); older entries on frames 20..98.
+            let used = if i >= 78 { 100 } else { 20 + i as u64 };
+            cache.insert(i, (pic, used));
+        }
+        let before: usize = cache.values().map(|(p, _)| p.image_bytes(false)).sum();
+        assert!(before > max_bytes, "test setup must exceed the 12 MiB small-memory budget");
+
+        prune_pic_cache(&mut cache, 100, max_entries, 90, max_bytes);
+
+        let after: usize = cache.values().map(|(p, _)| p.image_bytes(false)).sum();
+        assert!(after <= max_bytes, "pruned cache {after} B must fit within {max_bytes} B");
+        assert!(cache.contains_key(&78) && cache.contains_key(&79), "current-frame sprites must stay");
+        assert!(!cache.contains_key(&0) && !cache.contains_key(&1), "oldest sprites must be evicted first");
+    }
+}
+
+/// Byte budget for cached spine sprites (`CabinetUi::spines` / `CabinetUi::stand`).
+/// On 1 GB handhelds (`device::small_memory`) each sprite cache stays within 12 MiB including
+/// materialized `Pic::half` copies; larger boards keep 48 MiB.
+const SPINE_CACHE_BYTES_SMALL: usize = 12 * 1024 * 1024;
+const SPINE_CACHE_BYTES_LARGE: usize = 48 * 1024 * 1024;
+
+fn spine_cache_limits(small_memory: bool, large_entries: usize) -> (usize, usize) {
+    if small_memory {
+        ((large_entries / 2).max(1), SPINE_CACHE_BYTES_SMALL)
+    } else {
+        (large_entries, SPINE_CACHE_BYTES_LARGE)
+    }
+}
+
+/// Evicts oldest unused `Pic` entries until both entry count and resident bytes (`Pic::image_bytes`,
+/// including materialized `half` copies) fit within budget, while preserving `current_frame`.
+fn prune_pic_cache<K: Eq + std::hash::Hash + Clone>(
+    cache: &mut HashMap<K, (Rc<Pic>, u64)>,
+    current_frame: u64,
+    max_entries: usize,
+    stale_after: u64,
+    max_bytes: usize,
+) {
+    if cache.len() > max_entries {
+        cache.retain(|_, (_, used)| current_frame.saturating_sub(*used) < stale_after);
+    }
+    let mut total: usize = cache.values().map(|(p, _)| p.image_bytes(false)).sum();
+    if cache.len() <= max_entries && total <= max_bytes {
+        return;
+    }
+    let mut victims: Vec<(u64, usize, K)> = cache
+        .iter()
+        .filter(|(_, (_, used))| *used != current_frame)
+        .map(|(k, (p, used))| (*used, p.image_bytes(false), k.clone()))
+        .collect();
+    victims.sort_unstable_by_key(|(used, _, _)| *used);
+    for (_, bytes, key) in victims {
+        if cache.len() <= max_entries && total <= max_bytes {
+            break;
+        }
+        if cache.remove(&key).is_some() {
+            total = total.saturating_sub(bytes);
+        }
     }
 }
 

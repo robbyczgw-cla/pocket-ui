@@ -114,6 +114,32 @@ class CoreLicences(unittest.TestCase):
             self.assertIn('MPL-2.0', gba_ds['licence'])
             self.assertEqual(gba_ds['source'], 'https://github.com/kyannon/gba-ds')
             self.assertRegex(gba_ds['fetch_dependencies']['mgba']['revision'], r'^[0-9a-f]{40}$')
+            self.assertIn('swanstation (psx), in the APK', text)
+            self.assertIn('fake08 (pico-8), in the APK', text)
+            self.assertIn('dosbox_pure (pc), in the APK', text)
+            # PCSX ReARMed stays before SwanStation so PlayStation's bundled default never shifts silently.
+            order = [c['id'] for c in lock['cores']]
+            self.assertLess(order.index('pcsx_rearmed'), order.index('swanstation'))
+            # Non-commercial cores must never slip into the Android lock.
+            self.assertTrue({'fbneo', 'mame2003_plus', 'mame2003'}.isdisjoint(order))
+            # Optional download cores Azahar and Dolphin are pinned in the lock with delivery=download.
+            by_id = {c['id']: c for c in lock['cores']}
+            self.assertEqual(by_id['azahar'].get('delivery'), 'download')
+            self.assertEqual(by_id['dolphin'].get('delivery'), 'download')
+            self.assertEqual(by_id['azahar']['systems'], ['3ds'])
+            self.assertEqual(by_id['dolphin']['systems'], ['gamecube', 'wii'])
+            opt_offer = cl.offer({'cores': cores}, '0.11.0-android.1', '', {'azahar', 'dolphin'})
+            self.assertIn('azahar (3ds), optional download', opt_offer)
+            self.assertIn('dolphin (gamecube, wii), optional download', opt_offer)
+            picodrive = next((c for c in lock['cores'] if c['id'] == 'picodrive'), None)
+            self.assertIsNotNone(picodrive, 'picodrive must be pinned in android/cores.lock.json')
+            self.assertEqual(picodrive['systems'], ['sega32x'])
+            self.assertEqual(picodrive['source'], 'https://github.com/libretro/picodrive')
+            self.assertRegex(picodrive['revision'], r'^[0-9a-f]{40}$')
+            pce = next((c for c in lock['cores'] if c['id'] == 'mednafen_pce_fast'), None)
+            self.assertIn('pcenginecd', pce['systems'])
+            nestopia = next((c for c in lock['cores'] if c['id'] == 'nestopia'), None)
+            self.assertIn('fds', nestopia['systems'])
 
     def test_each_missing_piece_stops_the_build(self):
         cases = [
@@ -137,6 +163,22 @@ class CoreLicences(unittest.TestCase):
         self.assertTrue(any('differs from the recorded one' in p for p in self.f.problems()))
         (self.f.root / 'android/patches/demo.patch').unlink()
         self.assertTrue(any('demo.patch is missing' in p for p in self.f.problems()))
+
+    def test_extra_files_and_submodule_revisions_are_checked_against_the_lock(self):
+        lock = cl.lock()
+        ds = next(c for c in lock['cores'] if c['id'] == 'dsperate')
+        self.assertIn('DSperate', ds['submodule_revisions'])
+        self.assertTrue(any(e['src'] == 'scripts/dsperate/gpu_scale.h' for e in ds['extra_files']))
+        self.assertTrue(any(p['path'] == 'scripts/dsperate/vk-nx.patch' for p in ds['patches']))
+        bad_lock = copy.deepcopy(self.f.lock)
+        bad_lock['cores'][0]['extra_files'] = [{'src': 'android/patches/missing.h', 'dest': 'src/missing.h', 'sha256': 'a' * 64}]
+        bad_lock['cores'][0]['submodule_revisions'] = {'engine': {'source': 'http://insecure.invalid/repo', 'revision': 'main'}}
+        m = copy.deepcopy(self.f.manifest)
+        m['cores'][0]['extra_files'] = bad_lock['cores'][0]['extra_files']
+        m['cores'][0]['submodule_revisions'] = bad_lock['cores'][0]['submodule_revisions']
+        got = cl.check(m, bad_lock, self.f.cache, self.f.sources, self.f.downloads, root=self.f.root)
+        self.assertTrue(any('extra file android/patches/missing.h is missing' in p for p in got), got)
+        self.assertTrue(any('submodule engine is not pinned' in p for p in got), got)
 
     def test_a_missing_or_changed_source_archive_is_refused(self):
         (self.f.sources / self.f.manifest['cores'][1]['corresponding_source']).write_bytes(b'moved branch')

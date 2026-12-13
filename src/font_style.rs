@@ -149,6 +149,12 @@ impl FontStyle {
         Self::ALL.into_iter().find(|s| s.to_u8() == v).unwrap_or_default()
     }
 
+    /// Parses the style's alternative font faces ahead of time (call on a background thread at startup so the
+    /// first frame finds them ready in memory).
+    pub fn prewarm(self) {
+        let _ = self.fitted();
+    }
+
     /// The faces of this style besides Barlow's own, parsed the first time (`None` for Barlow).
     pub(crate) fn fitted(self) -> Option<&'static Fitted> {
         static RETRO: OnceLock<Fitted> = OnceLock::new();
@@ -245,6 +251,22 @@ pub(crate) struct Fitted {
 
 impl Fitted {
     fn new(title: Option<&'static [u8]>, body: Option<&'static [u8]>) -> Fitted {
+        // When title and body share the exact same embedded font slice (e.g. Departure Mono),
+        // parse the font and its cap height once and share the `Arc<Font>` across both faces.
+        if let (Some(t), Some(b)) = (title, body) {
+            if std::ptr::eq(t.as_ptr(), b.as_ptr()) && t.len() == b.len() {
+                let font = Arc::new(Font::from_bytes(t, FontSettings::default()).expect("embedded font"));
+                let cap = cap_height(t);
+                let scale_for = |barlow: &[u8]| match (cap, cap_height(barlow)) {
+                    (Some(f), Some(bc)) if f > 0.0 => bc / f,
+                    _ => 1.0,
+                };
+                return Fitted {
+                    title: Some(Alt { font: Arc::clone(&font), scale: scale_for(BARLOW_TITLE), grid: 0.0, lcd: false, tight: false }),
+                    body: Some(Alt { font, scale: scale_for(BARLOW_BODY), grid: 0.0, lcd: false, tight: false }),
+                };
+            }
+        }
         let face = |bytes: &'static [u8], barlow: &[u8]| {
             let font = Font::from_bytes(bytes, FontSettings::default()).expect("embedded font");
             Alt { font: Arc::new(font), scale: fit_scale(bytes, barlow), grid: 0.0, lcd: false, tight: false }
@@ -436,5 +458,16 @@ mod tests {
         }
         let missing: Vec<String> = faces.iter().flat_map(|(name, font)| need.iter().filter(|c| font.lookup_glyph_index(**c) == 0).map(move |c| format!("{name} lacks {c:?}"))).collect();
         assert!(missing.is_empty(), "{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn departure_retro_parses_font_once_and_shares_between_title_and_body() {
+        set_retro_letters(RetroLetters::Departure);
+        let fitted = FontStyle::Retro.fitted().expect("Retro Departure fitted faces");
+        let title = fitted.title.as_ref().expect("title face");
+        let body = fitted.body.as_ref().expect("body face");
+        assert!(Arc::ptr_eq(&title.font, &body.font), "Departure title and body must share one parsed Arc<Font>");
+        assert_eq!(title.scale, fit_scale(DEPARTURE, BARLOW_TITLE) * DEPARTURE_TITLE);
+        assert_eq!(body.scale, fit_scale(DEPARTURE, BARLOW_BODY) * DEPARTURE_BODY);
     }
 }

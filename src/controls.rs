@@ -146,7 +146,7 @@ pub fn targets_for(system: &str, described: &[Described]) -> Vec<Target> {
     let pad = crate::platform::console_buttons(system);
     if !described.is_empty() || pad.is_empty() {
         let mut targets = targets_from(described);
-        if system == "nds" { targets.extend(crate::ds_pad::ACTIONS.iter().map(|a| Target { id: a.0, label: a.2.into() })); }
+        if system == "nds" { crate::ds_pad::add_targets(&mut targets); }
         return targets;
     }
     MENU_ORDER
@@ -256,11 +256,27 @@ impl ControlsPage {
     /// Row 0 is the stick, then D-pad as left stick (`stick_rows`), the handheld's buttons in `MENU_ORDER`, then "Hold to
     /// toggle" and "Reset controls": (name, value, explanation).
     pub fn rows(&self) -> Vec<(String, String, String)> {
+        self.rows_in(false)
+    }
+
+    /// Like [`rows`], adapting dual-screen swap/layout explanations when `split` is active so held layout cycling and
+    /// R3 are never promised during a two-display split.
+    pub fn rows_in(&self, split: bool) -> Vec<(String, String, String)> {
         let mut rows = vec![(
             "Left stick as D-pad".to_string(),
             if self.mapping.stick_dpad { "On" } else { "Off" }.to_string(),
             "The left stick works as the D-pad.\nTurn it off for games that use an analogue stick.".to_string(),
         )];
+        if split {
+            let help = crate::ds_dual::split_swap_help(&self.system, &self.mapping, physical_label);
+            if !help.is_empty() {
+                rows[0].2 = format!("{help}\n{}", rows[0].2);
+            }
+        } else if self.system == "nds" {
+            // Single-screen Nintendo DS: the button the screens' layout is on now (`ds_pad::layout_help`).
+            let help = crate::ds_pad::layout_help(&self.mapping, physical_label);
+            rows[0].2 = format!("{help}\n{}", rows[0].2);
+        }
         if self.stick_rows() == 2 {
             rows.push((
                 "D-pad as left stick".into(),
@@ -273,13 +289,19 @@ impl ControlsPage {
             let name = self.target_name(target);
             let phys = physical_label(id);
             let desc = match target {
+                Some(crate::ds_pad::MIC) if self.system == "nds" => "Hold to blow into the DS microphone.".into(),
                 Some(crate::ds_pad::STYLUS) => "Switch the D-pad between the game and the DS stylus. In stylus mode, the button mapped to A touches and holds.".into(),
+                Some(crate::ds_pad::LAYOUT) if split => "Tap to swap the two displays.".into(),
                 Some(crate::ds_pad::LAYOUT) => "Tap to swap the two Nintendo DS screens. Hold to show the next layout.".into(),
+                Some(14) if split && self.system == "3ds" => "Press to swap the two displays.".into(),
+                Some(15) if split && self.system == "nds" => format!("{phys} is off while screens are split."),
                 _ if name == "None" => format!("{phys} does nothing in this game."),
                 _ => format!("{phys} presses {name}."),
             };
             let extra = match id {
                 14 => "\nL3 means pressing the left stick in.",
+                // Single-screen DS cores show their next screen layout on R3 (`ds_pad`); while split, R3 is stripped.
+                15 if !split && self.system == "nds" && target == Some(15) => "\nR3 means pressing the right stick in. It shows the next Nintendo DS layout.",
                 15 => "\nR3 means pressing the right stick in.",
                 _ => "",
             };
@@ -1057,5 +1079,40 @@ mod controls_page_tests {
         assert_eq!(page.mapping, kept);
         page.step(a, 1);
         assert_ne!(page.mapping.target[8], kept.target[8], "A steps on from its kept choice");
+    }
+
+    #[test]
+    fn split_controls_page_gives_honest_swap_help_without_hold_or_r3_promises() {
+        // NDS mapped (stickless) and unmapped (sticks): no hold or next-layout promise anywhere in split; R3 says off.
+        for has_sticks in [false, true] {
+            let page = ControlsPage { system: "nds".into(), mapping: Mapping::defaults_on("nds", has_sticks), targets: targets_from(&[]), browse: None };
+            let rows = page.rows_in(true);
+            assert!(rows[0].2.contains("Swap screens"), "has_sticks={has_sticks}: {}", rows[0].2);
+            for (name, val, desc) in &rows {
+                assert!(!desc.to_lowercase().contains("hold to show") && !desc.to_lowercase().contains("hold for"), "NDS split row {name}/{val} promised layout hold: {desc}");
+                assert!(!desc.contains("next layout") && !desc.contains("next Nintendo DS layout"), "NDS split row {name}/{val} promised next layout: {desc}");
+            }
+            if let Some((_, _, desc)) = rows.iter().find(|(_, v, _)| v == "Screen layout") {
+                assert!(desc.starts_with("Tap to swap the two displays."), "{desc}");
+            }
+            if let Some((_, _, desc)) = rows.iter().find(|(n, _, _)| n == "R3") {
+                assert!(desc.contains("is off while screens are split"), "NDS R3 in split: {desc}");
+            }
+        }
+
+        // 3DS split: L3 says press to swap, intro mentions L3 and Swap screens, zero hold/R3 promise.
+        let n3ds = ControlsPage { system: "3ds".into(), mapping: Mapping::defaults("3ds"), targets: targets_from(&[]), browse: None };
+        let rows = n3ds.rows_in(true);
+        assert!(rows[0].2.contains("L3") && rows[0].2.contains("Swap screens"), "{}", rows[0].2);
+        let l3 = rows.iter().find(|(n, _, _)| n == "L3").expect("3DS L3 row");
+        assert!(l3.2.contains("Press to swap the two displays."), "{}", l3.2);
+        assert!(rows.iter().all(|(_, _, d)| !d.contains("next layout") && !d.contains("next Nintendo DS layout")));
+
+        // GBA DS (split=true) vs regular GBA (split=false): regular GBA never mentions Swap screens.
+        let gba = ControlsPage { system: "gba".into(), mapping: Mapping::defaults("gba"), targets: targets_from(&[]), browse: None };
+        let split_rows = gba.rows_in(true);
+        assert!(split_rows[0].2.contains("Swap screens"), "{}", split_rows[0].2);
+        let plain_rows = gba.rows_in(false);
+        assert!(plain_rows.iter().all(|(_, _, d)| !d.contains("Swap screens")), "regular GBA must not mention Swap screens");
     }
 }

@@ -6,7 +6,7 @@ pub const KEY: &str = "timeline";
 
 /// Systems whose states are several MB to tens of MB (docs/HOST.md "Earlier"): Earlier is Off for them until it is
 /// switched on for the console or the game. Their states would fill the 100 MB of a game with a handful.
-pub const BIG_STATES: &[&str] = &["n64", "psp", "dreamcast", "naomi", "atomiswave", "saturn", "nds"];
+pub const BIG_STATES: &[&str] = &["n64", "psp", "dreamcast", "naomi", "atomiswave", "saturn", "nds", "3ds", "gamecube", "wii"];
 
 /// Whether Earlier starts On for `system`.
 pub fn default_on(system: &str) -> bool {

@@ -2056,7 +2056,7 @@ fn duckstation_launch() {
 fn supermodel_launch(rom: &Path) {
     let file = rom.file_name().and_then(|f| f.to_str()).unwrap_or_default();
     // The first start: start_supermodel.sh copies ROCKNIX's folder only when there is none. Done the same way here first,
-    // so choices made on This game before it apply to that start too; the script then finds the folder.
+    // so choices made in Game options before it apply to that start too; the script then finds the folder.
     let dir = Path::new(SUPERMODEL_INI).ancestors().nth(2).unwrap_or(Path::new("/"));
     if !dir.exists() && Path::new(SUPERMODEL_SOURCE).is_dir() {
         let copied = std::process::Command::new("cp").args(["-r", SUPERMODEL_SOURCE, "/storage/.config/"]).status();
@@ -2243,7 +2243,7 @@ impl Menu {
         Some(menu)
     }
 
-    /// The page for a game that is not running (the game's "This game" page on the shelf): the same rows, values and
+    /// The page for a game that is not running (the game's "Game options" page on the shelf): the same rows, values and
     /// store as the pause menu's. `disc`: ARMSX2's "<serial> (<CRC>)", known only once the game runs.
     pub fn for_game(emu: Emu, system: &str, rom: &Path, disc: Option<&str>, files: &Files) -> Option<Menu> {
         let system = system.to_string();

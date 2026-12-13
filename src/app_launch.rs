@@ -8,6 +8,7 @@ use pocket_ui::{control, emu_settings, frozen, standalone};
 use super::{App, Notice, Player, Run, UserEvent};
 
 enum Outcome {
+    Cancelled(String),
     Missing(String),
     Empty(String),
     /// `note`: the start plays with something else than chosen or usual, and says so (`swap_note`).
@@ -22,10 +23,22 @@ pub(crate) struct Pending {
     pub animation: Option<Duration>,
     pub painted: bool,
     pub skipped: bool,
+    pub cancelled: Option<String>,
     rx: Receiver<(Outcome, pocket_ui::perf_fan::FanKeeper)>,
 }
 
 impl App {
+    /// Ordinary starts leave the overlay immediately for the insertion scene.
+    /// Keep a download's origin available until the worker has accepted the launch.
+    pub(crate) fn launch_from_overlay(&mut self, system: String, name: String, path: PathBuf) {
+        let (card, switcher) = (self.card.take(), self.switcher.take());
+        self.launch(system, name, path);
+        if self.java_fetch.is_some() || self.romm.loaded().is_some_and(|r| r.fetch.is_some()) {
+            self.card = card;
+            self.switcher = switcher;
+        }
+    }
+
     pub(crate) fn queue_launch(&mut self, system: String, name: String, path: PathBuf) {
         if self.pending_launch.is_some() { return; }
         // Android: while a save import is on its way (read, asked, put in place), no game starts from anywhere (the shelf, the home screen's
@@ -146,17 +159,21 @@ impl App {
         if !grow {
             self.cabinet.tv.grow = None;
         }
-        self.pending_launch = Some(Pending { run, name: name.clone(), asked, animation, painted: false, skipped: false, rx });
+        self.pending_launch = Some(Pending { run, name: name.clone(), asked, animation, painted: false, skipped: false, cancelled: None, rx });
         pocket_ui::trace::step("launch preparation queued");
         let fan = self.perf_fan_prepare_launch();
-        let discard = self.large_game_library_on_rk3326().then(|| {
+        let discard = self.large_game_library_on_small_memory().then(|| {
             self.infos_warm = (0, 0);
             self.gamedb.clear_loaded();
             (std::mem::take(&mut self.game_infos), self.curator.release_for_game(self.screen, &self.items))
         });
+        let trim_heap = discard.is_some()
+            || (animation.is_none() && pocket_ui::device::small_memory() && self.cabinet.release_cold_for_game() > 0);
         std::thread::spawn(move || {
             if let Some(discard) = discard {
                 drop(discard);
+            }
+            if trim_heap {
                 pocket_ui::heap_trim::trim_now();
             }
             let prepared = prepare(&name, &game, &data, kids, pixel, shared(), shown, drains, java.as_deref(), romm.as_deref(), swap, fan);
@@ -186,6 +203,8 @@ impl App {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => (Outcome::Empty(pocket_ui::fallback::not_started_notice_on(&p.run.system, &p.name, None)), None),
         };
+        // B still wins if the worker sent Ready just before the UI polled it.
+        let outcome = p.cancelled.take().map(Outcome::Cancelled).unwrap_or(outcome);
         self.perf_fan_launch_ready(fan);
         self.java_fetch = None;
         // What the RomM save sync before the start did (`app_romm::SaveSync`): the start's note when nothing else is.
@@ -194,6 +213,9 @@ impl App {
         match outcome {
             // Both said when both are there (an emulator swap and a save that didn't come from RomM).
             Outcome::Ready { at, wait, resumable, preview, env, note, controls } => {
+                // Keep the initiating view intact until the start can no longer be cancelled.
+                self.card = None;
+                self.switcher = None;
                 let note = match (note, save_note) {
                     (Some(n), Some(s)) => Some(format!("{s} · {n}")),
                     (n, s) => n.or(s),
@@ -211,6 +233,10 @@ impl App {
                 pocket_ui::ui_sound::forget_waiting();
                 let Run { system, path, .. } = p.run;
                 match outcome {
+                    Outcome::Cancelled(msg) => {
+                        self.loading = Default::default();
+                        self.toast = Some((msg, Instant::now()));
+                    }
                     Outcome::Missing(msg) => {
                         self.notice = Some(Notice::new(msg).more(pocket_ui::notice::more::START_FAILED));
                         self.library_rescan("a game's file was missing");
@@ -289,6 +315,8 @@ fn prepare(name: &str, game: &frozen::Game, data: &std::path::Path, kids: bool, 
         if let Some(roms) = pocket_ui::hostsys::bios_dir().parent() { pocket_ui::hostsys::pico8_tidy(roms); }
     }
     if let Some(fetch) = java {
+        // Keep B with the RomM bar through preparation until Java takes over.
+        if let Some(r) = romm { r.started.store(false, std::sync::atomic::Ordering::Relaxed); }
         println!("j2me: loading Java before {}", path.display());
         if let Err(e) = pocket_ui::j2me_java::load(&pocket_ui::j2me_java::Places::here(), fetch) {
             println!("j2me: Java not loaded: {e:?}");

@@ -160,11 +160,17 @@ class Android(unittest.TestCase):
     def test_every_core_in_the_real_android_lock_has_a_needs_entry(self):
         lock = json.loads((Path(__file__).resolve().parents[1] / 'android/cores.lock.json').read_text())
         ids = sorted(c['id'] for c in lock['cores'])
+        bundled = sorted(c['id'] for c in lock['cores'] if c.get('delivery') != 'download')
         self.assertIn('gba_ds', ids)
+        self.assertIn('picodrive', ids)
+        self.assertIn('swanstation', ids)
+        self.assertIn('mednafen_pce_fast', ids)
+        self.assertIn('nestopia', ids)
         missing = [cid for cid in ids if cid not in complete.NEEDS]
         self.assertEqual(missing, [], f'android/cores.lock.json cores missing from NEEDS: {missing}')
+        needed_files = sorted({f for cid in bundled for f in complete.NEEDS[cid]})
         with tempfile.TemporaryDirectory() as t:
-            apk = self.apk(Path(t) / 'all.apk', ids, complete.PSP, ids)
+            apk = self.apk(Path(t) / 'all.apk', bundled, needed_files, bundled)
             rc, out = run('android', apk, '--lock', Path(__file__).resolve().parents[1] / 'android/cores.lock.json')
             self.assertEqual(rc, 0, out)
 

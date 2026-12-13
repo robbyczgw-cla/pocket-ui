@@ -148,7 +148,7 @@ pub fn location(source: &str, d: &Path) -> PathBuf {
         "update-pending" => d.join("status/storage/pocket-ui/update-pending"), "update-known-good" => d.join("status/storage/pocket-ui/known-good"),
         "ra-account" => Account::path(&d.join("data")), "ra-mastery" => d.join(format!("data/achievements/mastered/{KEY}")),
         "ra-summary" => pocket_ui::achievements::snapshot::Summary::path(&d.join("data"), "gb", &d.join("gb/Reader Rule Game.gb")),
-        "ra-snapshot" => d.join("pocket-core.achievements.json"), "ra-console-progress" => d.join("data/achievements/progress/4.json"),
+        "ra-snapshot" => d.join("pocket-core.achievements.json"), "ra-console-progress" => pocket_ui::achievements::user_dir(&d.join("data"), Some("ReaderRule")).join("progress/4.json"),
         "ra-pending" => offline::Pending::path(&d.join("data")), "ra-offline" => d.join(format!("data/achievements/offline/{HASH}.json")),
         "port-catalog" => d.join("data/ports.json"), "port-installed" => d.join("ports/rule/port.json"),
         "cheat-pack" => d.join("data/cheats/cht.pack"), "cheat-download" => d.join("app/database/cheats-download.json"),
@@ -252,7 +252,7 @@ pub fn seed(source: &str, d: &Path) -> Vec<u8> {
         "ra-summary" => serde_json::to_vec(&pocket_ui::achievements::snapshot::Summary { game_id:7, hash:HASH.into(), total:4, unlocked:2, updated:1, ..Default::default() }).unwrap(),
         "ra-snapshot" => serde_json::to_vec(&pocket_ui::achievements::snapshot::Snapshot { rom:d.join("gb/Reader Rule Game.gb").display().to_string(), state:pocket_ui::achievements::snapshot::State::Ready, ..Default::default() }).unwrap(),
         "ra-console-progress" => {
-            let summary=location("ra-summary",d); std::fs::create_dir_all(summary.parent().unwrap()).unwrap(); std::fs::write(summary,seed("ra-summary",d)).unwrap();
+            let summary=pocket_ui::achievements::snapshot::Summary::path_for(&d.join("data"), Some("ReaderRule"), "gb", &d.join("gb/Reader Rule Game.gb")); std::fs::create_dir_all(summary.parent().unwrap()).unwrap(); std::fs::write(summary,seed("ra-summary",d)).unwrap();
             br#"{"updated":1794139200,"games":[[7,4,2]]}"#.to_vec()
         }
         "ra-account" => br#"{"username":"ReaderRule","token":"synthetic-test-token","display_name":"Reader Rule","hardcore":false}"#.to_vec(),

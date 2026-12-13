@@ -205,7 +205,7 @@ pub fn games_root(dir: &Path) -> bool {
 
 /// A file the shelf would list for some system (its type).
 fn is_game(name: &str) -> bool {
-    crate::document_library::shelf_type(&Path::new(name).extension().and_then(|x| x.to_str()).unwrap_or_default().to_ascii_lowercase())
+    crate::document_library::shelf_type(&crate::document_library::game_type(name))
 }
 
 /// No game deeper than `deepest_ok` folders below `dir` (-1: none at all); false too when the walk runs out of `budget`.
@@ -322,7 +322,7 @@ fn placement(relative: &str, root_name: &str) -> Option<String> {
     }
     let (dirs, file) = parts.split_at(parts.len() - 1);
     let file = file[0];
-    let ext = Path::new(file).extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let ext = crate::document_library::game_type(file);
     if let Some(b) = dirs.iter().rposition(|d| d.eq_ignore_ascii_case("bios")) {
         let rest = &parts[b + 1..];
         return Some(format!("bios/{}", below(rest)));
@@ -816,6 +816,42 @@ mod tests {
         let empty = data.join("empty.gba");
         std::fs::write(&empty, "").unwrap();
         assert!(crate::fsutil::is_empty_file(&empty), "a real empty file still is one");
+    }
+
+    /// PICO-8 carts come as `.p8` and as pictures (`.p8.png`). Both reach the PICO-8 shelf by either way in: a folder read
+    /// through Android (placeholders, a loose cart in Download too) and a ROMs folder read where it is. A plain picture
+    /// beside them (`cover.png`) is never a game on either. Before, the folder import dropped `.p8.png` carts and the
+    /// folder read by path listed every `.png` of `pico-8`, covers included.
+    #[test]
+    fn pico8_carts_reach_the_shelf_by_both_ways_in_and_covers_never_do() {
+        let shelf = |root: &Path| -> Vec<String> {
+            let dir = TestDir::new("pico8-es");
+            let cfg = dir.join("es_systems.cfg");
+            std::fs::write(&cfg, crate::play_route_cfg::es_systems(&[root.to_path_buf()])).unwrap();
+            let systems = crate::library::load(&cfg).unwrap();
+            let mut files: Vec<String> = systems.iter().flat_map(|s| s.games.iter().map(move |g| format!("{}/{}", s.name, g.path.file_name().unwrap().to_string_lossy()))).collect();
+            files.sort();
+            files
+        };
+        // Through Android: the placeholders of the picked folder are what the shelf reads.
+        let data = TestDir::new("picked-pico8");
+        let mut index = Index::default();
+        let list = vec![doc("pico-8/Celeste.p8", ""), doc("pico-8/Pico_Kart.p8.png", ""), doc("pico-8/cover.png", ""), doc("Download/Micro.p8.png", ""), doc("Download/cover.png", "")];
+        sync(&data, &mut index, TREE, &list).unwrap();
+        let mirror = mirror_root(&data, "primary:ROMs");
+        assert_eq!(shelf(&mirror), ["pico-8/Celeste.p8", "pico-8/Micro.p8.png", "pico-8/Pico_Kart.p8.png"]);
+        // By path: the same files in a ROMs folder the view can read.
+        let roms = TestDir::new("direct-pico8");
+        for f in ["pico-8/Celeste.p8", "pico-8/Pico_Kart.p8.png", "pico-8/cover.png", "gba/Golden Sun.gba"] {
+            let p = roms.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "cart").unwrap();
+        }
+        assert!(games_root(&roms), "a ROMs folder with carts in its pico-8 folder is read where it is");
+        assert_eq!(shelf(&roms), ["gba/Golden Sun.gba", "pico-8/Celeste.p8", "pico-8/Pico_Kart.p8.png"]);
+        // A cart loose beside the system folders is a game the shelf would miss there: the folder goes through Android.
+        std::fs::write(roms.join("Micro.p8.png"), "cart").unwrap();
+        assert!(!games_root(&roms), "a loose cart");
     }
 
     #[test]

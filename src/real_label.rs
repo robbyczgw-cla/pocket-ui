@@ -45,37 +45,52 @@ pub fn load_rgba(path: &Path) -> Option<Rgba> {
     (px.len() == (info.width * info.height) as usize).then_some(Rgba { w: info.width, h: info.height, px })
 }
 
-/// What a label goes on: a cartridge's or card's label (its template's size and label, template pixels), or a round
-/// disc's print (its diameter in template pixels).
+/// What a label goes on: a cartridge's or card's label (its template's size and label, template pixels), a 3DS game
+/// card (whose `support-2D` photo may carry a side tab on the right), a PSP UMD's circular print inside its caddy, or
+/// a round disc's print (its diameter in template pixels).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     Cart { size: (i32, i32), label: (i32, i32, i32, i32) },
+    Card3ds { size: (i32, i32), label: (i32, i32, i32, i32) },
+    Umd { size: (i32, i32), label: (i32, i32, i32, i32) },
     Disc { diameter: i32 },
 }
 
 impl Target {
-    /// The label of `system`'s medium for the game file `rom`: None for one that takes no real label (a memory card, the
-    /// UMD's paper label, a system pocket-ui draws no medium for).
+    /// The label of `system`'s medium for the game file `rom`: None for one that takes no real label (a memory card,
+    /// or a system pocket-ui draws no medium for).
     pub fn of(system: &str, rom: &str) -> Option<Target> {
-        let g = Game::of(system, rom);
+        Self::of_game(Game::of(system, rom), system)
+    }
+
+    /// The label target for an already-chosen rendered medium `g` of `system` (ensures `launch_game_pic` and
+    /// `deck_game` match the template even when `insert_scene::scene_system` maps an alias system).
+    pub fn of_game(g: Game, system: &str) -> Option<Target> {
         if g.is_round() {
-            return crate::media::disc_diameter(DiscKind::of(system)).map(|diameter| Target::Disc { diameter });
+            let kind = DiscKind::of(system);
+            if kind == DiscKind::Umd {
+                let (size, label) = crate::media::umd_label_cell();
+                return Some(Target::Umd { size, label });
+            }
+            return crate::media::disc_diameter(kind).map(|diameter| Target::Disc { diameter });
         }
-        // The memory card has no label to find. The Mega Drive's and the DS's real labels look plainer than the cover's art
-        // on their label (owner 26.11.2026, docs/DESIGN.md: a Genesis label small in the wide recess, the DS card's
-        // white label with its small logo): they keep the cover's art.
-        if matches!(g, Game::Memory | Game::MegaDrive | Game::Card | Game::Card3ds) {
+        if g == Game::Memory {
             return None;
         }
-        crate::media::label_cell(g).map(|(size, label)| Target::Cart { size, label })
+        let (size, label) = crate::media::label_cell(g)?;
+        Some(if g == Game::Card3ds {
+            Target::Card3ds { size, label }
+        } else {
+            Target::Cart { size, label }
+        })
     }
 
     /// The pictures that can give it, best first: a cartridge's flat label scan, else the picture of the whole cartridge
-    /// (its label cut out where the template has it); a disc's picture (round, cut out), else its flat scan.
+    /// (its label cut out where the template has it); a disc's or UMD's picture (cut out), else its flat scan.
     pub fn faces(self) -> [Face; 2] {
         match self {
-            Target::Cart { .. } => [Face::SupportTexture, Face::Support],
-            Target::Disc { .. } => [Face::Support, Face::SupportTexture],
+            Target::Cart { .. } | Target::Card3ds { .. } => [Face::SupportTexture, Face::Support],
+            Target::Disc { .. } | Target::Umd { .. } => [Face::Support, Face::SupportTexture],
         }
     }
 }
@@ -136,32 +151,8 @@ fn sample(img: &Rgba, (x, y, w, h): (f64, f64, f64, f64), ow: u32, oh: u32, unde
 /// fitting still averages, and a few hundred kilobytes at most.
 const WORK_EDGE: u32 = 600;
 
-/// The middle of `img` cut to `aspect` (width over height), as a label is printed edge to edge.
-fn cut_to(img: &Image, aspect: f32) -> Image {
-    let (w, h) = (img.w as f32, img.h as f32);
-    let (cw, ch) = if w / h > aspect { ((h * aspect).round().max(1.0), h) } else { (w, (w / aspect).round().max(1.0)) };
-    let (x0, y0) = (((w - cw) / 2.0) as u32, ((h - ch) / 2.0) as u32);
-    let (cw, ch) = (cw as u32, ch as u32);
-    let mut px = Vec::with_capacity((cw * ch) as usize);
-    for y in y0..y0 + ch {
-        px.extend_from_slice(&img.px[(y * img.w + x0) as usize..(y * img.w + x0 + cw) as usize]);
-    }
-    Image { w: cw, h: ch, px }
-}
-
-/// How far a label's shape may differ from its place on the template (width over height, either way) and still be
-/// printed edge to edge, its middle cut to the place: a SNES label scan is a little wider than the template's. Further off
-/// (a Genesis label on the Mega Drive's wide recess), it is printed whole in the middle and its own edge colour fills
-/// the rest, as on a label with more paper; never stretched.
-pub const CUT_UP_TO: f32 = 1.25;
-
-/// `img` made into a label `w` x `h` (`CUT_UP_TO`).
+/// Keep the entire scan, including lettering near its edges. Fill any spare paper in its own colour.
 fn fit_label(img: &Image, (w, h): (i32, i32), edge: u32) -> Image {
-    let want = w as f32 / h as f32;
-    let have = img.w as f32 / img.h.max(1) as f32;
-    if (have / want).ln().abs() <= CUT_UP_TO.ln() {
-        return cut_to(img, want).resized(w, h);
-    }
     let (fw, fh) = img.fit(w, h);
     let inner = img.resized(fw.max(1), fh.max(1));
     let mut out = Image { w: w as u32, h: h as u32, px: vec![edge; (w * h) as usize] };
@@ -177,17 +168,31 @@ fn fit_label(img: &Image, (w, h): (i32, i32), edge: u32) -> Image {
 /// round a label of another shape, and its cut-off corners).
 fn edge_colour(img: &Rgba, (x, y, w, h): (u32, u32, u32, u32)) -> u32 {
     // A little way in: a scan's very edge is often a lighter cut line (the Genesis label's).
-    let (ix, iy) = ((w / 30).clamp(1, w / 2), (h / 30).clamp(1, h / 2));
+    let (ix, iy) = ((w / 30).max(1).min((w - 1) / 2), (h / 30).max(1).min((h - 1) / 2));
     let (l, r, t, b) = (x + ix, x + w - 1 - ix, y + iy, y + h - 1 - iy);
     let ring = (l..=r).flat_map(|xx| [(xx, t), (xx, b)]).chain((t..=b).flat_map(|yy| [(l, yy), (r, yy)]));
     let (mut sum, mut n) = ([0u64; 3], 0u64);
+    let mut solid = true;
     for (xx, yy) in ring {
         let p = img.px[(yy * img.w + xx) as usize];
+        solid &= p == img.px[(t * img.w + l) as usize];
         if p >> 24 >= 200 {
             for (i, s) in [16, 8, 0].into_iter().enumerate() {
                 sum[i] += (p >> s & 0xff) as u64;
             }
             n += 1;
+        }
+    }
+    // If the inset already crosses the artwork, extend a solid outer border
+    // instead of averaging the colours of the lettering into the margin.
+    if !solid {
+        let rim = img.px[(y * img.w + x) as usize];
+        let same = |xx, yy| img.px[(yy * img.w + xx) as usize] == rim;
+        if rim >> 24 >= 200
+            && (x..x + w).all(|xx| same(xx, y) && same(xx, y + h - 1))
+            && (y..y + h).all(|yy| same(x, yy) && same(x + w - 1, yy))
+        {
+            return rim & 0xffffff;
         }
     }
     if n == 0 {
@@ -196,26 +201,63 @@ fn edge_colour(img: &Rgba, (x, y, w, h): (u32, u32, u32, u32)) -> u32 {
     ((sum[0] / n) << 16 | (sum[1] / n) << 8 | sum[2] / n) as u32
 }
 
-/// A label ready to print, from the picture `img` of the face `face`, in its own colours: for a cartridge the label alone
-/// at `LABEL_DETAIL` times the template's label size, for a disc its round face as a square of `LABEL_DETAIL` times the
-/// template's diameter. None when the picture has nothing in it.
+/// Whether at least half of a grid of sample points in `(x, y, w, h)` of `img` have solid pixels (`alpha >= 128`).
+/// Guards against a broken or weirdly cropped `support-2D` whose label region falls on transparent space.
+fn region_has_pixels(img: &Rgba, (x, y, w, h): (f64, f64, f64, f64)) -> bool {
+    const N: u32 = 8;
+    let (mut solid, mut total) = (0u32, 0u32);
+    for j in 0..N {
+        let sy = (y + (j as f64 + 0.5) * h / N as f64).floor() as i64;
+        for i in 0..N {
+            let sx = (x + (i as f64 + 0.5) * w / N as f64).floor() as i64;
+            total += 1;
+            if sx >= 0 && sy >= 0 && (sx as u32) < img.w && (sy as u32) < img.h && (img.px[(sy as u32 * img.w + sx as u32) as usize] >> 24) >= 128 {
+                solid += 1;
+            }
+        }
+    }
+    solid * 2 >= total
+}
+
+/// Clamps a float region `(x, y, w, h)` into `img`'s integer bounds for `edge_colour`.
+fn clamp_box(img: &Rgba, (x, y, w, h): (f64, f64, f64, f64)) -> (u32, u32, u32, u32) {
+    let x0 = (x.floor().max(0.0) as u32).min(img.w.saturating_sub(1));
+    let y0 = (y.floor().max(0.0) as u32).min(img.h.saturating_sub(1));
+    let x1 = ((x + w).ceil().max(1.0) as u32).clamp(x0 + 1, img.w);
+    let y1 = ((y + h).ceil().max(1.0) as u32).clamp(y0 + 1, img.h);
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
+/// A label ready to print, from the picture `img` of the face `face`, in its own colours: for a cartridge or card the
+/// label alone at `LABEL_DETAIL` times the template's label size, for a disc its round face as a square of
+/// `LABEL_DETAIL` times the template's diameter. None when the picture has nothing in it.
 pub fn prepare(img: &Rgba, face: Face, target: Target) -> Option<Image> {
     let bx = content_box(img)?;
     let made = match target {
-        Target::Cart { size: (cw, ch), label: (lx, ly, lw, lh) } => {
+        Target::Cart { size: (cw, ch), label: (lx, ly, lw, lh) }
+        | Target::Card3ds { size: (cw, ch), label: (lx, ly, lw, lh) }
+        | Target::Umd { size: (cw, ch), label: (lx, ly, lw, lh) } => {
             let (lw, lh) = (lw.max(1), lh.max(1));
             // Made `LABEL_DETAIL` times finer than the template, so it is scaled down to the screen, sharp.
             let out = (lw * crate::media::LABEL_DETAIL, lh * crate::media::LABEL_DETAIL);
-            let edge = edge_colour(img, bx);
-            // A picture of the whole cartridge (ScreenScraper's support-2D): its label where the template has it. A flat
-            // label scan (support-texture) is the label already.
-            let (bx0, by0, bw, bh) = (bx.0 as f64, bx.1 as f64, bx.2 as f64, bx.3 as f64);
+            // A picture of the whole cartridge, card or UMD (ScreenScraper's support-2D): its label where the template
+            // has it. A flat label scan (support-texture) is the label already.
+            let (bx0, by0, mut bw, bh) = (bx.0 as f64, bx.1 as f64, bx.2 as f64, bx.3 as f64);
+            // A real 3DS cartridge photo carries a protruding tab on its right side (~38x33 mm vs the 35x33 mm body):
+            // trim that extra right width so the label crops cleanly over the sticker, not over the tab.
+            if matches!(target, Target::Card3ds { .. }) && face == Face::Support && bw / bh.max(1.0) > 1.10 {
+                bw = (bh * (35.0 / 33.0)).min(bw);
+            }
             let region = if face == Face::Support {
                 let (fx, fy) = (bw / cw.max(1) as f64, bh / ch.max(1) as f64);
                 (bx0 + lx as f64 * fx, by0 + ly as f64 * fy, (lw as f64 * fx).max(1.0), (lh as f64 * fy).max(1.0))
             } else {
                 (bx0, by0, bw, bh)
             };
+            if !region_has_pixels(img, region) {
+                return None;
+            }
+            let edge = edge_colour(img, clamp_box(img, region));
             let k = (WORK_EDGE as f64 / region.2.max(region.3)).min(1.0);
             let whole = sample(img, region, (region.2 * k).round().max(1.0) as u32, (region.3 * k).round().max(1.0) as u32, edge);
             fit_label(&whole, out, edge)
@@ -237,6 +279,15 @@ pub fn file(data_dir: &Path, system: &str, rom: &Path, target: Target) -> Option
     target.faces().into_iter().find_map(|face| crate::screenscraper::existing(data_dir, face, system, rom).map(|p| (p, face)))
 }
 
+/// Makes the first usable label of `target`'s faces on the card in `Target::faces` order, so a corrupt or rejected
+/// first file falls back to the second source.
+pub fn make_best(data_dir: &Path, system: &str, rom: &Path, target: Target) -> Option<Image> {
+    target.faces().into_iter().find_map(|face| {
+        let p = crate::screenscraper::existing(data_dir, face, system, rom)?;
+        make(&p, face, target)
+    })
+}
+
 /// A game without a label file is looked for again after this long (a ScreenScraper run may have brought it).
 pub const MISSING_AGAIN: Duration = Duration::from_secs(30);
 
@@ -251,17 +302,31 @@ enum State {
 /// along a shelf makes the oldest again when it comes back.
 pub const KEEP: usize = 48;
 
+/// The most `Missing` entries kept in the cache so walking a very large library stays bounded in memory.
+pub const KEEP_MISSING: usize = 256;
+
+/// The most label jobs queued or loading at once (bounded worker channel and `State::Loading` entries).
+pub const MAX_PENDING: usize = 64;
+
 type Made = Arc<Mutex<HashMap<(String, PathBuf, Target), State>>>;
 
 /// Called on the labels' thread when a label is made, so a frame shows it without waiting for a button.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
-/// Puts `state` in, the least recently asked for label going when there are more than [`KEEP`].
+/// Puts `state` in, keeping `Ready` bounded to [`KEEP`] and `Missing` bounded to [`KEEP_MISSING`] by evicting the
+/// oldest entry of that kind.
 fn keep(made: &mut HashMap<(String, PathBuf, Target), State>, key: (String, PathBuf, Target), state: State) {
     made.insert(key, state);
     let ready = made.values().filter(|s| matches!(s, State::Ready(..))).count();
     if ready > KEEP {
         let oldest = made.iter().filter_map(|(k, s)| match s { State::Ready(_, at) => Some((k.clone(), *at)), _ => None }).min_by_key(|(_, at)| *at);
+        if let Some((k, _)) = oldest {
+            made.remove(&k);
+        }
+    }
+    let missing = made.values().filter(|s| matches!(s, State::Missing(..))).count();
+    if missing > KEEP_MISSING {
+        let oldest = made.iter().filter_map(|(k, s)| match s { State::Missing(at) => Some((k.clone(), *at)), _ => None }).min_by_key(|(_, at)| *at);
         if let Some((k, _)) = oldest {
             made.remove(&k);
         }
@@ -275,7 +340,7 @@ type Job = (Target, String, PathBuf);
 pub struct Labels {
     data_dir: PathBuf,
     made: Made,
-    tx: Option<mpsc::Sender<Job>>,
+    tx: Option<mpsc::SyncSender<Job>>,
     wake: Option<Wake>,
     /// Made at once in the asking thread (snapshots and tests: a picture is all there in its first frame).
     pub sync: bool,
@@ -302,15 +367,26 @@ impl Labels {
                 Some(State::Missing(at)) if at.elapsed() < MISSING_AGAIN => return None,
                 _ => {}
             }
+            if !self.sync {
+                let loading = made.values().filter(|s| matches!(s, State::Loading)).count();
+                if loading >= MAX_PENDING {
+                    return None;
+                }
+                made.insert(key.clone(), State::Loading);
+            }
         }
         if self.sync {
-            let img = file(&self.data_dir, system, rom, target).and_then(|(p, face)| make(&p, face, target)).map(Arc::new);
+            let img = make_best(&self.data_dir, system, rom, target).map(Arc::new);
             keep(&mut self.made.lock().unwrap(), key, img.clone().map_or(State::Missing(Instant::now()), |i| State::Ready(i, Instant::now())));
             return img;
         }
-        self.made.lock().unwrap().insert(key.clone(), State::Loading);
         let tx = self.tx.get_or_insert_with(|| start(self.data_dir.clone(), self.made.clone(), self.wake.clone()));
-        let _ = tx.send((target, key.0, key.1));
+        if tx.try_send((target, key.0.clone(), key.1.clone())).is_err() {
+            let mut made = self.made.lock().unwrap();
+            if matches!(made.get(&key), Some(State::Loading)) {
+                made.remove(&key);
+            }
+        }
         None
     }
 
@@ -326,14 +402,12 @@ pub fn make(path: &Path, face: Face, target: Target) -> Option<Image> {
     prepare(&load_rgba(path)?, face, target)
 }
 
-fn start(data_dir: PathBuf, made: Made, wake: Option<Wake>) -> mpsc::Sender<Job> {
-    let (tx, rx) = mpsc::channel::<Job>();
+fn start(data_dir: PathBuf, made: Made, wake: Option<Wake>) -> mpsc::SyncSender<Job> {
+    let (tx, rx) = mpsc::sync_channel::<Job>(MAX_PENDING);
     let _ = std::thread::Builder::new().name("real-labels".into()).spawn(move || {
         for (target, system, rom) in rx {
             // Paused while a game runs (`background_io`): the label is made when the shelf is back.
-            let img = crate::background_io::job(|| {
-                file(&data_dir, &system, &rom, target).and_then(|(p, face)| make(&p, face, target))
-            });
+            let img = crate::background_io::job(|| make_best(&data_dir, &system, &rom, target));
             let made_one = matches!(img, Some(Some(_)));
             let state = match img {
                 Some(Some(img)) => State::Ready(Arc::new(img), Instant::now()),

@@ -670,7 +670,7 @@ pub fn saves_line(o: &crate::romm_saves::Outcome, game: &str, when: When, first:
         O::KeptAside if history => format!("{game}: your Continue is newer, RomM's save is in Older saves"),
         O::KeptAside => format!("{game}: your Continue is newer, RomM's save is in the backup folder"),
         O::Waiting(Failure::SignedOut) | O::NotFetched(Failure::SignedOut) => Failure::SignedOut.words(),
-        O::Waiting(Failure::NoAccess) | O::NotFetched(Failure::NoAccess) => "Can't sync saves · Pair again in Settings › System › Advanced › RomM".into(),
+        O::Waiting(Failure::NoAccess) | O::NotFetched(Failure::NoAccess) => "Can't sync saves · Pair again in Settings › Games › RomM".into(),
         O::NotFetched(_) if when == When::Start => "Couldn't get RomM's newer save · playing this Pocket's save".into(),
         O::NotFetched(_) => format!("Couldn't get RomM's newer save of {game} · it comes next time"),
         // Before a start RomM was asked (online): the player is told the save here plays, whether or not one waits.
@@ -728,7 +728,7 @@ pub fn manual_sync_line(
         O::KeptTheirs { .. } => ("Synced: took RomM's save, yours is in the backup folder".into(), false),
         O::KeptAside if history => ("Your Continue is newer. RomM's save is in Older saves.".into(), false),
         O::KeptAside => ("Your Continue is newer. RomM's save is in the backup folder.".into(), false),
-        O::Waiting(Failure::NoAccess) => ("Can't sync saves · Pair again in Settings › System › Advanced › RomM".into(), true),
+        O::Waiting(Failure::NoAccess) => ("Can't sync saves · Pair again in Settings › Games › RomM".into(), true),
         O::Waiting(f) | O::NotFetched(f) => (f.words(), true),
         O::Failed(_) => ("Couldn't sync saves. Your save here stays as it is.".into(), true),
         O::Late => ("Can't sync while a game is running.".into(), true),

@@ -7,9 +7,8 @@
 //! `Second`, painted into the Presentation's SurfaceView through a `NativeSurface` instead of a second winit window.
 //!
 //! The Presentation never takes the focus (`FLAG_NOT_FOCUSABLE`): the pad stays on the shelf. A tap on it acts as on the
-//! RG DS Plus's lower screen (`second_touch`). A game start plays on the deck, then Java dismisses the Presentation before
-//! the game's Activity starts, so the emulator has both displays (`SecondDisplay.handOff`); it comes back when the view
-//! does. One display (a phone, the Mini V2 on its own, a TV box): Java reports one line, nothing is made.
+//! RG DS Plus's lower screen (`second_touch`). A game start plays on the deck, then the built-in player takes over its panel
+//! when the new window is ready. An external emulator gets both panels when it starts. One display (a phone, the Mini V2 on its own, a TV box): Java reports one line, nothing is made.
 
 use super::{App, UserEvent};
 use pocket_ui::second_display::{self as sd, Device, Pair, Plan};
@@ -21,13 +20,9 @@ use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 /// The last table Java sent, with the device's names and the Activity's own display id.
 static TABLE: Mutex<Option<(String, Device, i32)>> = Mutex::new(None);
 
-/// The Presentation's surface: its window, size, and a count that every new surface or loss moves on.
-struct Slot {
-    window: Option<ndk::native_window::NativeWindow>,
-    size: (u32, u32),
-    turn: u64,
-}
-static SLOT: Mutex<Slot> = Mutex::new(Slot { window: None, size: (0, 0), turn: 0 });
+/// The Presentation's surface: its window, size, a count that every new surface or loss moves on, and the Presentation
+/// it belongs to (only that one empties it, `second_display::SurfaceSlot`).
+static SLOT: Mutex<sd::SurfaceSlot<ndk::native_window::NativeWindow>> = Mutex::new(sd::SurfaceSlot::new());
 
 /// Held while a frame goes into the Presentation's surface: Java's `surfaceDestroyed` waits for it, so no frame is
 /// posted into a surface Android has taken back.
@@ -125,6 +120,17 @@ impl App {
         self.android_second_displays();
     }
 
+    /// Sets the lower screen on/off state for the active Android display pair (built-in vs external) and updates the plan.
+    pub(crate) fn android_second_set_on(&mut self, on: bool) {
+        let built_in = STATE.with(|s| s.borrow().pair.as_ref().is_none_or(|p| p.built_in));
+        if built_in {
+            self.second_screen_on = on;
+        } else {
+            self.second_screen_external = on;
+        }
+        self.android_second_displays();
+    }
+
     /// Java's news.
     pub(crate) fn android_second(&mut self, el: &ActiveEventLoop, note: Note) {
         match note {
@@ -173,6 +179,7 @@ impl App {
         // The deck's type in the lower panel's own millimetres (the Duo's 4.5" 1280x960 is coarser than its upper panel).
         pocket_ui::type_scale::set_second_ppi(pair.as_ref().and_then(|p| p.other.ppi()));
         let on = pair.as_ref().is_some_and(|p| sd::wanted(p, self.second_screen_on, self.second_screen_external));
+        sd::set_play_on_available(sd::offers_play_on_for(pair.as_ref(), on));
         let plan = sd::plan(pair.as_ref(), on);
         let mut line = sd::log_line(&panels, &device, pair.as_ref(), plan);
         if own_display >= 0 && own_display != sd::DEFAULT {
@@ -238,12 +245,16 @@ impl App {
         }
     }
 
-    /// The game about to start (its system, its ROM, whether our player runs it): Java opens it on the display the plan
-    /// says (a one-screen game above a shelf that sits below, `Place::Above`), else where Android puts it. A game of our
-    /// player gets the lower display too (`second_display::player_lower`): black while playing, and the paused deck,
-    /// painted now at that display's size, under its pause menu (`lower_deck`).
+    /// The game about to start (its system, its ROM, whether our player runs it): Java opens it on the display chosen
+    /// by `second_display::launch_targets` (respecting `Play on: Top screen / Lower screen` for single-screen systems,
+    /// while DS, 3DS and GBA DS always keep split-screen behaviour). A game of our player running on the top display
+    /// gets the lower display (`PlayerSecond`); one launched on the lower display leaves `PlayerSecond` off so the game
+    /// owns that panel natively while the shelf keeps the top display dark.
     pub(crate) fn android_second_game(&mut self, system: &str, core: &str, path: &std::path::Path, hosted: bool) {
-        let game = STATE.with(|s| sd::game_display_for(s.borrow().plan, system, core));
+        let on = self.android_second_chosen();
+        let play_on = sd::read_play_on(&self.data_dir, system, Some(path));
+        let targets = STATE.with(|s| sd::launch_targets(s.borrow().pair.as_ref(), on, system, core, hosted, play_on));
+        let game = targets.game;
         let changed = STATE.with(|s| {
             let mut s = s.borrow_mut();
             let changed = s.game != Some(game);
@@ -253,8 +264,11 @@ impl App {
         if changed {
             bridge("secondGame", &[&game.unwrap_or(-1).to_string()]);
         }
-        let on = self.android_second_chosen();
-        let lower = if hosted { STATE.with(|s| sd::player_lower(s.borrow().pair.as_ref(), on)) } else { None };
+        // Prepare `PlayerSecond` both for normal top-screen launches (`targets.player_lower`) and as a ready fallback
+        // (`targets.fallback_player_lower`) when a lower-screen launch is rejected by Android and falls back to top.
+        // Secondary dark mode is NOT armed here: `HandheldActivity.startGame` reports the actual launch route once
+        // `startActivity` succeeds or falls back (`nativeLaunchRoute`).
+        let lower = targets.player_lower.or(targets.fallback_player_lower);
         let dual = pocket_ui::ds_dual::supports(system, core);
         let picture = match lower {
             Some((id, pocket_ui::lower_deck::Mode::PauseDeck)) => self.android_second_pause_picture(id, path, dual),
@@ -284,8 +298,7 @@ impl App {
 
     /// True while the Presentation currently holds a live `NativeWindow` with non-zero dimensions.
     pub(crate) fn android_second_has_surface(&self) -> bool {
-        let slot = SLOT.lock().unwrap_or_else(|p| p.into_inner());
-        slot.window.is_some() && slot.size.0 > 0 && slot.size.1 > 0
+        SLOT.lock().unwrap_or_else(|p| p.into_inner()).shows()
     }
 
     /// The Presentation's surface came, changed or went: the presenter paints into the new one.
@@ -295,6 +308,9 @@ impl App {
         if slot.turn == sec.window.turn.get() {
             return;
         }
+        // The shelf's system cases show their console while the deck has no picture (`case_console_shown`): repaint.
+        self.request_redraw();
+        let Some(sec) = self.second.as_mut() else { return };
         sec.window.turn.set(slot.turn);
         sec.window.size.set(slot.size);
         sec.surface = pocket_ui::frame::Presenter::empty();
@@ -354,33 +370,38 @@ pub extern "system" fn Java_xyz_pocketui_app_SecondDisplay_nativeDisplays<'local
     send(Note::Displays);
 }
 
-/// The Presentation's SurfaceView has a surface of `w` x `h` (`surfaceChanged`, every change of size too).
+/// Presentation `presentation`'s SurfaceView has a surface of `w` x `h` (`surfaceChanged`, every change of size too).
+/// A late one of an earlier Presentation changes nothing.
 #[no_mangle]
 pub extern "system" fn Java_xyz_pocketui_app_SecondDisplay_nativeSurface(
     env: *mut jni::sys::JNIEnv, _: jni::sys::jclass, surface: jni::sys::jobject, w: jni::sys::jint, h: jni::sys::jint,
+    presentation: jni::sys::jint,
 ) {
     // SAFETY: Java calls this with its own env and a live android.view.Surface; the window takes a reference of its own.
     let window = unsafe { ndk::native_window::NativeWindow::from_surface(env.cast(), surface.cast()) };
-    {
+    let changed = {
         let _painting = PAINT.lock().unwrap_or_else(|p| p.into_inner());
         let mut slot = SLOT.lock().unwrap_or_else(|p| p.into_inner());
-        slot.window = window;
-        slot.size = (w.max(0) as u32, h.max(0) as u32);
-        slot.turn += 1;
+        slot.changed(presentation.max(0) as u64, window, (w.max(0) as u32, h.max(0) as u32))
+    };
+    if changed {
+        send(Note::Surface);
+    } else {
+        log::info!("second display: a late surface of an earlier deck window was ignored");
     }
-    send(Note::Surface);
 }
 
-/// The surface goes (`surfaceDestroyed`): a frame being painted ends first, then nothing paints into it.
+/// Presentation `presentation`'s surface goes (`surfaceDestroyed`): a frame being painted ends first, then nothing paints
+/// into it. Only the Presentation that holds the slot empties it: an earlier one's late destroy leaves the new surface.
 #[no_mangle]
-pub extern "system" fn Java_xyz_pocketui_app_SecondDisplay_nativeSurfaceGone(_: *mut jni::sys::JNIEnv, _: jni::sys::jclass) {
-    {
+pub extern "system" fn Java_xyz_pocketui_app_SecondDisplay_nativeSurfaceGone(_: *mut jni::sys::JNIEnv, _: jni::sys::jclass, presentation: jni::sys::jint) {
+    let gone = {
         let _painting = PAINT.lock().unwrap_or_else(|p| p.into_inner());
-        let mut slot = SLOT.lock().unwrap_or_else(|p| p.into_inner());
-        slot.window = None;
-        slot.turn += 1;
+        SLOT.lock().unwrap_or_else(|p| p.into_inner()).gone(presentation.max(0) as u64)
+    };
+    if gone {
+        send(Note::Surface);
     }
-    send(Note::Surface);
 }
 
 /// Android moved the pad's focus to another display's window (`SecondDisplay.focusLost`).

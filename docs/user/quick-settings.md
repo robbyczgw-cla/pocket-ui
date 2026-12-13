@@ -10,12 +10,12 @@ plus **All apps** on the shelf). Rows, top to bottom:
 |---|---|
 | **Brightness** | Adjust with Left/Right. Going below 5% drops into **Extra dim 1**, **2** and **3** for late-night play ([Extra dim](#extra-dim)). On the RG556's Linux card (pre-alpha, at your own risk) it appears when the system has a backlight driver |
 | **Volume** | Adjust with Left/Right. Muted audio reads "5%, muted". The label beside it shows your active output: Speaker, Headphones, Bluetooth (with device name), USB audio or HDMI ([Where the sound goes](#where-the-sound-goes)) |
-| **Night light** | Left/Right or A: **Off**, **On** or **Scheduled** (shows your hours, e.g. `21:00–07:00`). Adjust schedule hours and warmth strength under Settings → Screen & sound → [Night light](night-light.md) |
+| **Night light** | Left/Right or A: **Off**, **On** or **Scheduled** (shows your hours, e.g. `21:00-07:00`). Adjust schedule hours and warmth strength under Settings → Screen & sound → [Night light](night-light.md) |
 | **Wi-Fi** | Press A to toggle Wi-Fi based on the radio's real live state (matching Settings → Connections → Wi-Fi). If Wi-Fi was enabled in your settings but blocked at boot, pocket-ui turns it back on once automatically; Wi-Fi you turned off stays off. If toggling fails, it warns "Couldn't turn Wi-Fi on. Try again." Turning Wi-Fi off ends any active remote session |
 | **Bluetooth** | Press A to switch Bluetooth on or off (takes a few seconds). To pair pads or headphones, see [Bluetooth](bluetooth.md) |
 | **Performance** | Left/Right (or A to step): Battery, Auto, Max; sets default game CPU speed |
 | **Fan** | Left/Right (or A to step): Very quiet, Quiet, Auto, Cool; controls menu fan on the shelf, or game fan mid-game |
-| **RomM games** | Only while [RomM](romm.md) is paired, on the shelf: Left/Right or A switches **All** and **Downloaded**, the same setting as Settings → System → Advanced → RomM → **Show games**. The shelf updates right away |
+| **RomM games** | Only while [RomM](romm.md) is paired, on the shelf: Left/Right or A switches **All** and **Downloaded**, the same setting as Settings → Games → RomM → **Show games**. The shelf updates right away |
 | **Download this shelf** | Only while [RomM](romm.md) is paired, on a console shelf or Favourites with games not yet downloaded (or while a download runs): press A to see the game count, total size and free space, download every missing game sequentially in the background, or stop an active download |
 | **Power…** | Press A for the power menu: Sleep, Restart, Power off, Restart pocket-ui (plus Restart to boot menu where supported) |
 | **Back to EmulationStation** | pocket-ui beta for dArkOS only: press A to return straight to dArkOS's own menu without a confirmation prompt. Shown on the shelf only; mid-game, the power menu offers it after saving and closing your game |

@@ -124,8 +124,14 @@ pub mod more {
     /// Another emulator than the usual plays a game.
     pub const EMULATOR: &str = "options#emulator";
     /// pocket-ui that didn't start, EmulationStation in its place, an update that went back.
+    #[cfg(feature = "brick")]
+    pub const SAFE_MODE: &str = "index#after-an-update";
+    #[cfg(not(feature = "brick"))]
     pub const SAFE_MODE: &str = "safe-mode#what-happens-when-pocket-ui-keeps-stopping";
     /// Help & tools › Last restart: what its code says (`restart_code`).
+    #[cfg(feature = "brick")]
+    pub const LAST_RESTART: &str = "index#last-restart-code";
+    #[cfg(not(feature = "brick"))]
     pub const LAST_RESTART: &str = "safe-mode#last-restart-code";
     /// Continue's saved moment: started fresh, shared, gone.
     pub const CONTINUE: &str = "continue";

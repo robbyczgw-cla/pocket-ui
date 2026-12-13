@@ -42,10 +42,25 @@ impl Source {
         ext_of(&self.path)
     }
 
-    /// A raw image whose size is the disc's own (`.iso`, `.bin`, `.img`, `.gcm`), not a container's: the size a
-    /// ScreenScraper look-up by name and size may send.
+    /// A raw image whose size is the disc's or card's own (`.iso`, `.bin`, `.img`, `.gcm`, `.3ds`, `.cci`, `.cxi`,
+    /// `.nds`, `.dsi`), not a container's: the size a ScreenScraper look-up by name and size may send.
     pub fn raw(&self) -> bool {
-        matches!(self.ext().as_str(), "iso" | "bin" | "img" | "gcm")
+        matches!(self.ext().as_str(), "iso" | "bin" | "img" | "gcm" | "3ds" | "cci" | "cxi" | "nds" | "dsi")
+    }
+}
+
+/// A verified, already-opened regular data file paired with `fstat` metadata from the same handle.
+/// Keeping metadata (`len`, `mtime`) and header/track reads on this single handle closes TOCTOU re-opens.
+pub struct ResolvedSource {
+    pub source: Source,
+    file: std::fs::File,
+    meta: std::fs::Metadata,
+}
+
+impl ResolvedSource {
+    /// File metadata captured via `fstat` on the verified open handle.
+    pub fn metadata(&self) -> &std::fs::Metadata {
+        &self.meta
     }
 }
 
@@ -53,44 +68,301 @@ fn ext_of(p: &Path) -> String {
     p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default()
 }
 
-/// The text of a sheet, None when it is too big to be one.
-fn sheet(rom: &Path, stop: &impl Fn() -> bool) -> Option<String> {
-    let f = crate::background_io::open_until(rom, stop).ok()?;
-    if f.metadata().ok()?.len() > SHEET_MAX_BYTES {
+/// Normalizes a relative sheet reference against `current_rel`'s directory, rejecting absolute paths and prefixes.
+fn join_sheet_rel(current_rel: &Path, reference: &str) -> Option<PathBuf> {
+    let norm = reference.replace('\\', "/");
+    if norm.is_empty() || norm.starts_with('/') {
         return None;
     }
+    let rel = Path::new(&norm);
+    if rel.is_absolute() || rel.components().any(|c| matches!(c, std::path::Component::RootDir | std::path::Component::Prefix(_))) {
+        return None;
+    }
+    let base = current_rel.parent().unwrap_or(Path::new(""));
+    Some(base.join(rel))
+}
+
+/// Collapses `.` and `..` in a relative path while rejecting any traversal that escapes above the root directory.
+fn clean_relative(rel: &Path) -> Option<Vec<std::ffi::OsString>> {
+    let mut parts: Vec<std::ffi::OsString> = Vec::new();
+    for c in rel.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(name) => parts.push(name.to_os_string()),
+            std::path::Component::ParentDir => {
+                parts.pop()?;
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    (!parts.is_empty()).then_some(parts)
+}
+
+#[cfg(unix)]
+fn cstring_os(s: &std::ffi::OsStr) -> Option<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(s.as_bytes()).ok()
+}
+
+#[cfg(unix)]
+fn open_dir_fd(path: &Path) -> Option<std::os::unix::io::OwnedFd> {
+    use std::os::unix::io::FromRawFd;
+    let cpath = cstring_os(path.as_os_str())?;
+    loop {
+        // SAFETY: `cpath` is a valid NUL-terminated path string; flags open a directory fd only.
+        let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+        if fd >= 0 {
+            // SAFETY: `fd` is a freshly opened owned file descriptor.
+            return Some(unsafe { std::os::unix::io::OwnedFd::from_raw_fd(fd) });
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return None;
+        }
+    }
+}
+
+/// Pinned sheet root directory used to open the entry sheet and every referenced sheet/track relative to one root,
+/// enforcing regular files without blocking on FIFOs/special files and blocking symlink escapes outside the root.
+struct ConfinedRoot {
+    canon: PathBuf,
+    #[cfg(unix)]
+    dir_fd: std::os::unix::io::OwnedFd,
+}
+
+impl ConfinedRoot {
+    fn open(parent: &Path) -> Option<Self> {
+        crate::background_io::check().ok()?;
+        let canon = std::fs::canonicalize(parent).ok()?;
+        #[cfg(unix)]
+        {
+            let dir_fd = open_dir_fd(&canon)?;
+            Some(Self { canon, dir_fd })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self { canon })
+        }
+    }
+
+    fn resolve_internal_symlink(&self, rel: &Path) -> Option<PathBuf> {
+        let candidate = self.canon.join(rel);
+        let target = std::fs::canonicalize(&candidate).ok()?;
+        if !target.starts_with(&self.canon) {
+            return None;
+        }
+        target.strip_prefix(&self.canon).ok().map(Path::to_path_buf)
+    }
+
+    fn open_regular(&self, rel: &Path, stop: &impl Fn() -> bool) -> Option<(PathBuf, std::fs::File, std::fs::Metadata)> {
+        crate::background_io::check().ok()?;
+        if stop() {
+            return None;
+        }
+        let mut cur_rel = rel.to_path_buf();
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+            'hop: for _ in 0..4 {
+                crate::background_io::check().ok()?;
+                if stop() {
+                    return None;
+                }
+                let parts = clean_relative(&cur_rel)?;
+                let mut owned_dir: Option<OwnedFd> = None;
+                for comp in &parts[..parts.len() - 1] {
+                    let parent_fd = owned_dir.as_ref().map_or(self.dir_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+                    let cname = cstring_os(comp)?;
+                    let fd = loop {
+                        // SAFETY: `parent_fd` is a live directory fd and `cname` is NUL-terminated.
+                        let res = unsafe {
+                            libc::openat(
+                                parent_fd,
+                                cname.as_ptr(),
+                                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                            )
+                        };
+                        if res >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                            break res;
+                        }
+                    };
+                    if fd < 0 {
+                        let raw = io::Error::last_os_error().raw_os_error();
+                        if raw == Some(libc::ELOOP) || raw == Some(libc::ENOTDIR) {
+                            cur_rel = self.resolve_internal_symlink(&cur_rel)?;
+                            continue 'hop;
+                        }
+                        return None;
+                    }
+                    // SAFETY: `fd` is a newly opened directory descriptor.
+                    owned_dir = Some(unsafe { OwnedFd::from_raw_fd(fd) });
+                }
+
+                let dir_fd = owned_dir.as_ref().map_or(self.dir_fd.as_raw_fd(), AsRawFd::as_raw_fd);
+                let leaf = parts.last()?;
+                let cleaf = cstring_os(leaf)?;
+                // Inspect the leaf without following symlinks so FIFOs/devices are rejected BEFORE openat.
+                let mut st: libc::stat = unsafe { std::mem::zeroed() };
+                // SAFETY: `dir_fd` is a valid directory fd, `cleaf` is NUL-terminated, `st` is valid writable memory.
+                if unsafe { libc::fstatat(dir_fd, cleaf.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+                    return None;
+                }
+                let kind = st.st_mode & libc::S_IFMT;
+                if kind == libc::S_IFLNK {
+                    cur_rel = self.resolve_internal_symlink(&cur_rel)?;
+                    continue 'hop;
+                }
+                if kind != libc::S_IFREG {
+                    return None;
+                }
+
+                let fd = loop {
+                    // SAFETY: `dir_fd` is a live directory fd and `cleaf` is NUL-terminated.
+                    let res = unsafe {
+                        libc::openat(
+                            dir_fd,
+                            cleaf.as_ptr(),
+                            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                        )
+                    };
+                    if res >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                        break res;
+                    }
+                };
+                if fd < 0 {
+                    if io::Error::last_os_error().raw_os_error() == Some(libc::ELOOP) {
+                        cur_rel = self.resolve_internal_symlink(&cur_rel)?;
+                        continue 'hop;
+                    }
+                    return None;
+                }
+                // SAFETY: `fd` is a freshly opened regular file descriptor owned solely by `file`.
+                let file = unsafe { std::fs::File::from_raw_fd(fd) };
+                let meta = file.metadata().ok()?;
+                if !meta.is_file() {
+                    return None;
+                }
+                let mut full = self.canon.clone();
+                for p in &parts {
+                    full.push(p);
+                }
+                return Some((full, file, meta));
+            }
+            None
+        }
+        #[cfg(not(unix))]
+        {
+            let parts = clean_relative(&cur_rel)?;
+            let mut candidate = self.canon.clone();
+            for p in &parts {
+                candidate.push(p);
+            }
+            let canon = std::fs::canonicalize(&candidate).ok()?;
+            if !canon.starts_with(&self.canon) {
+                return None;
+            }
+            let reader = crate::background_io::open_regular_until(&canon, false, stop).ok()??;
+            let file = reader.into_inner();
+            let meta = file.metadata().ok()?;
+            meta.is_file().then_some((canon, file, meta))
+        }
+    }
+}
+
+/// Reads the text of an already-opened, verified regular sheet handle, rejecting oversized sheets.
+fn sheet_text(file: std::fs::File, meta: &std::fs::Metadata, stop: &impl Fn() -> bool) -> Option<String> {
+    if !meta.is_file() || meta.len() > SHEET_MAX_BYTES {
+        return None;
+    }
+    let reader = crate::background_io::Reader::new(file, stop);
     let mut bytes = Vec::new();
-    f.take(SHEET_MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    reader.take(SHEET_MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > SHEET_MAX_BYTES {
+        return None;
+    }
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn beside(sheet: &Path, name: &str) -> PathBuf {
-    sheet.parent().unwrap_or(Path::new(".")).join(name.replace('\\', "/"))
+/// A direct regular file whose extension is in `allowed_exts` (no sheet parsing, for loose card/cartridge ROMs),
+/// returned as a verified open handle paired with its `fstat` metadata.
+pub fn resolve_direct(rom: &Path, allowed_exts: &[&str], stop: &impl Fn() -> bool) -> io::Result<Option<ResolvedSource>> {
+    let ext = ext_of(rom);
+    if !allowed_exts.iter().any(|e| *e == ext) {
+        return Ok(None);
+    }
+    let Some(reader) = crate::background_io::open_regular_until(rom, false, stop)? else {
+        return Ok(None);
+    };
+    let file = reader.into_inner();
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(ResolvedSource { source: Source { path: rom.to_path_buf(), start: 0 }, file, meta }))
 }
 
-/// The data a game file holds: the file itself, or what its sheets lead to. `track3`: a Dreamcast, whose header is on
-/// the high-density area's first track.
-pub fn source_of(rom: &Path, track3: bool, stop: &impl Fn() -> bool) -> Option<Source> {
-    source_at(rom, track3, 0, stop)
+/// A direct regular file whose extension is in `allowed_exts` (no sheet parsing, for loose card/cartridge ROMs).
+pub fn direct_source(rom: &Path, allowed_exts: &[&str]) -> Option<Source> {
+    resolve_direct(rom, allowed_exts, &|| false).ok().flatten().map(|r| r.source)
 }
 
-fn source_at(rom: &Path, track3: bool, depth: u8, stop: &impl Fn() -> bool) -> Option<Source> {
+/// Resolves and opens the verified regular data file a game holds (confining both the entry sheet and every sheet
+/// reference to the entry sheet's directory via a pinned root, rejecting special files/FIFOs without blocking).
+/// Returns the opened handle and its `fstat` metadata so callers read size, mtime, and headers from the same handle.
+pub fn resolve_of(rom: &Path, track3: bool, stop: &impl Fn() -> bool) -> io::Result<Option<ResolvedSource>> {
     match ext_of(rom).as_str() {
+        "m3u" | "cue" | "gdi" => {
+            let parent = rom.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            let Some(name) = rom.file_name() else { return Ok(None) };
+            let Some(root) = ConfinedRoot::open(parent) else { return Ok(None) };
+            Ok(resolve_sheet_at(&root, Path::new(name), track3, 0, stop))
+        }
+        _ => {
+            let Some(reader) = crate::background_io::open_regular_until(rom, false, stop)? else {
+                return Ok(None);
+            };
+            let file = reader.into_inner();
+            let meta = file.metadata()?;
+            if !meta.is_file() {
+                return Ok(None);
+            }
+            Ok(Some(ResolvedSource { source: Source { path: rom.to_path_buf(), start: 0 }, file, meta }))
+        }
+    }
+}
+
+/// The data a game file holds: the file itself, or what its sheets lead to (strictly confined to the entry sheet's
+/// directory after symlink resolution, regular files only). `track3`: a Dreamcast, whose header is on the
+/// high-density area's first track.
+pub fn source_of(rom: &Path, track3: bool, stop: &impl Fn() -> bool) -> Option<Source> {
+    resolve_of(rom, track3, stop).ok().flatten().map(|r| r.source)
+}
+
+fn resolve_sheet_at(root: &ConfinedRoot, rel: &Path, track3: bool, depth: u8, stop: &impl Fn() -> bool) -> Option<ResolvedSource> {
+    let (full_path, file, meta) = root.open_regular(rel, stop)?;
+    let resolved_rel = full_path.strip_prefix(&root.canon).ok()?;
+    match ext_of(&full_path).as_str() {
         "m3u" if depth < SHEETS_MAX => {
-            let text = sheet(rom, stop)?;
+            let text = sheet_text(file, &meta, stop)?;
             let first = crate::library::sheet_references("m3u", &text).into_iter().next()?;
-            source_at(&beside(rom, &first), track3, depth + 1, stop)
+            let next_rel = join_sheet_rel(resolved_rel, &first)?;
+            resolve_sheet_at(root, &next_rel, track3, depth + 1, stop)
         }
         "cue" if depth < SHEETS_MAX => {
-            let (file, start) = cue_data_track(&sheet(rom, stop)?)?;
-            Some(Source { path: beside(rom, &file), start })
+            let text = sheet_text(file, &meta, stop)?;
+            let (target, start) = cue_data_track(&text)?;
+            let next_rel = join_sheet_rel(resolved_rel, &target)?;
+            let (path, target_file, target_meta) = root.open_regular(&next_rel, stop)?;
+            Some(ResolvedSource { source: Source { path, start }, file: target_file, meta: target_meta })
         }
         "gdi" if depth < SHEETS_MAX => {
-            let (file, _) = gdi_data_track(&sheet(rom, stop)?, track3)?;
-            Some(Source { path: beside(rom, &file), start: 0 })
+            let text = sheet_text(file, &meta, stop)?;
+            let (target, _) = gdi_data_track(&text, track3)?;
+            let next_rel = join_sheet_rel(resolved_rel, &target)?;
+            let (path, target_file, target_meta) = root.open_regular(&next_rel, stop)?;
+            Some(ResolvedSource { source: Source { path, start: 0 }, file: target_file, meta: target_meta })
         }
         "m3u" | "cue" | "gdi" => None,
-        _ => Some(Source { path: rom.to_path_buf(), start: 0 }),
+        _ => Some(ResolvedSource { source: Source { path: full_path, start: 0 }, file, meta }),
     }
 }
 
@@ -209,10 +481,29 @@ fn read_at(f: &mut (impl Read + Seek), at: u64, buf: &mut [u8]) -> io::Result<us
     Ok(n)
 }
 
+/// Opens what an already-verified [`ResolvedSource`] holds directly on its open file handle (no path-based re-open).
+pub fn open_resolved<'a, F: Fn() -> bool + 'a>(resolved: ResolvedSource, track3: bool, stop: F) -> io::Result<Option<Opened<'a>>> {
+    let f = crate::background_io::Reader::new(resolved.file, stop);
+    open_reader(&resolved.source, f, track3)
+}
+
 /// Opens what `source` holds. `Ok(None)`: a format this reader doesn't open, or not a disc of that kind (the game goes
 /// by its name); an error: a file that couldn't be read now (tried again later).
 pub fn open<'a, F: Fn() -> bool + 'a>(source: &Source, track3: bool, stop: F) -> io::Result<Option<Opened<'a>>> {
-    let mut f = crate::background_io::open_until(&source.path, stop)?;
+    let Some(f) = crate::background_io::open_regular_until(&source.path, false, stop)? else {
+        return Ok(None);
+    };
+    open_reader(source, f, track3)
+}
+
+fn open_reader<'a, F: Fn() -> bool + 'a>(
+    source: &Source,
+    mut f: crate::background_io::Reader<std::fs::File, F>,
+    track3: bool,
+) -> io::Result<Option<Opened<'a>>> {
+    if !f.metadata()?.is_file() {
+        return Ok(None);
+    }
     let mut head = [0u8; 0x60];
     let n = read_at(&mut f, 0, &mut head)?;
     let head = &head[..n];
@@ -251,8 +542,9 @@ pub fn open<'a, F: Fn() -> bool + 'a>(source: &Source, track3: bool, stop: F) ->
         return Ok(Some(Opened::Sfo(sfo)));
     }
     match source.ext().as_str() {
-        "iso" | "bin" | "img" | "gcm" => {
+        "iso" | "bin" | "img" | "gcm" | "3ds" | "cci" | "cxi" | "app" | "nds" | "dsi" => {
             if source.start == 0 {
+                f.seek(SeekFrom::Start(0))?;
                 Ok(Some(Opened::Track(Box::new(f))))
             } else {
                 f.seek(SeekFrom::Start(source.start))?;
@@ -567,5 +859,95 @@ mod tests {
         let mut far = sfo.clone();
         far[0x0C..0x10].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
         assert_eq!(sfo_value(&far, "DISC_ID"), None);
+    }
+
+    #[test]
+    fn sheet_references_cannot_escape_directory_or_follow_external_symlinks() {
+        let dir = crate::testutil::TestDir::new("disc-sheet-bounds");
+        let outside = dir.join("outside/secret.bin");
+        std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+        std::fs::write(&outside, b"secret-data").unwrap();
+
+        let roms = dir.join("roms/psx");
+        std::fs::create_dir_all(roms.join("sub")).unwrap();
+        let inside = roms.join("sub/disc1.bin");
+        std::fs::write(&inside, b"inside-data").unwrap();
+        let sub_cue = roms.join("sub/disc1.cue");
+        std::fs::write(&sub_cue, "FILE \"disc1.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n").unwrap();
+        let ok_m3u = roms.join("ok.m3u");
+        std::fs::write(&ok_m3u, "sub/disc1.cue\n").unwrap();
+
+        // Legitimate nested sheet within the sheet's directory resolves to the canonicalized file.
+        let resolved = source_of(&ok_m3u, false, &|| false).expect("valid in-tree m3u resolves");
+        assert_eq!(resolved.path, std::fs::canonicalize(&inside).unwrap());
+
+        // Parent traversal (`..`) outside the sheet's directory is rejected.
+        let rel_escape = roms.join("escape.cue");
+        std::fs::write(&rel_escape, "FILE \"../../outside/secret.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n").unwrap();
+        assert_eq!(source_of(&rel_escape, false, &|| false), None);
+
+        // Absolute path reference is rejected.
+        let abs_escape = roms.join("abs.cue");
+        std::fs::write(&abs_escape, format!("FILE \"{}\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n", outside.display())).unwrap();
+        assert_eq!(source_of(&abs_escape, false, &|| false), None);
+
+        // Non-regular file (directory) target is rejected.
+        let dir_cue = roms.join("dir.cue");
+        std::fs::write(&dir_cue, "FILE \"sub\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n").unwrap();
+        assert_eq!(source_of(&dir_cue, false, &|| false), None);
+
+        // Symlink inside the ROM folder pointing outside is rejected after canonicalization.
+        #[cfg(unix)]
+        {
+            let link = roms.join("link.bin");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            let sym_cue = roms.join("sym.cue");
+            std::fs::write(&sym_cue, "FILE \"link.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n").unwrap();
+            assert_eq!(source_of(&sym_cue, false, &|| false), None);
+
+            // Symlink ENTRY sheet pointing outside the ROM folder is ALSO rejected before reading it!
+            let outside_cue = dir.join("outside/secret.cue");
+            std::fs::write(&outside_cue, "FILE \"secret.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n").unwrap();
+            let entry_escape = roms.join("entry_escape.cue");
+            std::os::unix::fs::symlink(&outside_cue, &entry_escape).unwrap();
+            assert_eq!(source_of(&entry_escape, false, &|| false), None, "entry sheet symlink outside root must be blocked");
+
+            // Entry sheet symlink pointing INSIDE the ROM folder still resolves cleanly.
+            let entry_internal = roms.join("entry_internal.cue");
+            std::os::unix::fs::symlink(&sub_cue, &entry_internal).unwrap();
+            let internal_res = resolve_of(&entry_internal, false, &|| false).unwrap().expect("in-tree entry symlink resolves");
+            assert_eq!(internal_res.source.path, std::fs::canonicalize(&inside).unwrap());
+            assert_eq!(internal_res.metadata().len(), b"inside-data".len() as u64);
+
+            // FIFO entry sheet and FIFO target track are rejected immediately without blocking!
+            let fifo_sheet = roms.join("trap.cue");
+            let c_fifo_sheet = cstring_os(fifo_sheet.as_os_str()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c_fifo_sheet.as_ptr(), 0o600) }, 0, "create fifo sheet");
+            assert_eq!(source_of(&fifo_sheet, false, &|| false), None, "FIFO entry sheet must be rejected without blocking");
+
+            let fifo_bin = roms.join("trap.bin");
+            let c_fifo_bin = cstring_os(fifo_bin.as_os_str()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c_fifo_bin.as_ptr(), 0o600) }, 0, "create fifo bin");
+            let fifo_ref_cue = roms.join("ref_fifo.cue");
+            std::fs::write(&fifo_ref_cue, "FILE \"trap.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n").unwrap();
+            assert_eq!(source_of(&fifo_ref_cue, false, &|| false), None, "FIFO track target must be rejected without blocking");
+            assert_eq!(source_of(&fifo_bin, false, &|| false), None, "direct FIFO ROM must be rejected without blocking");
+
+            // Same-handle TOCTOU guard: once `resolve_of` returns a verified handle, swapping the path on disk
+            // with an external symlink or different file does NOT affect metadata or reads on that handle!
+            let swap_bin = roms.join("swap.bin");
+            std::fs::write(&swap_bin, b"ORIGINAL-VERIFIED-BYTES").unwrap();
+            let swap_cue = roms.join("swap.cue");
+            std::fs::write(&swap_cue, "FILE \"swap.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n").unwrap();
+            let verified = resolve_of(&swap_cue, false, &|| false).unwrap().expect("resolved verified handle");
+            assert_eq!(verified.metadata().len(), b"ORIGINAL-VERIFIED-BYTES".len() as u64);
+            std::fs::remove_file(&swap_bin).unwrap();
+            std::os::unix::fs::symlink(&outside, &swap_bin).unwrap();
+            let opened = open_resolved(verified, false, || false).unwrap().expect("open_resolved uses verified handle");
+            let Opened::Track(mut r) = opened else { panic!("expected track") };
+            let mut got = Vec::new();
+            r.read_to_end(&mut got).unwrap();
+            assert_eq!(got, b"ORIGINAL-VERIFIED-BYTES", "header/track read must use the verified handle, not reopen the swapped path");
+        }
     }
 }

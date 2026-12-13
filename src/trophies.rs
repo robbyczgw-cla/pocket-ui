@@ -1,5 +1,5 @@
 //! Trophies: a cup for every game with RetroAchievements progress, from the tallies pocket-ui already keeps
-//! (`achievements::snapshot::Summary`, `<data>/achievements/games/<system>/<rom>.json`, written after playing and by the
+//! (`achievements::snapshot::Summary`, `<data>/achievements/users/<account>/games/<system>/<rom>.json`, written after playing and by the
 //! lookup on Wi-Fi). Offline and softcore only: bronze for the first achievement, silver for half of the set, gold for
 //! all of it (the same "all" as the golden "100 %" sticker). Shown on the Cabinet's Trophies shelf and at the end of a
 //! console's shelf in the Shelf look (Settings › Look › Cozy extras › Trophies).
@@ -56,12 +56,19 @@ pub struct Cup {
     pub updated: u64,
 }
 
-/// Every kept tally: (tally folder, file stem) → tally. One `read_dir` per folder of `<data>/achievements/games`
+/// Every kept tally: (tally folder, file stem) → tally. One `read_dir` per folder of the signed-in account's tallies (`snapshot::tally_roots`)
 /// (only games played or looked up have a tally there).
 pub fn kept(data_dir: &Path) -> HashMap<(String, String), Summary> {
-    let root = data_dir.join("achievements").join("games");
     let mut out = HashMap::new();
-    let Ok(folders) = std::fs::read_dir(&root) else { return out };
+    // The signed-in account's tallies only (`snapshot::tally_roots`), never another account's.
+    for root in crate::achievements::snapshot::tally_roots(data_dir) {
+        kept_in(&root, &mut out);
+    }
+    out
+}
+
+fn kept_in(root: &Path, out: &mut HashMap<(String, String), Summary>) {
+    let Ok(folders) = std::fs::read_dir(root) else { return };
     for f in folders.flatten() {
         let Some(system) = f.file_name().to_str().map(str::to_string) else { continue };
         let Ok(dir) = std::fs::read_dir(f.path()) else { continue };
@@ -76,7 +83,6 @@ pub fn kept(data_dir: &Path) -> HashMap<(String, String), Summary> {
             }
         }
     }
-    out
 }
 
 /// The kept tallies' folders as last read, with each folder's modification time: [`kept_again`] reads a folder again only
@@ -84,7 +90,7 @@ pub fn kept(data_dir: &Path) -> HashMap<(String, String), Summary> {
 /// shelves' look every 20 s is one `stat` per console, not a read of every file (slow SD cards).
 #[derive(Default, Debug)]
 pub struct Kept {
-    folders: HashMap<String, (std::time::SystemTime, Vec<(String, Summary)>)>,
+    folders: HashMap<std::path::PathBuf, (std::time::SystemTime, Vec<(String, Summary)>)>,
     /// When every folder was last read whole: a FAT card's folder times are coarse (two seconds), so a tally renewed
     /// within that time of the read would keep the old one; every [`REREAD`] everything is read again.
     full: Option<std::time::Instant>,
@@ -106,18 +112,19 @@ impl Kept {
             self.folders.clear();
             self.full = Some(now);
         }
-        let root = data_dir.join("achievements").join("games");
+        let roots = crate::achievements::snapshot::tally_roots(data_dir);
         let mut seen = std::collections::HashSet::new();
-        if let Ok(folders) = std::fs::read_dir(&root) {
+        for root in &roots {
+            let Ok(folders) = std::fs::read_dir(root) else { continue };
             for f in folders.flatten() {
-                let Some(system) = f.file_name().to_str().map(str::to_string) else { continue };
+                let folder = f.path();
                 let Ok(time) = f.metadata().and_then(|m| m.modified()) else { continue };
-                seen.insert(system.clone());
-                if self.folders.get(&system).is_some_and(|(t, _)| *t == time) {
+                seen.insert(folder.clone());
+                if self.folders.get(&folder).is_some_and(|(t, _)| *t == time) {
                     continue;
                 }
                 let mut list = Vec::new();
-                if let Ok(dir) = std::fs::read_dir(f.path()) {
+                if let Ok(dir) = std::fs::read_dir(&folder) {
                     for e in dir.flatten() {
                         let path = e.path();
                         if path.extension().and_then(|x| x.to_str()) != Some("json") {
@@ -129,11 +136,21 @@ impl Kept {
                         }
                     }
                 }
-                self.folders.insert(system, (time, list));
+                self.folders.insert(folder, (time, list));
             }
         }
-        self.folders.retain(|s, _| seen.contains(s));
-        self.folders.iter().flat_map(|(system, (_, list))| list.iter().map(move |(stem, s)| ((system.clone(), stem.clone()), s.clone()))).collect()
+        // Another account's folders (signed in as someone else since) go.
+        self.folders.retain(|f, _| seen.contains(f));
+        let mut out = HashMap::new();
+        for root in &roots {
+            for (folder, (_, list)) in self.folders.iter().filter(|(f, _)| f.parent() == Some(root.as_path())) {
+                let Some(system) = folder.file_name().and_then(|n| n.to_str()) else { continue };
+                for (stem, s) in list {
+                    out.insert((system.to_string(), stem.clone()), s.clone());
+                }
+            }
+        }
+        out
     }
 }
 
@@ -555,13 +572,13 @@ mod tests {
         let again = k.again(data);
         assert_eq!(again, kept(data));
         assert_eq!(again.values().next().map(|s| s.unlocked), Some(10));
-        std::fs::remove_dir_all(data.join("achievements/games/snes")).unwrap();
+        std::fs::remove_dir_all(Summary::path(data, "snes", &rom).parent().unwrap()).unwrap();
         assert!(k.again(data).is_empty());
         // A tally renewed without its folder's time moving (a FAT card's two seconds): seen at the next whole read.
         let now = std::time::Instant::now();
         tally(3, 10, 3).save(data, "snes", &rom);
         let _ = k.again_at(data, now);
-        let dir = data.join("achievements/games/snes");
+        let dir = Summary::path(data, "snes", &rom).parent().unwrap().to_path_buf();
         let time = std::fs::metadata(&dir).unwrap().modified().unwrap();
         tally(10, 10, 4).save(data, "snes", &rom);
         std::fs::File::open(&dir).unwrap().set_modified(time).unwrap();

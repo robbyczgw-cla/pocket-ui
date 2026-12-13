@@ -694,8 +694,7 @@ Gaps #5 and #6 of the 25 October round ("no sort orders and no personal rating",
   when there is one (`skip_serializing_if`), so the file stays version 2, a file without ratings is byte for byte as
   before, and an older pocket-ui reads it (tested). `LibraryMeta::set_rating`; the web companion's
   `POST /api/game/rating {id, rating}` (0 takes it away; anything above 5 is refused, not cut) through `Edit::Rating`.
-- **Set** on the card with the status picker (Y): a row **My rating** under the five statuses and above "Wrong game?
-  Choose another" (`game_card::RATING_ROW`), a star where the statuses have their marks and five stars at its right
+- **Set** on the card with the status picker (Y): a row **My rating** after the five statuses (`game_card::RATING_ROW`), a star where the statuses have their marks and five stars at its right
   end; on that row Left / Right give fewer or more stars (elsewhere they move like Up / Down, as before), A keeps them
   (`Out::SetRating`), B leaves them. The picker's title is "Status and rating". The hint bar on the row says "LEFT
   RIGHT Stars". No new button on the card: Y was already "what I think of this game".

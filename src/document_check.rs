@@ -368,8 +368,9 @@ pub fn check(listing: &Listing, host: &dyn Host, stop: &AtomicBool, progress: &m
             let not_here = |what: String, todo: &str| Finding { group: Group::NotHere, name: game.name.clone(), system: info.name.clone(), what, todo: todo.into(), place: place.clone(), fix: None };
             let ext = game_check::extension(path);
             if bundled {
-                if *id == "pcengine" && matches!(ext.as_str(), "cue" | "chd") {
-                    found.add(not_here("PC Engine CD games don't start in this app yet: its player has no way to get their BIOS and tracks.".into(), "The game stays on your shelf and nothing is changed."));
+                if *id == "pcengine" && matches!(ext.as_str(), "cue" | "chd" | "ccd") {
+                    // PC Engine CD plays from its own folder (`pcenginecd`), where its BIOS is given to the player.
+                    found.add(not_here("This is a PC Engine CD game. It starts from a folder named pcenginecd.".into(), "Move it with its tracks into a pcenginecd folder, then run Game check again."));
                     blocked.insert(path.clone());
                 } else if let Some(len) = if game.parts.is_empty() { files.size(path) } else { u64::try_from(game.size).ok() } {
                     // A disc with its tracks: all of them are copied, so all of them count.
@@ -476,8 +477,7 @@ mod tests {
 
     impl Host for Phone {
         fn bundled(&self, system: &str) -> bool {
-            let lock: serde_json::Value = serde_json::from_str(include_str!("../android/cores.lock.json")).unwrap();
-            lock["cores"].as_array().unwrap().iter().any(|c| c["systems"].as_array().unwrap().iter().any(|s| s == system))
+            crate::play_route::bundled_core(system).is_some()
         }
         fn installed(&self, profile: &str) -> bool {
             self.apps.contains(&profile.split(':').next().unwrap())
@@ -521,6 +521,14 @@ mod tests {
         assert_eq!(o.report.findings, Vec::new());
         assert!(o.report.all_good());
         assert_eq!((o.report.total, o.report.ready), (4, 4));
+    }
+    /// PICO-8 carts as `.p8` and as pictures (`.p8.png`), in its folder or loose, are games ready to play; a cover beside
+    /// them is neither a game nor a fault.
+    #[test]
+    fn pico8_carts_are_ready_and_a_cover_beside_them_is_nothing() {
+        let o = run(&Phone::default(), vec![root(vec![file("pico-8/Celeste.p8", 32768, ""), file("pico-8/Pico_Kart.p8.png", 32768, ""), file("pico-8/cover.png", 9, ""), file("Micro.p8.png", 32768, "")])]);
+        assert!(o.report.findings.is_empty(), "{:?}", o.report.findings);
+        assert_eq!((o.report.total, o.report.ready), (3, 3));
     }
     #[test]
     fn a_psp_chd_is_ready_in_the_same_system_as_the_player() {
@@ -841,7 +849,12 @@ mod tests {
         let o = run(&Phone::default(), vec![root(vec![file("psp/Small.iso", 100 << 20, ""), file("psp/Large.iso", 1843 << 20, ""), file("nds/Huge.nds", 600 << 20, ""), file("nds/Big.nds", 512 << 20, ""), file("pcengine/Card.pce", 1000, ""), file("pcengine/Disc.chd", 1000, ""), file("psvita/Vita.vpk", 1000, ""), file("psp/Zipped.zip", 1000, "")])]);
         let no = of(&o, Group::NotHere);
         assert!(no.iter().any(|f| f.name == "Huge" && f.what == "This game is 600 MB. This app's player takes games up to 512 MB on this system."), "{no:?}");
-        assert!(no.iter().any(|f| f.name == "Disc" && f.what.contains("PC Engine CD")), "{no:?}");
+        // A PC Engine CD game in the card games' folder: the folder it starts from is named, not a lack of support.
+        assert!(
+            no.iter().any(|f| f.name == "Disc" && f.what == "This is a PC Engine CD game. It starts from a folder named pcenginecd." && f.todo.contains("pcenginecd folder")),
+            "{no:?}"
+        );
+        assert!(!no.iter().any(|f| f.what.contains("don't start in this app")), "{no:?}");
         assert!(no.iter().any(|f| f.what.contains("PlayStation Vita games can't be started")), "{no:?}");
         assert!(!no.iter().any(|f| matches!(f.name.as_str(), "Small" | "Large" | "Big" | "Card")), "a PSP game of any size starts, the DS's biggest card too: {no:?}");
         assert_eq!(of(&o, Group::Place)[0].what, "PlayStation Portable doesn't take .zip files, so this one isn't read.");

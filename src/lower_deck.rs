@@ -6,10 +6,11 @@
 //!   screen there instead (`ds_dual`).
 //! - The pause menu open above: the paused deck the handheld view painted when the game started (`Picture`): the game
 //!   in its console, its name, and while the menu's main page is in front its controls (`Controls`): a large Continue
-//!   card, the first four save slots (a tap on a slot that holds a save loads it, on an empty one saves there, as the
-//!   menu's Load and Save on that slot do) and, for a DS game split over two displays, Swap screens. The player puts the
-//!   slots' saved pictures in as they are when the pause opens. Over a split DS game the deck's controls lie over that
-//!   display's DS screen, dimmed, so where the game stands stays in sight.
+//!   card, the first four save slots (each empty slot says Save here and saves into it on tap; each filled slot says
+//!   Load and opens a preview with confirmation before loading or overwriting) and, for a DS game split over two
+//!   displays, Swap screens. The player puts the slots' saved pictures and filled labels in as they are when the pause
+//!   opens. Over a split DS game the deck's controls lie over that display's DS screen, dimmed, so where the game
+//!   stands stays in sight.
 //! - Settings › Screen & sound › Lower screen Off: black the whole game.
 //!
 //! The view and the player are two processes: the view paints the paused deck into a file once (`PICTURE`), the player
@@ -92,12 +93,14 @@ pub struct Controls {
     pub cont: Option<Rect>,
     /// Swap screens (a DS game split over two displays).
     pub swap: Option<Rect>,
-    /// The slot cards, for a tap, and inside each the place of its saved picture.
+    /// The slot cards, for a tap, and inside each the place of its saved picture and its filled-slot label patch.
     pub slots: Option<[Rect; SLOTS]>,
     pub slot_pics: Option<[Rect; SLOTS]>,
+    /// Where each slot card's label switches from "Slot N" (empty) to "Load · N" (filled).
+    pub slot_labels: Option<[Rect; SLOTS]>,
 }
 
-/// The start of the file: its size, where the controls are, and the two patches (`Picture::encode`).
+/// The start of the file: its size, where the controls are, and the patches (`Picture::encode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
     pub w: u32,
@@ -116,43 +119,74 @@ impl Header {
     }
 }
 
-const MAGIC: &[u8; 8] = b"PUILOW02";
-/// The magic, the size, then twelve rectangles: Continue, the patch, Swap, its patch, the four slots, their pictures.
-const RECTS: usize = 4 + 2 * SLOTS;
+const MAGIC: &[u8; 8] = b"PUILOW03";
+/// The magic, the size, then sixteen rectangles: Continue, the patch, Swap, its patch, the four slots, their pictures,
+/// and their filled-slot label patches.
+const RECTS: usize = 4 + 3 * SLOTS;
 const HEADER_LEN: usize = 8 + 4 * 2 + 4 * 4 * RECTS;
 /// No real panel is larger: a larger number is a broken file, not a picture to make room for.
 const MAX_SIDE: u32 = 4096;
 const NONE: Rect = (0, 0, 0, 0);
 
 /// The paused deck as the view painted it: `base` the calm deck (the menu's other pages), `patch` the pixels of
-/// `Header::patch` with the controls, `swap_patch` those of `Header::swap_patch` with Swap screens too. Pixels are
-/// 0xAARRGGBB, opaque.
+/// `Header::patch` with the controls, `swap_patch` those of `Header::swap_patch` with Swap screens too, and
+/// `filled_patches` each slot's footer patch showing its filled-slot action label. Pixels are 0xAARRGGBB, opaque.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Picture {
     pub header: Header,
     pub base: Vec<u32>,
     pub patch: Vec<u32>,
     pub swap_patch: Vec<u32>,
+    pub filled_patches: [Vec<u32>; SLOTS],
 }
 
 impl Picture {
-    /// The file from the deck painted at `w` x `h` calm (`calm`), with its controls (`with`) and, for a DS game, with Swap
-    /// screens as well (`with_swap`), the controls at `controls`. Little-endian numbers, then `calm`, then the patches
-    /// (`PlayerSecond.java` reads it the same way).
-    pub fn encode(w: u32, h: u32, calm: &[u32], with: &[u32], with_swap: Option<&[u32]>, controls: Controls) -> Vec<u8> {
+    /// The file from the deck painted at `w` x `h` calm (`calm`), with its controls (`with`), for a DS game with Swap
+    /// screens as well (`with_swap`), and with filled-slot labels (`with_filled`), the controls at `controls`.
+    /// Little-endian numbers, then `calm`, then the patches (`PlayerSecond.java` reads it the same way).
+    pub fn encode(
+        w: u32,
+        h: u32,
+        calm: &[u32],
+        with: &[u32],
+        with_swap: Option<&[u32]>,
+        with_filled: Option<&[u32]>,
+        controls: Controls,
+    ) -> Vec<u8> {
         let n = (w * h) as usize;
-        assert!(calm.len() == n && with.len() == n && with_swap.is_none_or(|s| s.len() == n), "pictures of {w}x{h}");
+        assert!(
+            calm.len() == n
+                && with.len() == n
+                && with_swap.is_none_or(|s| s.len() == n)
+                && with_filled.is_none_or(|f| f.len() == n),
+            "pictures of {w}x{h}"
+        );
         let patch = differ(w, h, calm, with);
         let swap_patch = with_swap.map_or(NONE, |s| differ(w, h, with, s));
-        let controls = Controls { swap: controls.swap.filter(|_| with_swap.is_some()), ..controls };
-        let mut out = Vec::with_capacity(HEADER_LEN + 4 * (n + area(patch) + area(swap_patch)));
+        let label_rects: [Rect; SLOTS] = match (with_filled, controls.slots) {
+            (Some(filled), Some(cards)) => std::array::from_fn(|i| differ_in(w, h, with, filled, cards[i])),
+            _ => [NONE; SLOTS],
+        };
+        let has_labels = label_rects.iter().all(|r| r.2 > 0 && r.3 > 0);
+        let label_rects = if has_labels { label_rects } else { [NONE; SLOTS] };
+        let controls = Controls {
+            swap: controls.swap.filter(|_| with_swap.is_some()),
+            slot_labels: has_labels.then_some(label_rects),
+            ..controls
+        };
+        let label_area: usize = label_rects.iter().map(|r| area(*r)).sum();
+        let mut out = Vec::with_capacity(HEADER_LEN + 4 * (n + area(patch) + area(swap_patch) + label_area));
         out.extend_from_slice(MAGIC);
         for v in [w, h] {
             out.extend_from_slice(&v.to_le_bytes());
         }
         let slots = controls.slots.unwrap_or([NONE; SLOTS]);
         let pics = controls.slot_pics.unwrap_or([NONE; SLOTS]);
-        let rects = [controls.cont.unwrap_or(NONE), patch, controls.swap.unwrap_or(NONE), swap_patch].into_iter().chain(slots).chain(pics);
+        let rects = [controls.cont.unwrap_or(NONE), patch, controls.swap.unwrap_or(NONE), swap_patch]
+            .into_iter()
+            .chain(slots)
+            .chain(pics)
+            .chain(label_rects);
         for v in rects.flat_map(|r| [r.0, r.1, r.2, r.3]) {
             out.extend_from_slice(&v.to_le_bytes());
         }
@@ -169,6 +203,11 @@ impl Picture {
         cut(with, patch);
         if let Some(s) = with_swap {
             cut(s, swap_patch);
+        }
+        if let Some(f) = with_filled {
+            for r in label_rects {
+                cut(f, r);
+            }
         }
         out
     }
@@ -204,7 +243,13 @@ impl Picture {
             let r: [Rect; SLOTS] = std::array::from_fn(|i| rects[from + i]);
             r.iter().all(|r| r.2 > 0 && r.3 > 0).then_some(r)
         };
-        let controls = Controls { cont: some(rects[0]), swap: some(rects[2]), slots: four(4), slot_pics: four(4 + SLOTS) };
+        let controls = Controls {
+            cont: some(rects[0]),
+            swap: some(rects[2]),
+            slots: four(4),
+            slot_pics: four(4 + SLOTS),
+            slot_labels: four(4 + 2 * SLOTS),
+        };
         Some(Header { w, h, controls, patch: rects[1], swap_patch: rects[3] })
     }
 
@@ -213,13 +258,29 @@ impl Picture {
         let header = Picture::header(bytes)?;
         let n = (header.w * header.h) as usize;
         let (m, s) = (area(header.patch), area(header.swap_patch));
-        if bytes.len() != HEADER_LEN + 4 * (n + m + s) {
+        let label_rects = header.controls.slot_labels.unwrap_or([NONE; SLOTS]);
+        let label_areas: [usize; SLOTS] = label_rects.map(area);
+        let label_total: usize = label_areas.iter().sum();
+        if bytes.len() != HEADER_LEN + 4 * (n + m + s + label_total) {
             return None;
         }
         let px = |from: usize, count: usize| -> Vec<u32> {
             bytes[from..from + 4 * count].as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
         };
-        Some(Picture { header, base: px(HEADER_LEN, n), patch: px(HEADER_LEN + 4 * n, m), swap_patch: px(HEADER_LEN + 4 * (n + m), s) })
+        let mut cursor = HEADER_LEN + 4 * (n + m + s);
+        let filled_patches: [Vec<u32>; SLOTS] = std::array::from_fn(|i| {
+            let count = label_areas[i];
+            let part = px(cursor, count);
+            cursor += 4 * count;
+            part
+        });
+        Some(Picture {
+            header,
+            base: px(HEADER_LEN, n),
+            patch: px(HEADER_LEN + 4 * n, m),
+            swap_patch: px(HEADER_LEN + 4 * (n + m), s),
+            filled_patches,
+        })
     }
 
     /// The picture as the player shows it on one display: calm (`Shows::Deck`), with the controls
@@ -274,9 +335,15 @@ impl Picture {
             self.put(&mut out, self.header.swap_patch, &self.swap_patch);
         }
         let Some(pics) = self.header.controls.slot_pics else { return out };
+        let labels = self.header.controls.slot_labels;
         let w = self.header.w as i32;
-        for (at, shows) in pics.iter().zip(slots) {
+        for (i, (at, shows)) in pics.iter().zip(slots).enumerate() {
             let SlotShows::Saved(pic) = shows else { continue };
+            if let Some(label_rects) = labels {
+                if !self.filled_patches[i].is_empty() {
+                    self.put(&mut out, label_rects[i], &self.filled_patches[i]);
+                }
+            }
             for y in at.1..at.1 + at.3 {
                 out[(y * w + at.0) as usize..(y * w + at.0 + at.2) as usize].fill(0xff00_0000);
             }
@@ -307,15 +374,24 @@ fn area(r: Rect) -> usize {
 
 /// The smallest rectangle holding every pixel where `a` and `b` differ (0, 0, 0, 0 when none does).
 fn differ(w: u32, h: u32, a: &[u32], b: &[u32]) -> Rect {
-    let (mut x0, mut y0, mut x1, mut y1) = (w as i32, h as i32, -1, -1);
-    for y in 0..h as i32 {
+    differ_in(w, h, a, b, (0, 0, w as i32, h as i32))
+}
+
+/// The smallest rectangle inside `bounds` holding every pixel where `a` and `b` differ (0, 0, 0, 0 when none does).
+fn differ_in(w: u32, h: u32, a: &[u32], b: &[u32], bounds: Rect) -> Rect {
+    let x_min = bounds.0.clamp(0, w as i32);
+    let y_min = bounds.1.clamp(0, h as i32);
+    let x_max = (bounds.0 + bounds.2).clamp(x_min, w as i32);
+    let y_max = (bounds.1 + bounds.3).clamp(y_min, h as i32);
+    let (mut x0, mut y0, mut x1, mut y1) = (x_max, y_max, -1, -1);
+    for y in y_min..y_max {
         let row = (y as u32 * w) as usize;
-        let (ra, rb) = (&a[row..row + w as usize], &b[row..row + w as usize]);
+        let (ra, rb) = (&a[row + x_min as usize..row + x_max as usize], &b[row + x_min as usize..row + x_max as usize]);
         if ra == rb {
             continue;
         }
-        let first = ra.iter().zip(rb).position(|(p, q)| p != q).unwrap_or(0) as i32;
-        let last = ra.iter().zip(rb).rposition(|(p, q)| p != q).unwrap_or(0) as i32;
+        let first = x_min + ra.iter().zip(rb).position(|(p, q)| p != q).unwrap_or(0) as i32;
+        let last = x_min + ra.iter().zip(rb).rposition(|(p, q)| p != q).unwrap_or(0) as i32;
         x0 = x0.min(first);
         x1 = x1.max(last);
         y0 = y0.min(y);
@@ -354,10 +430,208 @@ pub mod tapped {
     pub const NOTHING: i32 = 0;
     /// Continue: the game goes on.
     pub const CONTINUED: i32 = 1;
-    /// A slot was loaded or saved into (the game goes on when it worked, as after the menu's Load and Save).
+    /// An empty slot was saved into (the game goes on when it worked).
     pub const SLOT: i32 = 2;
     /// The DS screens swapped displays.
     pub const SWAPPED: i32 = 3;
+    /// A filled slot opened its preview and confirmation prompt on the pause menu (never loads on one tap).
+    pub const CONFIRM: i32 = 4;
+}
+
+/// Whether the current game session permits save-slot actions: states supported by the core, and not in Hardcore,
+/// Kids Mode, or crash recovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotPolicy {
+    pub states_allowed: bool,
+    pub hardcore: bool,
+    pub kids: bool,
+    pub recovery: bool,
+}
+
+impl SlotPolicy {
+    pub const fn normal() -> Self {
+        Self { states_allowed: true, hardcore: false, kids: false, recovery: false }
+    }
+
+    pub const fn allows_slots(self) -> bool {
+        self.states_allowed && !self.hardcore && !self.kids && !self.recovery
+    }
+}
+
+/// Choice inside the filled-slot confirmation prompt: Cancel is always the default so a hurried press never replaces
+/// live gameplay progress or overwrites an existing save.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConfirmChoice {
+    #[default]
+    Cancel,
+    Load,
+    Overwrite,
+}
+
+impl ConfirmChoice {
+    pub const ALL: [ConfirmChoice; 3] = [ConfirmChoice::Cancel, ConfirmChoice::Load, ConfirmChoice::Overwrite];
+
+    pub const fn index(self) -> usize {
+        match self {
+            ConfirmChoice::Cancel => 0,
+            ConfirmChoice::Load => 1,
+            ConfirmChoice::Overwrite => 2,
+        }
+    }
+
+    pub const fn from_index(i: usize) -> ConfirmChoice {
+        match i {
+            1 => ConfirmChoice::Load,
+            2 => ConfirmChoice::Overwrite,
+            _ => ConfirmChoice::Cancel,
+        }
+    }
+
+    pub fn step(self, delta: i32) -> ConfirmChoice {
+        let next = (self.index() as i32 + delta).rem_euclid(Self::ALL.len() as i32) as usize;
+        Self::ALL[next]
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            ConfirmChoice::Cancel => "Cancel",
+            ConfirmChoice::Load => "Load",
+            ConfirmChoice::Overwrite => "Overwrite",
+        }
+    }
+}
+
+/// Outcome of tapping a slot tile on the lower display (`SlotConfirm::open`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotTapOutcome {
+    /// Ignored: locked mode (Hardcore, Kids), recovery, core without states, out-of-range slot, or stale snapshot.
+    Ignored,
+    /// Empty slot tapped with a fresh snapshot: safe to save directly into this empty slot.
+    SaveEmpty(usize),
+    /// Filled slot tapped with a fresh snapshot: open preview and confirmation instead of loading immediately.
+    ConfirmFilled(SlotConfirm),
+}
+
+/// Outcome of activating the selected choice inside `SlotConfirm` (`SlotConfirm::confirm`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmAction {
+    Cancelled,
+    /// The underlying slot data or policy changed while the prompt was open: abort without loading or overwriting.
+    Stale,
+    Load(usize),
+    Overwrite(usize),
+}
+
+/// Confirmation state for a filled save slot: shows its saved preview and timestamp, defaults to `Cancel`, and
+/// refuses both Load and Overwrite if the slot's fingerprint or session policy changed before confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SlotConfirm {
+    pub slot: usize,
+    pub fingerprint: u64,
+    pub choice: ConfirmChoice,
+    pub saved_at: Option<u64>,
+}
+
+impl SlotConfirm {
+    /// Evaluates a lower-display tap on slot `i` against the snapshot fingerprint `shown` and `policy`.
+    /// Filled slots never load on one tap; they always open a confirmation with `ConfirmChoice::Cancel` selected.
+    pub fn open(base: &std::path::Path, shown: u64, slot: usize, policy: SlotPolicy) -> SlotTapOutcome {
+        if !policy.allows_slots() || slot >= SLOTS || slot_fingerprint(base) != shown {
+            return SlotTapOutcome::Ignored;
+        }
+        match slot_action(&crate::slots::filled(base), slot) {
+            Some(SlotAction::Save) => SlotTapOutcome::SaveEmpty(slot),
+            Some(SlotAction::Load) => SlotTapOutcome::ConfirmFilled(SlotConfirm {
+                slot,
+                fingerprint: shown,
+                choice: ConfirmChoice::Cancel,
+                saved_at: slot_unix_secs(base, slot),
+            }),
+            None => SlotTapOutcome::Ignored,
+        }
+    }
+
+    /// Opens confirmation directly for a filled slot (0..`crate::slots::SLOTS`) from an upper pause menu where no
+    /// preview was shown yet, capturing the current slot fingerprint.
+    pub fn open_direct(base: &std::path::Path, slot: usize, policy: SlotPolicy) -> Option<SlotConfirm> {
+        if !policy.allows_slots() || !crate::slots::state_path(base, slot).is_file() {
+            return None;
+        }
+        Some(SlotConfirm {
+            slot,
+            fingerprint: slot_fingerprint_for(base, slot),
+            choice: ConfirmChoice::Cancel,
+            saved_at: slot_unix_secs(base, slot),
+        })
+    }
+
+    /// True while `policy` still permits slots, the slot file still exists, and its state + preview fingerprint match.
+    pub fn is_fresh(&self, base: &std::path::Path, policy: SlotPolicy) -> bool {
+        policy.allows_slots()
+            && crate::slots::state_path(base, self.slot).is_file()
+            && self.current_fingerprint(base) == self.fingerprint
+    }
+
+    fn current_fingerprint(&self, base: &std::path::Path) -> u64 {
+        if self.slot < SLOTS { slot_fingerprint(base) } else { slot_fingerprint_for(base, self.slot) }
+    }
+
+    pub fn step(&mut self, delta: i32) {
+        self.choice = self.choice.step(delta);
+    }
+
+    pub fn confirm(&self, base: &std::path::Path, policy: SlotPolicy) -> ConfirmAction {
+        match self.choice {
+            ConfirmChoice::Cancel => ConfirmAction::Cancelled,
+            ConfirmChoice::Load if !self.is_fresh(base, policy) => ConfirmAction::Stale,
+            ConfirmChoice::Overwrite if !self.is_fresh(base, policy) => ConfirmAction::Stale,
+            ConfirmChoice::Load => ConfirmAction::Load(self.slot),
+            ConfirmChoice::Overwrite => ConfirmAction::Overwrite(self.slot),
+        }
+    }
+
+    pub fn title(&self) -> String {
+        format!("Load slot {}?", self.slot + 1)
+    }
+
+    pub fn note(&self, now_secs: u64) -> String {
+        let n = self.slot + 1;
+        let ago = self.saved_at.map(|s| crate::play_time::ago_from(s, now_secs));
+        match (self.choice, ago) {
+            (ConfirmChoice::Cancel, Some(t)) => format!("Slot {n} · saved {t}"),
+            (ConfirmChoice::Cancel, None) => format!("Slot {n}"),
+            (ConfirmChoice::Load, Some(t)) => format!("Saved {t}. Replaces your current progress."),
+            (ConfirmChoice::Load, None) => "Replaces your current progress.".into(),
+            (ConfirmChoice::Overwrite, Some(t)) => format!("Slot {n} · replaces the save from {t}"),
+            (ConfirmChoice::Overwrite, None) => format!("Replaces the save in slot {n}."),
+        }
+    }
+}
+
+fn slot_unix_secs(base: &std::path::Path, slot: usize) -> Option<u64> {
+    crate::slots::saved_at(base, slot)?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs())
+}
+
+fn file_stamp(path: &std::path::Path) -> Option<(Option<std::time::SystemTime>, u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let id = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let id = 0;
+    Some((meta.modified().ok(), meta.len(), id))
+}
+
+fn slot_fingerprint_for(base: &std::path::Path, slot: usize) -> u64 {
+    if slot < SLOTS {
+        return slot_fingerprint(base);
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    slot.hash(&mut h);
+    let state = crate::slots::state_path(base, slot);
+    file_stamp(&state).hash(&mut h);
+    file_stamp(&crate::slots::preview_path(&state)).hash(&mut h);
+    h.finish()
 }
 
 /// The player's lower display through one game: the mode the view chose, the picture's header, what Java shows, and the
@@ -460,15 +734,15 @@ impl LowerDeck {
     }
 }
 
-/// The slots' fingerprint for `LowerDeck::state`: which of the first four hold a save, when each was written and when
-/// its picture was (a picture that comes after its save changes what the slot shows).
+/// The slots' fingerprint for `LowerDeck::state`: which of the first four hold a save, when and how each and its
+/// picture were written (including size and inode so coarse filesystem timestamps still catch a rewrite).
 pub fn slot_fingerprint(base: &std::path::Path) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for i in 0..SLOTS {
-        crate::slots::saved_at(base, i).hash(&mut h);
-        let pic = crate::slots::preview_path(&crate::slots::state_path(base, i));
-        std::fs::metadata(pic).and_then(|m| m.modified()).ok().hash(&mut h);
+        let state = crate::slots::state_path(base, i);
+        file_stamp(&state).hash(&mut h);
+        file_stamp(&crate::slots::preview_path(&state)).hash(&mut h);
     }
     h.finish()
 }
@@ -512,8 +786,8 @@ mod tests {
     use super::*;
 
     /// A 40x30 "deck": grey; with its controls a 10x6 Continue card at (26, 4) and four 6x6 slots in a row at y 20,
-    /// their pictures 4x4 inside; with Swap a 6x4 button at (2, 4).
-    fn pictures() -> (Vec<u32>, Vec<u32>, Vec<u32>, Controls) {
+    /// their pictures 4x4 inside and a 4x1 footer strip at y 25; with Swap a 6x4 button at (2, 4).
+    fn pictures() -> (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>, Controls) {
         let (w, h) = (40u32, 30u32);
         let calm = vec![0x303030; (w * h) as usize];
         let mut with = calm.clone();
@@ -534,12 +808,22 @@ mod tests {
         let swap = (2, 4, 6, 4);
         let mut with_swap = with.clone();
         paint(&mut with_swap, swap, 0x80a0c0);
-        (calm, with, with_swap, Controls { cont: Some(cont), swap: Some(swap), slots: Some(slots), slot_pics: Some(pics) })
+        let mut with_filled = with.clone();
+        for r in slots {
+            paint(&mut with_filled, (r.0 + 1, r.1 + 5, 4, 1), 0xe0a020);
+        }
+        (
+            calm,
+            with,
+            with_swap,
+            with_filled,
+            Controls { cont: Some(cont), swap: Some(swap), slots: Some(slots), slot_pics: Some(pics), slot_labels: None },
+        )
     }
 
     fn deck(swap: bool) -> LowerDeck {
-        let (a, b, c, controls) = pictures();
-        LowerDeck::new(Mode::PauseDeck, Picture::header(&Picture::encode(40, 30, &a, &b, swap.then_some(&c[..]), controls)))
+        let (a, b, c, f, controls) = pictures();
+        LowerDeck::new(Mode::PauseDeck, Picture::header(&Picture::encode(40, 30, &a, &b, swap.then_some(&c[..]), Some(&f[..]), controls)))
     }
 
     #[test]
@@ -563,17 +847,19 @@ mod tests {
         let mut off = LowerDeck::new(Mode::Dark, None);
         assert_eq!(off.update(false, true), Some(Shows::Black));
         assert_eq!(off.update(true, true), None);
-        let (a, b, _, controls) = pictures();
-        let mut dark = LowerDeck::new(Mode::Dark, Picture::header(&Picture::encode(40, 30, &a, &b, None, controls)));
+        let (a, b, _, f, controls) = pictures();
+        let mut dark = LowerDeck::new(Mode::Dark, Picture::header(&Picture::encode(40, 30, &a, &b, None, Some(&f[..]), controls)));
         dark.update(true, true);
         assert_eq!(dark.tap_at(0.77, 0.23, true), None);
         // The view's file couldn't be read: no half deck, black.
-        let mut lost = LowerDeck::new(Mode::PauseDeck, Picture::header(b"PUILOW02 cut"));
+        let mut lost = LowerDeck::new(Mode::PauseDeck, Picture::header(b"PUILOW03 cut"));
         assert_eq!(lost.update(true, true), Some(Shows::Black));
-        // The first deck's file (one pill, no slots) from an older view: not read as this one.
-        let mut old = b"PUILOW01".to_vec();
-        old.extend_from_slice(&[0; 400]);
-        assert_eq!(Picture::header(&old), None);
+        // Older deck formats from an older view: not read as this one.
+        for magic in [b"PUILOW01", b"PUILOW02"] {
+            let mut old = magic.to_vec();
+            old.extend_from_slice(&[0; 400]);
+            assert_eq!(Picture::header(&old), None);
+        }
     }
 
     /// Every control the deck paints answers a tap, and only where it is painted: Continue, each of the four slots, and
@@ -604,21 +890,22 @@ mod tests {
 
     #[test]
     fn the_file_gives_back_every_picture_the_view_painted() {
-        let (a, b, c, controls) = pictures();
-        let bytes = Picture::encode(40, 30, &a, &b, Some(&c), controls);
+        let (a, b, c, f, controls) = pictures();
+        let bytes = Picture::encode(40, 30, &a, &b, Some(&c), Some(&f), controls);
         let p = Picture::decode(&bytes).expect("its own file");
-        assert_eq!(p.header.controls, controls);
+        let expected_labels: [Rect; SLOTS] = std::array::from_fn(|i| (5 + 8 * i as i32, 25, 4, 1));
+        assert_eq!(p.header.controls, Controls { slot_labels: Some(expected_labels), ..controls });
         assert_eq!(p.header.pill(), controls.cont);
         let opaque = |v: &[u32]| v.iter().map(|p| p | 0xff00_0000).collect::<Vec<_>>();
         assert_eq!(p.shown(false, false), opaque(&a));
         assert_eq!(p.shown(true, false), opaque(&b));
         assert_eq!(p.shown(true, true), opaque(&c));
-        // Only the controls' pixels are kept twice, and Swap's once more.
+        // Only the controls' pixels are kept twice, Swap's once more, and each slot's filled footer strip.
         assert_eq!(p.header.patch, (4, 4, 32, 22));
         assert_eq!(p.header.swap_patch, (2, 4, 6, 4));
-        assert!(bytes.len() < 4 * 40 * 30 + 4 * (32 * 22 + 6 * 4) + 300);
+        assert!(bytes.len() < 4 * 40 * 30 + 4 * (32 * 22 + 6 * 4 + 16) + 350);
         // Without Swap (no DS game): no patch, no button.
-        let plain = Picture::decode(&Picture::encode(40, 30, &a, &b, None, controls)).unwrap();
+        let plain = Picture::decode(&Picture::encode(40, 30, &a, &b, None, Some(&f), controls)).unwrap();
         assert_eq!((plain.header.swap_patch, plain.header.controls.swap), ((0, 0, 0, 0), None));
         // Cut short, another file, a broken size: nothing.
         assert_eq!(Picture::decode(&bytes[..bytes.len() - 4]), None);
@@ -663,8 +950,8 @@ mod tests {
     /// one stays as painted.
     #[test]
     fn over_a_split_ds_game_the_controls_lie_on_its_dimmed_screen_with_the_slots_pictures() {
-        let (a, b, c, controls) = pictures();
-        let p = Picture::decode(&Picture::encode(40, 30, &a, &b, Some(&c), controls)).unwrap();
+        let (a, b, c, f, controls) = pictures();
+        let p = Picture::decode(&Picture::encode(40, 30, &a, &b, Some(&c), Some(&f), controls)).unwrap();
         let under = vec![0xff_ff_ff_ffu32; 40 * 30];
         let pic = crate::image::Image { w: 2, h: 2, px: vec![0x00ff00; 4] };
         let slots = [SlotShows::Saved(Some(pic)), SlotShows::Empty, SlotShows::Saved(None), SlotShows::Empty];
@@ -677,8 +964,12 @@ mod tests {
         assert_eq!(at(30, 6), 0xf0c040, "Continue over it");
         assert_eq!(at(4, 6), 0x80a0c0, "Swap screens over it");
         assert_eq!(at(7, 23), 0x00ff00, "slot 1's picture, fitted into its place");
+        assert_eq!(at(7, 25), 0xe0a020, "slot 1 filled: its Load footer patch shows");
         assert_eq!(at(15, 23), 0x605040, "slot 2 empty, as painted");
+        assert_eq!(at(15, 25), 0x605040, "slot 2 empty: keeps its Save here / Slot 2 footer");
         assert_eq!(at(23, 23), 0x000000, "slot 3 holds a save without a picture: black");
+        assert_eq!(at(23, 25), 0xe0a020, "slot 3 filled: its Load footer patch shows");
+        assert_eq!(at(31, 25), 0x605040, "slot 4 empty: keeps its empty footer");
         // One screen: the whole deck, no Swap screens; calm: no controls, no pictures.
         let one = p.composed(true, None, &slots);
         assert_eq!(one[6 * 40 + 4] & 0xffffff, 0x303030);
@@ -720,10 +1011,20 @@ mod tests {
             with = paint(&with, r, 0x605040);
         }
         let with_swap = paint(&with, swap, 0x80a0c0);
-        let controls = Controls { cont: Some(cont), swap: Some(swap), slots: Some(slots), slot_pics: Some(slots.map(|r| (r.0 + 5, r.1 + 5, 200, 150))) };
+        let controls = Controls {
+            cont: Some(cont),
+            swap: Some(swap),
+            slots: Some(slots),
+            slot_pics: Some(slots.map(|r| (r.0 + 5, r.1 + 5, 200, 150))),
+            slot_labels: None,
+        };
+        let mut with_filled = with.clone();
+        for r in slots {
+            with_filled = paint(&with_filled, (r.0 + 10, r.1 + 165, 190, 24), 0xe0a020);
+        }
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(PICTURE);
-        std::fs::write(&file, Picture::encode(w, h, &calm, &with, Some(&with_swap), controls)).unwrap();
+        std::fs::write(&file, Picture::encode(w, h, &calm, &with, Some(&with_swap), Some(&with_filled), controls)).unwrap();
         assert!(HEADER_LEN > 64, "the format's header is longer than the first deck's");
 
         let mut lower = LowerDeck::open(Mode::PauseDeck.name(), &file).expect("our mode");
@@ -796,5 +1097,90 @@ mod tests {
             assert_eq!(Mode::parse(m.name()), Some(m));
         }
         assert_eq!(Mode::parse(""), None);
+    }
+
+    /// Tapping a filled slot on the lower display never loads immediately: it opens confirmation with Cancel selected
+    /// by default, supports explicit Load and Overwrite choices, and rejects stale previews, Hardcore, Kids Mode,
+    /// cores without states, and active recovery.
+    #[test]
+    fn filled_slot_requires_confirmation_and_rejects_stale_or_locked_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("Game");
+        let state0 = crate::slots::state_path(&base, 0);
+        let pic0 = crate::slots::preview_path(&state0);
+        let at = |secs: u64| std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000 + secs);
+        let touch = |p: &std::path::Path, when| std::fs::File::options().write(true).open(p).unwrap().set_modified(when).unwrap();
+        std::fs::write(&state0, b"slot0-state").unwrap();
+        std::fs::write(&pic0, b"png-v1").unwrap();
+        touch(&state0, at(0));
+        touch(&pic0, at(0));
+        let shown = slot_fingerprint(&base);
+        let normal = SlotPolicy::normal();
+
+        // Empty slot 2: direct SaveEmpty (labelled Save here).
+        assert_eq!(SlotConfirm::open(&base, shown, 1, normal), SlotTapOutcome::SaveEmpty(1));
+
+        // Filled slot 1: NEVER loads on one tap; opens confirmation defaulting to Cancel.
+        let SlotTapOutcome::ConfirmFilled(mut confirm) = SlotConfirm::open(&base, shown, 0, normal) else {
+            panic!("filled slot must open confirmation");
+        };
+        assert_eq!(confirm.slot, 0);
+        assert_eq!(confirm.choice, ConfirmChoice::Cancel);
+        assert_eq!(confirm.title(), "Load slot 1?");
+        assert_eq!(confirm.confirm(&base, normal), ConfirmAction::Cancelled, "default choice cancels safely");
+
+        // Stepping selects Load, then Overwrite, then wraps back to Cancel.
+        confirm.step(1);
+        assert_eq!(confirm.choice, ConfirmChoice::Load);
+        assert!(confirm.note(1_800_000_120).contains("Replaces your current progress."));
+        assert_eq!(confirm.confirm(&base, normal), ConfirmAction::Load(0));
+        confirm.step(1);
+        assert_eq!(confirm.choice, ConfirmChoice::Overwrite);
+        assert!(confirm.note(1_800_000_120).contains("replaces the save"));
+        assert_eq!(confirm.confirm(&base, normal), ConfirmAction::Overwrite(0));
+        confirm.step(1);
+        assert_eq!(confirm.choice, ConfirmChoice::Cancel);
+
+        // Preview changed on disk while prompt was open -> Load and Overwrite both refuse as Stale.
+        confirm.step(1);
+        assert_eq!(confirm.choice, ConfirmChoice::Load);
+        touch(&pic0, at(30));
+        assert!(!confirm.is_fresh(&base, normal));
+        assert_eq!(confirm.confirm(&base, normal), ConfirmAction::Stale, "changed preview invalidates pending Load");
+        confirm.step(1);
+        assert_eq!(confirm.confirm(&base, normal), ConfirmAction::Stale, "changed preview invalidates pending Overwrite");
+        assert_eq!(SlotConfirm::open(&base, shown, 0, normal), SlotTapOutcome::Ignored, "stale lower snapshot ignored");
+        assert_eq!(SlotConfirm::open(&base, shown, 1, normal), SlotTapOutcome::Ignored, "stale lower snapshot cannot save either");
+
+        // Fresh snapshot again, but locked modes and recovery block both opening and confirming.
+        let fresh = slot_fingerprint(&base);
+        let locked_policies = [
+            SlotPolicy { hardcore: true, ..normal },
+            SlotPolicy { kids: true, ..normal },
+            SlotPolicy { recovery: true, ..normal },
+            SlotPolicy { states_allowed: false, ..normal },
+        ];
+        for policy in locked_policies {
+            assert_eq!(SlotConfirm::open(&base, fresh, 0, policy), SlotTapOutcome::Ignored, "{policy:?} blocks filled slot");
+            assert_eq!(SlotConfirm::open(&base, fresh, 1, policy), SlotTapOutcome::Ignored, "{policy:?} blocks empty slot");
+            assert_eq!(SlotConfirm::open_direct(&base, 0, policy), None, "{policy:?} blocks direct confirm");
+        }
+
+        // Open normally, then lock/recovery activates before confirm -> refused as Stale.
+        let SlotTapOutcome::ConfirmFilled(mut armed) = SlotConfirm::open(&base, fresh, 0, normal) else { panic!() };
+        armed.step(1);
+        for policy in locked_policies {
+            assert_eq!(armed.confirm(&base, policy), ConfirmAction::Stale, "{policy:?} refuses already-open confirm");
+        }
+
+        // Same-timestamp rewrite (coarse filesystem mtime, e.g. FAT32/exFAT) still invalidates by size.
+        let same_time = at(30);
+        touch(&pic0, same_time);
+        let snap = slot_fingerprint(&base);
+        let SlotTapOutcome::ConfirmFilled(mut same_tick) = SlotConfirm::open(&base, snap, 0, normal) else { panic!() };
+        same_tick.choice = ConfirmChoice::Load;
+        std::fs::write(&pic0, b"png-v2-different-size").unwrap();
+        touch(&pic0, same_time);
+        assert_eq!(same_tick.confirm(&base, normal), ConfirmAction::Stale, "size change at same mtime is still stale");
     }
 }

@@ -837,6 +837,21 @@ impl App {
         (buttons, sticks)
     }
 
+    fn require_recovery(&mut self) {
+        self.ex.rewind.clear();
+        self.ex.ahead.forget();
+        if !self.core.saves_blocked() { self.core.block_saves(true); }
+        self.paused = true;
+        self.paused_at = Some(Instant::now());
+        pocket_ui::fast_switch::announce_paused();
+        self.pause_wait = false;
+        self.timeline.stop();
+        self.ex.hotkeys.lock().unwrap().suppress(true);
+        pocket_ui::rumble::stop();
+        if let Some(a) = &self.audio { a.pause(true); }
+        self.hud.toast(slots::transaction::RECOVERY_MESSAGE);
+    }
+
     fn step(&mut self) {
         let now = Instant::now();
         // The core frames due this refresh (`core_pacing`): one near the display's rate, by time off it (a 50 Hz
@@ -907,7 +922,10 @@ impl App {
         // Hardcore: no rewind (one look at the session, only while the shortcut is held). Fast-forward stays, as in
         // RetroArch.
         let hardcore = rewind_held && self.hardcore();
-        let turn = self.ex.rewind_hold.turn(rewind_held, self.ex.cfg.rewind, hardcore);
+        let no_states = self.core.states_off().then(|| {
+            hostsys::find(&self.video_src.0).and_then(|h| h.no_states).unwrap_or("This emulator has no save states")
+        });
+        let turn = self.ex.rewind_hold.turn_with(rewind_held, self.ex.cfg.rewind, hardcore, no_states);
         if let Some(line) = turn.notice {
             self.hud.toast(line);
         }
@@ -932,10 +950,8 @@ impl App {
         if back {
             self.ex.ahead.forget();
             // One state back per screen refresh: real-time reverse. At the oldest state the picture holds.
-            if let Some(state) = self.ex.rewind.step_back() {
-                // Taken from this core in this session: the right size, and the core's own.
-                let _ = self.core.load_state(state);
-                (frame, samples, av, geometry) = self.core.run(0);
+            if let Some(output) = self.core.rewind_frame(&mut self.ex.rewind) {
+                (frame, samples, av, geometry) = output;
                 if let Some(a) = self.cheevos.as_mut() {
                     a.idle();
                 }
@@ -949,6 +965,10 @@ impl App {
                         None => {}
                     }
                 }
+            }
+            if self.core.saves_blocked() {
+                self.require_recovery();
+                return;
             }
             ran = 1;
         } else if pocket_ui::startup::stands_still(self.hold, self.hold_still || self.hold_pause, self.resume_in.is_some()) {
@@ -984,6 +1004,10 @@ impl App {
                         }
                     }
                 });
+                if self.core.saves_blocked() {
+                    self.require_recovery();
+                    return;
+                }
                 if let Some(n) = self.ex.ahead.take_notice() {
                     self.hud.toast(n);
                 }
@@ -1019,12 +1043,16 @@ impl App {
                     cheevos.frame();
                 }
                 // Several frames in one refresh (75 Hz cores): all their sound is kept. Fast-forward drops it anyway.
-                if ff.is_none() {
+                // Buffers not kept go back to the core for its next frame (`Core::recycle`).
+                if ff.is_none() && !samples.is_empty() {
                     samples.extend_from_slice(&s);
+                    self.core.recycle(None, s);
                 } else {
-                    samples = s;
+                    self.core.recycle(None, std::mem::replace(&mut samples, s));
                 }
-                (frame, av, geometry) = (f.or(frame), a.or(av), g.or(geometry));
+                let older = if f.is_some() { std::mem::replace(&mut frame, f) } else { None };
+                self.core.recycle(older, Vec::new());
+                (av, geometry) = (a.or(av), g.or(geometry));
                 self.stats.emulated += 1;
                 self.hud.emulated += 1;
                 ran += 1;
@@ -1053,9 +1081,8 @@ impl App {
                 let c0 = Instant::now();
                 if ran_ahead {
                     // Run-ahead saved the real game already; the picture shown is ahead of it, so no rewind check.
-                    self.ex.rewind.push(self.ex.ahead.state());
-                } else if self.core.save_state_into(&mut self.ex.scratch) {
-                    self.ex.rewind.push(&self.ex.scratch);
+                    self.core.remember_frame(&mut self.ex.rewind, self.ex.ahead.state());
+                } else if self.core.capture_rewind(&mut self.ex.rewind, &mut self.ex.scratch) {
                     if let (Some(v), Some(f)) = (self.ex.verify.as_mut(), frame.as_ref().or(self.last_frame.as_ref())) {
                         v.hashes.push_back(pocket_ui::extras::frame_hash(&f.data));
                         while v.hashes.len() > self.ex.rewind.len() + 1 {
@@ -1114,7 +1141,8 @@ impl App {
         }
         self.hw_frame(av.is_some()); #[cfg(feature = "brick")] let frame = match self.brick_gles.as_mut().and_then(|h| { h.hold_off(self.dark || self.hold || self.crt_on); h.frame((self.core.av.geometry.max_width, self.core.av.geometry.max_height)) }) { Some(f) => { if let Some(n) = self.resume_in.as_mut() { *n = n.saturating_sub(1); } Some(f) } None => frame };
         if frame.is_some() {
-            self.last_frame = frame;
+            let shown_before = std::mem::replace(&mut self.last_frame, frame);
+            self.core.recycle(shown_before, Vec::new());
         }
         self.album_frame();
         self.audio_peak = samples.iter().map(|s| s.unsigned_abs()).fold(self.audio_peak, u16::max);
@@ -1146,6 +1174,7 @@ impl App {
                 audio.push(&samples);
             }
         }
+        self.core.recycle(None, samples);
         pocket_ui::mark!("core-audio-end", "frame={}", self.stats.emulated);
         // Over the game (`over_game`): the FPS line, with the sensors, or Pixel Path's line (`update_strip`), one at a
         // time. FPS + sensors starts or ends the reader thread when the level changes; nothing else per frame.
@@ -2127,13 +2156,7 @@ impl App {
                 format!("Loaded {label}")
             }
             slots::Loaded::RecoveryRequired => {
-                self.core.block_saves(true);
-                self.paused = true;
-                self.pause_wait = false;
-                self.timeline.stop();
-                self.ex.hotkeys.lock().unwrap().suppress(true);
-                pocket_ui::rumble::stop();
-                if let Some(a) = &self.audio { a.pause(true); }
+                self.require_recovery();
                 let why = slots::transaction::RECOVERY_MESSAGE;
                 eprintln!("couldn't load {}: {why}", path.display());
                 why.into()
@@ -2560,15 +2583,22 @@ impl App {
                     #[cfg(not(feature = "brick"))]
                     println!("screen off, playing on");
                 }
-                // Also sent after a suspend pocket-ui didn't start itself: the quantum is reset either way.
+                // Also sent after a suspend pocket-ui didn't start itself: reset both quantum and frame clock.
                 CoreCommand::Wake => {
                     self.hold = false;
                     self.crt_on = false;
                     if let Some(a) = &self.audio {
                         a.reassert_quantum();
                     }
+                    let woke = handle_wake_command(
+                        &mut self.dark,
+                        &mut self.sleeping,
+                        &mut self.pacer,
+                        &mut self.pacing,
+                        &mut self.stats.last_swap,
+                    );
                     // The screen is back: the button that woke it reaches the game only once it was let go.
-                    if std::mem::take(&mut self.dark) {
+                    if woke.was_dark {
                         self.touch.after_pause();
                         self.held_mask = std::array::from_fn(|p| self.input.buttons(p));
                         #[cfg(feature = "brick")]
@@ -2576,7 +2606,7 @@ impl App {
                         #[cfg(not(feature = "brick"))]
                         println!("screen on");
                     }
-                    if std::mem::take(&mut self.sleeping) {
+                    if woke.was_sleeping {
                         #[cfg(feature = "brick")]
                         self.ex.dark(false);
                         #[cfg(feature = "brick")]
@@ -2587,6 +2617,9 @@ impl App {
                         self.woke_frame = !self.paused;
                         pocket_ui::trace::step("core: awake");
                         println!("awake{}", if self.paused { " (still paused)" } else { "" });
+                    } else {
+                        self.timeline.stop();
+                        self.hud.restart();
                     }
                 }
                 CoreCommand::Autosave(token) => {
@@ -2629,22 +2662,30 @@ impl App {
                 CoreCommand::Note(text) => self.hud.note(text),
                 CoreCommand::Osd(wire) => self.hud.osd(wire),
                 // "disc next", or "disc <n>" (1-based) from the pause menu's Disc row (`pocket_ui::disc`).
+                // Every step of the change counts (`Core::change_disc`), and only the disc the core reads back is named;
+                // the pause menu waits for the answer and stays open on a refusal (`pocket_ui::disc::Answer`).
                 CoreCommand::Disc(which) => {
-                    let to = match which {
-                        "next" => self.core.next_disc(),
-                        n => n.parse::<u32>().ok().filter(|n| *n >= 1 && self.core.set_disc(n - 1)),
+                    let wanted = match which {
+                        "next" => self.core.disc().map(|(at, n)| (at + 1) % n.max(1)),
+                        n => n.parse::<u32>().ok().filter(|n| *n >= 1).map(|n| n - 1),
                     };
-                    match (to, self.core.disc()) {
-                        (Some(n), Some((_, count))) => {
-                            println!("disc {n}");
-                            self.hud.toast(format!("Disc {n} of {count}"));
+                    let result = wanted.map_or(Err(pocket_ui::libretro::DiscChange::NoSuchDisc), |i| self.core.change_disc(i));
+                    let now = self.core.disc();
+                    let answer = match (result, now) {
+                        (Ok(index), Some((at, count))) if at == index => {
+                            println!("disc {}", index + 1);
+                            self.hud.toast(format!("Disc {} of {count}", index + 1));
+                            pocket_ui::disc::Answer::Changed(index)
                         }
-                        _ => {
-                            eprintln!("disc {which}: refused");
+                        (result, now) => {
+                            eprintln!("disc {which}: not changed ({result:?}, drive {now:?})");
                             self.hud.toast("Couldn't change the disc".to_string());
+                            pocket_ui::disc::Answer::Refused(wanted.unwrap_or(0))
                         }
-                    }
+                    };
+                    // The disc file first: the menu reads it as soon as the answer is there.
                     self.publish_discs();
+                    answer.write(&self.video_src.1);
                 }
                 // Test input, only with POCKET_CORE_TEST=1: "press A 150" holds a button for 150 ms,
                 // "axis lx 0.8" holds a stick position (lx ly rx ry, -1..1; 0 lets go).
@@ -3078,6 +3119,29 @@ fn another_pocket_core_runs() -> bool {
         let pid = e.file_name().to_string_lossy().into_owned();
         pid != me && pid.bytes().all(|b| b.is_ascii_digit()) && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "pocket-core")
     })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct WakeOutcome {
+    was_dark: bool,
+    was_sleeping: bool,
+}
+
+/// Updates wake flags and resets frame pacing on `CoreCommand::Wake` so external kernel suspends
+/// and `ScreenOff` resumes cannot trigger a multi-frame catch-up burst.
+fn handle_wake_command(
+    dark: &mut bool,
+    sleeping: &mut bool,
+    pacer: &mut pocket_ui::core_pacing::Pacer,
+    pacing: &mut pocket_ui::core_pacing::Stats,
+    last_swap: &mut Option<Instant>,
+) -> WakeOutcome {
+    let was_dark = std::mem::take(dark);
+    let was_sleeping = std::mem::take(sleeping);
+    pacer.restart();
+    pacing.pause();
+    *last_swap = None;
+    WakeOutcome { was_dark, was_sleeping }
 }
 
 /// Where the reason a game could not start is left for pocket-ui to show.
@@ -4160,6 +4224,35 @@ mod teardown_tests {
         assert!(!ok);
         finish_teardown_after_destroy(ok, &mut rec);
         assert_eq!(rec.0, ["frontend_finish", "hw_destroy_failed", "flush_sram", "drop_gl", "drop_window"]);
+    }
+
+    #[test]
+    fn external_and_screen_off_wakes_reset_pacer_without_catch_up_burst() {
+        use std::time::{Duration, Instant};
+
+        for (mut dark, mut sleeping, label) in [
+            (false, false, "external suspend wake"),
+            (true, false, "screen-off wake"),
+            (false, true, "own sleep wake"),
+        ] {
+            let mut pacer = pocket_ui::core_pacing::Pacer::new(60.0, 60.0);
+            let mut pacing = pocket_ui::core_pacing::Stats::default();
+            let t0 = Instant::now();
+            assert_eq!(pacer.due(t0), 1);
+            let mut last_swap = Some(t0);
+
+            let woke = super::handle_wake_command(&mut dark, &mut sleeping, &mut pacer, &mut pacing, &mut last_swap);
+            assert!(!dark && !sleeping, "{label}: flags must be cleared");
+            assert_eq!(woke.was_dark, label == "screen-off wake");
+            assert_eq!(woke.was_sleeping, label == "own sleep wake");
+            assert!(last_swap.is_none(), "{label}: swap baseline must reset");
+
+            // 250 ms monotonic resume gap (15 refreshes, below the 60-refresh stall cutoff)
+            // must produce exactly 1 frame with 0 missed refreshes, never a 4-frame catch-up burst.
+            let due = pacer.due(t0 + Duration::from_millis(250));
+            assert_eq!(due, 1, "{label}: expected single frame after wake, not a catch-up burst");
+            assert_eq!(pacer.missed(), 0, "{label}: wake gap must not count as missed frames");
+        }
     }
 }
 

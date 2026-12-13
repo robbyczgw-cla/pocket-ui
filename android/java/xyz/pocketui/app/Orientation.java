@@ -31,7 +31,10 @@ final class Orientation {
     @SuppressWarnings("deprecation")
     static boolean squareDisplay(android.app.Activity activity) {
         android.graphics.Point size = new android.graphics.Point();
-        activity.getWindowManager().getDefaultDisplay().getRealSize(size);
+        android.view.Display display = android.os.Build.VERSION.SDK_INT >= 30 ? activity.getDisplay() : null;
+        if (display == null) display = activity.getWindowManager().getDefaultDisplay();
+        if (display == null) return false;
+        display.getRealSize(size);
         return square(size.x, size.y);
     }
 }

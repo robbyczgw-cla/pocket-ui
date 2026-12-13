@@ -13,6 +13,8 @@ final class BiosFiles {
             // PC Engine CD's System Cards (Beetle PCE Fast, its "CD BIOS" option; System Card 3 by default).
             case "syscard3.pce": case "syscard2.pce": case "syscard1.pce": return 256<<10;
             case "gexpress.pce": return 32<<10;
+            // Famicom Disk System BIOS (Nestopia).
+            case "disksys.rom": return 8<<10;
             // Console boot screen's files (`boot_screen`): the Game Boys' logos.
             case "gb_bios.bin": return 256;
             case "gbc_bios.bin": return 2304;
@@ -44,5 +46,14 @@ final class BiosFiles {
             File p=new File(folder,name);if(p.isFile()&&p.length()==size(name))return true;
         }
         return false;
+    }
+    static boolean hasPcEngineCd(File folder) {
+        for(String name:new String[]{"syscard3.pce","syscard2.pce","syscard1.pce","gexpress.pce"}) {
+            File p=new File(folder,name);if(p.isFile()&&p.length()==size(name))return true;
+        }
+        return false;
+    }
+    static boolean hasFds(File folder) {
+        File p=new File(folder,"disksys.rom");return p.isFile()&&p.length()==size("disksys.rom");
     }
 }

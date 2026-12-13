@@ -746,3 +746,48 @@ fn a_system_folder_in_other_letters_is_the_same_system() {
     let mut crcs = CrcCache::default();
     assert_eq!(target(&layout, &mut crcs, "GBA", "srm", crc32fast::hash(b"emerald rom")).as_deref(), Some("gba/Pokemon Emerald (USA).srm"));
 }
+
+#[test]
+fn hardened_crc_coarse_clock_rechecks_the_destination_in_the_same_batch() {
+    let dir = TestDir::new("coarse-crc");
+    let game = dir.join("gb/A.gb");
+    let layout = Layout::beside(dir.to_path_buf());
+    write(&game, b"old");
+    let mut crcs = CrcCache::default();
+    COARSE_ROM_CLOCK.with(|c| c.set(true));
+    let old = crc32fast::hash(b"old");
+    assert_eq!(target(&layout, &mut crcs, "gb", "srm", old).as_deref(), Some("gb/A.srm"));
+    write(&game, b"new");
+    assert!(!crcs.matches_game(&layout, "gb/A.srm", Some(old)));
+    assert!(crcs.matches_game(&layout, "gb/A.srm", Some(crc32fast::hash(b"new"))));
+    COARSE_ROM_CLOCK.with(|c| c.set(false));
+}
+
+#[test]
+fn hardened_crc_legacy_seconds_cache_is_ignored_even_for_the_same_file() {
+    let dir = TestDir::new("legacy-crc");
+    let game = dir.join("gb/A.gb");
+    let path = dir.join("crc-cache.json");
+    write(&game, b"new");
+    let secs = game.metadata().unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let legacy = BTreeMap::from([(format!("{}|3|{secs}", game.display()), crc32fast::hash(b"old"))]);
+    write(&path, &serde_json::to_vec(&legacy).unwrap());
+    assert_eq!(CrcCache::load(&path).crc(&game), Some(crc32fast::hash(b"new")));
+}
+
+#[test]
+fn hardened_crc_current_tick_never_publishes_an_unsettled_identity() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = TestDir::new("same-tick-crc");
+    let game = dir.join("gb/A.gb");
+    let path = dir.join("crc-cache.json");
+    write(&game, b"old");
+    let stamp = game.metadata().unwrap();
+    // A nanosecond timestamp can still be the current, repeatable filesystem tick.
+    ROM_TICK.with(|t| t.set(Some((stamp.ctime(), stamp.ctime_nsec()))));
+    let mut crcs = CrcCache::default();
+    assert_eq!(crcs.crc(&game), Some(crc32fast::hash(b"old")));
+    ROM_TICK.with(|t| t.set(None));
+    crcs.save(&path).unwrap();
+    assert!(CrcCache::load(&path).0.is_empty());
+}

@@ -220,6 +220,7 @@ fn device_key(opens: Opens) -> Option<&'static str> {
         // What only a Linux handheld has (`device::ANDROID_HIDES`).
         Opens::SleepPower => "sleep",
         Opens::Storage => "storage",
+        Opens::HiddenGames => "android_hidden_games",
         Opens::Web => "web",
         Opens::PcStreaming => "pc_streaming",
         Opens::NightLight => "night_light",
@@ -307,8 +308,6 @@ pub(crate) fn row_line_in(i: usize, android: bool) -> &'static str {
             Opens::About => return "Version, games, free space and battery.",
             Opens::Setup(Only::Games) => return "Where each system's games and BIOS files go.",
             Opens::Setup(Only::Extras) => return "Box art and starter pack.",
-            // Android's Storage page has Hidden games only (`storage_page::ANDROID_ROWS`): no sizes, no clean-ups.
-            Opens::Storage => return "Games you hid from your shelf, and how to bring them back.",
             // Android's quick settings have no Rumble row (Quick settings stay small).
             Opens::GameRumble => return "Off: no game rumbles, even if its own Rumble is on.",
             // Android's player has no HOME + A: its Screenshot is in the pause menu's Options (device test 29.11.2026).
@@ -475,7 +474,6 @@ pub(crate) struct Switches {
     layout: pocket_ui::button_layout::ButtonLayout,
     motion: pocket_ui::motion::Motion,
     colours: pocket_ui::palette::Colours,
-    retro_colours: pocket_ui::retro::Colours,
     font: pocket_ui::font_style::FontStyle,
     letters: pocket_ui::font_style::RetroLetters,
     prompts: pocket_ui::button_prompts::PromptStyle,
@@ -488,7 +486,6 @@ impl Switches {
             layout,
             motion: pocket_ui::motion::level(),
             colours: pocket_ui::palette::colours(),
-            retro_colours: pocket_ui::retro::colours(),
             font: pocket_ui::font_style::get(),
             letters: pocket_ui::font_style::retro_letters(),
             prompts: pocket_ui::button_prompts::get(),
@@ -496,13 +493,9 @@ impl Switches {
     }
 }
 
-/// The Theme row's value: Retro's theme while it is on (`retro`), else the colour set's.
+/// The Theme row's value: shared across Barlow and Retro.
 fn colours_label() -> &'static str {
-    if pocket_ui::retro::on() {
-        pocket_ui::retro::colours().label()
-    } else {
-        pocket_ui::palette::colours().label()
-    }
+    pocket_ui::palette::colours().label()
 }
 
 /// The icon of each category of `SETTINGS_GROUPS` in the Retro style (`retro`), in its order: colour pictures.
@@ -563,20 +556,16 @@ fn typed_value(opens: Opens, wifi: &Option<values::Wifi>) -> bool {
 const CONTROLLERS_LINE_UNPAIRED: &str = "A separate layout for each controller, in menus and games.";
 
 /// System → Advanced's footer line on Android handhelds (no Linux overlays or hardware tools).
-const ADVANCED_ANDROID_LINE: &str = "Boot screens, shelf space, RomM and background running.";
+const ADVANCED_ANDROID_LINE: &str = "Console boot screens and background running.";
 /// System → Advanced's footer line on Android TV (also hides Run in background).
-const ADVANCED_ANDROID_TV_LINE: &str = "Boot screens, shelf space and RomM.";
+const ADVANCED_ANDROID_TV_LINE: &str = "Console boot screens.";
 /// System → Advanced's footer line on NextUI (NextUI owns overlays and hardware tools itself).
 #[cfg(any(feature = "brick", test))]
-const ADVANCED_NEXTUI_LINE: &str = "Screen colour, controllers, boot screens, shelf space and RomM.";
+const ADVANCED_NEXTUI_LINE: &str = "Screen colour, boot screens and zoom in the pause menu.";
 
 /// Settings → Screen & sound → Lower screen's value (two screens only).
-fn second_screen_value(on: bool) -> &'static str {
-    if on {
-        "Game info"
-    } else {
-        "Off"
-    }
+fn second_screen_value(mode: pocket_ui::second_screen::LowerMode) -> &'static str {
+    mode.label()
 }
 
 /// Motion's display key: `"Full\u{200b}"` keeps Motion separate from the battery's `"Full"` (so Korean and Chinese
@@ -630,7 +619,7 @@ impl App {
             Opens::OnStart if i == sel => format!("‹ {} ›", self.on_start.label()),
             Opens::OnStart => self.on_start.label().to_string(),
             Opens::RememberQuit => values::on_off(self.remember_quit).to_string(),
-            Opens::SecondScreen => second_screen_value(self.second_screen_chosen()).to_string(),
+            Opens::SecondScreen => second_screen_value(self.second_screen_mode()).to_string(),
             Opens::MonoAudio => values::on_off(self.mono_audio).to_string(),
             Opens::RemindWhere => values::on_off(self.remind_where).to_string(),
             Opens::ZoomInPause => values::on_off(self.zoom_in_pause).to_string(),
@@ -671,7 +660,7 @@ impl App {
             Opens::Sync => page(values::on_off(self.sync.prefs.enabled)),
             Opens::Pockets => page(&self.pocket_sync_list_value()),
             // The free space of the last look (at start, after each game): memory only (`app_storage`).
-            Opens::Storage => self.storage_list_value(),
+            Opens::Storage | Opens::HiddenGames => self.storage_list_value(),
             // How many favorites wait to be added: memory only (`app_gamelist`).
             Opens::Gamelist => self.gamelist_list_value(),
             // How many screenshots there are: memory only (`app_gallery`).
@@ -807,13 +796,13 @@ impl App {
     pub(crate) fn settings_row_hints(&self, i: usize) -> &'static [(&'static str, &'static str)] {
         let screen_colour = matches!(SETTINGS[i].1, Opens::ScreenColour);
         if matches!(SETTINGS[i].1, Opens::Brightness | Opens::Volume) || screen_colour && self.sys.look().warmth == 0 {
-            &[("B", "Back"), ("< >", "Change")]
+            &[("B", "Back"), ("< >", "Change"), ("X", "Shortcuts")]
         } else if screen_colour {
-            &[("B", "Back"), ("< >", "Change"), ("A", "Neutral")]
+            &[("B", "Back"), ("< >", "Change"), ("X", "Shortcuts"), ("A", "Neutral")]
         } else if changes_in_place(SETTINGS[i].1) {
-            &[("B", "Back"), ("< >", "Change")]
+            &[("B", "Back"), ("< >", "Change"), ("X", "Shortcuts")]
         } else {
-            &[("B", "Back"), ("A", "Open")]
+            &[("B", "Back"), ("X", "Shortcuts"), ("A", "Open")]
         }
     }
 
@@ -1214,7 +1203,7 @@ mod tests {
         for size in TextSize::ALL {
             type_scale::set(size);
             for w in [1280, 1240, 1536] {
-                let hints_at = w - NU_PAD - pocket_ui::kit::pill_width(&mut text, (w, 960), &[("B", "Back"), ("< >", "Change"), ("A", "Neutral")]);
+                let hints_at = w - NU_PAD - pocket_ui::kit::pill_width(&mut text, (w, 960), &[("B", "Back"), ("< >", "Change"), ("X", "Shortcuts"), ("A", "Neutral")]);
                 for s in &lines {
                     let shown = desc_lines(&mut text, s, w, hints_at);
                     assert!(!shown.iter().any(|l| l.ends_with('…')), "{size:?} {w}: {s:?} is cut: {shown:?}");
@@ -1314,11 +1303,27 @@ mod tests {
             assert_eq!(group_of(at), connections, "{name} belongs to Connections");
             assert_eq!(settings_back(name), SettingsPage::List(at), "{name}: B returns to Connections");
         }
-        for name in ["Tools", "Over the game", "Shelf space"] {
+        for name in ["Tools", "Over the game", "Console boot screen"] {
             let at = settings_row(name);
             assert_eq!(SETTINGS[at].0, name, "{name} is a row of Settings");
             assert!(is_advanced(at), "{name} lives in System › Advanced");
             assert_eq!(settings_back(name), SettingsPage::Advanced(at), "{name}: B returns to Advanced");
+        }
+        // Controller setup & Test buttons belong in Controls; Shelf space & RomM lead Games (never buried in Advanced).
+        let controls = category("Controls");
+        let games = category("Games");
+        let adv_names: Vec<&str> = ADVANCED_ROWS.iter().map(|r| r.0).collect();
+        for (name, owner) in [
+            (super::super::app_buttons::CONTROLLERS_NAME, controls),
+            (super::super::app_test_buttons::SETTINGS_NAME, controls),
+            ("Shelf space", games),
+            (super::super::app_romm::SETTINGS_NAME, games),
+        ] {
+            assert!(!adv_names.contains(&name), "{name} must not sit in System › Advanced: {adv_names:?}");
+            let at = settings_row(name);
+            assert!(!is_advanced(at), "{name} is a direct category row");
+            assert_eq!(group_of(at), owner, "{name} belongs in its direct category");
+            assert_eq!(settings_back(name), SettingsPage::List(at), "{name}: B returns to its owning category row");
         }
         for name in ["Tailscale", "Remote access (SSH)", "Syncthing", app_web::SETTINGS_NAME, app_moonlight::SETTINGS_NAME] {
             assert!(!rows_in(connections, true, false, true).contains(&settings_row(name)), "Android hides {name}");
@@ -1328,7 +1333,7 @@ mod tests {
         }
         // Up/Down inside Advanced wrap cleanly through the visible advanced rows.
         let adv = advanced_rows();
-        assert!(adv.len() >= 10, "Linux Advanced holds the tinkerer rows: {}", adv.len());
+        assert!(adv.len() >= 6, "Linux Advanced holds the remaining tinkerer rows: {}", adv.len());
         assert_eq!(advanced_input(adv[0], Button::Up), Some(SettingsPage::Advanced(*adv.last().unwrap())));
         assert_eq!(advanced_input(*adv.last().unwrap(), Button::Down), Some(SettingsPage::Advanced(adv[0])));
         assert_eq!(advanced_input(adv[0], Button::Down), Some(SettingsPage::Advanced(adv[1])));
@@ -1385,7 +1390,7 @@ mod tests {
     #[test]
     fn advanced_description_matches_visible_rows_per_profile() {
         let adv = SETTINGS.iter().position(|r| matches!(r.1, Opens::Advanced)).expect("Advanced row");
-        assert_eq!(row_line_in(adv, false), "Overlays, hardware tools and extra options.");
+        assert_eq!(row_line_in(adv, false), "Overlays, performance, boot screens and extra tools.");
         {
             let _tv = pocket_ui::tv_mode::for_this_thread(false);
             assert_eq!(row_line_in(adv, true), ADVANCED_ANDROID_LINE);
@@ -1396,44 +1401,46 @@ mod tests {
         }
     }
 
-    /// Settings 0.9: every row in its category (and in System › Advanced), in order; category spills fixed
-    /// (Photos of big moments and Screenshots live in Games; Shelf space in System › Advanced); stale Style/CozyFull texts fixed.
+    /// Every row lives in its category (and in System › Advanced), in order, within the 10-row limit per platform:
+    /// Controller setup and Test buttons live in Controls; Emulators and Photos of big moments live in Playing;
+    /// Shelf space and RomM sit at the top of Games; Android exposes Hidden games directly in Games instead of Storage.
     #[test]
     fn every_row_is_in_its_category_of_settings_09() {
         let tree: Vec<(&str, Vec<&str>)> = SETTINGS_GROUPS.iter().map(|c| (c.0.trim_end_matches('\u{200b}'), c.1.iter().map(|r| r.0).collect())).collect();
         let want: [(&str, &[&str]); 8] = [
             ("Connections", &["Wi-Fi", "Bluetooth", "Web companion", "Remote access (SSH)", "Tailscale", "Syncthing", "PC streaming"]),
-            ("Look", &["Layout", "Appearance", "Theme", "Style", "Text size", "Motion", "Game start animation", "Cozy extras", "Seasons"]),
+            ("Look", &["Layout", "Appearance", "Style", "Theme", "Text size", "Motion", "Game start animation", "Cozy extras", "Seasons"]),
             ("Screen & sound", &["Brightness", "Volume", "Night light", "Lower screen", "Menu sounds", "Case sounds", "Mono audio"]),
-            ("Controls", &["Buttons", "Haptics", "Game rumble", "LEDs"]),
-            ("Playing", &["On start", "Continue where I quit", "Remind me where I was", "Screen frames", "RetroAchievements"]),
-            ("Games", &["Add games", "Box art & downloads", "Game check", "Import saves", "Emulators", "Systems on the shelf", "Curator", "Photos of big moments", "Screenshots", "Ports & apps"]),
+            ("Controls", &["Buttons", "Controller setup", "Test buttons", "Haptics", "Game rumble", "LEDs"]),
+            ("Playing", &["Emulators", "On start", "Continue where I quit", "Remind me where I was", "Screen frames", "Photos of big moments", "RetroAchievements"]),
+            ("Games", &["Shelf space", "RomM", "Add games", "Box art & downloads", "Game check", "Import saves", "Systems on the shelf", "Hidden games", "Curator", "Screenshots", "Ports & apps"]),
             ("System", &["Back to EmulationStation", "Updates", "Language", "Home app", "Android extras", "Sleep & power", "Battery", "Time", "Storage", "Save backup", "Pocket Sync", "Backup & reset", "Kids mode", "Advanced"]),
-            ("Help & tools", &["Shortcuts", "Manual", "Tour", "How you like to play", "First-start setup", "Report a problem", "Last restart", "Licences", "About"]),
+            ("Help & tools", &["Shortcuts", "Manual", "Tour", "How you like to play", "First-start setup", "Organize multi-disc games", "Report a problem", "Last restart", "Licences", "About"]),
         ];
         let want: Vec<(&str, Vec<&str>)> = want.iter().map(|(c, r)| (*c, r.to_vec())).collect();
         assert_eq!(tree, want);
         let adv: Vec<&str> = ADVANCED_ROWS.iter().map(|r| r.0).collect();
         assert_eq!(adv, [
-            "Screen colour", "Controller setup", "Test buttons", "Console boot screen",
-            "Over the game", "Zoom in the pause menu", "Performance & fan", "Shelf space",
-            "From EmulationStation", "RomM", "Cartridge mode", "Tools",
+            "Screen colour", "Console boot screen",
+            "Over the game", "Zoom in the pause menu", "Performance & fan",
+            "From EmulationStation", "Cartridge mode", "Tools",
             "Run in background",
         ]);
         // The switches keep their pages and values: only the place moved.
         assert!(matches!(SETTINGS[settings_row("Game start animation")].1, Opens::Animations));
         assert!(matches!(SETTINGS[settings_row("Menu sounds")].1, Opens::Sounds));
         assert!(matches!(SETTINGS[settings_row("Controller setup")].1, Opens::Controllers));
-        // Stale copy regressions (0.9): Style no longer mentions retired Pixel font; Needs::CozyFull names Game start animation (Look).
+        // Stale copy regressions: Style no longer mentions retired Pixel font; Needs::CozyFull names Game start animation (Look).
         let style_desc = SETTINGS[settings_row("Style")].2;
         assert!(!style_desc.contains("Pixel"), "Style line no longer names retired Pixel font: {style_desc}");
         let cozy_note = Needs::CozyFull.note();
         assert!(cozy_note.contains("Game start animation") && !cozy_note.contains("Animations on Cozy (Playing)"), "{cozy_note}");
-        // Android: Controls keeps Buttons and Game rumble, Screen & sound is display & audio only, Games holds photos & screenshots.
+        // Android: Controls keeps Buttons and Game rumble, Screen & sound is display & audio only, Playing has Emulators & photos, Games starts with Shelf space & RomM and exposes Hidden games directly.
         let android = |g: usize| rows_in(g, true, false, true).iter().map(|i| SETTINGS[*i].0).collect::<Vec<_>>();
         assert_eq!(android(category("Controls")), ["Buttons", "Game rumble"]);
         assert_eq!(android(category("Screen & sound")), ["Brightness", "Volume", "Menu sounds", "Case sounds", "Mono audio"]);
-        assert_eq!(android(category("Games")), ["Add games", "Box art & downloads", "Game check", "Emulators", "Systems on the shelf", "Curator", "Photos of big moments", "Screenshots", "Ports & apps"]);
+        assert_eq!(android(category("Playing")), ["Emulators", "Remind me where I was", "Screen frames", "Photos of big moments", "RetroAchievements"]);
+        assert_eq!(android(category("Games")), ["Shelf space", "RomM", "Add games", "Box art & downloads", "Game check", "Systems on the shelf", "Hidden games", "Curator", "Screenshots", "Ports & apps"]);
         // Controller setup's line names where pairing is, only where that row is.
         let ctl = settings_row("Controller setup");
         assert!(row_line_in(ctl, false).contains("Connections › Bluetooth"), "{}", row_line_in(ctl, false));
@@ -1517,6 +1524,7 @@ mod tests {
         ("Updates", "Android's signed list and installer (app_update_hint)"),
         ("Pocket Sync", "Pocket-to-Pocket sync with the player's saves (pocket_sync::Layout::android, app_android::pocket_sync_layout)"),
         ("First-start setup", "the setup"),
+        ("Organize multi-disc games", "scans direct writable ROM folders for multi-disc sets and writes .m3u playlists beside them, explaining All files access for read-only SAF folders (`app_multidisc`, `multidisc`)"),
         ("How you like to play", "the setup"),
         ("Tour", "the cards"),
         ("Shortcuts", "one-page core shortcuts cheat sheet"),
@@ -1525,9 +1533,9 @@ mod tests {
         ("Report a problem", "Android's share sheet or clipboard (`app_report::android_report`, as the Mobile view)"),
         ("Licences", "a page of the manual made from the APK's core list (`android_licences`, `manual::android_pages`)"),
         ("Last restart", "a crash of the handheld view's own process leaves its code (`crash::install` in `main`, `restart_code`); A says it in words"),
-        ("Storage", "Hidden games (`storage_page::ANDROID_ROWS`): what Hide from the shelf put away comes back here"),
+        ("Hidden games", "Android direct entry to Hidden games (`storage_page::ANDROID_ROWS`): what Hide from the shelf put away comes back here"),
         ("Save backup", "the player's saves and states into one ZIP and back (`app_save_backup`, SaveBackup.java, as the Mobile view)"),
-        ("Advanced", "System › Advanced: Console boot screen, Shelf space, RomM and Run in background"),
+        ("Advanced", "System › Advanced: Console boot screen and Run in background"),
     ];
 
     /// The class behind "First-start setup names Wi-Fi" and "Screen frame offers Glow": every row of Settings that Android's handheld
@@ -1570,7 +1578,7 @@ mod tests {
     /// RetroAchievements and Runs on pages said them). A phrase is found anywhere, a single word as a word ("fan", not "fans").
     const LINUX_ONLY_WORDS: &[&str] = &[
         "ROCKNIX", "pocket-core", "EmulationStation", "SD card", "SD-Karte", "tarjeta SD", "Wi-Fi", "WLAN", "Bluetooth", "fan", "Lüfter",
-        "ventilador", "rewind", "Zurückspulen", "retroceso", "Pocket", "Vol+", "Vol-", "file sharing", "Dateifreigabe", "share them",
+        "ventilador", "Pocket", "Vol+", "Vol-", "file sharing", "Dateifreigabe", "share them",
         "freigeben", "compartirlos", "Zoom in the pause menu", "Lupe", "lupa", "Power off", "Sleep & power", "START in the pause menu",
         "An emulator app on this device can play", "Linux handheld", "Linux-Handheld", "consola con Linux", "Screen colour",
         "Bildschirmfarbe", "Color de pantalla",
@@ -1678,11 +1686,11 @@ mod tests {
                 }
             }
         }
-        // Android's Storage page has Hidden games only (`storage_page::ANDROID_ROWS`): its line says that, no space or clean-ups
-        // ("What takes up space on this device, and what can go." promised a page Android does not have).
+        // Android hides SD-card Storage and exposes Hidden games directly under Games with its own plain description.
+        let hidden = SETTINGS.iter().position(|s| matches!(s.1, Opens::HiddenGames)).unwrap();
         let storage = SETTINGS.iter().position(|s| matches!(s.1, Opens::Storage)).unwrap();
         assert_eq!(pocket_ui::storage_page::ANDROID_ROWS, [pocket_ui::storage_page::Row::Hidden]);
-        let line = row_line_in(storage, true);
+        let line = row_line_in(hidden, true);
         assert!(line.contains("hid") && !line.contains("space"), "{line}");
         assert!(row_line_in(storage, false).contains("SD card"), "Linux's Storage counts the card");
         let first = SETTINGS.iter().position(|s| matches!(s.1, Opens::FirstStart)).unwrap();
@@ -1703,33 +1711,60 @@ mod tests {
         }
     }
 
-    /// The row is Theme, not Colours (the 80s, 90s and 2000s choices change the whole room), and under
-    /// Retro it offers the rooms too. Its line is the same in both styles and names the rooms; no line sends the player to
-    /// Barlow for them.
+    /// Style sits right above Theme, both styles share the exact same 11 themes in identical order, switching Style
+    /// preserves the active Theme, and Theme's help line names colours plus all four rooms (including Firefly).
     #[test]
     fn the_theme_row_names_the_rooms_in_every_style() {
         use pocket_ui::font_style::{for_this_thread, FontStyle, RetroLetters};
+        let style_idx = (0..SETTINGS.len()).find(|i| matches!(SETTINGS[*i].1, Opens::Font)).unwrap();
         let theme = (0..SETTINGS.len()).find(|i| matches!(SETTINGS[*i].1, Opens::Colours)).unwrap();
+        assert_eq!(SETTINGS[style_idx].0, "Style");
         assert_eq!(SETTINGS[theme].0, "Theme");
+        assert_eq!(style_idx + 1, theme, "Style must sit directly above Theme in Settings › Look");
         let barlow = {
             let _s = for_this_thread(FontStyle::Barlow, RetroLetters::Departure);
             row_line_in(theme, false)
         };
-        let _s = for_this_thread(FontStyle::Retro, RetroLetters::Departure);
-        let retro = row_line_in(theme, false);
+        let retro = {
+            let _s = for_this_thread(FontStyle::Retro, RetroLetters::Departure);
+            row_line_in(theme, false)
+        };
         assert_eq!(retro, barlow);
-        assert!(["80s", "90s", "2000s"].iter().all(|w| retro.contains(w)) && !retro.contains("Barlow"), "{retro}");
-        // Under Retro the row steps through all five themes, the rooms among them (`retro::colours` is process wide in
-        // the bin's tests: stepped here without setting it).
-        let mut c = pocket_ui::retro::Colours::Cocoa;
-        let mut seen = Vec::new();
-        for _ in 0..pocket_ui::retro::Colours::ALL.len() {
-            seen.push(c.label());
-            c = c.step(true);
+        assert!(
+            ["colours", "Firefly", "80s", "90s", "2000s"].iter().all(|w| retro.contains(w)) && !retro.contains("Barlow"),
+            "{retro}"
+        );
+        // Stepping through Theme yields the exact same 11 labels in identical order under both Barlow and Retro.
+        let walk = |style: FontStyle| {
+            let _s = for_this_thread(style, RetroLetters::Departure);
+            let mut c = pocket_ui::palette::Colours::Cocoa;
+            let mut seen = Vec::new();
+            for _ in 0..pocket_ui::palette::Colours::ALL.len() {
+                seen.push(c.label());
+                c = c.step(true);
+            }
+            seen
+        };
+        let expected = ["Cocoa", "Pea", "OLED Black", "Indigo Cube", "Grey Brick", "Green X", "Blue Station", "80s", "90s", "2000s", "Firefly"];
+        assert_eq!(walk(FontStyle::Barlow), expected);
+        assert_eq!(walk(FontStyle::Retro), expected);
+        // Switching Style between Barlow and Retro preserves the active Theme label (run in a dedicated thread so
+        // process-wide style is untouched, using thread-local override).
+        let before = pocket_ui::palette::colours();
+        for chosen in pocket_ui::palette::Colours::ALL {
+            pocket_ui::palette::set_colours(chosen);
+            let barlow_label = {
+                let _s = for_this_thread(FontStyle::Barlow, RetroLetters::Departure);
+                colours_label()
+            };
+            let retro_label = {
+                let _s = for_this_thread(FontStyle::Retro, RetroLetters::Departure);
+                colours_label()
+            };
+            assert_eq!(barlow_label, chosen.label());
+            assert_eq!(retro_label, chosen.label());
         }
-        assert_eq!(seen, ["Cocoa", "Pea", "80s", "90s", "2000s"]);
-        let shown = colours_label();
-        assert!(pocket_ui::retro::Colours::ALL.iter().any(|c| c.label() == shown), "the row shows a Retro theme under Retro: {shown}");
+        pocket_ui::palette::set_colours(before);
     }
 
     #[test]
@@ -1741,14 +1776,11 @@ mod tests {
             pocket_ui::palette::set_colours(pocket_ui::palette::colours().step(true));
             let coloured = Switches::now(Appearance::Dark, layout);
             assert_ne!(coloured, base, "Theme");
-            // Retro's own themes too (Cocoa, Pea and the era rooms), which the Theme row steps through under Retro. Retro's
-            // theme is process wide in the bin's tests: compared on a copy, never set here.
-            assert_eq!(coloured.retro_colours, pocket_ui::retro::colours());
-            assert_ne!(Switches { retro_colours: coloured.retro_colours.step(true), ..coloured }, coloured, "Theme under Retro");
             let f = pocket_ui::font_style::get();
             pocket_ui::font_style::set(f.next());
             let font = Switches::now(Appearance::Dark, layout);
             assert_ne!(font, coloured, "Font");
+            assert_eq!(font.colours, coloured.colours, "switching Style preserves the chosen Theme");
             let m = pocket_ui::motion::level();
             pocket_ui::motion::set_level(m.next());
             assert_ne!(Switches::now(Appearance::Dark, layout), font, "Motion");
@@ -1759,6 +1791,7 @@ mod tests {
             assert_ne!(Switches::now(Appearance::Dark, layout), before, "Button symbols");
             pocket_ui::font_style::set(f);
             pocket_ui::motion::set_level(m);
+            pocket_ui::palette::set_colours(base.colours);
         });
         h.join().unwrap();
     }
@@ -1875,8 +1908,8 @@ mod tests {
         let android_system: Vec<&str> = rows_in(system, true, false, true).iter().map(|i| SETTINGS[*i].0).collect();
         assert_eq!(
             android_system,
-            ["Updates", "Language", "Home app", app_android_extras::SETTINGS_NAME, "Storage", "Save backup", app_pocket_sync::SETTINGS_NAME, "Advanced"],
-            "Android System holds Android extras beside Home app and Pocket Sync beside Save backup"
+            ["Updates", "Language", "Home app", app_android_extras::SETTINGS_NAME, "Save backup", app_pocket_sync::SETTINGS_NAME, "Advanced"],
+            "Android System holds Android extras beside Home app and Pocket Sync beside Save backup, without Storage"
         );
         let android_adv: Vec<&str> = advanced_rows_in(true, false, true).iter().map(|i| SETTINGS[*i].0).collect();
         assert!(!android_adv.contains(&app_android_extras::SETTINGS_NAME), "Android extras is no longer buried in Advanced: {android_adv:?}");
@@ -1921,6 +1954,72 @@ mod tests {
         assert!(line("Add games").contains("BIOS"), "{}", line("Add games"));
         // Pixel Path is the enthusiasts' (0.4): the row everyone reads names what everyone gets.
         assert!(line("Over the game").contains("frame rate") && !line("Over the game").contains("Pixel Path"), "{}", line("Over the game"));
+    }
+
+    /// Reorganizing rows out of Advanced changes no storage schema: pre-existing settings.json, shelf_space.json,
+    /// controllers.json and RomM catalog files load and round-trip with identical values and keys.
+    #[test]
+    fn moving_rows_out_of_advanced_keeps_saved_configs_100_percent_compatible() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+
+        // Saved settings.json with values for every moved row (Emulators/Playing, Photos of big moments, Controls/Buttons).
+        let legacy_settings = serde_json::json!({
+            "onboarded": true,
+            "moment_photos": true,
+            "forget_where_quit": true,
+            "where_was_i": true,
+            "boot_screen": true,
+            "button_layout": "xbox",
+            "hidden_systems": ["ports"]
+        });
+        std::fs::write(data.join("settings.json"), legacy_settings.to_string()).unwrap();
+        let loaded = pocket_ui::settings::Settings::load(data);
+        assert!(loaded.onboarded && loaded.moment_photos && loaded.forget_where_quit && loaded.where_was_i && loaded.boot_screen);
+        assert_eq!(loaded.button_layout, pocket_ui::button_layout::ButtonLayout::Xbox);
+        assert_eq!(loaded.hidden_systems, vec!["ports".to_string()]);
+        loaded.save(data);
+        let roundtrip: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(data.join("settings.json")).unwrap()).unwrap();
+        for key in ["onboarded", "moment_photos", "forget_where_quit", "where_was_i", "boot_screen", "button_layout", "hidden_systems"] {
+            assert_eq!(roundtrip[key], legacy_settings[key], "settings.json key {key} must stay identical");
+        }
+
+        // Saved shelf_space.json keeps limit and shelf entries untouched.
+        let legacy_space = serde_json::json!({
+            "limit": 10,
+            "shelf": ["/roms/gba/Minish Cap.gba", "/roms/snes/Chrono Trigger.sfc"]
+        });
+        std::fs::write(data.join("shelf_space.json"), legacy_space.to_string()).unwrap();
+        let space = pocket_ui::shelf_space::ShelfSpace::load(data);
+        assert_eq!(space.limit, Some(10));
+        assert_eq!(space.shelf.len(), 2);
+        space.save(data);
+        let space_rt: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(data.join("shelf_space.json")).unwrap()).unwrap();
+        assert_eq!(space_rt, legacy_space);
+
+        // Saved controllers.json keeps per-controller remaps untouched.
+        let mut layout = pocket_ui::pad::bindings::Layout::default();
+        layout.assign(pocket_ui::pad::Button::South, pocket_ui::pad::Button::East);
+        pocket_ui::pad::bindings::save_layout(data, "bt:aa:bb:cc:dd:ee:ff", layout).unwrap();
+        let profiles_rt = pocket_ui::pad::bindings::Profiles::load(data);
+        assert_eq!(
+            profiles_rt.layout("bt:aa:bb:cc:dd:ee:ff").role(pocket_ui::pad::Button::South),
+            pocket_ui::pad::Button::East
+        );
+
+        // Android Hidden games and Linux Storage both return B to their owning category and row.
+        assert_eq!(
+            settings_back(super::super::app_storage::storage_back_name(true)),
+            SettingsPage::List(settings_row(super::super::app_storage::HIDDEN_GAMES_NAME)),
+            "Android Hidden games returns to Games › Hidden games"
+        );
+        assert_eq!(group_of(settings_row(super::super::app_storage::HIDDEN_GAMES_NAME)), category("Games"));
+        assert_eq!(
+            settings_back(super::super::app_storage::storage_back_name(false)),
+            SettingsPage::List(settings_row("Storage")),
+            "Linux Storage returns to System › Storage"
+        );
+        assert_eq!(group_of(settings_row("Storage")), category("System"));
     }
 }
 

@@ -6,7 +6,7 @@
 //!
 //! It reads the same `CardData` as the box's back and shows the same things, in the shelf's calm Chalk and Dust on the
 //! page. Whatever is missing gets words of its own ("No description yet.", "Not yet"), never a gap. A plays, B goes
-//! back, Y sets the status and rating, X the note, START "This game"; SELECT shows the card's full page (Curator's rows,
+//! back, Y sets the status and rating, X the note, START "Game options"; SELECT shows the card's full page (Curator's rows,
 //! screenshots, Hide or delete) and back (`game_card`).
 
 use crate::game_card::{lift_shadow, paint_mark, paint_stars, CardData, CardSaves};

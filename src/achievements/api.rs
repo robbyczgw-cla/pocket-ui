@@ -221,6 +221,127 @@ pub fn award(transport: &dyn Transport, account: &Account, achievement_id: u32, 
     }
 }
 
+/// One core achievement entry returned by `r=achievementsets`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GameSetEntry {
+    pub id: u32,
+    pub title: String,
+    pub description: String,
+    pub points: u32,
+    pub badge: String,
+    /// Achievement type from rcheevos (0 standard, 1 missable, 2 progression, 3 win).
+    pub kind: u8,
+}
+
+/// Core achievements of a game from `r=achievementsets`.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct GameSetData {
+    pub game_id: u32,
+    pub title: String,
+    pub achievements: Vec<GameSetEntry>,
+}
+
+/// Parses an `r=achievementsets` JSON response body through rcheevos, keeping only official core achievements
+/// (excluding server warning entries at or above `ffi::WARNING_ID`).
+pub fn parse_game_sets_response(resp: &Response) -> Result<GameSetData, String> {
+    if resp.failed() {
+        return Err("unreachable".into());
+    }
+    unsafe extern "C" fn info_sink(ud: *mut c_void, game_id: u32, title: *const c_char) {
+        let out = &mut *(ud as *mut GameSetData);
+        out.game_id = game_id;
+        out.title = ffi::text(title);
+    }
+    unsafe extern "C" fn entry_sink(
+        ud: *mut c_void,
+        id: u32,
+        points: u32,
+        _category: u32,
+        kind: u32,
+        title: *const c_char,
+        description: *const c_char,
+        badge_name: *const c_char,
+    ) {
+        if id >= ffi::WARNING_ID {
+            return;
+        }
+        let out = &mut *(ud as *mut GameSetData);
+        out.achievements.push(GameSetEntry {
+            id,
+            title: ffi::text(title),
+            description: ffi::text(description),
+            points,
+            badge: ffi::text(badge_name),
+            kind: kind.min(u8::MAX as u32) as u8,
+        });
+    }
+    let mut out = GameSetData::default();
+    let mut err = [0u8; 256];
+    let rc = unsafe {
+        ffi::pocket_rc_game_sets_response(
+            resp.body.as_ptr() as *const c_char,
+            resp.body.len(),
+            resp.status,
+            Some(info_sink),
+            entry_sink,
+            &mut out as *mut GameSetData as *mut c_void,
+            err.as_mut_ptr() as *mut c_char,
+            err.len(),
+        )
+    };
+    if rc == ffi::RC_OK {
+        Ok(out)
+    } else {
+        Err(error_of(&err))
+    }
+}
+
+/// Fetches a game's core achievement definitions (`r=achievementsets`) without starting a play session.
+pub fn game_sets(transport: &dyn Transport, account: &Account, game_id: u32, hash: &str) -> Result<GameSetData, String> {
+    let (u, t, h) = (cstr(&account.username), cstr(&account.token), cstr(hash));
+    let req = build(|sink, ud| unsafe {
+        ffi::pocket_rc_game_sets_request(u.as_ptr(), t.as_ptr(), game_id, h.as_ptr(), sink, ud)
+    })
+    .ok_or("request")?;
+    parse_game_sets_response(&transport.call(&req))
+}
+
+/// Fetches the player's unlocked achievement IDs for `game_id` (`r=unlocks`, softcore when `hardcore` is false,
+/// hardcore when true) without starting a play session.
+pub fn user_unlocks(transport: &dyn Transport, account: &Account, game_id: u32, hardcore: bool) -> Result<Vec<u32>, String> {
+    let (u, t) = (cstr(&account.username), cstr(&account.token));
+    let req = build(|sink, ud| unsafe {
+        ffi::pocket_rc_user_unlocks_request(u.as_ptr(), t.as_ptr(), game_id, hardcore as c_int, sink, ud)
+    })
+    .ok_or("request")?;
+    let resp = transport.call(&req);
+    if resp.failed() {
+        return Err("unreachable".into());
+    }
+    unsafe extern "C" fn sink(ud: *mut c_void, id: u32) {
+        let out = &mut *(ud as *mut Vec<u32>);
+        out.push(id);
+    }
+    let mut out: Vec<u32> = Vec::new();
+    let mut err = [0u8; 256];
+    let rc = unsafe {
+        ffi::pocket_rc_user_unlocks_response(
+            resp.body.as_ptr() as *const c_char,
+            resp.body.len(),
+            resp.status,
+            sink,
+            &mut out as *mut Vec<u32> as *mut c_void,
+            err.as_mut_ptr() as *mut c_char,
+            err.len(),
+        )
+    };
+    if rc == ffi::RC_OK {
+        Ok(out)
+    } else {
+        Err(error_of(&err))
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -365,5 +486,73 @@ pub(crate) mod tests {
         assert_eq!(award(&Mock::new(vec![]), &account, 5501, "ab", 1, false), Award::Later);
         let gone = Mock::new(vec![("awardachievement", Response::ok(r#"{"Success":false,"Error":"Achievement not found"}"#))]);
         assert!(matches!(award(&gone, &account, 5501, "ab", 1, false), Award::Refused(_)));
+    }
+
+    #[test]
+    fn game_sets_and_user_unlocks_parse_core_entries_and_hardcore_split() {
+        let account = Account {
+            username: "Alex".into(),
+            token: "Tk".into(),
+            display_name: String::new(),
+            hardcore: false,
+        };
+        let sets_json = r#"{
+            "Success": true,
+            "GameId": 4242,
+            "Title": "Chrono Lantern",
+            "ConsoleId": 12,
+            "ImageIconUrl": "https://media.retroachievements.org/Images/00001.png",
+            "Sets": [
+                {
+                    "AchievementSetId": 1,
+                    "GameId": 4242,
+                    "Title": "Chrono Lantern",
+                    "Type": "core",
+                    "ImageIconUrl": "https://media.retroachievements.org/Images/00001.png",
+                    "Achievements": [
+                        {"ID": 101, "Title": "First Lantern", "Description": "Light the first beacon.", "Points": 5, "Author": "Dev", "BadgeName": "00101", "Flags": 3, "Type": "progression", "MemAddr": "0x00=1", "Created": 1700000000, "Modified": 1700000000},
+                        {"ID": 102, "Title": "Boss Clear", "Description": "Defeat the guardian.", "Points": 25, "Author": "Dev", "BadgeName": "00102", "Flags": 3, "Type": "win", "MemAddr": "0x01=1", "Created": 1700000000, "Modified": 1700000000},
+                        {"ID": 103, "Title": "Unofficial Test", "Description": "Should be ignored.", "Points": 10, "Author": "Dev", "BadgeName": "00103", "Flags": 5, "MemAddr": "0x02=1", "Created": 1700000000, "Modified": 1700000000},
+                        {"ID": 101000001, "Title": "Warning", "Description": "Server warning entry.", "Points": 0, "Author": "", "BadgeName": "00000", "Flags": 3, "MemAddr": "0x03=1", "Created": 1, "Modified": 1}
+                    ],
+                    "Leaderboards": []
+                },
+                {
+                    "AchievementSetId": 2,
+                    "GameId": 9999,
+                    "Title": "Bonus Subset",
+                    "Type": "bonus",
+                    "ImageIconUrl": "https://media.retroachievements.org/Images/00002.png",
+                    "Achievements": [
+                        {"ID": 500, "Title": "Bonus Only", "Description": "Not core.", "Points": 50, "Author": "Dev", "BadgeName": "00500", "Flags": 3, "MemAddr": "0x04=1", "Created": 1700000000, "Modified": 1700000000}
+                    ],
+                    "Leaderboards": []
+                }
+            ]
+        }"#;
+        let mock = Mock::new(vec![
+            ("achievementsets", Response::ok(sets_json)),
+            ("unlocks", Response::ok(r#"{"Success":true,"GameID":4242,"HardcoreMode":false,"UserUnlocks":[101,102]}"#)),
+        ]);
+        let set = game_sets(&mock, &account, 4242, "abcd").unwrap();
+        assert_eq!(set.game_id, 4242);
+        assert_eq!(set.title, "Chrono Lantern");
+        assert_eq!(set.achievements.len(), 2, "only core official achievements, no unofficial/warning/bonus");
+        assert_eq!(set.achievements[0].id, 101);
+        assert_eq!(set.achievements[0].points, 5);
+        assert_eq!(set.achievements[0].badge, "00101");
+        assert_eq!(set.achievements[1].id, 102);
+
+        let soft = user_unlocks(&mock, &account, 4242, false).unwrap();
+        assert_eq!(soft, vec![101, 102]);
+        let hc_mock = Mock::new(vec![
+            ("unlocks", Response::ok(r#"{"Success":true,"GameID":4242,"HardcoreMode":true,"UserUnlocks":[101]}"#)),
+        ]);
+        let hard = user_unlocks(&hc_mock, &account, 4242, true).unwrap();
+        assert_eq!(hard, vec![101]);
+        let asked_hc = hc_mock.asked.lock().unwrap()[0].post_data.clone().unwrap();
+        assert!(asked_hc.contains("r=unlocks") && asked_hc.contains("&g=4242") && asked_hc.contains("&h=1"), "{asked_hc}");
+        assert!(game_sets(&Mock::new(vec![]), &account, 4242, "abcd").is_err());
+        assert!(user_unlocks(&Mock::new(vec![]), &account, 4242, false).is_err());
     }
 }

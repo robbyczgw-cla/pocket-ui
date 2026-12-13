@@ -1153,6 +1153,7 @@ fn android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value
         ("radios", "Android owns Wi-Fi, Bluetooth, and remote access"),
         ("time", "Android owns clock and timezone"),
         ("sleep", "Android owns screen sleep and power management"),
+        ("storage", "Linux SD-card usage breakdown and clean-ups; Android exposes Hidden games directly under Settings › Games"),
         ("web", "Linux local web share service"),
         ("pc_streaming", "Linux PC streaming setup"),
         ("night_light", "Android owns night light / blue-light filter"),
@@ -1190,6 +1191,12 @@ fn android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value
         assert!(
             platforms_doc.contains(&format!("`{key}`")),
             "docs/PLATFORMS.md must document hidden Android key `{key}`"
+        );
+    }
+    for sys in ["sega32x", "pcenginecd", "fds"] {
+        assert!(
+            platforms_doc.contains(&format!("`{sys}`")),
+            "docs/PLATFORMS.md must document Android built-in system `{sys}`"
         );
     }
 
@@ -1254,12 +1261,23 @@ fn android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value
         excluded_vals_actual, excluded_vals_ledger,
         "option_table::ANDROID_VALUES excluded choices drifted from the audited parity ledger! Enable on Android or update EXCLUDED_VALUES + docs/PLATFORMS.md"
     );
+    // Each excluded value on its own setting's row of the table: Linux lists the choice, Android does not, and the reason
+    // names the stored value (what a saved choice reads as on Android).
     for &((key, val), reason) in EXCLUDED_VALUES {
         assert!(!reason.trim().is_empty(), "excluded value {key}={val} needs a non-empty reason");
-        assert!(
-            platforms_doc.contains(&format!("`{val}`")) || platforms_doc.contains("Custom"),
-            "docs/PLATFORMS.md must document excluded value `{key}`=`{val}`"
-        );
+        let label = option_table::setting(key).and_then(|s| s.choices.iter().find(|c| c.value == val)).map(|c| c.label.replace(',', "")).unwrap();
+        let rows: Vec<Vec<&str>> = platforms_doc
+            .lines()
+            .filter(|l| l.starts_with('|'))
+            .map(|l| l.trim_matches('|').split(" | ").map(str::trim).collect::<Vec<_>>())
+            .filter(|cells| cells.len() == 4 && cells[0].contains(&format!("`{key}`")))
+            .collect();
+        assert_eq!(rows.len(), 1, "docs/PLATFORMS.md needs exactly one table row for `{key}`, found {}", rows.len());
+        let (linux, android, why) = (rows[0][1], rows[0][2], rows[0][3]);
+        let lists = |cell: &str| cell.split([',', '(', ')']).map(str::trim).any(|c| c.eq_ignore_ascii_case(&label) || c.ends_with(&format!(" {label}")));
+        assert!(lists(linux), "docs/PLATFORMS.md row `{key}`: the Linux column must offer {label}: {linux}");
+        assert!(!lists(android), "docs/PLATFORMS.md row `{key}`: the Android column must not offer {label}: {android}");
+        assert!(why.contains(&format!("`{val}`")), "docs/PLATFORMS.md row `{key}` must say what a saved `{val}` reads as: {why}");
     }
 }
 
@@ -1688,4 +1706,47 @@ fn android_trinitron_parity_adaptive_scanlines_grille_halation_and_brightness() 
     assert_ne!(android_shots[3].1, android_shots[0].1, "Trinitron must differ from Clean");
     assert_ne!(android_shots[3].1, android_shots[1].1, "Trinitron must differ from Scanlines");
     assert_ne!(android_shots[3].1, android_shots[2].1, "Trinitron must differ from Old TV");
+}
+
+#[test]
+fn cold_launch_case_covers_only_the_initial_blank_game_pictures() {
+    use crate::libretro::{Frame, PIXEL_XRGB8888, PIXEL_RGB565, PIXEL_0RGB1555};
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    for (system, format, bytes) in [("snes", PIXEL_RGB565, 2), ("nds", PIXEL_XRGB8888, 4), ("gba", PIXEL_0RGB1555, 2)] {
+        let pitch = 8 * bytes + 12;
+        let mut frame = Frame { width: 8, height: 4, pitch, format, data: vec![255; 4 * pitch] };
+        for row in frame.data.chunks_mut(pitch) {
+            for p in row[..8 * bytes].chunks_mut(bytes) {
+                p.fill(0);
+                if format == PIXEL_XRGB8888 { p[3] = 255; }
+                if format == PIXEL_0RGB1555 { p[1] = 128; }
+            }
+        }
+        let mut start = video::Opening::default();
+        assert!(start.waiting(now, None, false));
+        assert!(start.waiting(now + Duration::from_secs(12), Some(&frame), false), "{system}: blank intro");
+        let black = frame.clone();
+        frame.data.fill(255);
+        assert!(start.waiting(now + Duration::from_secs(12), Some(&frame), false), "{system}: white boot clear");
+        frame.data[2 * pitch..].copy_from_slice(&black.data[2 * pitch..]);
+        assert!(start.waiting(now + Duration::from_secs(12), Some(&frame), false), "{system}: two flat panels");
+        frame = black;
+        assert!(start.waiting(now + Duration::from_secs(12), Some(&frame), false), "{system}: black following white");
+        let mut text = crate::text::Text::builtin();
+        let mut pixels = Vec::new();
+        for panel in [(720,720), (640,480), (960,720), (1024,768), (1280,720), (1920,1080), (2560,1600)] {
+            assert!(start.paint(&mut pixels, &mut text, panel, system, "Intro"));
+            assert!(pixels.iter().filter(|&&p| p & 0xffffff != 0).count() > pixels.len() / 50, "{system} {panel:?}");
+            assert!(!start.paint(&mut pixels, &mut text, panel, system, "Intro"), "reuse until resize");
+        }
+        frame.data[3 * pitch + 7 * bytes] = 1;
+        assert!(!start.waiting(now + Duration::from_secs(13), Some(&frame), false), "first lit pixel");
+        frame.data[3 * pitch + 7 * bytes] = 0;
+        assert!(!start.waiting(now + Duration::from_secs(14), Some(&frame), false), "later fades belong to the game");
+        assert!(!video::Opening::default().waiting(now, Some(&frame), true), "pause always wins");
+        let mut stalled = video::Opening::default();
+        assert!(stalled.waiting(now, None, false));
+        assert!(!stalled.waiting(now + Duration::from_secs(21), None, false), "a missing picture cannot hold the cover forever");
+    }
 }

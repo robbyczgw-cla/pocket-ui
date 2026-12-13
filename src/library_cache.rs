@@ -217,7 +217,9 @@ pub fn rescan(data_dir: &Path, es_systems: &Path, shown: &[System], cached_key: 
     if !shown.is_empty() && library::system_list_status(es_systems).fallback.is_some() {
         return Rescan::Failed("the system list can't be read".into());
     }
-    let fresh = match library::load_shown(es_systems, data_dir) {
+    // A background rescan runs after the first frame: apply already-cached checksum names so comparing against
+    // a cached shelf does not strip recognized cartridge titles and bounce the shelf twice.
+    let fresh = match library::load_shown_with_known(es_systems, data_dir, true) {
         Ok(s) => s,
         Err(e) => return Rescan::Failed(e),
     };
@@ -568,5 +570,72 @@ mod tests {
         assert!(msg.starts_with("Alpha can't start") && msg.contains("\"Alpha.gba\"") && msg.contains("read again"), "{msg}");
         // A folder game (DOS) is there as a folder.
         assert_eq!(missing_game("GBA", &f.dir.join("roms/gba")), None);
+    }
+
+    #[test]
+    fn warm_boot_rescan_preserves_cached_cartridge_names_without_bouncing_the_shelf() {
+        let _guard = crate::library::NAMES_READY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_ready = crate::library::names_are_ready();
+        let f = Fixture::new("warm-rescan-names");
+        let roms = f.dir.join("roms/gba");
+        let typo = roms.join("Supar Mario Land 2.gba");
+        let other = roms.join("Tetris (World).gba");
+        std::fs::write(&typo, b"mario-land-two-bytes").unwrap();
+        std::fs::write(&other, b"tetris-world-bytes").unwrap();
+        let crc = |p: &Path| format!("{:08X}", crate::rom_id::checksums("gba", p).unwrap().unwrap().crc);
+        let dat = format!(
+            "clrmamepro (\n\tname \"Nintendo - Game Boy Advance\"\n)\n\
+             game (\n\tname \"Super Mario Land 2 (USA)\"\n\trom ( name \"a.gba\" size 1 crc {} )\n)\n\
+             game (\n\tname \"Tetris (World)\"\n\trom ( name \"b.gba\" size 1 crc {} )\n)\n",
+            crc(&typo),
+            crc(&other),
+        );
+        let games = vec![("gba".to_string(), typo.clone()), ("gba".to_string(), other.clone())];
+        let first = crate::rom_id::run_until(&f.data(), &games, &|_| Some(dat.clone()), true, || false);
+        assert!(first.disk_changed, "initial identification writes new recognized names");
+        assert_eq!(first.names.len(), 2);
+
+        // Previous version saved the library cache with recognized cartridge names.
+        let identified = crate::library::load_shown_with_known(&f.es(), &f.data(), true).unwrap();
+        assert!(identified[0].games.iter().any(|g| g.name == "Super Mario Land 2"));
+        let mut old_key = Key::now(&f.es()).unwrap();
+        old_key.app = "0.9.0-prev".into();
+        write(&f.data(), &old_key, &identified).unwrap();
+
+        // Warm boot starts with `names_ready(false)` until `identify` finishes.
+        crate::library::names_ready(false);
+        let Ok(Start::Cached { systems: shown, key: cached_key }) = start(&f.data(), &f.es()) else {
+            crate::library::names_ready(prev_ready);
+            panic!("warm boot should load previous version's cache");
+        };
+        assert_eq!(shown, identified);
+
+        // Post-first-frame rescan over an unchanged ROM folder must keep recognized titles and only update the key.
+        let r = rescan(&f.data(), &f.es(), &shown, Some(&cached_key));
+        let Rescan::KeyChanged(new_key) = r else {
+            crate::library::names_ready(prev_ready);
+            panic!("expected KeyChanged (0 shelf swaps), got {r:?}");
+        };
+        assert_eq!(rescan(&f.data(), &f.es(), &shown, Some(&new_key)), Rescan::Same);
+
+        // Re-running `rom_id::run_until` over the unchanged ROMs reports `disk_changed == false`.
+        let second = crate::rom_id::run_until(&f.data(), &games, &|_| Some(dat.clone()), true, || false);
+        assert_eq!(second.hashed, 0);
+        assert!(!second.disk_changed, "unchanged ROMs must not report disk_changed");
+
+        // Replacing a ROM with different content and DAT match reports `disk_changed == true`.
+        std::fs::write(&typo, b"advance-wars-replacement-bytes").unwrap();
+        let dat2 = format!(
+            "clrmamepro (\n\tname \"Nintendo - Game Boy Advance\"\n)\n\
+             game (\n\tname \"Advance Wars (USA)\"\n\trom ( name \"a.gba\" size 1 crc {} )\n)\n\
+             game (\n\tname \"Tetris (World)\"\n\trom ( name \"b.gba\" size 1 crc {} )\n)\n",
+            crc(&typo),
+            crc(&other),
+        );
+        // Remove cached DAT table so fetch supplies the updated title.
+        let _ = std::fs::remove_file(f.data().join("identify/Nintendo - Game Boy Advance.tsv"));
+        let third = crate::rom_id::run_until(&f.data(), &games, &|_| Some(dat2.clone()), true, || false);
+        assert!(third.disk_changed, "replaced ROM with new title must report disk_changed");
+        crate::library::names_ready(prev_ready);
     }
 }

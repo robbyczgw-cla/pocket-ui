@@ -264,8 +264,40 @@ pub fn glass_quad(mask: &[bool], w: i32, h: i32) -> Option<Quad> {
         0.0
     };
     let (sin, cos) = angle.sin_cos();
-    // Turned back straight, its corners are where x + y and x - y are least and most (pixel corners, so a one-pixel
-    // edge keeps its width).
+    // How its sides run, turned back straight: square to its top on a picture turned as a whole, upright under a slanted
+    // top on one seen three-quarter (a Game Boy's), where the glass is a sheared quad and the extremes of a turned square
+    // took a corner off its bottom edge (the game's picture stood crooked in it). The slope of its left and right edges
+    // (the outermost glass pixel of each row through its middle), their median.
+    let turned = |x: f32, y: f32| (x * cos + y * sin, -x * sin + y * cos);
+    let shear = {
+        let mut slopes = Vec::new();
+        for side in [false, true] {
+            let edge: Vec<(f32, f32)> = (h / 5..h * 4 / 5)
+                .filter_map(|y| {
+                    let x = if side { (0..w).rev().find(|&x| at(x, y))? } else { (0..w).find(|&x| at(x, y))? };
+                    Some(turned(x as f32, y as f32))
+                })
+                .collect();
+            let apart = (h as f32 / 6.0).max(2.0);
+            for (i, a) in edge.iter().enumerate() {
+                for b in &edge[i + 1..] {
+                    if (b.1 - a.1).abs() >= apart {
+                        slopes.push((b.0 - a.0) / (b.1 - a.1));
+                    }
+                }
+            }
+        }
+        if slopes.len() >= 4 {
+            let mid = slopes.len() / 2;
+            let (_, m, _) = slopes.select_nth_unstable_by(mid, f32::total_cmp);
+            // A turned square stays as it was; only a clear slant is taken (pixel steps tip a short side a little).
+            if m.abs() >= 0.06 { m.clamp(-0.6, 0.6) } else { 0.0 }
+        } else {
+            0.0
+        }
+    };
+    // Turned back straight and its sides set upright, its corners are where x + y and x - y are least and most (pixel
+    // corners, so a one-pixel edge keeps its width).
     let (mut best, mut corner) = ([f32::MAX, f32::MIN, f32::MIN, f32::MAX], [(0.0f32, 0.0f32); 4]);
     for y in 0..h {
         for x in 0..w {
@@ -274,7 +306,8 @@ pub fn glass_quad(mask: &[bool], w: i32, h: i32) -> Option<Quad> {
             }
             for (px, py) in [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)] {
                 let (fx, fy) = (px as f32, py as f32);
-                let (rx, ry) = (fx * cos + fy * sin, -fx * sin + fy * cos);
+                let (rx, ry) = turned(fx, fy);
+                let rx = rx - shear * ry;
                 let (sum, diff) = (rx + ry, rx - ry);
                 if sum < best[0] { (best[0], corner[0]) = (sum, (fx, fy)); }
                 if diff > best[1] { (best[1], corner[1]) = (diff, (fx, fy)); }

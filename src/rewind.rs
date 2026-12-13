@@ -11,6 +11,7 @@ pub struct Rewind {
     /// The newest state, whole.
     head: Vec<u8>,
     has_head: bool,
+    generation: Option<u64>,
     /// Deltas, oldest first: `deltas[i]` turns state i+1 back into state i.
     deltas: VecDeque<Vec<u8>>,
     delta_bytes: usize,
@@ -109,7 +110,15 @@ fn apply(state: &mut [u8], delta: &[u8]) -> bool {
 impl Rewind {
     /// Keeps at most `budget` bytes in total and `max_states` steps back.
     pub fn new(budget: usize, max_states: usize) -> Self {
-        Rewind { head: Vec::new(), has_head: false, deltas: VecDeque::new(), delta_bytes: 0, budget, max_states }
+        Rewind { head: Vec::new(), has_head: false, generation: None, deltas: VecDeque::new(), delta_bytes: 0, budget, max_states }
+    }
+
+    /// Reset and option changes can invalidate a format without changing its size.
+    pub(crate) fn bind(&mut self, generation: u64) {
+        if self.generation.is_some_and(|old| old != generation) {
+            self.clear();
+        }
+        self.generation = Some(generation);
     }
 
     pub fn clear(&mut self) {

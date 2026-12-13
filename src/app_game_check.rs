@@ -209,7 +209,7 @@ impl App {
                 Ok(()) => {
                     println!("library: {} hidden (game check)", path.display());
                     self.game_left_the_list(&path);
-                    self.toast = Some(("Hidden. Settings › System › Storage brings it back.".into(), Instant::now()));
+                    self.toast = Some((super::app_storage::hidden_toast(None, pocket_ui::device::android_profile()), Instant::now()));
                     if let Some(p) = self.game_check.page.as_mut() {
                         p.fixed();
                     }

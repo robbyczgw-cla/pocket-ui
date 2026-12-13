@@ -20,7 +20,7 @@ streaming) where supported (hidden on Android); overlays, hardware tools and oth
 | On the top icon bar | Left / Right (or L1 / R1) switch categories; Down or A enters the rows; B closes Settings. |
 | L1 / R1 | Jump straight to the previous or next category (wraps at ends; tap any icon on touchscreens). |
 | HOME | Return directly to Home from almost any Settings page (lists, Advanced, About, Battery, Lights, Night light, Cozy extras, Sleep & power, Curator, Emulators). Pages mid-operation (updates, downloads, sign-in, pairing, cleanups, remapping) and a Runs on with a choice not saved yet stay open so nothing gets lost; use B there. On Home/shelf, HOME still opens Quick settings. |
-| A | Opens rows ending in **›**; resets Screen colour to Neutral; does nothing on Brightness/Volume; toggles or cycles every inline setting (Appearance, Theme, Style, Text size, Motion, Game start animation, Seasons, Menu sounds, Case sounds, Mono audio, Haptics, Game rumble, On start, Continue where I quit, Console boot screen, Remind me where I was, Screen frames, Over the game, Zoom in the pause menu, Shelf space, Language). |
+| A | Opens rows ending in **›**; resets Screen colour to Neutral; does nothing on Brightness/Volume; toggles or cycles every inline setting (Appearance, Style, Theme, Text size, Motion, Game start animation, Seasons, Menu sounds, Case sounds, Mono audio, Haptics, Game rumble, On start, Continue where I quit, Console boot screen, Remind me where I was, Screen frames, Over the game, Zoom in the pause menu, Shelf space, Language). |
 | D-pad Left / Right | Adjusts inline rows (without **›**, highlighted with **‹ ›**): toggles switches, cycles values, sets Menu sounds/Brightness/Volume level or Screen colour warmth. On the Buttons page, flips Button layout or Button symbols. |
 | B | From a top-level category list, closes Settings straight back to the shelf or game list; from System → Advanced, returns to System on Advanced (B again closes Settings). |
 
@@ -228,13 +228,13 @@ Mid-game, the power menu pauses your game cleanly behind it and restores play if
 
 ### Test buttons
 
-**Settings → System → Advanced → Test buttons** lights up every button, trigger and stick on connected controllers and prints
+**Settings → Controls → Test buttons** lights up every button, trigger and stick on connected controllers and prints
 what each press does in menus and games (stickless handhelds like TrimUI Brick and RG35XX Plus draw without sticks).
 Hold HOME for 2 seconds (or B + START together) to exit. See [Test buttons](settings-sound.md#test-buttons).
 
 ### Controller setup
 
-Open **Settings → System → Advanced → Controller setup**, or **Pause → Options → Controls → Controller setup** during any
+Open **Settings → Controls → Controller setup**, or **Pause → Options → Controls → Controller setup** during any
 pocket-core game. Pick a controller at the top (A or Left/Right; identical models show an ID suffix plus remembered
 player number), highlight an action, press A, then press the desired button or analogue L2/R2 trigger on that pad.
 

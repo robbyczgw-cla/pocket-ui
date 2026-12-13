@@ -658,7 +658,7 @@ fn story_little_grinding_and_a_language_narrow_down_like_any_lens() {
 fn length_reads_neighbouring_steps_as_a_range() {
     use super::lens::length_range;
     assert_eq!(length_range(&["length-short", "length-medium"]).as_deref(), Some("under 15 hours"));
-    assert_eq!(length_range(&["length-medium", "length-long"]).as_deref(), Some("5–40 hours"));
+    assert_eq!(length_range(&["length-medium", "length-long"]).as_deref(), Some("5-40 hours"));
     assert_eq!(length_range(&["length-long", "length-epic", "length-medium"]).as_deref(), Some("5+ hours"));
     assert_eq!(length_range(&["length-short", "length-medium", "length-long", "length-epic"]).as_deref(), Some("any length"));
     assert_eq!(length_range(&["length-short"]), None, "one step is its own label");

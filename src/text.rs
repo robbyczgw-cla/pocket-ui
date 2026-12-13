@@ -423,10 +423,6 @@ const NO_LINE_START: &str = "、。，．：；！？）」』】〉》〕］｝
 const NO_LINE_END: &str = "（「『【〈《〔［｛([{\u{2018}\u{201C}";
 
 impl Text {
-    fn with_faces(title: Font, body: Font, themed: [bool; 2], fallback_path: Option<PathBuf>) -> Self {
-        Self::with_arc_faces(Arc::new(title), Arc::new(body), themed, fallback_path)
-    }
-
     fn with_arc_faces(title: Arc<Font>, body: Arc<Font>, themed: [bool; 2], fallback_path: Option<PathBuf>) -> Self {
         Self {
             base: [title.clone(), body.clone()],
@@ -464,13 +460,29 @@ impl Text {
         }
     }
 
+    /// Embedded Barlow faces parsed once per process (in parallel on multi-core hosts) and shared via `Arc`.
+    fn embedded_barlow() -> &'static (Arc<Font>, Arc<Font>) {
+        static EMBEDDED: std::sync::OnceLock<(Arc<Font>, Arc<Font>)> = std::sync::OnceLock::new();
+        EMBEDDED.get_or_init(|| {
+            let load = |bytes: &[u8]| Arc::new(Font::from_bytes(bytes, FontSettings::default()).expect("embedded font"));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                std::thread::scope(|s| {
+                    let body = s.spawn(|| load(font_style::BARLOW_BODY));
+                    let title = load(font_style::BARLOW_TITLE);
+                    (title, body.join().expect("embedded body font"))
+                })
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                (load(font_style::BARLOW_TITLE), load(font_style::BARLOW_BODY))
+            }
+        })
+    }
+
     /// The embedded Barlow faces only, never a theme's nor the system's CJK font (safe mode, `rescue`).
     pub fn builtin() -> Self {
-        static EMBEDDED: std::sync::OnceLock<(Arc<Font>, Arc<Font>)> = std::sync::OnceLock::new();
-        let (title, body) = EMBEDDED.get_or_init(|| {
-            let load = |bytes: &[u8]| Arc::new(Font::from_bytes(bytes, FontSettings::default()).expect("embedded font"));
-            (load(font_style::BARLOW_TITLE), load(font_style::BARLOW_BODY))
-        });
+        let (title, body) = Self::embedded_barlow();
         Self::with_arc_faces(title.clone(), body.clone(), [false; 2], None).pinned_to(FontStyle::Barlow)
     }
 
@@ -550,19 +562,20 @@ impl Text {
     /// The embedded Barlow faces, each replaced by an installed one from `fonts_dir()` if it loads; the system's CJK
     /// font behind them (`text_fallback::path`, opened when a letter first needs it).
     pub fn new() -> Self {
-        let load = |bytes: &[u8]| Font::from_bytes(bytes, FontSettings::default()).expect("embedded font");
         let installed = |name: &str| {
             let bytes = std::fs::read(fonts_dir().join(name)).ok()?;
-            Font::from_bytes(bytes, FontSettings::default()).map_err(|e| eprintln!("fonts/{name}: {e}, using the built-in one")).ok()
+            Font::from_bytes(bytes, FontSettings::default()).map_err(|e| eprintln!("fonts/{name}: {e}, using the built-in one")).ok().map(Arc::new)
         };
         let (title, body) = (installed("title.ttf"), installed("body.ttf"));
         let themed = [title.is_some(), body.is_some()];
-        let mut text = Self::with_faces(
-            title.unwrap_or_else(|| load(font_style::BARLOW_TITLE)),
-            body.unwrap_or_else(|| load(font_style::BARLOW_BODY)),
-            themed,
-            crate::text_fallback::path(),
-        );
+        let (title, body) = match (title, body) {
+            (Some(t), Some(b)) => (t, b),
+            (t, b) => {
+                let (emb_t, emb_b) = Self::embedded_barlow();
+                (t.unwrap_or_else(|| Arc::clone(emb_t)), b.unwrap_or_else(|| Arc::clone(emb_b)))
+            }
+        };
+        let mut text = Self::with_arc_faces(title, body, themed, crate::text_fallback::path());
         text.sync();
         text
     }
@@ -1542,7 +1555,25 @@ pub mod boxes {
         }).as_ref()
     }
 
+    #[cfg(test)]
+    thread_local! {
+        static TEST_REC: std::cell::RefCell<Option<Vec<(Rect, bool, String)>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Captures every string and ink bounding box actually painted inside `f` on this thread (for unit tests).
+    #[cfg(test)]
+    pub fn capture_drawn<R>(f: impl FnOnce() -> R) -> (R, Vec<(Rect, bool, String)>) {
+        let prev = TEST_REC.with(|cell| cell.borrow_mut().replace(Vec::new()));
+        let res = f();
+        let captured = TEST_REC.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), prev)).unwrap_or_default();
+        (res, captured)
+    }
+
     pub fn on() -> bool {
+        #[cfg(test)]
+        if TEST_REC.with(|cell| cell.borrow().is_some()) {
+            return true;
+        }
         record().is_some()
     }
 
@@ -1563,7 +1594,7 @@ pub mod boxes {
         }
 
         pub fn record(self, c: &Canvas, s: &str) {
-            let (Some((x0, y0, x1, y1)), Some(rec)) = (self.0, record()) else { return };
+            let Some((x0, y0, x1, y1)) = self.0 else { return };
             // What the canvas shows of it: a list's band cuts its rows at its edges on purpose, and a row that has
             // scrolled out of it is not on the picture. Cut at the left or right edge, it is.
             let (cx0, cy0, cx1, cy1) = (x0.max(0), y0.max(0), x1.min(c.w), y1.min(c.h));
@@ -1571,6 +1602,13 @@ pub mod boxes {
                 return;
             }
             let cut = x0 < -2 || x1 > c.w + 2;
+            #[cfg(test)]
+            TEST_REC.with(|cell| {
+                if let Some(v) = cell.borrow_mut().as_mut() {
+                    v.push(((cx0, cy0, cx1, cy1), cut, s.to_string()));
+                }
+            });
+            let Some(rec) = record() else { return };
             if cut_vertically(y0, y1, c.h) {
                 if let Ok(mut v) = v_cuts().lock() {
                     v.push((c.id(), c.w, c.h, s.to_string()));
@@ -2883,5 +2921,17 @@ mod tests {
         assert_eq!(large_blur, 0, "Large Departure Mono at 640x480 must stay crisp (0 blended pixels)");
         assert!(large_h > normal_h, "Large ({large_h} screen px) must grow over Normal ({normal_h} screen px) at 640x480");
         assert!(large_h >= normal_h + 6, "Large ({large_h} px) should step cleanly above Normal ({normal_h} px)");
+    }
+
+    #[test]
+    fn text_new_reuses_shared_embedded_barlow_faces() {
+        let a = Text::new();
+        let b = Text::builtin();
+        if !a.themed[0] {
+            assert!(Arc::ptr_eq(&a.base[0], &b.base[0]), "Text::new must share parsed embedded title font with Text::builtin");
+        }
+        if !a.themed[1] {
+            assert!(Arc::ptr_eq(&a.base[1], &b.base[1]), "Text::new must share parsed embedded body font with Text::builtin");
+        }
     }
 }

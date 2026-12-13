@@ -49,6 +49,8 @@ pub enum Action {
 }
 
 pub struct WebPage {
+    pub transfer: Option<crate::web::transfer::Status>,
+    pub transfer_wake: Option<std::time::Instant>,
     pub sel: usize,
     pub view: View,
     pub prefs: Prefs,
@@ -64,6 +66,50 @@ pub struct WebPage {
     pub problem: Option<String>,
 }
 
+/// The current file below the address. Fit the filename separately from
+/// the destination and preserve the extension on long titles.
+pub fn paint_transfer(c: &mut crate::gfx::Canvas, text: &mut crate::text::Text, s: &crate::web::transfer::Status, x: i32, y: i32, width: i32) -> i32 {
+    use crate::{palette::pal, retro, text::Face, type_scale::line};
+    let system = text.fit_name(Face::Body, 28, &s.system, width / 5);
+    let right = x + width;
+    let sw = text.width_plain(Face::Body, 28, &system);
+    text.draw_name(c, Face::Body, 28, right - sw, y, pal().amber, &system);
+    let name = if s.finished { crate::i18n::tr(&format!("Saved: {}", s.name)) } else { s.name.clone() };
+    let space = width - sw - 30;
+    let mut fitted = text.fit_name(Face::Body, 34, &name, space);
+    if fitted != name {
+        if let Some((stem, ext)) = name.rsplit_once('.').filter(|(_, ext)| ext.len() <= 8) {
+            let tail = format!(".{ext}");
+            let remaining = space - text.width_plain(Face::Body, 34, &tail);
+            fitted = text.fit_name(Face::Body, 34, stem, remaining) + &tail;
+        }
+    }
+    text.draw_name(c, Face::Body, 34, x, y, pal().text, &fitted);
+    let bar = y + 22;
+    let fraction = if s.finished { 1.0 } else { (s.bytes as f64 / s.total.max(1) as f64).min(1.0) };
+    retro::pill(c, x, bar, width, 16, 8, pal().keycap);
+    let filled = (fraction * width as f64).round() as i32;
+    if filled > 0 { retro::pill(c, x, bar, filled.max(16), 16, 8, pal().amber); }
+    let base = bar + 16 + line(28, 8);
+    let amount = |bytes: u64| match bytes {
+        0..=999 => format!("{bytes} B"),
+        1000..=99999 => format!("{:.1} KB", bytes as f64 / 1000.0),
+        _ => format!("{:.1} MB", bytes as f64 / 1_000_000.0),
+    };
+    let (left, value) = if s.finished {
+        (format!("Files saved: {}", s.saved), amount(s.total))
+    } else {
+        let received = if s.total < 100_000 { amount(s.bytes) } else { format!("{:.1}", s.bytes as f64 / 1_000_000.0) };
+        let percent = (s.bytes * 100).checked_div(s.total).unwrap_or(0);
+        (format!("{percent}%   {received} / {}", amount(s.total)), format!("{}/s", amount(s.per_second)))
+    };
+    let vw = text.width(Face::Body, 28, &value);
+    let (font, left) = text.fit_sizes(Face::Body, &[28, 26, 24, 22], &left, width - vw - 20);
+    text.draw(c, Face::Body, font, x, base, pal().chalk, &left);
+    text.draw_right(c, Face::Body, 28, right, base, pal().text, &value);
+    base + line(24, 12)
+}
+
 pub fn on_off(on: bool) -> &'static str {
     if on {
         "On"
@@ -74,7 +120,7 @@ pub fn on_off(on: bool) -> &'static str {
 
 impl WebPage {
     pub fn new(prefs: Prefs) -> WebPage {
-        WebPage { sel: 0, view: View::List, prefs, browsers: Vec::new(), code: None, code_left: 0, address: None, addresses: Vec::new(), problem: None }
+        WebPage { transfer: None, transfer_wake: None, sel: 0, view: View::List, prefs, browsers: Vec::new(), code: None, code_left: 0, address: None, addresses: Vec::new(), problem: None }
     }
 
     pub fn row(&self) -> Row {

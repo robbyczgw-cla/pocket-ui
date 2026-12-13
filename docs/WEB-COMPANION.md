@@ -31,6 +31,11 @@ already read (`Edit::LibraryChanged(Systems)`), only on Home or the Settings lis
 starts `START_AFTER` (3 s) after pocket-ui, never in the way of the first frame. Settings → Connections → Web companion redraws once
 a second only while the pairing code is shown.
 
+Upload readers report bytes to `web::transfer` across HTTP requests. Each transfer wakes the page on the first
+read and at most once per 150 ms thereafter. A short piece restores its starting offset. The rate drops to zero
+after a second without data. After six seconds the page goes back to the last saved file or the address alone.
+The next read brings progress back. Only a successful final placement counts, including for restores.
+
 ## Where it listens
 
 `net::plan` takes, on port 80, (1) the addresses of interfaces whose name starts with `tailscale` and whose address

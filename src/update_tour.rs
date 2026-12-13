@@ -25,7 +25,7 @@ use crate::text::{Face, Text};
 use crate::touch::Area;
 
 /// The feature shown large on the first page when it is among the new ones, in priority order.
-pub const SHOWPIECE: &[&str] = &["lower_screen", "tv_played", "seasons"];
+pub const SHOWPIECE: &[&str] = &["companion", "lower_screen", "tv_played", "seasons"];
 
 /// Choices of the registry the tour names as a line only: ScreenScraper is switched on with what it sends in view, on its
 /// own page (Settings › Games › Box art & downloads, the first start's Your games).
@@ -37,6 +37,9 @@ pub const LINE_ONLY: &[&str] = &["screenscraper"];
 /// cabinet for Off, Lights only and On alike). Without the App's picture (a look Seasons doesn't decorate) the registry's.
 pub const LIVE: &[&str] = &["seasons"];
 
+/// Choices whose picture shows the value chosen, painted here (`value_picture`): Room companion's pet, or its empty place.
+pub const BY_VALUE: &[&str] = &["companion"];
+
 /// At most this many choices (one large, two as rows).
 pub const MAX_CHOICES: usize = 3;
 /// At most this many lines on "Also new".
@@ -44,11 +47,37 @@ pub const MAX_ALSO: usize = 6;
 
 /// What each value of a choice does, one short line under its pills, by feature id (the values' order).
 pub const VALUE_LINES: &[(&str, &[&str])] = &[
-    ("lower_screen", &["The lower screen stays dark.", "Shows the game's console and cartridge below, and both DS screens."]),
+    ("lower_screen", &["The lower screen stays dark.", "Shows the game's console and cartridge below, and both DS screens.", "Shows the selected game's achievements."]),
     ("tv_played", &["Shows your saved screenshot on the cabinet TV.", "Shows gameplay previews on the cabinet TV, like unplayed games."]),
     ("seasons", &["Your room stays as it is.", "Only the warm lights, no decorations.", "Lights, a wreath and candles for the season."]),
     ("text_size", &["The size the menus were made for.", "Bigger menus and game info, easier to read."]),
+    (
+        "companion",
+        &[
+            "No pet. Your plants, lamps and candles stay.",
+            "A tabby cat naps on your Firefly shelves and desk.",
+            "A Jack Russell naps on your Firefly shelves and desk.",
+            "A Maltese naps on your Firefly shelves and desk.",
+        ],
+    ),
+    ("firefly", &["Your theme stays as it is.", "Cherry wood shelves by a lake full of fireflies."]),
+    ("desk_charge_mode", &["Your shelf stays as it is while charging.", "While charging idle on the shelf, shows a dark desk clock with battery and your last game."]),
 ];
+
+/// The picture of choice `f` with value `v` (`BY_VALUE`) at the design size, or None to show the registry's.
+pub fn value_picture(f: &Feature, v: usize, light: bool) -> Option<Image> {
+    if !BY_VALUE.contains(&f.id) {
+        return None;
+    }
+    let pet = crate::room_props::Pet::CHOICES.get(v)?.animal();
+    let (w, h) = features::SCREEN;
+    let mut px = vec![0u32; (w * h) as usize];
+    crate::palette::scoped(if light { 255 } else { 0 }, || {
+        let mut c = Canvas::new(&mut px, w, h);
+        crate::feature_previews::companion_with(&mut c, pet);
+    });
+    Some(Image { w, h, px })
+}
 
 /// One page of the tour.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +113,11 @@ pub fn pages(due: &[usize]) -> Vec<Page> {
     let spill: Vec<usize> = choices.split_off(choices.len().min(MAX_CHOICES));
     let mut also: Vec<usize> = due.iter().copied().filter(|i| !is_choice(&FEATURES[*i])).collect();
     also.extend(spill);
+    // When the whole update is news, use the space normally reserved for choices.
+    // Three items leave room for their descriptions even on a small square panel.
+    if choices.is_empty() && also.len() > MAX_ALSO {
+        return also.chunks(3).take(3).map(|rows| Page::Also(rows.to_vec())).collect();
+    }
     also.truncate(MAX_ALSO);
     let mut out = Vec::new();
     if let Some(first) = choices.first() {
@@ -104,6 +138,18 @@ pub fn names(f: &Feature) -> Vec<&'static str> {
         (Some(v), _) => v.names.to_vec(),
         (None, Some(_)) => vec!["Off", "On"],
         _ => Vec::new(),
+    }
+}
+
+/// Label the static preview only when it shows a different value from the selected one.
+fn preview_label(f: &Feature, selected: usize) -> Option<&'static str> {
+    match (f.values, f.switch) {
+        (Some(v), _) => {
+            let shown = v.preview_value?;
+            v.names.get(shown).copied().filter(|_| shown != selected)
+        }
+        (None, Some(_)) if selected == 0 => Some("On"),
+        _ => None,
     }
 }
 
@@ -200,6 +246,10 @@ impl UpdateTour {
                 self.live.clear();
                 self.previews.retain(|k, _| k.1 == usize::MAX);
             }
+            // A theme changes every picture's colours: all painted again.
+            if f.id == "firefly" {
+                self.previews.clear();
+            }
         }
     }
 
@@ -280,6 +330,11 @@ impl UpdateTour {
             let full = &*full;
             return self.previews.entry((i, v, light, w, h)).or_insert_with(|| fitted(full, w, h, pal().void));
         }
+        if BY_VALUE.contains(&FEATURES[i].id) {
+            return self.previews.entry((i, v, light, w, h)).or_insert_with(|| {
+                value_picture(&FEATURES[i], v, light).map_or_else(|| Image { w: w.max(1) as u32, h: h.max(1) as u32, px: vec![pal().void; (w.max(1) * h.max(1)) as usize] }, |img| img.resized(w, h))
+            });
+        }
         let paint = |text: &mut Text| features::render_preview_full(&FEATURES[i], text, light);
         self.previews.entry((i, usize::MAX, light, w, h)).or_insert_with(|| {
             crate::type_scale::unscaled(|| (if small { crate::feature_previews::shown_at(w, || paint(text)) } else { paint(text) }).resized(w, h))
@@ -317,7 +372,7 @@ impl UpdateTour {
         match page {
             Page::Big(i) => self.paint_big(c, text, i, limit, &mut hits),
             Page::Pair(l) => self.paint_pair(c, text, &l, limit, &mut hits),
-            Page::Also(l) => paint_also(c, text, &l, limit),
+            Page::Also(l) => paint_also(c, text, &l, limit, "Also new"),
         }
         hits.buttons.extend(crate::setup::hints(c, text, &keys));
         hits
@@ -327,8 +382,9 @@ impl UpdateTour {
     fn paint_big(&mut self, c: &mut Canvas, text: &mut Text, i: usize, limit: i32, hits: &mut Hits) {
         let f = &FEATURES[i];
         let w = c.w - 2 * MARGIN;
-        let title = text.fit(Face::Title, 67, f.title, w);
-        text.draw(c, Face::Title, 67, MARGIN, 160, pal().chalk, &title);
+        let tpx = title_px(text, Face::Title, f.title, w, &[67, 56, 48]);
+        let title = text.fit(Face::Title, tpx, f.title, w);
+        text.draw(c, Face::Title, tpx, MARGIN, 160, pal().chalk, &title);
         let step = crate::type_scale::line(28, 12);
         let lines = text.wrap_prose_at_most(Face::Body, 28, features::line_in(f, crate::device::android_profile()), w, 2);
         let mut y = 160 + 18 + crate::type_scale::px(28) as i32;
@@ -363,11 +419,8 @@ impl UpdateTour {
             let img = self.preview(i, text, pw, ph, false).clone();
             c.blit_scaled(&img, px, py, pw, ph);
         }
-        let last = names(f).len().saturating_sub(1);
-        // (Text size's picture shows both sizes side by side: no badge there.)
-        if now != last && ph > 0 && f.id != "text_size" && !self.shows_live(i) {
-            // The picture shows the feature on; while it is off the page says so, so nobody thinks it is on already.
-            let badge = format!("Preview: {}", names(f)[last]);
+        if let Some(label) = preview_label(f, now).filter(|_| ph > 0 && !self.shows_live(i)) {
+            let badge = format!("Preview: {label}");
             let bw = text.width(Face::Body, 22, &badge) + 28;
             let bh = crate::type_scale::row(36, 22);
             crate::retro::pill(c, px + 14, py + 14, bw, bh, bh / 2, pal().void);
@@ -393,7 +446,8 @@ impl UpdateTour {
     fn paint_pair(&mut self, c: &mut Canvas, text: &mut Text, list: &[usize], limit: i32, hits: &mut Hits) {
         let w = c.w - 2 * MARGIN;
         let heading = if list.len() > 1 { "Two more choices" } else { "One more choice" };
-        let title_y = if c.h <= 768 { 144 } else { 160 };
+        // As the other pages: a heading closer to the top line touched it in the taller CJK letters of Pixelify.
+        let title_y = 160;
         let title = text.fit(Face::Title, 67, heading, w);
         text.draw(c, Face::Title, 67, MARGIN, title_y, pal().chalk, &title);
         let top = title_y + if c.h <= 768 { 32 } else { 40 };
@@ -420,9 +474,10 @@ impl UpdateTour {
                 let img = self.preview(i, text, pw, ph, !single).clone();
                 c.blit_scaled(&img, bx, by, pw, ph);
             }
-            let tfit = text.fit(Face::Title, 37, f.title, tw);
+            let tpx = title_px(text, Face::Title, f.title, tw, &[37, 32, 28]);
+            let tfit = text.fit(Face::Title, tpx, f.title, tw);
             let mut y = y0 + crate::type_scale::px(37) as i32;
-            text.draw(c, Face::Title, 37, MARGIN, y, pal().chalk, &tfit);
+            text.draw(c, Face::Title, tpx, MARGIN, y, pal().chalk, &tfit);
             y += 10;
             // As many lines as leave the pills inside the row (three at most); step down the type size before cutting with "…".
             let line = features::line_in(f, crate::device::android_profile());
@@ -494,34 +549,40 @@ impl UpdateTour {
 /// "Also new": a dot, the title, what it does. Every entry with its line or every entry without one (never some with
 /// and some without), a line whole or not at all (never cut); where even the titles don't all fit, the last ones are
 /// left out.
-fn paint_also(c: &mut Canvas, text: &mut Text, list: &[usize], limit: i32) {
+fn paint_also(c: &mut Canvas, text: &mut Text, list: &[usize], limit: i32, heading: &str) {
     let w = c.w - 2 * MARGIN;
-    let title = text.fit(Face::Title, 67, "Also new", w);
+    let title = text.fit(Face::Title, 67, heading, w);
     text.draw(c, Face::Title, 67, MARGIN, 160, pal().chalk, &title);
     let footer = "Change any of it in Settings.";
     let footer_h = crate::type_scale::line(22, 8) + 12;
     let indent = 34;
+    // An entry's name: smaller before it is cut with "…" (a long name in Pixelify), the same size for every entry.
+    let name_px = list.iter().map(|&i| title_px(text, Face::Body, FEATURES[i].title, w - indent, &[28, 24, 22])).min().unwrap_or(28);
     // The lines that fit whole, measured first: on a tall page the block stands a little above the middle of the room under
     // the title, not at its top.
-    // The height the loop below paints for an entry of `n` lines with `gap` under it.
-    let item_h = |n: usize, gap: i32| crate::type_scale::px(28) as i32 + 6 + n as i32 * crate::type_scale::line(24, 6) + gap + crate::type_scale::line(24, 6) - crate::type_scale::px(24) as i32;
+    // The height the loop below paints for an entry of `n` lines of `dp` pixels with `gap` under it.
+    // Tall glyphs can extend past the nominal body size, especially in translated
+    // console names. Reserve the same extra leading when measuring and painting.
+    let leading = |dp: u32| crate::type_scale::line(dp, if list.len() <= 3 { 12 } else { 6 });
+    let after = |dp: u32| crate::type_scale::line(dp, 6) - crate::type_scale::px(dp) as i32;
+    let item_h = |n: usize, gap: i32, dp: u32| crate::type_scale::px(name_px) as i32 + 6 + n as i32 * leading(dp) + gap + after(dp);
     // An entry's line whole in `most` lines, or not at all (never a line cut with "…").
-    let lines_of = |text: &mut Text, f: &Feature, most: usize| {
-        let all = text.wrap_prose(Face::Body, 24, features::line_in(f, crate::device::android_profile()), w - indent);
+    let lines_of = |text: &mut Text, f: &Feature, most: usize, dp: u32| {
+        let all = text.wrap_prose(Face::Body, dp, features::line_in(f, crate::device::android_profile()), w - indent);
         if all.len() <= most { all } else { Vec::new() }
     };
     let top = 160 + 30;
-    // How many entries fit in `most` lines each with `gap` under them and `foot` kept for the footer, the block's height,
-    // and whether every one of them kept its line (an entry whose line needs more than `most` lines has none).
-    let fits = |text: &mut Text, most: usize, gap: i32, foot: i32| {
+    // How many entries fit in `most` lines each of `dp` pixels with `gap` under them and `foot` kept for the footer, the
+    // block's height, and whether every one of them kept its line (an entry whose line needs more than `most` lines has none).
+    let fits = |text: &mut Text, most: usize, gap: i32, foot: i32, dp: u32| {
         let mut block = 0;
         let mut shown = 0;
         let mut every_line = true;
         for &i in list {
             let f = &FEATURES[i];
-            let lines = lines_of(text, f, most);
+            let lines = lines_of(text, f, most, dp);
             every_line &= !lines.is_empty() || features::line_in(f, crate::device::android_profile()).is_empty();
-            let h = item_h(lines.len(), gap);
+            let h = item_h(lines.len(), gap, dp);
             // (the gap under an entry is room only when another follows: the last one may end at the limit)
             if top + block + h - gap > limit - foot {
                 break;
@@ -531,23 +592,23 @@ fn paint_also(c: &mut Canvas, text: &mut Text, list: &[usize], limit: i32) {
         }
         (shown, block, every_line)
     };
-    // (lines at most, the gap under an entry, the footer shown), in this order: up to two lines each, the same closer
-    // together, the same closer still without the footer; the first where every entry fits with its line wins. Else the
-    // titles alone, as many as fit.
-    let tiers = [(2usize, 16, true), (2, 8, true), (2, 0, false), (0, 6, true)];
-    let (mut most, mut gap, mut foot, mut shown, mut block) = (0, 6, footer_h, 0, 0);
-    for (m, g, with_footer) in tiers {
+    // (lines at most, the gap under an entry, the footer shown, the lines' size), in this order: up to two lines each, the
+    // same closer together, the same closer still without the footer, then in smaller type (a six-line page on a 720-line
+    // screen, Large text, longer languages); the first where every entry fits with its line wins. Else the names alone.
+    let tiers = [(2usize, 16, true, 24u32), (2, 8, true, 24), (2, 0, false, 24), (2, 0, false, 21), (2, 0, false, 18), (0, 6, true, 24)];
+    let (mut most, mut gap, mut foot, mut shown, mut block, mut dp) = (0, 6, footer_h, 0, 0, 24);
+    for (m, g, with_footer, d) in tiers {
         let f = if with_footer { footer_h } else { 0 };
-        let (n, b, every_line) = fits(text, m, g, f);
-        (most, gap, foot, shown, block) = (m, g, f, n, b);
+        let (n, b, every_line) = fits(text, m, g, f, d);
+        (most, gap, foot, shown, block, dp) = (m, g, f, n, b, d);
         if n == list.len() && (m == 0 || every_line) {
             break;
         }
     }
     // Never a page of only its title: the first entry's title, however short the screen.
     if shown == 0 && !list.is_empty() {
-        (shown, most, gap, foot) = (1, 0, 6, footer_h);
-        block = item_h(0, 6);
+        (shown, most, gap, foot, dp) = (1, 0, 6, footer_h, 24);
+        block = item_h(0, 6, dp);
     }
     // A tall page with few entries: they stand a little apart (up to two lines more each), then the block sinks.
     let spread = ((limit - foot - top - block) / (shown as i32 + 1)).clamp(0, crate::type_scale::line(24, 6) * 2);
@@ -555,22 +616,27 @@ fn paint_also(c: &mut Canvas, text: &mut Text, list: &[usize], limit: i32) {
     let mut y = top + ((limit - foot - top - block) * 2 / 5).max(0);
     for &i in &list[..shown] {
         let f = &FEATURES[i];
-        let name = text.fit(Face::Body, 28, f.title, w - indent);
-        let lines = lines_of(text, f, most);
-        y += crate::type_scale::px(28) as i32;
-        let dot = (crate::type_scale::px(28) as i32 / 3).max(8);
-        crate::retro::pill(c, MARGIN, y - crate::type_scale::px(28) as i32 / 2 - dot / 2 + 2, dot, dot, dot / 2, pal().amber);
-        text.draw(c, Face::Body, 28, MARGIN + indent, y, pal().chalk, &name);
+        let name = text.fit(Face::Body, name_px, f.title, w - indent);
+        let lines = lines_of(text, f, most, dp);
+        y += crate::type_scale::px(name_px) as i32;
+        let dot = (crate::type_scale::px(name_px) as i32 / 3).max(8);
+        crate::retro::pill(c, MARGIN, y - crate::type_scale::px(name_px) as i32 / 2 - dot / 2 + 2, dot, dot, dot / 2, pal().amber);
+        text.draw(c, Face::Body, name_px, MARGIN + indent, y, pal().chalk, &name);
         y += 6;
         for l in &lines {
-            y += crate::type_scale::line(24, 6);
-            text.draw(c, Face::Body, 24, MARGIN + indent, y, pal().soft, l);
+            y += leading(dp);
+            text.draw(c, Face::Body, dp, MARGIN + indent, y, pal().soft, l);
         }
-        y += gap + crate::type_scale::line(24, 6) - crate::type_scale::px(24) as i32 + spread;
+        y += gap + after(dp) + spread;
     }
     if foot > 0 {
         text.draw(c, Face::Body, 22, MARGIN, y + crate::type_scale::px(22) as i32 + 4, pal().quiet, footer);
     }
+}
+
+/// The largest of `sizes` (largest first) at which `title` fits in `w` whole; the smallest when none does.
+fn title_px(text: &mut Text, face: Face, title: &str, w: i32, sizes: &[u32]) -> u32 {
+    sizes.iter().copied().find(|&px| text.width(face, px, title) <= w).unwrap_or(sizes[sizes.len() - 1])
 }
 
 /// The game names Text size's picture can show, longest first.
@@ -781,12 +847,119 @@ mod tests {
     }
 
     #[test]
+    fn static_previews_name_the_value_in_the_picture() {
+        for (id, label) in [("lower_screen", "Game info"), ("tv_played", "Playing"), ("seasons", "On"), ("frames", "On")] {
+            let f = &FEATURES[idx(id)];
+            assert!(names(f).contains(&label));
+            for (i, chosen) in names(f).iter().enumerate() {
+                assert_eq!(preview_label(f, i), (*chosen != label).then_some(label), "{id}: {chosen}");
+            }
+        }
+        for i in [0, 1] {
+            assert_eq!(preview_label(&FEATURES[idx("text_size")], i), None);
+        }
+    }
+
+    #[test]
     fn every_value_line_belongs_to_a_value() {
         for (id, lines) in VALUE_LINES {
             if let Some(f) = FEATURES.iter().find(|f| f.id == *id) {
                 assert_eq!(names(f).len(), lines.len(), "{id}: one line per value");
             }
         }
+    }
+
+    /// The six lines of 0.11.0's "Also new", in their order.
+    const SIX_011: [&str; 6] = ["game_details_011", "art_011", "romm_011", "lower_table_011", "card_achievements_011", "discs_011"];
+
+    fn shown(t: &UpdateTour, id: &str) -> &'static str {
+        let f = &FEATURES[idx(id)];
+        names(f)[value(f, &t.switches)]
+    }
+
+    /// 0.10.0 to 0.11.0: Room companion large, Firefly theme and Desk charge mode as rows, the six lines last; every choice
+    /// starts on what is set and A through every page changes nothing.
+    #[test]
+    fn upgrade_from_0_10_0_to_0_11_0_starts_every_choice_on_what_is_set() {
+        use crate::palette::Colours;
+        use crate::room_props::Pet;
+        let due = features::due_all(Some("0.10.0"), "0.11.0");
+        assert_eq!(
+            pages(&due),
+            vec![Page::Big(idx("companion")), Page::Pair(vec![idx("firefly"), idx("desk_charge_mode")]), Page::Also(SIX_011.map(idx).to_vec())],
+            "{:?}",
+            ids(&due)
+        );
+        for (pet, colours, desk, want) in [
+            (Pet::default(), Colours::BlueStation, false, ["Cat", "Keep current", "Off"]),
+            (Pet::Maltese, Colours::Eighties, true, ["Maltese", "Keep current", "On"]),
+            (Pet::Off, Colours::Cocoa, false, ["Off", "Keep current", "Off"]),
+        ] {
+            let s = Switches { companion: pet, colours, colours_before: colours, desk_charge: desk, ..Switches::default() };
+            let mut t = UpdateTour::new("0.11.0", &due, s.clone()).expect("0.11.0 tour");
+            assert_eq!([shown(&t, "companion"), shown(&t, "firefly"), shown(&t, "desk_charge_mode")], want);
+            let outs: Vec<Out> = (0..3).map(|_| t.press(Button::East)).collect();
+            assert_eq!(outs, vec![Out::Stay, Out::Stay, Out::Done]);
+            assert!(t.take_switches().is_none(), "A alone switched something");
+            assert_eq!(t.switches, s);
+        }
+        assert_eq!(Switches::default().companion, Pet::Cat, "a new device keeps the cat");
+    }
+
+    /// Room companion's Off takes only the pet away: the tour's value, the Firefly shelves (the mug stands in its place)
+    /// and the picture, where only the pet's place changes and the lamp, the plant and the mug stay.
+    #[test]
+    fn companion_off_takes_only_the_pet_away() {
+        use crate::room_props::{Breath, Pet};
+        let due = features::due_all(Some("0.10.0"), "0.11.0");
+        let mut t = UpdateTour::new("0.11.0", &due, Switches::default()).unwrap();
+        t.press(Button::Left);
+        assert_eq!(t.take_switches().map(|s| s.companion), Some(Pet::Off));
+        t.press(Button::Left);
+        assert!(t.take_switches().is_none(), "Off is the first value: no wrap to Maltese");
+        for want in [Pet::Cat, Pet::JackRussell, Pet::Maltese] {
+            t.press(Button::Right);
+            assert_eq!(t.take_switches().map(|s| s.companion), Some(want));
+        }
+        assert_eq!((Pet::Off.animal(), Pet::Off.visible()), (None, None));
+        for seed in 0..64 {
+            let prop = crate::media::Prop::beside_in(Some(crate::era_room::Era::Firefly), seed, 10_000, Pet::Off, Breath::Rest);
+            assert_eq!(prop, Some(crate::media::Prop::CocoaMug), "seed {seed}: the shelf keeps its decoration");
+        }
+        let f = &FEATURES[idx("companion")];
+        let off = value_picture(f, 0, false).expect("Off's picture");
+        let cat = value_picture(f, 1, false).expect("Cat's picture");
+        let w = off.w as usize;
+        let changed: Vec<usize> = off.px.iter().zip(&cat.px).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i % w).collect();
+        let (left, right) = (changed.iter().min().copied().unwrap_or(0), changed.iter().max().copied().unwrap_or(0));
+        assert!(changed.len() > 5_000, "the cat is in the picture: {} pixels", changed.len());
+        assert!(right - left < w / 3, "only the pet's place changes: columns {left}..{right} of {w}");
+        for v in 2..4 {
+            assert_ne!(value_picture(f, v, false).unwrap().px, cat.px, "value {v} has its own pet");
+        }
+    }
+
+    /// Firefly theme: Right puts Firefly on, Left gives back the theme the tour started on; Desk charge mode below it
+    /// switches only itself.
+    #[test]
+    fn firefly_goes_on_with_right_and_left_gives_back_the_theme() {
+        use crate::palette::Colours;
+        let due = features::due_all(Some("0.10.0"), "0.11.0");
+        let s = Switches { colours: Colours::Nineties, colours_before: Colours::Nineties, ..Switches::default() };
+        let mut t = UpdateTour::new("0.11.0", &due, s).unwrap();
+        t.press(Button::East);
+        t.press(Button::Right);
+        assert_eq!(t.take_switches().map(|s| s.colours), Some(Colours::Firefly));
+        t.press(Button::Right);
+        assert!(t.take_switches().is_none(), "no wrap past Firefly");
+        t.press(Button::Left);
+        assert_eq!(t.take_switches().map(|s| s.colours), Some(Colours::Nineties), "the theme from before");
+        t.press(Button::Down);
+        t.press(Button::Right);
+        let after = t.take_switches().expect("Desk charge mode on");
+        assert!(after.desk_charge && after.colours == Colours::Nineties && after.companion == crate::room_props::Pet::Cat, "{after:?}");
+        t.press(Button::Left);
+        assert_eq!(t.take_switches().map(|s| s.desk_charge), Some(false));
     }
 
     #[test]
@@ -852,11 +1025,16 @@ mod tests {
         assert_eq!(ids(dual_also), vec!["rom_hacks", "romm_shelf", "console_colours_010", "frames_polish_010"]);
 
         let mut dual_tour = UpdateTour::new("0.10.0", &android_dual, Switches::default()).expect("Dual-screen tour");
-        assert!(dual_tour.switches.lower_screen, "built-in dual screen starts on Game info");
-        dual_tour.press(Button::Left);
-        assert_eq!(dual_tour.take_switches().map(|s| s.lower_screen), Some(false));
-        dual_tour.press(Button::Right);
-        assert_eq!(dual_tour.take_switches().map(|s| s.lower_screen), Some(true));
+        let lower = &FEATURES[idx("lower_screen")];
+        let selected = |s: &Switches| names(lower)[value(lower, s)];
+        assert_eq!(selected(&dual_tour.switches), "Game info");
+        for (button, label) in [(Button::Left, "Off"), (Button::Right, "Game info"), (Button::Right, "Achievements")] {
+            dual_tour.press(button);
+            let saved = dual_tour.take_switches().expect("lower screen changed");
+            assert_eq!(selected(&saved), label);
+            let reopened = UpdateTour::new("0.10.0", &android_dual, saved).unwrap();
+            assert_eq!(selected(&reopened.switches), label);
+        }
     }
 }
 

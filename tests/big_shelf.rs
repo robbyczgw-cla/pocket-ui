@@ -299,13 +299,17 @@ fn the_pause_says_what_quit_does_on_each_route_and_names_no_emulator() {
     assert!(child.words.contains("Stop") && child.words.contains("It saves by itself") && !child.words.contains("More"), "{}", child.words);
 }
 
-/// X is the normal game card of the other looks, with everything it has; B comes back to the shelf.
+/// X opens the 5-card game details screen as in the other looks, and Info → About the game holds the full record; B comes back to the shelf.
 #[test]
 fn x_opens_the_normal_game_card() {
     let card = Card::new();
     let w = card.show("big-details").words;
+    for part in ["Gran Turismo 4", "Game details", "Play & options", "Saves", "Info", "Manual & media", "Cozy extras", "Back"] {
+        assert!(w.contains(part), "details {part}: {w}");
+    }
+    let record = card.show("big-details:record").words;
     for part in ["Gran Turismo 4", "Developer", "Publisher", "Genre", "Series", "Played", "Rating", "Status", "Back"] {
-        assert!(w.contains(part), "{part}: {w}");
+        assert!(record.contains(part), "record {part}: {record}");
     }
 }
 

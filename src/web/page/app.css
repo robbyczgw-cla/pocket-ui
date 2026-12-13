@@ -156,7 +156,7 @@ ul.checks { list-style: none; padding: 0; margin: 6px 0; }
 ul.checks li { padding: 4px 0 4px 26px; position: relative; }
 ul.checks li::before { position: absolute; left: 4px; }
 ul.checks li.ok::before { content: "✓"; color: var(--ok); }
-ul.checks li.missing::before { content: "–"; color: var(--alert); }
+ul.checks li.missing::before { content: "-"; color: var(--alert); }
 .code-input { font-family: "Barlow Condensed", sans-serif; font-size: 40px; letter-spacing: .18em; text-align: center; max-width: 280px; }
 
 /* Stats */

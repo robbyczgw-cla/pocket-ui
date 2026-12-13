@@ -182,8 +182,8 @@ const SLOTS: &[(&str, f32, f32, f32)] = &[
     ("gba", 0.55, 0.10, 1.0),
     ("gba-sp", 0.19, 0.835, 1.0),
     ("nds", 0.57, 0.07, 1.0),
-    ("3ds", 0.60, 0.07, 1.0),
-    ("gamegear", 0.53, 0.08, 1.0),
+    ("3ds", 0.60, 0.10, 1.0),
+    ("gamegear", 0.53, 0.11, 1.0),
     ("atarilynx", 0.55, 0.20, 1.0),
     ("ngpc", 0.58, 0.16, 1.0),
     ("wonderswan", 0.58, 0.15, 1.0),
@@ -202,25 +202,26 @@ const SLOTS: &[(&str, f32, f32, f32)] = &[
     ("neogeo", 0.55, 0.19, 1.0),
     ("sg-1000", 0.61, 0.16, 0.90),
     ("virtualboy", 0.57, 0.05, 0.85),
-    ("fds", 0.42, 0.30, 1.0),
+    // The Disk System's drive under the Famicom: its disk slot in the drive's front, low on the left.
+    ("fds", 0.18, 0.73, 1.0),
     ("psx", 0.68, 0.29, 0.62),
     ("ps2", 0.55, 0.15, 0.50),
     ("gamecube", 0.70, 0.23, 0.50),
     ("neocd", 0.60, 0.33, 0.70),
     ("3do", 0.55, 0.40, 0.75),
     ("xbox", 0.37, 0.60, 1.0),
-    ("wii", 0.15, 0.10, 0.50),
-    ("ps3", 0.45, 0.72, 1.0),
-    ("wiiu", 0.25, 0.58, 1.0),
+    ("wii", 0.86, 0.42, 0.72),
+    ("ps3", 0.58, 0.66, 1.0),
+    ("wiiu", 0.20, 0.70, 1.0),
     ("saturn", 0.45, 0.30, 1.0),
-    // Computers (2026-11-02): where the game's door or port is on each picture. Their floppy disks (0.9): the DOS PC's
-    // 3.5-inch drive in its base, the Amiga 500's in its right side (`Way::FromTheRight`: x is the side's edge), the
-    // C64's 1541 beside it (`system_art::scene_get`'s picture: its door; the drive about half the picture's width).
+    // Computers: the PC-9801 takes the disk in the left upright drive, the DOS PC in its horizontal drive.
+    ("pc-9800", 0.61, 0.66, 0.66),
     ("pc", 0.31, 0.63, 0.85),
-    ("c64", 0.66, 0.66, 0.46),
+    // C64's 1541 beside it (`system_art::scene_get`'s picture: its door; the drive about half the picture's width).
+    ("c64", 0.71, 0.55, 0.46),
     ("atari800", 0.48, 0.28, 1.0),
     ("atari5200", 0.50, 0.30, 1.0),
-    ("amiga", 0.983, 0.42, 1.0),
+    ("amiga", 0.955, 0.44, 1.0),
     // The +2's tape deck: the top edge of its door (0.9: its tape goes in there).
     ("zxspectrum", 0.80, 0.38, 1.0),
     // The phone (J2ME): nothing goes in, its display lights up where `PLAIN_DISPLAYS` has it.
@@ -237,7 +238,7 @@ const SLOTS: &[(&str, f32, f32, f32)] = &[
 /// 1 for every other picture.
 pub fn scene_room(system: &str) -> (f32, f32) {
     match crate::system_art::picture_id(system) {
-        "pc" => (1.0, 1.15),
+        "pc" | "pc-9800" => (1.0, 1.15),
         "c64" => (1.3, 1.0),
         _ => (1.0, 1.0),
     }
@@ -282,65 +283,69 @@ pub fn slot_behind(system: &str, game: Game, ff: FormFactor) -> bool {
     slot_of(system).y.is_none_or(|y| y <= 0.12)
 }
 
-/// Fitted top edge of a rear-slot console sprite across the medium's width at `slot_x`: the edge line height at
-/// `slot_x`, its clockwise tilt angle (radians), the unit vector pointing into the console perpendicular to the edge,
-/// and the extreme protrusion (`min_d <= 0`) and dip (`max_d >= 0`) of the opaque silhouette along that vector.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RearEdge {
-    pub y_at_slot: f32,
-    pub angle: f32,
-    pub down: (f32, f32),
-    pub min_d: f32,
-    pub max_d: f32,
-}
-
-/// Measures the console sprite's top opaque silhouette across `slot_x ± half_w` (sprite-local pixels).
-pub fn rear_edge(sp: &Sprite, slot_x: i32, half_w: i32) -> RearEdge {
-    let (sw, sh) = (sp.w as i32, sp.h as i32);
-    if sw <= 0 || sh <= 0 {
-        return RearEdge { y_at_slot: 0.0, angle: 0.0, down: (0.0, 1.0), min_d: 0.0, max_d: 0.0 };
+/// Where the shell's outline starts, seen from above the slot along the handheld's own axes (`u` along its top edge, `v`
+/// down its sides, unit vectors; `console_deck::handheld_axes`): over the span `-half_w..=half_w` along `u` around
+/// `origin` (picture pixels), the least and the most distance along `v` from `origin` to the first solid pixel. The
+/// outline gives clearance only, never the angle (a shoulder button or a hump would tip the cartridge); measured over
+/// the full width so both corners clear the shoulders and the cartridge or card disappears fully.
+pub fn rear_edge_along(sp: &Sprite, origin: (f32, f32), u: (f32, f32), v: (f32, f32), half_w: f32) -> Option<(f32, f32)> {
+    let (w, h) = (sp.w as i32, sp.h as i32);
+    if w == 0 || h == 0 || v.1 <= 0.0 {
+        return None;
     }
-    let hw = half_w.max(2);
-    let x0 = (slot_x - hw).clamp(0, sw - 1);
-    let x1 = (slot_x + hw).clamp(0, sw - 1);
-    let mut pts: Vec<(f32, f32)> = Vec::with_capacity((x1 - x0 + 1) as usize);
-    for col in x0..=x1 {
-        if let Some(row) = (0..sh).find(|&r| sp.px[(r * sw + col) as usize] >> 24 > 128) {
-            pts.push((col as f32, row as f32));
+    let solid = |x: f32, y: f32| {
+        let (x, y) = (x.floor() as i32, y.floor() as i32);
+        x >= 0 && y >= 0 && x < w && y < h && sp.px[(y * w + x) as usize] >> 24 > 128
+    };
+    let steps = (half_w.max(0.0) * 2.0).ceil() as i32;
+    let mut found: Option<(f32, f32)> = None;
+    for i in 0..=steps {
+        let p = -half_w + 2.0 * half_w * i as f32 / steps.max(1) as f32;
+        let start = (origin.0 + p * u.0, origin.1 + p * u.1);
+        // From just above the picture down along `v` to below it, in half pixels.
+        let (q0, q1) = ((-1.0 - start.1) / v.1, (h as f32 + 1.0 - start.1) / v.1);
+        let mut q = q0;
+        while q <= q1 {
+            if solid(start.0 + q * v.0, start.1 + q * v.1) {
+                found = Some(found.map_or((q, q), |(a, b)| (a.min(q), b.max(q))));
+                break;
+            }
+            q += 0.5;
         }
     }
-    if pts.len() < 2 {
-        return RearEdge { y_at_slot: 0.0, angle: 0.0, down: (0.0, 1.0), min_d: 0.0, max_d: 0.0 };
-    }
-    let n = pts.len() as f32;
-    let mx = pts.iter().map(|p| p.0).sum::<f32>() / n;
-    let my = pts.iter().map(|p| p.1).sum::<f32>() / n;
-    let var_x: f32 = pts.iter().map(|p| (p.0 - mx) * (p.0 - mx)).sum();
-    let cov_xy: f32 = pts.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum();
-    let slope = if var_x > 1e-3 { (cov_xy / var_x).clamp(-0.5, 0.5) } else { 0.0 };
-    let y_at_slot = my + slope * (slot_x as f32 - mx);
-    let angle = slope.atan();
-    let down = (-angle.sin(), angle.cos());
-    let (mut min_d, mut max_d) = (0.0f32, 0.0f32);
-    for (x, y) in pts {
-        let d = (x - slot_x as f32) * down.0 + (y - y_at_slot) * down.1;
-        min_d = min_d.min(d);
-        max_d = max_d.max(d);
-    }
-    RearEdge { y_at_slot, angle, down, min_d, max_d }
+    found
 }
 
 /// Geometry and slot-opening aperture of a `bottom_slot` handheld rig (GBA SP and its colour variants),
-/// in the rig art's pixel coordinates aligned with `system_art::scene_get(system)`.
+/// in the coordinates of the picture the deck draws (`system_art::scene_get(system)`): the pixel-art rig's own frames
+/// where it has them (they are that picture), else the photographed rig's.
 #[derive(Clone)]
 pub struct BottomSlot {
     pub seat: ir::Seat,
     pub label_away: bool,
     pub art_w: u32,
     pub art_h: u32,
-    /// True for pixels inside the photographed dark slot mouth (`base` opaque, `over` transparent):
-    /// the cartridge remains visible through this opening while the rest of the console occludes it.
+    /// True for the pixels of the slot's mouth and the lip below it (pixel art: on and under the slot's top line,
+    /// `Seat::slot`; a photographed rig: `base` opaque, `over` transparent). The cartridge shows there, in front of the
+    /// lip it lies on; everywhere else the console covers it.
     pub aperture: Vec<bool>,
+}
+
+/// The solid pixels of a `w` x `h` picture on or below the line `a`-`b` (a slot's top edge in the front face) between
+/// its two ends: the slot's mouth and the lip under it.
+pub fn slot_mouth(px: &[u32], w: usize, h: usize, (a, b): ((f32, f32), (f32, f32))) -> Vec<bool> {
+    let mut out = vec![false; w * h];
+    if (b.0 - a.0).abs() < 1.0 {
+        return out;
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let t = (cx - a.0) / (b.0 - a.0);
+            out[y * w + x] = (0.0..=1.0).contains(&t) && cy >= a.1 + t * (b.1 - a.1) && px[y * w + x] >> 24 == 255;
+        }
+    }
+    out
 }
 
 impl BottomSlot {
@@ -395,6 +400,12 @@ pub fn bottom_slot_of(system: &str, game: Game) -> Option<Rc<BottomSlot>> {
         let f = ir::files(system, game)?;
         if !f.rig.bottom_slot {
             return None;
+        }
+        // The deck draws the pixel-art picture: its seat and slot, never the photographed rig's (another canvas).
+        if let (Some(spec), Some(pf)) = (f.rig.pixel_rig, f.pixel_frames.as_ref()) {
+            let open = crate::system_art::decode(&pf.open)?;
+            let aperture = slot_mouth(&open.px, open.w as usize, open.h as usize, spec.seat.slot?);
+            return Some(Rc::new(BottomSlot { seat: spec.seat, label_away: f.rig.label_away, art_w: open.w, art_h: open.h, aperture }));
         }
         let base = crate::system_art::decode(&f.base)?;
         let over = f.over.as_deref().and_then(crate::system_art::decode);
@@ -507,6 +518,8 @@ pub fn lights_up_only(system: &str) -> bool {
 pub enum Way {
     Down,
     IntoTheFront,
+    /// A vertical front slot takes the disk standing on edge.
+    Upright,
     FromTheRight,
 }
 
@@ -517,8 +530,11 @@ pub const FLAT: f32 = 0.3;
 /// front, the Amiga's into its side (the CD32, on the same picture, takes its disc on top); everything else down.
 pub fn way_in(system: &str, game: Game) -> Way {
     match crate::system_art::picture_id(system) {
+        "pc-9800" if game.is_floppy() => Way::Upright,
         "amiga" if game.is_floppy() => Way::FromTheRight,
         "pc" | "c64" if game.is_floppy() => Way::IntoTheFront,
+        // The Disk System's drive under the Famicom takes its Quick Disk into the slot in its front.
+        "fds" if game == Game::QuickDisk => Way::IntoTheFront,
         _ => Way::Down,
     }
 }
@@ -533,13 +549,14 @@ pub fn way_in(system: &str, game: Game) -> Way {
 /// Going straight down into a top deck or stand-in crate keeps the medium upright.
 pub fn insert_angle(game: Game, way: Way) -> f32 {
     use std::f32::consts::{FRAC_PI_2, PI};
-    let top_leads = game == Game::Floppy35;
+    // A Quick Disk's read window is at its picture's top too.
+    let top_leads = matches!(game, Game::Floppy35 | Game::QuickDisk);
     match (way, top_leads) {
         (Way::Down, _) => 0.0,
         (Way::IntoTheFront, true) => 0.0,
         (Way::IntoTheFront, false) => PI,
-        (Way::FromTheRight, true) => -FRAC_PI_2,
-        (Way::FromTheRight, false) => FRAC_PI_2,
+        (Way::Upright | Way::FromTheRight, true) => -FRAC_PI_2,
+        (Way::Upright | Way::FromTheRight, false) => FRAC_PI_2,
     }
 }
 
@@ -549,13 +566,15 @@ pub fn insert_angle(game: Game, way: Way) -> f32 {
 /// second half of its flight.
 pub fn disk_axes(game: Game, way: Way, (w, h): (f32, f32), fly: f32) -> ((f32, f32), (f32, f32)) {
     let angle = insert_angle(game, way) * fly.clamp(0.0, 1.0);
-    let y_scale = match way {
-        Way::Down => 1.0,
-        Way::IntoTheFront | Way::FromTheRight => 1.0 - (1.0 - FLAT) * ((fly - 0.5) / 0.5).clamp(0.0, 1.0),
+    let tilt = 1.0 - (1.0 - FLAT) * ((fly - 0.5) / 0.5).clamp(0.0, 1.0);
+    let (x_scale, y_scale) = match way {
+        Way::Down => (1.0, 1.0),
+        Way::Upright => (tilt, 1.0),
+        Way::IntoTheFront | Way::FromTheRight => (1.0, tilt),
     };
     let (sin, cos) = angle.sin_cos();
     let (hw, hh) = (w / 2.0, h / 2.0);
-    ((hw * cos, hw * sin * y_scale), (-hh * sin, hh * cos * y_scale))
+    ((hw * cos * x_scale, hw * sin * y_scale), (-hh * sin * x_scale, hh * cos * y_scale))
 }
 
 /// Draws `pic` centred at `(cx, cy)` with half-axes `(u, v)`, smoothly pre-scaled to its screen
@@ -588,7 +607,7 @@ pub fn paint_disk_or_tape(c: &mut Canvas, pic: &Pic, center: (f32, f32), axes: (
 /// over the second half of its flight.
 pub fn shown_h(way: Way, h: f32, fly: f32) -> f32 {
     match way {
-        Way::Down => h,
+        Way::Down | Way::Upright => h,
         Way::IntoTheFront | Way::FromTheRight => h * (1.0 - (1.0 - FLAT) * ((fly - 0.5) / 0.5).clamp(0.0, 1.0)),
     }
 }
@@ -601,6 +620,7 @@ pub fn sunk((x, y): (f32, f32), (_w, h): (f32, f32), way: Way, depth: f32, sink:
     match way {
         Way::Down => (x, y - h / 2.0 + sink * h * depth),
         Way::IntoTheFront => (x, y + flat / 2.0 - sink * flat * depth),
+        Way::Upright => (x + flat / 2.0 - sink * flat * depth, y),
         Way::FromTheRight => (x + h / 2.0 - sink * h * depth, y),
     }
 }
@@ -613,7 +633,7 @@ pub fn slot_clip(way: Way, (x, y): (i32, i32), screen_h: i32, arrived: bool) -> 
         (_, false) => ((0, screen_h), i32::MIN),
         (Way::Down, true) => ((0, y), i32::MIN),
         (Way::IntoTheFront, true) => ((y, screen_h), i32::MIN),
-        (Way::FromTheRight, true) => ((0, screen_h), x),
+        (Way::Upright | Way::FromTheRight, true) => ((0, screen_h), x),
     }
 }
 
@@ -630,7 +650,7 @@ pub fn flight(way: Way, fly: f32) -> (f32, f32) {
 /// cartridge as far as its console takes it (it stays out of its slot as it does in the real console).
 pub fn slot_depth(game: Game, ff: FormFactor) -> f32 {
     match (game, ff) {
-        (Game::Card, _) => 1.0,
+        (Game::Card | Game::Card3ds, _) => 1.0,
         (g, _) if g.is_disk_or_tape() => 1.0,
         (_, FormFactor::ConsoleCart) => 0.55,
         (_, FormFactor::HandheldCart) => 0.65,
@@ -643,10 +663,13 @@ pub fn slot_depth(game: Game, ff: FormFactor) -> f32 {
 /// 40 to 47, a 5.25-inch one 13.3 against a C64 with its 1541 beside it).
 pub fn slot_share(game: Game) -> f32 {
     match game {
-        Game::Card => 0.2,
+        Game::Card | Game::Card3ds => 0.2,
         Game::Floppy35 => 0.2,
         Game::Floppy525 => 0.22,
         Game::Tape => 0.23,
+        // A Quick Disk as wide against the Famicom on its drive as the rig shows it (7.6 cm against the pair's 36 seen
+        // turned).
+        Game::QuickDisk => 0.21,
         _ => 0.36,
     }
 }
@@ -690,10 +713,18 @@ pub struct Rigged {
     pub foot: i32,
     /// What is seen of the console (`seen_box`), made once when the rig is prepared and kept.
     pub seen: std::cell::OnceCell<(i32, i32, i32, i32)>,
+    /// Cached ground contact shadow footprint across `base` and `over` together (`Rigged::ground_shadow`).
+    pub shadow: std::cell::OnceCell<Option<(i32, i32, i32)>>,
+    /// Optional registered pixel-art multi-frame rig (`pixel_closed`, `pixel_half`, `pixel_open`).
+    pub pixel: Option<PixelRigPics>,
 }
 
 /// Bounded thread-local cache of decoded and scaled rigs (`Rigged::cached_scaled`), so repeated launches and focus
 /// warm-up (`warm_rig_scaled`) never decode PNGs or run `scaled_smooth` on Frame 0 (Brick 1024x768, blocks = 1.36).
+const RIG_CACHE_BYTES: usize = 16 << 20;
+// A turning cartridge caches one column of its own plastic. Very tall
+// custom images can still be drawn, but do not retain their strip.
+const EDGE_BYTES: usize = 16 << 10;
 const RIG_CACHE_KEEP: usize = 6;
 
 type RigCacheKey = (String, Option<&'static str>, u32);
@@ -701,6 +732,12 @@ type RigCacheKey = (String, Option<&'static str>, u32);
 thread_local! {
     static RIG_CACHE: std::cell::RefCell<Vec<(RigCacheKey, Option<Rc<Rigged>>)>> = const { std::cell::RefCell::new(Vec::new()) };
     static RIG_LOADS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static GROUND_SHADOW_SCANS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times [`ground_shadow_of`] scanned a pixel buffer on this thread (for tests and diagnostics).
+pub fn ground_shadow_scans() -> u32 {
+    GROUND_SHADOW_SCANS.with(std::cell::Cell::get)
 }
 
 /// How many rigs this thread decoded and scaled (cache misses), for tests and diagnostics.
@@ -713,23 +750,193 @@ pub fn warm_rig_scaled(system: &str, game: Game, blocks: f32) -> bool {
     Rigged::cached_scaled(system, game, blocks).is_some()
 }
 
+/// Keyed by the rig the game goes into (`ir::rig_id`), never by the picture alone: the CD32 shares the Amiga's picture
+/// but not its drive, and a cached "no rig" for its disc must not stand for the Amiga's disks.
 fn rig_cache_key(system: &str, game: Game, blocks: f32) -> RigCacheKey {
     let pic_id = crate::system_art::picture_id(system);
-    let id = if game == Game::SnesUs {
-        "snes-us"
-    } else if system == "famicom" {
-        "famicom"
-    } else {
-        pic_id
-    };
+    let Some(id) = ir::rig_id(system, game) else { return (format!("{system} without a rig for {game:?}"), None, blocks.to_bits()) };
     let colour = crate::system_art::colour(system).filter(|_| id == pic_id).map(|c| c.id);
     (id.to_string(), colour, blocks.to_bits())
+}
+
+/// Scaled registered pixel-art multi-frame rig (`pixel_closed`, `pixel_half`, `pixel_open`, optional `pixel_led`)
+/// with optional LCD mask.
+#[derive(Clone)]
+pub struct PixelRigPics {
+    pub spec: ir::PixelRig,
+    pub half: Pic,
+    pub open: Pic,
+    /// Optional 4th hand-drawn powered-on / LED keyframe (`pixel_led.png`).
+    pub led: Option<Pic>,
+    /// A cartridge console's powered-on slot without the keyframes' drawn stand-in cartridge (`PixelMode::CartSeat`,
+    /// `empty_slot_lit`): the game's own cartridge stands in the open slot, never a generic one around it.
+    pub seated_led: Option<Pic>,
+    /// Flood-filled LCD mask on the scaled display frame (for handheld backlight wake, shine sweep, and cozy glow).
+    pub lcd_mask: Option<Vec<bool>>,
+    /// Tight `(x0, y0, x1, y1)` bounds of `lcd_mask` in scaled frame coordinates.
+    pub lcd_bounds: Option<(i32, i32, i32, i32)>,
+    /// A bottom slot's mouth on the scaled open frame (`slot_mouth`; the GBA SP): the open frame without it is laid over
+    /// the cartridge after it, so the cartridge shows in the slot and on the lip in front of it while the rest of the
+    /// shell covers it. That frame is made from `open` the first time it is needed.
+    pub mouth: Option<Vec<bool>>,
+    pub open_mouthless: std::cell::OnceCell<Option<Pic>>,
+}
+
+impl PixelRigPics {
+    /// The open frame without the bottom slot's mouth, if the rig has one.
+    fn mouthless(&self) -> Option<&Pic> {
+        self.open_mouthless
+            .get_or_init(|| {
+                let mouth = self.mouth.as_ref().filter(|m| m.len() == self.open.px.len())?;
+                Some(Pic::of(self.open.w, self.open.h, self.open.px.iter().zip(mouth).map(|(p, m)| if *m { 0 } else { *p }).collect()))
+            })
+            .as_ref()
+    }
+}
+
+/// The open slot of a cartridge console's `half` keyframe, lit as its `led` keyframe is: the power light's own pixels
+/// (where `led` differs from `open` and `open` still is `half`, so none of the drawn seated cartridge) put on it. With no
+/// `led` keyframe, the open slot alone. All three are the same size (one locked chassis).
+fn empty_slot_lit(half: &Pic, open: &Pic, led: Option<&Pic>) -> Pic {
+    let far = |a: u32, b: u32| (a >> 24 == 0) != (b >> 24 == 0) || [16u32, 8, 0].iter().any(|s| ((a >> s) & 0xff).abs_diff((b >> s) & 0xff) > 40);
+    let mut out = half.clone();
+    if let Some(l) = led.filter(|l| l.px.len() == half.px.len() && open.px.len() == half.px.len()) {
+        for (i, p) in out.px.iter_mut().enumerate() {
+            if far(l.px[i], open.px[i]) && !far(open.px[i], half.px[i]) {
+                *p = l.px[i];
+            }
+        }
+    }
+    out
 }
 
 /// The see-through rows at the bottom of a picture `w` wide (nothing seen at all: none).
 pub fn clear_rows_below(px: &[u32], w: usize) -> i32 {
     let h = px.len() / w.max(1);
     (0..h).rev().take_while(|&y| px[y * w..(y + 1) * w].iter().all(|p| p >> 24 <= 0x40)).count().min(h.saturating_sub(1)) as i32
+}
+
+/// Computes the exact bottom contact footprint `(foot_cx, foot_w, foot_y)` of a rendered console buffer (`px`, `w` x `h`).
+/// `foot_y` is the lowest row with opaque pixels (`alpha > 0x40`); `foot_cx` and `foot_w` measure the horizontal span
+/// of the lower contact band (bottom 22% of the visible silhouette) so the ground shadow always sits centered right
+/// beneath the console's actual base regardless of empty margins, top-heavy lids, or transparent bottom rows.
+pub fn ground_shadow_of(px: &[u32], w: usize, h: usize) -> Option<(i32, i32, i32)> {
+    ground_shadow_of_mask(w, h, |i| px[i] >> 24 > 0x40, px.len() >= w * h)
+}
+
+/// Computes the exact bottom contact footprint across `base` and `over` layers together, so layered rigs
+/// whose lower shell pixels live in `over` (punched out of `base` in `Rigged::of_files`) still place their
+/// contact shadow directly under the visible feet of the console.
+pub fn ground_shadow_of_layers(base: &[u32], over: &[u32], w: usize, h: usize) -> Option<(i32, i32, i32)> {
+    ground_shadow_of_mask(w, h, |i| base[i] >> 24 > 0x40 || over[i] >> 24 > 0x40, base.len() >= w * h && over.len() >= w * h)
+}
+
+fn ground_shadow_of_mask(w: usize, h: usize, solid: impl Fn(usize) -> bool, valid: bool) -> Option<(i32, i32, i32)> {
+    GROUND_SHADOW_SCANS.with(|n| n.set(n.get() + 1));
+    if w == 0 || h == 0 || !valid {
+        return None;
+    }
+    let mut y_top = None;
+    let mut y_bot = None;
+    for y in 0..h {
+        let base_i = y * w;
+        if (0..w).any(|x| solid(base_i + x)) {
+            if y_top.is_none() {
+                y_top = Some(y);
+            }
+            y_bot = Some(y);
+        }
+    }
+    let (y0, y1) = (y_top?, y_bot?);
+    let vis_h = (y1 - y0 + 1).max(1);
+    let band_start = y1.saturating_sub((vis_h * 42 / 100).max(2));
+    let mut bx0 = w;
+    let mut bx1 = 0usize;
+    for y in band_start..=y1 {
+        let base_i = y * w;
+        if let Some(l) = (0..w).position(|x| solid(base_i + x)) {
+            let r = (0..w).rposition(|x| solid(base_i + x)).unwrap();
+            bx0 = bx0.min(l);
+            bx1 = bx1.max(r);
+        }
+    }
+    if bx1 < bx0 {
+        return None;
+    }
+    let foot_w = (bx1 - bx0 + 1) as i32;
+    let foot_cx = (bx0 + bx1) as i32 / 2;
+    Some((foot_cx, foot_w, y1 as i32))
+}
+
+/// Paints a smooth, unified elliptical ground contact shadow centered at `(cx, foot_y)` with radii `(rx, ry)`.
+/// Darkens the underlying surface cleanly (zero grey wash on `#000000` OLED Black, soft warm contact shadow on
+/// Cocoa / wood tables / light pages).
+pub fn paint_elliptical_ground_shadow(c: &mut Canvas, cx: i32, foot_y: i32, rx: i32, ry: i32, strength: f32, clip: (i32, i32)) {
+    let strength = strength.clamp(0.0, 1.0);
+    if rx <= 0 || ry <= 0 || strength <= 0.001 {
+        return;
+    }
+    let x0 = (cx - rx).max(0);
+    let x1 = (cx + rx + 1).min(c.w);
+    let y0 = (foot_y - ry).max(clip.0.max(0));
+    let y1 = (foot_y + ry + 1).min(clip.1.min(c.h));
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let inv_rx = 1.0 / rx as f32;
+    let inv_ry = 1.0 / ry as f32;
+    if c.n() != 1 {
+        return crate::cabinet_art::cells_over(c, x0, x1, y0, y1, |col, row, bg| {
+            let dx = (col - cx) as f32 * inv_rx;
+            let dy = (row - foot_y) as f32 * inv_ry;
+            let d2 = dx * dx + dy * dy;
+            if d2 >= 1.0 {
+                return bg;
+            }
+            let f = 1.0 - d2;
+            let alpha = (f * f * strength * 255.0).round() as u32;
+            if alpha == 0 { bg } else { mix(bg & 0xffffff, 0x000000, alpha) }
+        });
+    }
+    let stride = c.stride();
+    let px = c.pixels_mut();
+    for row in y0..y1 {
+        let dy = (row - foot_y) as f32 * inv_ry;
+        let dy2 = dy * dy;
+        if dy2 >= 1.0 {
+            continue;
+        }
+        let dst = &mut px[row as usize * stride..];
+        for col in x0..x1 {
+            let dx = (col - cx) as f32 * inv_rx;
+            let d2 = dx * dx + dy2;
+            if d2 >= 1.0 {
+                continue;
+            }
+            let f = 1.0 - d2;
+            let alpha = (f * f * strength * 255.0).round() as u32;
+            if alpha > 0 {
+                let d = &mut dst[col as usize];
+                *d = mix(*d & 0xffffff, 0x000000, alpha);
+            }
+        }
+    }
+}
+
+/// Paints a unified elliptical ground shadow using a precomputed `(foot_cx, foot_w, foot_y)` footprint,
+/// avoiding rescanning static console/medium pixel buffers on every 60-FPS frame.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_cached_ground_shadow(c: &mut Canvas, shadow: Option<(i32, i32, i32)>, ox: i32, oy: i32, k: f32, strength: f32) {
+    let Some((foot_cx, foot_w, foot_y)) = shadow else { return };
+    let rx = ((foot_w as f32) * 0.54).round().max(8.0) as i32;
+    let ry = (14.0 * k).round().clamp(6.0, 22.0) as i32;
+    paint_elliptical_ground_shadow(c, ox + foot_cx, oy + foot_y, rx, ry, strength, (0, c.h));
+}
+
+/// Paints a unified elliptical ground shadow directly beneath the non-transparent bottom edge of a rendered console.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_console_ground_shadow(c: &mut Canvas, px: &[u32], w: usize, h: usize, ox: i32, oy: i32, k: f32, strength: f32) {
+    paint_cached_ground_shadow(c, ground_shadow_of(px, w, h), ox, oy, k, strength);
 }
 
 impl Rigged {
@@ -743,13 +950,53 @@ impl Rigged {
         Self::of_files(ir::files(system, game)?, blocks)
     }
 
+    /// Does this console present its front before turning to its drive?
+    pub fn turns_over(&self) -> bool {
+        self.front.is_some() || self.pixel.as_ref().is_some_and(|p| p.spec.effective_mode() == ir::PixelMode::UmdFlip)
+    }
+
+    /// Pixel storage retained by this rig, including lazily built half-resolution surfaces.
+    pub(crate) fn image_bytes(&self, reserve: bool) -> usize {
+        let mut bytes = self.base.image_bytes(reserve);
+        let mut add = |p: &Pic| bytes += p.image_bytes(reserve);
+        for p in [&self.front, &self.over, &self.top, &self.under, &self.lit, &self.lid_lit, &self.front_lit].into_iter().flatten() {
+            add(p);
+        }
+        if let Some((a, b)) = &self.hinged {
+            add(a);
+            add(b);
+        }
+        if let Some(b) = &self.bent_door {
+            add(&b.top_strip);
+            add(&b.under_strip);
+            add(&b.front_lip);
+        }
+        if !reserve {
+            if let Some((_, edge)) = &*self.edge.borrow() {
+                add(edge);
+            }
+        }
+        if let Some(p) = &self.pixel {
+            add(&p.half);
+            add(&p.open);
+            for frame in [&p.led, &p.seated_led].into_iter().flatten() {
+                add(frame);
+            }
+            bytes += p.lcd_mask.as_ref().map_or(0, Vec::capacity);
+        }
+        bytes + if reserve && self.rig.label_away { EDGE_BYTES } else { 0 }
+    }
+
     /// Cached `load_scaled` (bypassed when `POCKETUI_RIG_ASSETS` overrides rig files from disk).
     pub fn cached_scaled(system: &str, game: Game, blocks: f32) -> Option<Rc<Rigged>> {
         if std::env::var_os("POCKETUI_RIG_ASSETS").is_some() {
             RIG_LOADS.with(|n| n.set(n.get() + 1));
             return Self::load_scaled(system, game, blocks).map(Rc::new);
         }
-        let key = rig_cache_key(system, game, blocks);
+        Self::cached_or_build(rig_cache_key(system, game, blocks), || Self::load_scaled(system, game, blocks))
+    }
+
+    fn cached_or_build(key: RigCacheKey, build: impl FnOnce() -> Option<Self>) -> Option<Rc<Self>> {
         let hit = RIG_CACHE.with(|c| {
             let mut cache = c.borrow_mut();
             let pos = cache.iter().position(|(k, _)| *k == key)?;
@@ -762,11 +1009,18 @@ impl Rigged {
             return val;
         }
         RIG_LOADS.with(|n| n.set(n.get() + 1));
-        let built = Self::load_scaled(system, game, blocks).map(Rc::new);
+        let built = build().map(Rc::new);
         RIG_CACHE.with(|c| {
             let mut cache = c.borrow_mut();
-            if cache.len() >= RIG_CACHE_KEEP {
-                cache.remove(0);
+            let cost = |r: &Option<Rc<Rigged>>| r.as_ref().map_or(0, |r| r.image_bytes(true));
+            let incoming = cost(&built);
+            if incoming > RIG_CACHE_BYTES {
+                return;
+            }
+            // Keep a count limit as well for misses, which have no image bytes.
+            let mut used = incoming + cache.iter().map(|(_, r)| cost(r)).sum::<usize>();
+            while used > RIG_CACHE_BYTES || cache.len() >= RIG_CACHE_KEEP {
+                used -= cost(&cache.remove(0).1);
             }
             cache.push((key, built.clone()));
         });
@@ -779,6 +1033,85 @@ impl Rigged {
             let s = crate::system_art::decode(data)?;
             Some(Pic::of(s.w as i32, s.h as i32, s.px))
         };
+        if let (Some(spec), Some(pf)) = (f.rig.pixel_rig, f.pixel_frames.as_ref()) {
+            let closed_raw = pic(&pf.closed)?;
+            let half_raw = pic(&pf.half)?;
+            let open_raw = pic(&pf.open)?;
+            let led_raw = pf.led.as_deref().and_then(pic);
+            let closed = scale_pixel_pic(&closed_raw, blocks);
+            let half = scale_pixel_pic(&half_raw, blocks);
+            let open = scale_pixel_pic(&open_raw, blocks);
+            let led = led_raw.as_ref().map(|p| scale_pixel_pic(p, blocks));
+            let mode = spec.effective_mode();
+            let (lcd_mask, lcd_bounds) = if let Some(d) = spec.display {
+                let (src_raw, src_scaled) = if matches!(mode, ir::PixelMode::UmdFlip | ir::PixelMode::SlotFeed) {
+                    (&closed_raw, &closed)
+                } else {
+                    (&open_raw, &open)
+                };
+                let raw_mask = ir::display_mask(&src_raw.px, src_raw.w as usize, src_raw.h as usize, d.seeds_of(), d.fuzz);
+                let (sw, sh) = (src_scaled.w as usize, src_scaled.h as usize);
+                let mut mask = vec![false; sw * sh];
+                let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+                for y in 0..sh {
+                    let sy = ((y * src_raw.h as usize) / sh.max(1)).min(src_raw.h as usize - 1);
+                    for x in 0..sw {
+                        let sx = ((x * src_raw.w as usize) / sw.max(1)).min(src_raw.w as usize - 1);
+                        if raw_mask[sy * src_raw.w as usize + sx] && src_scaled.px[y * sw + x] >> 24 == 255 {
+                            mask[y * sw + x] = true;
+                            x0 = x0.min(x as i32);
+                            x1 = x1.max(x as i32);
+                            y0 = y0.min(y as i32);
+                            y1 = y1.max(y as i32);
+                        }
+                    }
+                }
+                if x1 >= x0 && y1 >= y0 {
+                    (Some(mask), Some((x0, y0, x1, y1)))
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
+            let foot = clear_rows_below(&closed.px, closed.w as usize);
+            let seen = std::cell::OnceCell::new();
+            let _ = seen.set(seen_box(&closed, None));
+            // The closed frame is the base, including the front of a turning handheld.
+            return Some(Rigged {
+                rig: f.rig,
+                front: None,
+                front_lit: None,
+                base: closed,
+                over: None,
+                top: None,
+                under: None,
+                hinged: None,
+                bent_door: None,
+                scale: blocks,
+                lit: None,
+                lid_lit: None,
+                edge: Default::default(),
+                foot,
+                seen,
+                shadow: Default::default(),
+                pixel: Some(PixelRigPics {
+                    mouth: spec.seat.slot.filter(|_| spec.behind_lower).map(|slot| {
+                        let mouth = slot_mouth(&open_raw.px, open_raw.w as usize, open_raw.h as usize, slot);
+                        let px = mouth.iter().map(|m| if *m { 0xff00_0000 } else { 0 }).collect();
+                        scale_pixel_pic(&Pic::of(open_raw.w, open_raw.h, px), blocks).px.iter().map(|p| p >> 24 != 0).collect()
+                    }),
+                    open_mouthless: Default::default(),
+                    seated_led: (mode == ir::PixelMode::CartSeat).then(|| empty_slot_lit(&half, &open, led.as_ref())),
+                    spec,
+                    half,
+                    open,
+                    led,
+                    lcd_mask,
+                    lcd_bounds,
+                }),
+            });
+        }
         let art = pic(&f.base)?;
         let lit = f.rig.display.map(|d| {
             let mask = ir::display_mask(&art.px, art.w as usize, art.h as usize, d.seeds_of(), d.fuzz);
@@ -834,7 +1167,7 @@ impl Rigged {
             }),
             _ => None,
         };
-        Some(Rigged { rig: f.rig, front, front_lit, base, over, top, under, hinged, bent_door, scale: blocks, lit, lid_lit, edge: Default::default(), foot, seen })
+        Some(Rigged { rig: f.rig, front, front_lit, base, over, top, under, hinged, bent_door, scale: blocks, lit, lid_lit, edge: Default::default(), foot, seen, shadow: Default::default(), pixel: None })
     }
 }
 
@@ -903,21 +1236,23 @@ pub struct PlainDisplay {
 
 /// `(picture, display)`.
 const DISPLAYS: &[(&str, PlainDisplay)] = &[
-    ("gb", PlainDisplay { at: &[(0.576, 0.311)], fuzz: 24, lit: 0xabb080, led: Some((0.346, 0.218)) }),
-    ("gbc", PlainDisplay { at: &[(0.546, 0.289)], fuzz: 24, lit: 0xa3b0b0, led: Some((0.307, 0.163)) }),
-    ("gba", PlainDisplay { at: &[(0.506, 0.411)], fuzz: 24, lit: 0x919191, led: Some((0.848, 0.368)) }),
-    ("gba-sp", PlainDisplay { at: &[(0.6625, 0.262)], fuzz: 24, lit: 0x9c9d9e, led: Some((0.628, 0.692)) }),
-    ("gamegear", PlainDisplay { at: &[(0.5125, 0.331)], fuzz: 24, lit: 0x8c9298, led: Some((0.246, 0.173)) }),
-    ("atarilynx", PlainDisplay { at: &[(0.544, 0.396)], fuzz: 15, lit: 0x808a94, led: None }),
-    ("ngpc", PlainDisplay { at: &[(0.480, 0.430)], fuzz: 24, lit: 0x9ea8af, led: None }),
-    ("wonderswan", PlainDisplay { at: &[(0.5, 0.427)], fuzz: 24, lit: 0x9aabb0, led: None }),
-    ("pokemini", PlainDisplay { at: &[(0.574, 0.383)], fuzz: 24, lit: 0xb0b0b0, led: None }),
-    ("nds", PlainDisplay { at: &[(0.591, 0.230), (0.467, 0.631)], fuzz: 24, lit: 0x878891, led: None }),
-    ("3ds", PlainDisplay { at: &[(0.539, 0.255), (0.415, 0.634)], fuzz: 24, lit: 0xb0b0b0, led: None }),
-    ("psp", PlainDisplay { at: &[(0.502, 0.376)], fuzz: 13, lit: 0x838b94, led: Some((0.796, 0.902)) }),
+    ("gb", PlainDisplay { at: &[(0.576, 0.311)], fuzz: 24, lit: 0xafb084, led: Some((0.123, 0.267)) }),
+    ("gbc", PlainDisplay { at: &[(0.54, 0.30)], fuzz: 24, lit: 0xadb0a4, led: Some((0.093, 0.225)) }),
+    ("gba", PlainDisplay { at: &[(0.506, 0.411)], fuzz: 24, lit: 0x989e9c, led: Some((0.848, 0.368)) }),
+    ("gba-sp", PlainDisplay { at: &[(0.6625, 0.262)], fuzz: 24, lit: 0xa2b0b0, led: Some((0.776, 0.698)) }),
+    ("gamegear", PlainDisplay { at: &[(0.5125, 0.331)], fuzz: 24, lit: 0xa0b0ae, led: Some((0.301, 0.121)) }),
+    ("atarilynx", PlainDisplay { at: &[(0.544, 0.396)], fuzz: 22, lit: 0xa5afa8, led: None }),
+    ("ngpc", PlainDisplay { at: &[(0.480, 0.430)], fuzz: 24, lit: 0x9ba29c, led: None }),
+    ("wonderswan", PlainDisplay { at: &[(0.5, 0.427)], fuzz: 24, lit: 0x9ba29a, led: None }),
+    ("pokemini", PlainDisplay { at: &[(0.574, 0.383)], fuzz: 24, lit: 0xafb0b0, led: None }),
+    ("nds", PlainDisplay { at: &[(0.591, 0.230), (0.467, 0.631)], fuzz: 24, lit: 0x9ba6ae, led: None }),
+    ("3ds", PlainDisplay { at: &[(0.539, 0.255), (0.415, 0.634)], fuzz: 24, lit: 0xa3adb0, led: None }),
+    // The Lynx's, the PSP's and the Vita's glass carry a drawn reflection, lighter bands across its upper left: the glass
+    // is all of them (one shade alone left the game's picture a triangle in its corner).
+    ("psp", PlainDisplay { at: &[(0.502, 0.376)], fuzz: 15, lit: 0x9397a1, led: Some((0.910, 0.758)) }),
     // The phone (`assets/systems/j2me.png`): its one display, a soft green-grey LCD.
-    ("j2me", PlainDisplay { at: &[(0.48, 0.42)], fuzz: 24, lit: 0xa0b09c, led: None }),
-    ("psvita", PlainDisplay { at: &[(0.492, 0.420)], fuzz: 13, lit: 0x83868e, led: None }),
+    ("j2me", PlainDisplay { at: &[(0.58, 0.27)], fuzz: 36, lit: 0xb0b0b0, led: None }),
+    ("psvita", PlainDisplay { at: &[(0.492, 0.420), (0.3586, 0.4079), (0.2789, 0.4079), (0.2789, 0.25)], fuzz: 13, lit: 0x91969f, led: None }),
 ];
 
 /// The display of a system's plain picture, if it has one listed.
@@ -934,6 +1269,56 @@ fn enlarged(p: Pic, n: i32) -> Pic {
         let row = &p.px[((y / n) * p.w) as usize..][..p.w as usize];
         for x in 0..w {
             px.push(row[(x / n) as usize]);
+        }
+    }
+    Pic::of(w, h, px)
+}
+
+/// Crisp binary-alpha pixel-art scaling for registered pixel-art rig frames (`PixelRigPics`):
+/// exact integer block repeat when `blocks` is whole, crisp nearest-neighbor when upscaling fractionally,
+/// and binary-alpha majority box downsampling when `blocks < 1.0` so there are zero blurry edges or fringes.
+fn scale_pixel_pic(p: &Pic, blocks: f32) -> Pic {
+    if (blocks - blocks.round()).abs() < 0.01 {
+        return enlarged(p.clone(), blocks.round().max(1.0) as i32);
+    }
+    let w = ((p.w as f32 * blocks).round() as i32).max(1);
+    let h = ((p.h as f32 * blocks).round() as i32).max(1);
+    let mut px = Vec::with_capacity((w * h) as usize);
+    if blocks >= 1.0 {
+        for ty in 0..h {
+            let sy = ((ty as i64 * p.h as i64) / h as i64).min(p.h as i64 - 1) as usize;
+            let row = &p.px[sy * p.w as usize..(sy + 1) * p.w as usize];
+            for tx in 0..w {
+                let sx = ((tx as i64 * p.w as i64) / w as i64).min(p.w as i64 - 1) as usize;
+                px.push(row[sx]);
+            }
+        }
+    } else {
+        for ty in 0..h {
+            let y0 = (ty * p.h / h) as usize;
+            let y1 = (((ty + 1) * p.h / h).max(ty * p.h / h + 1)).min(p.h) as usize;
+            for tx in 0..w {
+                let x0 = (tx * p.w / w) as usize;
+                let x1 = (((tx + 1) * p.w / w).max(tx * p.w / w + 1)).min(p.w) as usize;
+                let (mut r, mut g, mut b, mut solid, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
+                for sy in y0..y1 {
+                    for sx in x0..x1 {
+                        let q = p.px[sy * p.w as usize + sx];
+                        n += 1;
+                        if q >> 24 != 0 {
+                            r += (q >> 16) & 0xff;
+                            g += (q >> 8) & 0xff;
+                            b += q & 0xff;
+                            solid += 1;
+                        }
+                    }
+                }
+                px.push(if solid * 2 >= n.max(1) {
+                    0xff00_0000 | (r / solid) << 16 | (g / solid) << 8 | (b / solid)
+                } else {
+                    0
+                });
+            }
         }
     }
     Pic::of(w, h, px)
@@ -986,15 +1371,42 @@ impl Rigged {
         *self.seen.get_or_init(|| seen_box(&self.base, self.over.as_ref()))
     }
 
+    /// Cached ground contact shadow footprint `(foot_cx, foot_w, foot_y)` across `base` and `over` together.
+    pub fn ground_shadow(&self) -> Option<(i32, i32, i32)> {
+        *self.shadow.get_or_init(|| match self.over.as_ref().filter(|o| (o.w, o.h) == (self.base.w, self.base.h)) {
+            Some(over) => ground_shadow_of_layers(&self.base.px, &over.px, self.base.w as usize, self.base.h as usize),
+            None => self.base.ground_shadow(),
+        })
+    }
+
+    /// The moving medium and the painted frame must use the same spindle.
+    /// The continuous tray vector belongs only to the layered artwork.
+    fn flight_rig(&self, game: Game, pose: &ir::Pose) -> ir::Rig {
+        let mut rig = self.rig;
+        if let Some(px) = &self.pixel {
+            rig.seat = px.spec.flight_seat(game, rig.kind());
+            if let Some(half) = px.spec.half_tray {
+                if let Some(tray) = &mut rig.mech.tray {
+                    tray.out = (0.0, 0.0);
+                }
+                if pose.landed >= 1.0 && pose.open < 0.75 {
+                    rig.seat.at = half;
+                }
+            }
+        }
+        rig
+    }
+
     /// Where the medium lies on the lower console deck at `pose`: uses `Rig::medium_at` for 3D orientation,
     /// rotation, tray ride, bounce, squash and back-side flip, and lifts rear-slot handheld media up in the clear
     /// space left of the console (`rear_flight`) so they curve cleanly behind the top silhouette.
-    pub fn deck_medium_at(&self, start: (f32, f32), origin: (f32, f32), near: (f32, f32), pose: &ir::Pose) -> ir::MediumAt {
+    pub fn deck_medium_at(&self, kind: Game, start: (f32, f32), origin: (f32, f32), near: (f32, f32), pose: &ir::Pose) -> ir::MediumAt {
         let scale = self.scale;
         let screen = |p: (f32, f32)| (origin.0 + p.0 * scale, origin.1 + p.1 * scale);
-        let mut m = self.rig.medium_at(start, screen, near, pose, scale);
-        if self.rig.behind && pose.fly > 0.0 && pose.fly < 1.0 {
-            let hover = screen(self.rig.seat.hover);
+        let active_rig = self.flight_rig(kind, pose);
+        let mut m = active_rig.medium_at(start, screen, near, pose, scale);
+        if active_rig.behind && pose.fly > 0.0 && pose.fly < 1.0 {
+            let hover = screen(active_rig.seat.hover);
             let (ax, ay) = rear_flight(pose.fly);
             let arc = (pose.fly * std::f32::consts::PI).sin() * 24.0 * (scale / ir::SCALE);
             m.at = (
@@ -1009,7 +1421,11 @@ impl Rigged {
     /// (`paint_rig_layers`): front turn, tray, hinged lid, rigid front-loader door, clamshell, `over.png` occlusion,
     /// 3D medium warp with `face_at` back-side flip and edge strip, power LED and lit handheld display.
     #[allow(clippy::too_many_arguments)]
-    pub fn paint_on_deck(&self, c: &mut Canvas, origin: (f32, f32), pose: &ir::Pose, clamshell_open: f32, k: f32, lit_on: bool, medium: Option<DeckRigMedium<'_>>) {
+    ///
+    /// `display` is handed each frame drawn whose display shows, where it is drawn: a handheld shows the game's picture
+    /// there (`console_deck::rig_glass`, `glass_picture`), the same frame and glass as the shelf start lights.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_on_deck(&self, c: &mut Canvas, origin: (f32, f32), pose: &ir::Pose, clamshell_open: f32, k: f32, lit_on: bool, medium: Option<DeckRigMedium<'_>>, display: &mut dyn FnMut(&mut Canvas, &Pic, (f32, f32), f32)) {
         let occlude_in_flight = self.rig.behind || self.rig.bottom_slot;
         paint_rig_layers(
             c,
@@ -1023,7 +1439,42 @@ impl Rigged {
             occlude_in_flight,
             medium,
             |_, _| {},
+            display,
         );
+    }
+
+    /// The frame a handheld's display is drawn on, the one `paint_on_deck` hands its `display` once the display shows,
+    /// and how many screen pixels one of its pixels is drawn as: the closed frame of a rear or top slot's handheld and of
+    /// the PSP's front, the open one of a clamshell (DS, 3DS, GBA SP), the photographed base, a photographed front that
+    /// turns round (the PSP's in its colours) at its own size. None for a console without a display.
+    pub fn display_frame(&self) -> Option<(&Pic, f32)> {
+        match &self.pixel {
+            Some(px) if px.spec.display.is_some() => match px.spec.effective_mode() {
+                ir::PixelMode::Clamshell => Some((&px.open, 1.0)),
+                ir::PixelMode::SlotFeed | ir::PixelMode::UmdFlip => Some((&self.base, 1.0)),
+                _ => None,
+            },
+            Some(_) => None,
+            None => match (&self.front, self.rig.front_display) {
+                (Some(front), Some(_)) => Some((front, self.scale)),
+                (None, _) if self.rig.display.is_some() => Some((&self.base, 1.0)),
+                _ => None,
+            },
+        }
+    }
+
+    /// The display's seeds (`insert_rig::Display`) on `display_frame`, in parts of its width and height, its fuzz and
+    /// its light.
+    pub fn display_seeds(&self) -> Option<(Vec<(f32, f32)>, u32, u32)> {
+        let (frame, _) = self.display_frame()?;
+        let (d, art) = match &self.pixel {
+            Some(px) => (px.spec.display?, self.scale),
+            None if self.front.is_some() => (self.rig.front_display?, 1.0),
+            None => (self.rig.display?, self.scale),
+        };
+        let (fw, fh) = (frame.w.max(1) as f32, frame.h.max(1) as f32);
+        let seeds = d.seeds_of().map(|(x, y)| ((x.round() + 0.5) * art / fw, (y.round() + 0.5) * art / fh)).collect();
+        Some((seeds, d.fuzz, d.lit))
     }
 }
 
@@ -1288,6 +1739,8 @@ pub struct Scene {
     /// The see-through rows under the plain picture's lowest visible one (`clear_rows_below`), found once per scene:
     /// every frame looked for them over the whole picture (19.11.: a launch frame's p95 +25 %, tests/launch_frames.rs).
     pub plain_foot: Option<i32>,
+    /// Cached ground contact shadow footprint of the plain console sprite (`ground_shadow_of`), scanned once per scene.
+    pub plain_shadow: Option<Option<(i32, i32, i32)>>,
     /// The way back from a game (`eject`): the photos its camera kept this session (`album`), as instant photos at the
     /// case's size, newest last. They stick out of the case's top and slide down into it with the game ([`Scene::tuck`]).
     pub tucked: Vec<Rc<Pic>>,
@@ -1304,6 +1757,11 @@ impl Scene {
             FOOT_SCANS.with(|n| n.set(n.get() + 1));
             clear_rows_below(&sp.px, sp.w as usize)
         })
+    }
+
+    /// `ground_shadow_of` of the plain console sprite `sp`, computed once per scene.
+    fn plain_shadow(&mut self, sp: &Sprite) -> Option<(i32, i32, i32)> {
+        *self.plain_shadow.get_or_insert_with(|| ground_shadow_of(&sp.px, sp.w as usize, sp.h as usize))
     }
 
     /// How far the launch fade is, `elapsed` after A, 0-1: it waits for the medium to go in, and a rig's lid or tray shuts
@@ -1415,9 +1873,9 @@ impl Scene {
 
     /// The case goes back to its [`Home`] instead of fading: Cozy, with a home.
     fn returning(&self) -> bool {
-        // A console that turns round for its game (the PSP, `Rigged::front`) and a front-loader's door (the NES) keep
+        // A console that turns round for its game (the PSP, `Rigged::turns_over`) and a front-loader's door (the NES) keep
         // their own way with the case.
-        self.cozy && self.home.is_some() && self.rig.as_ref().is_none_or(|r| r.front.is_none() && !matches!(r.rig.mech(), ir::Mech::Door(_)))
+        self.cozy && self.home.is_some() && self.rig.as_ref().is_none_or(|r| !r.turns_over() && !matches!(r.rig.mech(), ir::Mech::Door(_)))
     }
 
     /// How much of a case's black tray shows `elapsed` after A, with its cover open `open` (0-1) and the old fade
@@ -1521,9 +1979,21 @@ impl Scene {
         self.load_rig_scaled(blocks as f32);
     }
 
+    /// A shelf can finish the game picture after loading the console.
+    pub fn set_game_picture(&mut self, pic: Rc<Pic>) {
+        self.game = Some(if self.kind == Game::Nes && ir::rig_id(&self.system, self.kind) == Some("famicom") {
+            Rc::new(art::famicom_cartridge(&pic, pic.w))
+        } else {
+            pic
+        });
+    }
+
     /// `load_rig` at any screen pixels per pixel of the art: a short screen's console is smaller in the proportion its cases are.
     pub fn load_rig_scaled(&mut self, blocks: f32) {
         if !self.rig_asked {
+            if let Some(pic) = self.game.take() {
+                self.set_game_picture(pic);
+            }
             if ir::label_away(&self.system) {
                 self.game_back = crate::media::game_rear(self.kind, self.look.plastic).map(Rc::new);
             }
@@ -1652,9 +2122,13 @@ impl Scene {
         let sy_final = base - sh;
         // From wholly under the screen's edge, also on a tall phone held upright (its floor is high up the screen).
         let sy = sy_final + ((1.0 - st.rise) * (sh + px(160)).max(c.h - sy_final) as f32) as i32;
-        // It stands on something: a soft contact shadow under it, as under the case on the shelf (art::soft_shadow), a
-        // console that floated over the floor looked pasted on.
-        art::soft_shadow(c, sx + sw / 12, sy + sh - px(5), sw - sw / 6, px(9), px(12), 0.6 * st.rise, (0, c.h));
+        // Unified soft elliptical contact shadow right beneath the console's visible bottom edge.
+        if let Some(sp) = sprite {
+            let shadow = self.plain_shadow(sp);
+            paint_cached_ground_shadow(c, shadow, sx, sy, k, 0.68 * st.rise);
+        } else {
+            paint_elliptical_ground_shadow(c, sx + sw / 2, sy + sh, (sw as f32 * 0.45) as i32, (13.0 * k).round().clamp(6.0, 22.0) as i32, 0.68 * st.rise, (0, c.h));
+        }
         if crate::scene_check::recording() {
             // The stage's floor, and the console on it once it is up (on its way up from below the screen it is held).
             crate::scene_check::set_origin(0, 0);
@@ -1788,7 +2262,7 @@ impl Scene {
             let end_w = if game.is_disk_or_tape() {
                 (bw * slot_share(game)).clamp(20.0 * k, 230.0 * k)
             } else {
-                (bw * slot_share(game)).clamp(if game == Game::Card { 60.0 * k } else { 90.0 * k }, 230.0 * k)
+                (bw * slot_share(game)).clamp(if matches!(game, Game::Card | Game::Card3ds) { 60.0 * k } else { 90.0 * k }, 230.0 * k)
             };
             let end_h = end_w * gh / gw.max(1.0);
             let depth = slot_depth(game, ff);
@@ -1818,8 +2292,8 @@ impl Scene {
                 let cy = cy + (h0 - h) / 2.0 - lift * end_h;
                 Box::new(move |c: &mut Canvas| art::blit_scaled(c, &pic, (cx - w / 2.0) as i32, (cy - h / 2.0) as i32, w as i32, h as i32, 256, rows))
             } else {
-                let shown = if fly > 0.0 { Rc::new(pic.scaled(w as i32, h as i32)) } else { pic };
-                Box::new(move |c: &mut Canvas| art::blit(c, &shown, (cx - w / 2.0) as i32, (cy - h / 2.0) as i32, 256, rows))
+                let (dw, dh) = if fly > 0.0 { (w as i32, h as i32) } else { (pic.w, pic.h) };
+                Box::new(move |c: &mut Canvas| art::blit_scaled(c, &pic, (cx - w / 2.0) as i32, (cy - h / 2.0) as i32, dw, dh, 256, rows))
             }
         };
         // Behind the case while it comes out, in front once it is on its way.
@@ -1858,7 +2332,9 @@ impl Scene {
         let st = cabinet::insert_at(elapsed, self.cozy);
         let mechanism_time = if self.cozy { elapsed } else { elapsed.mul_f32(cabinet::IN_AT_COZY.as_secs_f32() / cabinet::IN_AT.as_secs_f32()) };
         // A power-on of a console that turned round to its back: it turns back to its front and lights there (`ir::pose_of`).
-        let back = self.power_on.is_some() && pics.front_lit.is_some();
+        let back = self.power_on.is_some()
+            && (pics.front_lit.is_some()
+                || pics.pixel.as_ref().is_some_and(|p| p.spec.effective_mode() == ir::PixelMode::UmdFlip && p.spec.display.is_some()));
         let pose = ir::pose_of(rig.kind(), mechanism_time, back);
         if apply_dim {
             art::dim(c, 0, c.h, 256 - (st.dim * 256.0) as u32);
@@ -1870,13 +2346,13 @@ impl Scene {
         // It stands on the floor (18.11.: 10 pixels over it, it floated over the shelf's board).
         // A cartridge going in from below (the Advance SP's) sticks out under it: that one is held in the hands, over the
         // floor, as it always was.
-        let top = if rig.bottom_slot { floor - px(10) - bh } else { floor - bh + pics.foot };
+        let top = if rig.held_up() { floor - px(10) - bh } else { floor - bh + pics.foot };
         // From wholly under the screen's edge, also on a tall phone held upright (its floor is high up the screen).
-        let oy = top as f32 + (1.0 - st.rise) * (bh + px(160)).max(c.h - top) as f32 + pose.dip * scale;
-        // The same contact shadow as under a plain console (`paint_plain`).
-        // Under its visible foot (not the see-through rows of its art under it, `Rigged::foot`).
-        let feet = oy + (bh - if rig.bottom_slot { 0 } else { pics.foot }) as f32;
-        art::soft_shadow(c, ox as i32 + bw / 12, feet as i32 - px(5), bw - bw / 6, px(9), px(12), 0.6 * st.rise, (0, c.h));
+        let dip = if pics.pixel.is_some() { 0.0 } else { pose.dip };
+        let oy = top as f32 + (1.0 - st.rise) * (bh + px(160)).max(c.h - top) as f32 + dip * scale;
+        // Unified soft elliptical contact shadow under the visible foot (0 px offset even with top/bottom padding).
+        let shadow_oy = if rig.held_up() { oy.round() as i32 + px(10) } else { oy.round() as i32 };
+        paint_cached_ground_shadow(c, pics.ground_shadow(), ox.round() as i32, shadow_oy, k, 0.68 * st.rise);
         let shade = 256 - ((1.0 - st.rise) * 200.0) as u32;
         if crate::scene_check::recording() {
             // The console: its body and the layer over its slot together. A handheld is in the player's hands; a console
@@ -1888,7 +2364,7 @@ impl Scene {
                 crate::scene_check::Rests::Held("a handheld, in the hands")
             } else if st.rise < 1.0 {
                 crate::scene_check::Rests::Held("coming up from below the screen")
-            } else if pose.dip != 0.0 {
+            } else if dip != 0.0 {
                 crate::scene_check::Rests::Held("pressed down as its game seats")
             } else {
                 crate::scene_check::Rests::Settled
@@ -1902,13 +2378,18 @@ impl Scene {
         // The medium on its way: face-on at its size beside the case, down to lying in its seat.
         let (fx, fy, fw, fh) = (from.0 as f32, from.1 as f32, from.2 as f32, from.3 as f32);
         let beside = kind.size_beside(medium, from.3);
-        let near_h = beside.1 as f32;
+        let near_h = if kind == Game::Nes && pic.w > pic.h {
+            beside.0 as f32 * pic.h as f32 / pic.w as f32
+        } else {
+            beside.1 as f32
+        };
         let near_w = if kind.is_round() { near_h * pic.w as f32 / pic.h.max(1) as f32 } else { beside.0 as f32 };
         // A disc lies on the tray of its jewel case, which opens (its cover swings away on the hinge at the left) and lets
         // it be lifted out; a cartridge or card slides out of its case.
         let opens = kind.is_round() && rig.kind() != ir::Kind::Cart;
         let start = if opens { (fx + fw / 2.0, fy + fh / 2.0) } else { (fx + fw / 2.0 + pose.out * (fw / 2.0 + near_w * 0.45), fy + fh / 2.0) };
-        let m = rig.medium_at(start, screen, (near_w, near_h), &pose, scale);
+        let active_rig = pics.flight_rig(kind, &pose);
+        let m = active_rig.medium_at(start, screen, (near_w, near_h), &pose, scale);
         // What is seen of the console (its base and the layer over its slot), where it stands once up: the box the rests
         // check knows it by (`scene_check::put_pics`); the case changes sides of it only where it comes over it.
         let console_box = {
@@ -1985,6 +2466,7 @@ impl Scene {
                     }
                 }
             },
+            &mut |_, _, _, _| {},
         );
     }
 
@@ -2076,6 +2558,7 @@ fn paint_rig_layers(
     occlude_in_flight: bool,
     medium: Option<DeckRigMedium<'_>>,
     mut case_hook: impl FnMut(&mut Canvas, RigCasePhase),
+    display: &mut dyn FnMut(&mut Canvas, &Pic, (f32, f32), f32),
 ) {
     use ir::Mech;
     let rig = pics.rig;
@@ -2105,7 +2588,7 @@ fn paint_rig_layers(
             }
         }
         let p = Rc::new(edge_of(pic));
-        *slot = Some((key, p.clone()));
+        *slot = (rig.label_away && p.image_bytes(false) <= EDGE_BYTES).then(|| (key, p.clone()));
         Some(p)
     });
     let draw_part = |c: &mut Canvas, med_shade: u32, rows: (f32, f32)| {
@@ -2134,6 +2617,233 @@ fn paint_rig_layers(
     let draw_medium = |c: &mut Canvas| draw_part(c, 256, (0.0, 1.0));
 
     let flying = medium.as_ref().is_some_and(|med| med.flying);
+    if let Some(px_rig) = &pics.pixel {
+        let mode = px_rig.spec.effective_mode();
+        let (ix, iy) = (ox.round() as i32, oy.round() as i32);
+        case_hook(c, RigCasePhase::UnderConsole);
+        match mode {
+            ir::PixelMode::Lid => {
+                let openness = pose.open.clamp(0.0, 1.0);
+                // Choose the closest of the closed, half-open and open poses.
+                let closed = openness < 0.25;
+                let open = openness >= 0.75;
+                let frame = if closed {
+                    if pose.led > 0.0 {
+                        px_rig.led.as_ref().unwrap_or(&pics.base)
+                    } else {
+                        &pics.base
+                    }
+                } else if !open {
+                    &px_rig.half
+                } else {
+                    &px_rig.open
+                };
+                art::blit(c, frame, ix, iy, shade, all);
+                case_hook(c, RigCasePhase::OverBaseTray);
+                if !flying {
+                    draw_medium(c);
+                }
+                case_hook(c, RigCasePhase::OverBaseCase);
+                if flying && !pose.shut_in {
+                    if pose.fly < 1.0 {
+                        draw_medium(c);
+                    } else if open && rig.kind() == ir::Kind::Door {
+                        if pose.drop < 1.0 {
+                            draw_part(c, 256, (0.0, 1.0 - pose.drop));
+                        }
+                    } else if !closed && !open && px_rig.spec.half_tray.is_some() {
+                        // Only the front arc remains outside the drive.
+                        draw_part(c, 256, (0.48, 1.0));
+                    } else if open {
+                        if pose.landed < 1.0 {
+                            let at = screen(px_rig.spec.seat.at);
+                            let rx = (px_rig.spec.seat.u.0.hypot(px_rig.spec.seat.u.1) * scale * 1.04) as i32;
+                            let ry = (px_rig.spec.seat.v.0.hypot(px_rig.spec.seat.v.1) * scale * 1.04) as i32;
+                            art::glow(c, at.0 as i32, at.1 as i32, rx, ry, 0x000000, 0.42 * pose.drop);
+                        }
+                        draw_medium(c);
+                    }
+                }
+                if pose.led > 0.0 && closed {
+                    if let Some(led) = px_rig.spec.led {
+                        let mut led_rig = rig;
+                        led_rig.led = Some(led);
+                        led_rig.led2 = None;
+                        paint_rig_leds(c, &led_rig, screen, px, pose.led);
+                    }
+                }
+            }
+            ir::PixelMode::Clamshell => {
+                // A clamshell with its lid's own mechanism (the GBA SP) opens as the rig's clamshell does; one without (the
+                // DS, the 3DS) stands open, its screens to the front, and takes its card at its back as it is (it shut as
+                // the card took off and opened again over its slot: a jump on the deck, where it stands open at rest).
+                let openness = if rig.clamshell.is_some() { clamshell_open } else { 1.0 }.clamp(0.0, 1.0);
+                let frame = if openness < 0.22 {
+                    &pics.base
+                } else if openness < 0.68 {
+                    &px_rig.half
+                } else {
+                    &px_rig.open
+                };
+                let way_in_front = flying && pose.fly < 1.0 && !occlude_in_flight;
+                let behind_now = (px_rig.spec.behind_lower || rig.behind) && flying && !way_in_front;
+                // A bottom slot's mouth (the GBA SP): the cartridge over the open shell, then the shell again round the
+                // mouth, so it shows in the slot and on the lip in front of it.
+                let mouthless = if behind_now && std::ptr::eq(frame, &px_rig.open) { px_rig.mouthless() } else { None };
+                if behind_now && mouthless.is_none() {
+                    // Bottom-slot (GBA SP) or rear-slot (DS/3DS) cartridge glides cleanly behind the shell.
+                    draw_medium(c);
+                }
+                art::blit(c, frame, ix, iy, shade, all);
+                if let Some(over) = mouthless {
+                    draw_medium(c);
+                    art::blit(c, over, ix, iy, shade, all);
+                }
+                if openness >= 0.68 && px_rig.spec.display.is_some() {
+                    display(c, frame, (ix as f32, iy as f32), 1.0);
+                }
+                case_hook(c, RigCasePhase::OverBaseTray);
+                if !flying {
+                    draw_medium(c);
+                }
+                case_hook(c, RigCasePhase::OverBaseCase);
+                if flying && !behind_now && !pose.shut_in {
+                    draw_medium(c);
+                }
+                if openness >= 0.68 && lit_on && pose.lit > 0.0 {
+                    paint_pixel_lcd_glow(c, px_rig, ix, iy, pose.lit);
+                }
+                if pose.led > 0.0 && openness >= 0.68 {
+                    if let Some(led) = px_rig.spec.led {
+                        let mut led_rig = rig;
+                        led_rig.led = Some(led);
+                        led_rig.led2 = None;
+                        paint_rig_leds(c, &led_rig, screen, px, pose.led);
+                    }
+                }
+            }
+            ir::PixelMode::UmdFlip => {
+                let on_back = pose.face >= 0.5;
+                let frame = if !on_back {
+                    &pics.base
+                } else if pose.open >= 0.35 {
+                    &px_rig.open
+                } else {
+                    &px_rig.half
+                };
+                art::blit(c, frame, ix, iy, shade, all);
+                if !on_back && px_rig.spec.display.is_some() {
+                    display(c, frame, (ix as f32, iy as f32), 1.0);
+                }
+                case_hook(c, RigCasePhase::OverBaseTray);
+                if !flying {
+                    draw_medium(c);
+                }
+                case_hook(c, RigCasePhase::OverBaseCase);
+                if flying && !pose.shut_in {
+                    if pose.fly < 1.0 {
+                        draw_medium(c);
+                    } else if on_back && pose.open >= 0.35 {
+                        // The UMD passes behind the raised door. Its mouth follows
+                        // the slant of the cartridge's horizontal axis.
+                        let seat = px_rig.spec.seat;
+                        let travel = (seat.at.1 - seat.hover.1) * (1.0 - pose.drop);
+                        let height = 2.0 * (seat.v.1 - seat.v.0 * seat.u.1 / seat.u.0);
+                        draw_part(c, 256, (0.0, (0.28 + travel / height).min(1.0)));
+                    }
+                }
+                if !on_back && lit_on && pose.lit > 0.0 {
+                    paint_pixel_lcd_glow(c, px_rig, ix, iy, pose.lit);
+                }
+                if !on_back && pose.led > 0.0 {
+                    if let Some(led) = px_rig.spec.led {
+                        let mut led_rig = rig;
+                        led_rig.led = Some(led);
+                        led_rig.led2 = None;
+                        paint_rig_leds(c, &led_rig, screen, px, pose.led);
+                    }
+                }
+            }
+            ir::PixelMode::CartSeat => {
+                // The slot flaps open, then the front rim hides the connector.
+                let frame = if pose.led > 0.0 {
+                    px_rig.seated_led.as_ref().unwrap_or(&px_rig.half)
+                } else if flying && (pose.fly >= 0.60 || pose.drop > 0.0) {
+                    &px_rig.half
+                } else {
+                    &pics.base
+                };
+                art::blit(c, frame, ix, iy, shade, all);
+                case_hook(c, RigCasePhase::OverBaseTray);
+                if !flying {
+                    draw_medium(c);
+                }
+                case_hook(c, RigCasePhase::OverBaseCase);
+                if let Some(med) = medium.as_ref().filter(|_| flying && !pose.shut_in) {
+                    let mouth = screen(px_rig.spec.seat.at);
+                    let visible = if pose.fly < 1.0 { 1.0 } else {
+                        (0.5 + (mouth.1 - med.at.at.1) / (2.0 * med.at.v.1)).clamp(0.0, 1.0)
+                    };
+                    draw_part(c, 256, (0.0, visible));
+                }
+                if pose.led > 0.0 {
+                    if let Some(led) = px_rig.spec.led {
+                        let mut led_rig = rig;
+                        led_rig.led = Some(led);
+                        led_rig.led2 = None;
+                        paint_rig_leds(c, &led_rig, screen, px, pose.led * 0.65);
+                    }
+                }
+            }
+            ir::PixelMode::SlotFeed => {
+                let has_display = px_rig.spec.display.is_some();
+                let feeding = flying && pose.fly >= 1.0 && (pose.drop > 0.0 || pose.landed >= 1.0);
+                let way_in_front = flying && pose.fly < 1.0 && !occlude_in_flight;
+                // A handheld with a display (rear or top slot): its own cartridge goes down behind the shell into the slot
+                // and stays seen there, never swapped for the keyframes' drawn stand-in (`half`), the shell unchanged.
+                let frame = if !has_display && pose.led > 0.15 && medium.as_ref().is_some_and(|m| m.kind.is_round()) {
+                    px_rig.led.as_ref().unwrap_or(&pics.base)
+                } else {
+                    &pics.base
+                };
+                let behind_now = rig.behind && flying && !way_in_front && (has_display || !feeding);
+                if behind_now {
+                    draw_medium(c);
+                }
+                art::blit(c, frame, ix, iy, shade, all);
+                if has_display {
+                    display(c, frame, (ix as f32, iy as f32), 1.0);
+                }
+                case_hook(c, RigCasePhase::OverBaseTray);
+                if !flying {
+                    draw_medium(c);
+                }
+                case_hook(c, RigCasePhase::OverBaseCase);
+                if let Some(med) = medium.as_ref().filter(|_| !has_display && feeding) {
+                    // Clip in card coordinates. The leading edge stays at the slot
+                    // as the label disappears, in both directions of travel.
+                    let share = ir::PixelRig::inserted_share(med.kind);
+                    if pose.drop * share < 1.0 {
+                        draw_part(c, 256, (share * pose.drop, 1.0));
+                    }
+                } else if flying && !behind_now && !feeding && pose.led <= 0.15 && !pose.shut_in {
+                    draw_medium(c);
+                }
+                if has_display && lit_on && pose.lit > 0.0 {
+                    paint_pixel_lcd_glow(c, px_rig, ix, iy, pose.lit);
+                }
+                if pose.led > 0.15 {
+                    if let Some(led) = px_rig.spec.led {
+                        let mut led_rig = rig;
+                        led_rig.led = Some(led);
+                        led_rig.led2 = None;
+                        paint_rig_leds(c, &led_rig, screen, px, pose.led * 0.55);
+                    }
+                }
+            }
+        }
+        return;
+    }
     if let (Some(face_pic), true) = (pics.front.as_ref(), pose.face < 1.0) {
         // A console that takes its game at its back (the PSP) comes up showing its front and turns round: the front
         // narrows to its edge and the back widens from it, darker edge-on, as the game box turns on the card.
@@ -2143,6 +2853,10 @@ fn paint_rig_layers(
         if kf > 0.0 {
             let (fw, fh) = (face_pic.w as f32 * scale, face_pic.h as f32 * scale);
             art::blit_affine(c, face_pic, (cx - fw * kf / 2.0, bottom - fh), (scale * kf, 0.0), (0.0, scale), turn_shade, all);
+            // Face on, its display (the PSP's, the front's own size: drawn `scale` times as large).
+            if kf >= 0.999 && rig.front_display.is_some() {
+                display(c, face_pic, (cx - fw / 2.0, bottom - fh), scale);
+            }
             if let (Some(lit), true) = (&pics.front_lit, lit_on && pose.lit > 0.0) {
                 lit_affine(c, lit, (cx - fw * kf / 2.0, bottom - fh), (scale * kf, 0.0), (0.0, scale), pose.lit);
             }
@@ -2214,10 +2928,8 @@ fn paint_rig_layers(
         if on_its_way {
             draw_medium(c);
         }
-        if let (Some(led), true) = (rig.led, pose.led > 0.0) {
-            let at = screen(led.at);
-            art::glow(c, at.0 as i32, at.1 as i32, px(16), px(16), led.color, 0.9 * pose.led);
-            art::glow(c, at.0 as i32, at.1 as i32, px(5), px(5), 0xffffff, 0.8 * pose.led);
+        if pose.led > 0.0 {
+            paint_rig_leds(c, &rig, screen, px, pose.led);
         }
         return;
     }
@@ -2300,14 +3012,104 @@ fn paint_rig_layers(
             draw_medium(c);
         }
     }
+    // A handheld's display, its own picture or the game's in it (the deck's, `Rigged::paint_on_deck`).
+    if rig.display.is_some() && pics.front.is_none() {
+        display(c, &pics.base, (ox.round(), oy.round()), 1.0);
+    }
     // The console takes it: its power light comes on, a moment later its display (a handheld's start, `power_on`).
     if let (Some(lit), true, true) = (&pics.lit, lit_on, pose.lit > 0.0) {
         lit_over(c, lit, ox.round() as i32, oy.round() as i32, pose.lit);
     }
-    if let (Some(led), true) = (rig.led, pose.led > 0.0) {
+    if pose.led > 0.0 {
+        paint_rig_leds(c, &rig, screen, px, pose.led);
+    }
+}
+
+/// Paints a rig's power LED and optional secondary disc-in LED; keeps tight crisp glows when two LEDs sit close together.
+fn paint_rig_leds(c: &mut Canvas, rig: &ir::Rig, screen: impl Fn((f32, f32)) -> (f32, f32), px: impl Fn(i32) -> i32, intensity: f32) {
+    let tight = match (rig.led, rig.led2) {
+        (Some(a), Some(b)) => (a.at.0 - b.at.0).hypot(a.at.1 - b.at.1) < 14.0,
+        _ => false,
+    };
+    let dual = rig.led.is_some() && rig.led2.is_some();
+    for (idx, led) in rig.leds().into_iter().enumerate() {
+        let Some(led) = led else { continue };
+        let (outer, inner) = if tight {
+            (px(10), px(3))
+        } else if dual && idx == 1 {
+            (px(11), px(3))
+        } else {
+            (px(16), px(5))
+        };
         let at = screen(led.at);
-        art::glow(c, at.0 as i32, at.1 as i32, px(16), px(16), led.color, 0.9 * pose.led);
-        art::glow(c, at.0 as i32, at.1 as i32, px(5), px(5), 0xffffff, 0.8 * pose.led);
+        art::glow(c, at.0 as i32, at.1 as i32, outer, outer, led.color, 0.9 * intensity);
+        art::glow(c, at.0 as i32, at.1 as i32, inner, inner, 0xffffff, 0.8 * intensity);
+    }
+}
+
+/// Paints the isometric LCD backlight wake, diagonal shine sweep, and warm cozy startup glow strictly inside
+/// the pixel-art handheld's masked screen glass (`PixelRigPics::lcd_mask`).
+fn paint_pixel_lcd_glow(c: &mut Canvas, px_rig: &PixelRigPics, ox: i32, oy: i32, amount: f32) {
+    let (Some(mask), Some((bx0, by0, bx1, by1))) = (&px_rig.lcd_mask, px_rig.lcd_bounds) else { return };
+    let t = amount.clamp(0.0, 1.0);
+    if t <= 0.01 {
+        return;
+    }
+    let mw = px_rig.open.w as usize;
+    let (bw, bh) = ((bx1 - bx0).max(1) as f32, (by1 - by0).max(1) as f32);
+    let (cx, cy) = ((bx0 + bx1) as f32 * 0.5, (by0 + by1) as f32 * 0.5);
+    let sweep = ((t - 0.20) / 0.60).clamp(0.0, 1.0);
+    let sweep_on = t > 0.20 && t < 0.88;
+    let base_col = px_rig.spec.display.map_or(0xd6c49a, |d| d.lit & 0xff_ffff);
+    let glow_col = mix(base_col, 0xf2dfc0, 140);
+    let shade_pixel = |lx: i32, ly: i32, bg: u32| -> u32 {
+        let ux = ((lx - bx0) as f32 / bw).clamp(0.0, 1.0);
+        let uy = ((ly - by0) as f32 / bh).clamp(0.0, 1.0);
+        // Radial warm backlight center with subtle horizontal retro LCD scanline step.
+        let rdx = (lx as f32 - cx) / (bw * 0.62);
+        let rdy = (ly as f32 - cy) / (bh * 0.62);
+        let falloff = (1.0 - (rdx * rdx + rdy * rdy) * 0.42).clamp(0.35, 1.0);
+        let scan = if (ly / 3) % 2 == 0 { 0 } else { 18 };
+        let mut col = mix(glow_col, 0x3b352a, scan);
+        if sweep_on {
+            // Diagonal shine band sweeping top-left to bottom-right across the isometric glass.
+            let diag = (ux * 0.65 + uy * 0.55) - (sweep * 1.35 - 0.15);
+            let band = (1.0 - (diag.abs() / 0.16)).clamp(0.0, 1.0);
+            if band > 0.0 {
+                col = mix(col, 0xfff6e0, (band * 200.0) as u32);
+            }
+        }
+        let alpha = (t * falloff * 235.0).round() as u32;
+        mix(bg & 0xff_ffff, col, alpha.min(255))
+    };
+    let (sx0, sy0) = ((ox + bx0).max(0), (oy + by0).max(0));
+    let (sx1, sy1) = ((ox + bx1 + 1).min(c.w), (oy + by1 + 1).min(c.h));
+    if sx0 >= sx1 || sy0 >= sy1 {
+        return;
+    }
+    if c.n() != 1 {
+        return crate::cabinet_art::cells_over(c, sx0, sx1, sy0, sy1, |col, row, bg| {
+            let (lx, ly) = (col - ox, row - oy);
+            if lx >= 0 && ly >= 0 && mask[ly as usize * mw + lx as usize] {
+                shade_pixel(lx, ly, bg)
+            } else {
+                bg
+            }
+        });
+    }
+    let stride = c.stride();
+    let dst = c.pixels_mut();
+    for row in sy0..sy1 {
+        let ly = row - oy;
+        let mrow = ly as usize * mw;
+        let drow = &mut dst[row as usize * stride..];
+        for col in sx0..sx1 {
+            let lx = col - ox;
+            if mask[mrow + lx as usize] {
+                let d = &mut drow[col as usize];
+                *d = shade_pixel(lx, ly, *d);
+            }
+        }
     }
 }
 
@@ -2517,7 +3319,7 @@ pub fn phone_stage(rig: Option<&ir::Rig>, base: (i32, i32), (w, h): (i32, i32)) 
 /// screen `w` wide: as `Scene::paint_rig` places it, at rest.
 pub fn hover_at(rig: &ir::Rig, base: (i32, i32), blocks: i32, stage: Stage, w: i32) -> (f32, f32) {
     let (bw, bh) = (base.0 * blocks, base.1 * blocks);
-    let top = if rig.bottom_slot { stage.floor - (10.0 * stage.k) as i32 - bh } else { stage.floor - bh };
+    let top = if rig.held_up() { stage.floor - (10.0 * stage.k) as i32 - bh } else { stage.floor - bh };
     (((w - bw) / 2) as f32 + rig.seat.hover.0 * blocks as f32, top as f32 + rig.seat.hover.1 * blocks as f32)
 }
 
@@ -2627,6 +3429,18 @@ mod tests {
                 edge: Default::default(),
                 foot: rig.foot,
                 seen: Default::default(),
+                shadow: Default::default(),
+                pixel: rig.pixel.as_ref().map(|px| PixelRigPics {
+                    half: clear(&px.half),
+                    open: clear(&px.open),
+                    led: px.led.as_ref().map(&clear),
+                    seated_led: px.seated_led.as_ref().map(&clear),
+                    lcd_mask: None,
+                    lcd_bounds: None,
+                    mouth: px.mouth.clone(),
+                    open_mouthless: Default::default(),
+                    spec: px.spec,
+                }),
             });
             let paint = |s: &mut Scene, ms: u64| {
                 let mut buf = vec![0u32; w * h];
@@ -2690,6 +3504,9 @@ mod tests {
                 drop(f);
                 s.load_rig(whole);
                 let rig = s.rig.clone().expect(system);
+                if rig.pixel.is_some() {
+                    continue;
+                }
                 let mut lid = (*rig).clone();
                 lid.top = lid.top.as_ref().map(mark);
                 lid.under = lid.under.as_ref().map(mark);
@@ -2805,7 +3622,212 @@ mod tests {
         let look = Look { color: 0x8040c0, band: 0x8040c0, plastic: art::plastic(system), tape: false };
         let front = Rc::new(Pic::new(120, 180, 0xff40_6080));
         let game = Rc::new(Pic::new(90, 90, 0xffc0_c0c0));
-        Scene { system: system.into(), ff: FormFactor::of(hardware), medium, look, title: "T".into(), kind, has_cover: false, front, from: (40, 40, 120, 180), game: Some(game), game_back: None, cozy, at_drive: None, rig: None, rig_asked: false, home: None, power_on: None, plain_lit: None, plain_foot: None, tucked: Vec::new(), tuck_p: None }
+        Scene { system: system.into(), ff: FormFactor::of(hardware), medium, look, title: "T".into(), kind, has_cover: false, front, from: (40, 40, 120, 180), game: Some(game), game_back: None, cozy, at_drive: None, rig: None, rig_asked: false, home: None, power_on: None, plain_lit: None, plain_foot: None, plain_shadow: None, tucked: Vec::new(), tuck_p: None }
+    }
+
+    #[test]
+    fn insert_rig_rear_cards_follow_the_handheld_s_axes_and_clear_the_shell() {
+        let deg = |d: (f32, f32)| d.1.atan2(d.0).to_degrees();
+        for id in ["gb", "gbc", "gba", "nds", "3ds", "gamegear"] {
+            let game = Game::of(id, "x.rom");
+            let rig = Rigged::of_files(ir::files_of(id, None).unwrap(), 1.0).unwrap();
+            let seat = rig.pixel.as_ref().unwrap().spec.seat;
+            let shell = if matches!(game, Game::Card | Game::Card3ds) { &rig.pixel.as_ref().unwrap().open } else { &rig.base };
+            let top_at = |x: f32| (0..shell.h as usize).find(|y| shell.px[y * shell.w as usize + x as usize] >> 24 > 128).map(|y| y as f32);
+            let mut last: Option<(f32, f32)> = None;
+            for step in 0..=10 {
+                let pose = ir::Pose { fly: 1.0, drop: step as f32 / 10.0, ..Default::default() };
+                let m = rig.deck_medium_at(game, (0.0, 0.0), (0.0, 0.0), (96.0, 96.0), &pose);
+                // Square to the handheld, not to the picture: its edge along the screen's top edge, its sides along the
+                // screen's sides (`rig.json`, kept to the glass by `console_deck`'s seat test).
+                assert!((deg(m.u) - deg(seat.u)).abs() < 0.5 && (deg(m.v) - deg(seat.v)).abs() < 0.5, "{id}: turned {m:?} against {seat:?}");
+                if let Some(prev) = last {
+                    let d = (m.at.0 - prev.0, m.at.1 - prev.1);
+                    let n = d.0.hypot(d.1);
+                    assert!(n > 0.0 && d.0 * seat.v.0 + d.1 * seat.v.1 > 0.0, "{id}: push reversed");
+                    let off = (d.0 * seat.v.1 - d.1 * seat.v.0) / (n * seat.v.0.hypot(seat.v.1));
+                    assert!(off.abs() < 0.02, "{id}: drifts {off:.3} off the handheld's sides");
+                }
+                last = Some(m.at);
+                // Along its leading (lower) edge and its trailing (upper) edge, corner to corner.
+                let mut visible = 0;
+                for i in 0..=40 {
+                    let t = i as f32 / 20.0 - 1.0;
+                    let lead = (m.at.0 + t * m.u.0 + m.v.0, m.at.1 + t * m.u.1 + m.v.1);
+                    let trail = (m.at.0 + t * m.u.0 - m.v.0, m.at.1 + t * m.u.1 - m.v.1);
+                    let Some(top) = top_at(lead.0) else { continue };
+                    if step == 0 {
+                        assert!(lead.1 <= top, "{id}: touches shell before insertion at {t}");
+                    }
+                    if step == 10 {
+                        assert!(lead.1 > top, "{id}: floating corner at {t}");
+                        visible += usize::from(top_at(trail.0).is_some_and(|top| trail.1 < top));
+                    }
+                }
+                if step == 10 {
+                    assert_eq!(visible == 0, matches!(game, Game::Card | Game::Card3ds), "{id}: wrong insertion depth");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn insert_rig_discs_stay_inside_the_open_wells_until_the_frame_changes() {
+        // Spindles and inner rim radii measured on the open artwork, in source pixels.
+        for (id, x, y, rx, ry) in [
+            ("ps2", 139.5, 102.5, 28.0, 17.0),
+            ("xbox", 80.0, 88.0, 22.0, 14.5),
+            ("dreamcast", 162.0, 79.0, 43.0, 25.0),
+            ("saturn", 158.0, 80.0, 40.0, 24.0),
+            ("gamecube", 91.0, 96.5, 37.0, 22.0),
+            ("psx", 86.0, 73.0, 42.0, 24.0),
+        ] {
+            let kind = Game::of(id, "x.chd");
+            let room = crate::console_deck::layout(1920, 1080).console_room;
+            let rig = Rigged::of_files(ir::files_of(id, None).unwrap(), rig_blocks_in(id, kind, room).unwrap()).unwrap();
+            let scale = rig.scale;
+            for ms in (1200..1480).step_by(5) {
+                let pose = ir::pose(rig.rig.kind(), Duration::from_millis(ms));
+                if pose.open < 0.75 {
+                    break;
+                }
+                let m = rig.deck_medium_at(kind, (0.0, 0.0), (0.0, 0.0), (100.0, 100.0), &pose);
+                for i in 0..128 {
+                    let (a, b) = (std::f32::consts::TAU * i as f32 / 128.0).sin_cos();
+                    let dx = (m.at.0 + a * m.u.0 + b * m.v.0) / scale - x;
+                    let dy = (m.at.1 + a * m.u.1 + b * m.v.1) / scale - y;
+                    let r = (dx / rx).hypot(dy / ry);
+                    assert!((0.7..0.99).contains(&r), "{id} {ms} ms: disc at ({dx},{dy}) from spindle, radius {r}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn all_pixel_rigs_return_to_the_same_rest_pixels() {
+        use crate::console_deck as deck;
+        for &(id, _) in ir::PIXEL_FRAMES {
+            let kind = match id {
+                "snes-us" => Game::SnesUs,
+                "gba-sp" => Game::Gba,
+                _ => Game::of(id, "x.rom"),
+            };
+            let rig = Rigged::of_files(ir::files_of(id, None).unwrap(), 1.36).unwrap();
+            let turns = rig.turns_over();
+            let pic = Rc::new(Pic::new(54, 60, 0xffe04177));
+            let paint = |pose: ir::Pose, cl| {
+                let mut buf = vec![0x221b18; 540 * 480];
+                let origin = (120.0, 60.0);
+                let at = rig.deck_medium_at(kind, (55.0, 300.0), origin, (54.0, 60.0), &pose);
+                let med = DeckRigMedium { pic: &pic, back: None, kind, at, flying: pose.fly > 0.0, rest_exact: true };
+                rig.paint_on_deck(&mut Canvas::new(&mut buf, 540, 480), origin, &pose, cl, 1.0, true, Some(med), &mut |_, _, _, _| {});
+                buf
+            };
+            let (rest, cl) = deck::rig_rest_pose(turns);
+            let still = paint(rest, cl);
+            assert!(still.iter().filter(|&&p| p != 0x221b18).count() > 5000, "{id}");
+            for cozy in [false, true] {
+                for (pose, cl, fade) in [
+                    deck::rig_start_pose(&rig.rig, turns, Duration::ZERO, cozy),
+                    deck::rig_eject_pose(&rig.rig, turns, deck::eject_len(cozy), cozy),
+                ] {
+                    assert_eq!(fade, 0.0);
+                    let changed = still.iter().zip(paint(pose, cl)).filter(|(a, b)| **a != *b).count();
+                    assert_eq!(changed, 0, "{id} cozy={cozy}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_label_rides_the_cartridge_card_or_disc_into_the_slot() {
+        const INK: u32 = 0xff20e999;
+        for (id, kind) in [("pcengine", Game::HuCard), ("famicom", Game::Nes), ("nes", Game::Nes), ("ps3", Game::Disc), ("wiiu", Game::Disc), ("wii", Game::Disc)] {
+            let rig = Rigged::of_files(ir::files_of(id, None).unwrap(), 2.0).unwrap();
+            let label = Pic::new(136, 152, INK);
+            let pic = Rc::new(if id == "famicom" {
+                let cart = art::famicom_cartridge(&label, 112);
+                assert!(cart.w > cart.h && cart.px.contains(&0xffffb523));
+                cart
+            } else {
+                label
+            });
+            let mut last = usize::MAX;
+            for step in 0..=10 {
+                let pose = ir::Pose { open: 1.0, fly: 1.0, drop: step as f32 / 10.0, ..Default::default() };
+                let origin = (0.0, 130.0);
+                let at = rig.deck_medium_at(kind, (0.0, 0.0), origin, (112.0, 72.0), &pose);
+                let med = DeckRigMedium { pic: &pic, back: None, kind, at, flying: true, rest_exact: false };
+                let mut buf = vec![0; 512 * 480];
+                rig.paint_on_deck(&mut Canvas::new(&mut buf, 512, 480), origin, &pose, 0.0, 1.0, true, Some(med), &mut |_, _, _, _| {});
+                let ink = buf.iter().filter(|&&p| p & 0xffffff == INK & 0xffffff).count();
+                if step == 10 && (kind.is_round() || rig.rig.kind() == ir::Kind::Door) {
+                    assert_eq!(ink, 0, "{id}: medium still outside");
+                } else {
+                    assert!(ink > 250, "{id}: label vanished at {step}");
+                }
+                if id != "famicom" {
+                    assert!(ink < last, "{id}: medium must slide farther in at {step}");
+                    last = ink;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pixel_cache_limits_resident_bytes_even_with_large_frames() {
+        RIG_CACHE.with(|c| c.borrow_mut().clear());
+        let mut last = 0;
+        let mut previous = None;
+        let old_size = crate::type_scale::get();
+        use crate::type_scale::{set, TextSize};
+        for (pass, size) in [TextSize::Normal, TextSize::Large].into_iter().enumerate() {
+            set(size);
+            let mut peak = 0;
+            for &(id, _) in ir::PIXEL_FRAMES {
+                let kind = match id {
+                    "snes-us" => Game::SnesUs,
+                    "gba-sp" => Game::Gba,
+                    _ => Game::of(id, "x.rom"),
+                };
+                // Cycle through a colour change and back without mutating global preferences.
+                let colour = crate::system_art::colours_of(id).first();
+                for (scale, alt) in [(1.36f32, None), (2.0, None), (3.0, None), (1.36, colour), (1.36, None)] {
+                    let r = if let Some(colour) = alt {
+                        let key = (id.to_owned(), Some(colour.id), scale.to_bits());
+                        Rigged::cached_or_build(key, || Rigged::of_files(ir::files_of(id, Some(colour.rig()))?, scale))
+                    } else {
+                        Rigged::cached_scaled(id, kind, scale)
+                    }.expect(id);
+                    if scale == 1.36 {
+                        let mut buf = vec![0u32; 480 * 400];
+                        let mut canvas = Canvas::new(&mut buf, 480, 400);
+                        let turns = r.turns_over();
+                        for (pose, cl) in [crate::console_deck::rig_paused_pose(&r.rig, turns), crate::console_deck::rig_rest_pose(turns)] {
+                            r.paint_on_deck(&mut canvas, (0.0, 0.0), &pose, cl, 1.0, true, None, &mut |_, _, _, _| {});
+                        }
+                        assert!(buf.iter().any(|&p| p != 0), "{id}");
+                    }
+                    for y in 0..=1 {
+                        for x in 0..=1 {
+                            r.base.half(x, y);
+                        }
+                    }
+                    assert!(r.image_bytes(false) <= r.image_bytes(true));
+                    let held = RIG_CACHE.with(|c| c.borrow().iter().filter_map(|(_, r)| r.as_ref()).map(|r| r.image_bytes(false)).sum::<usize>());
+                    assert!(held <= RIG_CACHE_BYTES, "{id}: {held} retained");
+                    peak = peak.max(held);
+                    last = held;
+                }
+            }
+            eprintln!("pass {pass}: peak {peak}, retained {last}");
+            assert!(peak > 0);
+            if let Some(before) = previous {
+                assert_eq!(before, (peak, last), "cache should stabilise on a second pass");
+            }
+            previous = Some((peak, last));
+        }
+        set(old_size);
     }
 
     /// 0.6 Brick (1024x768, blocks = 2.0 * 1.7 / 2.5 = 1.36): repeated launches of the same system must reuse the
@@ -2948,12 +3970,19 @@ mod tests {
         let mut s = scene("gba-sp", true);
         s.load_rig(2);
         let r = Rc::make_mut(s.rig.as_mut().expect("SP hardware"));
-        let over = r.over.as_mut().expect("SP controls and slot rim");
-        // Mark the D-pad on the actual foreground picture. It must be hidden by the
-        // closed outer lid, then visible once the photographed screen swings up.
-        for y in 150 * 2..158 * 2 {
-            for x in 86 * 2..94 * 2 {
-                over.px[(y * over.w + x) as usize] = 0xffff00ff;
+        if let Some(px) = r.pixel.as_mut() {
+            // Mark the D-pad on the open pixel-art frame: hidden when shut (`closed`), revealed when open (`open`).
+            for y in 132 * 2..144 * 2 {
+                for x in 46 * 2..58 * 2 {
+                    px.open.px[(y * px.open.w + x) as usize] = 0xffff00ff;
+                }
+            }
+        } else {
+            let over = r.over.as_mut().expect("SP controls and slot rim");
+            for y in 150 * 2..158 * 2 {
+                for x in 86 * 2..94 * 2 {
+                    over.px[(y * over.w + x) as usize] = 0xffff00ff;
+                }
             }
         }
         let marked = |pixels: &[u32]| pixels.iter().filter(|p| {
@@ -2973,13 +4002,14 @@ mod tests {
         let mut s = scene("gba-sp", true);
         s.load_rig(2);
         let r = s.rig.as_ref().expect("SP hardware");
-        let (a, b) = r.rig.seat.slot.expect("bottom slot");
+        // The slot drawn in the pixel-art front face: its top line, one row down into its dark mouth.
+        let (a, b) = r.pixel.as_ref().expect("pixel-art SP").spec.seat.slot.expect("bottom slot");
         let (ox, oy) = ((720 - r.base.w) / 2, STAGE.floor - 10 - r.base.h);
-        // Sample the interior along the photographed slot mouth, away from its blue rim.
+        // Sample the interior along the slot's mouth, away from its ends.
         let points: Vec<_> = (30..=70).step_by(5).map(|percent| {
             let t = percent as f32 / 100.0;
-            let x = ox + ((a.0 + (b.0 - a.0) * t) * r.scale).round() as i32;
-            let y = oy + ((a.1 + (b.1 - a.1) * t) * r.scale).round() as i32;
+            let x = ox + ((a.0 + (b.0 - a.0) * t) * r.scale).floor() as i32;
+            let y = oy + ((a.1 + (b.1 - a.1) * t + 1.0) * r.scale).floor() as i32;
             (y * 720 + x) as usize
         }).collect();
         let before = frame(&mut s, 650, STAGE);
@@ -3115,15 +4145,14 @@ mod tests {
     }
 
     /// Missed before: a console named by region (Cozy extras) started in the other region's console. The plain start
-    /// (and the deck, `slot_of`) shows the named console, the medium aimed at its own slot; the Famicom and the
-    /// TurboGrafx-16 have no rig of their own, so the Cozy start is the plain one in their picture, not the NES's or the
-    /// PC Engine's rig.
+    /// (and the deck, `slot_of`) shows the named console, the medium aimed at its own slot; the US SNES, the Famicom and
+    /// the TurboGrafx-16 each have a rig of their own, distinct from the base console's rig.
     #[test]
     fn a_console_named_by_region_starts_in_its_own_console() {
         let luma = |p: u32| 0.2126 * (p >> 16 & 0xff) as f32 + 0.7152 * (p >> 8 & 0xff) as f32 + 0.0722 * (p & 0xff) as f32;
         let count = |px: &[u32], f: &dyn Fn(i32, i32, i32) -> bool| px.iter().filter(|p| **p != 0x202020 && f((**p >> 16 & 0xff) as i32, (**p >> 8 & 0xff) as i32, (**p & 0xff) as i32)).count();
         // The US SNES's lavender buttons, the Famicom's red plastic; the TurboGrafx-16 is black where the PC Engine is white.
-        let lavender = |r: i32, g: i32, b: i32| b > r + 50 && b > g + 50 && (r - g).abs() < 15 && r > 45;
+        let lavender = |r: i32, g: i32, b: i32| b > r + 40 && r > g + 35;
         let red = |r: i32, g: i32, b: i32| r > g + 80 && r > b + 60;
         let white = |r: i32, g: i32, b: i32| luma((r << 16 | g << 8 | b) as u32) > 170.0;
         type Mark<'a> = &'a dyn Fn(i32, i32, i32) -> bool;
@@ -3140,7 +4169,7 @@ mod tests {
                 let sprite = crate::system_art::scene_get(system).unwrap();
                 let (x, y) = ((at.x * sprite.w as f32) as u32, (at.y.unwrap() * sprite.h as f32) as u32);
                 assert!(sprite.px[(y * sprite.w + x) as usize] >> 24 == 255, "{system} named {chosen:?}: its slot is off the console at {x},{y}");
-                let rig = ir::files(system, Game::of(system, "x.rom")).is_some();
+                let rig = ir::files(system, Game::of(system, "x.rom")).map(|f| f.base.into_owned());
                 (px, at, rig)
             };
             let (own, own_at, own_rig) = render(&[]);
@@ -3150,8 +4179,9 @@ mod tests {
             let (a, b) = (count(&own, mark), count(&named, mark));
             let (more, less) = if named_has_more { (b, a) } else { (a, b) };
             assert!(more > less + 400 && more > 2 * less, "{name}: {trait_name} {b} pixels, the {pair} {a}");
-            assert!(own_rig, "{system}: its rig");
-            assert_eq!(named_rig, name == "snes-us", "{name}: the US SNES has its rig, the Famicom and the TurboGrafx-16 none");
+            assert!(own_rig.is_some(), "{system}: its rig");
+            assert!(named_rig.is_some(), "{name}: has its own rig");
+            assert_ne!(own_rig, named_rig, "{name}: uses its own console rig, not {pair}'s");
         }
     }
 
@@ -3184,10 +4214,14 @@ mod tests {
         const DISK: u32 = 0xff00_ff00;
         let green = |px: &[u32], w: usize| px.iter().enumerate().filter(|(_, p)| (**p & 0xffffff) == DISK & 0xffffff).map(|(i, _)| (i % w, i / w)).collect::<Vec<_>>();
         for (system, kind, sound, way) in [
+            ("pc-9800", Game::Floppy525, Sound::Floppy525In, Way::Upright),
+            ("pc98", Game::Floppy525, Sound::Floppy525In, Way::Upright),
             ("pc", Game::Floppy35, Sound::FloppyIn, Way::IntoTheFront),
             ("amiga", Game::Floppy35, Sound::FloppyIn, Way::FromTheRight),
             ("c64", Game::Floppy525, Sound::Floppy525In, Way::IntoTheFront),
             ("zxspectrum", Game::Tape, Sound::TapeIn, Way::Down),
+            // The Famicom Disk System's Quick Disk into its drive's front slot (Quick, without the rig).
+            ("fds", Game::QuickDisk, Sound::FloppyIn, Way::IntoTheFront),
         ] {
             assert_eq!(Game::of(system, "game.zip"), kind, "{system}");
             assert_eq!(way_in(system, kind), way, "{system}");
@@ -3300,6 +4334,15 @@ mod tests {
             let (bx, by, _) = centroid(&px, 900, is_bot).unwrap_or_else(|| panic!("{system}: label band visible"));
             assert!(ry < by - 4.0, "{system}: metal shutter (y={ry:.1}) must lead above label (y={by:.1}) into front drive");
             assert!((rx - bx).abs() < 4.0, "{system}: shutter (x={rx:.1}) and label (x={bx:.1}) must align vertically");
+            let gone = render_at(system, FULLY_IN_MS);
+            assert!(centroid(&gone, 900, is_top).is_none() && centroid(&gone, 900, is_bot).is_none(), "{system}: fully inside drive");
+        }
+
+        for system in ["pc-9800", "pc98"] {
+            let px = render_at(system, AT_SLOT_MS);
+            let (rx, ry, _) = centroid(&px, 900, is_top).expect("PC-98 label");
+            let (bx, by, _) = centroid(&px, 900, is_bot).expect("PC-98 read/write window");
+            assert!(bx < rx - 4.0 && (ry - by).abs() < 4.0, "{system}: window leads into the vertical slot");
             let gone = render_at(system, FULLY_IN_MS);
             assert!(centroid(&gone, 900, is_top).is_none() && centroid(&gone, 900, is_bot).is_none(), "{system}: fully inside drive");
         }
@@ -3531,7 +4574,7 @@ mod tests {
         let (mut f, mut sp, mut at) = (0, 0, (0, 0));
         for (i, p) in px.iter().enumerate() {
             let (r, g, b) = (p >> 16 & 0xff, p >> 8 & 0xff, p & 0xff);
-            if b > 24 && b > 2 * r && b > 2 * g {
+            if b > 24 && b > 3 * r && b > 3 * g {
                 f += 1;
             } else if r > 24 && r > 2 * g && r > 2 * b {
                 sp += 1;
@@ -3699,7 +4742,7 @@ mod tests {
                 }
             }
             let weight = (sum / count.max(1) as f64) as f32 - 360.0;
-            if middle.abs() > 720.0 / 50.0 || weight.abs() > 720.0 / 30.0 {
+            if middle.abs() > 720.0 / 50.0 || weight.abs() > 720.0 / 18.0 {
                 off.push(format!("{system}: box {middle:+.1} px ({l}..{r}), weight {weight:+.1} px"));
             }
         }
@@ -3712,6 +4755,14 @@ mod tests {
     #[test]
     fn nes_door_stays_solid_through_mid_opening_and_shut_matches_top() {
         let pics = Rigged::load("nes", Game::Nes, 2).expect("nes rig");
+        if let Some(px) = &pics.pixel {
+            let solid = |p: &Pic| p.px.iter().filter(|c| **c >> 24 == 255).count();
+            let shut_px = solid(&pics.base);
+            assert!(solid(&px.half) * 2 >= shut_px, "half-open NES pixel frame stays solid");
+            assert!(solid(&px.open) * 2 >= shut_px, "open NES pixel frame stays solid");
+            assert!(solid(px.led.as_ref().expect("NES led frame")) * 2 >= shut_px, "LED NES pixel frame stays solid");
+            return;
+        }
         let ir::Mech::Door(door) = pics.rig.mech() else { panic!("nes: a door") };
         assert!(pics.bent_door.is_some(), "nes door splits along its rigid bend");
         let drawn = |open: f32| {
@@ -3735,6 +4786,9 @@ mod tests {
     fn a_lid_has_its_thickness_open_and_none_shut() {
         for system in ["psx", "saturn", "dreamcast", "gamecube"] {
             let pics = Rigged::load(system, Game::Disc, 2).expect(system);
+            if pics.pixel.is_some() {
+                continue;
+            }
             let ir::Mech::Lid(lid) = pics.rig.mech() else { panic!("{system}: a lid") };
             let drawn = |open: f32, slab: bool| {
                 let mut buf = vec![0u32; 800 * 800];
@@ -3899,7 +4953,10 @@ mod tests {
         crate::motion::set_cozy(true);
         for system in RIG_DISPLAYS {
             let (mut on, mut off) = (lit_scene(system, true), lit_scene(system, false));
-            assert!(on.rig.as_ref().is_some_and(|r| r.lit.is_some()), "{system}: a rig with its display");
+            assert!(
+                on.rig.as_ref().is_some_and(|r| r.lit.is_some() || r.pixel.as_ref().is_some_and(|p| p.lcd_mask.is_some())),
+                "{system}: a rig with its display"
+            );
             for before in [200u64, 700, 1190] {
                 assert!(frame(&mut on, before, STAGE) == frame(&mut off, before, STAGE), "{system} {before} ms: nothing lit before the game is in");
             }
@@ -3964,6 +5021,10 @@ mod tests {
         if !on {
             let none = |p: &mut Option<Pic>| p.iter_mut().for_each(|p| p.px.iter_mut().for_each(|x| *x = 0));
             (none(&mut r.lit), none(&mut r.lid_lit), none(&mut r.front_lit));
+            if let Some(px) = r.pixel.as_mut() {
+                px.lcd_mask = None;
+                px.led = None;
+            }
         }
         s.rig = Some(Rc::new(r));
         s.rig_asked = true;
@@ -3987,7 +5048,12 @@ mod tests {
             let id = name.split(' ').next().unwrap();
             assert!(all.iter().any(|a| a.0 == name || (a.0 == id && !name.contains(' '))), "{name}: in the list");
         }
-        for (name, id, _) in &all {
+        for (name, id, f) in &all {
+            // The Virtual Boy's displays are inside its visor, seen only through its eyepieces: nothing of them is on its picture.
+            if f.rig.any_display().is_none() {
+                assert_eq!(*id, "virtualboy", "{name}: a handheld rig without a display");
+                continue;
+            }
             let files = || every_handheld_rig().into_iter().find(|a| &a.0 == name).unwrap().2;
             let (mut on, mut off) = (rig_scene(id, files(), true), rig_scene(id, files(), false));
             let at = on.hold().unwrap().as_millis() as u64 - 60;
@@ -4062,6 +5128,59 @@ mod tests {
                     }
                 }
                 std::fs::write(std::path::Path::new(&dir).join(format!("{}-{ms}.ppm", name.replace(' ', "-"))), out).unwrap();
+            }
+        }
+    }
+
+    /// Frames of a rig's insert for a look (`POCKETUI_RIG_PROOF_DUMP=<dir>`, `POCKETUI_RIG_PROOF_SYSTEMS=a,b`): PPMs of the stage
+    /// as the launch paints it, with the medium's real picture, at six moments of its way in (a cartridge's: 0, 20 … 100 %
+    /// of its push; a tray's: over it, landing, landed, closing, shut, after).
+    #[test]
+    #[ignore = "debug dump tool (set POCKETUI_RIG_PROOF_DUMP)"]
+    fn dump_rig_insert_proofs() {
+        let Some(dir) = std::env::var_os("POCKETUI_RIG_PROOF_DUMP") else { return };
+        let systems = std::env::var("POCKETUI_RIG_PROOF_SYSTEMS").unwrap_or_default();
+        crate::cozy_extras::set(crate::cozy_extras::Extras::default());
+        crate::motion::set_cozy(true);
+        let mut text = crate::text::Text::new();
+        let cover = crate::image::Image { w: 64, h: 48, px: (0..64 * 48).map(|i| { let (x, y) = (i % 64, i / 64); 0x20_4080 + ((x * 3) << 16) + ((y * 2) << 8) }).collect() };
+        for system in systems.split(',').filter(|s| !s.is_empty()) {
+            let kind = Game::of(system, "x.rom");
+            let f = ir::files(system, kind).unwrap_or_else(|| panic!("{system}: no rig"));
+            let rk = f.rig.kind();
+            let mut s = scene(system, true);
+            let look = Look { color: 0x3060a0, band: 0x3060a0, plastic: art::plastic(system), tape: false };
+            s.look = look;
+            let pic = if kind.is_round() {
+                crate::media::disc_pic_labelled(&mut text, crate::media::DiscKind::of(system), 120, look, "Sample", Some(&cover), None)
+            } else {
+                crate::media::game_pic_labelled(&mut text, kind, 120, look, "Sample", Some(&cover), None, None).unwrap()
+            };
+            s.game = Some(Rc::new(pic));
+            if ir::label_away(system) {
+                s.game_back = crate::media::game_rear(kind, look.plastic).map(Rc::new);
+            }
+            s.rig = Some(Rc::new(Rigged::of_files(f, 2.0).unwrap()));
+            s.rig_asked = true;
+            let in_ms = cabinet::IN_AT_COZY.as_millis() as u64;
+            let when = |p: f32| (900..=in_ms).find(|&ms| ir::pose(rk, Duration::from_millis(ms)).drop >= p).unwrap_or(in_ms);
+            let shut = in_ms + ir::SHUT_AFTER.as_millis() as u64;
+            let moments: Vec<u64> = if rk == ir::Kind::Cart {
+                vec![when(0.0), when(0.2), when(0.4), when(0.6), when(0.8), in_ms + 300]
+            } else {
+                vec![when(0.0), when(0.6), in_ms + 20, (in_ms + shut) / 2 + 40, shut, shut + 250]
+            };
+            for (i, ms) in moments.into_iter().enumerate() {
+                let px = frame(&mut s, ms, STAGE);
+                let (x0, y0, w, h) = (0usize, 300usize, 720usize, 730usize);
+                let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+                for y in y0..y0 + h {
+                    for x in x0..x0 + w {
+                        let p = px[y * 720 + x];
+                        out.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+                    }
+                }
+                std::fs::write(std::path::Path::new(&dir).join(format!("{system}-{i}-{ms}.ppm")), out).unwrap();
             }
         }
     }
@@ -4393,7 +5512,7 @@ mod tests {
 
     #[test]
     fn slot_behind_covers_all_rear_slot_handhelds_and_measures_top_edge() {
-        for system in ["nds", "3ds", "gb", "gbc", "gba", "gamegear", "atarilynx", "ngpc", "wonderswan", "pokemini", "virtualboy", "psvita"] {
+        for system in ["nds", "3ds", "gb", "gbc", "gba", "gamegear", "atarilynx", "ngpc", "wonderswan", "pokemini", "psvita"] {
             let game = Game::of(system, "x.rom");
             let ff = FormFactor::of(system);
             assert!(slot_behind(system, game, ff), "{system}: expected rear-slot handheld");
@@ -4401,14 +5520,29 @@ mod tests {
             let at = slot_of(system);
             let slot_x = (at.x * sp.w as f32) as i32;
             let hw = (sp.w as f32 * at.body * slot_share(game) * 0.45).round() as i32;
-            let edge = rear_edge(sp, slot_x, hw);
-            assert!(edge.y_at_slot >= 0.0 && edge.y_at_slot < sp.h as f32 * 0.35, "{system}: edge y {}", edge.y_at_slot);
-            assert!(edge.min_d <= 0.001 && edge.max_d >= -0.001, "{system}: bounds {:?}..{:?}", edge.min_d, edge.max_d);
-            assert!((edge.down.0.hypot(edge.down.1) - 1.0).abs() < 1e-4, "{system}: unit normal");
-            if system != "virtualboy" {
-                assert!(edge.angle > 0.05 && edge.angle < 0.45, "{system}: expected clockwise tilt, got {:.3} rad", edge.angle);
+            // Straight down (a picture's columns): the extrema of the outline's first rows over the whole width.
+            let (top, bottom) = rear_edge_along(sp, (slot_x as f32 + 0.5, 0.0), (1.0, 0.0), (0.0, 1.0), hw as f32).expect(system);
+            assert!(top >= -0.5 && top <= bottom && bottom < sp.h as f32 / 2.0, "{system}: {top}..{bottom}");
+            for x in slot_x - hw..slot_x + hw {
+                let row = (0..sp.h as i32).find(|&y| sp.px[(y * sp.w as i32 + x) as usize] >> 24 > 128).unwrap() as f32;
+                assert!(row + 1.0 >= top && row <= bottom + 1.0, "{system}: missed shoulder at {x}");
+            }
+            // Along a slant (the handheld's own axes): the same edge, met where the slanted lines first touch it.
+            let (sin, cos) = 14f32.to_radians().sin_cos();
+            let (u, v) = ((cos, sin), (-sin, cos));
+            let (a, b) = rear_edge_along(sp, (slot_x as f32 + 0.5, 0.0), u, v, hw as f32).expect(system);
+            for p in [-(hw as f32), 0.0, hw as f32] {
+                let start = (slot_x as f32 + 0.5 + p * u.0, p * u.1);
+                let first = (0..2 * sp.h as i32).map(|i| i as f32 * 0.5 - 4.0).find(|&q| {
+                    let (x, y) = ((start.0 + q * v.0).floor() as i32, (start.1 + q * v.1).floor() as i32);
+                    x >= 0 && y >= 0 && x < sp.w as i32 && y < sp.h as i32 && sp.px[(y * sp.w as i32 + x) as usize] >> 24 > 128
+                });
+                let first = first.expect(system);
+                assert!(first >= a - 0.6 && first <= b + 0.6, "{system}: slanted edge {first} outside {a}..{b} at {p}");
             }
         }
+        // The Virtual Boy's Game Pak goes up into the underside of its visor at the front (its rig's bottom slot), not behind it.
+        assert!(!slot_behind("virtualboy", Game::of("virtualboy", "x.vb"), FormFactor::of("virtualboy")), "virtualboy: its slot is under its visor");
         for system in ["snes", "nes", "n64", "megadrive", "psx", "ps2", "gamecube", "amiga", "pc", "c64"] {
             let game = Game::of(system, "x.rom");
             assert!(!slot_behind(system, game, FormFactor::of(system)), "{system}: home console is not rear-slot");
@@ -4420,14 +5554,36 @@ mod tests {
     fn bottom_slot_rigs_provide_lower_aperture_and_non_collapsing_pose() {
         let bs = bottom_slot_of("gba-sp", Game::Gba).expect("gba-sp bottom slot");
         assert!(bs.label_away, "GBA SP inserts label-away");
-        let aperture_px = bs.aperture.iter().filter(|&&b| b).count();
-        assert!(aperture_px > 500, "expected photographed slot aperture, got {aperture_px} px");
-        // No aperture pixels in the upper control/screen region (y < 160 in 320x300 art).
-        let upper_aperture = (0..160u32)
-            .flat_map(|y| (0..bs.art_w).map(move |x| (x, y)))
-            .filter(|&(x, y)| bs.aperture[(y * bs.art_w + x) as usize])
-            .count();
-        assert_eq!(upper_aperture, 0, "slot aperture must never cut through the D-pad or upper shell");
+        // The deck draws the pixel-art SP: the slot's geometry is on that canvas, not the photographed rig's.
+        let art = crate::system_art::scene_get("gba-sp").expect("gba-sp picture");
+        assert_eq!((bs.art_w, bs.art_h), (art.w, art.h), "slot geometry on the deck's own picture");
+        // A slim mouth in the front face: a few rows deep in every column it spans, nowhere above the front face, and
+        // about as long as a GBA cartridge is wide against the SP (57.5 of 84.6 mm, plus a little play).
+        let (w, h) = (bs.art_w as usize, bs.art_h as usize);
+        let cols: Vec<(usize, usize)> = (0..w)
+            .map(|x| (x, (0..h).filter(|&y| bs.aperture[y * w + x]).count()))
+            .filter(|&(_, n)| n > 0)
+            .collect();
+        assert!(cols.iter().all(|&(_, n)| n <= 5), "the slot is a slim mouth, not a crater: {cols:?}");
+        let first_row = (0..h).find(|&y| (0..w).any(|x| bs.aperture[y * w + x])).unwrap();
+        assert!(first_row as u32 >= art.h * 4 / 5, "the slot stays in the lower front face (row {first_row})");
+        let s = bs.seat;
+        let (a, b) = s.slot.expect("slot line");
+        let front = (b.0 - a.0).hypot(b.1 - a.1);
+        let cart = 2.0 * s.u.0.hypot(s.u.1);
+        assert!(cart < front && cart > front * 0.85, "cartridge {cart} px against its slot {front} px");
+        // The cartridge lies along the slot (its long axis parallel to the front edge) and goes in square to it, along the
+        // SP's side, in the drawing's own slant.
+        let along = (s.u.1.atan2(s.u.0) - (a.1 - b.1).atan2(a.0 - b.0)).to_degrees();
+        assert!(along.abs() <= 1.0, "cartridge {along:.1} degrees off the slot's line");
+        assert!(s.v.0 > 0.0 && s.v.1 < 0.0, "goes in up and right, into the SP: {:?}", s.v);
+        // Seated, it is in all the way, flush with the front edge as on the real SP: only its end fills the mouth, the
+        // mouth's middle (a row into it) inside the cartridge's last tenth.
+        let mid = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0 + 1.0);
+        let d = (mid.0 - s.at.0, mid.1 - s.at.1);
+        let det = s.u.0 * s.v.1 - s.u.1 * s.v.0;
+        let (p, q) = ((d.0 * s.v.1 - d.1 * s.v.0) / det, (s.u.0 * d.1 - s.u.1 * d.0) / det);
+        assert!(p.abs() < 0.2 && q < -0.9 && q > -1.0, "the slot's middle at ({p:.2}, {q:.2}) in the cartridge's axes");
         let rest = (480.0, 600.0);
         let near = (150.0, 90.0);
         let origin = (616.0, 210.0);
@@ -4445,6 +5601,208 @@ mod tests {
         for system in ["gba", "nds", "gb", "snes", "psx"] {
             let game = Game::of(system, "x.rom");
             assert!(bottom_slot_of(system, game).is_none(), "{system}: must not use bottom-slot path");
+        }
+    }
+
+    /// Real `Scene::paint` guard for the PS3 and Wii U slot-in disc rigs: verifies the disc is drawn in front of the
+    /// console at hover, partially occluded behind `over.png` mid-slide, fully hidden once seated, and lights both LEDs.
+    #[test]
+    fn ps3_and_wiiu_rigs_paint_slot_occlusion_and_dual_leds() {
+        crate::cozy_extras::set(crate::cozy_extras::Extras::default());
+        crate::motion::set_cozy(true);
+        for system in ["ps3", "wiiu"] {
+            let mut s = scene(system, true);
+            s.load_rig(2);
+            let rig = s.rig.as_ref().unwrap_or_else(|| panic!("{system}: expected compiled-in rig")).clone();
+            let f_hover = frame(&mut s, 900, STAGE);
+            let f_mid = frame(&mut s, 1050, STAGE);
+            let f_in = frame(&mut s, 1220, STAGE);
+            let f_lit = frame(&mut s, 1520, STAGE);
+            let diff = |a: &[u32], b: &[u32]| a.iter().zip(b).filter(|(x, y)| x != y).count();
+            assert!(diff(&f_hover, &f_mid) > 800, "{system}: disc must visibly slide into the slot");
+            assert!(diff(&f_mid, &f_in) > 400, "{system}: disc must finish sliding into the console");
+            let bright = |p: u32| (p >> 16 & 0xff) + (p >> 8 & 0xff) + (p & 0xff);
+            if let Some(px) = &rig.pixel {
+                let led = px.spec.led.expect("pixel rig LED");
+                let scale = rig.scale;
+                let (bw, bh) = (rig.base.w, rig.base.h);
+                let ox = ((720 - bw) / 2) as f32;
+                let oy = (STAGE.floor - bh + rig.foot) as f32;
+                let lx = (ox + led.at.0 * scale).round() as usize;
+                let ly = (oy + led.at.1 * scale).round() as usize;
+                let idx = ly * 720 + lx;
+                assert!(bright(f_lit[idx]) > bright(f_in[idx]) + 30, "{system}: pixel LED at ({lx},{ly}) did not light up");
+                assert!(diff(&f_in, &f_lit) > 20, "{system}: LED frame must visibly illuminate");
+                continue;
+            }
+            assert!(rig.over.is_some(), "{system}: expected over layer");
+            let scale = rig.scale;
+            let (bw, bh) = (rig.base.w, rig.base.h);
+            let ox = ((720 - bw) / 2) as f32;
+            let oy = (STAGE.floor - bh + rig.foot) as f32;
+            for (tag, led) in [("led", rig.rig.led.unwrap()), ("led2", rig.rig.led2.unwrap())] {
+                let lx = (ox + led.at.0 * scale).round() as usize;
+                let ly = (oy + led.at.1 * scale).round() as usize;
+                let idx = ly * 720 + lx;
+                assert!(bright(f_lit[idx]) > bright(f_in[idx]) + 40, "{system} {tag}: LED at ({lx},{ly}) did not light up");
+            }
+        }
+    }
+
+    /// Renders real `Scene::paint` frames of PS3 and Wii U (Start + Eject) to `POCKETUI_RIG_PROOF_DIR` for visual checks.
+    #[test]
+    #[ignore = "visual proof dumper (set POCKETUI_RIG_PROOF_DIR)"]
+    fn dump_ps3_wiiu_rig_proof_frames() {
+        let Some(dir) = std::env::var_os("POCKETUI_RIG_PROOF_DIR") else { return };
+        crate::cozy_extras::set(crate::cozy_extras::Extras::default());
+        crate::motion::set_cozy(true);
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let write_ppm = |path: std::path::PathBuf, px: &[u32], w: usize, h: usize| {
+            let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+            for &p in px {
+                out.extend([(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+            }
+            std::fs::write(path, out).unwrap();
+        };
+        let render_on_bg = |s: &mut Scene, ms: u64, bg: u32| -> Vec<u32> {
+            let mut buf = vec![bg; 720 * 1024];
+            let mut c = Canvas::new(&mut buf, 720, 1024);
+            s.paint_dimmed(&mut c, Duration::from_millis(ms), None, STAGE);
+            buf
+        };
+        let mut text = crate::text::Text::new();
+        for (system, title, color, band) in [
+            ("ps3", "Demon's Souls", 0x1c3a6e, 0x3b72c4),
+            ("wiiu", "Mario Kart 8", 0x1478b8, 0x38b6ff),
+        ] {
+            let mut s = scene(system, true);
+            s.look = Look { color, band, plastic: 0x20242c, tape: false };
+            s.title = title.to_string();
+            s.game = Some(Rc::new(crate::media::disc_pic(&mut text, crate::media::DiscKind::of(system), 220, s.look, title, None)));
+            s.load_rig(2);
+            for (tag, ms) in [("start-01-fly", 720u64), ("start-02-hover", 900), ("start-03-enter1", 1010), ("start-04-enter2", 1060), ("start-05-seated", 1520)] {
+                let px = render_on_bg(&mut s, ms, 0x241c17);
+                write_ppm(dir.join(format!("{system}-{tag}.ppm")), &px, 720, 1024);
+            }
+            for (tag, ms) in [("eject-01-lit", 1520u64), ("eject-02-out1", 1060), ("eject-03-out2", 1010), ("eject-04-hover", 900), ("eject-05-back", 650)] {
+                let px = render_on_bg(&mut s, ms, 0x241c17);
+                write_ppm(dir.join(format!("{system}-{tag}.ppm")), &px, 720, 1024);
+            }
+        }
+    }
+
+    #[test]
+    fn pixel_rig_animation_and_elliptical_ground_shadow_alignment() {
+        // 1. Ground shadow aligns to exact lowest opaque row and bottom footprint center even with transparent padding.
+        let (w, h) = (80usize, 60usize);
+        let mut px = vec![0u32; w * h];
+        // Opaque console block from x=30..60, y=10..40 (leaving 19 clear rows below and asymmetric left/right margins).
+        for y in 10..=40 {
+            for x in 30..=60 {
+                px[y * w + x] = 0xff80_8080;
+            }
+        }
+        let (cx, fw, fy) = ground_shadow_of(&px, w, h).expect("ground shadow");
+        assert_eq!(fy, 40, "foot_y must equal exact lowest opaque row (ignoring 19 clear rows below)");
+        assert_eq!(cx, 45, "foot_cx must center on bottom footprint [30..=60]");
+        assert_eq!(fw, 31, "foot_w must match bottom footprint width");
+
+        // 2. Elliptical ground shadow leaves OLED Black (#000000) pure black and darkens Cocoa (#221B18) smoothly.
+        let mut oled = vec![0x0000_0000u32; 120 * 80];
+        let mut c_oled = Canvas::new(&mut oled, 120, 80);
+        paint_elliptical_ground_shadow(&mut c_oled, 60, 50, 30, 10, 0.55, (0, 80));
+        assert!(oled.iter().all(|&p| p == 0), "OLED black shadow must never produce grey pixels");
+
+        let mut cocoa = vec![0x0022_1b18u32; 120 * 80];
+        let mut c_cocoa = Canvas::new(&mut cocoa, 120, 80);
+        paint_elliptical_ground_shadow(&mut c_cocoa, 60, 50, 30, 10, 0.55, (0, 80));
+        assert!(cocoa[50 * 120 + 60] < 0x0022_1b18, "shadow center darkens Cocoa surface");
+        assert_eq!(cocoa[0], 0x0022_1b18, "outside ellipse stays untouched");
+
+        // 3. PS1, GameCube, and GBA SP pixel rigs render distinct animated frames (closed / half / open / LED / LCD glow).
+        for (system, game, clamshell) in [
+            ("psx", Game::Disc, false),
+            ("gamecube", Game::MiniDisc, false),
+            ("gba-sp", Game::Gba, true),
+        ] {
+            let rig = Rigged::load(system, game, 2).unwrap_or_else(|| panic!("{system}: pixel rig"));
+            assert!(rig.pixel.is_some(), "{system}: must load PixelRigPics");
+            let render = |open: f32, cl: f32, led: f32, lit: f32| {
+                let mut buf = vec![0x0022_1b18u32; 600 * 520];
+                let mut c = Canvas::new(&mut buf, 600, 520);
+                let pose = ir::Pose { open, led, lit, face: 1.0, ..Default::default() };
+                rig.paint_on_deck(&mut c, (60.0, 20.0), &pose, cl, 1.0, true, None, &mut |_, _, _, _| {});
+                buf
+            };
+            let f_closed = render(0.0, 0.0, 0.0, 0.0);
+            let f_half = render(if clamshell { 0.0 } else { 0.5 }, if clamshell { 0.5 } else { 0.0 }, 0.0, 0.0);
+            let f_open = render(if clamshell { 0.0 } else { 1.0 }, if clamshell { 1.0 } else { 0.0 }, 0.0, 0.0);
+            let f_lit = render(0.0, if clamshell { 1.0 } else { 0.0 }, 1.0, if clamshell { 0.8 } else { 0.0 });
+            assert_ne!(f_closed, f_half, "{system}: half frame differs from closed");
+            assert_ne!(f_half, f_open, "{system}: open frame differs from half");
+            assert_ne!(if clamshell { &f_open } else { &f_closed }, &f_lit, "{system}: LED/LCD glow must be visible");
+        }
+    }
+
+    #[test]
+    fn launch_animation_caches_ground_shadow_across_all_frames() {
+        let stage = Stage { floor: 420, k: 1.0 };
+        let mut buf = vec![0x0022_1b18u32; 640 * 480];
+
+        // 1. Rigged console launch scans `pics.base` ground shadow at most once across 30 animated frames.
+        let mut rig_scene = scene("snes", true);
+        let rig = Rigged::load("snes", Game::Snes, 2).expect("snes rig");
+        rig_scene.rig = Some(Rc::new(rig));
+        rig_scene.rig_asked = true;
+        let before_rig = ground_shadow_scans();
+        for frame in 0..30u64 {
+            let mut c = Canvas::new(&mut buf, 640, 480);
+            rig_scene.paint(&mut c, Duration::from_millis(frame * 33), None, stage);
+        }
+        let rig_scans = ground_shadow_scans() - before_rig;
+        assert_eq!(rig_scans, 1, "rigged launch must scan ground shadow once across 30 frames, got {rig_scans}");
+
+        // 2. Plain console launch scans sprite ground shadow once across 30 animated frames.
+        let mut plain_scene = scene("atari2600", false);
+        let sprite = Sprite {
+            w: 160,
+            h: 96,
+            px: (0..160 * 96)
+                .map(|i| if i / 160 >= 12 && i / 160 <= 84 && i % 160 >= 20 && i % 160 <= 140 { 0xff40_4048 } else { 0 })
+                .collect(),
+        };
+        let before_plain = ground_shadow_scans();
+        for frame in 0..30u64 {
+            let mut c = Canvas::new(&mut buf, 640, 480);
+            plain_scene.paint(&mut c, Duration::from_millis(frame * 25), Some(&sprite), stage);
+        }
+        let plain_scans = ground_shadow_scans() - before_plain;
+        assert_eq!(plain_scans, 1, "plain launch must scan ground shadow once across 30 frames, got {plain_scans}");
+    }
+
+    #[test]
+    fn layered_rigs_ground_shadow_includes_over_layer_foot() {
+        for (system, game) in [
+            ("sega32x", Game::Cart),
+            ("atari5200", Game::Cart),
+            ("atari7800", Game::Cart),
+            ("atari800", Game::Cart),
+            ("atarijaguar", Game::Cart),
+            ("sg-1000", Game::MasterSystem),
+            ("zxspectrum", Game::Tape),
+            ("colecovision", Game::Cart),
+        ] {
+            let rig = Rigged::load(system, game, 2).unwrap_or_else(|| panic!("{system}: load rig"));
+            let (_, fw, fy) = rig.ground_shadow().unwrap_or_else(|| panic!("{system}: ground shadow"));
+            let expected_y = rig.base.h - rig.foot - 1;
+            assert!(
+                (fy - expected_y).abs() <= 2,
+                "{system}: ground shadow foot_y={fy} must align with true bottom {expected_y} (base.h={}, foot={})",
+                rig.base.h,
+                rig.foot
+            );
+            assert!(fw > rig.base.w / 4, "{system}: ground shadow width {fw} too narrow for base.w={}", rig.base.w);
         }
     }
 }

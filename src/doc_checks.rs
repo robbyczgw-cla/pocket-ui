@@ -297,6 +297,7 @@ fn every_cozy_extra_is_described_with_its_start() {
     code.push(super::app_cozy_extras::GBA_MODEL_NAME);
     code.extend(pocket_ui::region_pairs::rows().map(|p| p.row));
     code.push(super::app_cozy_extras::TV_PLAYED_NAME);
+    code.push(super::app_cozy_extras::PET_NAME);
     assert_eq!(doc, code, "docs/user/settings.md, \"Cozy extras\": every switch, Lived-in shelf, the GBA model selector, the console names and Played games on TV, in page order");
     // A console name starts as the one outside America (`region_pairs::Pair::names`' first), the American one said beside it.
     let pairs = pocket_ui::region_pairs::rows().count();
@@ -312,6 +313,7 @@ fn every_cozy_extra_is_described_with_its_start() {
     }
     assert_eq!(rows[extras][2], "Off", "Cozy extras: Lived-in shelf starts Off");
     assert_eq!(rows[extras + 1][2], pocket_ui::system_art::GbaModel::default().label(), "Cozy extras: the GBA selector starts with the classic model");
+    assert_eq!(rows[extras + 3 + pairs][2], pocket_ui::room_props::Pet::default().label());
     assert_eq!(rows[extras + 2 + pairs][2], pocket_ui::look_settings::TvPlayed::default().label(), "Cozy extras: Played games on TV starts on Where you left off");
 }
 
@@ -875,12 +877,14 @@ fn the_readme_shows_both_editions_and_points_at_the_changelog() {
         "pocket-ui OS",
         "pocket-ui for Android",
         "https://pocketui.xyz/install\"",
-        "https://pocketui.xyz/install#android",
         "(CHANGELOG.md)",
     ] {
         if !md.contains(want) {
             missing.push(want);
         }
+    }
+    if !md.contains("https://pocketui.xyz/install.html#android") && !md.contains("https://pocketui.xyz/install#android") {
+        missing.push("https://pocketui.xyz/install.html#android");
     }
     // The Releases page: the full address as public main has it since 04.12.2026 (a README shown outside GitHub keeps a working
     // link), or GitHub's relative ../../releases.
@@ -1096,9 +1100,11 @@ fn a_row_named_before_its_category_must_be_in_it() {
     assert_eq!(bad.len(), 1, "{bad:?}");
     assert!(settings_path_problems("the Tour row in Settings \u{2192} Help & tools then says", "", "Settings", &en).is_empty());
     // System › Advanced › <row> checks the third segment against ADVANCED_ROWS, and rejects Settings › Advanced directly.
-    assert!(settings_path_problems("Settings \u{203a} System \u{203a} Advanced \u{203a} RomM", "", "Settings", &en).is_empty());
+    assert!(settings_path_problems("Settings \u{203a} System \u{203a} Advanced \u{203a} Tools", "", "Settings", &en).is_empty());
+    assert!(settings_path_problems("Settings \u{203a} Games \u{203a} RomM", "", "Settings", &en).is_empty());
+    assert_eq!(settings_path_problems("Settings \u{203a} System \u{203a} Advanced \u{203a} RomM", "", "Settings", &en).len(), 1);
     assert_eq!(settings_path_problems("Settings \u{203a} System \u{203a} Advanced \u{203a} Wi-Fi", "", "Settings", &en).len(), 1);
-    assert_eq!(settings_path_problems("Settings \u{203a} Advanced \u{203a} RomM", "", "Settings", &en).len(), 1);
+    assert_eq!(settings_path_problems("Settings \u{203a} Advanced \u{203a} Tools", "", "Settings", &en).len(), 1);
 }
 
 #[test]
@@ -1748,10 +1754,12 @@ fn i18n_no_two_entries_of_a_list_share_a_name() {
     }
     lists.push(("Settings › System › Advanced".into(), super::ADVANCED_ROWS.iter().map(|r| r.0.to_string()).collect()));
     lists.push(("Settings › Look › Layout".into(), ["Shelf", "Easy", "Split", "Cabinet"].map(String::from).to_vec()));
-    let mut pause: Vec<String> = [Item::Continue, Item::Save, Item::Load, Item::Earlier, Item::Disc, Item::Options, Item::Achievements, Item::Quit]
+    lists.push(("Settings › Look › Theme".into(), pocket_ui::palette::Colours::ALL.iter().map(|c| c.label().to_string()).collect()));
+    let mut pause: Vec<String> = [Item::Continue, Item::Save, Item::Load, Item::Earlier, Item::Disc, Item::SwapScreens, Item::Options, Item::Achievements, Item::Quit]
         .iter().map(|i| i.label().to_string()).collect();
     pause.extend(["Save & quit".to_string(), chip(Target::Auto), chip(Target::Prev), chip(Target::Undo)]);
     lists.push(("the pause menu with Load's chips".into(), pause));
+    lists.push(("filled slot confirmation".into(), ["Cancel", "Load", "Overwrite"].map(String::from).to_vec()));
     let mut bad = Vec::new();
     for lang in Lang::ALL {
         for (list, entries) in &lists {
@@ -1767,6 +1775,65 @@ fn i18n_no_two_entries_of_a_list_share_a_name() {
         }
     }
     assert!(bad.is_empty(), "{} entries share a name:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// All 11 unified theme labels, their blurbs (in both Barlow and Retro) and the Settings › Look › Theme help line
+/// are covered in every one of the 9 shipped translation tables with zero dashes.
+#[test]
+fn unified_theme_labels_blurbs_and_help_line_cover_all_nine_languages() {
+    use pocket_ui::font_style::{for_this_thread, FontStyle, RetroLetters};
+    use pocket_ui::i18n::{tr_in, Lang};
+    use pocket_ui::palette::Colours;
+
+    let keep: BTreeSet<String> = read("assets/i18n/keep.txt")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("re:"))
+        .map(str::to_string)
+        .collect();
+
+    let mut blurbs: BTreeSet<&'static str> = BTreeSet::new();
+    for style in [FontStyle::Barlow, FontStyle::Retro] {
+        let _s = for_this_thread(style, RetroLetters::Departure);
+        for c in Colours::ALL {
+            blurbs.insert(c.blurb());
+        }
+    }
+
+    let translated_langs: Vec<Lang> = Lang::ALL.into_iter().filter(|&l| l != Lang::En).collect();
+    assert_eq!(translated_langs.len(), 9, "nine translated languages beside English");
+
+    let mut bad = Vec::new();
+    for lang in translated_langs {
+        let help = tr_in(lang, super::THEME_LINE);
+        if help == super::THEME_LINE || help.is_empty() {
+            bad.push(format!("{lang:?}: THEME_LINE not translated"));
+        }
+        if help.contains('—') || help.contains('–') {
+            bad.push(format!("{lang:?}: THEME_LINE contains a dash: {help}"));
+        }
+        let mut seen = BTreeSet::new();
+        for c in Colours::ALL {
+            let label = c.label();
+            let tr = tr_in(lang, label);
+            if !keep.contains(label) && tr == label {
+                bad.push(format!("{lang:?}: theme label {label:?} not translated"));
+            }
+            if !seen.insert(tr.to_lowercase()) {
+                bad.push(format!("{lang:?}: duplicate theme label {tr:?} for {label:?}"));
+            }
+        }
+        for blurb in &blurbs {
+            let tr = tr_in(lang, blurb);
+            if tr == *blurb || tr.is_empty() {
+                bad.push(format!("{lang:?}: theme blurb not translated: {blurb:?}"));
+            }
+            if tr.contains('—') || tr.contains('–') {
+                bad.push(format!("{lang:?}: theme blurb contains a dash: {tr:?}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "unified theme i18n issues:\n{}", bad.join("\n"));
 }
 
 /// The interface says du/tu/tú/tu/você in every language (one French line said "Choisissez"): no formal

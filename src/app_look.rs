@@ -206,8 +206,7 @@ impl App {
 /// The colours, font and button symbols in use (Settings → Look → Theme and Style, Controls → Buttons): the previews are
 /// painted again when one changes.
 pub(crate) fn style_mark() -> u32 {
-    // Retro's own colours too: Cocoa, Pea or an era room on the first start's Theme row changes the previews.
-    pocket_ui::button_prompts::get() as u32 | (pocket_ui::palette::colours() as u32) << 4 | (pocket_ui::font_style::get() as u32) << 8 | (pocket_ui::retro::colours() as u32) << 12 | (pocket_ui::font_style::effective_letters() as u32) << 16
+    pocket_ui::button_prompts::get() as u32 | (pocket_ui::palette::colours() as u32) << 4 | (pocket_ui::font_style::get() as u32) << 8 | (pocket_ui::font_style::effective_letters() as u32) << 12
 }
 
 /// What the previews were painted with: appearance, language, text size and the corner's clock ("14:02", None while the

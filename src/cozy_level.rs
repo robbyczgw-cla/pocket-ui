@@ -339,8 +339,8 @@ mod tests {
                 assert!(!l.apply(x).extras.get(e), "{l:?} leaves {e:?} alone");
             }
         }
-        // Trophies too: only the player's own switch turns it on (`SEEN_OR_HEARD`).
-        let informs = [Extra::Connections, Extra::Rediscover, Extra::ProgressFromSaves, Extra::Trophies];
+        // Trophies and Desk charge mode too: only the player's own switch turns them on (`SEEN_OR_HEARD`).
+        let informs = [Extra::Connections, Extra::Rediscover, Extra::ProgressFromSaves, Extra::Trophies, Extra::DeskCharge];
         for e in Extra::ALL.into_iter().filter(|e| e.built() && !informs.contains(e)) {
             assert!(SEEN_OR_HEARD.contains(&e), "{e:?} is seen or heard: the levels set it");
         }

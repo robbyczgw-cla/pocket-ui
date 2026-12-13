@@ -1015,7 +1015,7 @@ All games	全部游戏
 under {n} hours	少于 {n} 小时
 any length	任意时长
 {n}+ hours	{n} 小时以上
-{n}–{m} hours	{n}~{m} 小时
+{n}-{m} hours	{n}~{m} 小时
 Pick	选择
 Show	显示
 Clear	清除
@@ -1243,7 +1243,7 @@ Sample game 2 · Sample game 3 · Sample game 4	示例游戏 2 · 示例游戏 3
 Runs on pocket-ui's own host	由 pocket-ui 自带核心运行
 Saves: {n} slots, played {n2} h	存档：{n} 个槽位，已游玩 {n2} 小时
 Saves: none yet	存档：暂无
-1–2 players	1~2 人
+1-2 players	1~2 人
 Racing	竞速
 A made-up game, to show what the card holds.	一款虚构的示例游戏，用于展示卡片内容。
 Couch co-op · Short sessions	本地合作 · 短局游玩
@@ -1271,7 +1271,7 @@ On: the next start continues from this moment.	开启：下次启动时从当前
 Off: only the game's own saves are kept.	关闭：仅保留游戏自身的存档。
 Fast-forward speed	快进速度
 Fan	风扇
-Cuts 1–2 frames of input lag by predicting ahead.	通过提前预测减少 1~2 帧输入延迟。
+Cuts 1-2 frames of input lag by predicting ahead.	通过提前预测减少 1~2 帧输入延迟。
 Auto-disables if a game can't keep full speed.	如果游戏无法维持满速，会自动关闭。
 Which emulator plays this console's games.	选择运行此主机游戏的模拟器。
 Which emulator plays each console's games. For one game: X on it, then START.	每个主机的游戏用哪个模拟器运行。单个游戏：在游戏上按 X，再按 START。
@@ -1338,7 +1338,7 @@ Console history, hardware specs and family tree, linked straight to your games.	
 X on a console page (X on a system on Home)	在主机页面按 X（主页中选中系统按 X）
 Up to 4 players in pocket-ui's player; each new controller joins as the next player.	pocket-ui 内置播放器最多支持 4 人同玩，每个新连接的手柄依次加入。
 Pause menu (HOME) › Players	暂停菜单（HOME）› 玩家
-Shaves 1–2 frames off input lag on lighter consoles.	在较轻量的主机上减少 1~2 帧输入延迟。
+Shaves 1-2 frames off input lag on lighter consoles.	在较轻量的主机上减少 1~2 帧输入延迟。
 Pause menu › Options › Speed, rumble, fan	暂停菜单 › 选项 › 速度、震动、风扇
 Pick the emulator per console or per game, plus RetroArch picture settings.	按主机或按单个游戏选择模拟器，并调整 RetroArch 画面设置。
 START on a game card or a console page	在游戏卡片或主机页面按 START
@@ -1421,13 +1421,13 @@ These games aren't on this Pocket any more.	这些游戏已不在这台 Pocket �
 {t}, in your library	你游戏库中的{t}
 Facts: Wikidata, CC0	资料：Wikidata，CC0
 Wrong game? Choose another	识别错了？重新匹配
-Wrong pictures? Look up again	图片不对？重新查找
+Refresh artwork	重新获取图片
 Which game is this?	这是哪款游戏？
 by {s}	开发：{s}
 , part of the {s} series	，属于 {s} 系列
 
 # --- Game facts (gamedb)
-{n}–{m} players	{n}~{m} 人
+{n}-{m} players	{n}~{m} 人
 1 player	1 人
 {n} players	{n} 人
 Single-player	单人
@@ -1691,7 +1691,7 @@ This system update would break pocket-ui ({s} is missing: pocket-ui can't open i
 Starting {s}	正在启动 {s}
 Looking for your PC	正在搜索你的电脑
 No games yet	还没有游戏
-Copy games into /storage/roms/<system> and restart.	请将游戏复制到 /storage/roms/<system> 并重启。
+Copy your games into /storage/roms, one folder per system, then restart.	将游戏复制到 /storage/roms，每个系统一个文件夹，然后重启。
 Play your PC's games over Wi-Fi with Moonlight	通过 Wi-Fi 使用 Moonlight 游玩电脑上的游戏
 Find any game by its name, typos and all	按名称查找任意游戏，输错几个字也能找到
 {n} you starred	已收藏 {n} 款
@@ -3027,8 +3027,8 @@ frantic pace	紧张刺激
 short sessions	短局游玩
 long sessions	长局沉浸
 under 5 hours	5 小时以内
-5–15 hours	5~15 小时
-15–40 hours	15~40 小时
+5-15 hours	5~15 小时
+15-40 hours	15~40 小时
 40+ hours	40 小时以上
 endless	无尽耐玩
 easy-going	轻松休闲
@@ -3606,7 +3606,7 @@ Starter pack	新手游戏包
 A few free games to start with, downloaded to this handheld.	几款免费入门游戏，可直接下载到这台掌机。
 Get the starter pack	获取新手游戏包
 Grab a few free games and start playing now.	下载几款免费游戏，马上开玩。
-Or add your own: Settings › Games › Add games (phone, file sharing).	或添加你自己的游戏：设置 › 游戏 › 添加游戏（手机传输、文件共享）。
+Or bring your own from a phone or computer with Add games.	也可以用“添加游戏”从手机或电脑导入你自己的游戏。
 Needs Wi-Fi. Connect in Settings › Connections › Wi-Fi first.	需要 Wi-Fi。请先在“设置 › 连接 › Wi-Fi”中连接网络。
 {n} free homebrew games, shared by their creators.	{n} 款由作者免费分享的自制游戏。
 Get all games	获取全部游戏
@@ -4301,7 +4301,7 @@ Look​	外观
 Help & tools	帮助与工具
 Shelf, Cabinet, Minimal, Cards or Split, with a live preview.	书架、陈列柜、极简、卡片或分栏，支持实时预览。
 Dark, Light, or Automatic by the time of day.	深色、浅色，或按时间自动切换。
-Pick a colour set or a full 80s, 90s or 2000s room. Left/right changes it.	选择配色，或整间 80、90、2000 年代的房间。左右键切换。
+Press left or right for colours, Firefly or an 80s, 90s or 2000s room.	按左右键选择配色、萤火虫或 80、90、2000 年代的房间。
 Which systems are on Home. Their games stay either way.	选择显示在主页的系统，隐藏不会删除游戏。
 Full: selections glide. Reduced: only fades. Off: nothing moves.	完整：顺滑移动；精简：仅淡入淡出；关闭：无任何动效。
 Which button confirms, and how the buttons look in the hints.	设置确认键位置及提示栏中的按键样式。
@@ -4921,20 +4921,20 @@ The update's core or data file is damaged. Nothing was changed.	更新中的核�
 How your games stand: Shelf, Easy, Split or Cabinet, with a live preview.	游戏的陈列方式：书架、简约、分栏或陈列柜，支持实时预览。
 First-start setup	首次引导设置
 Language, Wi-Fi, your games and the look again, step by step. Your games and saves stay.	按步骤重新设置语言、Wi-Fi、游戏与外观。你的游戏和存档都会保留。
-Copy over Wi-Fi from a PC or phone, or use a second SD card. If Windows asks to format the card, click Cancel.	通过 Wi-Fi 从电脑或手机复制，或使用第二张 SD 卡。如 Windows 提示格式化存储卡，请点“取消”。
-Copy over Wi-Fi from a PC or phone. If you plug the card into a PC and Windows asks to format it, click Cancel.	通过 Wi-Fi 从电脑或手机复制。将存储卡插入电脑时若 Windows 提示格式化，请点“取消”。
+Send them over Wi-Fi from a phone or computer, or use a second SD card. If Windows asks to format this card, click Cancel.	通过 Wi-Fi 从手机或电脑发送，或使用第二张 SD 卡。如 Windows 提示格式化这张卡，请点“取消”。
+Send them over Wi-Fi from a phone or computer. Using the card in a computer? If Windows asks to format it, click Cancel.	通过 Wi-Fi 从手机或电脑发送。要把存储卡插到电脑上？若 Windows 提示格式化，请点“取消”。
 Pop the card into a computer and copy games to the Roms folder, one folder per system.	将存储卡插入电脑，把游戏复制到 Roms 文件夹，每个系统对应一个文件夹。
 Fetches real box art in the background while online. Only the game's title is sent.	联网时在后台自动获取实体盒封面，仅发送游戏名称。
 Up next: your games, then pick a look.	接下来：添加你的游戏，然后选择外观。
 Up next: time zone, your games, then pick a look.	接下来：时区、你的游戏，然后选择外观。
 Up next: Wi-Fi, your games, then pick a look.	接下来：Wi-Fi、你的游戏，然后选择外观。
-For a child: Kids Mode is set up after your games.	供孩子使用：添加游戏后将设置儿童模式。
+Kids Mode is set up right after your games.	添加游戏后马上设置儿童模式。
 Not for a child	自用模式
 For a child…	为孩子设置…
 Aa  On	Aa  开
 Aa	Aa
 Your games, lined up in their real boxes.	你的游戏将以实体包装盒整齐排放在书架上。
-Add your games and see them lined up in their real boxes.	添加游戏后，它们会装在各自的实体包装盒里排上书架。
+They'll line up on the shelf in their real boxes.	它们会装在各自的实体包装盒里，排上书架。
 Looking for your games{s}	正在查找你的游戏{s}
 Found 1 game	找到 1 款游戏
 Found {s} games	找到 {s} 款游戏
@@ -5240,9 +5240,9 @@ Invalid Android core package	Android 核心包无效
 Invalid Android core archive	Android 核心压缩包无效
 Core checksum does not match	核心校验和不匹配
 Core source reference does not match	核心来源信息不匹配
-Missing PSP system files	缺少 PSP 系统文件
-Invalid PSP system file	PSP 系统文件无效
-PSP system file checksum does not match	PSP 系统文件校验和不匹配
+Missing system files for this core	缺少此核心的系统文件
+Invalid system file for this core	此核心的系统文件无效
+System file checksum for this core does not match	此核心的系统文件校验和不匹配
 The Android update list is invalid. Nothing was installed.	Android 更新列表无效，未安装任何内容。
 Cancel download	取消下载
 Optional systems. Wi-Fi only. You can add them later in Extras.	可选系统，仅通过 Wi-Fi 下载，稍后也可在“扩展功能”中添加。
@@ -5361,11 +5361,17 @@ Jungle Green	丛林绿
 Jet Black	漆黑
 Arctic White	极地白
 Flame Red	火焰红
+Sega Sports Black	世嘉运动黑
+Cobalt Blue	钴蓝色
 Fire Orange	烈焰橙
 Watermelon Red	西瓜红
 Grape Purple	葡萄紫
 Spice Orange	香料橙
 Pearl White	珍珠白
+Aqua Blue	水光蓝
+Cosmo Black	宇宙黑
+Ceramic White	陶瓷白
+Satin Silver	缎面银
 View	视图模式
 Mobile	手机视图
 Handheld	掌机视图
@@ -5465,8 +5471,8 @@ Waiting for a network	等待网络连接
 Other browsers need a code; your Tailscale devices skip it. Pauses while gaming.	其他浏览器需要配对码；你自己的 Tailscale 设备可跳过。游玩期间自动暂停。
 Every browser needs a code. Pauses while gaming.	所有浏览器均需配对码。游玩期间自动暂停。
 RetroAchievements needs the internet; this handheld has no Wi-Fi.	RetroAchievements 需要联网，而这台掌机没有 Wi-Fi。
-Or add your own: Settings › Games › Add games.	或添加你自己的游戏：设置 › 游戏 › 添加游戏。
-Or copy your own into ROMs (one folder per system) via USB or file manager. See Settings › Games › Add games.	或通过 USB 或文件管理器将游戏复制到 ROMs（每个系统一个文件夹），详见“设置 › 游戏 › 添加游戏”。
+Or bring your own: Add games shows how.	也可以添加你自己的游戏：“添加游戏”会告诉你怎么做。
+Or bring your own from any folder on this device with Add games.	也可以用“添加游戏”从本机任意文件夹导入你自己的游戏。
 No Wi-Fi	无 Wi-Fi
 No Wi-Fi here: put box art from a scraper on your computer in a covers folder beside the games, named like each game (roms/gba/covers/Game.png).	此设备无 Wi-Fi：可在电脑上用刮削工具获取封面，放入游戏旁的 covers 文件夹并与游戏同名（如 roms/gba/covers/Game.png）。
 This handheld has no Wi-Fi, so file sharing can't copy them. Copy them to the folder above the way you add games (Settings › Games › Add games).	这台掌机没有 Wi-Fi，无法使用文件共享。请按添加游戏的方式将文件复制到上述文件夹（设置 › 游戏 › 添加游戏）。
@@ -5646,9 +5652,9 @@ Deleting pictures	正在删除图片
 The games on your own RomM server, on the shelf. Each downloads the first time you start it.	在你书架上展示自建 RomM 服务器中的游戏，每款游戏在首次启动时下载。
 Can't reach your RomM server. Check Wi-Fi and that the server is on.	无法连接你的 RomM 服务器，请检查 Wi-Fi 并确认服务器已启动。
 That address answers, but not as a RomM server. Check the address.	该地址有响应，但并非 RomM 服务器，请检查地址是否正确。
-RomM doesn't accept this Pocket any more. Pair it again in Settings › System › Advanced › RomM.	RomM 已不再接受此 Pocket，请在“设置 › 系统 › 高级 › RomM”中重新配对。
+RomM doesn't accept this Pocket any more. Pair it again in Settings › Games › RomM.	RomM 已不再接受此 Pocket，请在“设置 › 游戏 › RomM”中重新配对。
 Your RomM account may not do this. Ask the server's owner for access.	你的 RomM 账号没有此操作权限，请联系服务器管理员授权。
-RomM doesn't have this game any more. Refresh the list in Settings › System › Advanced › RomM.	RomM 上已找不到此游戏，请在“设置 › 系统 › 高级 › RomM”中刷新列表。
+RomM doesn't have this game any more. Refresh the list in Settings › Games › RomM.	RomM 上已找不到此游戏，请在“设置 › 游戏 › RomM”中刷新列表。
 This RomM is older than 5.0 and can't pair by QR code. Choose Pair with a code.	此 RomM 版本低于 5.0，不支持扫码配对，请改用“配对码配对”。
 RomM didn't accept that code. Codes work once and for 5 minutes: make a new one.	RomM 未接受该配对码。配对码仅一次有效且限时 5 分钟，请重新生成。
 The pairing was declined in RomM.	配对请求已在 RomM 中被拒绝。
@@ -5787,7 +5793,7 @@ Badge {n}	第 {n} 枚徽章
 Agahnim beaten	击败 Agahnim
 No photos yet. When your save shows a new badge, a boss beaten or a new level, a photo of that moment lands here.	还没有照片。当你的存档记录到新徽章、击败 Boss 或升级时，该瞬间的照片会自动保存在这里。
 No photos yet. pocket-ui takes them for games whose save it can read, and this one isn't among them yet.	还没有照片。pocket-ui 仅为支持解析存档的游戏拍摄瞬间照片，此游戏暂未支持。
-No photos yet. Photos of big moments are off: Settings › Games.	还没有照片。“精彩瞬间照片”已关闭（设置 › 游戏）。
+No photos yet. Photos of big moments are off: Settings › Playing.	还没有照片。“精彩瞬间照片”已关闭（设置 › 游玩）。
 No photos yet. They come from your saves, and Progress from saves is off: Settings › Look › Cozy extras.	还没有照片。该功能依赖存档进度，但“从存档读取进度”已关闭（设置 › 外观 › 舒适细节）。
 New	新
 Also in play	游玩时同步展示
@@ -6014,7 +6020,7 @@ Download game ZIP	下载此游戏打包（ZIP）
 {n} album photos	{n} 张相册照片
 Showing the newest {n} of {n2}.	当前显示最新的 {n} / {n2} 张。
 No album photos yet. Big moments from your saves land here automatically.	还没有相册照片，存档中的精彩瞬间会自动收录到这里。
-No album photos yet. Photos of big moments is off on the Pocket (Settings › Games › Photos of big moments).	还没有相册照片。Pocket 上已关闭“精彩瞬间照片”（设置 › 游戏 › 精彩瞬间照片）。
+No album photos yet. Photos of big moments is off on the Pocket (Settings › Playing › Photos of big moments).	还没有相册照片。Pocket 上已关闭“精彩瞬间照片”（设置 › 游玩 › 精彩瞬间照片）。
 No album photos for this game yet.	这款游戏还没有相册照片。
 No screenshots yet. Press HOME + A during a game to take one.	还没有截图，游玩时按 HOME + A 即可截屏。
 No screenshots for this game yet. Press HOME + A during a game to take one.	这款游戏还没有截图，游玩时按 HOME + A 即可截屏。
@@ -6561,7 +6567,7 @@ Off: your saves stay on this Pocket.	关闭：存档只保留在这台 Pocket �
 Saves sync with RomM after you play. Switch it off above anytime.	游玩后存档会与 RomM 同步。可随时在上方关闭。
 1 save will go to RomM with the next sync.	下次同步时会将 1 个存档上传到 RomM。
 {n} saves will go to RomM with the next sync.	下次同步时会将 {n} 个存档上传到 RomM。
-Can't sync saves · Pair again in Settings › System › Advanced › RomM	无法同步存档 · 请在“设置 › 系统 › 高级 › RomM”中重新配对
+Can't sync saves · Pair again in Settings › Games › RomM	无法同步存档 · 请在“设置 › 游戏 › RomM”中重新配对
 Couldn't reach RomM · playing this Pocket's save	无法连接 RomM · 正在使用这台 Pocket 的存档
 Couldn't reach RomM · {s} goes up with the next sync	无法连接 RomM · {s} 将在下次同步时上传
 {s} couldn't sync · your save here stays as it is	{s} 同步失败 · 本机存档保持不变
@@ -6712,7 +6718,7 @@ In the Cabinet look, press Up on the top shelf to search.	在陈列柜外观中�
 Home: Up on the top shelf	主页：在最上层按上
 Aa  Large	Aa  大
 Bigger menus and game info, on every page.	更大的菜单和游戏信息，每一页都是。
-Bigger menus and game info. L2 on every page.	更大的菜单和游戏信息。任何页面都可按 L2。
+Bigger menus and game info. L2 switches it during setup.	更大的菜单和游戏信息。设置过程中可按 L2 切换。
 Change it later in {t}.	稍后可在 {t} 中更改。
 Preview: {t}	预览：{t}
 Two more choices	另外两个选择
@@ -6729,7 +6735,7 @@ Game Boy Advance runs lighter	Game Boy Advance 更轻快
 Lighter than mGBA, with the same picture and in-game saves.	比 mGBA 更轻量，画面和游戏内存档不变。
 Settings › Look › Text size	设置 › 外观 › 字体大小
 Settings › Look › Layout › Cabinet	设置 › 外观 › 布局 › 陈列柜
-Settings › Games › Emulators › Game Boy Advance	设置 › 游戏 › 模拟器 › Game Boy Advance
+Settings › Playing › Emulators › Game Boy Advance	设置 › 游玩 › 模拟器 › Game Boy Advance
 Old computer games start on disk	老电脑游戏从软盘启动
 Disks slide into the drive, ZX Spectrum tapes into the deck.	软盘滑入软驱，ZX Spectrum 磁带放入磁带仓。
 Settings › Look › Game start animation	设置 › 外观 › 游戏启动动画
@@ -6741,16 +6747,16 @@ Could not save: is the storage full?	无法保存：存储空间是否已满？
 Stays in its folder. Storage brings it back	保留在其文件夹中，可在“存储空间”中恢复显示
 # --- Settings 0.9: System › Advanced and Quick settings Night light
 Advanced	高级
-Overlays, hardware tools and extra options.	画面覆盖层、硬件工具及其他选项。
-Boot screens, shelf space, RomM and background running.	开机画面、书架空间、RomM 与后台运行。
+Overlays, performance, boot screens and extra tools.	画面覆盖层、性能、开机画面及其他工具。
+Console boot screens and background running.	主机开机画面与后台运行。
 Off: normal screen colours. Press A or Left/Right for On or Scheduled.	关：正常屏幕色彩。按 A 或左右键切换为开或定时开启。
 On: warmer, low-blue tint in menus and games. Strength: Settings › Screen & sound › Night light.	开：菜单与游戏中启用暖色低蓝光滤镜。强度：设置 › 屏幕与声音 › 护眼模式。
 Scheduled: warmer colours each evening. Hours and strength: Settings › Screen & sound › Night light.	定时开启：每晚自动切换暖色画面。时段与强度：设置 › 屏幕与声音 › 护眼模式。
 Full​	完整
 On: warmer, low-blue tint in menus and pocket-core games. Strength: Settings › Screen & sound › Night light.	开：菜单与 pocket-core 游戏中启用暖色低蓝光滤镜。强度：设置 › 屏幕与声音 › 护眼模式。
 Couldn't save Night light.	无法保存护眼模式。
-Boot screens, shelf space and RomM.	开机画面、书架空间与 RomM。
-Screen colour, controllers, boot screens, shelf space and RomM.	屏幕色温、手柄、开机画面、书架空间与 RomM。
+Console boot screens.	主机开机画面。
+Screen colour, boot screens and zoom in the pause menu.	屏幕色温、开机画面与暂停菜单缩放。
 Sleep is off for testing.	为测试已关闭休眠。
 Your year on pocket-ui	你在pocket-ui的一年
 Your year in review, card by card, in Curator.	用卡片一张张回顾你的一年，在Curator中。
@@ -6822,7 +6828,7 @@ Last restart {s}: {t} on {s2} (version {s3}). Share this code when you report a 
 pocket-ui stopped unexpectedly	pocket-ui 意外停止
 the device shut down unexpectedly	设备意外关机
 a game stopped unexpectedly	游戏意外停止
-Previewing. Confirm to keep, or restore.	预览中。确认以应用，或恢复原语言。
+Just a preview. Keep it, or switch back.	这只是预览。可以保留，或切换回原语言。
 Your 4 buttons	常用的 4 个按键
 Everything you need to play and get around.	游玩和浏览菜单所需的一切。
 Open, pick, or start a game.	打开、选择或开始游戏。
@@ -7076,3 +7082,236 @@ A bright matte LCD micro-texture with a fine pixel grid that keeps full brightne
 Bright Trinitron CRT look with adaptive scanlines, fine RGB grille and crisp glow.	明亮的 Trinitron 显像管效果，带自适应扫描线、细密 RGB 栅网和清透辉光。
 Bright flat CRT with adaptive scanlines, fine RGB aperture grille and subtle phosphor glow.	明亮纯平显像管，带自适应扫描线、细密 RGB 孔栅与柔和荧光粉微晕。
 A flat Sony Trinitron CRT look with brightness-adaptive scanlines, a fine vertical RGB aperture grille and a subtle horizontal phosphor glow, mixed in linear light. It looks like a studio CRT monitor, not like the console's own pixels.	纯平 Sony Trinitron 显像管效果，将随亮度自适应的扫描线、细密纵向 RGB 孔栅与柔和横向荧光粉微晕在线性光下混合。观感近似演播室 CRT 监视器，而非主机原生像素。
+PC Engine CD needs a BIOS. Put syscard3.pce in a selected folder, then run Game check.	PC Engine CD 需要 BIOS。请将 syscard3.pce 放入已选文件夹，再运行“游戏检查”。
+PC Engine CD needs a BIOS: put syscard3.pce in ROMs/bios.	PC Engine CD 需要 BIOS：请将 syscard3.pce 放入 ROMs/bios。
+PC Engine CD needs a BIOS: put syscard3.pce in a folder named bios beside your games.	PC Engine CD 需要 BIOS：请将 syscard3.pce 放入游戏旁的 bios 文件夹中。
+Famicom Disk System needs a BIOS. Put disksys.rom in a selected folder, then run Game check.	Famicom Disk System 需要 BIOS。请将 disksys.rom 放入已选文件夹，再运行“游戏检查”。
+Famicom Disk System needs a BIOS: put disksys.rom in ROMs/bios.	Famicom Disk System 需要 BIOS：请将 disksys.rom 放入 ROMs/bios。
+Famicom Disk System needs a BIOS: put disksys.rom in a folder named bios beside your games.	Famicom Disk System 需要 BIOS：请将 disksys.rom 放入游戏旁的 bios 文件夹中。
+Play on	游玩屏幕
+Top screen	上屏
+Which display plays this game on a dual-screen handheld.	选择在双屏掌机的哪块屏幕上运行此游戏。
+Which display plays this console's games on a dual-screen handheld.	选择在双屏掌机的哪块屏幕上运行此主机的游戏。
+Which display this game plays on (dual-screen handhelds).\nTop screen: the upper display (default).\nLower screen: plays on the lower display. Applies on next launch.	此游戏使用的屏幕（双屏掌机）。\n上屏：上方显示屏（默认）。\n下屏：在下方显示屏游玩。下次启动时生效。
+Plays on the upper display. Takes effect the next time the game starts.	在上方屏幕游玩。下次启动游戏时生效。
+Plays on the lower display. Takes effect the next time the game starts.	在下方屏幕游玩。下次启动游戏时生效。
+
+# --- Per-game achievements browser & dual-screen trophy panel
+Below the shelf: the game's console and cartridge, its achievements, or off. DS games use both screens.	书架下方显示游戏主机与卡带、成就或关闭。DS 游戏使用双屏。
+{n} more · Offline, showing cached list	另有 {n} 项 · 离线，显示缓存列表
+{n} more achievements · Open game card to browse all	另有 {n} 项成就 · 打开游戏卡片浏览全部
+Open game card to browse all achievements	打开游戏卡片浏览全部成就
+1 pt	1 分
+{n} pts	{n} 分
+{n} of 1 achievement · {m}% · {k} of {n2} pts	{n}/1 项成就 · {m}% · {k}/{n2} 分
+{n} of {m} achievements · {k}% · {n2} of {m2} pts	{n}/{m} 项成就 · {k}% · {n2}/{m2} 分
+Mastered · {n} of {m} achievements	已精通 · {n}/{m} 项成就
+Browse this game's achievements	浏览此游戏的成就
+Sign in under Settings to track achievements	在设置中登录以追踪成就
+Filter	筛选
+Locked	未解锁
+Offline, showing cached list	离线，正在显示缓存列表
+Mastered (Hardcore)	已精通（硬核）
+Mastered	已精通
+Sign in under Settings › Playing › RetroAchievements to browse and unlock achievements for your games.	在设置 › 游戏中 › RetroAchievements 登录以浏览和解锁游戏成就。
+Loading achievements…	正在加载成就…
+Fetching this game's achievement list from RetroAchievements.	正在从 RetroAchievements 获取此游戏的成就列表。
+No achievements for this game	此游戏暂无成就
+RetroAchievements has no achievement set for this version of the game.	RetroAchievements 没有此版本游戏的成就集。
+Couldn't reach RetroAchievements and no cached list is saved yet. Connect to Wi-Fi and press Y to refresh.	无法连接 RetroAchievements，且尚无缓存列表。请连接 Wi-Fi 并按 Y 刷新。
+Every achievement of this game is unlocked.	此游戏的所有成就均已解锁。
+No unlocked achievements yet.	尚未解锁任何成就。
+No achievements for this game.	此游戏暂无成就。
+Next to unlock	待解锁成就
+Unlocked achievements	已解锁成就
+OLED Black	OLED 纯黑
+True black for OLED screens, with warm ivory ink.	专为 OLED 屏幕打造的纯黑背景，搭配暖象牙白文字。
+Multi-disc games	多光盘游戏
+Organize multi-disc games	整理多光盘游戏
+Group loose multi-disc games into .m3u playlists so each shows once on the shelf.	将分散的多光盘游戏整理为 .m3u 播放列表，让每个游戏在书架上只显示一次。
+Looking for multi-disc games{s}	正在查找多光盘游戏{s}
+Creating .m3u playlists{s}	正在创建 .m3u 播放列表{s}
+Could not scan ROM folders	无法扫描 ROM 文件夹
+{n} could not be written.	有 {n} 个未能写入。
+Multi-disc games organized	多光盘游戏已整理
+Folders are read-only	文件夹为只读状态
+Allow All files access in Android settings so pocket-ui can create .m3u playlists next to your discs.	请在 Android 设置中允许访问所有文件，以便 pocket-ui 在光盘旁创建 .m3u 播放列表。
+All multi-disc games are organized	所有多光盘游戏都已整理好
+No loose multi-disc sets were found. Games with an existing .m3u playlist are already grouped.	未找到分散的多光盘合集。已有 .m3u 播放列表的游戏已经归类。
+Create .m3u	创建 .m3u
+Your disc files stay where they are. Read-only folders were skipped.	你的光盘文件会保持原位。只读文件夹已跳过。
+Your disc files stay where they are. Existing .m3u playlists are untouched.	你的光盘文件会保持原位。现有的 .m3u 播放列表不会被修改。
+Not every disc of this set is here.	这套游戏的光盘不全。
+A disc of this set is missing a track file.	这套游戏有一张光盘缺少音轨文件。
+A file name of this set can't go into a playlist.	这套游戏的文件名无法写入播放列表。
+More than one disc has its own saves, so the discs stay apart.	多张光盘有各自的存档，因此保持分开。
+A later disc has its own saves, so the discs stay apart.	后面的光盘有自己的存档，因此保持分开。
+Another game or its saves already use this name.	其他游戏或其存档已在使用这个名称。
+This folder holds other games too, so its discs stay apart.	此文件夹中还有其他游戏，因此光盘保持分开。
+Some sets were left as they are	部分套装保持原样
+1 more set was left as it is.	另有 1 套保持原样。
+{n} more sets were left as they are.	另有 {n} 套保持原样。
+This is a PC Engine CD game. It starts from a folder named pcenginecd.	这是 PC Engine CD 游戏。它需要放在名为 pcenginecd 的文件夹中启动。
+Move it with its tracks into a pcenginecd folder, then run Game check again.	请将它连同音轨移到 pcenginecd 文件夹，然后重新运行“游戏检查”。
+Found 1 multi-disc game in 1 system.	在 1 个系统中找到 1 款多光盘游戏。
+Found {n} multi-disc games in 1 system.	在 1 个系统中找到 {n} 款多光盘游戏。
+Found {n} multi-disc games across {m} systems.	在 {m} 个系统中找到 {n} 款多光盘游戏。
+No playlists were created.	未创建任何播放列表。
+Created 1 playlist in 1 system. Refreshing your shelf.	已在 1 个系统中创建 1 个播放列表。正在刷新书架。
+Created {n} playlists in 1 system. Refreshing your shelf.	已在 1 个系统中创建 {n} 个播放列表。正在刷新书架。
+Created {n} playlists across {m} systems. Refreshing your shelf.	已在 {m} 个系统中创建 {n} 个播放列表。正在刷新书架。
+{s} · {n} discs	{s} · {n} 张光盘
+Basic White	基础白
+Couldn't save the screen choice.	无法保存屏幕选择。
+Desk charge mode	桌面充电模式
+While charging idle on the shelf, shows a dark desk clock with battery and your last game.	在书架界面充电待机时，显示深色桌面时钟、电量和最近游玩的游戏。
+BATTERY · {s}%	电量 · {s}%
+BATTERY	电量
+USB-C · Full	USB-C · 已充满
+USB-C · Charging	USB-C · 充电中
+READY TO CONTINUE	准备继续游玩
+FULL · 100%	已充满 · 100%
+CHARGING · {s}%	充电中 · {s}%
+CHARGING	充电中
+DESK MODE	桌面模式
+Press any button to return	按任意键返回
+Starting Bluetooth	正在启动蓝牙
+Waiting for the Bluetooth adapter to get ready. This can take a few seconds after reboot.	正在等待蓝牙适配器准备就绪。重启后可能需要几秒钟。
+Select + Start	SELECT + START
+Opens the pause menu in games and Quick settings on Home. Select + Start works on controllers without a Home button.	在游戏中打开暂停菜单，在主界面打开快捷设置。SELECT + START 适用于没有主页键的手柄。
+Waiting for Bluetooth adapter	正在等待蓝牙适配器
+The Bluetooth chip is still starting up. This can take a few minutes after reboot on some handhelds. This screen updates by itself when it is ready.	蓝牙芯片仍在启动中。部分掌机重启后可能需要几分钟。就绪后此界面会自动刷新。
+Bluetooth is not ready	蓝牙尚未就绪
+It did not get ready within 3 minutes. Select Search for devices to try again, or switch Bluetooth off and on.	3 分钟内未能就绪。选择“搜索设备”重试，或关闭后再打开蓝牙。
+{s} is not shown: {s2} MB, covers can be up to 1 MB.	{s} 未显示：{s2} MB，封面最大 1 MB。
+Save it under 1 MB, as JPEG for example.	请保存为 1 MB 以下，例如 JPEG。
+{s} is not shown: {n} x {n2} pixels ({s2} MP), this device reads up to {s3} MP.	{s} 未显示：{n} x {n2} 像素（{s2} MP），本设备最多读取 {s3} MP。
+Resize it to {n} x {n2} pixels or smaller.	请缩小到 {n} x {n2} 像素或更小。
+{s} is not shown: it can't be read.	{s} 未显示：无法读取。
+Save it again as PNG or JPEG.	请重新保存为 PNG 或 JPEG。
+Screen layout is on {s}: tap to swap the screens, hold to show the next layout.	屏幕布局在 {s} 上：短按交换两个屏幕，长按显示下一个布局。
+Screen layout has no button: {s} shows the next layout.	屏幕布局没有按键：{s} 显示下一个布局。
+Screen layout has no button.	屏幕布局没有按键。
+Give a button Screen layout to swap the screens with a tap.	给一个按键分配屏幕布局，即可短按交换两个屏幕。
+It shows the next Nintendo DS layout.	它显示下一个 Nintendo DS 布局。
+Couldn't reach RetroAchievements. Check this device's internet connection in Android's settings. Unlocks are kept and sent at the next online start.	无法连接 RetroAchievements。请在 Android 设置中检查此设备的网络连接。成就会保留，并在下次联网启动时发送。
+Couldn't reach RetroAchievements. Check Wi-Fi under Settings › Connections › Wi-Fi. Unlocks are kept and sent at the next online start.	无法连接 RetroAchievements。请在设置 › 连接 › Wi-Fi 中检查 Wi-Fi。成就会保留，并在下次联网启动时发送。
+Can't reach RetroAchievements	无法连接 RetroAchievements
+RetroAchievements didn't accept your sign-in any more. Sign in again under Settings › Playing › RetroAchievements.	RetroAchievements 不再接受你的登录。请在设置 › 游戏中 › RetroAchievements 重新登录。
+Can't read the game	无法读取游戏
+pocket-ui couldn't read this game's file to identify it. Check that the file is complete, then start the game again.	pocket-ui 无法读取此游戏的文件来识别它。请确认文件完整，然后重新启动游戏。
+Can't identify this disc	无法识别此光盘
+Connect this device to the internet in Android's settings first, then sign in.	请先在 Android 设置中将此设备连上网络，然后登录。
+Disc {n} didn't go in, disc {m} is still in. A tries again.	第 {n} 张光盘没有放入，仍是第 {m} 张。按 A 重试。
+Disc {n} didn't go in. A tries again.	第 {n} 张光盘没有放入。按 A 重试。
+This game's saved way can't play here in this version. Choose another one under Runs on.	此游戏保存的启动方式在此版本中无法在这里使用。请在运行核心中另选一种。
+pocket-ui's own player can't play this system in this version. Press Left to choose {s} or the default, then Save changes.	此版本 pocket-ui 自带的播放器无法运行此系统。按左选择 {s} 或默认，然后保存更改。
+pocket-ui's own player can't play this system in this version, and no emulator app on this device plays it. Install one, then choose it here.	此版本 pocket-ui 自带的播放器无法运行此系统，此设备上也没有能运行它的模拟器应用。请安装一个，然后在这里选择。
+Your game on the table below	下方桌上的游戏
+The lower screen shows the selected game on a table with its console and box. It plays on the upper screen.	下屏会把选中的游戏连同主机和包装盒放在桌上展示。游戏在上屏运行。
+Achievements on the game card	游戏卡片上的成就
+Press X on a game and choose Achievements to browse its whole list, also before you play.	在游戏上按 X 并选择成就，即使还没玩也能浏览完整列表。
+Game card (X) › Achievements	游戏卡片 (X) › 成就
+Shows the selected game's achievements.	显示所选游戏的成就。
+Blow into mic	对麦克风吹气
+Hold to blow into the DS microphone.	按住即可对 DS 麦克风吹气。
+Files saved: {n}	已保存 {n} 个文件
+Save here	保存在此
+Load · {n}	读取 · {n}
+Overwrite	覆盖
+Load slot {n}?	读取槽位 {n}？
+Saved {t}. Replaces your current progress.	保存于 {t}。将替换当前进度。
+Replaces your current progress.	将替换当前进度。
+Replaces the save in slot {n}.	将替换槽位 {n} 的存档。
+Slots changed. Check again.	槽位已变化，请重新确认。
+Screens swapped	已交换屏幕
+Swap top and bottom displays.	交换上下两个屏幕。
+Swap top and bottom displays. Also tap {s} in play.	交换上下两个屏幕。游戏中也可短按 {s}。
+Swap top and bottom displays. Also press {s} in play.	交换上下两个屏幕。游戏中也可按 {s}。
+Screen layout is on {s}: tap to swap the two displays, or use Swap screens in the pause menu.	屏幕布局在 {s} 上：短按可交换双屏，或使用暂停菜单中的交换屏幕。
+Screen layout has no button. Use Swap screens in the pause menu, or assign Screen layout to a button.	屏幕布局未分配按键。请使用暂停菜单中的交换屏幕，或为其指定一个按键。
+Press {s} to swap the two displays, or use Swap screens in the pause menu.	按 {s} 交换双屏，或使用暂停菜单中的交换屏幕。
+Use Swap screens in the pause menu to swap the two displays.	使用暂停菜单中的交换屏幕来交换双屏。
+Tap to swap the two displays.	短按交换双屏。
+Press to swap the two displays.	按下交换双屏。
+{s} is off while screens are split.	分屏时 {s} 已停用。
+Open Settings. Press X there for Shortcuts.	打开设置。在其中按 X 查看快捷键。
+Fast-forward (R2) and hold to rewind (L2) in a game.	游戏中快进（R2）与按住倒带（L2）。
+Fast-forward (R2) and hold to rewind (L2) in the built-in player.	在内置播放器中快进（R2）与按住倒带（L2）。
+Game card and details.	打开游戏卡片和详情。
+Stays in its folder. Hidden games brings it back	保留在其文件夹中，可在“已隐藏的游戏”中恢复显示
+Hidden: {s}. Settings › Games › Hidden games brings it back.	已隐藏：{s}。可在“设置 › 游戏 › 已隐藏的游戏”中恢复显示。
+Hidden. Settings › Games › Hidden games brings it back.	已隐藏。可在“设置 › 游戏 › 已隐藏的游戏”中恢复显示。
+Hold BACK + L2	按住 BACK + L2
+Rewind is off. Switch it on under Options › Speed & rumble.	倒带已关闭。请在“选项 › 速度与震动”中开启。
+Hardcore: save states and rewind are off.	硬核模式：即时存档和倒带已关闭。
+Game options	游戏选项
+Artwork & match	图片与匹配
+Look up artwork again	重新查找图片
+ROM patch	ROM 补丁
+Reset game options	重置游戏选项
+Game options · {s}	游戏选项 · {s}
+Firefly	萤火虫
+Cherry wood and a cabin by the lake.	樱桃木书架和湖边的小屋。
+Try the lakeside cabin in one of 11 themes shared by Retro and Barlow.	试试湖畔小屋吧，Retro 和 Barlow 现在共用 11 款主题。
+Turn it on in Cozy extras to see a clock while charging.	在舒适细节中开启，充电时即可显示时钟。
+See 60 redrawn consoles and new PC-98 artwork.	看看重新绘制的 60 款主机和全新的 PC-98 插图。
+See 60 redrawn consoles on your shelf.	在架子上看看重新绘制的 60 款主机。
+On the game card, press START to pick an emulator or Y to set your status.	在游戏卡片上按 START 选择模拟器，按 Y 设置游戏状态。
+Group all discs into one game under Help & tools.	在帮助与工具中将多张光盘合并为一个游戏。
+Hold L3 to blow into the Nintendo DS microphone.	按住 L3 即可向任天堂 DS 麦克风吹气。
+Keep Web companion open to see upload progress and speed in MB/s.	保持网页助手打开即可查看上传进度和速度（MB/s）。
+Play 32X, PC Engine CD and Famicom Disk System games in the app.	在应用内畅玩 32X、PC Engine CD 和 Famicom Disk System 游戏。
+Check the slot number before you confirm a load or overwrite.	确认读取或覆盖存档前，请核对槽位编号。
+Game details	游戏详情
+3D Box	3D 包装盒
+Play & options	游玩与选项
+Manual & media	说明书与媒体
+Remove from Favourites	从收藏中移除
+Companion	小伙伴
+Cat	猫咪
+Jack Russell	杰克罗素梗
+Maltese	马尔济斯犬
+Choose a pet for the Firefly shelves and the desk.	为萤火虫主题的书架和书桌选择一只宠物。
+Turn on Decorations to see your pet.	开启书架小摆件即可看到宠物。
+RomM's save channel is in Hardcore mode	RomM 存档通道正处于硬核模式
+RomM's current save snapshot has no battery save	当前 RomM 存档快照不包含游戏内存档
+RomM's current save snapshot has an invalid save id	当前 RomM 存档快照的存档 ID 无效
+RomM's current save file is missing on the server	当前存档文件在 RomM 服务器上缺失
+RomM's current save is empty	当前 RomM 存档为空
+RomM's current save uses a format this Pocket can't install directly	当前 RomM 存档使用的格式无法在此 Pocket 上直接安装
+No pet on your shelves or the desk. Your other decorations stay.	书架和书桌上不放宠物。其他小摆件保留。
+Room companion	房间小伙伴
+a pet on your shelves and desk	书架和书桌上的宠物
+Pick a pet for your Firefly shelves and desk, or none at all.	为萤火虫主题的书架和书桌选一只宠物，或者不要宠物。
+Firefly theme	萤火虫主题
+a lakeside cabin theme	湖畔小屋主题
+Cherry wood shelves by a lake full of fireflies, in Retro and Barlow.	萤火虫湖畔的樱桃木书架，Retro 和 Barlow 都有。
+Keep current	保持当前
+a calm clock while charging	充电时的安静时钟
+A calm bedside clock while your handheld charges.	掌机充电时，变成安静的床头时钟。
+Game Details & 3D Box	游戏详情与 3D 包装盒
+Press X for five clean cards, or SELECT or tap the box to spin it in 3D.	按 X 查看五张清爽的卡片，按 SELECT 或轻触包装盒即可 3D 旋转。
+Game card (X)	游戏卡片 (X)
+60 pixel-art consoles & 9 new colours	60 款像素风主机与 9 种新配色
+Unified pixel-art consoles, polished launch animations and nine new colour variants.	统一的像素风主机、更精致的启动动画，以及九种新配色。
+RomM 5.5.2 save sync	RomM 5.5.2 存档同步
+Native save channels and conflict-safe snapshots under Saves.	在“存档”中使用原生存档频道和防冲突快照。
+Game card › Saves › Sync saves	游戏卡片 › 存档 › 同步存档
+Dual-screen console table	双屏主机桌
+Every console and handheld now uses its animated rig on the lower screen.	现在每台主机和掌机都会在下屏以动画形象出现。
+Browse a game's full achievement list under Info, even before playing.	在“详情”中浏览游戏的完整成就列表，开玩之前也可以。
+Game card (X) › Info › Achievements	游戏卡片 (X) › 详情 › 成就
+Organize multi-disc games & DS mic	整理多光盘游戏与 DS 麦克风
+Group multi-disc games under Help & tools, and hold L3 to blow into the DS mic.	在“帮助与工具”中合并多光盘游戏，按住 L3 即可对 DS 麦克风吹气。
+No pet. Your plants, lamps and candles stay.	不要宠物。植物、台灯和蜡烛都保留。
+A tabby cat naps on your Firefly shelves and desk.	一只虎斑猫在萤火虫书架和书桌上打盹。
+A Jack Russell naps on your Firefly shelves and desk.	一只杰克罗素梗在萤火虫书架和书桌上打盹。
+A Maltese naps on your Firefly shelves and desk.	一只马尔济斯犬在萤火虫书架和书桌上打盹。
+Your theme stays as it is.	你的主题保持原样。
+Cherry wood shelves by a lake full of fireflies.	萤火虫湖畔的樱桃木书架。
+Your shelf stays as it is while charging.	充电时书架保持原样。
+Settings › Look › Cozy extras › Companion	设置 › 外观 › 舒适细节 › 小伙伴
+Settings › Look › Cozy extras › Desk charge mode	设置 › 外观 › 舒适细节 › 桌面充电模式
+Settings › Help & tools › Organize multi-disc games	设置 › 帮助与工具 › 整理多光盘游戏
+Settings › Screen & sound › Lower screen	设置 › 屏幕与声音 › 下屏

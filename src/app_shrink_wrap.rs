@@ -145,9 +145,7 @@ impl App {
             return front;
         }
         let unit = pocket_ui::media::shelf_scale() * k;
-        let mut p = (*front).clone();
-        shrink_wrap::wrap(&mut p, unit, seed(rom), shrink_wrap::Glare::Front);
-        let wrapped = Rc::new(p);
+        let wrapped = Rc::new(shrink_wrap::wrap_cloned(&front, unit, seed(rom), shrink_wrap::Glare::Front));
         self.cabinet.wrap_fronts.remember(&wrapped, front, unit);
         wrapped
     }

@@ -42,6 +42,8 @@ impl Group {
             .filter(|s| values.is_none_or(|v| applies(s.key, &v.system) && !(v.hardcore && HARDCORE_OUT.contains(&s.key))))
             // Resolution only for a running core that has it (a DS game switched to melonDS DS: none).
             .filter(|s| s.key != crate::render_scale::KEY || values.and_then(|v| v.core.as_deref()).is_none_or(crate::render_scale::row_for_core))
+            // Play on is hidden for dual-screen split cores (for example GBA on gba_ds).
+            .filter(|s| s.key != crate::second_display::PLAY_ON_KEY || values.is_none_or(|v| !crate::second_display::is_split_system(&v.system, v.core.as_deref())))
             .filter(|s| match s.shown_when {
                 None => true,
                 Some((key, _)) => {
@@ -87,7 +89,11 @@ impl Group {
 /// Rows that belong to a console's own values: Resolution, Mode 7 and Widescreen are there only for some consoles on some handhelds (`render_scale`, `mode7_hd`, `dc_widescreen`),
 /// so with no values (no console known) it is not counted or shown.
 fn without_console(s: &Setting, values: Option<&GameSettings>) -> bool {
-    values.is_some() || (s.key != crate::render_scale::KEY && s.key != crate::mode7_hd::KEY && s.key != crate::dc_widescreen::KEY)
+    values.is_some()
+        || (s.key != crate::render_scale::KEY
+            && s.key != crate::mode7_hd::KEY
+            && s.key != crate::dc_widescreen::KEY
+            && s.key != crate::second_display::PLAY_ON_KEY)
 }
 
 /// What the row says about its current value: the Look's and the Custom rows' value explanation, else the row's own `desc`.
@@ -191,6 +197,13 @@ impl GameSettings {
         let pixel_path = crate::over_game::pixel_path_offered(data_dir);
         for v in [values.get_mut(crate::over_game::KEY), globals.get_mut(crate::over_game::KEY)].into_iter().flatten() {
             *v = crate::over_game::Level::parse(v).offered(pixel_path).value().to_string();
+        }
+        // When a game has its own file without an explicit `play_on` key, inherit the console's `play_on` choice so
+        // setting `Play on: Lower screen` for a console still reaches games that only customised scaling or shaders.
+        if level == Level::Game && !values.contains_key(crate::second_display::PLAY_ON_KEY) {
+            if let Some(console_play_on) = crate::second_display::read_play_on_console(data_dir, system) {
+                globals.insert(crate::second_display::PLAY_ON_KEY.into(), console_play_on.value().into());
+            }
         }
         GameSettings { files, system: system.to_string(), values, level, globals, custom_open: false, pixel_path, hardcore: false, core: None }
     }
@@ -351,7 +364,7 @@ impl GameSettings {
     }
 
     /// Takes this game off its own settings: its file goes and the console's (or the defaults) are read again. For the
-    /// "This game" page's "Use the console's settings".
+    /// "Game options" page's "Reset game options".
     pub fn forget_game(&mut self, data_dir: &Path, rom: &Path) {
         self.files.forget_game();
         let fresh = GameSettings::load(data_dir, &self.system, rom);
@@ -784,9 +797,9 @@ mod tests {
                 assert!(!offered_in(row, "2", sys, false), "{sys}");
             }
         }
-        // The Handheld view's This game page lists only the rows it hands the player (`ANDROID_PLAYER_SETTINGS`); the player's
+        // The Handheld view's Game options page lists only the rows it hands the player (`ANDROID_PLAYER_SETTINGS`); the player's
         // own Options page has Resolution (`pause_options::picture_rows`).
-        assert!(!applies_in(row.key, "n64", true), "not on the Handheld view's This game page");
+        assert!(!applies_in(row.key, "n64", true), "not on the Handheld view's Game options page");
         let picture = GROUPS.iter().find(|g| g.name == "Picture").unwrap();
         assert!(picture.visible(None).iter().all(|s| s.key != row.key), "no console known: no Resolution row");
     }

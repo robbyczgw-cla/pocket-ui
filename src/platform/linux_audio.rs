@@ -528,8 +528,14 @@ impl Sink {
     }
 }
 
+/// Maximum consecutive ALSA recoveries on one chunk without writing a single frame.
+/// Guards against a wedged PCM after suspend returning -EPIPE/-ESTRPIPE forever even
+/// when `snd_pcm_recover` returns 0, letting the writer cleanly reopen the stream.
+const MAX_WRITE_RECOVERIES: u32 = 4;
+
 fn write_alsa(pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples: &[i16], diagnostics: Option<&Diagnostics>) -> bool {
     let mut rest = samples;
+    let mut consecutive_recoveries = 0u32;
     while !rest.is_empty() {
         let requested = rest.len() / 2;
         let n = unsafe { writei(pcm, rest.as_ptr() as *const c_void, requested as c_ulong) };
@@ -537,7 +543,11 @@ fn write_alsa(pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples:
             if let Some(d) = diagnostics {
                 d.alsa_write_error(n as i64);
             }
-            // An xrun (-EPIPE) or a suspend: count even a silent successful recovery, then retry the chunk.
+            consecutive_recoveries += 1;
+            if consecutive_recoveries > MAX_WRITE_RECOVERIES {
+                return false;
+            }
+            // An xrun (-EPIPE) or a suspend (-ESTRPIPE): count even a silent successful recovery, then retry the chunk.
             let failed = unsafe { recover(pcm, n as c_int, 1) } < 0;
             if let Some(d) = diagnostics {
                 d.alsa_recover(failed);
@@ -560,6 +570,7 @@ fn write_alsa(pcm: *mut c_void, writei: SndWritei, recover: SndRecover, samples:
             }
             return false;
         }
+        consecutive_recoveries = 0;
         if let Some(d) = diagnostics {
             d.accepted_frames(n as u64);
             if (n as usize) < requested {
@@ -855,5 +866,78 @@ mod tests {
         assert_eq!(alsa.delay_frames.latest, Some(120));
         assert_eq!(alsa.query_xrun_errors, 1);
         assert_eq!(alsa.recover_calls, 0);
+    }
+
+    #[test]
+    fn wedged_post_suspend_xrun_storm_fails_out_for_reopen_instead_of_spinning_forever() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct StuckPcm {
+            write_calls: Arc<AtomicUsize>,
+            recover_calls: Arc<AtomicUsize>,
+        }
+        unsafe extern "C" fn stuck_writei(pcm: *mut c_void, _: *const c_void, _: c_ulong) -> c_long {
+            let state = unsafe { &*pcm.cast::<StuckPcm>() };
+            let n = state.write_calls.fetch_add(1, Ordering::Relaxed) + 1;
+            // Alternate -ESTRPIPE (-86) and -EPIPE (-32) as a wedged post-suspend PCM can do.
+            if n % 2 == 1 { -86 } else { -32 }
+        }
+        unsafe extern "C" fn stuck_recover(pcm: *mut c_void, _: c_int, _: c_int) -> c_int {
+            unsafe { (*pcm.cast::<StuckPcm>()).recover_calls.fetch_add(1, Ordering::Relaxed) };
+            0
+        }
+        unsafe extern "C" fn stuck_delay(_: *mut c_void, frames: *mut c_long) -> c_int {
+            unsafe { *frames = 0 };
+            0
+        }
+        unsafe extern "C" fn stuck_close(pcm: *mut c_void) -> c_int {
+            drop(unsafe { Box::from_raw(pcm.cast::<StuckPcm>()) });
+            0
+        }
+        let diagnostics = Arc::new(Diagnostics::default());
+        let write_calls = Arc::new(AtomicUsize::new(0));
+        let recover_calls = Arc::new(AtomicUsize::new(0));
+        let pcm = Box::into_raw(Box::new(StuckPcm {
+            write_calls: Arc::clone(&write_calls),
+            recover_calls: Arc::clone(&recover_calls),
+        }))
+        .cast();
+        let mut s = Sink::Alsa {
+            _lib: None,
+            pcm,
+            writei: stuck_writei,
+            recover: stuck_recover,
+            delay: stuck_delay,
+            close: stuck_close,
+            ring: Ring::Short,
+            observation: Observation::default(),
+        };
+        s.observe(Arc::clone(&diagnostics));
+        // Run on a helper thread with a bounded wait so a regression (infinite spin) fails fast and soundly.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let ok = s.write(&[100; 8]);
+            drop(s);
+            let _ = tx.send(ok);
+        });
+        let ok = rx.recv_timeout(Duration::from_millis(500)).expect("write_alsa hung in an endless ALSA recovery storm");
+        handle.join().unwrap();
+        assert!(!ok, "a wedged PCM must fail so the writer reopens the stream");
+        assert_eq!(write_calls.load(Ordering::Relaxed), MAX_WRITE_RECOVERIES as usize + 1);
+        assert_eq!(recover_calls.load(Ordering::Relaxed), MAX_WRITE_RECOVERIES as usize);
+        let alsa = diagnostics.snapshot().alsa.unwrap();
+        assert_eq!(alsa.recover_calls, u64::from(MAX_WRITE_RECOVERIES));
+        assert_eq!(alsa.write_errors, u64::from(MAX_WRITE_RECOVERIES) + 1);
+    }
+
+    #[test]
+    fn forward_progress_resets_the_consecutive_alsa_recovery_limit() {
+        let diagnostics = Arc::new(Diagnostics::default());
+        // Three recoveries, then 2 frames written, then three more recoveries, then the remaining 2 frames.
+        let mut state = FakePcm::new(&[-86, -32, -32, 2, -32, -32, -32, 2]);
+        let mut s = sink(&mut state, &diagnostics);
+        assert!(s.write(&[100; 8]), "recoveries separated by real frame progress must succeed");
+        let alsa = diagnostics.snapshot().alsa.unwrap();
+        assert_eq!(alsa.recover_calls, 6);
+        assert_eq!(diagnostics.snapshot().write_frames, 4);
     }
 }

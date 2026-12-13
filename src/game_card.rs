@@ -1,17 +1,8 @@
-//! The game card: one calm page about a game of the library (X on a game). Box art and the facts from
-//! `gamedb` (Wikidata), the player's own status, time and note, a short description, and what else the
-//! player owns by the same developer or in the same series. A plays, B goes back, Y sets the status and the
-//! player's rating (a row of the same picker), X edits the note, up/down (L1/R1 a page) scroll.
-//!
-//! Opened by X on Home's Just Play, the card says why it picked the game in one line over the facts, and Right picks
-//! another (`Out::Another`).
-//!
-//! Curator's rows (Echoes, Versions, Stickers; docs/CURATOR.md) sit under "Your game". Down moves onto them once the
-//! first is in view, as onto spines; A on a row asks the app to open it (`Out::Row`), Up from the first goes back to
-//! scrolling and A to Play.
-//!
-//! Drawn like the shelf: the game is a pulled-out paper label with its system's stripe; everything else
-//! is Chalk and Dust on black; related games are spines.
+//! Game details, the box, and the full library record. The grid routes to actions
+//! by kind, so a library refresh cannot turn a selection into a different action.
+
+mod details;
+pub use details::{Section, Action, detail_case_height};
 
 use std::time::{Duration, Instant};
 
@@ -23,6 +14,7 @@ use crate::pad::Button;
 use crate::palette::*;
 use crate::text::{Face, Text};
 use crate::type_scale;
+use crate::touch::{Area, HitMap};
 
 const LABEL_TOP: i32 = 112;
 const LABEL_H: i32 = 300;
@@ -84,15 +76,15 @@ fn value_px(text: &mut Text, value: &str, room: i32) -> u32 {
 fn body_bottom_gap(h: i32) -> i32 {
     if h < 960 { (h - crate::kit::content_bottom(h)).min(BODY_BOTTOM_GAP) } else { BODY_BOTTOM_GAP }
 }
+pub fn column_x(w: i32) -> i32 {
+    MARGIN + if w < 1100 { 450 } else { 610 }
+}
+
 const LINE: i32 = 40;
-/// The status picker's row after the five statuses: the player's rating, set with left and right.
+/// The status picker ends with the player's rating, set with left and right.
 const RATING_ROW: usize = Status::ALL.len();
 /// The room a picker keeps above its first row for the heading (a 60 px title in Large text, baseline 36 px above the row).
 const HEADING_ROOM: i32 = 100;
-/// The picker's row "Wrong game? Choose another".
-const CHOOSE_ROW: usize = RATING_ROW + 1;
-/// Its last row, for games whose pictures come from the collection: "Wrong pictures? Look up again" (`rom_id`).
-const LOOK_UP_ROW: usize = CHOOSE_ROW + 1;
 /// One press of up/down scrolls this far.
 pub(crate) const STEP: i32 = 2 * LINE;
 
@@ -136,6 +128,8 @@ pub use crate::game_card_model::{CardLink, CardSaves, Summary, RelatedGame, Card
 
 
 pub enum Mode {
+    Section { section: Section, sel: usize, actions: Vec<Action> },
+    Slots,
     View,
     /// The status picker with the highlighted row, and the stars on its rating row (0: none).
     Status {
@@ -150,8 +144,9 @@ pub enum Mode {
     },
     /// "Delete from the card?": what it frees, whether saves and states go too, the second A.
     Delete(DeleteSheet),
-    /// X on the game's case: a short list of what else there is to do with the game, Delete among them
-    /// ("Delete game" was only at the end of the full page).
+    /// Artwork & match, opened from Your game.
+    Artwork(usize),
+    /// X on the case opens a short list of destinations.
     More { sel: usize, rows: Vec<MoreRow> },
     /// Soft-patch picker: choose between the unmodified original and any discovered patch (`softpatch`).
     Patch { sel: usize, rows: Vec<PatchRow> },
@@ -176,22 +171,9 @@ pub enum MoreRow {
     Details,
     /// The note's keyboard, as X on the page.
     Note,
-    /// Soft-patch picker (when patches exist for this ROM).
-    Patch,
-    /// Download this RomM game without starting it.
-    RommDownload,
-    /// Sync this RomM game's save and Continue state now.
-    RommSyncSaves,
-    /// "Older saves": automatic older versions of the game's in-game save, where hosted.
-    OlderSaves,
-    /// "Hide from the shelf", where the page has it.
-    Hide,
-    /// "Delete from the card": the page's delete sheet, which asks twice.
-    Delete,
+    GameOptions,
     /// The game's console page, where START chooses the emulator (`console_page`): the way to it from the Cabinet.
     Console,
-    /// "This game", as START (`CardData::this_game_in_more`): its Runs on.
-    ThisGame,
 }
 
 impl MoreRow {
@@ -199,14 +181,8 @@ impl MoreRow {
         match self {
             MoreRow::Details => "Details",
             MoreRow::Note => "Note",
-            MoreRow::Patch => "Patch",
-            MoreRow::RommDownload => "Download",
-            MoreRow::RommSyncSaves => "Sync saves",
-            MoreRow::OlderSaves => "Older saves",
-            MoreRow::Hide => "Hide from the shelf",
-            MoreRow::Delete => "Delete from the card",
+            MoreRow::GameOptions => "Game options",
             MoreRow::Console => "Console page",
-            MoreRow::ThisGame => "This game",
         }
     }
 }
@@ -255,8 +231,6 @@ pub struct DeleteSheet {
     pub busy: bool,
     /// Ignore A until this instant: bounce guard after opening the sheet and after arming Delete.
     pub a_ready_at: Option<Instant>,
-    /// Opened from the case's More sheet (X), on this row of it: B goes back there, one step (docs/UI-SCHEME.md).
-    pub from_more: Option<usize>,
 }
 
 impl DeleteSheet {
@@ -270,7 +244,6 @@ impl DeleteSheet {
             synced: false,
             busy: false,
             a_ready_at: Some(now + DELETE_A_GUARD),
-            from_more: None,
         }
     }
 }
@@ -296,17 +269,14 @@ pub enum Out {
     /// The rating row of the picker: 0 takes the rating away.
     SetRating(u8),
     SetNote(String),
-    /// The status picker's "Wrong game? Choose another": the app finds the entries to offer ([`Card::open_chooser`]).
+    /// Artwork & match's "Wrong game? Choose another": the app finds the entries to offer ([`Card::open_chooser`]).
     ChooseGame,
-    /// Its "Wrong pictures? Look up again": the game's pictures and checksum are dropped and looked up afresh
-    /// (`rom_id::forget`, `app_identify`).
-    LookUpAgain,
     SetChoice(crate::gamedb::Choice),
     /// Selected a soft patch edition (`"none"` for original, or `PatchEntry::id`).
     SetPatch(String),
     /// A on a Curator row.
     Row(RowKind),
-    /// START: the "This game" page (`this_game_page`), with "Runs on" (`emu_choice_page`) in it.
+    /// START: the "Game options" page (`this_game_page`), with "Runs on" (`emu_choice_page`) in it.
     Emulator,
     /// Right on a card opened by Just Play (X on its row): pick another game.
     Another,
@@ -318,7 +288,9 @@ pub enum Out {
     PlanDelete,
     /// The second A on Delete.
     Delete { with_saves: bool },
-    /// SELECT switched between the box and the page: kept for the next card (`App::game_box`).
+    RunsOn,
+    Favourite,
+    /// A local transition on this card only.
     Details { boxed: bool },
     /// A on a fact that leads to the player's other games: the list of `CardData::links[i]` (`app_connections`).
     Connection(usize),
@@ -339,8 +311,9 @@ pub struct Card {
     pub mode: Mode,
     /// The Curator row the selection is on (None: the card scrolls, A plays).
     pub focus: Option<usize>,
-    /// Where each Curator row is in the scrolling body (top, height), and how tall the body's view is; from the
-    /// last paint.
+    /// Visible action rectangles on a sheet, with their indices in its list.
+    sheet_rows: std::cell::RefCell<Vec<(usize, Area)>>,
+    /// Positions and heights in the scrolling body, in card row order.
     row_at: std::cell::RefCell<Vec<(i32, i32)>>,
     /// Where the pictures' row is in the scrolling body (top, height, its gap to the rows included), as last painted.
     pictures_at: std::cell::Cell<Option<(i32, i32)>>,
@@ -353,9 +326,7 @@ pub struct Card {
     pub info: Option<crate::game_info::InfoView>,
     /// Opened as the info page: SELECT goes between it and the full page, and the box is never shown.
     pub info_look: bool,
-    /// The page was turned to from the box (SELECT): stickers put on or taken off on it go back to the box, where the case
-    /// shows them land (`App::card_back_to_box`).
-    pub from_box: bool,
+    overview: Option<details::Overview>,
 }
 
 /// The baseline of the body's first headings ("About the game", "Your game") below `top`: lower by what Large adds to
@@ -379,13 +350,33 @@ impl Card {
             mode: Mode::View,
             focus: None,
             row_at: Default::default(),
+            sheet_rows: Default::default(),
             pictures_at: Default::default(),
             view_h: 0,
             view_top: BODY_TOP,
             boxed: None,
             info: None,
             info_look: false,
-            from_box: false,
+            overview: None,
+        }
+    }
+
+    pub fn sheet_targets(&self, hits: &mut HitMap) {
+        let (sel, len) = match &self.mode {
+            Mode::Section { sel, actions, .. } => (*sel, actions.len()),
+            Mode::Artwork(sel) => (*sel, self.data.artwork.len()),
+            Mode::More { sel, rows } => (*sel, rows.len()),
+            Mode::Choose { sel, rows } => (*sel, rows.len()),
+            Mode::Patch { sel, rows } => (*sel, rows.len()),
+            _ => return,
+        };
+        hits.clear();
+        let rows = self.sheet_rows.borrow();
+        for &(i, area) in rows.iter() {
+            hits.row(area, i);
+        }
+        if let Some((_, area)) = rows.first() {
+            hits.list(sel, len, 0.0, (area.h + 8) as f32);
         }
     }
 
@@ -508,11 +499,14 @@ impl Card {
     /// Where in the card the player is (for the UI sounds): the mode, the picker row, the typed text.
     pub fn mode_mark(&self) -> (u8, usize, usize, usize) {
         match &self.mode {
-            Mode::View => (0, 0, 0, 0),
+            Mode::View => (0, self.overview.as_ref().map_or(0, |v| v.selected as usize), self.on_grid() as usize, self.info.is_some() as usize),
+            Mode::Section { section, sel, .. } => (8, *section as usize, *sel, 0),
+            Mode::Slots => (9, 0, 0, 0),
             Mode::Status { sel, stars } => (1, *sel, *stars as usize, 0),
             Mode::Note(kb) => (2, kb.row * 16 + kb.col, kb.text.len(), kb.shift as usize * 2 + kb.symbols as usize),
             Mode::Choose { sel, rows } => (3, *sel, rows.len(), 0),
             Mode::Delete(d) => (5, d.sel, d.with_saves as usize * 2 + d.armed as usize, d.info.is_some() as usize),
+            Mode::Artwork(sel) => (4, *sel, self.data.artwork.len(), 0),
             Mode::More { sel, rows } => (6, *sel, rows.len(), 0),
             Mode::Patch { sel, rows } => (7, *sel, rows.len(), 0),
         }
@@ -543,8 +537,26 @@ impl Card {
 
     /// Shows the soft-patch picker (Original + every discovered patch), highlighting the active choice.
     pub fn open_patch_picker(&mut self, rows: Vec<PatchRow>) {
+        if let Mode::Section { section, sel, .. } = self.mode {
+            self.remember_section(section, sel);
+        }
         let sel = rows.iter().position(|r| r.current).unwrap_or(0);
         self.mode = Mode::Patch { sel, rows };
+    }
+
+    pub(super) fn open_status(&mut self) {
+        let current = self.data.suggestion.unwrap_or(self.data.status);
+        self.mode = Mode::Status {
+            sel: Status::ALL.iter().position(|s| *s == current).unwrap_or(0),
+            stars: self.data.rating,
+        };
+    }
+
+    pub(super) fn open_note(&mut self) {
+        self.mode = Mode::Note(Box::new(Keyboard {
+            text: self.data.note.clone(),
+            ..Default::default()
+        }));
     }
 
     pub fn scrollable(&self) -> bool {
@@ -566,6 +578,7 @@ impl Card {
         if self.data.plain && matches!(b, Button::West | Button::North | Button::Select | Button::Start) {
             return Out::None;
         }
+        if let Some(out) = self.details_input(b, now) { return out; }
         // The info page: up and down scroll its description, SELECT shows the full page; the rest as on the page.
         // The short card goes nowhere from its facts.
         let links = if self.data.plain { 0 } else { self.data.links.len() };
@@ -602,6 +615,11 @@ impl Card {
                     crate::album::AlbumOut::Delete(file) => Out::DeletePhoto(file),
                 };
             }
+            if !bx.zoomed() && b == Button::L2 {
+                bx.rotate(1.0 / 12.0);
+                return Out::None;
+            }
+            bx.settle_rotation();
             // Down on the front: the case lies down and opens, its photos in it.
             if b == Button::Down && !bx.back && bx.flip_at_rest() && self.data.album.is_some() && self.data.surprise.is_none() {
                 let n = self.data.album.as_ref().map_or(0, |a| a.photos.len());
@@ -648,12 +666,19 @@ impl Card {
                     bx.scroll_by(if matches!(b, Button::Up | Button::L1) { -step } else { step });
                     return Out::None;
                 }
-                Button::Select => {
+                Button::South => {
                     self.boxed = None;
-                    self.from_box = true;
+                    if let Some((section, sel)) = self.take_return_section() {
+                        self.open_section_at(section, sel);
+                    }
                     return Out::Details { boxed: false };
                 }
-                // X: the More sheet over the case (Details, Note, Hide, Delete); Y still picks the status.
+                Button::Select => {
+                    self.boxed = None;
+                    self.clear_return_section();
+                    return Out::Details { boxed: false };
+                }
+                // X: the More sheet over the case (Details, Game options, Note, Console page); Y still picks the status.
                 Button::North => {
                     self.mode = Mode::More { sel: 0, rows: self.more_rows() };
                     return Out::None;
@@ -662,26 +687,12 @@ impl Card {
             }
         }
         match &mut self.mode {
+            Mode::Slots | Mode::Section { .. } => unreachable!("section controls handled first"),
             Mode::View => match b {
                 Button::East => match self.focus.and_then(|i| self.data.rows.get(i)).map(|r| r.kind) {
-                    // "Delete from the card": the sheet at once, Delete selected; the app works out what it takes.
-                    Some(RowKind::Delete) => {
-                        self.mode = Mode::Delete(DeleteSheet::open_at(now));
-                        Out::PlanDelete
-                    }
-                    Some(RowKind::Hide) => Out::Hide,
-                    Some(kind) => Out::Row(kind),
+                    Some(kind) => self.pick_row(kind, now),
                     None => Out::Play,
                 },
-                // B goes back one step (docs/UI-SCHEME.md): from the page turned to from the box (SELECT, More › Details)
-                // to the box, from the page of the info looks to their info page; the box, the info page and a page the
-                // card opened on go back to the shelf (RG Rotate 05.12.2026: B on the page went past the box).
-                Button::South if self.from_box && self.boxed.is_none() && self.info.is_none() => {
-                    self.boxed = Some(crate::game_box::BoxView::new());
-                    self.from_box = false;
-                    self.focus = None;
-                    Out::Details { boxed: true }
-                }
                 Button::South if self.info_look && self.info.is_none() => {
                     self.focus = None;
                     self.info = Some(crate::game_info::InfoView::default());
@@ -698,7 +709,7 @@ impl Card {
                 }
                 Button::Select => {
                     self.boxed = Some(crate::game_box::BoxView::new());
-                    self.from_box = false;
+                    self.focus = None;
                     Out::Details { boxed: true }
                 }
                 Button::Up => self.up(),
@@ -714,19 +725,12 @@ impl Card {
                 }
                 // Y (the left face button): the status; the suggestion is picked in advance.
                 Button::West => {
-                    let current = self.data.suggestion.unwrap_or(self.data.status);
-                    self.mode = Mode::Status {
-                        sel: Status::ALL.iter().position(|s| *s == current).unwrap_or(0),
-                        stars: self.data.rating,
-                    };
+                    self.open_status();
                     Out::None
                 }
                 // X (the top face button): the note.
                 Button::North => {
-                    self.mode = Mode::Note(Box::new(Keyboard {
-                        text: self.data.note.clone(),
-                        ..Default::default()
-                    }));
+                    self.open_note();
                     Out::None
                 }
                 _ => Out::None,
@@ -743,7 +747,7 @@ impl Card {
                 }
                 Button::East if *sel == RATING_ROW => {
                     let rating = *stars;
-                    self.mode = Mode::View;
+                    self.leave_sheet();
                     self.data.rating = rating;
                     Out::SetRating(rating)
                 }
@@ -752,26 +756,18 @@ impl Card {
                     Out::None
                 }
                 Button::Down | Button::Right => {
-                    *sel = (*sel + 1).min(if self.data.look_up { LOOK_UP_ROW } else { CHOOSE_ROW });
+                    *sel = (*sel + 1).min(RATING_ROW);
                     Out::None
-                }
-                Button::East if *sel == CHOOSE_ROW => {
-                    self.mode = Mode::View;
-                    Out::ChooseGame
-                }
-                Button::East if *sel == LOOK_UP_ROW => {
-                    self.mode = Mode::View;
-                    Out::LookUpAgain
                 }
                 Button::East => {
                     let status = Status::ALL[*sel];
-                    self.mode = Mode::View;
+                    self.leave_sheet();
                     self.data.status = status;
                     self.data.suggestion = None;
                     Out::SetStatus(status)
                 }
                 Button::South => {
-                    self.mode = Mode::View;
+                    self.leave_sheet();
                     Out::None
                 }
                 _ => Out::None,
@@ -787,13 +783,15 @@ impl Card {
                 }
                 Button::East => {
                     let pick = rows.get(*sel).map(|r| r.choice.clone());
+                    self.clear_return_section();
                     self.mode = Mode::View;
                     pick.map_or(Out::None, Out::SetChoice)
                 }
-                // B goes back one step (docs/UI-SCHEME.md): to the status picker it was opened from, on its row, not past
-                // it to the card (05.12.2026, the navigation explorer in Android's handheld view).
                 Button::South => {
-                    self.mode = Mode::Status { sel: CHOOSE_ROW, stars: self.data.rating };
+                    match self.data.artwork.iter().position(|r| r.kind == RowKind::MatchGame) {
+                        Some(pos) => self.mode = Mode::Artwork(pos),
+                        None => self.leave_sheet(),
+                    }
                     Out::None
                 }
                 _ => Out::None,
@@ -807,14 +805,7 @@ impl Card {
                 let a_guarded = d.a_ready_at.is_some_and(|until| now < until);
                 match b {
                     Button::South if d.armed => d.armed = false,
-                    // One step back: to the More sheet it came from, on Delete (05.12.2026: B went past it to the box).
-                    Button::South => {
-                        let back = d.from_more;
-                        self.mode = match back {
-                            Some(sel) => Mode::More { sel, rows: self.more_rows() },
-                            None => Mode::View,
-                        }
-                    }
+                    Button::South => self.leave_sheet(),
                     Button::Up if has_saves => {
                         d.sel = 0;
                         d.armed = false;
@@ -844,6 +835,24 @@ impl Card {
                 }
                 Out::None
             }
+            Mode::Artwork(sel) => {
+                let rows = &self.data.artwork;
+                match b {
+                    Button::Up => *sel = sel.saturating_sub(1),
+                    Button::Down => *sel = (*sel + 1).min(rows.len().saturating_sub(1)),
+                    Button::South => self.leave_sheet(),
+                    Button::East => {
+                        let kind = rows.get(*sel).map(|row| row.kind);
+                        return match kind {
+                            Some(RowKind::MatchGame) => Out::ChooseGame,
+                            Some(k) => Out::Row(k),
+                            None => Out::None,
+                        };
+                    }
+                    _ => {}
+                }
+                Out::None
+            }
             Mode::More { sel, rows } => {
                 match b {
                     Button::Up => *sel = (*sel + rows.len() - 1) % rows.len(),
@@ -852,7 +861,7 @@ impl Card {
                     Button::East => {
                         let row = rows[(*sel).min(rows.len() - 1)];
                         self.mode = Mode::View;
-                        return self.more_pick_at(row, now);
+                        return self.more_pick(row);
                     }
                     _ => {}
                 }
@@ -869,11 +878,11 @@ impl Card {
                 }
                 Button::East => {
                     let pick = rows.get(*sel).map(|r| r.id.clone());
-                    self.mode = Mode::View;
+                    self.leave_sheet();
                     pick.map_or(Out::None, Out::SetPatch)
                 }
                 Button::South => {
-                    self.mode = Mode::View;
+                    self.leave_sheet();
                     Out::None
                 }
                 _ => Out::None,
@@ -886,17 +895,33 @@ impl Card {
                 match outcome {
                     Outcome::Editing => Out::None,
                     Outcome::Cancelled => {
-                        self.mode = Mode::View;
+                        self.leave_sheet();
                         Out::None
                     }
                     Outcome::Done(text) => {
-                        self.mode = Mode::View;
+                        self.leave_sheet();
                         let note = text.split_whitespace().collect::<Vec<_>>().join(" ");
                         self.data.note = note.clone();
                         Out::SetNote(note)
                     }
                 }
             }
+        }
+    }
+
+    fn pick_row(&mut self, kind: RowKind, now: Instant) -> Out {
+        match kind {
+            RowKind::Delete => {
+                self.mode = Mode::Delete(DeleteSheet::open_at(now));
+                Out::PlanDelete
+            }
+            RowKind::GameOptions => Out::Emulator,
+            RowKind::Artwork => {
+                self.mode = Mode::Artwork(0);
+                Out::None
+            }
+            RowKind::Hide => Out::Hide,
+            kind => Out::Row(kind),
         }
     }
 
@@ -919,10 +944,9 @@ impl Card {
         Out::None
     }
 
-    /// Whether START gives way to the view's own keys in the bar (`kit::start_yields`): on the 3D case SELECT (the card's
-    /// page: stickers, versions, hide or delete) and turning it over come before START's This game.
+    /// The box orders its own hints, including the photo, zoom and Just Play shortcuts.
     pub fn start_yields(&self) -> bool {
-        matches!(self.mode, Mode::View) && self.boxed.is_some()
+        matches!(self.mode, Mode::View) && (self.boxed.is_some() || self.on_grid())
     }
 
     /// The hints every screen's bar shows (the `kit::MAX_HINTS` most needed, in this view's order of need; a wider bar adds more).
@@ -936,56 +960,32 @@ impl Card {
         crate::setup::hints(c, text, &self.hints());
     }
 
-    /// The case's More sheet: Details and Note always, Hide and Delete where the page offers them (a card that can be
-    /// written, not in Kids Mode: `app_storage::card_manage_rows`).
     pub fn more_rows(&self) -> Vec<MoreRow> {
-        let mut rows = vec![MoreRow::Details, MoreRow::Note];
-        if self.data.this_game_in_more && !self.data.app_game {
-            rows.push(MoreRow::ThisGame);
+        let mut rows = vec![MoreRow::Details];
+        if !self.data.app_game && self.data.port.is_none() {
+            rows.push(MoreRow::GameOptions);
         }
+        rows.push(MoreRow::Note);
         if self.data.console_page {
             rows.push(MoreRow::Console);
-        }
-        for (kind, row) in [
-            (RowKind::Patch, MoreRow::Patch),
-            (RowKind::RommDownload, MoreRow::RommDownload),
-            (RowKind::RommSyncSaves, MoreRow::RommSyncSaves),
-            (RowKind::OlderSaves, MoreRow::OlderSaves),
-            (RowKind::Hide, MoreRow::Hide),
-            (RowKind::Delete, MoreRow::Delete),
-        ] {
-            if self.data.rows.iter().any(|r| r.kind == kind) {
-                rows.push(row);
-            }
         }
         rows
     }
 
     /// A on a row of the More sheet: what the same row does on the page.
-    fn more_pick_at(&mut self, row: MoreRow, now: Instant) -> Out {
+    fn more_pick(&mut self, row: MoreRow) -> Out {
         match row {
             MoreRow::Details => {
                 self.boxed = None;
-                self.from_box = true;
+                self.clear_return_section();
                 Out::Details { boxed: false }
             }
             MoreRow::Note => {
                 self.mode = Mode::Note(Box::new(Keyboard { text: self.data.note.clone(), ..Default::default() }));
                 Out::None
             }
-            MoreRow::Patch => Out::Row(RowKind::Patch),
-            MoreRow::RommDownload => Out::Row(RowKind::RommDownload),
-            MoreRow::RommSyncSaves => Out::Row(RowKind::RommSyncSaves),
-            MoreRow::OlderSaves => Out::Row(RowKind::OlderSaves),
             MoreRow::Console => Out::Console,
-            MoreRow::ThisGame => Out::Emulator,
-            MoreRow::Hide => Out::Hide,
-            // The page's sheet, over the case: two A presses, B keeps the game, saves stay unless chosen.
-            MoreRow::Delete => {
-                let from_more = self.more_rows().iter().position(|r| *r == MoreRow::Delete);
-                self.mode = Mode::Delete(DeleteSheet { from_more, ..DeleteSheet::open_at(now) });
-                Out::PlanDelete
-            }
+            MoreRow::GameOptions => Out::Emulator,
         }
     }
 
@@ -998,71 +998,39 @@ impl Card {
             }
             Mode::View if self.boxed.as_ref().is_some_and(|b| b.zoomed()) => vec![("B", "Back"), ("D-PAD", "Move"), ("R2", "Zoom out")],
             Mode::View if self.boxed.is_some() => {
-                // Y (the status) and X (the note) work as on the page; their hints make room for the box's own, so the
-                // bar fits a 640 px screen.
                 let a = if self.boxed.as_ref().is_some_and(|b| b.back && b.link.is_some()) { "Open" } else { "Play" };
-                // X More (Details, Note, Hide, Delete) before SELECT, which the bar's four places then leave out
-                // (it still works, and Details in More does the same).
-                let mut h = vec![("A", a), ("B", "Back"), ("< >", "Turn over"), ("X", "More"), ("SELECT", "Details")];
-                // START as on the page: the game's settings, a port's performance and fan (an Android app game has none).
-                if self.data.surprise.is_none() && !self.data.app_game {
-                    h.push(("START", if self.data.port.is_some() { "Performance" } else { "This game" }));
-                }
+                let mut h = vec![("A", a), ("B", "Back")];
+                let bx = self.boxed.as_ref().unwrap();
                 if self.data.surprise.is_some() {
-                    h[2] = ("LEFT", "Turn over");
-                    h.insert(2, ("RIGHT", "Another"));
+                    h.extend([("RIGHT", "Another"), ("LEFT", "Turn over")]);
+                } else {
+                    h.push(("< >", "Turn over"));
+                    if bx.zoomable() {
+                        h.push(("R2", "Zoom"));
+                    } else if !bx.back && self.data.album.as_ref().is_some_and(|a| !a.photos.is_empty()) {
+                        h.push(("DOWN", "Photos"));
+                    }
+                    if !self.data.app_game {
+                        h.push(("START", if self.data.port.is_some() { "Performance" } else { "Game options" }));
+                    }
                 }
-                if self.boxed.as_ref().is_some_and(|b| b.scrollable()) {
+                if bx.scrollable() {
                     h.push(("L1 R1", "Scroll"));
                 }
-                // A real back (ScreenScraper's) at rest: R2 zooms it. A bar with four places shows it instead of X, SELECT
-                // and START (all still work, and come after it: a wider bar and a TV remote's sheet still offer them; before 0.9,
-                // a remote could not reach This game on such a box).
-                let mut later = Vec::new();
-                if self.boxed.as_ref().is_some_and(|b| b.zoomable()) {
-                    later.extend(h.iter().copied().filter(|(k, _)| matches!(*k, "X" | "START" | "SELECT")));
-                    h.retain(|(k, _)| !matches!(*k, "SELECT" | "START" | "X"));
-                    let at = h.iter().position(|(_, v)| *v == "Turn over").map_or(h.len(), |i| i + 1);
-                    h.insert(at, ("R2", "Zoom"));
+                h.extend([("X", "More"), ("SELECT", "Details")]);
+                h
+            }
+            Mode::Slots => vec![("B", "Back")],
+            Mode::Section { .. } => vec![("A", "Open"), ("B", "Back")],
+            Mode::View if self.on_grid() => {
+                let mut h = vec![("A", "Open"), ("B", "Back"), ("SELECT", "3D Box")];
+                if self.data.surprise.is_some() && self.overview.as_ref().is_some_and(|v| v.selected == Section::Play) {
+                    h.push(("RIGHT", "Another"));
                 }
-                // Down on the front opens the case (`album`). With photos in it, a bar with four places names it instead
-                // of START (which still works, as on the page, and comes after it): the photos are what the box has new to show.
-                let photos = self.data.album.as_ref().is_some_and(|a| !a.photos.is_empty());
-                if photos && self.data.surprise.is_none() && self.boxed.as_ref().is_some_and(|b| !b.back) {
-                    later.extend(h.iter().copied().filter(|(k, _)| *k == "START"));
-                    h.retain(|(k, _)| *k != "START");
-                    let at = h.iter().position(|(_, v)| *v == "Turn over").map_or(h.len(), |i| i + 1);
-                    h.insert(at, ("DOWN", "Photos"));
+                if !self.data.app_game {
+                    h.push(("START", if self.data.port.is_some() { "Performance" } else { "Game options" }));
                 }
-                // START This game, the way to the game's emulator, among the four (choosing the emulator was
-                // "extremely hidden", the case's bar left START out in Shelf and Cabinet): right after X More, and Turn over gives
-                // way where only four fit (Left/Right still turn the case, which shows it can); a wider bar shows it next.
-                if let Some(s) = h.iter().position(|(k, _)| *k == "START") {
-                    let start = h.remove(s);
-                    let at = h.iter().position(|(k, _)| *k == "X").map_or(h.len(), |i| i + 1);
-                    h.insert(at, start);
-                    if let Some(t) = h.iter().position(|(_, v)| *v == "Turn over") {
-                        let turn = h.remove(t);
-                        let after = h.iter().position(|(k, _)| *k == "START").map_or(h.len(), |i| i + 1);
-                        h.insert(after, turn);
-                    }
-                }
-                // On a back that scrolls, L1 R1 Scroll among the four, right after START This game, and X More after it
-                // (it still works, as SELECT Details does): the player who turned the case knows Left and Right already,
-                // and reading the back is what it is turned for (Turn over had pushed Scroll off the
-                // Brick's bar; UX audit 05.12.2026: X More pushed it off the Plus's bar and German's on the Brick).
-                if self.boxed.as_ref().is_some_and(|b| b.back && b.scrollable()) {
-                    if let Some(sc) = h.iter().position(|(k, _)| *k == "L1 R1") {
-                        let scroll = h.remove(sc);
-                        let at = h.iter().position(|(k, _)| *k == "START").or_else(|| h.iter().position(|(k, _)| *k == "B")).map_or(h.len(), |i| i + 1);
-                        h.insert(at, scroll);
-                        if let Some(x) = h.iter().position(|(k, _)| *k == "X").filter(|x| *x < at) {
-                            let more = h.remove(x);
-                            h.insert(at, more);
-                        }
-                    }
-                }
-                h.extend(later);
+                h.extend([("Y", "Status"), ("X", "Note")]);
                 h
             }
             Mode::View if self.data.plain => {
@@ -1073,7 +1041,7 @@ impl Card {
                 h
             }
             Mode::View if self.info.is_some() => {
-                let start = if self.data.port.is_some() { crate::perf_fan_page::title() } else { "This game" };
+                let start = if self.data.port.is_some() { crate::perf_fan_page::title() } else { "Game options" };
                 let a = if self.info.as_ref().is_some_and(|i| i.link.is_some()) { "Open" } else { "Play" };
                 // SELECT Details among the four: the info page has no More, so it is the one way to stickers, versions,
                 // screenshots, the manual, Hide and Delete (since 0.9); X Note and Y Status where the bar has room (and in a TV
@@ -1093,12 +1061,9 @@ impl Card {
             }
             Mode::View => {
                 let a = if self.focus.is_some() { "Open" } else { "Play" };
-                // START: "This game" (picture, performance, controls, "Runs on"); a port has one emulator, so its performance and fan instead.
-                let start = if self.data.port.is_some() { "Performance & fan" } else { "This game" };
-                // SELECT: the way back to the box (Shelf, Cabinet) or the info page (Split, Easy), among the four. The page
-                // is kept for every card once chosen (`App::game_box`), so it says how to go back (before 0.9, on the RG Rotate:
-                // the bar never named SELECT here and the box seemed gone for good).
-                let back = if self.info_look { "Info" } else { "Box" };
+                // START: "Game options" (picture, performance, controls, "Runs on"); a port has one emulator, so its performance and fan instead.
+                let start = if self.data.port.is_some() { "Performance & fan" } else { "Game options" };
+                let back = if self.overview.is_some() { "Details" } else if self.info_look { "Info" } else { "Box" };
                 let mut h = vec![("A", a), ("B", "Back"), ("SELECT", back), ("Y", "Status"), ("X", "Note"), ("START", start)];
                 if self.data.app_game {
                     h.retain(|(k, _)| *k != "START");
@@ -1122,7 +1087,7 @@ impl Card {
             Mode::Delete(DeleteSheet { sel: 0, .. }) => vec![("A", "Change"), ("B", "Cancel")],
             Mode::Delete(DeleteSheet { info: Some(Ok(_)), .. }) => vec![("A", "Delete"), ("B", "Cancel")],
             Mode::Delete(_) => vec![("B", "Cancel")],
-            Mode::More { .. } => vec![("A", "Choose"), ("B", "Back")],
+            Mode::Artwork(_) | Mode::More { .. } => vec![("A", "Choose"), ("B", "Back")],
             Mode::Patch { .. } => vec![("A", "Use"), ("B", "Cancel")],
         }
     }
@@ -1146,7 +1111,7 @@ impl Card {
         let left = corner.map_or(c.w - MARGIN, |k| k.paint(c, text, c.w - MARGIN, 72, pal().dust));
         let system = text.fit(Face::Body, 28, &self.data.system, crate::status_corner::room_left_of(left, c.w - MARGIN) - MARGIN);
         text.draw(c, Face::Body, 28, MARGIN, 72, pal().dust, &system);
-        self.paint_label(c, text, cover.map(std::rc::Rc::as_ref));
+        self.paint_label(c, text, cover.map(std::rc::Rc::as_ref), 0);
         // The body scrolls inside its own strip of the screen; whatever falls outside is cut off there. On a screen
         // too short for the label and the hints (640x480: 440 px top, 380 px bottom) the strip is empty rather than
         // upside down; the card's top still paints, the body simply has no room.
@@ -1204,15 +1169,7 @@ impl Card {
             c.rect(c.w - 28, top, 4, view_h, pal().spine);
             c.rect(c.w - 28, bar_y, 4, bar_h, pal().dust);
         }
-        self.paint_hints(c, text);
-        match &self.mode {
-            Mode::Status { sel, stars } => self.paint_picker(c, text, *sel, *stars),
-            Mode::Choose { sel, rows } => self.paint_chooser(c, text, *sel, rows),
-            Mode::Delete(d) => self.paint_delete(c, text, d),
-            Mode::More { sel, rows } => self.paint_more(c, text, *sel, rows),
-            Mode::Patch { sel, rows } => self.paint_patch_picker(c, text, *sel, rows),
-            _ => {}
-        }
+        self.paint_sheet(c, text);
     }
 
     /// Paints the card as the info page (`game_info`): the status corner on the top line, the page, the hints and
@@ -1230,15 +1187,7 @@ impl Card {
         if let Some(info) = self.info.as_mut() {
             info.paint(c, text, &self.data, cover, console);
         }
-        self.paint_hints(c, text);
-        match &self.mode {
-            Mode::Status { sel, stars } => self.paint_picker(c, text, *sel, *stars),
-            Mode::Choose { sel, rows } => self.paint_chooser(c, text, *sel, rows),
-            Mode::Delete(d) => self.paint_delete(c, text, d),
-            Mode::More { sel, rows } => self.paint_more(c, text, *sel, rows),
-            Mode::Patch { sel, rows } => self.paint_patch_picker(c, text, *sel, rows),
-            _ => {}
-        }
+        self.paint_sheet(c, text);
     }
 
     /// Paints the card as the game's box (`game_box`): the top line, the box, the hints and whatever is open over it.
@@ -1272,24 +1221,30 @@ impl Card {
                 }
             }
         }
-        self.paint_hints(c, text);
+        self.paint_sheet(c, text);
+    }
+
+    pub fn paint_sheet(&self, c: &mut Canvas, text: &mut Text) {
         match &self.mode {
             Mode::Status { sel, stars } => self.paint_picker(c, text, *sel, *stars),
             Mode::Choose { sel, rows } => self.paint_chooser(c, text, *sel, rows),
             Mode::Delete(d) => self.paint_delete(c, text, d),
-            Mode::More { sel, rows } => self.paint_more(c, text, *sel, rows),
+            Mode::Section { section, sel, actions } => self.paint_actions(c, text, *sel, section.title(), actions.iter().map(|a| a.label(&self.data))),
+            Mode::Slots => self.paint_slots(c, text),
+            Mode::Artwork(sel) => self.paint_actions(c, text, *sel, "Artwork & match", self.data.artwork.iter().map(|r| r.title.as_str())),
+            Mode::More { sel, rows } => self.paint_actions(c, text, *sel, &self.data.title, rows.iter().map(|r| r.label())),
             Mode::Patch { sel, rows } => self.paint_patch_picker(c, text, *sel, rows),
-            _ => {}
+            _ => self.paint_hints(c, text),
         }
     }
 
-    fn paint_label(&self, c: &mut Canvas, text: &mut Text, cover: Option<&Image>) {
+    fn paint_label(&self, c: &mut Canvas, text: &mut Text, cover: Option<&Image>, reserve: i32) {
         let d = &self.data;
-        let (x, y, w, label) = (MARGIN, LABEL_TOP, c.w - 2 * MARGIN, label_h(c.h));
+        let (x, y, w, label) = (MARGIN, LABEL_TOP, c.w - 2 * MARGIN, if reserve > 0 { details::header_height(c.h) } else { label_h(c.h) });
         c.rect(x, y, w, label, pal().label);
         lift_shadow(c, x, y + label, w, pal().t);
         c.rect(x, y, STRIPE, label, d.stripe);
-        let mut text_w = w - STRIPE - 2 * 36;
+        let mut text_w = w - STRIPE - 2 * 36 - reserve;
         if let Some(img) = cover {
             // Fitted for the 300 lines of `cover_box`; on a lower label it shrinks to the label's room, in proportion.
             let (iw, ih) = (img.w as i32, img.h as i32);
@@ -1301,7 +1256,7 @@ impl Card {
                 crate::fan_edition::on_card_cover(c, text, (cx, cy, cw, ch));
             }
             text_w -= cw + 12;
-        } else if d.fan_edition {
+        } else if d.fan_edition && reserve == 0 {
             let (pw, _) = crate::fan_edition::badge_pill_size(text, text_w / 2);
             crate::fan_edition::paint_badge_pill(c, text, x + w - 24 - pw, y + 20, pw);
             text_w -= pw + 24;
@@ -1325,8 +1280,17 @@ impl Card {
         // player counts). Translate those parts before fitting the caption as literal text.
         meta.extend(d.players.as_ref().map(|players| if text.translating() { crate::i18n::tr(players) } else { players.clone() }));
         text.literal(|text| {
-            let meta = text.fit(Face::Body, 28, &meta.join(" · "), text_w);
-            text.draw(c, Face::Body, 28, tx, meta_y, pal().label_dust, &meta);
+            let mut line = meta.join(" · ");
+            if reserve > 0 && text.width(Face::Body, 28, &line) > text_w {
+                if let Some(short) = self.overview.as_ref().and_then(|v| v.short_system.as_deref()) {
+                    if text.width(Face::Body, 28, short) < text.width(Face::Body, 28, &meta[0]) {
+                        meta[0] = short.to_string();
+                        line = meta.join(" · ");
+                    }
+                }
+            }
+            let (px, meta) = text.fit_sizes(Face::Body, &[28, 24, 21], &line, text_w);
+            text.draw(c, Face::Body, px, tx, meta_y, pal().label_dust, &meta);
         });
         // The player's own line at the foot of the label: status mark, status, time.
         let mut fx = tx;
@@ -1335,6 +1299,19 @@ impl Card {
             fx += 32;
         }
         fx += text.draw(c, Face::Body, 28, fx, foot, pal().ink, d.status.label());
+        if reserve > 0 {
+            if let Some((_, secs)) = d.played {
+                let time = crate::recents::duration(secs);
+                if fx + 32 + text.width(Face::Body, 28, &time) <= tx + text_w {
+                    fx += 32;
+                    fx += text.draw(c, Face::Body, 28, fx, foot, pal().label_dust, &time);
+                }
+            }
+            if d.rating > 0 && fx + 170 <= tx + text_w {
+                paint_stars(c, fx + 46, foot - 11, 10, d.rating, pal().ink, pal().label_dust);
+            }
+            return;
+        }
         let time = match d.played {
             Some((last, secs)) => format!("{} played, last {}", crate::recents::duration(secs), crate::recents::ago(last)),
             None => if d.was_played() { d.not_played() } else { "Not played yet" }.to_string(),
@@ -1349,7 +1326,7 @@ impl Card {
         let full_w = c.w - 2 * MARGIN;
         // The player's column starts 610 px in; on a screen as narrow as the Brick's 1024 the facts keep 450 and "Played" and
         // the five stars get the room (they were cut at the edge, "3 h 00…").
-        let (lx, rx) = (MARGIN, MARGIN + if c.w < 1100 { 450 } else { 610 });
+        let (lx, rx) = (MARGIN, column_x(c.w));
         let (lw, rw) = (rx - lx - 50, c.w - MARGIN - rx);
         // Label columns as wide as their labels need at the text size in use.
         let key_w = type_scale::wide(170, 28);
@@ -1407,6 +1384,28 @@ impl Card {
         let mut ry = heading_baseline(top);
         text.draw(c, Face::Title, 37, rx, ry, pal().dust, "Your game");
         ry += row();
+        let mut at = vec![(0, 0); d.rows.len()];
+        let shortcuts = d.rows.iter().take_while(|r| r.kind.in_column()).count();
+        for (i, action) in d.rows.iter().take(shortcuts).enumerate() {
+            let focused = self.focus == Some(i);
+            let y = ry - type_scale::px(28) as i32;
+            let h = if action.line.is_empty() { row() + 6 } else { row() + tight() + 6 };
+            at[i] = (y - y0, h);
+            probe_row(c, (rx, y, rw, h), focused);
+            c.rect(rx, y, rw, h, if focused { pal().label } else { pal().spine });
+            c.rect(rx, y, STRIPE, h, d.stripe);
+            let x = rx + STRIPE + 16;
+            let width = rw - STRIPE - 32;
+            let (px, title) = text.fit_sizes(Face::Title, &[28, 24, 21], &action.title, width - 36);
+            let fg = if focused { pal().ink } else { pal().chalk };
+            text.draw(c, Face::Title, px, x, ry + 6, fg, &title);
+            text.draw_right(c, Face::Body, 28, x + width, ry + 6, fg, ">");
+            if !action.line.is_empty() {
+                let (px, runner) = text.fit_sizes(Face::Body, &[24, 21], &action.line, width);
+                text.draw(c, Face::Body, px, x, ry + tight() + 4, if focused { pal().label_dust } else { pal().dust }, &runner);
+            }
+            ry += h + 10;
+        }
         // Where the player is, from the game's own save (`case_knows`), as on the box's back.
         if let Some(progress) = &d.progress {
             let lines = crate::case_knows_read::lines(text, Face::Body, 28, progress, rw);
@@ -1428,6 +1427,21 @@ impl Card {
             .map(|k| text.width(Face::Body, 28, k) + 24)
             .fold(type_scale::wide(150, 28), i32::max)
             .min(rw * 3 / 5);
+        // A phone game: which buttons are its keys, seen before it starts (they are no console's).
+        if let Some(keys) = d.keys {
+            text.draw(c, Face::Body, 28, rx, ry, pal().dust, "Controls");
+            let mut kpx = 28;
+            let mut lines = text.wrap(Face::Body, kpx, keys, rw - rkey);
+            if lines.len() > 2 {
+                kpx = 24;
+                lines = text.wrap(Face::Body, kpx, keys, rw - rkey);
+            }
+            let step = type_scale::line(kpx, 8);
+            for (i, line) in lines.iter().enumerate() {
+                text.draw(c, Face::Body, kpx, rx + rkey, ry + i as i32 * step, pal().chalk, line);
+            }
+            ry += row() + (lines.len() as i32 - 1).max(0) * step;
+        }
         text.draw(c, Face::Body, 28, rx, ry, pal().dust, "Status");
         let (spx, status) = text.fit_sizes(Face::Body, &[28, 24], d.status.label(), rw - rkey);
         text.draw(c, Face::Body, spx, rx + rkey, ry, pal().chalk, &status);
@@ -1436,15 +1450,6 @@ impl Card {
             let hint = text.fit(Face::Body, 28, &format!("{}? Press Y", s.label()), rw - rkey);
             text.draw(c, Face::Body, 28, rx + rkey, ry - 6, pal().amber, &hint);
             ry += row();
-        }
-        // A phone game: which buttons are its keys, seen before it starts (they are no console's).
-        if let Some(keys) = d.keys {
-            text.draw(c, Face::Body, 28, rx, ry, pal().dust, "Controls");
-            let lines = text.wrap(Face::Body, 28, keys, rw - rkey);
-            for (i, line) in lines.iter().enumerate() {
-                text.draw(c, Face::Body, 28, rx + rkey, ry + i as i32 * tight(), pal().chalk, line);
-            }
-            ry += row() + (lines.len() as i32 - 1).max(0) * tight();
         }
         // The player's rating: five small stars, the given ones in the text colour; none yet says how to give one.
         text.draw(c, Face::Body, 28, rx, ry, pal().dust, "Rating");
@@ -1556,6 +1561,15 @@ impl Card {
             }
             ry += row() + (lines.len() as i32 - 1).max(0) * tight();
         }
+        // A cover file the shelf passed over: which one, what it is and how to fix it (`App::card_cover_note`).
+        if let Some(note) = &d.cover_note {
+            text.draw(c, Face::Body, 28, rx, ry, pal().dust, "Box art");
+            let lines = text.wrap(Face::Body, 28, note, rw - rkey);
+            for (i, line) in lines.iter().enumerate() {
+                text.draw(c, Face::Body, 28, rx + rkey, ry + i as i32 * tight(), pal().chalk, line);
+            }
+            ry += row() + (lines.len() as i32 - 1).max(0) * tight();
+        }
         // A translation or hack applied at the start: the player's copy is not the plain game (`softpatch`).
         if let Some(p) = &d.patch {
             text.draw(c, Face::Body, 28, rx, ry, pal().dust, "Patch");
@@ -1607,12 +1621,12 @@ impl Card {
             self.pictures_at.set(Some((start - y0, y - start)));
         }
 
-        // The card's rows: Echoes, Versions, Stickers, Screenshots …, and last "Delete from the card" and "Hide from the
+        // The remaining rows: Echoes, Versions, Stickers, Screenshots …, and last "Delete from the card" and "Hide from the
         // shelf", each a spine with its one line; the focused one is the label. All above the description, so Down
         // finds Delete in a few presses (21.11.: under the description nobody found it).
-        let mut at = vec![(0, 0); d.rows.len()];
+
         let mut curator_rows = false;
-        for (i, row) in d.rows.iter().enumerate() {
+        for (i, row) in d.rows.iter().enumerate().skip(shortcuts) {
             at[i] = (y - y0, spine_h());
             self.paint_row(c, text, y, row, self.focus == Some(i));
             y += spine_h() + 10;
@@ -1806,32 +1820,14 @@ impl Card {
         c.shade_rect(0, 0, c.w, c.h, pal().void, 225);
         let (w, mut row, mut gap) = (type_scale::wide(620, 37), type_scale::row(72, 37), 8);
         let x = (c.w - w) / 2;
-        // The five statuses, the rating a little apart, then quieter, "Wrong game? Choose another" and "Wrong pictures?
-        // Look up again".
-        let (mut extra_gap, mut extra_h) = (18, type_scale::row(60, 28));
-        let quiet = if self.data.look_up { 2 } else { 1 };
-        let rows_h = |row: i32, extra_h: i32, gap: i32, extra_gap: i32| (Status::ALL.len() as i32 + 1) * (row + gap) - gap + 2 * extra_gap + quiet * extra_h;
-        let mut total = rows_h(row, extra_h, gap, extra_gap);
-        // On a short screen (1024x768 in Large text) the rows give up height, down to what their type needs,
-        // so the heading stays on the picture: room above the first row for it, and the hint bar below.
+        let n = Status::ALL.len() as i32;
+        let extra_gap = 18;
         let room = crate::kit::content_bottom(c.h) - HEADING_ROOM;
-        if total > room {
-            let fixed = rows_h(0, 0, gap, extra_gap);
-            let (min_row, min_extra) = (type_scale::px(37) as i32 + 14, type_scale::px(28) as i32 + 14);
-            let k = (room - fixed) as f32 / (total - fixed) as f32;
-            (row, extra_h) = (((row as f32 * k) as i32).max(min_row), ((extra_h as f32 * k) as i32).max(min_extra));
-            total = rows_h(row, extra_h, gap, extra_gap);
+        if (n + 1) * row + (n - 1) * gap + extra_gap > room {
+            gap = 3;
+            row = ((room - (n - 1) * gap - extra_gap) / (n + 1)).max(type_scale::px(37) as i32 + 8);
         }
-        // Still too tall (1280x720 in Large text: "Wrong pictures? Look up again" ran under the hint bar, in every
-        // language): closer rows and gaps, down to what their type needs.
-        if total > room {
-            (gap, extra_gap) = (3, 8);
-            let fixed = rows_h(0, 0, gap, extra_gap);
-            let (min_row, min_extra) = (type_scale::px(37) as i32 + 8, type_scale::px(28) as i32 + 8);
-            let k = ((room - fixed) as f32 / (rows_h(row, extra_h, gap, extra_gap) - fixed) as f32).min(1.0);
-            (row, extra_h) = (((row as f32 * k) as i32).max(min_row), ((extra_h as f32 * k) as i32).max(min_extra));
-            total = rows_h(row, extra_h, gap, extra_gap);
-        }
+        let total = (n + 1) * row + (n - 1) * gap + extra_gap;
         let top = ((crate::kit::content_bottom(c.h) - total) / 2 + 60).max(HEADING_ROOM);
         // A black sheet under the heading and the rows, so nothing of the card runs through them.
         sheet(c, x - 48, top - 120, w + 96, total + 168);
@@ -1873,36 +1869,15 @@ impl Card {
         if stars == 0 && none_end - text.width(Face::Body, 28, "Not rated") > label_end + 24 {
             text.draw_right(c, Face::Body, 28, none_end, y + row / 2 + type_scale::base(10, 28), dim, "Not rated");
         }
-        let y = y + row + extra_gap;
-        let selected = sel == CHOOSE_ROW;
-        if selected {
-            c.rect(x, y, w, extra_h, pal().label);
-        }
-        // Painted by hand: the navigation explorer's marks (`nav_probe`), as `kit::shelf_row` sets them for the rows above.
-        probe_row(c, (x, y, w, extra_h), selected);
-        let fg = if selected { pal().ink } else { pal().dust };
-        text.draw(c, Face::Body, 28, x + STRIPE + 64, y + extra_h / 2 + type_scale::base(10, 28), fg, "Wrong game? Choose another");
-        if self.data.look_up {
-            let y = y + extra_h;
-            let selected = sel == LOOK_UP_ROW;
-            if selected {
-                c.rect(x, y, w, extra_h, pal().label);
-            }
-            probe_row(c, (x, y, w, extra_h), selected);
-            let fg = if selected { pal().ink } else { pal().dust };
-            text.draw(c, Face::Body, 28, x + STRIPE + 64, y + extra_h / 2 + type_scale::base(10, 28), fg, "Wrong pictures? Look up again");
-        }
         c.rect(0, crate::kit::content_bottom(c.h), c.w, c.h - crate::kit::content_bottom(c.h), pal().void);
         self.paint_hints(c, text);
     }
 
-    /// "Which game is this?": the closest entries of the system as a short shelf, then "None of these".
-    /// The case's More sheet (X): the game's name over its rows, as the chooser, Delete in the alert colour.
-    fn paint_more(&self, c: &mut Canvas, text: &mut Text, sel: usize, rows: &[MoreRow]) {
+    /// More and Artwork & match share a list of labelled actions.
+    fn paint_actions<'a>(&self, c: &mut Canvas, text: &mut Text, sel: usize, title: &str, rows: impl ExactSizeIterator<Item = &'a str>) {
         c.shade_rect(0, 0, c.w, c.h, pal().void, 225);
-        let (w, row, gap) = (type_scale::wide(640, 37).min(c.w - 2 * MARGIN - 96), type_scale::row(76, 37), 8);
-        // Seven rows in Large text on a 768-line screen ran under the hint bar: the rows get lower until the sheet, its
-        // title and its margin fit above it (never below the text's own height).
+        let width = if matches!(self.mode, Mode::Artwork(_) | Mode::Section { .. }) { 890 } else { 640 };
+        let (w, row, gap) = (type_scale::wide(width, 37).min(c.w - 2 * MARGIN - 96), type_scale::row(76, 37), 8);
         let n = rows.len().max(1) as i32;
         let room = crate::kit::content_bottom(c.h) - 170;
         let row = if n * (row + gap) - gap > room { ((room + gap) / n - gap).max(type_scale::row(52, 37)) } else { row };
@@ -1910,21 +1885,24 @@ impl Card {
         let total = rows.len() as i32 * (row + gap) - gap;
         let top = ((crate::kit::content_bottom(c.h) - total) / 2 + 50).max(120);
         sheet(c, x - 48, top - 110, w + 96, total + 158);
-        let title = text.fit_name(Face::Title, 50, &self.data.title, w);
-        text.draw_name(c, Face::Title, 50, x, top - 32, pal().chalk, &title);
-        for (i, r) in rows.iter().enumerate() {
+        if matches!(self.mode, Mode::Artwork(_) | Mode::Section { .. }) {
+            let (px, title) = text.fit_sizes(Face::Title, &[50, 42, 37], title, w);
+            text.draw(c, Face::Title, px, x, top - 32, pal().chalk, &title);
+        } else {
+            let title = text.fit_name(Face::Title, 50, title, w);
+            text.draw_name(c, Face::Title, 50, x, top - 32, pal().chalk, &title);
+        }
+        self.sheet_rows.borrow_mut().clear();
+        for (i, label) in rows.enumerate() {
             let y = top + i as i32 * (row + gap);
+            self.sheet_rows.borrow_mut().push((i, Area::new(x, y, w, row)));
             let selected = i == sel;
             crate::kit::shelf_row(c, x, y, w, row, selected);
-            let stripe = if *r == MoreRow::Delete { pal().alert } else { self.data.stripe };
+            let stripe = self.data.stripe;
             c.rect(x, y, STRIPE, row, if selected { stripe } else { mix(stripe, pal().spine, 150) });
-            let fg = match (selected, *r == MoreRow::Delete) {
-                (true, _) => pal().ink,
-                (false, true) => pal().alert,
-                (false, false) => pal().chalk,
-            };
-            let label = text.fit(Face::Title, 37, r.label(), w - STRIPE - 56);
-            text.draw(c, Face::Title, 37, x + STRIPE + 28, y + row / 2 + type_scale::base(13, 37), fg, &label);
+            let fg = if selected { pal().ink } else { pal().chalk };
+            let (px, label) = text.fit_sizes(Face::Title, &[37, 32, 28, 24], label, w - STRIPE - 56);
+            text.draw(c, Face::Title, px, x + STRIPE + 28, y + row / 2 + type_scale::mid(px), fg, &label);
         }
         c.rect(0, crate::kit::content_bottom(c.h), c.w, c.h - crate::kit::content_bottom(c.h), pal().void);
         self.paint_hints(c, text);
@@ -1938,8 +1916,10 @@ impl Card {
         let top = (crate::kit::content_bottom(c.h) - total) / 2 + 50;
         sheet(c, x - 48, top - 110, w + 96, total + 158);
         text.draw(c, Face::Title, 50, x, top - 32, pal().chalk, "Which game is this?");
+        self.sheet_rows.borrow_mut().clear();
         for (i, r) in rows.iter().enumerate() {
             let y = top + i as i32 * (row + gap);
+            self.sheet_rows.borrow_mut().push((i, Area::new(x, y, w, row)));
             let selected = i == sel;
             crate::kit::shelf_row(c, x, y, w, row, selected);
             c.rect(x, y, STRIPE, row, if selected { self.data.stripe } else { mix(self.data.stripe, pal().spine, 150) });
@@ -1987,9 +1967,11 @@ impl Card {
         let total = shown.len() as i32 * (row + gap) - gap;
         let top = ((crate::kit::content_bottom(c.h) - total) / 2 + 50).max(120);
         sheet(c, x - 48, top - 110, w + 96, total + 158);
-        text.draw(c, Face::Title, 50, x, top - 32, pal().chalk, "Patch");
+        text.draw(c, Face::Title, 50, x, top - 32, pal().chalk, "ROM patch");
+        self.sheet_rows.borrow_mut().clear();
         for (i, r) in shown.iter().enumerate() {
             let y = top + i as i32 * (row + gap);
+            self.sheet_rows.borrow_mut().push((start + i, Area::new(x, y, w, row)));
             let selected = start + i == sel;
             crate::kit::shelf_row(c, x, y, w, row, selected);
             c.rect(x, y, STRIPE, row, if selected { self.data.stripe } else { mix(self.data.stripe, pal().spine, 150) });
@@ -2087,7 +2069,7 @@ mod tests {
 
     /// The card's "Other games in Burnout, in your library" was half English in German and Spanish: the outer line's
     /// placeholder kept what it held as it was ({s}), so the inner "Other games in …" was never looked up.
-    /// An Android game's card (Android's handheld view): its app starts it, so START opens no "This game" page and no hint
+    /// An Android game's card (Android's handheld view): its app starts it, so START opens no "Game options" page and no hint
     /// names it; A still plays.
     #[test]
     fn an_android_game_s_card_has_no_this_game() {
@@ -2099,64 +2081,115 @@ mod tests {
         assert_eq!(card.press(Button::East), Out::Play);
     }
 
-    /// On the 3D case the bar kept START's This game and dropped SELECT, the one way to the card's page
-    /// (stickers, versions, hide or delete). Every key the case answers is in the bar, or listed here with why not.
     #[test]
-    fn the_3d_case_bar_shows_its_own_keys_first() {
-        // (key, why it may stay out of a bar of four)
-        const OUT: &[(&str, &str)] = &[
-            ("START", "This game: the card's page (SELECT) shows it in its bar"),
-            ("< >", "Turn over: START This game comes first (Alex 02.12.2026); Left/Right turn the case, which shows it can"),
-            ("L1 R1", "scrolling a long back: the text shows it goes on"),
-            ("SELECT", "the page: X More's first row, Details, opens it too (28.11.: More took its place for Delete)"),
-            ("X", "Just Play's case: Another and Turn over come first there; the pick is not the player's game yet. A back that scrolls: L1 R1 Scroll comes first (UX audit 05.12.2026)"),
+    fn artwork_touch_targets_follow_the_picker_and_back_returns_to_the_match() {
+        let row = |kind, title: &str| CuratorRow { kind, title: title.into(), line: String::new() };
+        let mut d = data();
+        d.rows = vec![row(RowKind::Artwork, "Artwork & match")];
+        d.artwork = vec![
+            row(RowKind::RefreshArtwork, "Look up artwork again"),
+            row(RowKind::MatchGame, "Wrong game? Choose another"),
+            row(RowKind::ChooseCover, "Choose cover…"),
         ];
-        for surprise in [false, true] {
-            let mut d = data();
-            if surprise { d.surprise = Some("Just Play picked it".into()); }
-            let mut card = Card::new(d);
-            card.boxed = Some(crate::game_box::BoxView::new());
-            assert!(card.start_yields());
-            let shown = card.shown_hints();
-            assert!(shown.len() <= crate::kit::MAX_HINTS);
-            if !surprise {
-                assert!(shown.contains(&("X", "More")), "{shown:?}");
-                assert!(shown.contains(&("START", "This game")), "the way to the game's emulator: {shown:?}");
-            }
-            for (key, label) in card.hints() {
-                assert!(shown.iter().any(|h| h.0 == key) || OUT.iter().any(|(k, _)| *k == key), "surprise {surprise}: {key} {label} is in no bar: {shown:?}");
-            }
-        }
-        // A wider bar shows Turn over next, before SELECT Page (since 0.9).
+        let mut card = Card::new(d);
+        let mut pixels = vec![0; 1280 * 960];
+        let mut canvas = Canvas::new(&mut pixels, 1280, 960);
+        let mut text = Text::new();
+        let mut hits = HitMap::default();
+        card.paint(&mut canvas, &mut text, None, None);
+        card.press(Button::Down);
+        card.press(Button::East);
+        card.paint(&mut canvas, &mut text, None, None);
+        card.sheet_targets(&mut hits);
+        let target = hits.targets()[1].0;
+        let tap = |map: &HitMap| map.tap((target.x + 10) as f32, (target.y + 10) as f32);
+        assert!(matches!(tap(&hits), crate::touch::TapAction::Steps(1)));
+        card.press(Button::Down);
+        assert_eq!(card.press(Button::East), Out::ChooseGame);
+        card.open_chooser(vec![ChoiceRow {
+            title: "None of these".into(), meta: String::new(), choice: crate::gamedb::Choice::NoEntry, current: true,
+        }]);
+        card.press(Button::South);
+        card.paint(&mut canvas, &mut text, None, None);
+        card.sheet_targets(&mut hits);
+        assert!(matches!(tap(&hits), crate::touch::TapAction::Activate));
+        card.press(Button::Down);
+        assert_eq!(card.press(Button::East), Out::Row(RowKind::ChooseCover));
+    }
+
+    #[test]
+    fn game_card_paths_keep_rating_last() {
+        let mut card = Card::new(data());
+        card.press(Button::West);
+        for _ in 0..12 { card.press(Button::Down); }
+        card.press(Button::Right);
+        assert_eq!(card.press(Button::East), Out::SetRating(1));
+    }
+
+    #[test]
+    fn game_card_paths_keep_more_short_and_open_options() {
+        let mut d = data();
+        d.console_page = true;
+        d.rows = vec![delete_row(), hide_row()];
+        let mut card = Card::new(d);
+        card.boxed = Some(crate::game_box::BoxView::new());
+        card.press(Button::North);
+        let Mode::More { rows, .. } = &card.mode else { panic!("no More sheet") };
+        assert_eq!(rows.iter().map(|r| r.label()).collect::<Vec<_>>(), ["Details", "Game options", "Note", "Console page"]);
+        card.press(Button::Down);
+        assert_eq!(card.press(Button::East), Out::Emulator);
+    }
+
+    #[test]
+    fn box_actions_fit_four_slots_in_every_language() {
+        use crate::font_style::{self, FontStyle, RetroLetters};
+        use crate::type_scale::TextSize;
         let mut card = Card::new(data());
         card.boxed = Some(crate::game_box::BoxView::new());
-        assert_eq!(card.hints()[4], ("< >", "Turn over"), "{:?}", card.hints());
-        // Since 0.9: written "< >" (not "LEFT RIGHT", German "LINKS/RECHTS"), Turn over fits the Brick's English bar.
-        {
-            let _en = crate::i18n::for_this_thread(crate::i18n::Lang::En);
-            let _order = crate::kit::start_yields(card.start_yields());
-            let shown = crate::kit::shown_hints(&mut Text::new(), (1024, 768), &card.hints());
-            assert!(shown.contains(&("< >", "Turn over")), "{shown:?}");
-        }
-        // A back that scrolls names L1 R1 Scroll before Turn over.
-        let mut card = Card::new(data());
-        card.boxed = Some(crate::game_box::BoxView::scrolling_back());
-        let h = card.hints();
-        let at = |k: &str| h.iter().position(|(key, _)| *key == k);
-        assert!(at("L1 R1").is_some() && at("L1 R1") < at("< >"), "{h:?}");
-        // UX audit 05.12.2026: on the turned back that scrolls, L1 R1 Scroll stays in the bar on every panel and in the
-        // long languages (German's X More had pushed it off on 4 of 5 screens), START This game too.
-        for lang in [crate::i18n::Lang::En, crate::i18n::Lang::De, crate::i18n::Lang::Es, crate::i18n::Lang::Fr] {
-            let _l = crate::i18n::for_this_thread(lang);
-            let _order = crate::kit::start_yields(card.start_yields());
-            for panel in [(640, 480), (720, 720), (1024, 768), (1240, 1080), (1280, 720)] {
-                // As painted: a small panel on its larger canvas (`scaled_layout`).
-                let (w, h) = crate::scaled_layout::logical_size_for(panel, false);
-                let screen = (w as i32, h as i32);
-                let shown = crate::kit::shown_hints(&mut Text::new(), screen, &card.hints());
-                assert!(shown.contains(&("L1 R1", "Scroll")) && shown.contains(&("START", "This game")), "{lang:?} {screen:?}: {shown:?}");
+        let _limit = crate::kit::at_most(4);
+        let _order = crate::kit::start_yields(card.start_yields());
+        let mut missing = Vec::new();
+        for panel in [(640, 480), (720, 720), (960, 720), (1024, 768), (1280, 720), (1920, 1080), (2560, 1600)] {
+            let logical = crate::scaled_layout::logical_size_for(panel, false);
+            crate::scaled_layout::set_step(logical, panel);
+            for (style, letters) in [(FontStyle::Barlow, RetroLetters::Departure), (FontStyle::Retro, RetroLetters::Departure), (FontStyle::Retro, RetroLetters::Pixelify)] {
+                let _style = font_style::for_this_thread(style, letters);
+                let mut text = Text::new();
+                for size in [TextSize::Normal, TextSize::Large] {
+                    type_scale::set(size);
+                    for lang in crate::i18n::Lang::ALL {
+                        let _lang = crate::i18n::for_this_thread(lang);
+                        let shown = crate::kit::shown_hints(&mut text, (logical.0 as i32, logical.1 as i32), &card.hints());
+                        if !shown.contains(&("< >", "Turn over")) || !shown.contains(&("START", "Game options")) {
+                            missing.push(format!("{panel:?} {style:?} {letters:?} {size:?} {lang:?}: {shown:?}"));
+                        }
+                    }
+                }
             }
         }
+        type_scale::set(TextSize::Normal);
+        assert!(missing.is_empty(), "{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn the_3d_case_bar_shows_its_own_keys_first() {
+        for bx in [crate::game_box::BoxView::new(), crate::game_box::BoxView::scrolling_back()] {
+            let mut card = Card::new(data());
+            card.boxed = Some(bx);
+            let shown = card.shown_hints();
+            for hint in [("A", "Play"), ("B", "Back"), ("< >", "Turn over"), ("START", "Game options")] {
+                assert!(shown.contains(&hint), "{shown:?}");
+            }
+            if card.boxed.as_ref().unwrap().back {
+                assert!(card.hints().contains(&("L1 R1", "Scroll")));
+            }
+        }
+        let mut d = data();
+        d.surprise = Some("Just Play".into());
+        let mut card = Card::new(d);
+        card.boxed = Some(crate::game_box::BoxView::new());
+        assert!(card.shown_hints().contains(&("RIGHT", "Another")));
+        assert!(card.shown_hints().contains(&("LEFT", "Turn over")));
         // The card itself (not the case) keeps START next to A and B.
         let card = Card::new(data());
         assert!(!card.start_yields() && card.shown_hints().iter().any(|h| h.0 == "START"));
@@ -2185,51 +2218,19 @@ mod tests {
         }
     }
 
-    /// RG Rotate 05.12.2026: SELECT turned the box to its page, and B there went to the shelf, past the box. B goes back
-    /// one step (docs/UI-SCHEME.md), as SELECT does: to the box from a page turned to from it (SELECT or More › Details),
-    /// to the info page from the page of the info looks (Split, Easy); from the box, the info page and a page the card
-    /// opened on (the page kept for every card) to the shelf. The bar says "B Back" on each.
     #[test]
-    fn b_on_the_page_goes_back_one_step_to_the_view_it_came_from() {
-        let back = |card: &Card| card.shown_hints().contains(&("B", "Back"));
-        // The box, SELECT: the page; B: the box again, as SELECT Box would (the view kept); B: the shelf.
-        let mut card = Card::new(data());
-        card.boxed = Some(crate::game_box::BoxView::new());
-        assert_eq!(card.press(Button::Select), Out::Details { boxed: false });
-        assert!(card.boxed.is_none() && back(&card), "the page: {:?}", card.shown_hints());
-        card.press(Button::Down);
-        assert_eq!(card.press(Button::South), Out::Details { boxed: true }, "B on the page turned to from the box");
-        assert!(card.boxed.is_some() && card.focus.is_none(), "the box again");
-        assert!(back(&card), "the box: {:?}", card.shown_hints());
-        assert_eq!(card.press(Button::South), Out::Back, "B on the box: the shelf");
-        // The box, X More › Details: the page; B: the box.
-        let mut card = Card::new(data());
-        card.boxed = Some(crate::game_box::BoxView::new());
-        card.press(Button::North);
-        let Mode::More { rows, .. } = &card.mode else { panic!("More is open") };
-        assert_eq!(rows.first(), Some(&MoreRow::Details));
-        assert_eq!(card.press(Button::East), Out::Details { boxed: false });
-        assert!(card.boxed.is_none());
-        assert_eq!(card.press(Button::South), Out::Details { boxed: true }, "B on the page opened by More › Details");
-        assert!(card.boxed.is_some());
-        // The card opened on its page (SELECT chose it before): no box to go back to, B is the shelf.
-        let mut card = Card::new(data());
-        assert!(back(&card));
-        assert_eq!(card.press(Button::South), Out::Back, "a card opened on its page");
-        // Opened on the page, SELECT: the box; SELECT: the page again; B goes back to the box it was turned from.
-        let mut card = Card::new(data());
-        assert_eq!(card.press(Button::Select), Out::Details { boxed: true });
-        assert_eq!(card.press(Button::Select), Out::Details { boxed: false });
-        assert_eq!(card.press(Button::South), Out::Details { boxed: true });
-        // The info looks: the info page, SELECT: the page; B: the info page; B: the shelf.
-        let mut card = Card::new(data());
-        card.show_info();
-        assert_eq!(card.press(Button::Select), Out::None);
-        assert!(card.info.is_none() && back(&card), "the page: {:?}", card.shown_hints());
-        assert_eq!(card.press(Button::South), Out::None, "B on the info look's page");
-        assert!(card.info.is_some() && card.boxed.is_none(), "the info page again, never the box");
-        assert!(back(&card), "the info page: {:?}", card.shown_hints());
-        assert_eq!(card.press(Button::South), Out::Back, "B on the info page: the shelf");
+    fn back_always_pops_the_box_before_leaving_details() {
+        for via_more in [false, true] {
+            let mut card = Card::new(data());
+            card.show_details();
+            assert!(card.shown_hints().contains(&("SELECT", "3D Box")));
+            assert_eq!(card.press(Button::Select), Out::Details { boxed: true });
+            assert!(card.boxed.is_some());
+            if via_more { card.press(Button::North); }
+            assert_eq!(card.press(if via_more { Button::East } else { Button::South }), Out::Details { boxed: false });
+            assert!(card.on_grid() && card.shown_hints().contains(&("B", "Back")));
+            assert_eq!(card.press(Button::South), Out::Back);
+        }
     }
 
     #[test]
@@ -2253,7 +2254,7 @@ mod tests {
             matched: true,
             listed_as: None,
             year: Some(1989),
-            players: Some("1–2 players".into()),
+            players: Some("1-2 players".into()),
             facts: vec![("Developer", "Nintendo R&D1".into())],
             scores: None,
             sentence: None,
@@ -2274,16 +2275,16 @@ mod tests {
             port: None,
             port_update: false,
             app_game: false,
-            this_game_in_more: false,
+            artwork: Vec::new(),
             console_page: false,
             keys: None,
             surprise: None,
-            look_up: false,
             from_gamelist: false,
             from_screenscraper: false,
             patch: None,
             fan_edition: false,
             broken: None,
+            cover_note: None,
             favorite: false,
             saves: None,
             continue_at: None,
@@ -2494,7 +2495,7 @@ mod tests {
         assert!(card.hints().contains(&("R2", "Zoom")), "{:?}", card.hints());
         let four = { let _order = crate::kit::start_yields(card.start_yields()); crate::kit::top_hints(&card.hints(), crate::kit::MAX_HINTS) };
         assert!(four.contains(&("R2", "Zoom")), "the bar's four places hold it: {four:?}");
-        // X More, START This game and SELECT still in the list after it: a wider bar and a TV remote's sheet (since 0.9).
+        // X More, START Game options and SELECT still in the list after it: a wider bar and a TV remote's sheet (since 0.9).
         for k in ["X", "START", "SELECT"] {
             assert!(card.hints().iter().any(|(key, _)| *key == k), "{k}: {:?}", card.hints());
         }
@@ -2505,10 +2506,11 @@ mod tests {
         assert_eq!(card.press(Button::Left), Out::None);
         assert_eq!(card.press(Button::Down), Out::None);
         assert!(card.boxed.as_ref().is_some_and(|b| b.back && b.zoomed()), "still the back, still zoomed");
-        // A plays nothing meanwhile; B leaves the zoom, not the card; B again leaves the card.
+        // A plays nothing meanwhile; B leaves the zoom, then the case, then the card.
         assert_eq!(card.press(Button::East), Out::None);
         assert_eq!(card.press(Button::South), Out::None);
         assert!(card.boxed.as_ref().is_some_and(|b| !b.zoomed()));
+        assert_eq!(card.press(Button::South), Out::Details { boxed: false });
         assert_eq!(card.press(Button::South), Out::Back);
         // pocket-ui's own back has no zoom: R2 does nothing there and the bar does not offer it.
         let mut own = Card::new(CardData { title: "A game".into(), ..Default::default() });
@@ -2581,166 +2583,33 @@ mod tests {
         assert!(card.hints().iter().any(|(k, l)| *k == "SELECT" && *l == "Details"));
     }
 
-    /// 05.12.2026 (the navigation explorer, Android's handheld view): B on the Delete sheet opened from the case's More went
-    /// past More straight to the case. One step back (docs/UI-SCHEME.md): to More, on Delete; armed, B first only disarms.
-    /// The page's own Delete row has no More before it: B goes to the card.
     #[test]
-    fn b_on_delete_from_more_goes_back_to_more() {
+    fn more_keeps_file_actions_on_details() {
+        for kind in [RowKind::OlderSaves, RowKind::RommDownload, RowKind::RommSyncSaves, RowKind::Achievements] {
+            let mut d = data();
+            d.rows = vec![CuratorRow { kind, title: "Action".into(), line: String::new() }, delete_row(), hide_row()];
+            let mut card = Card::new(d);
+            card.boxed = Some(crate::game_box::BoxView::new());
+            card.press(Button::North);
+            assert!(matches!(&card.mode, Mode::More { rows, .. } if rows == &[MoreRow::Details, MoreRow::GameOptions, MoreRow::Note]));
+            assert_eq!(card.press(Button::East), Out::Details { boxed: false });
+            card.focus_row(0);
+            assert_eq!(card.press(Button::East), Out::Row(kind));
+            card.focus_row(1);
+            assert_eq!(card.press(Button::East), Out::PlanDelete);
+            card.press(Button::South);
+            assert!(matches!(card.mode, Mode::View));
+            card.focus_row(2);
+            assert_eq!(card.press(Button::East), Out::Hide);
+        }
         let mut d = data();
-        d.rows = vec![delete_row(), hide_row()];
-        let mut card = Card::new(d);
-        card.boxed = Some(crate::game_box::BoxView::new());
-        card.press(Button::North);
-        card.press(Button::Up);
-        let t0 = Instant::now();
-        assert_eq!(card.press_at(Button::East, t0), Out::PlanDelete);
-        card.delete_info(Ok(DeleteInfo { game_bytes: 4_000_000, files: 1, names: vec!["Tetris.gb".into()], kept_files: 0, kept_bytes: 0 }), false);
-        let t1 = t0 + DELETE_A_GUARD;
-        assert_eq!(card.press_at(Button::East, t1), Out::None, "armed");
-        assert_eq!(card.press_at(Button::South, t1), Out::None);
-        assert!(matches!(&card.mode, Mode::Delete(d) if !d.armed), "B first only disarms");
-        assert_eq!(card.press_at(Button::South, t1), Out::None);
-        assert!(matches!(&card.mode, Mode::More { sel: 3, rows } if rows[3] == MoreRow::Delete), "back on More's Delete: {:?}", card.mode_mark());
-        assert!(card.boxed.is_some(), "the case stays under More");
-        card.press(Button::South);
-        assert!(matches!(card.mode, Mode::View) && card.boxed.is_some(), "B again: the case");
-        // The page's Delete row (no More before it): B goes back to the card.
-        let mut d = data();
-        d.rows = vec![delete_row(), hide_row()];
-        let mut card = Card::new(d);
-        card.focus = Some(0);
-        assert_eq!(card.press(Button::East), Out::PlanDelete);
-        assert_eq!(card.press(Button::South), Out::None);
-        assert!(matches!(card.mode, Mode::View), "from the page's row: the card");
-    }
-
-    /// (RG556): "Delete game" was only at the very end of the full page (SELECT, then down past everything).
-    /// Missed because the page's delete was tested, never how far a player has to go for it. X on the case now opens More:
-    /// Details, Note, Hide, Delete, the last still the page's sheet that asks twice; B takes the player back to the case.
-    #[test]
-    fn x_on_the_case_opens_more_with_delete_which_still_asks_twice() {
-        let mut d = data();
-        d.rows = vec![delete_row(), hide_row()];
-        let mut card = Card::new(d);
-        card.boxed = Some(crate::game_box::BoxView::new());
-        assert!(card.shown_hints().contains(&("X", "More")), "{:?}", card.shown_hints());
-        assert_eq!(card.press(Button::North), Out::None);
-        assert!(matches!(&card.mode, Mode::More { sel: 0, rows } if rows == &[MoreRow::Details, MoreRow::Note, MoreRow::Hide, MoreRow::Delete]));
-        assert_eq!(card.hints(), [("A", "Choose"), ("B", "Back")]);
-        assert_eq!(card.press(Button::South), Out::None);
-        assert!(matches!(card.mode, Mode::View) && card.boxed.is_some(), "B: the case again");
-        card.press(Button::North);
-        card.press(Button::Up);
-        assert!(matches!(&card.mode, Mode::More { sel: 3, .. }), "Up from the top: Delete, at the end");
-        let t0 = Instant::now();
-        assert_eq!(card.press_at(Button::East, t0), Out::PlanDelete);
-        assert!(matches!(&card.mode, Mode::Delete(d) if d.sel == 1 && !d.armed && !d.with_saves), "the page's sheet, saves kept");
-        card.delete_info(Ok(DeleteInfo { game_bytes: 4_000_000, files: 1, names: vec!["Tetris.gb".into()], kept_files: 0, kept_bytes: 0 }), false);
-        let t1 = t0 + DELETE_A_GUARD;
-        assert_eq!(card.press_at(Button::East, t1), Out::None, "the first A only arms it");
-        assert_eq!(card.press_at(Button::East, t1 + DELETE_A_GUARD), Out::Delete { with_saves: false }, "the second A deletes");
-        // Details opens the page as SELECT does; Hide is the page's Hide.
-        let mut d = data();
-        d.rows = vec![delete_row(), hide_row()];
-        let mut card = Card::new(d);
-        card.boxed = Some(crate::game_box::BoxView::new());
-        card.press(Button::North);
-        assert_eq!(card.press(Button::East), Out::Details { boxed: false });
-        assert!(card.boxed.is_none());
-        card.boxed = Some(crate::game_box::BoxView::new());
-        card.press(Button::North);
-        card.press(Button::Down);
-        card.press(Button::Down);
-        assert_eq!(card.press(Button::East), Out::Hide);
-        // A card that can't be written (or Kids Mode): no Hide, no Delete rows on the page, none in More either.
-        let mut card = Card::new(data());
-        card.boxed = Some(crate::game_box::BoxView::new());
-        card.press(Button::North);
-        assert!(matches!(&card.mode, Mode::More { rows, .. } if rows == &[MoreRow::Details, MoreRow::Note]));
-        card.press(Button::Down);
-        card.press(Button::East);
-        assert!(matches!(card.mode, Mode::Note(_)), "Note: the keyboard, as X on the page");
-    }
-
-    /// Android walk 03.12.2026: on a full hint bar START (This game, where Runs on picks ARMSX2 or NetherSX2) was nowhere on
-    /// screen. On Android's handheld view X More names it, and A there is START's.
-    #[test]
-    fn android_more_offers_this_game() {
-        let mut d = data();
-        d.this_game_in_more = true;
-        d.rows = vec![delete_row(), hide_row()];
-        let mut card = Card::new(d);
-        card.boxed = Some(crate::game_box::BoxView::new());
-        card.press(Button::North);
-        assert!(matches!(&card.mode, Mode::More { rows, .. } if rows == &[MoreRow::Details, MoreRow::Note, MoreRow::ThisGame, MoreRow::Hide, MoreRow::Delete]), "{:?}", card.mode_mark());
-        card.press(Button::Down);
-        card.press(Button::Down);
-        assert_eq!(card.press(Button::East), Out::Emulator, "This game: START's page");
-        // An Android game (its own app starts it): no This game, as START does nothing there.
-        let mut d = data();
-        d.this_game_in_more = true;
         d.app_game = true;
         let mut card = Card::new(d);
         card.boxed = Some(crate::game_box::BoxView::new());
         card.press(Button::North);
-        assert!(matches!(&card.mode, Mode::More { rows, .. } if !rows.contains(&MoreRow::ThisGame)));
-    }
-
-    #[test]
-    fn more_includes_older_saves_when_card_has_row_and_opens_it() {
-        let mut d = data();
-        d.rows = vec![
-            CuratorRow { kind: RowKind::OlderSaves, title: "Older saves".into(), line: "Restore an earlier in-game save".into() },
-            delete_row(),
-            hide_row(),
-        ];
-        let mut card = Card::new(d);
-        card.boxed = Some(crate::game_box::BoxView::new());
-        card.press(Button::North);
-        assert!(matches!(
-            &card.mode,
-            Mode::More { sel: 0, rows } if rows == &[MoreRow::Details, MoreRow::Note, MoreRow::OlderSaves, MoreRow::Hide, MoreRow::Delete]
-        ));
         card.press(Button::Down);
-        card.press(Button::Down);
-        assert_eq!(card.press(Button::East), Out::Row(RowKind::OlderSaves));
-    }
-
-    #[test]
-    fn more_includes_romm_download_and_sync_saves_without_launching() {
-        let mut d = data();
-        d.rows = vec![
-            CuratorRow { kind: RowKind::RommDownload, title: "Download".into(), line: "Download from RomM · 8 MB".into() },
-            hide_row(),
-        ];
-        let mut card = Card::new(d);
-        card.boxed = Some(crate::game_box::BoxView::new());
-        card.press(Button::North);
-        assert!(matches!(
-            &card.mode,
-            Mode::More { sel: 0, rows } if rows == &[MoreRow::Details, MoreRow::Note, MoreRow::RommDownload, MoreRow::Hide]
-        ));
-        card.press(Button::Down);
-        card.press(Button::Down);
-        let out = card.press(Button::East);
-        assert_eq!(out, Out::Row(RowKind::RommDownload));
-        assert_ne!(out, Out::Play, "Download must never launch the emulator");
-
-        let mut d2 = data();
-        d2.rows = vec![
-            CuratorRow { kind: RowKind::RommSyncSaves, title: "Sync saves".into(), line: "Sync this game's save with RomM".into() },
-            hide_row(),
-        ];
-        let mut card2 = Card::new(d2);
-        card2.boxed = Some(crate::game_box::BoxView::new());
-        card2.press(Button::North);
-        assert!(matches!(
-            &card2.mode,
-            Mode::More { sel: 0, rows } if rows == &[MoreRow::Details, MoreRow::Note, MoreRow::RommSyncSaves, MoreRow::Hide]
-        ));
-        card2.press(Button::Down);
-        card2.press(Button::Down);
-        assert_eq!(card2.press(Button::East), Out::Row(RowKind::RommSyncSaves));
+        card.press(Button::East);
+        assert!(matches!(card.mode, Mode::Note(_)));
     }
 
     #[test]
@@ -2817,7 +2686,7 @@ mod tests {
         let t0 = Instant::now();
         let almost = DELETE_A_GUARD - Duration::from_millis(1);
 
-        // Entry point 1: Delete from the card on the full page.
+        // Open Delete from the card on the full page.
         let mut d = data();
         d.rows = vec![delete_row()];
         let mut card = Card::new(d);
@@ -2853,16 +2722,17 @@ mod tests {
         assert_eq!(card.press_at(Button::South, t_arm + Duration::from_millis(20)), Out::None);
         assert!(matches!(card.mode, Mode::View), "second B closes immediately");
 
-        // Entry point 2: X -> More -> Delete on the 3D case.
+        // Starting from the box, go through More and Details to the same guarded action.
         let mut d = data();
         d.rows = vec![delete_row()];
         let mut card = Card::new(d);
         card.boxed = Some(crate::game_box::BoxView::new());
         card.press_at(Button::North, t0);
-        card.press_at(Button::Up, t0);
+        assert_eq!(card.press_at(Button::East, t0), Out::Details { boxed: false });
+        card.focus_row(0);
         assert_eq!(card.press_at(Button::East, t0), Out::PlanDelete);
         card.delete_info(info(), false);
-        assert_eq!(card.press_at(Button::East, t0 + almost), Out::None, "bounced A after More -> Delete does not arm");
+        assert_eq!(card.press_at(Button::East, t0 + almost), Out::None, "bounced A after opening Delete from Details does not arm");
         assert!(matches!(&card.mode, Mode::Delete(s) if !s.armed && !s.busy));
         assert_eq!(card.press_at(Button::East, t_arm), Out::None, "deliberate A after 500 ms arms");
         assert!(matches!(&card.mode, Mode::Delete(s) if s.armed && !s.busy));
@@ -3011,7 +2881,7 @@ mod tests {
         assert_eq!(battery_split("About 18% an hour"), None);
         assert_eq!(battery_split("Measuring this game\u{2026}"), None);
         // START: the emulator for a game, Performance & fan for a port.
-        assert!(Card::new(data()).hints().contains(&("START", "This game")));
+        assert!(Card::new(data()).hints().contains(&("START", "Game options")));
         let mut d = data();
         d.port = Some(("Auto, fan Auto".into(), true));
         d.battery = Some("About 14% an hour (Game Boy Color games)".into());
@@ -3039,41 +2909,6 @@ mod tests {
         assert_eq!(card.data.status, Status::Paused);
         assert_eq!(card.press(Button::East), Out::Play);
         assert_eq!(card.press(Button::South), Out::Back);
-    }
-
-    #[test]
-    fn the_status_picker_ends_with_wrong_game_and_asks_for_the_choices() {
-        let mut card = Card::new(data());
-        card.press(Button::West);
-        for _ in 0..10 {
-            card.press(Button::Down);
-        }
-        assert!(matches!(card.mode, Mode::Status { sel: 6, .. }), "the last row, after Dropped and the rating");
-        assert_eq!(card.press(Button::East), Out::ChooseGame);
-        assert_eq!(card.data.status, Status::NotStarted, "choosing a game sets no status");
-    }
-
-    #[test]
-    fn look_up_again_is_the_last_row_for_games_with_pictures_from_the_collection() {
-        let mut card = Card::new(CardData { look_up: true, ..data() });
-        card.press(Button::West);
-        for _ in 0..10 {
-            card.press(Button::Down);
-        }
-        assert!(matches!(card.mode, Mode::Status { sel: LOOK_UP_ROW, .. }), "after Wrong game");
-        assert_eq!(card.press(Button::East), Out::LookUpAgain);
-        assert!(matches!(card.mode, Mode::View), "the picker closes; the app says how it went");
-        assert_eq!(card.data.status, Status::NotStarted);
-        card.press(Button::West);
-        for _ in 0..10 {
-            card.press(Button::Down);
-        }
-        card.press(Button::Up);
-        assert!(matches!(card.mode, Mode::Status { sel: CHOOSE_ROW, .. }));
-        // Both rows are painted, also with Large text.
-        let (w, h) = (1240, 1080);
-        let mut px = vec![0u32; (w * h) as usize];
-        card.paint(&mut Canvas::new(&mut px, w as u32, h as u32), &mut Text::new(), None, None);
     }
 
     #[test]
@@ -3189,10 +3024,6 @@ mod tests {
         card.open_chooser(rows);
         card.press(Button::Up);
         assert_eq!(card.press(Button::South), Out::None, "B leaves without a change");
-        // One step back (docs/UI-SCHEME.md): to the status picker it came from, on "Wrong game? Choose another", and B
-        // again to the card (05.12.2026: B went past the picker straight to the card).
-        assert!(matches!(card.mode, Mode::Status { sel: CHOOSE_ROW, .. }), "back on the picker's row: {:?}", card.mode_mark());
-        assert_eq!(card.press(Button::South), Out::None);
         assert!(matches!(card.mode, Mode::View));
     }
 
@@ -3390,21 +3221,11 @@ mod tests {
     }
 
     #[test]
-    fn patch_picker_switches_between_original_and_patches_from_card_and_more_menu() {
+    fn patch_picker_switches_between_original_and_patches() {
         let mut d = data();
         d.patch = Some("Kaizo Mario (+1)".into());
         d.fan_edition = true;
-        d.rows = vec![CuratorRow { kind: RowKind::Patch, title: "Patch".into(), line: "Kaizo Mario (+1)".into() }];
         let mut card = Card::new(d);
-        // Boxed mode -> X opens More sheet containing Patch row.
-        card.boxed = Some(crate::game_box::BoxView::new());
-        assert_eq!(card.press(Button::North), Out::None);
-        assert!(matches!(&card.mode, Mode::More { rows, .. } if rows.contains(&MoreRow::Patch)));
-        // Navigate to Patch row in More sheet and press A -> requests RowKind::Patch.
-        while !matches!(&card.mode, Mode::More { sel, rows } if rows[*sel] == MoreRow::Patch) {
-            card.press(Button::Down);
-        }
-        assert_eq!(card.press(Button::East), Out::Row(RowKind::Patch));
         // App opens the picker with Original + 2 patches (Kaizo active).
         card.open_patch_picker(vec![
             PatchRow { id: "none".into(), title: "Original (unpatched)".into(), meta: "Separate saves".into(), current: false, translate_title: true },
@@ -3471,7 +3292,6 @@ mod tests {
                 d.stripe = 0x5c5aa8;
                 d.patch = Some("Kaizo Mario (+1)".into());
                 d.fan_edition = true;
-                d.rows = vec![CuratorRow { kind: RowKind::Patch, title: "Patch".into(), line: "Kaizo Mario (+1)".into() }];
                 let mut card_with = Card::new(d.clone());
                 let mut buf = vec![0u32; (w * h) as usize];
                 card_with.paint(&mut Canvas::new(&mut buf, w, h), &mut text, Some(&cover), None);
@@ -3526,7 +3346,6 @@ mod tests {
             d.stripe = 0x5c5aa8;
             d.patch = Some("Kaizo Mario (+1)".into());
             d.fan_edition = true;
-            d.rows = vec![CuratorRow { kind: RowKind::Patch, title: "Patch".into(), line: "Kaizo Mario (+1)".into() }];
             let m = Medium::Snes;
             let look = Look { color: 0x3b3d6b, plastic: 0x22232c, band: 0x5c5aa8, tape: false };
             let case_h = crate::game_box::case_height(w as i32, h as i32, m);

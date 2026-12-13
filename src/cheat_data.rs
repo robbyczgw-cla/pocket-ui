@@ -58,7 +58,8 @@ impl Source {
             .find(|p| !cancel.is_cancelled() && crate::cheat_download::installed(&[(*p).clone()]));
         let installed_bytes = installed.and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
         let update = installed.zip(offered.as_ref()).is_some_and(|(path, rel)|
-            installed_bytes != Some(rel.size) || installed_hash(path, cancel).as_deref() != Some(rel.sha256.to_ascii_lowercase().as_str()));
+            installed_bytes != Some(rel.size)
+                || installed_hash(path, cancel).is_some_and(|hash| hash != rel.sha256.to_ascii_lowercase()));
         // Find an existing ancestor; do not create a directory just to paint a row.
         let free = self.destination.ancestors().find(|p| p.is_dir()).and_then(crate::starter::free_bytes);
         Facts { size: offered.as_ref().map_or(OFFER_SIZE, |r| r.size), installed: installed_bytes, update,
@@ -307,7 +308,28 @@ mod tests {
         }
     }
 
-    fn fixture(dir: &Path) -> Source {
+    struct TestFixture {
+        _reader: std::sync::MutexGuard<'static, ()>,
+        source: Source,
+    }
+    impl std::ops::Deref for TestFixture {
+        type Target = Source;
+        fn deref(&self) -> &Source { &self.source }
+    }
+    impl std::ops::DerefMut for TestFixture {
+        fn deref_mut(&mut self) -> &mut Source { &mut self.source }
+    }
+    fn reader_lock() -> std::sync::MutexGuard<'static, ()> {
+        match crate::covers::READER_TEST.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                crate::covers::set_game_on(false);
+                poisoned.into_inner()
+            }
+        }
+    }
+    fn fixture(dir: &Path) -> TestFixture {
+        let _reader = reader_lock();
         let source = Source::for_card(dir);
         std::fs::create_dir_all(source.descriptor.parent().unwrap()).unwrap();
         std::fs::create_dir_all(source.destination.parent().unwrap()).unwrap();
@@ -316,7 +338,7 @@ mod tests {
         std::fs::write(&source.descriptor, serde_json::to_vec(&serde_json::json!({
             "version":"1", "url":"file:///never-needed", "size":pack.len(), "sha256":crate::store::sha256_hex(&pack)
         })).unwrap()).unwrap();
-        source
+        TestFixture { _reader, source }
     }
     fn finish(page: &mut Page) {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -332,9 +354,29 @@ mod tests {
         let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&source.descriptor).unwrap()).unwrap();
         json["sha256"] = "0".repeat(64).into();
         std::fs::write(&source.descriptor, serde_json::to_vec(&json).unwrap()).unwrap();
-        let mut page = Page::new(source); page.inspect(); finish(&mut page);
+        let mut page = Page::new(source.clone()); page.inspect(); finish(&mut page);
         assert!(page.row(true).value.starts_with("Update · "));
         assert!(page.row(false).value.starts_with("Installed · "));
+    }
+    #[test]
+    fn aborted_hash_while_a_game_runs_does_not_claim_a_false_update() {
+        let dir = TestDir::new("extras-cheats-game-on");
+        let source = fixture(&dir);
+        struct ClearGame;
+        impl Drop for ClearGame {
+            fn drop(&mut self) { crate::covers::set_game_on(false); }
+        }
+        let _clear = ClearGame;
+        crate::covers::set_game_on(true);
+        let facts = source.inspect(&Cancel::new());
+        assert!(facts.installed.is_some());
+        assert!(!facts.update, "yielding the hash while a game runs must not claim a false update");
+        crate::covers::set_game_on(false);
+        let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&source.descriptor).unwrap()).unwrap();
+        json["sha256"] = "0".repeat(64).into();
+        std::fs::write(&source.descriptor, serde_json::to_vec(&json).unwrap()).unwrap();
+        let updated = source.inspect(&Cancel::new());
+        assert!(updated.update, "with no game running a genuinely different pack still offers an update");
     }
     #[test]
     fn removal_needs_two_presses_works_offline_and_keeps_per_game_settings_and_unknown_files() {

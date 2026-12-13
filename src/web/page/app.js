@@ -59,7 +59,7 @@ function toast(msg, err) {
 const locale = () => document.documentElement.lang || undefined;
 
 function duration(secs) {
-  if (!secs) return "–";
+  if (!secs) return "-";
   const m = Math.round(secs / 60);
   if (m < 60) return t("{n} min", { n: m });
   const hrs = Math.floor(m / 60), rest = m % 60;
@@ -452,7 +452,7 @@ async function gameView(id) {
   const yours = h("dl", { class: "facts" },
     h("dt", {}, t("Status")), h("dd", {}, statusLabel(g.status)),
     h("dt", {}, t("Rating")), h("dd", {}, g.rating ? "★".repeat(g.rating) + "☆".repeat(5 - g.rating) : t("Not rated")),
-    h("dt", {}, t("Time played")), h("dd", {}, g.secs ? duration(g.secs) : "–"),
+    h("dt", {}, t("Time played")), h("dd", {}, g.secs ? duration(g.secs) : "-"),
     h("dt", {}, t("Sessions")), h("dd", {}, String(g.sessions || 0)),
     h("dt", {}, t("File")), h("dd", {}, g.file));
 
@@ -990,7 +990,7 @@ function batteryChart(b, W) {
 
 const day = (d) => (d ? new Date(d + "T12:00:00") : null);
 const dayText = (d, opts) => (d ? day(d).toLocaleDateString(locale(), opts || { day: "numeric", month: "short" }) : "");
-const span = (a, b) => (a === b ? dayText(a) : dayText(a) + " – " + dayText(b));
+const span = (a, b) => (a === b ? dayText(a) : dayText(a) + " - " + dayText(b));
 
 /// One bar per day (a week, a month) or per week (a year), the period's time as their height.
 function periodChart(p, kind, W) {

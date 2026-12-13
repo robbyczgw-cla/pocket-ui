@@ -101,10 +101,13 @@ give_up() { # picture
   exit 1
 }
 
+# Every ROM system whose .media folder is bind-mounted into covers (shared by mount, mkdir, and undo_mounts).
+COVER_SYSTEMS="ports gb gbc gba nes snes psx megadrive mastersystem gamegear ngp ngpc wonderswan wonderswancolor pcengine atarilynx atari2600 atari7800 fbn neogeo cps1 cps2 cps3 n64 psp dreamcast fds sg-1000 segacd sega32x pcenginecd supergrafx pokemini virtualboy pico-8 tic-80 nds pc scummvm saturn"
+
 # The binds of step 4, undone in reverse (an update restarts this script from the new program folder, whose cores are another folder).
 undo_mounts() {
   [ -n "${BRICK_NO_MOUNT:-}" ] && return 0
-  for s in ports gb gbc gba nes snes psx megadrive mastersystem gamegear ngp ngpc wonderswan wonderswancolor pcengine atarilynx atari2600 atari7800 fbn neogeo cps1 cps2 cps3 n64 psp dreamcast; do umount -l "$STORAGE/.config/pocket-ui/covers/$s" 2>/dev/null; done
+  for s in $COVER_SYSTEMS; do umount -l "$STORAGE/.config/pocket-ui/covers/$s" 2>/dev/null; done
   for m in "$STORAGE/cores" "$STORAGE/roms/savestates" "$STORAGE/roms" "$STORAGE"; do umount -l "$m" 2>/dev/null; done
 }
 
@@ -116,17 +119,18 @@ say "=== boot via $ENTRY, $(cat "$P/VERSION" 2>/dev/null) battery $(cat "$BATTER
 # The same card runs on the Brick, Brick Pro and Smart Pro (A133P, TrimUI firmware). Pro identity must precede fb0. The
 # Smart Pro S (A523, another chip and system) is not supported: the card says so and writes nothing to its hardware.
 board() {
-  # Both Bricks are 1024 wide. Pro identity (stock MainUI string / TG4040) or its unique stick bus wins first.
+  # Both Bricks are 1024 wide. Check small identity files first before scanning MainUI, or the unique stick bus.
   if [ -e "${BRICK_I2C3:-/dev/i2c-3}" ] ||
-    { for f in "${BRICK_MODEL_FILE:-/etc/model}" "${BRICK_DT:-/proc/device-tree}/model" "${BRICK_DT:-/proc/device-tree}/compatible" "$FW/bin/MainUI"; do cat "$f"; echo; done; } 2>/dev/null |
-      tr '\000' ' ' | grep -Eiq 'trimui brick pro|trimui,brick-?pro|(^|[^a-z0-9])tg4040([^a-z0-9]|$)'; then
+    { for f in "${BRICK_MODEL_FILE:-/etc/model}" "${BRICK_DT:-/proc/device-tree}/model" "${BRICK_DT:-/proc/device-tree}/compatible"; do cat "$f"; echo; done; } 2>/dev/null |
+      tr '\000' ' ' | LC_ALL=C grep -Eiq 'trimui brick pro|trimui,brick-?pro|(^|[^a-z0-9])tg4040([^a-z0-9]|$)' ||
+    { [ -r "$FW/bin/MainUI" ] && tr '\000' ' ' <"$FW/bin/MainUI" | LC_ALL=C grep -Eiq 'trimui brick pro|trimui,brick-?pro|(^|[^a-z0-9])tg4040([^a-z0-9]|$)'; } 2>/dev/null; then
     echo brickpro; return
   fi
   case "$(cut -d, -f1 "$FBSYS/virtual_size" 2>/dev/null)" in
     1280) echo smartpro; return ;;
     1024) echo brick; return ;;
   esac
-  if grep -qi "Trimui Smart Pro" "$FW/bin/MainUI" 2>/dev/null; then echo smartpro; else echo brick; fi
+  if LC_ALL=C grep -qi "Trimui Smart Pro" "$FW/bin/MainUI" 2>/dev/null; then echo smartpro; else echo brick; fi
 }
 # The S's firmware names itself TG5050 (/etc/model, /proc/cpuinfo's Hardware line); its chip is a sun55i.
 chip() { { cat "${BRICK_MODEL_FILE:-/etc/model}"; tr '\000' ' ' <"${BRICK_DT:-/proc/device-tree}/compatible"; grep -i -m 2 'hardware\|model name' "${BRICK_CPUINFO:-/proc/cpuinfo}"; } 2>/dev/null | tr '\n' ' '; }
@@ -259,10 +263,6 @@ if [ -x "$FW/bin/trimui_inputd" ] && ! pidof trimui_inputd >/dev/null 2>&1; then
 else
   say "trimui_inputd: $(pidof trimui_inputd 2>/dev/null || echo 'not found')"
 fi
-# The kernel prints every message to a serial console nobody reads (console=ttyS0,115200 loglevel=8), with interrupts off while it
-# does, and every interrupt is on CPU 0: a burst (Wi-Fi joining, the Wi-Fi chip starting again after a sleep) held off the sound
-# card's past its 21 ms buffer, an xrun each time (08.11.). Only critical messages go there now; dmesg and pstore keep them all.
-[ ! -w "${BRICK_PRINTK:-/proc/sys/kernel/printk}" ] || echo 3 >"${BRICK_PRINTK:-/proc/sys/kernel/printk}"
 LA=${BRICK_LED_ANIM:-/sys/class/led_anim}
 [ ! -e "$LA/effect_enable" ] || echo 0 >"$LA/effect_enable" 2>/dev/null
 # The Pro boards start dark: every zone's effect off and every brightness file 0 (the firmware's start glow, white rings and green F
@@ -287,7 +287,7 @@ fi
 # card over this one keeps them).
 [ -e "$D/authorized_keys" ] || : >"$D/authorized_keys" 2>/dev/null
 mkdir -p "$D/storage/roms" "$D/storage/.config/pocket-ui" "$D/storage/.config/emulationstation" "$D/storage/pocket-ui" "$D/storage/cores" "$CARD/Roms" "$CARD/Saves/savestates"
-for s in ports gb gbc gba nes snes psx megadrive mastersystem gamegear ngp ngpc wonderswan wonderswancolor pcengine atarilynx atari2600 atari7800 fbn neogeo cps1 cps2 cps3 n64 psp dreamcast fds sg-1000 segacd sega32x pcenginecd supergrafx pokemini virtualboy pico-8 tic-80 nds pc scummvm saturn; do mkdir -p "$CARD/Roms/$s"; done
+for s in $COVER_SYSTEMS; do mkdir -p "$CARD/Roms/$s"; done
 # Engine data is checked once per release; unchanged files are read, never recopied. The helper uses idle I/O, a
 # 2 MiB/s write budget, chunk fsyncs and atomic replacement. It invalidates the marker before changing any file,
 # so a failed update's rollback also repairs partially seeded new data from the old app's bundled files.
@@ -314,7 +314,7 @@ if [ -z "${BRICK_NO_MOUNT:-}" ]; then
   mount --bind "$P/cores" "$STORAGE/cores" >>"$LOG" 2>&1 || say "bind of cores failed"
   # Covers lie next to the games: Roms/<system>/.media/<game file name without extension>.png is where pocket-ui keeps (and looks for) its box art
   # (`covers.rs`: <data>/covers/<system>/<stem>.png), so each system's .media is bound there. Pictures from another card's .media folders work as they are.
-  for s in ports gb gbc gba nes snes psx megadrive mastersystem gamegear ngp ngpc wonderswan wonderswancolor pcengine atarilynx atari2600 atari7800 fbn neogeo cps1 cps2 cps3 n64 psp dreamcast fds sg-1000 segacd sega32x pcenginecd supergrafx pokemini virtualboy pico-8 tic-80 nds pc scummvm saturn; do
+  for s in $COVER_SYSTEMS; do
     mkdir -p "$CARD/Roms/$s/.media" "$STORAGE/.config/pocket-ui/covers/$s"
     mount --bind "$CARD/Roms/$s/.media" "$STORAGE/.config/pocket-ui/covers/$s" >>"$LOG" 2>&1 || say "bind of the $s covers failed"
   done
@@ -450,8 +450,14 @@ fi
 if grep -q '^syncthing.enabled=1' "$D/storage/.config/system/configs/system.cfg" 2>/dev/null; then
   "$HW/usr/bin/brick-syncthing" start >>"$LOG" 2>&1 &
 fi
-# Remote access is off after a restart (as on ROCKNIX), unless this is a developer card (storage/.config/pocket-ui/dev-ssh).
-[ -e "$STATE/dev-ssh" ] && { "$HW/usr/bin/brick-ssh" start >>"$LOG" 2>&1 & }
+# Remote access is off after a restart (as on ROCKNIX), unless this is a developer card (storage/.config/pocket-ui/dev-ssh)
+# or an active pocket-ui SSH session across an update restart ($RUN/pocket-ui-ssh-on). On regular cards, stop any stock
+# firmware SSH daemon left listening on port 22.
+if [ -e "$STATE/dev-ssh" ]; then
+  "$HW/usr/bin/brick-ssh" start >>"$LOG" 2>&1 &
+elif [ ! -e "$RUN/pocket-ui-ssh-on" ]; then
+  "$HW/usr/bin/brick-ssh" stop >>"$LOG" 2>&1
+fi
 
 # --- 6. the bridge and pocket-ui ----------------------------------------------------------------------------------
 WL=$RUN/wayland-0; IPC=$RUN/sway.sock
@@ -550,6 +556,15 @@ run_ui() {
   rm -f "$FRAME_FILE" "$UI_PID_FILE" "$BLACK_FILE"
 }
 
+wait_for_bridge() {
+  n=0
+  while [ ! -S "$WL" ] || [ ! -S "$IPC" ]; do
+    kill -0 "$FBPID" 2>/dev/null || break
+    n=$((n + 1)); [ "$n" -gt 250 ] && break
+    sleep 0.02
+  done
+}
+
 fast=0; crashes=0; stage=normal
 while :; do
   black=
@@ -558,9 +573,7 @@ while :; do
   rm -f "$WL" "$IPC" "$WL.lock"
   "$P/bin/pocket-fb" --wayland "$WL" --ipc "$IPC" --fb "$FB" ${BRICK_FB_MODE:+--mode "$BRICK_FB_MODE"} $FBGL >>"$LOG" 2>&1 &
   FBPID=$!
-  n=0; while [ ! -S "$WL" ] || [ ! -S "$IPC" ]; do
-    n=$((n + 1)); [ $n -gt 50 ] && break; sleep 0.1
-  done
+  wait_for_bridge
   if [ ! -S "$WL" ] || [ ! -S "$IPC" ]; then
     say "pocket-fb did not come up (sockets missing)"
     stop_bridge

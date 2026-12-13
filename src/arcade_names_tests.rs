@@ -60,6 +60,9 @@ fn listing(playlist: &str) -> Vec<String> {
         ],
         "MAME" => &["Street Fighter II' - Champion Edition (street fighter 2' 920513 World)", "Street Fighter II'_ Champion Edition (World 920513)"],
         "SNK - Neo Geo" => &["Metal Slug - Super Vehicle-001", "Metal Slug 2 - Super Vehicle-001_II (NGM-2410) (NGH-2410)"],
+        // As libretro-thumbnails/Atomiswave and Sega_-_Naomi name their boxes.
+        "Atomiswave" => &["Dolphin Blue", "The King of Fighters Neowave", "Metal Slug 6"],
+        "Sega - Naomi" => &["Marvel Vs. Capcom 2 New Age of Heroes (Export, Korea, Rev A)"],
         _ => &[],
     };
     names.iter().map(|s| s.to_string()).collect()
@@ -224,4 +227,79 @@ fn a_new_list_renames_the_shelf_once() {
     assert!(!crate::rom_id::run_until(&data, &games, &|_| None, true, || false).arcade_titles_new, "offline: nothing new");
     assert!(crate::rom_id::run_until(&data, &games, &|_| Some(FBNEO_DAT.into()), true, || false).arcade_titles_new);
     assert!(!crate::rom_id::run_until(&data, &games, &|_| panic!("not due again"), true, || false).arcade_titles_new);
+}
+
+/// libretro-database's `dat/Atomiswave.dat` as it writes its games: the set in an `id` line, the chips in `rom` lines.
+pub(crate) const ATOMISWAVE_DAT: &str = "clrmamepro (\n\tname \"Atomiswave\"\n\tdescription \"Atomiswave\"\n\tversion \"2023.4.3\"\n\tauthor \"libretro\"\n)\n\n\
+game (\n\tid \"dolphin\"\n\tname \"Dolphin Blue\"\n\tdescription \"Dolphin Blue\"\n\tyear \"2003\"\n\tmanufacturer \"Sammy\"\n\trom ( name ax0401p01.ic18 size 8388608 crc 195D6328 )\n)\n\n\
+game (\n\tid \"kofnw\"\n\tname \"The King of Fighters Neowave\"\n\tdescription \"The King of Fighters Neowave\"\n\trom ( name ax2201en_p01.ic18 size 8388608 crc 1 )\n)\n\n\
+game (\n\tid \"mslug6\"\n\tname \"Metal Slug 6\"\n\trom ( name ax3001p01.fmem1 size 8388608 crc 2 )\n)\n\n\
+game (\n\tid \"awbios\"\n\tname \"Atomiswave BIOS\"\n\trom ( name bios0.ic23 size 131072 crc 3 )\n)\n";
+
+#[test]
+fn the_atomiswave_list_names_each_set_by_its_id_and_leaves_the_bios_out() {
+    let t = parse_dat(ATOMISWAVE_DAT);
+    assert_eq!(t.get("dolphin").map(String::as_str), Some("Dolphin Blue"));
+    assert_eq!(t.get("kofnw").map(String::as_str), Some("The King of Fighters Neowave"));
+    assert!(!t.contains_key("awbios"), "the board's BIOS is no game: {t:?}");
+    assert_eq!(t.len(), 3, "the chips' names are no sets: {t:?}");
+}
+
+#[test]
+fn every_flycast_and_supermodel_board_is_asked_by_set_and_its_bios_never() {
+    for sys in ["atomiswave", "naomi", "naomi2", "model3"] {
+        assert!(is_arcade(sys), "{sys}");
+        assert!(crate::screenscraper::system_id(sys).is_some() || sys == "naomi2", "{sys}");
+    }
+    for (sys, bios) in [("atomiswave", "awbios.zip"), ("naomi", "naomi.zip"), ("naomi", "naomi2.zip"), ("naomi2", "naomi2.zip"), ("naomi", "hod2bios.zip"), ("naomi", "f355bios.zip"), ("naomi", "airlbios.zip")] {
+        assert!(!worth_asking(sys, &Path::new("/r").join(sys).join(bios), None), "{sys}/{bios} is a BIOS");
+    }
+    assert!(worth_asking("naomi", Path::new("/r/naomi/mvsc2.zip"), None));
+    assert!(worth_asking("model3", Path::new("/r/model3/scud.zip"), None));
+    // NAOMI's GD-ROM games (a .dat/.lst with a CHD) have no set's zip: nothing is guessed for them.
+    assert!(!worth_asking("naomi", Path::new("/r/naomi/ikaruga.lst"), None));
+}
+
+/// A player's Atomiswave folder got no cover at all. The folder had no playlist, the board no list of
+/// its sets, and the set's short name ("dolphin") matches no box. Removing the board from `covers::playlist` or from
+/// `BOARDS` makes this fail.
+#[test]
+fn an_atomiswave_set_gets_its_box_under_its_title_and_keeps_its_folder() {
+    let d = TestDir::new("atomiswave-covers");
+    let data = d.join("data");
+    let mut games = Vec::new();
+    for (sys, file) in [("atomiswave", "dolphin.zip"), ("atomiswave", "kofnw.zip"), ("atomiswave", "awbios.zip"), ("naomi", "naomi.zip")] {
+        let p = d.join("roms").join(sys).join(file);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, b"PK\x03\x04 a romset").unwrap();
+        games.push((sys.to_string(), p));
+    }
+    let server = Collections { asked: RefCell::new(Vec::new()) };
+    let first = crate::covers::scrape_from(&server, &data, &games, false, |_, _, _| {}, || false);
+    assert_eq!(first.found, 0, "a set's short name alone finds nothing");
+    assert!(server.asked.borrow().is_empty(), "{:?}", server.asked.borrow());
+
+    let fetched = RefCell::new(Vec::new());
+    let fetch = |dat: &str| {
+        fetched.borrow_mut().push(dat.to_string());
+        (dat == "Atomiswave").then(|| ATOMISWAVE_DAT.to_string())
+    };
+    let run = crate::rom_id::run_until(&data, &games, &fetch, true, || false);
+    assert!(!run.lists_missing);
+    assert_eq!(*fetched.borrow(), ["Atomiswave"], "only the board on the card, NAOMI has no list");
+    assert_eq!(list_url("Atomiswave").as_deref(), Some("https://raw.githubusercontent.com/libretro/libretro-database/master/dat/Atomiswave.dat"));
+    assert_eq!(dat_url(), "https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/fbneo-split/FBNeo%20-%20Arcade%20Games.dat");
+
+    let second = crate::covers::scrape_from(&server, &data, &games, false, |_, _, _| {}, || false);
+    assert_eq!(
+        *server.asked.borrow(),
+        [("Atomiswave".to_string(), "Dolphin Blue".to_string()), ("Atomiswave".to_string(), "The King of Fighters Neowave".to_string())]
+    );
+    assert_eq!(second.found, 2);
+    // Cached under the card's own folder id, as the saves are.
+    assert!(data.join("covers/atomiswave/dolphin.png").exists() && data.join("covers/atomiswave/kofnw.png").exists());
+    assert!(!data.join("covers/atomiswave/awbios.png").exists() && !data.join("covers/naomi/naomi.png").exists(), "no box for a BIOS");
+    // The shelf shows the title too.
+    let names = shelf_titles(&known(&data, &games));
+    assert_eq!(names.get(&games[0].1).map(String::as_str), Some("Dolphin Blue"));
 }

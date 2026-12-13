@@ -23,6 +23,7 @@ pub struct Pic {
     pub h: i32,
     pub px: Vec<u32>,
     half: [std::sync::OnceLock<Vec<u32>>; 4],
+    ground_shadow: std::sync::OnceLock<Option<(i32, i32, i32)>>,
 }
 
 impl Clone for Pic {
@@ -40,6 +41,17 @@ const HALF_CLEAR: u32 = 0;
 const HALF_MIXED: u32 = 0x0100_0000;
 
 impl Pic {
+    pub fn image_bytes(&self, reserve: bool) -> usize {
+        // The four possible offsets together occupy (w + 1) * (h + 1) cells. Reserve
+        // them on admission so later draws cannot push the cache over its budget.
+        let half = if reserve {
+            (self.w as usize + 1) * (self.h as usize + 1)
+        } else {
+            self.half.iter().filter_map(|h| h.get()).map(Vec::capacity).sum()
+        };
+        (self.px.capacity() + half) * 4
+    }
+
     pub fn new(w: i32, h: i32, argb: u32) -> Pic {
         let (w, h) = (w.max(1), h.max(1));
         Pic::of(w, h, vec![argb; (w * h) as usize])
@@ -47,15 +59,24 @@ impl Pic {
 
     /// The picture `w` x `h` of `px` (row by row, `w * h` pixels).
     pub fn of(w: i32, h: i32, px: Vec<u32>) -> Pic {
-        Pic { w, h, px, half: Default::default() }
+        Pic { w, h, px, half: Default::default(), ground_shadow: std::sync::OnceLock::new() }
     }
 
-    /// Something of the picture changed: its half copies are out of date.
+    /// Cached bottom contact shadow footprint `(foot_cx, foot_w, foot_y)` (`insert_scene::ground_shadow_of`),
+    /// scanned once per immutable picture instead of every 60-FPS frame.
+    pub fn ground_shadow(&self) -> Option<(i32, i32, i32)> {
+        *self.ground_shadow.get_or_init(|| crate::insert_scene::ground_shadow_of(&self.px, self.w as usize, self.h as usize))
+    }
+
+    /// Something of the picture changed: its half copies and cached ground shadow are out of date.
     pub fn changed(&mut self) {
         for h in &mut self.half {
             if h.get().is_some() {
                 h.take();
             }
+        }
+        if self.ground_shadow.get().is_some() {
+            self.ground_shadow.take();
         }
     }
 
@@ -784,14 +805,33 @@ pub fn blit_scaled(c: &mut Canvas, p: &Pic, x: i32, y: i32, w: i32, h: i32, shad
         let sys: Vec<i32> = (y0..y1).map(|row| (((row - y) as i64 * p.h as i64 / h as i64) as i32).min(p.h - 1)).collect();
         return cells_over(c, x0, x1, y0, y1, |cx, cy, bg| over(bg, p.px[(sys[(cy - y0) as usize] * p.w + sxs[(cx - x0) as usize]) as usize], shade));
     }
-    let c_w = c.w;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let c_w = c.w as usize;
+    let span = (x1 - x0) as usize;
+    // Precompute source column indices once (0 divisions in the row x col inner pixel loop, bit-for-bit identical).
+    let mut stack_sxs = [0usize; 2048];
+    let mut heap_sxs;
+    let sxs: &mut [usize] = if span <= stack_sxs.len() {
+        &mut stack_sxs[..span]
+    } else {
+        heap_sxs = vec![0usize; span];
+        &mut heap_sxs[..]
+    };
+    let (pw_i64, w_i64, pw_last) = (p.w as i64, w as i64, p.w - 1);
+    for (i, slot) in sxs.iter_mut().enumerate() {
+        let col = x0 + i as i32;
+        *slot = (((col - x) as i64 * pw_i64 / w_i64) as i32).min(pw_last) as usize;
+    }
+    let (ph_i64, h_i64, ph_last, pw_u) = (p.h as i64, h as i64, p.h - 1, p.w as usize);
+    let pixels = c.pixels_mut();
     for row in y0..y1 {
-        let sy = (((row - y) as i64 * p.h as i64 / h as i64) as i32).min(p.h - 1);
-        let src = &p.px[(sy * p.w) as usize..][..p.w as usize];
-        let dst = &mut c.pixels_mut()[(row * c_w) as usize..][..c_w as usize];
-        for col in x0..x1 {
-            let sx = (((col - x) as i64 * p.w as i64 / w as i64) as i32).min(p.w - 1);
-            put(&mut dst[col as usize], src[sx as usize], shade);
+        let sy = (((row - y) as i64 * ph_i64 / h_i64) as i32).min(ph_last) as usize;
+        let src = &p.px[sy * pw_u..][..pw_u];
+        let dst = &mut pixels[row as usize * c_w + x0 as usize..][..span];
+        for (d, &sx) in dst.iter_mut().zip(sxs.iter()) {
+            put(d, src[sx], shade);
         }
     }
 }
@@ -1556,6 +1596,46 @@ pub struct Look {
     pub tape: bool,
 }
 
+/// The Famicom and NES share a label source, but the Famicom shell is a short,
+/// wide cartridge. Keep the printed centre from the NES template (136 by 152)
+/// inside a recessed label, with moulded grips and a dark connector lip.
+pub fn famicom_cartridge(source: &Pic, width: i32) -> Pic {
+    let mut cart = Pic::new(112, 72, 0);
+    for (x, y, w, h, color) in [
+        (3, 0, 106, 72, 0x622932), (0, 3, 112, 64, 0x622932),
+        (2, 4, 108, 61, 0xc65319), (4, 2, 104, 60, 0xffb523),
+        (5, 3, 102, 3, 0xffe98e), (5, 7, 2, 51, 0xffd958),
+        (8, 63, 96, 6, 0xe57918), (12, 65, 88, 3, 0xffb523),
+        (16, 8, 80, 51, 0xffd958), (16, 7, 80, 50, 0x9b3e20),
+        (18, 9, 76, 46, 0xffefbf),
+    ] {
+        cart.fill(x, y, w, h, OPAQUE | color);
+    }
+    for x in [7, 98] {
+        for y in (18..48).step_by(5) {
+            cart.fill(x, y, 7, 2, 0xffdc7316);
+            cart.fill(x, y + 2, 7, 1, 0xffffdc6b);
+        }
+    }
+    // Keep the entire upright NES sticker in proportion inside the wider recess.
+    let ((sw, sh), (x, y, w, h)) = crate::media::label_cell(crate::media::Game::Nes).unwrap();
+    let (left, top) = (x * source.w / sw, y * source.h / sh);
+    let (right, bottom) = ((x + w) * source.w / sw, (y + h) * source.h / sh);
+    let label = Image {
+        w: (right - left) as u32,
+        h: (bottom - top) as u32,
+        px: (top..bottom).flat_map(|row| source.px[(row * source.w + left) as usize..(row * source.w + right) as usize].iter().copied()).collect(),
+    };
+    let fitted = cover_fit(&label, 72, 42);
+    for (row, pixels) in fitted.px.chunks_exact(72).enumerate() {
+        let start = (11 + row) * 112 + 20;
+        for (dst, src) in cart.px[start..start + 72].iter_mut().zip(pixels) {
+            *dst = OPAQUE | *src;
+        }
+    }
+    cart.scaled(width, (width * cart.h + cart.w / 2) / cart.w)
+}
+
 /// Cartridge plastic per system, muted; others get a dark grey.
 pub fn plastic(system: &str) -> u32 {
     match system {
@@ -1670,7 +1750,17 @@ pub const CASE_TRIM: f32 = 0.10;
 /// grey bars above and below Mario Kart DS). Every other case as `cover_fit`.
 pub fn cover_fit_case(img: &Image, w: i32, h: i32, m: crate::media::Medium) -> Image {
     if matches!(m, crate::media::Medium::Ds | crate::media::Medium::N3ds) {
-        fit_with(img, w, h, CASE_TRIM, 0)
+        // The game card reuses this insert. Only enlarge through a plain scan border,
+        // never through lettering on a printed edge.
+        let wide = img.w as u64 * h.max(1) as u64 > img.h as u64 * w.max(1) as u64;
+        let (long, across) = if wide { (img.w, img.h) } else { (img.h, img.w) };
+        let border = (long as f32 * CASE_TRIM / 2.0).ceil() as u32;
+        let plain = long > 0 && across > 0 && [0, long - 1].into_iter().all(|edge| {
+            let at = |i: u32, j: u32| img.px[(if wide { j * img.w + i } else { i * img.w + j }) as usize];
+            let colour = at(edge, 0);
+            (0..border).all(|d| (0..across).all(|j| at(edge.abs_diff(d), j) == colour))
+        });
+        fit_with(img, w, h, if plain { CASE_TRIM } else { 0.0 }, 0)
     } else {
         cover_fit(img, w, h)
     }
@@ -1690,7 +1780,7 @@ fn fit_with(img: &Image, w: i32, h: i32, trim: f32, darken: u32) -> Image {
     } else {
         (((img.w as f32 * h as f32 / (img.h as f32 * (1.0 - trim))) as u32).clamp(1, w), h)
     };
-    let scaled = cover_fill(img, fw as i32, fh as i32);
+    let scaled = if trim > 0.0 { cover_fill(img, fw as i32, fh as i32) } else { img.resized(fw as i32, fh as i32) };
     // The margin: the average of the cover's outermost pixels.
     let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
     for (x, y) in (0..img.w).flat_map(|x| [(x, 0), (x, img.h - 1)]).chain((0..img.h).flat_map(|y| [(0, y), (img.w - 1, y)])) {
@@ -1732,6 +1822,15 @@ pub fn plain_label(text: &mut Text, p: &mut Pic, (x, y, w, h): (i32, i32, i32, i
     // Printed on the cover: its size follows the case, not Settings → Text size.
     let _fixed = crate::type_scale::fixed();
     let plan = plain_plan(text, (w, h), title, art);
+    // Keep the system-colour rules clear of the title even on a short label.
+    let unit = (w.min(h) / 40).max(1);
+    if art.is_none() && plan.words_top > h / 9 + 5 * unit {
+        let stripe = mix(look.band, ink, 78);
+        let left = x + w / 6;
+        p.fill(left, y + h / 9, w * 2 / 3, unit * 2, OPAQUE | stripe);
+        p.fill(left, y + h / 9 + unit * 3, w / 4, unit, OPAQUE | stripe);
+        p.fill(left, y + h - h / 9 - unit, w * 2 / 3, unit, OPAQUE | stripe);
+    }
     if let Some(fitted) = &plan.fitted {
         let ax = x + (w - fitted.w as i32) / 2;
         for sy in 0..fitted.h as i32 {
@@ -1794,6 +1893,10 @@ fn plain_plan(text: &mut Text, (w, h): (i32, i32), title: &str, art: Option<&Spr
     let mut lines = text.wrap(Face::Title, px, title, max_w);
     // Smaller also while a word is wider than the label on its own (a wide font: "Favorite" over "n").
     while lines.len() > 2 || !text.words_fit(Face::Title, px, title, max_w) {
+        // A system card without a console has room for a third line of whole words.
+        if art.is_none() && lines.len() == 3 && h >= 6 * px as i32 && text.words_fit(Face::Title, px, title, max_w) {
+            break;
+        }
         match sizes.into_iter().rev().find(|&s| s < px) {
             Some(smaller) => {
                 px = smaller;
@@ -1913,6 +2016,19 @@ const FOCAL: f32 = 1700.0;
 /// simple perspective: each visible face is a run of columns whose height follows its distance. Returns the
 /// screen rectangle it covered.
 pub fn draw_turning(c: &mut Canvas, spine: &Pic, front: &Pic, size: Size, turn: Turn, clip: (i32, i32)) -> (i32, i32, i32, i32) {
+    draw_turning_glint(c, spine, front, size, turn, None, clip)
+}
+
+/// Like [`draw_turning`], with an optional angle-dependent specular [`crate::case_patina::Glint`] over the front face.
+pub fn draw_turning_glint(
+    c: &mut Canvas,
+    spine: &Pic,
+    front: &Pic,
+    size: Size,
+    turn: Turn,
+    glint: Option<crate::case_patina::Glint>,
+    clip: (i32, i32),
+) -> (i32, i32, i32, i32) {
     let th = turn.turned.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2;
     let (sin, cos) = th.sin_cos();
     let (d, w, h) = (size.spine as f32 * turn.scale, size.front as f32 * turn.scale, size.h as f32 * turn.scale);
@@ -1935,10 +2051,10 @@ pub fn draw_turning(c: &mut Canvas, spine: &Pic, front: &Pic, size: Size, turn: 
     let mut covered = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
     // The spine faces you until the turn is a right angle; the front from the first degree on.
     if cos > 0.001 {
-        face(c, spine, a, b, turn.cy, spine_h, shade_for(cos, turn.shade), clip, &mut covered);
+        face(c, spine, a, b, turn.cy, spine_h, shade_for(cos, turn.shade), None, clip, &mut covered);
     }
     if sin > 0.001 {
-        face(c, front, b, e, turn.cy, front_h, shade_for(sin, turn.shade), clip, &mut covered);
+        face(c, front, b, e, turn.cy, front_h, shade_for(sin, turn.shade), glint, clip, &mut covered);
     }
     (covered.0, covered.1, covered.2 - covered.0, covered.3 - covered.1)
 }
@@ -1956,7 +2072,7 @@ pub fn draw_hinged(c: &mut Canvas, tex: &Pic, (x, y): (f32, f32), (w, h): (f32, 
     let a = (x, 1.0);
     let b = (x + w * cos * k, k);
     let mut covered = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-    face(c, tex, a, b, y + h / 2.0, h, shade_for(cos, shade), clip, &mut covered);
+    face(c, tex, a, b, y + h / 2.0, h, shade_for(cos, shade), None, clip, &mut covered);
     if covered.0 == i32::MAX {
         return (x as i32, y as i32, 0, 0);
     }
@@ -1969,18 +2085,24 @@ fn shade_for(facing: f32, shade: u32) -> u32 {
 
 /// One column of a [`face`]: its rows (r0..r1), the picture's column, where its top is, the step down the picture and
 /// how much of the column the face covers (edge columns only partly).
+#[derive(Clone, Copy)]
 struct FaceCol {
     r0: i32,
     r1: i32,
     tx: i32,
+    u: f32,
     top: f32,
     step: f32,
     edge: f32,
 }
 
+impl FaceCol {
+    const EMPTY: Self = Self { r0: 0, r1: 0, tx: 0, u: 0.0, top: 0.0, step: 0.0, edge: 0.0 };
+}
+
 /// The design pixel of `face` at design row `row` of column `k` over `bg` (`bg` itself where nothing is painted).
 #[inline(always)]
-fn face_px(k: &FaceCol, row: i32, bg: u32, tex: &Pic, shade: u32) -> u32 {
+fn face_px(k: &FaceCol, row: i32, bg: u32, tex: &Pic, shade: u32, inv_h: f32, glint: Option<crate::case_patina::PreparedGlint>) -> u32 {
     if row < k.r0 || row >= k.r1 {
         return bg;
     }
@@ -1990,11 +2112,16 @@ fn face_px(k: &FaceCol, row: i32, bg: u32, tex: &Pic, shade: u32) -> u32 {
     if alpha == 0 {
         return bg;
     }
+    let mut lit = shaded(s, shade);
+    if let Some(g) = glint {
+        let v = (ty as f32 * inv_h).clamp(0.0, 1.0);
+        lit = g.apply_px(lit, k.u, v);
+    }
     let alpha = if k.edge >= 1.0 { alpha } else { (alpha as f32 * k.edge) as u32 };
     if alpha >= 255 {
-        shaded(s, shade)
+        lit
     } else {
-        mix(bg, shaded(s, shade), alpha)
+        mix(bg, lit, alpha)
     }
 }
 
@@ -2003,7 +2130,7 @@ fn face_px(k: &FaceCol, row: i32, bg: u32, tex: &Pic, shade: u32) -> u32 {
 /// Shelf look went through `cells_over` at about 70 ns a design pixel on the H700 (44 % of a held D-pad's frame,
 /// PERF-FEEL.md); bit for bit the same picture (`face_cells_is_cells_over`).
 #[allow(clippy::too_many_arguments)]
-fn face_cells(c: &mut Canvas, x0: i32, x1: i32, y0: i32, y1: i32, cols: &[FaceCol], tex: &Pic, shade: u32) {
+fn face_cells(c: &mut Canvas, x0: i32, x1: i32, y0: i32, y1: i32, cols: &[FaceCol], tex: &Pic, shade: u32, inv_h: f32, glint: Option<crate::case_patina::PreparedGlint>) {
     let c0 = x0;
     let (x0, x1, y0, y1) = (x0.max(0), x1.min(c.w), y0.max(0), y1.min(c.h));
     if x0 >= x1 || y0 >= y1 {
@@ -2025,10 +2152,10 @@ fn face_cells(c: &mut Canvas, x0: i32, x1: i32, y0: i32, y1: i32, cols: &[FaceCo
             let (l, r) = (x >= x0, x + 1 < x1);
             let bg = *d;
             let (kl, kr) = (l.then(|| col(x)), r.then(|| col(x + 1)));
-            let a = match kl { Some(k) if in0 => face_px(k, top, bg, tex, shade), _ => bg };
-            let b = match kr { Some(k) if in0 => face_px(k, top, bg, tex, shade), _ => bg };
-            let cc = match kl { Some(k) if in1 => face_px(k, top + 1, bg, tex, shade), _ => bg };
-            let dd = match kr { Some(k) if in1 => face_px(k, top + 1, bg, tex, shade), _ => bg };
+            let a = match kl { Some(k) if in0 => face_px(k, top, bg, tex, shade, inv_h, glint), _ => bg };
+            let b = match kr { Some(k) if in0 => face_px(k, top, bg, tex, shade, inv_h, glint), _ => bg };
+            let cc = match kl { Some(k) if in1 => face_px(k, top + 1, bg, tex, shade, inv_h, glint), _ => bg };
+            let dd = match kr { Some(k) if in1 => face_px(k, top + 1, bg, tex, shade, inv_h, glint), _ => bg };
             *d = avg4(a, b, cc, dd);
         }
     }
@@ -2036,7 +2163,18 @@ fn face_cells(c: &mut Canvas, x0: i32, x1: i32, y0: i32, y1: i32, cols: &[FaceCo
 
 /// One face from edge `a` to edge `b`, each (screen x, size factor); the picture runs left to right along it.
 #[allow(clippy::too_many_arguments)]
-fn face(c: &mut Canvas, tex: &Pic, a: (f32, f32), b: (f32, f32), cy: f32, h: f32, shade: u32, clip: (i32, i32), covered: &mut (i32, i32, i32, i32)) {
+fn face(
+    c: &mut Canvas,
+    tex: &Pic,
+    a: (f32, f32),
+    b: (f32, f32),
+    cy: f32,
+    h: f32,
+    shade: u32,
+    glint: Option<crate::case_patina::Glint>,
+    clip: (i32, i32),
+    covered: &mut (i32, i32, i32, i32),
+) {
     if b.0 - a.0 < 0.5 {
         return;
     }
@@ -2045,43 +2183,54 @@ fn face(c: &mut Canvas, tex: &Pic, a: (f32, f32), b: (f32, f32), cy: f32, h: f32
     if c0 >= c1 {
         return;
     }
-    let cols: Vec<FaceCol> = (c0..c1)
-        .map(|col| {
-            let t = ((col as f32 + 0.5 - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
-            // Perspective-correct position across the face.
-            let u = t * b.1 / ((1.0 - t) * a.1 + t * b.1);
-            let k = a.1 + (b.1 - a.1) * t;
-            let ch = h * k;
-            let top = cy - ch / 2.0;
-            let tx = ((u * tex.w as f32) as i32).clamp(0, tex.w - 1);
-            let (r0, r1) = ((top.floor() as i32).max(clip.0).max(0), ((top + ch).ceil() as i32).min(clip.1).min(c.h));
-            let edge = if col == x0 {
-                1.0 - (a.0 - x0 as f32)
-            } else if col == x1 - 1 {
-                1.0 - (x1 as f32 - b.0)
-            } else {
-                1.0
-            };
-            FaceCol { r0, r1, tx, top, step: tex.h as f32 / ch, edge: edge.clamp(0.0, 1.0) }
-        })
-        .collect();
+    let span = (c1 - c0) as usize;
+    let mut stack_cols = [FaceCol::EMPTY; 1024];
+    let mut heap_cols;
+    let cols: &mut [FaceCol] = if span <= stack_cols.len() {
+        &mut stack_cols[..span]
+    } else {
+        heap_cols = vec![FaceCol::EMPTY; span];
+        &mut heap_cols[..]
+    };
+    let inv_dx = 1.0 / (b.0 - a.0);
+    let tex_w_f = tex.w as f32;
+    let tex_h_f = tex.h as f32;
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
-    for (col, k) in (c0..).zip(&cols) {
-        if k.r0 < k.r1 {
+    for (idx, slot) in cols.iter_mut().enumerate() {
+        let col = c0 + idx as i32;
+        let t = ((col as f32 + 0.5 - a.0) * inv_dx).clamp(0.0, 1.0);
+        // Perspective-correct position across the face.
+        let u = t * b.1 / ((1.0 - t) * a.1 + t * b.1);
+        let k = a.1 + (b.1 - a.1) * t;
+        let ch = h * k;
+        let top = cy - ch * 0.5;
+        let tx = ((u * tex_w_f) as i32).clamp(0, tex.w - 1);
+        let (r0, r1) = ((top.floor() as i32).max(clip.0).max(0), ((top + ch).ceil() as i32).min(clip.1).min(c.h));
+        let edge = if col == x0 {
+            1.0 - (a.0 - x0 as f32)
+        } else if col == x1 - 1 {
+            1.0 - (x1 as f32 - b.0)
+        } else {
+            1.0
+        };
+        *slot = FaceCol { r0, r1, tx, u, top, step: tex_h_f / ch, edge: edge.clamp(0.0, 1.0) };
+        if r0 < r1 {
             covered.0 = covered.0.min(col);
             covered.2 = covered.2.max(col + 1);
-            covered.1 = covered.1.min(k.r0);
-            covered.3 = covered.3.max(k.r1);
-            lo = lo.min(k.r0);
-            hi = hi.max(k.r1);
+            covered.1 = covered.1.min(r0);
+            covered.3 = covered.3.max(r1);
+            lo = lo.min(r0);
+            hi = hi.max(r1);
         }
     }
     if lo >= hi {
         return;
     }
+    let inv_h = 1.0 / tex.h.max(1) as f32;
+    let prepared = glint.map(crate::case_patina::Glint::prepare);
     if c.n() != 1 {
         // Painted natively: the four design pixels of each screen pixel, averaged (`cells_over`'s picture bit for bit).
-        return face_cells(c, c0, c1, lo, hi, &cols, tex, shade);
+        return face_cells(c, c0, c1, lo, hi, cols, tex, shade, inv_h, prepared);
     }
     // Row by row: column by column every pixel was 4 KB from the last on the Brick's 1024x768, and the A53 paid a cache miss
     // for each (a turning case took 12.7 of a Shelf frame's 22 ms, BRICK-60FPS.md). Each pixel is the one `paint` gives, with
@@ -2089,21 +2238,43 @@ fn face(c: &mut Canvas, tex: &Pic, a: (f32, f32), b: (f32, f32), cy: f32, h: f32
     let c_w = c.w as usize;
     let (tw, last) = (tex.w as usize, tex.h - 1);
     let px = c.pixels_mut();
-    for row in lo..hi {
-        let line = &mut px[row as usize * c_w..][c0 as usize..c1 as usize];
-        let at = row as f32 + 0.5;
-        for (k, d) in cols.iter().zip(line.iter_mut()) {
-            if row < k.r0 || row >= k.r1 {
-                continue;
+    if let Some(g) = prepared {
+        for row in lo..hi {
+            let line = &mut px[row as usize * c_w..][c0 as usize..c1 as usize];
+            let at = row as f32 + 0.5;
+            for (k, d) in cols.iter().zip(line.iter_mut()) {
+                if row < k.r0 || row >= k.r1 {
+                    continue;
+                }
+                let ty = (((at - k.top) * k.step) as i32).clamp(0, last) as usize;
+                let s = tex.px[ty * tw + k.tx as usize];
+                let alpha = s >> 24;
+                if alpha == 0 {
+                    continue;
+                }
+                let lit = g.apply_px(shaded(s, shade), k.u, (ty as f32 * inv_h).clamp(0.0, 1.0));
+                let alpha = if k.edge >= 1.0 { alpha } else { (alpha as f32 * k.edge) as u32 };
+                *d = if alpha >= 255 { lit } else { mix(*d, lit, alpha) };
             }
-            let ty = (((at - k.top) * k.step) as i32).clamp(0, last) as usize;
-            let s = tex.px[ty * tw + k.tx as usize];
-            let alpha = s >> 24;
-            if alpha == 0 {
-                continue;
+        }
+    } else {
+        for row in lo..hi {
+            let line = &mut px[row as usize * c_w..][c0 as usize..c1 as usize];
+            let at = row as f32 + 0.5;
+            for (k, d) in cols.iter().zip(line.iter_mut()) {
+                if row < k.r0 || row >= k.r1 {
+                    continue;
+                }
+                let ty = (((at - k.top) * k.step) as i32).clamp(0, last) as usize;
+                let s = tex.px[ty * tw + k.tx as usize];
+                let alpha = s >> 24;
+                if alpha == 0 {
+                    continue;
+                }
+                let lit = shaded(s, shade);
+                let alpha = if k.edge >= 1.0 { alpha } else { (alpha as f32 * k.edge) as u32 };
+                *d = if alpha >= 255 { lit } else { mix(*d, lit, alpha) };
             }
-            let alpha = if k.edge >= 1.0 { alpha } else { (alpha as f32 * k.edge) as u32 };
-            *d = if alpha >= 255 { shaded(s, shade) } else { mix(*d, shaded(s, shade), alpha) };
         }
     }
 }
@@ -2521,7 +2692,7 @@ mod tests {
                 3 => 0x80,
                 _ => 0xff,
             };
-            *px = a << 24 | (i * 0x0a0b0c & 0xffffff);
+            *px = a << 24 | (i.wrapping_mul(0x0a0b0c) & 0xffffff);
         }
         p
     }
@@ -2646,14 +2817,15 @@ mod tests {
                 let tx = ((u * tex.w as f32) as i32).clamp(0, tex.w - 1);
                 let (r0, r1) = ((top.floor() as i32).max(clip.0).max(0), ((top + ch).ceil() as i32).min(clip.1).min(c.h));
                 let edge = if col == x0 { 1.0 - (a.0 - x0 as f32) } else if col == x1 - 1 { 1.0 - (x1 as f32 - b.0) } else { 1.0 };
-                FaceCol { r0, r1, tx, top, step: tex.h as f32 / ch, edge: edge.clamp(0.0, 1.0) }
+                FaceCol { r0, r1, tx, u, top, step: tex.h as f32 / ch, edge: edge.clamp(0.0, 1.0) }
             })
             .collect();
         let (lo, hi) = cols.iter().filter(|k| k.r0 < k.r1).fold((i32::MAX, i32::MIN), |(lo, hi), k| (lo.min(k.r0), hi.max(k.r1)));
         if lo >= hi {
             return false;
         }
-        cells_over(c, c0, c1, lo, hi, |col, row, bg| face_px(&cols[(col - c0) as usize], row, bg, tex, shade));
+        let inv_h = 1.0 / tex.h.max(1) as f32;
+        cells_over(c, c0, c1, lo, hi, |col, row, bg| face_px(&cols[(col - c0) as usize], row, bg, tex, shade, inv_h, None));
         true
     }
 
@@ -2673,7 +2845,7 @@ mod tests {
                     let t = thread_cpu();
                     if native {
                         let mut covered = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-                        face(&mut c, &tex, a, b, 480.0, 420.0, 240, (0, 960), &mut covered);
+                        face(&mut c, &tex, a, b, 480.0, 420.0, 240, None, (0, 960), &mut covered);
                     } else {
                         reference_face(&mut c, &tex, a, b, 480.0, 420.0, 240, (0, 960));
                     }
@@ -2704,7 +2876,7 @@ mod tests {
                         let make = || -> Vec<u32> { (0..32u32).flat_map(|y| (0..48u32).map(move |x| back(x, y))).collect() };
                         let (mut new, mut old) = (make(), make());
                         let mut covered = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-                        face(&mut Canvas::screen(&mut new, (48, 32), 2), &tex, a, b, cy, h, shade, clip, &mut covered);
+                        face(&mut Canvas::screen(&mut new, (48, 32), 2), &tex, a, b, cy, h, shade, None, clip, &mut covered);
                         // The reference: the old way, `cells_over` asking `face_px` for each design pixel.
                         if reference_face(&mut Canvas::screen(&mut old, (48, 32), 2), &tex, a, b, cy, h, shade, clip) {
                             checked += 1;
@@ -2716,6 +2888,33 @@ mod tests {
             }
         }
         assert!(checked > 100, "only {checked} faces painted anything");
+    }
+
+    #[test]
+    fn blit_scaled_matches_exact_per_pixel_division() {
+        let pic = sample_pic(73, 91);
+        for (x, y, w, h, clip) in [
+            (5, 7, 113, 137, (0, 200)),
+            (-11, -5, 67, 53, (3, 150)),
+            (180, 140, 89, 77, (10, 190)),
+        ] {
+            let mut fast = vec![0x123456u32; 220 * 200];
+            let mut expected = fast.clone();
+            {
+                let mut c = Canvas::new(&mut fast, 220, 200);
+                blit_scaled(&mut c, &pic, x, y, w, h, 230, clip);
+            }
+            let (y0, y1) = (y.max(clip.0).max(0), (y + h).min(clip.1).min(200));
+            let (x0, x1) = (x.max(0), (x + w).min(220));
+            for row in y0..y1 {
+                let sy = (((row - y) as i64 * pic.h as i64 / h as i64) as i32).min(pic.h - 1);
+                for col in x0..x1 {
+                    let sx = (((col - x) as i64 * pic.w as i64 / w as i64) as i32).min(pic.w - 1);
+                    put(&mut expected[(row * 220 + col) as usize], pic.px[(sy * pic.w + sx) as usize], 230);
+                }
+            }
+            assert_eq!(fast, expected, "blit_scaled ({x},{y},{w},{h}) must match per-pixel division bit for bit");
+        }
     }
 
     #[test]
@@ -2848,6 +3047,44 @@ mod tests {
     }
 
     #[test]
+    fn system_colour_frames_the_name_without_overprinting_it() {
+        let mut text = Text::new();
+        let mut label = |band| {
+            let mut p = Pic::new(240, 280, 0);
+            let look = Look { color: 0x888888, band, plastic: 0, tape: false };
+            plain_label(&mut text, &mut p, (0, 0, 240, 280), look, "PlayStation", None);
+            p.px
+        };
+        let a = label(0x995522);
+        let b = label(0x225599);
+        assert_ne!(&a[..240 * 60], &b[..240 * 60]);
+        assert_eq!(&a[240 * 60..240 * 220], &b[240 * 60..240 * 220]);
+        assert_ne!(&a[240 * 220..], &b[240 * 220..]);
+        let name = "Nintendo Entertainment System";
+        let plan = plain_plan(&mut text, (276, 400), name, None);
+        assert_eq!(plan.lines.join(" "), name);
+        assert!(plan.lines.len() <= 3);
+        for line in &plan.lines {
+            assert!(text.width(Face::Title, plan.px, line) <= plan.max_w);
+        }
+    }
+
+    #[test]
+    fn every_half_pixel_offset_fits_the_image_reservation() {
+        for w in 16..=17 {
+            for h in 16..=17 {
+                let p = Pic::new(w, h, 0xff220000);
+                let limit = p.image_bytes(true);
+                assert_eq!(p.image_bytes(false), (w * h * 4) as usize);
+                for i in 0..4 {
+                    p.half(i % 2, i / 2);
+                }
+                assert_eq!(p.image_bytes(false), limit);
+            }
+        }
+    }
+
+    #[test]
     fn a_cover_is_fitted_whole_into_a_label_of_another_shape() {
         // A tall cover (red with a blue top row) in a wide label: all of it, the top row included, in the middle.
         let mut px = vec![0xc02020u32; 40 * 80];
@@ -2882,6 +3119,15 @@ mod tests {
         assert!(blue_case > blue_plain, "the cover larger in the insert ({blue_case} vs {blue_plain} rows)");
         let shown = (0..w).filter(|&x| case.px[(80 * w + x) as usize] == 0x2040c0).count() as f32 / w as f32;
         assert!(shown < 300.0 / (iw as f32 * (1.0 - CASE_TRIM)) + 0.03, "no more than the trim cut off: {shown}");
+        let mut printed = img.clone();
+        for row in printed.px.chunks_exact_mut(iw as usize) {
+            row[..12].fill(0xff2040);
+            row[iw as usize - 12..].fill(0x20ff40);
+        }
+        for medium in [crate::media::Medium::Ds, crate::media::Medium::N3ds] {
+            let case = cover_fit_case(&printed, w, h, medium);
+            assert!(case.px.contains(&0xff2040) && case.px.contains(&0x20ff40), "{medium:?}: printed edges");
+        }
         // Other cases as before.
         assert_eq!(cover_fit_case(&img, w, h, crate::media::Medium::Ps2).px, plain.px);
     }

@@ -253,7 +253,7 @@ impl Axis {
 }
 
 /// One feel tag of a game: its axis, its vocabulary id, the short label reasons use ("crash takedowns"), weight
-/// (1–3 as shipped: 3 defining, 2 clearly present, 1 minor and only shipped when cross-checked).
+/// (1-3 as shipped: 3 defining, 2 clearly present, 1 minor and only shipped when cross-checked).
 #[derive(Clone, Debug, PartialEq)]
 pub struct FeelTag {
     pub axis: Axis,
@@ -380,7 +380,7 @@ pub struct GameRef<'a> {
     pub name: &'a str,
 }
 
-/// Weights of what the genre map gives every game from its Wikidata genres, next to tags of 1–3: the family is
+/// Weights of what the genre map gives every game from its Wikidata genres, next to tags of 1-3: the family is
 /// what kind of game it is; a sub-genre or setting from the genre counts like a clearly present tag.
 pub const FAMILY_WEIGHT: f32 = 2.5;
 pub const GENRE_WEIGHT: f32 = 2.0;
@@ -548,7 +548,7 @@ mod tests {
         assert_eq!(f.terms.iter().filter(|t| t.key == "t:crash-takedowns").count(), 1, "a tag once");
         assert_eq!(f.terms.iter().find(|t| t.key == "t:crash-takedowns").unwrap().weight, 3.0, "weights stop at 3");
         assert_eq!(f.terms.iter().find(|t| t.key == "t:length-medium").unwrap().weight, 1.0, "length counts half");
-        assert!(f.facets.iter().any(|(x, k, l)| *x == Facet::Length && k == "length-medium" && l == "5–15 hours"));
+        assert!(f.facets.iter().any(|(x, k, l)| *x == Facet::Length && k == "length-medium" && l == "5-15 hours"));
         assert!(f.facets.iter().any(|(x, k, l)| *x == Facet::Mechanics && k == "crash-takedowns" && l == "Crash takedowns"));
         assert!(f.facets.iter().any(|(x, k, l)| *x == Facet::Players && k == "couch-coop" && l == "Co-op on one screen"));
     }

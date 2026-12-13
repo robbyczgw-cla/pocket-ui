@@ -4,7 +4,7 @@
 //! are one choice. Only the handheld view has the page, so only its module set has this file.
 
 use crate::emu_choice::{Cfg, POCKET_CORE};
-use crate::play_route::{system_key, Prefs, OWN};
+use crate::play_route::{choice_key, system_choice, Prefs, OWN};
 
 /// A game the library has: ROCKNIX's system name, its file name and its key in the player (the Mobile view's `Game::key`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,7 +25,7 @@ fn named(system: &str, core: &str) -> bool {
 pub fn cfg_from_prefs(prefs: &Prefs, systems: &[&str], games: &[GameRef]) -> Cfg {
     let mut text = String::new();
     for system in systems {
-        if let Some(package) = prefs.plays_with.get(system_key(system)) {
+        if let Some(package) = system_choice(&prefs.plays_with, system) {
             if let Some(core)=package.strip_prefix("own:").filter(|c| named(system, c)) {
                 text.push_str(&format!("{system}.emulator={POCKET_CORE}\n{system}.core={core}\n"));
             } else {text.push_str(&format!("{system}.emulator={package}\n"));}
@@ -64,7 +64,7 @@ pub fn apply_edits(prefs: &mut Prefs, edits: &[(String, Option<String>)], games:
                 Some(package) => prefs.plays_with_game.insert(game.key.clone(), package.to_string()),
             };
         } else {
-            let id = system_key(subject);
+            let id = choice_key(subject);
             if id.is_empty() {
                 continue;
             }
@@ -213,8 +213,13 @@ pub fn es_systems(roots: &[std::path::PathBuf]) -> String {
         if !has(".7z") && takes.contains(&"7z") {
             more.push_str(" .7z .7Z");
         }
-        if !more.is_empty() {
-            line = line.replace(&format!("<extension>{types}</extension>"), &format!("<extension>{types}{more}</extension>"));
+        // No picture is a game file here: a PICO-8 cartridge saved as one (`Celeste.p8.png`) is read as a `.p8`
+        // (`document_library::game_type`, as the folder import reads it), so without `.png` every cart stays on the
+        // shelf and a cover beside the games (`cover.png`) never stands there as one.
+        let kept: Vec<&str> = types.split_whitespace().filter(|e| !e.eq_ignore_ascii_case(".png")).collect();
+        let wanted = format!("{}{more}", kept.join(" "));
+        if wanted != types {
+            line = line.replace(&format!("<extension>{types}</extension>"), &format!("<extension>{wanted}</extension>"));
         }
         for dir in dirs {
             out.push_str(&line.replace(template_path, &xml_text(&dir.to_string_lossy())));
@@ -242,8 +247,10 @@ pub fn es_systems(roots: &[std::path::PathBuf]) -> String {
 /// What no core of ours plays: another app does (`play_route::Phone::way`). ROCKNIX's names; folder aliases live in `layouts`.
 const EXTRA_SYSTEMS: &[(&str, &str, &str)] = &[
     ("ps2", "PlayStation 2", ".iso .ISO .chd .CHD .cso .CSO .bin .BIN .m3u .M3U"),
-    ("gamecube", "GameCube", ".rvz .RVZ .iso .ISO .gcm .GCM .gcz .GCZ .ciso .CISO .wbfs .WBFS"),
-    ("wii", "Wii", ".rvz .RVZ .iso .ISO .wbfs .WBFS .gcz .GCZ .wad .WAD"),
+    // One Dolphin reads every disc format in either folder, so both take the same ones (a Wii game in the GameCube
+    // folder still starts); Wii adds its channels (.wad), GameCube its multi-disc lists (.m3u).
+    ("gamecube", "GameCube", ".rvz .RVZ .iso .ISO .gcm .GCM .gcz .GCZ .ciso .CISO .wbfs .WBFS .m3u .M3U"),
+    ("wii", "Wii", ".rvz .RVZ .iso .ISO .gcm .GCM .gcz .GCZ .ciso .CISO .wbfs .WBFS .wad .WAD"),
     ("3ds", "Nintendo 3DS", ".3ds .3DS .cci .CCI .cxi .CXI .3dsx .3DSX"),
     ("xbox", "Xbox", ".iso .ISO .xiso .XISO"),
     ("wiiu", "Wii U", ".wua .WUA .wud .WUD .wux .WUX .wuhb .WUHB"),
@@ -362,6 +369,48 @@ mod tests {
         assert!(!nds_after.games.iter().any(|g| g.name.contains("SevenZipOnly")), ".7z must stay excluded for DSperate");
     }
     #[test]
+    fn swanstation_runs_on_and_the_launch_never_decide_differently() {
+        use super::*;
+        use crate::emu_choice::{self, Ctx, EsEmulator, Runner};
+        use crate::play_route::{Phone, PhoneApp, Way, PCSX_REARMED_CHOICE, SWANSTATION_CHOICE};
+        let system = "psx";
+        let file = "Crash.chd";
+        let named = [None, Some("com.github.stenzek.duckstation"), Some(SWANSTATION_CHOICE), Some(PCSX_REARMED_CHOICE)];
+        for system_choice in named {
+            for game_choice in [None, Some(OWN), Some("com.github.stenzek.duckstation"), Some(SWANSTATION_CHOICE), Some(PCSX_REARMED_CHOICE)] {
+                let mut phone = Phone::default();
+                phone.apps.insert("psx".into(), vec![PhoneApp { package: "com.github.stenzek.duckstation".into(), label: "DuckStation".into() }]);
+                phone.cores.extend(["pcsx_rearmed".to_string(), "swanstation".to_string()]);
+                let key = "qa:primary:ROMs/psx/Crash.chd".to_string();
+                let mut prefs = Prefs::default();
+                if let Some(c) = system_choice {
+                    prefs.plays_with.insert("psx".into(), c.to_string());
+                }
+                if let Some(c) = game_choice {
+                    prefs.plays_with_game.insert(key.clone(), c.to_string());
+                }
+                let games = [GameRef { system: system.into(), file: file.into(), key: key.clone() }];
+                let cfg = cfg_from_prefs(&prefs, &[system], &games);
+                let emulators: Vec<EsEmulator> = phone.apps_for(system).iter().map(|a| EsEmulator { name: a.package.clone(), cores: vec![], default_core: None }).collect();
+                let ctx = Ctx { system, emulators: &emulators, pocket_core: phone.own_core(system), pocket_cores: &["pcsx_rearmed", "swanstation"], file_ok: true, fell_back: false, default_override: None, rocknix_first: false };
+                let page = emu_choice::resolve(&ctx, &cfg, Some(file)).runner;
+                let launch = match phone.way(system, game_choice, system_choice) {
+                    Way::Own { core } | Way::NeedsCore { core } => Runner::new(POCKET_CORE, &core),
+                    Way::App(a) => Runner::new(&a.package, ""),
+                    Way::NoApp { .. } => Runner::default(),
+                };
+                let case = format!("psx system {system_choice:?} game {game_choice:?}");
+                assert_eq!(page, launch, "{case}");
+                let edits: Vec<(String, Option<String>)> = cfg_keys(&cfg);
+                let mut again = Prefs::default();
+                apply_edits(&mut again, &edits, &games);
+                assert_eq!(again.plays_with, prefs.plays_with, "{case}");
+                assert_eq!(again.plays_with_game, prefs.plays_with_game, "{case}");
+            }
+        }
+    }
+
+    #[test]
     fn ds_runs_on_keeps_the_system_choice_and_a_different_game_choice() {
         use super::*;
         let games=vec![GameRef {system:"nds".into(),file:"Game.nds".into(),key:"identity".into()}];
@@ -463,7 +512,7 @@ mod tests {
         prefs.plays_with_game.insert("00000000000000b2".into(), "org.ppsspp.ppssppgold".into());
         let cfg = cfg_from_prefs(&prefs, &["psp", "wii", "gba"], &games());
         assert_eq!(cfg.get("psp.emulator"), Some("org.ppsspp.ppsspp"));
-        // "wii" is Mobile's "gamecube": one choice for both.
+        // Wii without a choice of its own follows GameCube's app (`play_route::system_choice`).
         assert_eq!(cfg.get("wii.emulator"), Some("org.dolphinemu.dolphinemu"));
         assert_eq!(cfg.get("gba.emulator"), None);
         assert_eq!(cfg.get("psp[\"Alpha.iso\"].emulator"), Some(POCKET_CORE));
@@ -477,7 +526,7 @@ mod tests {
             &[
                 ("psp.emulator".into(), Some("org.ppsspp.ppsspp".into())),
                 ("psp.core".into(), None),
-                ("wii.emulator".into(), Some("org.dolphinemu.dolphinemu".into())),
+                ("gamecube.emulator".into(), Some("org.dolphinemu.dolphinemu".into())),
                 ("psp[\"Alpha.iso\"].emulator".into(), Some(POCKET_CORE.into())),
                 ("psp[\"Beta 2.iso\"].emulator".into(), Some("org.ppsspp.ppssppgold".into())),
                 ("psp.ratio".into(), Some("4:3".into())),
@@ -488,7 +537,7 @@ mod tests {
         // pocket-core for a console and a removed key are both "our own player"; a removed game key is "like the system".
         apply_edits(
             &mut saved,
-            &[("psp.emulator".into(), Some(POCKET_CORE.into())), ("wii.emulator".into(), None), ("psp[\"Alpha.iso\"].emulator".into(), None)],
+            &[("psp.emulator".into(), Some(POCKET_CORE.into())), ("gamecube.emulator".into(), None), ("psp[\"Alpha.iso\"].emulator".into(), None)],
             &games(),
         );
         assert!(saved.plays_with.is_empty());
@@ -516,7 +565,7 @@ mod tests {
                             let mut phone = Phone::default();
                             phone.apps.insert(profile.to_string(), apps(installed));
                             if core_there {
-                                phone.cores.extend(own_core(system, false).map(str::to_string));
+                                phone.cores.extend(own_core(system, false).or_else(|| crate::play_route::optional_core(system)).map(str::to_string));
                             }
                             let mut prefs = Prefs::default();
                             if let Some(c) = system_choice {
@@ -530,8 +579,9 @@ mod tests {
                             let emulators: Vec<EsEmulator> = phone.apps_for(system).iter().map(|a| EsEmulator { name: a.package.clone(), cores: vec![], default_core: None }).collect();
                             let games = [GameRef { system: system.to_string(), file: file.to_string(), key }];
                             let cfg = cfg_from_prefs(&prefs, &[system], &games);
-                            // As `App::phone_inputs`: the phone's usual core (mGBA where an APK lacks the default armGBA).
-                            let ctx = Ctx { system, emulators: &emulators, pocket_core: phone.own_core(system), pocket_cores: &[], file_ok: true, fell_back: false, default_override: None, rocknix_first: false };
+                            // As `App::phone_inputs`: the phone's usual core (or optional core with app_first).
+                            let pocket_core = phone.own_core(system).or_else(|| crate::play_route::optional_core(system));
+                            let ctx = Ctx { system, emulators: &emulators, pocket_core, pocket_cores: &[], file_ok: true, fell_back: false, default_override: None, rocknix_first: crate::play_route::app_first(system, &phone) };
                             let page = emu_choice::resolve(&ctx, &cfg, Some(file)).runner;
                             let launch = match &way {
                                 Way::Own { core } | Way::NeedsCore { core } => Runner::new(POCKET_CORE, core),
@@ -575,12 +625,14 @@ mod tests {
         // A system of our player is there, with the folder under the games folder.
         assert_eq!(at("gba"), Some(format!("{root}/gba").as_str()));
         assert_eq!(at("psp"), Some(format!("{root}/psp").as_str()));
+        assert_eq!(at("pico-8"), Some(format!("{root}/pico-8").as_str()));
+        assert_eq!(at("pc"), Some(format!("{root}/pc").as_str()));
         // The ones only an app plays are always there; GameCube takes the folder the library has (`gc`).
         assert_eq!(at("ps2"), Some(format!("{root}/ps2").as_str()));
         assert_eq!(at("gamecube"), Some(format!("{root}/gc").as_str()));
         assert!(at("wii").is_some() && at("3ds").is_some() && at("xbox").is_some() && at("wiiu").is_some(), "Wii U in Cemu (05.12.2026)");
         // Nothing of ROCKNIX's that no player of ours or app has a way for (ports, arcade boards), and no Switch, ever.
-        for none in ["ports", "cps2", "pc", "scummvm", "switch"] {
+        for none in ["ports", "cps2", "scummvm", "switch"] {
             assert!(at(none).is_none(), "{none}");
         }
         assert!(!cfg.contains("/storage/roms"));
@@ -615,9 +667,8 @@ mod tests {
         names.extend(catalog.iter().flat_map(|s| [s.name.clone(), format!("{} ({})", s.name, s.id.to_uppercase())]));
         let mut once = std::collections::HashSet::new();
         names.retain(|n| once.insert(n.clone()));
-        // ROMs/ngc: GameCube here (GCN, NGC), Neo Geo Pocket Color in the Mobile view (`.ngc` is its file type). The Wii's
-        // names: Wii here, GameCube in the Mobile view (Dolphin plays both there; its games don't run in our player).
-        const APART: &[&str] = &["Wii", "Wii (WII)", "ngc", "nintendowii", "wii"];
+        // ROMs/ngc: GameCube here (GCN, NGC), Neo Geo Pocket Color in the Mobile view (`.ngc` is its file type).
+        const APART: &[&str] = &["ngc"];
         let (mut apart, mut seen) = (Vec::new(), 0);
         for (i, folder) in names.iter().enumerate() {
             let handheld = crate::library::system_for_folder(folder, &catalog).map(|s| s.id.clone());
@@ -721,5 +772,119 @@ mod tests {
         let shelf = crate::library::load(&cfg).unwrap();
         let wiiu = shelf.iter().find(|s| s.name == "wiiu").expect("wiiu on shelf");
         assert_eq!(wiiu.games.len(), 2, "both folders' games merged into one shelf: {:?}", wiiu.games);
+    }
+
+    #[test]
+    fn azahar_and_dolphin_runs_on_and_launch_agree_across_all_combinations() {
+        use crate::emu_choice::{self, Ctx, EsEmulator, Runner};
+        use crate::play_route::{app_first, optional_core, Phone, PhoneApp, Way, AZAHAR_CHOICE, DOLPHIN_CHOICE};
+        for (system, file, profile, pkg, own_val, core) in [
+            ("3ds", "Kart7.3ds", "3ds", "org.azahar_emu.azahar", AZAHAR_CHOICE, "azahar"),
+            ("gamecube", "Melee.rvz", "dolphin", "org.dolphinemu.dolphinemu", DOLPHIN_CHOICE, "dolphin"),
+            ("wii", "Galaxy.rvz", "dolphin", "org.dolphinemu.dolphinemu", DOLPHIN_CHOICE, "dolphin"),
+        ] {
+            let pocket_cores: &'static [&'static str] = if core == "azahar" { &["azahar"] } else { &["dolphin"] };
+            for has_app in [false, true] {
+                for has_core in [false, true] {
+                    for system_choice in [None, Some(pkg), Some(own_val)] {
+                        for game_choice in [None, Some(pkg), Some(own_val)] {
+                            let mut phone = Phone::default();
+                            if has_app {
+                                phone.apps.insert(profile.to_string(), vec![PhoneApp { package: pkg.into(), label: "App".into() }]);
+                            }
+                            if has_core {
+                                phone.cores.insert(core.into());
+                            }
+                            let key = format!("qa:primary:ROMs/{system}/{file}");
+                            let mut prefs = Prefs::default();
+                            if let Some(c) = system_choice {
+                                prefs.plays_with.insert(crate::play_route::choice_key(system).to_string(), c.to_string());
+                            }
+                            if let Some(c) = game_choice {
+                                prefs.plays_with_game.insert(key.clone(), c.to_string());
+                            }
+                            let games = [GameRef { system: system.into(), file: file.into(), key: key.clone() }];
+                            let cfg = cfg_from_prefs(&prefs, &[system], &games);
+                            let emulators: Vec<EsEmulator> = phone.apps_for(system).iter().map(|a| EsEmulator { name: a.package.clone(), cores: vec![], default_core: None }).collect();
+                            let ctx = Ctx {
+                                system,
+                                emulators: &emulators,
+                                pocket_core: optional_core(system),
+                                pocket_cores,
+                                file_ok: true,
+                                fell_back: false,
+                                default_override: None,
+                                rocknix_first: app_first(system, &phone),
+                            };
+                            let page = emu_choice::resolve(&ctx, &cfg, Some(file)).runner;
+                            let launch = match phone.way(system, game_choice, system_choice) {
+                                Way::Own { core } | Way::NeedsCore { core } => Runner::new(POCKET_CORE, &core),
+                                Way::App(a) => Runner::new(&a.package, ""),
+                                Way::NoApp { .. } => Runner::default(),
+                            };
+                            assert_eq!(page, launch, "{system} app={has_app} core={has_core} sys={system_choice:?} game={game_choice:?}");
+                            // Round-trip prefs -> cfg -> apply_edits -> prefs.
+                            let edits = cfg_keys(&cfg);
+                            let mut again = Prefs::default();
+                            apply_edits(&mut again, &edits, &games);
+                            assert_eq!(again, prefs, "round-trip {system} sys={system_choice:?} game={game_choice:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn android_es_systems_routes_sega32x_pcenginecd_and_fds_across_folder_aliases_and_extensions() {
+        let base = crate::testutil::TestDir::new("android-32x-pcecd-fds");
+        let cases: &[(&str, &[(&str, &[&str])])] = &[
+            ("sega32x", &[
+                ("sega32x", &["Virtua Racing Deluxe.32x", "Doom.bin", "Knuckles Chaotix.md"]),
+                ("32x", &["Star Wars Arcade.zip", "Tempo.7z"]),
+                ("Sega 32X", &["After Burner.32x"]),
+            ]),
+            ("pcenginecd", &[
+                ("pcenginecd", &["Rondo of Blood.chd"]),
+                ("pcecd", &["Ys Book I & II.cue", "Ys Book I & II.bin"]),
+                ("tg16cd", &["Lords of Thunder.ccd"]),
+                ("tg-cd", &["Gate of Thunder.m3u", "Gate of Thunder (Disc 1).chd", "Gate of Thunder (Disc 2).chd"]),
+            ]),
+            ("fds", &[
+                ("fds", &["Doki Doki Panic.fds", "Metroid.zip", "Zelda.7z"]),
+                ("Famicom Disk System", &["Super Mario Bros 2.fds"]),
+            ]),
+        ];
+        for (i, (system, variants)) in cases.iter().enumerate() {
+            for (j, (folder, files)) in variants.iter().enumerate() {
+                let root = base.join(format!("c{i}_{j}/ROMs"));
+                let dir = root.join(folder);
+                std::fs::create_dir_all(&dir).unwrap();
+                for f in *files {
+                    let body: &[u8] = if f.ends_with(".cue") {
+                        b"FILE \"Ys Book I & II.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n"
+                    } else if f.ends_with(".m3u") {
+                        b"Gate of Thunder (Disc 1).chd\nGate of Thunder (Disc 2).chd\n"
+                    } else {
+                        b"rom"
+                    };
+                    std::fs::write(dir.join(f), body).unwrap();
+                }
+                let cfg = base.join(format!("c{i}_{j}/es_systems.cfg"));
+                std::fs::write(&cfg, es_systems(&[root.clone()])).unwrap();
+                let catalog = crate::library::all_systems(&cfg).unwrap();
+                assert_eq!(crate::library::misfiled_count(&catalog), 0, "{system}/{folder}: no file should count as misfiled");
+                let shelf = crate::library::load(&cfg).unwrap();
+                let entry = shelf.iter().find(|s| s.name == *system).unwrap_or_else(|| panic!("{system} with folder '{folder}' missing from Android shelf"));
+                assert!(!entry.games.is_empty(), "{system} with folder '{folder}' has no games");
+                if *folder == "tg-cd" {
+                    assert_eq!(entry.games.len(), 1, "multi-disc .m3u collapses its discs into one shelf entry: {:?}", entry.games);
+                } else if *folder == "pcecd" {
+                    assert_eq!(entry.games.len(), 1, ".cue hides its .bin track: {:?}", entry.games);
+                } else {
+                    assert_eq!(entry.games.len(), files.len(), "{system}/{folder}: expected all files on shelf: {:?}", entry.games);
+                }
+            }
+        }
     }
 }

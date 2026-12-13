@@ -1885,6 +1885,9 @@ fn auto_bases(states_dir: &Path, system: &str, rom_stem: &str) -> Vec<PathBuf> {
             bases.push(dsperate);
         }
     }
+    if system == "psx" {
+        bases.push(crate::frozen_phone::swanstation_state_base(&base, crate::frozen_phone::SWANSTATION_CORE));
+    }
     // armGBA's and GBA DS's moments are apart from the other Game Boy cores' (`armgba::bases`): a restored save parks them too.
     #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
     if crate::armgba::is_system(system) {

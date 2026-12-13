@@ -8,7 +8,10 @@ use crate::controls::Mapping;
 
 pub const STYLUS: u8 = 16;
 pub const LAYOUT: u8 = 17;
-pub const ACTIONS: [(u8, &str, &str); 2] = [
+/// Both players already translate this RetroPad target, including remaps.
+pub const MIC: u8 = 14;
+pub const ACTIONS: [(u8, &str, &str); 3] = [
+    (MIC, "l3", "Blow into mic"),
     (STYLUS, "ds_stylus", "Stylus mode"),
     (LAYOUT, "ds_layout", "Screen layout"),
 ];
@@ -17,6 +20,17 @@ const DPAD: u16 = 0xf0;
 pub const LAYOUT_HOLD: Duration = Duration::from_millis(400);
 /// melonDS DS reads up to this many `melonds_screen_layoutN` options.
 const MELONDS_LAYOUTS: usize = 8;
+
+/// Replace a core's raw L3 description and fill in missing actions on both platforms.
+pub fn add_targets(targets: &mut Vec<crate::controls::Target>) {
+    for (id, _, label) in ACTIONS {
+        if let Some(t) = targets.iter_mut().find(|t| t.id == id) {
+            t.label = label.into();
+        } else {
+            targets.push(crate::controls::Target { id, label: label.into() });
+        }
+    }
+}
 
 pub fn name(id: u8) -> Option<&'static str> {
     ACTIONS.iter().find(|a| a.0 == id).map(|a| a.2)
@@ -29,6 +43,43 @@ pub struct Pad {
     blocked: u16,
     /// When the layout button went down (a fresh press, not one held over from a menu).
     layout_down: Option<Instant>,
+    /// R3 went to the core during this hold of the layout button.
+    cycled: bool,
+    /// Frames R3 is still owed: a hold whose last frame came before `LAYOUT_HOLD` and whose release came after it
+    /// had no frame to send R3 in (`apply_at`).
+    owed: u8,
+}
+
+/// Frames a late R3 is held for: the core sees a press only in a frame it emulates.
+const LATE_R3_FRAMES: u8 = 2;
+
+/// Which button the Controls page names for each target (`controls::physical_label`), for [`layout_help`].
+pub fn layout_help(mapping: &Mapping, label: impl Fn(u8) -> &'static str) -> String {
+    layout_help_for(mapping, label, false)
+}
+
+/// Honest Screen layout help for single-screen DS (`split == false`) or dual-screen split (`split == true`).
+/// While split across two displays, R3 and held layout cycling are disabled (`ds_dual::SplitButtons`), so neither
+/// holding nor R3 is ever promised there.
+pub fn layout_help_for(mapping: &Mapping, label: impl Fn(u8) -> &'static str, split: bool) -> String {
+    let bound: Vec<&str> = mapping.target.iter().enumerate().filter(|(_, t)| **t == Some(LAYOUT)).map(|(i, _)| label(i as u8)).collect();
+    if split {
+        return if bound.is_empty() {
+            "Screen layout has no button. Use Swap screens in the pause menu, or assign Screen layout to a button.".into()
+        } else {
+            format!("Screen layout is on {}: tap to swap the two displays, or use Swap screens in the pause menu.", bound.join(" + "))
+        };
+    }
+    if bound.is_empty() {
+        // Handhelds with sticks: R3 goes to the core, whose next layout it shows.
+        let r3 = mapping.target.iter().position(|t| *t == Some(15)).map(|i| label(i as u8));
+        match r3 {
+            Some(r3) => format!("Screen layout has no button: {r3} shows the next layout. Give a button Screen layout to swap the screens with a tap."),
+            None => "Screen layout has no button. Give a button Screen layout to swap the screens with a tap.".into(),
+        }
+    } else {
+        format!("Screen layout is on {}: tap to swap the screens, hold to show the next layout.", bound.join(" + "))
+    }
 }
 
 pub struct Frame {
@@ -79,13 +130,25 @@ impl Pad {
         self.blocked |= raw;
         // A layout press that went into a menu neither swaps nor cycles when it is let go there.
         self.layout_down = None;
+        self.owed = 0;
     }
 
     pub fn apply(&mut self, system: &str, mapping: &Mapping, raw: u16, axes: [i16; 4]) -> Frame {
-        self.apply_at(system, mapping, raw, axes, Instant::now())
+        self.apply_at_in(system, mapping, raw, axes, Instant::now(), false)
+    }
+
+    pub fn apply_in(&mut self, system: &str, mapping: &Mapping, raw: u16, axes: [i16; 4], split: bool) -> Frame {
+        self.apply_at_in(system, mapping, raw, axes, Instant::now(), split)
     }
 
     pub fn apply_at(&mut self, system: &str, mapping: &Mapping, raw: u16, axes: [i16; 4], now: Instant) -> Frame {
+        self.apply_at_in(system, mapping, raw, axes, now, false)
+    }
+
+    /// Processes DS actions (`STYLUS`, `LAYOUT`). On one display (`split == false`), tapping `LAYOUT` swaps the
+    /// screens and holding past `LAYOUT_HOLD` emits `R3` to cycle layouts. While split over two displays
+    /// (`split == true`), there is no core layout cycle and no `R3`: any fresh press of `LAYOUT` swaps once cleanly.
+    pub fn apply_at_in(&mut self, system: &str, mapping: &Mapping, raw: u16, axes: [i16; 4], now: Instant, split: bool) -> Frame {
         let mut f = Frame::plain(raw, axes);
         if system != "nds" { return f; }
         let sources = |target| mapping.target.iter().enumerate().fold(0u16, |mask, (i, t)|
@@ -101,18 +164,41 @@ impl Pad {
             // stylus, nor walking in the game, starts with an already held button.
             self.blocked |= raw & (DPAD | tap);
         }
-        // Tapped: the player swaps the screens. Held: R3 from LAYOUT_HOLD until it is
-        // let go, so the core detects the press, just as for a physical R3; a display
-        // tick without an emulated frame must not consume it.
-        let layout = raw & !self.blocked & sources(LAYOUT) != 0;
-        match self.layout_down {
-            None if layout => self.layout_down = Some(now),
-            Some(down) if layout => if now.duration_since(down) >= LAYOUT_HOLD { f.buttons |= 1 << 15; },
-            Some(down) => {
-                f.swap = now.duration_since(down) < LAYOUT_HOLD;
-                self.layout_down = None;
+        if split {
+            self.layout_down = None;
+            self.cycled = false;
+            self.owed = 0;
+            if edge & sources(LAYOUT) != 0 {
+                f.swap = true;
             }
-            None => {}
+        } else {
+            // Tapped: the player swaps the screens. Held: R3 from LAYOUT_HOLD until it is
+            // let go, so the core detects the press, just as for a physical R3; a display
+            // tick without an emulated frame must not consume it.
+            let layout = raw & !self.blocked & sources(LAYOUT) != 0;
+            if self.owed > 0 {
+                self.owed -= 1;
+                f.buttons |= 1 << 15;
+            }
+            match self.layout_down {
+                None if layout => (self.layout_down, self.cycled) = (Some(now), false),
+                Some(down) if layout => if now.duration_since(down) >= LAYOUT_HOLD {
+                    f.buttons |= 1 << 15;
+                    self.cycled = true;
+                },
+                Some(down) => {
+                    let held = now.duration_since(down) >= LAYOUT_HOLD;
+                    f.swap = !held;
+                    // Held past LAYOUT_HOLD, but its last frame came just before it and the release just after: R3 now,
+                    // for a few frames, so the hold still shows the next layout instead of doing nothing.
+                    if held && !self.cycled {
+                        f.buttons |= 1 << 15;
+                        self.owed = LATE_R3_FRAMES - 1;
+                    }
+                    self.layout_down = None;
+                }
+                None => {}
+            }
         }
         f.raw &= !self.blocked;
         if self.stylus {
@@ -259,6 +345,30 @@ mod tests {
         assert_eq!(frame(&mut p, &m, 1 << 12).changed, None, "a pad with sticks keeps its old L2");
     }
     #[test]
+    fn ds_mic_is_remappable_even_when_the_core_does_not_name_it() {
+        use crate::controls::{ControlsPage, Described, targets_for, MENU_ORDER};
+        for desc in [vec![Described { id: 8, label: "A".into() }], vec![Described { id: 14, label: "Microphone".into() }]] {
+            let linux = targets_for("nds", &desc);
+            let android = crate::controls_card::console_targets("nds", &crate::controls::targets_from(&desc));
+            for targets in [linux, android] {
+                assert_eq!(targets.iter().filter(|t| t.id == MIC).count(), 1);
+                let mut page = ControlsPage { system: "nds".into(), mapping: Mapping::defaults_on("nds", true), targets, browse: None };
+                let row = page.stick_rows() + MENU_ORDER.iter().position(|&id| id == 12).unwrap();
+                for _ in 0..24 {
+                    page.step(row, 1);
+                    if page.rows()[row].1 == "Blow into mic" { break; }
+                }
+                assert_eq!(page.rows()[row].1, "Blow into mic");
+                let loaded = Mapping::from_file(&page.mapping.to_file(vec![]));
+                assert_eq!(loaded.translate(1 << 12), 1 << 14);
+            }
+            for other in ["gba", "3ds", "snes"] {
+                assert!(targets_for(other, &desc).iter().all(|t| t.label != "Blow into mic"));
+            }
+        }
+    }
+
+    #[test]
     fn ds_actions_are_reachable_in_controls_and_round_trip_through_settings() {
         use crate::controls::{ControlsPage, ControlsChange, MENU_ORDER, KEY_PREFIX};
         let mut page = ControlsPage { system: "nds".into(), mapping: Mapping::defaults_on("nds", false), targets: Vec::new(), browse: None };
@@ -286,4 +396,87 @@ mod tests {
 
     }
 
+
+    /// Brick Pro and DS: the last frame of a hold just before `LAYOUT_HOLD` and the release just
+    /// after it gave neither a swap nor R3: the press did nothing. Now R3 goes to the core on the release and the next
+    /// frame, and still never with a swap.
+    #[test]
+    fn a_hold_let_go_just_after_the_hold_time_still_shows_the_next_layout() {
+        let m = Mapping::defaults_on("nds", false);
+        let mut p = Pad::default();
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        assert_eq!(p.apply_at("nds", &m, 1 << 13, [0; 4], t).buttons, 0);
+        assert_eq!(p.apply_at("nds", &m, 1 << 13, [0; 4], ms(380)).buttons, 0, "not yet held long enough");
+        let f = p.apply_at("nds", &m, 0, [0; 4], ms(420));
+        assert_eq!((f.buttons, f.swap), (1 << 15, false), "the release after LAYOUT_HOLD cycles");
+        assert_eq!(p.apply_at("nds", &m, 0, [0; 4], ms(437)).buttons, 1 << 15, "for one more frame");
+        assert_eq!(p.apply_at("nds", &m, 0, [0; 4], ms(454)).buttons, 0, "then it is let go");
+        // A hold that already sent R3 owes nothing on its release; a tap still only swaps.
+        p.apply_at("nds", &m, 1 << 13, [0; 4], ms(1000));
+        assert_eq!(p.apply_at("nds", &m, 1 << 13, [0; 4], ms(1400)).buttons, 1 << 15);
+        assert_eq!(p.apply_at("nds", &m, 0, [0; 4], ms(1417)).buttons, 0);
+        p.apply_at("nds", &m, 1 << 13, [0; 4], ms(2000));
+        let f = p.apply_at("nds", &m, 0, [0; 4], ms(2100));
+        assert_eq!((f.buttons, f.swap), (0, true));
+        // The pause menu taking the press owes no R3 either.
+        p.apply_at("nds", &m, 1 << 13, [0; 4], ms(3000));
+        p.suppress(1 << 13);
+        assert_eq!(p.apply_at("nds", &m, 0, [0; 4], ms(3500)).buttons, 0);
+    }
+
+    /// The Controls page says where Screen layout is now: R2 on a handheld without sticks, R3's next layout on one with
+    /// sticks (Brick Pro), and the button the player gave it.
+    #[test]
+    fn the_ds_help_names_the_button_the_screen_layout_is_on() {
+        let label = crate::controls::physical_label;
+        let stickless = Mapping::defaults_on("nds", false);
+        assert_eq!(layout_help(&stickless, label), "Screen layout is on R2: tap to swap the screens, hold to show the next layout.");
+        let mut pro = Mapping::defaults_on("nds", true);
+        assert_eq!(
+            layout_help(&pro, label),
+            "Screen layout has no button: R3 shows the next layout. Give a button Screen layout to swap the screens with a tap."
+        );
+        let _ = pro.assign(9, Some(LAYOUT));
+        assert_eq!(layout_help(&pro, label), format!("Screen layout is on {}: tap to swap the screens, hold to show the next layout.", label(9)));
+        let page = crate::controls::ControlsPage { system: "nds".into(), mapping: pro, targets: Vec::new(), browse: None };
+        assert!(page.rows()[0].2.starts_with("Screen layout is on "), "{}", page.rows()[0].2);
+    }
+
+    #[test]
+    fn split_mode_swaps_once_per_tap_and_never_emits_r3_or_hold_promises() {
+        let m = Mapping::defaults_on("nds", false);
+        let r2 = 1 << 13;
+        let mut p = Pad::default();
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+
+        // Fresh press in split swaps immediately once and never sends R3 even when held past LAYOUT_HOLD.
+        let f0 = p.apply_at_in("nds", &m, r2, [0; 4], ms(0), true);
+        assert_eq!((f0.buttons, f0.swap), (0, true), "first frame swaps once");
+        for at in [100, 400, 600, 1200] {
+            let held = p.apply_at_in("nds", &m, r2, [0; 4], ms(at), true);
+            assert_eq!((held.buttons, held.swap), (0, false), "holding in split must never emit R3 or repeat swap ({at}ms)");
+        }
+        let rel = p.apply_at_in("nds", &m, 0, [0; 4], ms(1300), true);
+        assert_eq!((rel.buttons, rel.swap), (0, false), "release after hold emits neither R3 nor a second swap");
+
+        // Fresh tap swaps back once; suppressed press does not swap.
+        assert_eq!(p.apply_at_in("nds", &m, r2, [0; 4], ms(1400), true).swap, true);
+        assert_eq!(p.apply_at_in("nds", &m, 0, [0; 4], ms(1450), true).swap, false);
+        p.suppress(r2);
+        assert_eq!(p.apply_at_in("nds", &m, r2, [0; 4], ms(1500), true).swap, false);
+        assert_eq!(p.apply_at_in("nds", &m, 0, [0; 4], ms(1550), true).swap, false);
+        assert_eq!(p.apply_at_in("nds", &m, r2, [0; 4], ms(1600), true).swap, true);
+
+        // Help lines in split never promise hold-to-cycle or R3, mapped or unmapped.
+        let label = crate::controls::physical_label;
+        for mapping in [Mapping::defaults_on("nds", false), Mapping::defaults_on("nds", true)] {
+            let help = layout_help_for(&mapping, label, true);
+            assert!(help.contains("Swap screens"), "{help}");
+            assert!(!help.to_lowercase().contains("hold"), "no hold promise in split: {help}");
+            assert!(!help.contains("next layout"), "no next layout promise in split: {help}");
+            assert!(!help.contains("R3"), "no R3 promise in split: {help}");
+        }
+    }
 }

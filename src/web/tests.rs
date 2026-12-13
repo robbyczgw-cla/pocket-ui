@@ -1121,12 +1121,17 @@ fn a_cut_off_upload_keeps_nothing() {
     s.set_read_timeout(Some(crate::testutil::timeout(Duration::from_secs(10)))).unwrap();
     write!(s, "POST /api/upload?kind=rom&system=gba&name=Cut.gba HTTP/1.1\r\nHost: {}\r\nCookie: {cookie}\r\nX-CSRF-Token: {csrf}\r\nContent-Length: 100000\r\n\r\n", r.addr).unwrap();
     s.write_all(&[7u8; 4000]).unwrap();
+    crate::testutil::clock::wait_for(
+        || r.shared.transfer(Instant::now()).0.is_some_and(|s| s.bytes == 4000 && !s.finished),
+        Duration::from_secs(3), "live progress before the HTTP request ends",
+    );
     // The browser tab closes: the rest never comes.
     s.shutdown(std::net::Shutdown::Write).unwrap();
     let mut out = String::new();
     let _ = s.read_to_string(&mut out);
     assert!(out.starts_with("HTTP/1.1 400"), "{out}");
     assert!(out.contains("The upload was cut off. Nothing was kept."), "{out}");
+    assert_eq!(r.shared.transfer(Instant::now()), (None, None), "nothing saved and no redraw scheduled");
     let gba: Vec<PathBuf> = walk(&r.root.join("roms/gba"));
     assert_eq!(gba, [r.root.join("roms/gba/Advance Wars (USA).gba")], "no half file, no temporary file");
 }
@@ -2074,6 +2079,8 @@ fn bps_patch_drop_matches_base_rom_by_crc32_and_installs_cleanly() {
     assert_eq!(check.json()["ok"], true);
     let uploaded = r.req("POST", &format!("/api/upload?kind=patch&game={gid}&name=Redux.bps"), &hdrs, &bps);
     assert_eq!(uploaded.status, 200, "{}", String::from_utf8_lossy(&uploaded.body));
+    let progress = r.shared.transfer(std::time::Instant::now()).0.unwrap();
+    assert!(progress.finished && progress.system == "GBA" && progress.name.ends_with(".bps"));
     let uj = uploaded.json();
     assert_eq!(uj["ok"], true);
     assert_eq!(uj["patch"], "Redux");

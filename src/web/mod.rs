@@ -37,6 +37,7 @@ pub mod saves;
 pub mod server;
 pub mod table;
 pub mod texts;
+pub mod transfer;
 pub mod updates;
 pub mod zip;
 
@@ -151,6 +152,7 @@ pub type NoticeSink = Box<dyn Fn() + Send + Sync>;
 
 /// What the App and the server share. Everything is behind a lock or an atomic; the App only stores into it.
 pub struct Shared {
+    transfers: Mutex<transfer::Session>,
     pub data_dir: PathBuf,
     pub es_systems: PathBuf,
     /// A game is running: the server pauses everything but the smallest requests.
@@ -193,6 +195,7 @@ impl Shared {
     pub fn new(data_dir: PathBuf, es_systems: PathBuf, prefs: Prefs) -> Arc<Shared> {
         let sessions = auth::Sessions::load(&data_dir);
         Arc::new(Shared {
+            transfers: Mutex::default(),
             data_dir,
             es_systems,
             game_running: AtomicBool::new(false),

@@ -1,5 +1,17 @@
 # System pictures: sources and licences
 
+## Shelf companions
+
+The Jack Russell and Maltese in `../media/props/` are original pixel drawings on the tabby grids.
+Each has three breathing frames, a portrait and four frames beside a record player.
+
+## NEC PC-98
+
+`pc-9800.png` is an original illustration of a PC-9801 with twin upright floppy drives.
+OpenAI GPT Image 2 generated the draft from a text prompt, without a photograph or logo.
+The final sprite uses a 184 by 175 pixel grid, a reduced palette, a dark outline and binary alpha.
+The screen, lights and drive slots were retouched at sprite size.
+
 ## Console colours (2026-11-12)
 
 `colours/gba-milky.png`, `colours/gba-pink.png` and `colours/gbc-dandelion.png` (shelf and console page) and the insert
@@ -113,8 +125,8 @@ thumbnail of each was used.
 | wonderswan | https://commons.wikimedia.org/wiki/File:WonderSwan-Black-Left.jpg | Evan-Amos | Public domain | 2026-10-22 |
 | psvita | https://commons.wikimedia.org/wiki/File:PlayStation-Vita-1101-FL.jpg | Evan-Amos | Public domain | 2026-10-29 |
 | xbox | https://commons.wikimedia.org/wiki/File:Xbox-Console-FL.jpg | Evan-Amos | Public domain | 2026-10-28 |
-| ps3 | https://commons.wikimedia.org/wiki/File:Sony-PlayStation-PS3-Slim-Console-FL.jpg | Evan-Amos | Public domain | 2026-11-02 |
-| wiiu | https://commons.wikimedia.org/wiki/File:Nintendo-Wii-U-Console-FL.jpg | Evan-Amos | Public domain | 2026-11-02 |
+| ps3 | https://commons.wikimedia.org/wiki/File:Sony-PlayStation-3-CECHA01-Console-FL.jpg | Evan-Amos | Public domain | 2026-12-11 |
+| wiiu | https://commons.wikimedia.org/wiki/File:Nintendo-Wii-U-Console-FL.jpg | Evan-Amos | Public domain | 2026-12-11 |
 | c64 | https://commons.wikimedia.org/wiki/File:Commodore-64-Computer-FL.jpg | Evan-Amos | Public domain | 2026-11-02 |
 | atari800 | https://commons.wikimedia.org/wiki/File:Atari-800-Computer-FL.jpg | Evan-Amos | Public domain | 2026-11-02 |
 | atari5200 | https://commons.wikimedia.org/wiki/File:Atari-5200-4-Port-Console-FL.jpg | Evan-Amos | Public domain | 2026-11-02 |
@@ -322,7 +334,9 @@ registration of the files it comes from:
 |---|---|---|---|---|
 | n64-grape | Grape Purple | `n64-fireorange` (shelf picture, `base.png`, `over.png`) | orange hue, saturated | #5A2A86, #B796DC |
 | gbc-teal | Teal | `gbc-dandelion` (shelf picture, `base.png`) | yellow and its orange shadow, saturated | #11A0A6, #8FE3DE |
-| gba-sp-flame | Flame Red | the Pearl Blue SP (`gba-sp.png`, `gba-sp/base.png`, `over.png`, `top.png`, `under.png`) | blue hue, saturation 0.12 and up | #C41E22, #FF9A8A |
+| gba-sp-flame | Flame Red | the Pearl Blue SP pixel art (`gba-sp.png`, `gba-sp/pixel_closed.png`, `pixel_half.png`, `pixel_open.png`), palette only (`tools/recolour_palette.py`) | blue hue, saturated or pale highlight | #C41E22, #FF9A8A |
+| gba-sp-cobalt | Cobalt Blue | the Pearl Blue SP pixel art (`gba-sp.png`, `gba-sp/pixel_closed.png`, `pixel_half.png`, `pixel_open.png`), palette only (`tools/recolour_palette.py`) | blue hue, saturated or pale highlight | #1B46A8, #6B9DF5 |
+| dreamcast-black | Sega Sports Black | the Dreamcast (`dreamcast.png`, `dreamcast/base.png`, `over.png`, `top.png`, `under.png`) | shell plastic outside the open CD well | matte charcoal-black (#242830) |
 
 Each pixel's brightness against the median of the plastic (all layers of a rig together, so a seam between two layers
 keeps one colour) scales the body colour below the median and moves towards the highlight colour above it; the SP's
@@ -346,3 +360,31 @@ the lid painted out (OpenCV inpainting), PixelLab `image-to-pixelart` at 140x100
 taken to the C64's (hue and saturation), scaled 1.4 times without smoothing and placed with its door in view; the photo's pale edge dropped and the drive's
 outline drawn in the C64's own outline colour. The
 C64's card, shelf and TV keep `c64.png` (`system_art::scene_get`). Budget line `floppy-09`.
+
+## Console colours 6 (3DS Aqua Blue & Cosmo Black, DS Jet Black, PSP Ceramic White, PS2 Satin Silver)
+
+Pixel-registered shell recolours of the existing public-domain/CC0 shelf pictures and rig layers (no new photos or conversions), keeping screens, coloured controller buttons, ports, and display masks intact:
+
+| File (`colours/<id>.png`, `../media/rig/<id>/`) | Name | From | Plastic picked by | Colour (body, highlight) |
+|---|---|---|---|---|
+| 3ds-aqua | Aqua Blue | `3ds.png`, `3ds/base.png` | blue shell plastic (upper bezel kept black) | #26E6DC, #B6FFF8 |
+| 3ds-black | Cosmo Black | `3ds.png`, `3ds/base.png` | blue shell plastic (displays preserved) | #2C3038, #747C8A |
+| nds-black | Jet Black | `nds.png`, `nds/base.png` | royal blue shell (displays and buttons preserved) | #262A32, #727884 |
+| psp-white | Ceramic White | `psp.png`, `psp/{front,base,top,under}.png` | black shell plastic (LCD, DC jack, chrome ring preserved) | #E2E5EC, #FAFBFD |
+| ps2-silver | Satin Silver | `ps2.png`, `ps2/{base,over,tray}.png` | charcoal chassis and tray (blue USB panel and face buttons preserved) | #C0C6CF, #F0F3F8 |
+
+Licences are those of the existing files they derive from (Public domain, Evan-Amos; `3ds/base.png` CC0, Xviila).
+
+## PlayStation 3 and Wii U console refresh and white variants (ps3, ps3-white, wiiu, wiiu-white)
+
+`ps3.png` (256x140), `colours/ps3-white.png` (Ceramic White), `wiiu.png` (256x163) and `colours/wiiu-white.png` (Basic White) replace the earlier dark silhouette versions with studio cutouts matching the front slot-in rigs in `assets/media/rig/ps3/` and `assets/media/rig/wiiu/`. Both derive exclusively from Evan-Amos's public-domain Wikimedia Commons photographs (`Sony-PlayStation-3-CECHA01-Console-FL.jpg` and `Nintendo-Wii-U-Console-FL.jpg`), with all brand lettering and emblems painted out using adjacent surface shading, white studio backdrop fringe cleared, and tones sculpted so the dark consoles read crisply on dark shelves without an artificial outline rim. The Ceramic White and Basic White colour variants map the glossy outer shells of the same cleaned public-domain photographs to white while keeping chrome trim, vents, disc slots and the red Sync button intact.
+
+## Pixel-art console refresh (60 systems + C64 drive scene, 0.11)
+
+The original 60 shelf pictures in `assets/systems/*.png` (excluding the PC-98 documented above) plus the C64 + 1541 floppy-drive start scene (`assets/systems/scene/c64.png`) are clean isometric pixel-art console illustrations snapped to an exact pixel grid via `tools/pixel_grid_snap.py` (indexed palette, zero semi-transparent pixels, zero white backdrop fringe, all logos and trademarks omitted). They are original project assets for pocket-ui with no third-party photo cutouts.
+
+The Advance SP's front face (`gba-sp.png` and its rig frames `../media/rig/gba-sp/pixel_*.png`): the open gap under the
+face between the two feet is closed into one solid face with a single slim cartridge slot, centred and 70 % of the front
+edge long, as on the real console (`tools/sp_front_slot.py`, which also prints the slot line kept in `gba-sp/rig.json`).
+The Flame Red and Cobalt Blue pictures are this drawing with its palette recoloured (`tools/recolour_palette.py`), so
+every colour shares one outline, one slot and one set of rig frames.

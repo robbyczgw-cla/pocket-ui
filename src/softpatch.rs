@@ -468,9 +468,79 @@ pub fn find(rom: &Path) -> Vec<PathBuf> {
     find_all(rom).into_iter().next().map(|e| e.files).unwrap_or_default()
 }
 
-/// Reads the persisted per-game patch choices map (`<data>/softpatches.json`).
-fn load_choices(data_dir: &Path) -> BTreeMap<String, String> {
-    crate::fsutil::read_json_or_backup(&data_dir.join(CHOICES_FILE)).unwrap_or_default()
+/// Launch and edits always consult the card. Only the shelf may reuse a display snapshot.
+fn load_choices(data_dir: &Path) -> Option<BTreeMap<String, String>> {
+    let path = data_dir.join(CHOICES_FILE);
+    match path.try_exists() {
+        Ok(false) => Some(BTreeMap::new()),
+        Ok(true) => crate::fsutil::read_json_or_backup(&path),
+        Err(_) => None,
+    }
+}
+
+pub fn launch_choice(data_dir: &Path, rom: &Path) -> Option<String> {
+    Choices(std::sync::Arc::new(load_choices(data_dir)?)).get(rom).map(str::to_owned)
+}
+
+/// What tells two versions of a file apart without reading it: device, inode, size, change and modification time
+/// (`None`: not there). A rewrite is a new file renamed over the old one (`fsutil::write_atomic`), a new inode.
+type FileSig = Option<(u64, u64, u64, i64, i64, i64, i64)>;
+
+#[cfg(test)]
+thread_local! { static COARSE_CLOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+fn file_sig(path: &Path) -> FileSig {
+    #[cfg(test)]
+    if COARSE_CLOCK.with(|c| c.get()) {
+        return std::fs::metadata(path).ok().map(|m| (1, 1, m.len(), 0, 0, 0, 0));
+    }
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()))
+}
+
+type ChoicesCache = std::collections::HashMap<PathBuf, ((FileSig, FileSig), std::time::Instant, std::sync::Arc<BTreeMap<String, String>>)>;
+
+/// The parsed `softpatches.json` of each data folder, kept while the file and its backup are unchanged (`file_sig`).
+/// The shelf asks for the choice of every spine it paints; reading and parsing the file for each one cost a frame
+/// full of card reads. A change on the card shows by its signature; this process's own writes also drop the copy
+/// (`forget_choices`), so a change made within one tick of a coarse card clock is never missed.
+static CHOICES_CACHE: std::sync::Mutex<Option<ChoicesCache>> = std::sync::Mutex::new(None);
+
+fn shared_choices(data_dir: &Path) -> std::sync::Arc<BTreeMap<String, String>> {
+    let file = data_dir.join(CHOICES_FILE);
+    let sig = (file_sig(&file), file_sig(&crate::fsutil::backup_path(&file)));
+    let mut cache = CHOICES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((seen, at, map)) = cache.as_ref().and_then(|c| c.get(data_dir)) {
+        // Even a same-tick in-place edit on a coarse card eventually refreshes the display.
+        if *seen == sig && at.elapsed() < std::time::Duration::from_secs(2) {
+            return map.clone();
+        }
+    }
+    let map: std::sync::Arc<BTreeMap<String, String>> = std::sync::Arc::new(crate::fsutil::read_json_or_backup(&file).unwrap_or_default());
+    note_choices_parsed();
+    cache.get_or_insert_with(Default::default).insert(data_dir.to_path_buf(), (sig, std::time::Instant::now(), map.clone()));
+    map
+}
+
+/// Drops the kept copy of `<data>/softpatches.json` after this process wrote it.
+fn forget_choices(data_dir: &Path) {
+    if let Some(c) = CHOICES_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        c.remove(data_dir);
+    }
+}
+
+#[cfg(test)]
+fn note_choices_parsed() {
+    CHOICES_PARSED.with(|n| n.set(n.get() + 1));
+}
+
+#[cfg(not(test))]
+fn note_choices_parsed() {}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: how often this thread read and parsed a `softpatches.json`.
+    static CHOICES_PARSED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Portable key for `<data>/softpatches.json` and migration markers: relative to the ROM root (`roms/`,
@@ -499,11 +569,11 @@ pub fn choice_key(rom: &Path) -> String {
 /// Snapshot of `<data>/softpatches.json` loaded once for batch scans (shelf/Big Shelf moment refreshes) so
 /// scanning a large library never re-reads the JSON file per game.
 #[derive(Clone, Debug, Default)]
-pub struct Choices(BTreeMap<String, String>);
+pub struct Choices(std::sync::Arc<BTreeMap<String, String>>);
 
 impl Choices {
     pub fn load(data_dir: &Path) -> Self {
-        Self(load_choices(data_dir))
+        Self(shared_choices(data_dir))
     }
 
     pub fn get(&self, rom: &Path) -> Option<&str> {
@@ -530,7 +600,12 @@ pub fn selected_choice(data_dir: &Path, rom: &Path) -> Option<String> {
 
 /// Saves the player's patch choice for `rom` (`None` resets to automatic, `Some(CHOICE_NONE)` plays unpatched).
 pub fn set_selected_choice(data_dir: &Path, rom: &Path, choice: Option<&str>) -> bool {
-    let mut map = load_choices(data_dir);
+    // A separate lock survives the atomic replacement of either JSON file.
+    if std::fs::create_dir_all(data_dir).is_err() { return false; }
+    let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true)
+        .open(data_dir.join("softpatches.lock")) else { return false };
+    if lock.lock().is_err() { return false; }
+    let Some(mut map) = load_choices(data_dir) else { return false };
     let key = choice_key(rom);
     let raw = rom.to_string_lossy().into_owned();
     if raw != key {
@@ -545,12 +620,13 @@ pub fn set_selected_choice(data_dir: &Path, rom: &Path, choice: Option<&str>) ->
         }
     }
     let file = data_dir.join(CHOICES_FILE);
-    if map.is_empty() {
-        crate::fsutil::remove_json(&file);
-        true
+    let ok = if map.is_empty() {
+        crate::fsutil::remove_json(&file)
     } else {
         crate::fsutil::write_json(&file, &map).is_ok()
-    }
+    };
+    forget_choices(data_dir);
+    ok
 }
 
 /// Resolves the active [`PatchEntry`] for `rom` given an explicit `choice` (`None` = auto, `Some("none")` = original,
@@ -575,7 +651,7 @@ pub fn active_entry(data_dir: &Path, rom: &Path) -> Option<PatchEntry> {
 
 /// Active patch files for `rom` according to `<data>/softpatches.json`.
 pub fn active_patches(data_dir: &Path, rom: &Path) -> Vec<PathBuf> {
-    active_entry(data_dir, rom).map(|e| e.files).unwrap_or_default()
+    resolve_entry(rom, launch_choice(data_dir, rom).as_deref()).map(|e| e.files).unwrap_or_default()
 }
 
 /// Active patch files for a `pocket-core` launch: honours [`ENV_CHOICE`] when set by `pocket-ui`, else falls back to
@@ -1896,6 +1972,84 @@ mod tests {
     }
 
     #[test]
+    fn hardened_patch_launch_and_edit_see_same_tick_in_place_changes() {
+        let d = scratch("same-tick");
+        let rom = d.join("roms/A.sfc");
+        std::fs::create_dir_all(d.join("roms")).unwrap();
+        for name in ["A.sfc", "A.ips", "A.bps"] { std::fs::write(d.join("roms").join(name), b"x").unwrap(); }
+        let file = d.join(CHOICES_FILE);
+        COARSE_CLOCK.with(|c| c.set(true));
+        std::fs::write(&file, br#"{"A.sfc":"A.ips"}"#).unwrap();
+        assert_eq!(selected_choice(&d, &rom).as_deref(), Some("A.ips"));
+        std::fs::write(&file, br#"{"A.sfc":"A.bps"}"#).unwrap();
+        let launch = active_patches_for_launch(&d, &rom);
+        assert!(set_selected_choice(&d, &d.join("B.sfc"), Some(CHOICE_NONE)));
+        COARSE_CLOCK.with(|c| c.set(false));
+        let map: BTreeMap<String, String> = crate::fsutil::read_json_or_backup(&file).unwrap();
+        assert_eq!((launch, map["A.sfc"].as_str()), (vec![d.join("roms/A.bps")], "A.bps"));
+    }
+
+    #[test]
+    fn hardened_patch_concurrent_updates_keep_every_selection() {
+        let d = scratch("concurrent-choices");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let (d, start) = (&d, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    assert!(set_selected_choice(d, &d.join(format!("{i}.gb")), Some(CHOICE_NONE)));
+                });
+            }
+        });
+        let saved: BTreeMap<String, String> = crate::fsutil::read_json_or_backup(&d.join(CHOICES_FILE)).unwrap();
+        assert_eq!(saved.len(), 8);
+    }
+
+    /// The shelf asks for the patch choice of every spine it paints: `softpatches.json` is read and parsed once while
+    /// it stays the same, and every change is seen at once: another writer's (a new file on the card, even one of the
+    /// same length within the same clock tick), this process's own, the file removed.
+    #[test]
+    fn patch_choices_are_parsed_once_until_the_file_changes() {
+        let d = scratch("choices-cache");
+        let data = d.join("data");
+        let roms = d.join("roms/snes");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&roms).unwrap();
+        let (a, b) = (roms.join("Alpha.sfc"), roms.join("Beta.sfc"));
+        let parsed = || CHOICES_PARSED.with(|n| n.get());
+        let write = |a_choice: &str| {
+            let mut map = BTreeMap::new();
+            map.insert(choice_key(&a), a_choice.to_string());
+            map.insert(choice_key(&b), CHOICE_NONE.to_string());
+            crate::fsutil::write_json(&data.join(CHOICES_FILE), &map).unwrap();
+        };
+        write("Alpha.bps");
+        let start = parsed();
+        for _ in 0..40 {
+            assert_eq!(selected_choice(&data, &a).as_deref(), Some("Alpha.bps"));
+            assert_eq!(Choices::load(&data).get(&b), Some(CHOICE_NONE));
+        }
+        assert_eq!(parsed() - start, 1, "80 spines, one read");
+        // Another writer, same length, right after: seen.
+        write("Alpha.ips");
+        assert_eq!(selected_choice(&data, &a).as_deref(), Some("Alpha.ips"));
+        assert_eq!(parsed() - start, 2);
+        // This process's own change: seen at once.
+        assert!(set_selected_choice(&data, &a, Some("Alpha.ups")));
+        assert_eq!(selected_choice(&data, &a).as_deref(), Some("Alpha.ups"));
+        assert_eq!(selected_choice(&data, &b).as_deref(), Some(CHOICE_NONE));
+        // Removed (with its backup): back to automatic.
+        std::fs::remove_file(data.join(CHOICES_FILE)).unwrap();
+        let _ = std::fs::remove_file(crate::fsutil::backup_path(&data.join(CHOICES_FILE)));
+        assert_eq!(selected_choice(&data, &a), None);
+        // Another data folder has its own choices.
+        let other = d.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert_eq!(selected_choice(&other, &b), None);
+    }
+
+    #[test]
     fn choice_key_survives_mount_path_changes_and_reads_legacy_absolute_keys() {
         let d = scratch("portable-choice");
         let data = d.join("data");
@@ -1918,7 +2072,7 @@ mod tests {
         crate::fsutil::write_json(&data.join(CHOICES_FILE), &legacy).unwrap();
         assert_eq!(selected_choice(&data, &rom_a).as_deref(), Some("Chrono.ips"));
         assert!(set_selected_choice(&data, &rom_a, Some("Chrono.bps")));
-        let stored = load_choices(&data);
+        let stored = load_choices(&data).expect("stored patch choices");
         assert_eq!(stored.get("snes/Chrono.sfc").map(String::as_str), Some("Chrono.bps"));
         assert!(!stored.contains_key(rom_a.to_string_lossy().as_ref()), "legacy duplicate key removed");
     }

@@ -40,6 +40,9 @@ impl App {
         if self.settings_page == Some(super::SettingsPage::Tools) && self.tools_animating() {
             out += "@busy\ttools\n";
         }
+        if self.settings_page == Some(super::SettingsPage::MultiDisc) && self.multidisc_animating() {
+            out += "@busy\tmultidisc\n";
+        }
         if self.about_report_writing() {
             out += "@busy\treport\n";
         }

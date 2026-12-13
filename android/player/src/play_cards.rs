@@ -92,12 +92,14 @@ pub fn touch_label(system: &str, bit: usize) -> &'static str {
         ("saturn"|"dreamcast",13) => "R",
         ("saturn",10) => "C",
         ("saturn",11) => "Z",
-        ("megadrive", 1) => "A",
-        ("megadrive", 0) => "B",
-        ("megadrive", 8) => "C",
-        ("megadrive", 10) => "X",
-        ("megadrive", 9) => "Y",
-        ("megadrive", 11) => "Z",
+        ("megadrive" | "sega32x", 1) => "A",
+        ("megadrive" | "sega32x", 0) => "B",
+        ("megadrive" | "sega32x", 8) => "C",
+        ("megadrive" | "sega32x", 10) => "X",
+        ("megadrive" | "sega32x", 9) => "Y",
+        ("megadrive" | "sega32x", 11) => "Z",
+        ("fds", 10) => "Side",
+        ("fds", 11) => "Disk",
         _ => [
             "B", "Y", "Select", "Start", "Up", "Down", "Left", "Right", "A", "X", "L", "R", "L2", "R2", "L3", "R3",
         ][bit],
@@ -107,19 +109,20 @@ pub fn touch_label(system: &str, bit: usize) -> &'static str {
 /// The controls card derives its touch list from this same table.
 pub fn touch_faces(system: &str) -> &'static [(&'static str, u16, f32, f32, f32)] {
     match system {
-        "megadrive" => &[("X",10,-1.75,-0.7,0.82),("Y",9,0.0,-0.95,0.82),("Z",11,1.75,-1.2,0.82),("A",1,-1.75,1.0,0.9),("B",0,0.0,0.75,0.9),("C",8,1.75,0.5,0.9)],
+        "megadrive" | "sega32x" => &[("X",10,-1.75,-0.7,0.82),("Y",9,0.0,-0.95,0.82),("Z",11,1.75,-1.2,0.82),("A",1,-1.75,1.0,0.9),("B",0,0.0,0.75,0.9),("C",8,1.75,0.5,0.9)],
         "saturn" => &[("X",1,-1.75,-0.7,0.82),("Y",9,0.0,-0.95,0.82),("Z",11,1.75,-1.2,0.82),("A",0,-1.75,1.0,0.9),("B",8,0.0,0.75,0.9),("C",10,1.75,0.5,0.9)],
         "dreamcast" => &[("X",1,-1.45,0.0,1.0),("Y",9,0.0,-1.45,1.0),("A",0,0.0,1.45,1.0),("B",8,1.45,0.0,1.0)],
         "n64" => &[("B",1,-1.2,0.9,1.0),("A",0,0.35,1.45,1.0),("◀",8,0.0,-0.9,0.62),("▲",9,1.0,-1.85,0.62),("▶",13,2.0,-0.9,0.62),("▼",14,1.0,0.05,0.62)],
-        "snes"|"psx"|"nds"|"psp" => &[("Y",1,-1.45,0.0,1.0),("X",9,0.0,-1.45,1.0),("B",0,0.0,1.45,1.0),("A",8,1.45,0.0,1.0)],
+        "snes"|"psx"|"nds"|"3ds"|"psp"|"gamecube"|"wii" => &[("Y",1,-1.45,0.0,1.0),("X",9,0.0,-1.45,1.0),("B",0,0.0,1.45,1.0),("A",8,1.45,0.0,1.0)],
         _ => &[("B",0,-0.95,0.55,1.0),("A",8,0.95,-0.55,1.0)],
     }
 }
 pub fn touch_shoulders(system: &str) -> &'static [(&'static str,u16,bool)] {
     match system {
         "saturn"|"dreamcast" => &[("L",12,false),("R",13,true)],
-        "gba"|"snes"|"psx"|"nds"|"psp" => &[("L",10,false),("R",11,true)],
+        "gba"|"snes"|"psx"|"nds"|"3ds"|"psp"|"gamecube"|"wii" => &[("L",10,false),("R",11,true)],
         "n64" => &[("L",10,false),("Z",12,false),("R",11,true)],
+        "fds" => &[("Side",10,false),("Disk",11,true)],
         _ => &[],
     }
 }
@@ -147,30 +150,106 @@ pub fn touch_bits(system: &str) -> Vec<u8> {
 pub fn targets(system: &str, names: &[Target]) -> Vec<Target> {
     controls_card::console_targets(system, names)
 }
-/// The card of `system` as Android shows it: the console's names in the places of the gamepad's buttons (Android
-/// does not know what a maker printed on them), Back as the menu key, and a line for the touch buttons without a pad.
+/// Active player state for Android's Controls help card.
+/// Both the visual card (`paint_controls_for`) and TalkBack text (`control_lines_for`) build from this single struct
+/// so graphic and screen-reader output always name the exact same remapped buttons, menu key, speed and restrictions.
+#[derive(Clone, Debug)]
+pub struct ControlsState<'a> {
+    pub split: bool,
+    pub system: &'a str,
+    pub game: &'a str,
+    pub mapping: &'a Mapping,
+    pub core_names: &'a [Target],
+    /// On-screen touch buttons are shown (no physical holdable BACK/HOME chord key).
+    pub touch: bool,
+    /// Active physical pause/chord button ("BACK" or "HOME"); ignored when `touch` is true ("Pause" is shown instead).
+    pub pause_key: &'static str,
+    /// Active fast-forward speed (`Options › Speed & rumble › Fast-forward speed`).
+    pub ff_speed: pocket_ui::play_speed::FastForward,
+    /// Whether Rewind is turned on in `Options › Speed & rumble`.
+    pub rewind_on: bool,
+    /// RetroAchievements Hardcore is active: disables save states and rewind.
+    pub hardcore: bool,
+    /// Core disables save states (e.g. FAKE-08): disables save states and rewind.
+    pub no_states: Option<&'static str>,
+}
+
+/// The card of `state` as Android shows it: actual player remaps in the gamepad's button places, active pause key,
+/// honest fast-forward speed, rewind status and per-player limitations.
+pub fn card_for(state: &ControlsState<'_>) -> controls_card::Card {
+    let tr = pocket_ui::i18n::tr;
+    let name = pocket_ui::document_library::system(state.system).map_or(state.system, |s| s.1);
+    let menu_key = if state.touch {
+        "Pause"
+    } else if state.pause_key.is_empty() {
+        "BACK"
+    } else {
+        state.pause_key
+    };
+    let mut extra_shortcuts: Vec<(String, String)> = Vec::new();
+    let mut notices: Vec<String> = Vec::new();
+    if experimental(state.system) {
+        notices.push("Experimental: compatibility, sound and saves are still being tested.".into());
+    }
+    if let Some(reason) = state.no_states {
+        notices.push(reason.into());
+    } else if state.hardcore {
+        notices.push("Hardcore: save states and rewind are off.".into());
+    }
+    if !state.touch {
+        extra_shortcuts.push((
+            format!("{menu_key} + R2"),
+            format!("{} ({})", tr("Fast-forward"), state.ff_speed.label()),
+        ));
+        if state.no_states.is_none() && !state.hardcore {
+            if state.rewind_on {
+                extra_shortcuts.push((format!("Hold {menu_key} + L2"), "Rewind".into()));
+            } else {
+                notices.push("Rewind is off. Switch it on under Options › Speed & rumble.".into());
+            }
+        }
+    }
+    controls_card::build_for(&controls_card::Input {
+        system: state.system,
+        system_name: name,
+        game: state.game,
+        mapping: state.mapping,
+        core_names: state.core_names,
+        shortcuts: None,
+        extra_shortcuts: &extra_shortcuts,
+        notices: &notices,
+        layout: None,
+        menu_key,
+        touch: state.touch,
+    }, true, state.split)
+}
+
+/// The card as sentences, for TalkBack, built from the exact same `ControlsState` as `paint_controls_for`.
+pub fn control_lines_for(state: &ControlsState<'_>) -> Vec<String> {
+    card_for(state).lines()
+}
+
+/// Convenience helper for tests/callers with default mapping and default speed settings.
 pub fn card(system: &str, game: &str, names: &[Target], touch: bool) -> controls_card::Card {
     let mapping = Mapping::defaults(system);
-    let name = pocket_ui::document_library::system(system).map_or(system, |s| s.1);
-    controls_card::build(&controls_card::Input {
+    card_for(&ControlsState {
+        split: false,
         system,
-        system_name: name,
         game,
         mapping: &mapping,
         core_names: names,
-        shortcuts: None,
-        layout: None,
-        menu_key: if touch { "Pause" } else { "Back" },
         touch,
+        pause_key: "BACK",
+        ff_speed: pocket_ui::play_speed::FastForward::default(),
+        rewind_on: false,
+        hardcore: false,
+        no_states: None,
     })
 }
-/// The card as sentences, for TalkBack.
+
+/// Convenience helper for tests/callers with default mapping and default speed settings.
 pub fn control_lines(system: &str, game: &str, names: &[Target], touch: bool) -> Vec<String> {
-    let mut lines = card(system, game, names, touch).lines();
-    if experimental(system) {
-        lines.insert(1, pocket_ui::i18n::tr("Experimental: compatibility, sound and saves are still being tested."));
-    }
-    lines
+    card(system, game, names, touch).lines()
 }
 
 /// A continuous crop of a frozen frame. Drag and pad movement are bounded by the picture, even at 1x.
@@ -215,12 +294,17 @@ impl Zoom {
     }
 }
 
-/// The controls card: the console's name, Back beside it as a button like the sheets' (48 dp, as wide as its word),
-/// the shared picture (`controls_card::paint`) in all the room under them. It fits one screen in every Retroid
-/// format, so nothing scrolls (the second value stays 0 for the callers' scroll state).
-pub fn paint_controls(c: &mut Canvas, text: &mut Text, system: &str, game: &str, names: &[Target], touch: bool, _scroll: usize) -> (Area, usize) {
+/// The controls card for `state`: the console's name, Back beside it as a button like the sheets' (48 dp, as wide as
+/// its word), and the shared picture (`controls_card::paint`) built from the exact same `card_for(state)` as TalkBack.
+#[allow(dead_code)]
+pub fn paint_controls_for(c: &mut Canvas, text: &mut Text, state: &ControlsState<'_>, scroll: usize) -> (Area, usize) {
+    let card = card_for(state);
+    paint_card(c, text, &card, scroll)
+}
+
+/// Paints a pre-built controls card (used when the caller builds `card_for(&self.controls_help_state())` before borrowing pixels).
+pub fn paint_card(c: &mut Canvas, text: &mut Text, card: &controls_card::Card, _scroll: usize) -> (Area, usize) {
     let margin = 36;
-    let card = card(system, game, names, touch);
     let bh = 106; // 48 dp at the shared mobile canvas's 2.2 logical pixels per dp.
     let label = text.translated("Back").to_string();
     let bw = text.width(Face::Title, 36, &label) + 96;
@@ -240,8 +324,26 @@ pub fn paint_controls(c: &mut Canvas, text: &mut Text, system: &str, game: &str,
     text.draw(c, Face::Title, 36, back.x + 48, back.y + back.h / 2 + type_scale::mid(36), pal().text, &label);
     let room = controls_area(c);
     let colors = controls_card::Colors { bg: pal().void, line: pal().dust, text: pal().text, dim: pal().dust, accent: pal().amber };
-    controls_card::paint(c, text, &card, (room.x, room.y, room.w, room.h), colors);
+    controls_card::paint(c, text, card, (room.x, room.y, room.w, room.h), colors);
     (back, 0)
+}
+
+/// Convenience helper for tests with default mapping and default speed settings.
+pub fn paint_controls(c: &mut Canvas, text: &mut Text, system: &str, game: &str, names: &[Target], touch: bool, scroll: usize) -> (Area, usize) {
+    let mapping = Mapping::defaults(system);
+    paint_controls_for(c, text, &ControlsState {
+        split: false,
+        system,
+        game,
+        mapping: &mapping,
+        core_names: names,
+        touch,
+        pause_key: "BACK",
+        ff_speed: pocket_ui::play_speed::FastForward::default(),
+        rewind_on: false,
+        hardcore: false,
+        no_states: None,
+    }, scroll)
 }
 /// The card's room under the heading (`paint_controls`), for the screen reader's label and the layout tests.
 pub fn controls_area(c: &Canvas) -> Area {

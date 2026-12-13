@@ -126,7 +126,15 @@ impl App {
     /// (the box); the pictures are made on the first frame, once.
     pub(crate) fn start_sticker_press(&mut self, rom: &Path, before: CaseStickers, now: CaseStickers) {
         self.cabinet.press = None;
-        let boxed = self.card.as_ref().is_some_and(|o| o.card.boxed.is_some());
+        let covered = self.card.as_ref().is_some_and(|o| !matches!(o.card.mode, pocket_ui::game_card::Mode::View));
+        if covered {
+            if Kind::ALL.iter().any(|k| before.has(*k) != now.has(*k)) {
+                self.cabinet.pending_press = Some((rom.to_path_buf(), before, now));
+            }
+            return;
+        }
+        self.cabinet.pending_press = None;
+        let boxed = self.card.as_ref().is_some_and(|o| o.card.boxed.is_some() || o.card.on_grid());
         if !boxed || !pocket_ui::playful::on() || !pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::Stickers) {
             return;
         }
@@ -148,6 +156,16 @@ impl App {
             let touch = pocket_ui::motion::span(pocket_ui::motion::Kind::Move, Duration::from_secs_f32(sticker_press::FALL));
             let sound = pocket_ui::ui_sound::Sound::Insert;
             self.play_sound_after(sound, touch.saturating_sub(pocket_ui::ui_sound::hit_at(sound)), pocket_ui::ui_sound::QUICK_DB);
+        }
+    }
+
+    /// Starts a deferred sticker press once the covering section sheet closes and the case is in full view.
+    pub(crate) fn flush_pending_sticker_press(&mut self) {
+        let visible = self.card.as_ref().is_some_and(|o| matches!(o.card.mode, pocket_ui::game_card::Mode::View) && (o.card.boxed.is_some() || o.card.on_grid()));
+        if visible {
+            if let Some((rom, before, now)) = self.cabinet.pending_press.take() {
+                self.start_sticker_press(&rom, before, now);
+            }
         }
     }
 

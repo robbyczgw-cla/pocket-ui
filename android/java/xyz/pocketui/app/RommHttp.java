@@ -126,20 +126,69 @@ final class RommHttp {
         }
     }
 
+    private static int indexOfByte(byte[] data, int from, byte needle) {
+        for (int i = from; i < data.length; i++) {
+            if (data[i] == needle) return i;
+        }
+        return -1;
+    }
+
+    private static boolean containsBytes(byte[] haystack, byte[] needle) {
+        if (needle.length == 0 || needle.length > haystack.length) return false;
+        outer:
+        for (int i = 0; i <= haystack.length - needle.length; i++) {
+            for (int j = 0; j < needle.length; j++) {
+                if (haystack[i + j] != needle[j]) continue outer;
+            }
+            return true;
+        }
+        return false;
+    }
+
     /**
      * Sends the file at `path` as the form field `field` named `fileName` (multipart/form-data, one POST; a 307/308 is followed):
      * how RomM takes a save (`romm_saves`). "OK\n<status>\n<body>" when the server answered, else "ERR\n<why>".
      * `field` and `fileName` come without quotes or line breaks (`romm_net::form_name`).
      */
     static String upload(String address, String token, String path, String field, String fileName, String userAgent) {
+        return uploadFields(address, token, "", path, field, fileName, userAgent);
+    }
+
+    /**
+     * Sends UTF-8 byte-length-framed text fields (`<klen>:<vlen>\n<k><v>`) followed by the file at `path` as a single
+     * multipart/form-data POST (used by RomM 5.5+ `POST /api/snapshots`).
+     */
+    static String uploadFields(String address, String token, String encodedFields, String path, String field, String fileName, String userAgent) {
         try {
             File file = new File(path);
             if (!file.isFile() || file.length() > 64L * 1024 * 1024) return "ERR\nfile";
             byte[] data = new byte[(int) file.length()];
             try (DataInputStream in = new DataInputStream(new FileInputStream(file))) { in.readFully(data); }
+            byte[] rawFields = encodedFields != null ? encodedFields.getBytes("UTF-8") : new byte[0];
             String boundary = "pocket-ui-" + Long.toHexString(System.nanoTime()) + Long.toHexString(data.length);
-            byte[] head = ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field + "\"; filename=\"" + fileName
-                + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes("UTF-8");
+            while (containsBytes(data, boundary.getBytes("UTF-8")) || containsBytes(rawFields, boundary.getBytes("UTF-8"))) {
+                boundary += "x";
+            }
+            ByteArrayOutputStream prefix = new ByteArrayOutputStream();
+            int pos = 0;
+            while (pos < rawFields.length) {
+                int colon = indexOfByte(rawFields, pos, (byte) ':');
+                int nl = colon >= 0 ? indexOfByte(rawFields, colon + 1, (byte) '\n') : -1;
+                if (colon < 0 || nl < 0) return "ERR\nfields";
+                int kLen = Integer.parseInt(new String(rawFields, pos, colon - pos, "UTF-8"));
+                int vLen = Integer.parseInt(new String(rawFields, colon + 1, nl - colon - 1, "UTF-8"));
+                pos = nl + 1;
+                if (kLen < 0 || vLen < 0 || pos + kLen + vLen > rawFields.length) return "ERR\nfields";
+                String fk = new String(rawFields, pos, kLen, "UTF-8");
+                pos += kLen;
+                prefix.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + fk + "\"\r\n\r\n").getBytes("UTF-8"));
+                prefix.write(rawFields, pos, vLen);
+                prefix.write("\r\n".getBytes("UTF-8"));
+                pos += vLen;
+            }
+            prefix.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + field + "\"; filename=\"" + fileName
+                + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes("UTF-8"));
+            byte[] head = prefix.toByteArray();
             byte[] tail = ("\r\n--" + boundary + "--\r\n").getBytes("UTF-8");
             URL first = new URL(address), url = first;
             for (int hop = 0; hop < 4; hop++) {

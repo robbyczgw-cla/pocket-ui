@@ -1167,6 +1167,38 @@ fn watcher_external_wake(base: &mut f64, now: f64, own: bool, own_asleep: f64) -
     }
 }
 
+/// Runs one cycle of the background sleep watcher: notices external suspends and caches PipeWire
+/// volume when awake on non-Brick-card devices.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+fn watcher_tick(
+    base: &mut f64,
+    now: f64,
+    own: bool,
+    own_asleep: f64,
+    brick_card: bool,
+    checked: &mut Instant,
+    tick_now: Instant,
+    last_volume: &AtomicU32,
+    mut on_external_wake: impl FnMut(f64, Option<(u32, bool)>),
+    mut read_volume: impl FnMut() -> Option<(u32, bool)>,
+) {
+    if let Some(delta) = watcher_external_wake(base, now, own, own_asleep) {
+        let saved = (!brick_card)
+            .then(|| last_volume.load(Ordering::SeqCst))
+            .filter(|&v| v != u32::MAX)
+            .map(|v| (v & 0xffff, v >> 16 != 0));
+        on_external_wake(delta, saved);
+        return;
+    }
+    if !brick_card && !own && tick_now.saturating_duration_since(*checked) >= Duration::from_secs(15) {
+        *checked = tick_now;
+        if let Some((v, muted)) = read_volume() {
+            last_volume.store(v.min(0xffff) | (muted as u32) << 16, Ordering::SeqCst);
+        }
+    }
+}
+
 /// Some(true): the system slept and is back; Some(false): the kernel says the suspend failed; None: can't tell yet.
 /// `blocked`: how long the suspend command ran (a test command that blocks stands for a suspend). A suspend shorter
 /// than a second (power pressed right after the device went down) is only seen through the kernel's counter; before
@@ -1516,6 +1548,8 @@ trait DeepSteps {
     fn volume(&mut self) -> Option<(u32, bool)>;
     /// `set_volume`; `kick`: one step off and back, so PipeWire writes the codec again.
     fn set_volume(&mut self, volume: (u32, bool), kick: bool);
+    /// Closes any open UI sound stream before the kernel enters suspend.
+    fn close_ui_audio(&mut self) {}
     /// Asks for the suspend; true once the system has slept and is back.
     fn suspend(&mut self, origin: SuspendOrigin) -> bool;
     /// The system is back: the UI turns the screen on and the game continues, now.
@@ -1576,6 +1610,7 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
         }
         let presses = s.power_presses();
         let offset = s.wall_offset();
+        s.close_ui_audio();
         let slept = s.suspend(origin);
         // The press authorises this first suspend only, never an unattended RTC/clock-step re-suspend.
         origin = SuspendOrigin::Other;
@@ -1722,6 +1757,10 @@ impl DeepSteps for DeepWorker {
             self.volume_us.get_or_insert_with(crate::trace::now_us);
             crate::trace::step("sleep: volume set");
         }
+    }
+
+    fn close_ui_audio(&mut self) {
+        crate::ui_sound::close_for_sleep();
     }
 
     fn suspend(&mut self, origin: SuspendOrigin) -> bool {
@@ -2986,6 +3025,7 @@ impl Sleep {
     fn light(&mut self, ctx: Ctx) {
         // Send from your phone closes before the screen goes dark.
         crate::phone_upload::sleeping();
+        crate::ui_sound::close_for_sleep();
         self.power_key.cancel();
         crate::trace::step("sleep: light");
         // 0 when a screen-on is still under way (asleep again at once): the level from before stays.
@@ -3015,6 +3055,7 @@ impl Sleep {
     fn light(&mut self, ctx: Ctx) {
         // Send from your phone closes before the screen goes dark.
         crate::phone_upload::sleeping();
+        crate::ui_sound::close_for_sleep();
         self.power_key.cancel();
         crate::trace::step("sleep: light");
         let sys = &self.sys;
@@ -3813,6 +3854,10 @@ impl Sleep {
             self.own_asleep_base.clone(),
             self.last_volume.clone(),
         );
+        #[cfg(feature = "brick")]
+        let brick_card = self.brick_card;
+        #[cfg(not(feature = "brick"))]
+        let brick_card = false;
         std::thread::spawn(move || {
             let mut base = suspended_secs();
             let mut checked = Instant::now() - Duration::from_secs(60);
@@ -3820,31 +3865,30 @@ impl Sleep {
                 // CLOCK_BOOTTIME: right after a suspend of logind's this ends at once, so the volume and the quantum
                 // are repaired seconds sooner than the rest of a 2 s nap on the monotonic clock.
                 boottime_nap(Duration::from_secs(2));
-                let now = suspended_secs();
-                if let Some(delta) = watcher_external_wake(
+                watcher_tick(
                     &mut base,
-                    now,
+                    suspended_secs(),
                     own.load(Ordering::SeqCst),
                     f64::from_bits(own_asleep.load(Ordering::SeqCst)),
-                ) {
-                    crate::wifi::resumed();
-                    // Play history: the running game's time goes on after the suspend, on the day it is now.
-                    crate::play_log::suspended(delta as u64);
-                    wait_for_wake_hooks();
-                    let v = last_volume.load(Ordering::SeqCst);
-                    if v != u32::MAX {
-                        set_volume(v & 0xffff, v >> 16 != 0, true);
-                    }
-                    let _ = tx.send(Msg::ExternalWake);
-                    notify();
-                    continue;
-                }
-                if checked.elapsed() >= Duration::from_secs(15) {
-                    checked = Instant::now();
-                    if let Some((v, muted)) = sink_volume() {
-                        last_volume.store(v.min(0xffff) | (muted as u32) << 16, Ordering::SeqCst);
-                    }
-                }
+                    brick_card,
+                    &mut checked,
+                    Instant::now(),
+                    &last_volume,
+                    |delta, saved| {
+                        crate::wifi::resumed();
+                        // Play history: the running game's time goes on after the suspend, on the day it is now.
+                        crate::play_log::suspended(delta as u64);
+                        if !brick_card {
+                            wait_for_wake_hooks();
+                            if let Some((v, muted)) = saved {
+                                set_volume(v, muted, true);
+                            }
+                        }
+                        let _ = tx.send(Msg::ExternalWake);
+                        notify();
+                    },
+                    sink_volume,
+                );
             }
         });
     }
@@ -4281,7 +4325,11 @@ mod tests {
         fn set_volume(&mut self, _: (u32, bool), kick: bool) {
             self.log.push(if kick { "volume again" } else { "store volume" });
         }
-        fn suspend(&mut self, origin: SuspendOrigin) -> bool {
+        fn close_ui_audio(&mut self) {
+        crate::ui_sound::close_for_sleep();
+    }
+
+    fn suspend(&mut self, origin: SuspendOrigin) -> bool {
             self.origins.push(origin);
             self.log.push("suspend");
             let Some(ends) = self.script.pop_front() else { return self.slept };
@@ -6766,5 +6814,109 @@ mod tests {
         std::fs::write(&debug, "success: 5\nfail: 1\nfailed_freeze: 0\n").unwrap();
         let after = SuspendProbe::at(&missing, &debug);
         assert_eq!(suspend_outcome(before, after, Duration::from_millis(500)), Some(true));
+    }
+
+    #[test]
+    fn deep_sequence_closes_ui_audio_before_every_suspend() {
+        struct AudioOrderSteps {
+            events: Vec<&'static str>,
+            suspends: usize,
+            clock: f64,
+        }
+        impl DeepSteps for AudioOrderSteps {
+            fn save(&mut self) -> bool { self.events.push("save"); true }
+            fn volume(&mut self) -> Option<(u32, bool)> { None }
+            fn set_volume(&mut self, _: (u32, bool), _: bool) {}
+            fn close_ui_audio(&mut self) { self.events.push("close_ui_audio"); }
+            fn suspend(&mut self, _: SuspendOrigin) -> bool {
+                self.events.push("suspend");
+                self.suspends += 1;
+                self.clock += if self.suspends == 1 { 60.0 } else { 10.0 };
+                true
+            }
+            fn resumed(&mut self) { self.events.push("resumed"); }
+            fn wait_for_hooks(&mut self) {}
+            fn done(&mut self, _: bool) { self.events.push("done"); }
+            fn clock(&mut self) -> f64 { self.clock }
+            fn alarm(&mut self, _: Option<u64>) {}
+            fn power_presses(&mut self) -> u64 { 0 }
+            fn settle(&mut self) {}
+            fn power(&mut self) -> Option<crate::low_battery::Level> {
+                // On charger at the first auto-off alarm -> re-suspends once.
+                Some(crate::low_battery::Level { percent: 80, external_power: true })
+            }
+            fn wall_offset(&mut self) -> f64 { 0.0 }
+            fn shutting_down(&mut self) -> bool { false }
+            fn pause(&mut self, _: Duration) {}
+            fn switch_off(&mut self, _: crate::auto_off::Plan) {}
+        }
+
+        let mut steps = AudioOrderSteps { events: Vec::new(), suspends: 0, clock: 100.0 };
+        let plan = crate::auto_off::Plan::new(100.0, 1, 60.0);
+        deep_sequence(&mut steps, Some(plan), SuspendOrigin::PowerKey);
+        assert_eq!(steps.suspends, 2, "expected initial suspend and charger re-suspend");
+        let close_positions: Vec<usize> = steps.events.iter().enumerate()
+            .filter_map(|(i, e)| (*e == "close_ui_audio").then_some(i))
+            .collect();
+        let suspend_positions: Vec<usize> = steps.events.iter().enumerate()
+            .filter_map(|(i, e)| (*e == "suspend").then_some(i))
+            .collect();
+        assert_eq!(close_positions.len(), 2, "UI audio must close before every suspend: {:?}", steps.events);
+        assert_eq!(suspend_positions.len(), 2);
+        for (c, s) in close_positions.iter().zip(suspend_positions.iter()) {
+            assert_eq!(*c + 1, *s, "close_ui_audio must run immediately before suspend: {:?}", steps.events);
+        }
+    }
+
+    #[test]
+    fn watcher_skips_volume_polling_on_brick_card_and_during_own_suspend() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(30);
+
+        // Standalone Brick card: never polls pactl and never restores a PipeWire sink volume.
+        let mut base = 10.0;
+        let mut checked = start;
+        let last = AtomicU32::new(75);
+        let mut polls = 0usize;
+        let mut wakes = Vec::new();
+        watcher_tick(
+            &mut base, 10.0, false, 0.0, true, &mut checked, later, &last,
+            |d, v| wakes.push((d, v)),
+            || { polls += 1; Some((50, false)) },
+        );
+        assert_eq!(polls, 0, "standalone Brick card must not fork pactl every 15 s");
+        watcher_tick(
+            &mut base, 25.0, false, 0.0, true, &mut checked, later, &last,
+            |d, v| wakes.push((d, v)),
+            || { polls += 1; Some((50, false)) },
+        );
+        assert_eq!(wakes, vec![(15.0, None)], "standalone Brick card must not restore PipeWire volume on wake");
+
+        // During our own suspend: never polls pactl concurrently with suspending audio.
+        let mut base2 = 10.0;
+        let mut checked2 = start;
+        let last2 = AtomicU32::new(u32::MAX);
+        let mut polls2 = 0usize;
+        watcher_tick(
+            &mut base2, 10.0, true, 0.0, false, &mut checked2, later, &last2,
+            |_, _| panic!("own suspend must not fire external wake"),
+            || { polls2 += 1; Some((70, false)) },
+        );
+        assert_eq!(polls2, 0, "watcher must not poll pactl while own suspend is active");
+
+        // Awake on a PipeWire device: polls once per 15 s and passes saved volume to external wake.
+        let mut wakes2 = Vec::new();
+        watcher_tick(
+            &mut base2, 10.0, false, 0.0, false, &mut checked2, later, &last2,
+            |d, v| wakes2.push((d, v)),
+            || { polls2 += 1; Some((70, false)) },
+        );
+        assert_eq!(polls2, 1);
+        watcher_tick(
+            &mut base2, 20.0, false, 0.0, false, &mut checked2, later + Duration::from_secs(2), &last2,
+            |d, v| wakes2.push((d, v)),
+            || { polls2 += 1; Some((70, false)) },
+        );
+        assert_eq!(wakes2, vec![(10.0, Some((70, false)))]);
     }
 }

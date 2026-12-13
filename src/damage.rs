@@ -75,6 +75,122 @@ impl Rows {
     }
 }
 
+struct HashTask {
+    rows_ptr: usize,
+    rows_len: usize,
+    kept_ptr: usize,
+    kept_len: usize,
+    new_ptr: usize,
+    new_len: usize,
+    width: usize,
+    known: bool,
+}
+
+struct PoolState {
+    generation: u64,
+    tasks: Vec<Option<HashTask>>,
+    remaining: usize,
+    stop: bool,
+}
+
+struct HashPool {
+    shared: std::sync::Arc<(std::sync::Mutex<PoolState>, std::sync::Condvar, std::sync::Condvar)>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+    spawns: usize,
+}
+
+struct PoolWait<'a>(&'a std::sync::Arc<(std::sync::Mutex<PoolState>, std::sync::Condvar, std::sync::Condvar)>);
+
+impl Drop for PoolWait<'_> {
+    fn drop(&mut self) {
+        let (lock, _, done_cv) = &**self.0;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while st.remaining > 0 {
+            st = done_cv.wait(st).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl HashPool {
+    fn new() -> Self {
+        let state = PoolState { generation: 0, tasks: Vec::new(), remaining: 0, stop: false };
+        Self {
+            shared: std::sync::Arc::new((std::sync::Mutex::new(state), std::sync::Condvar::new(), std::sync::Condvar::new())),
+            threads: Vec::new(),
+            spawns: 0,
+        }
+    }
+
+    fn ensure_workers(&mut self, want: usize) {
+        while self.threads.len() < want {
+            let id = self.threads.len();
+            let start_gen = {
+                let mut st = self.shared.0.lock().unwrap_or_else(|e| e.into_inner());
+                st.tasks.push(None);
+                st.generation
+            };
+            let shared = self.shared.clone();
+            if let Ok(handle) = std::thread::Builder::new().name(format!("damage-{id}")).spawn(move || {
+                let mut seen = start_gen;
+                let (lock, work_cv, done_cv) = &*shared;
+                loop {
+                    let task = {
+                        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while !st.stop && st.generation == seen {
+                            st = work_cv.wait(st).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if st.stop {
+                            return;
+                        }
+                        seen = st.generation;
+                        st.tasks[id].take()
+                    };
+                    if let Some(t) = task {
+                        // SAFETY: `changed_in` partitions `pixels`, `hashes`, and `new` into disjoint
+                        // bands and waits on `PoolWait` until `remaining == 0` before returning.
+                        let rows = unsafe { std::slice::from_raw_parts(t.rows_ptr as *const u32, t.rows_len) };
+                        let kept = unsafe { std::slice::from_raw_parts_mut(t.kept_ptr as *mut u64, t.kept_len) };
+                        let new = unsafe { std::slice::from_raw_parts_mut(t.new_ptr as *mut bool, t.new_len) };
+                        hash_band_rows(rows, kept, new, t.width, t.known);
+                        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        st.remaining -= 1;
+                        if st.remaining == 0 {
+                            done_cv.notify_one();
+                        }
+                    }
+                }
+            }) {
+                self.threads.push(handle);
+                self.spawns += 1;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+impl Drop for HashPool {
+    fn drop(&mut self) {
+        {
+            let (lock, work_cv, _) = &*self.shared;
+            let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+            st.stop = true;
+            work_cv.notify_all();
+        }
+        for handle in self.threads.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn hash_band_rows(rows: &[u32], kept: &mut [u64], new: &mut [bool], width: usize, known: bool) {
+    for ((row, kept), new) in rows.chunks_exact(width).zip(kept.iter_mut()).zip(new.iter_mut()) {
+        let hash = row_hash(row);
+        *new = !known || *kept != hash;
+        *kept = hash;
+    }
+}
+
 /// The row hashes of the frame painted last, to find the rows the next one changes.
 #[derive(Default)]
 pub struct RowHashes {
@@ -82,6 +198,8 @@ pub struct RowHashes {
     hashes: Vec<u64>,
     /// Per row of the last call: whether it changed (kept to save an allocation a frame).
     new: Vec<bool>,
+    /// Persistent worker threads reused across frames so 60 FPS hashing spawns zero threads per frame.
+    pool: Option<HashPool>,
 }
 
 /// The threads that hash a frame's rows (the painting one and two more). Reading the 3 MB of a 1024x768 frame is at
@@ -113,28 +231,53 @@ impl RowHashes {
         self.hashes.resize(hu, 0);
         self.new.resize(hu, false);
         self.size = (w, h);
-        let hash_band = |rows: &[u32], kept: &mut [u64], new: &mut [bool]| {
-            for ((row, kept), new) in rows.chunks_exact(wu).zip(kept.iter_mut()).zip(new.iter_mut()) {
-                let hash = row_hash(row);
-                *new = !known || *kept != hash;
-                *kept = hash;
-            }
-        };
         let per = hu.div_ceil(bands.clamp(1, hu.max(1)));
         let pixels = &pixels[..wu * hu];
         if per >= hu {
-            hash_band(pixels, &mut self.hashes, &mut self.new);
+            hash_band_rows(pixels, &mut self.hashes, &mut self.new, wu, known);
         } else {
-            std::thread::scope(|s| {
-                let mut parts = pixels.chunks(per * wu).zip(self.hashes.chunks_mut(per)).zip(self.new.chunks_mut(per));
-                let mine = parts.next();
-                for ((rows, kept), new) in parts {
-                    s.spawn(move || hash_band(rows, kept, new));
+            let mut parts = pixels.chunks(per * wu).zip(self.hashes.chunks_mut(per)).zip(self.new.chunks_mut(per));
+            let mine = parts.next();
+            let mut rest: Vec<_> = parts.collect();
+            let pool = self.pool.get_or_insert_with(HashPool::new);
+            pool.ensure_workers(rest.len());
+            let live = pool.threads.len().min(rest.len());
+            let overflow = rest.split_off(live);
+            if live > 0 {
+                let (lock, work_cv, _) = &*pool.shared;
+                {
+                    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    for (i, ((rows, kept), new)) in rest.into_iter().enumerate() {
+                        st.tasks[i] = Some(HashTask {
+                            rows_ptr: rows.as_ptr() as usize,
+                            rows_len: rows.len(),
+                            kept_ptr: kept.as_mut_ptr() as usize,
+                            kept_len: kept.len(),
+                            new_ptr: new.as_mut_ptr() as usize,
+                            new_len: new.len(),
+                            width: wu,
+                            known,
+                        });
+                    }
+                    st.remaining = live;
+                    st.generation = st.generation.wrapping_add(1);
+                    work_cv.notify_all();
                 }
+                let _wait = PoolWait(&pool.shared);
                 if let Some(((rows, kept), new)) = mine {
-                    hash_band(rows, kept, new);
+                    hash_band_rows(rows, kept, new, wu, known);
                 }
-            });
+                for ((rows, kept), new) in overflow {
+                    hash_band_rows(rows, kept, new, wu, known);
+                }
+            } else {
+                if let Some(((rows, kept), new)) = mine {
+                    hash_band_rows(rows, kept, new, wu, known);
+                }
+                for ((rows, kept), new) in overflow {
+                    hash_band_rows(rows, kept, new, wu, known);
+                }
+            }
         }
         if !known {
             return Rows::All;
@@ -260,6 +403,28 @@ mod tests {
         assert_eq!(hashes.changed(&frame[..(w * (h - 1)) as usize], w, h - 1), Rows::All, "a new size is all new");
         hashes.forget();
         assert_eq!(hashes.changed(&frame, w, h), Rows::All);
+    }
+
+    #[test]
+    fn persistent_hash_pool_reuses_workers_across_100_frames_without_respawning() {
+        let (w, h) = (256u32, 120u32);
+        let mut frame: Vec<u32> = (0..w * h).map(|i| i.wrapping_mul(17)).collect();
+        let (mut single, mut pooled) = (RowHashes::default(), RowHashes::default());
+        assert_eq!(single.changed_in(&frame, w, h, 1), Rows::All);
+        assert_eq!(pooled.changed_in(&frame, w, h, HASH_THREADS), Rows::All);
+        for f in 0..100u32 {
+            let y = (f * 7) % h;
+            frame[(y * w + (f % w)) as usize] ^= 0x0011_2233;
+            let expected = single.changed_in(&frame, w, h, 1);
+            let actual = pooled.changed_in(&frame, w, h, HASH_THREADS);
+            assert_eq!(actual, expected, "frame {f} changed rows mismatch");
+        }
+        assert_eq!(
+            pooled.pool.as_ref().map_or(0, |p| p.spawns),
+            HASH_THREADS - 1,
+            "100 frames must reuse the same {} worker threads instead of spawning per frame",
+            HASH_THREADS - 1
+        );
     }
 }
 

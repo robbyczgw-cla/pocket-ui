@@ -51,11 +51,13 @@ pub(crate) enum Place {
     Conflicts,
     /// Automatic older in-game saves, over a game's card.
     SaveHistory,
+    /// Per-game RetroAchievements browser, over a game's card.
+    Trophies,
     /// RomM shelf download sheet, over the shelf or a game's card.
     RommDownload,
     /// The game card, with its mode when it is more than shown ("Delete").
     Card(Option<&'static str>),
-    /// The box, open over the card (X on a game, `game_box`).
+    /// The box, open over the card (SELECT in Game details, `game_box`).
     Box,
     Console,
     /// The series card (`app_series`).
@@ -134,10 +136,11 @@ fn settings_name(page: SettingsPage) -> String {
         Curator => "Curator",
         Achievements => "Achievements",
         Tools => "Tools",
+        MultiDisc => "MultiDisc",
         TestButtons => "TestButtons",
         PcStreaming => "PcStreaming",
         Backup => "Backup",
-        Storage => "Storage",
+        Storage => super::app_storage::storage_back_name(pocket_ui::device::android_profile()),
         Gamelist => "Gamelist",
         Screenshots => "Screenshots",
         AndroidGames => "Android games",
@@ -183,10 +186,13 @@ pub(crate) fn curator_name(page: &CuratorPage) -> &'static str {
 fn card_mode(mode: &CardMode) -> Option<&'static str> {
     match mode {
         CardMode::View => None,
+        CardMode::Section { section, .. } => Some(section.title()),
+        CardMode::Slots => Some("Save states"),
         CardMode::Status { .. } => Some("Status"),
         CardMode::Note(_) => Some("Note"),
         CardMode::Choose { .. } => Some("Choose"),
         CardMode::Delete(_) => Some("Delete"),
+        CardMode::Artwork(_) => Some("Artwork & match"),
         CardMode::More { .. } => Some("More"),
         CardMode::Patch { .. } => Some("Patch"),
     }
@@ -271,6 +277,7 @@ impl fmt::Display for Place {
             Place::Gallery => f.write_str("screenshots"),
             Place::Conflicts => f.write_str("save versions"),
             Place::SaveHistory => f.write_str("older saves"),
+            Place::Trophies => f.write_str("achievements"),
             Place::RommDownload => f.write_str("romm download"),
             Place::Card(None) => f.write_str("card"),
             Place::Card(Some(mode)) => write!(f, "card:{mode}"),
@@ -302,6 +309,7 @@ impl fmt::Display for Where {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Painter {
     PoweringOff,
+    DeskDock,
     Kids,
     AppStarting,
     Manual,
@@ -317,6 +325,7 @@ pub(crate) enum Painter {
     Gallery,
     Conflicts,
     SaveHistory,
+    Trophies,
     RommDownload,
     Card,
     Console,
@@ -333,6 +342,7 @@ impl Painter {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Painter::PoweringOff => "powering off",
+            Painter::DeskDock => "desk charge",
             Painter::Kids => "kids",
             Painter::AppStarting => "app starting",
             Painter::Manual => "manual",
@@ -348,6 +358,7 @@ impl Painter {
             Painter::Gallery => "gallery",
             Painter::Conflicts => "conflicts",
             Painter::SaveHistory => "save history",
+            Painter::Trophies => "trophies",
             Painter::RommDownload => "romm download",
             Painter::Card => "card",
             Painter::Console => "console",
@@ -381,6 +392,7 @@ impl Place {
             Place::Gallery => Painter::Gallery,
             Place::Conflicts => Painter::Conflicts,
             Place::SaveHistory => Painter::SaveHistory,
+            Place::Trophies => Painter::Trophies,
             Place::RommDownload => Painter::RommDownload,
             Place::Card(_) | Place::Box => Painter::Card,
             Place::Console => Painter::Console,
@@ -446,6 +458,9 @@ impl App {
         }
         if self.save_history_over_card() {
             return Place::SaveHistory;
+        }
+        if self.trophies_over_card() {
+            return Place::Trophies;
         }
         if self.romm_sheet_open() && shelf {
             return Place::RommDownload;
@@ -632,19 +647,23 @@ impl App {
                 (self.updates.sel, self.sleep_page.sel, self.about_mark(), self.sync_row(), self.tailscale_row(), self.romm_row(), self.bluetooth_row(), self.perf_fan_row(), self.achievements_row(), self.starter.mark()).hash(h);
                 self.pocket_sync_row().hash(h);
                 (self.tools_row(), self.pc_streaming_row(), self.backup_row(), self.web_row(), self.night_light_row(), self.storage_row(), self.gamelist_row(), self.gallery_row(), self.game_check_mark(), self.conflicts_mark(), self.curator_mark()).hash(h);
-                (self.android_games_row(), self.android_apps_row(), self.android_extras_row(), self.save_backup_row(), self.emulators_row(), self.emulators_choice_open().then(|| self.emu_choice_mark()).flatten()).hash(h);
+                (self.android_games_row(), self.android_apps_row(), self.android_extras_row(), self.save_backup_row(), self.emulators_row(), self.emulators_choice_open().then(|| self.emu_choice_mark()).flatten(), self.multidisc_mark()).hash(h);
             }
             Place::Tour => self.tour_mark().hash(h),
             Place::Setup { .. } => self.setup.as_ref().map(|s| s.ui_mark()).hash(h),
             Place::PortFiles => self.port_files.as_ref().map(|(page, _)| (&page.dir, page.scroll())).hash(h),
             Place::Curator(_) => self.curator_mark().hash(h),
             Place::RunsOn => self.emu_choice_mark().hash(h),
-            Place::ThisGame => self.this_game_mark().hash(h),
+            Place::ThisGame => {
+                self.this_game_mark().hash(h);
+                self.card.as_ref().map(|o| o.card.mode_mark()).hash(h);
+            }
             Place::GameManual => self.game_manual_mark().hash(h),
             Place::PortPerf => self.port_perf_mark().hash(h),
             Place::Gallery => self.gallery_row().hash(h),
             Place::Conflicts => self.conflicts_mark().hash(h),
             Place::SaveHistory => self.save_history_mark().hash(h),
+            Place::Trophies => self.trophies_mark().hash(h),
             Place::RommDownload => self.romm_sheet_mark().hash(h),
             Place::Card(_) | Place::Box => {
                 if let Some(open) = &self.card {

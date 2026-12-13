@@ -482,8 +482,8 @@ pub fn curation(core: &str) -> Curation {
             ],
             only: &[],
         },
-        // PC Engine / TurboGrafx-16.
-        "beetle_pce_fast" => Curation {
+        // PC Engine / TurboGrafx-16 and PC Engine CD.
+        "beetle_pce_fast" | "mednafen_pce_fast" => Curation {
             defaults: &[("pce_fast_nospritelimit", "enabled")],
             hidden: &[],
             only: &["pce_fast_palette", "pce_fast_nospritelimit", "pce_fast_default_joypad_type_p1", "pce_fast_cdbios", "pce_fast_hoverscan"],
@@ -500,6 +500,40 @@ pub fn curation(core: &str) -> Curation {
                 "pcsx_rearmed_region",
                 "pcsx_rearmed_memcard1",
             ],
+        },
+        // PlayStation (SwanStation): Auto renderer selects GLES3 today and switches to Vulkan once available;
+        // Libretro memory card 1 keeps `.srm` saves shared with PCSX ReARMed.
+        "swanstation" => Curation {
+            defaults: &[
+                ("swanstation_GPU_Renderer", "Auto"),
+                ("swanstation_BIOS_PatchFastBoot", "true"),
+                ("swanstation_Display_ShowOSDMessages", "false"),
+                ("swanstation_MemoryCards_Card1Type", "Libretro"),
+            ],
+            hidden: &[],
+            only: &[
+                "swanstation_GPU_ResolutionScale",
+                "swanstation_GPU_PGXPEnable",
+                "swanstation_GPU_PGXPCulling",
+                "swanstation_GPU_PGXPTextureCorrection",
+                "swanstation_GPU_WidescreenHack",
+                "swanstation_Display_AspectRatio",
+                "swanstation_GPU_TrueColor",
+                "swanstation_GPU_TextureFilter",
+                "swanstation_GPU_DownsampleMode",
+                "swanstation_GPU_Renderer",
+                "swanstation_Controller1_Type",
+            ],
+        },
+        // DOS (DOSBox Pure): touchpad mouse, L3 on-screen keyboard and CRT 4:3 aspect correction.
+        "dosbox_pure" => Curation {
+            defaults: &[
+                ("dosbox_pure_mouse_input", "pad"),
+                ("dosbox_pure_on_screen_keyboard", "keyboard"),
+                ("dosbox_pure_aspect_correction", "true"),
+            ],
+            hidden: &[],
+            only: &[],
         },
         "picodrive" => Curation {
             defaults: &[("picodrive_sprlim", "enabled")],
@@ -569,10 +603,13 @@ pub fn curation(core: &str) -> Curation {
                 ("melonds_screen_layout3", "top"),
                 ("melonds_screen_layout4", "bottom"),
                 ("melonds_touch_mode", "auto"),
+                ("melonds_mic_input", "blow"),
+                ("melonds_mic_input_active", "hold"),
                 ("melonds_show_cursor", "timeout"),
             ],
             hidden: &[
                 "melonds_jit_*",
+                "melonds_mic_input*",
                 "melonds_network_mode",
                 "melonds_mac_address_mode",
                 "melonds_firmware_wfc_dns",
@@ -593,6 +630,65 @@ pub fn curation(core: &str) -> Curation {
                 "melonds_opengl_resolution",
             ],
             only: &[],
+        },
+        // Nintendo 3DS (Azahar): Auto selects Vulkan when available and GLES 3.2 otherwise; hardware shaders and
+        // disk shader cache stay on, and the stacked default layout matches the dual-screen splitter.
+        "azahar" => Curation {
+            defaults: &[
+                ("citra_graphics_api", "Auto"),
+                ("citra_use_hw_shader", "enabled"),
+                ("citra_use_disk_shader_cache", "enabled"),
+                ("citra_layout_option", "default"),
+                ("citra_swap_screen", "Top"),
+                ("citra_render_3d", "off"),
+            ],
+            hidden: &["citra_dump_textures", "citra_custom_textures", "citra_use_virtual_sd", "citra_use_libretro_save_path"],
+            only: &[
+                "citra_resolution_factor",
+                "citra_graphics_api",
+                "citra_layout_option",
+                "citra_swap_screen",
+                "citra_is_new_3ds",
+                "citra_use_hw_shader",
+                "citra_use_disk_shader_cache",
+                "citra_shaders_accurate_mul",
+                "citra_texture_filter",
+                "citra_region_value",
+                "citra_language_value",
+            ],
+        },
+        // GameCube and Wii (Dolphin): hardware renderer (Vulkan negotiation v2 with GLES 3.2/3.0 fallback),
+        // asynchronous ubershaders to avoid shader-compile stutter, OSD messages hidden, right-stick IR pointer for Wii.
+        "dolphin" => Curation {
+            defaults: &[
+                ("dolphin_renderer", "Hardware"),
+                ("dolphin_osd_enabled", "disabled"),
+                ("dolphin_shader_compilation_mode", "2"),
+                ("dolphin_skip_gc_bios", "enabled"),
+                ("dolphin_fastmem", "enabled"),
+                ("dolphin_dsp_hle", "enabled"),
+                ("dolphin_widescreen", "enabled"),
+                ("dolphin_ir_mode", "1"),
+            ],
+            hidden: &[
+                "dolphin_log_*",
+                "dolphin_debug_*",
+                "dolphin_vr_*",
+                "dolphin_bluetooth_passthrough",
+                "dolphin_osd_enabled",
+            ],
+            only: &[
+                "dolphin_efb_scale",
+                "dolphin_shader_compilation_mode",
+                "dolphin_wait_for_shaders",
+                "dolphin_aspect_ratio",
+                "dolphin_widescreen",
+                "dolphin_widescreen_hack",
+                "dolphin_anti_aliasing",
+                "dolphin_max_anisotropy",
+                "dolphin_ir_mode",
+                "dolphin_language",
+            ],
         },
         _ => Curation::default(),
     }
@@ -632,6 +728,11 @@ pub fn android_curation(core: &str) -> Curation {
         // gets the six that change what they see or feel, in plain words (`plain_name`). The rest keep bsnes's defaults.
         "bsnes" => Curation {
             only: &["bsnes_aspect_ratio", "bsnes_ppu_no_sprite_limit", "bsnes_ppu_show_overscan", "bsnes_blur_emulation", "bsnes_cpu_overclock", "bsnes_sfx_overclock"],
+            ..curation(core)
+        },
+        // Sega 32X on Android: default to standard 4:3 TV aspect instead of raw PAR while keeping aspect selectable.
+        "picodrive" => Curation {
+            defaults: &[("picodrive_sprlim", "enabled"), ("picodrive_aspect", "4/3")],
             ..curation(core)
         },
         _ => curation(core),
@@ -749,7 +850,7 @@ pub struct OptionSet {
 
 /// Curated values no saved choice overrides: the menu has no row for them, and every other value breaks the game. Only where
 /// the curation sets the key (Android's PPSSPP keeps its own choice).
-const BINDING: &[&str] = &[PPSSPP_GL.0];
+const BINDING: &[&str] = &[PPSSPP_GL.0, "melonds_mic_input", "melonds_mic_input_active"];
 
 /// The saved values without the ones `BINDING` makes ours. Their files stay as they are.
 fn unbound(curation: &Curation, saved: &[(String, String)]) -> HashMap<String, String> {
@@ -1567,6 +1668,23 @@ mod tests {
     /// doesn't make then, and OpenGL at 2x drew broken 3D textures on the Mini V2 (07.12.2026). Its other options stay, and a
     /// value saved there before still reaches the core.
     #[test]
+    fn ds_mic_uses_the_built_in_blow_sample_even_after_reload() {
+        let saved = [("melonds_mic_input".into(), "microphone".into()), ("melonds_mic_input_active".into(), "always".into())];
+        for profile in [curation("melondsds"), android_curation("melondsds")] {
+            let mut o = OptionSet::new(profile, &saved);
+            o.declare(vec![], vec![
+                def("melonds_mic_input", &["silence", "blow", "microphone"]),
+                def("melonds_mic_input_active", &["toggle", "hold", "always"]),
+            ]);
+            for _ in 0..2 {
+                assert_eq!(o.get("melonds_mic_input"), Some("blow"));
+                assert_eq!(o.get("melonds_mic_input_active"), Some("hold"));
+                o.reload(&saved);
+            }
+        }
+    }
+
+    #[test]
     fn melonds_renderer_is_not_an_emulator_page_row() {
         let defs = || vec![
             def("melonds_render_mode", &["software", "opengl", "compute"]),
@@ -1637,5 +1755,29 @@ mod tests {
     fn core_id_strips_the_libretro_suffix() {
         assert_eq!(core_id(Path::new("/usr/lib/libretro/mgba_libretro.so")), "mgba");
         assert_eq!(core_id(Path::new("/x/custom.so")), "custom");
+    }
+
+    #[test]
+    fn android_curation_sets_picodrive_4_3_aspect_and_curates_mednafen_pce_fast() {
+        let mut pico = OptionSet::new(android_curation("picodrive"), &[]);
+        pico.declare(vec![], vec![
+            def("picodrive_aspect", &["PAR", "4/3", "CRT"]),
+            def("picodrive_sprlim", &["disabled", "enabled"]),
+        ]);
+        assert_eq!(pico.get("picodrive_aspect"), Some("4/3"), "32X on Android must default to 4:3 aspect");
+        assert_eq!(pico.get("picodrive_sprlim"), Some("enabled"));
+        let mut override_pico = OptionSet::new(android_curation("picodrive"), &[("picodrive_aspect".into(), "PAR".into())]);
+        override_pico.declare(vec![], vec![def("picodrive_aspect", &["PAR", "4/3", "CRT"])]);
+        assert_eq!(override_pico.get("picodrive_aspect"), Some("PAR"), "explicit user choice overrides default");
+
+        let mut pce = OptionSet::new(android_curation("mednafen_pce_fast"), &[]);
+        pce.declare(vec![], vec![
+            def("pce_fast_nospritelimit", &["disabled", "enabled"]),
+            def("pce_fast_cdbios", &["System Card 3", "System Card 2", "System Card 1", "Games Express"]),
+            def("pce_fast_ocmultiplier", &["1", "2"]),
+        ]);
+        assert_eq!(pce.get("pce_fast_nospritelimit"), Some("enabled"));
+        assert!(android_curation("mednafen_pce_fast").shows("pce_fast_cdbios"));
+        assert!(!android_curation("mednafen_pce_fast").shows("pce_fast_ocmultiplier"));
     }
 }

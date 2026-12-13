@@ -147,9 +147,13 @@ fn a_real_label_keeps_its_own_full_colours() {
 fn every_drawn_cartridge_carries_the_label_only_on_its_label_in_its_own_colour() {
     let mut t = text();
     let green = 0x10c060;
-    for system in ["snes", "n64", "nes", "gb", "gbc", "gba", "mastersystem", "gamegear", "pcengine", "neogeo", "atarilynx", "wonderswan", "ngpc"] {
-        let g = Game::of(system, "Game (Europe).zip");
-        let Some(Target::Cart { size, label: (lx, ly, lw, lh) }) = Target::of(system, "Game (Europe).zip") else { panic!("{system}: no label target") };
+    for system in ["snes", "n64", "nes", "gb", "gbc", "gba", "megadrive", "genesis", "nds", "3ds", "mastersystem", "gamegear", "pcengine", "neogeo", "atarilynx", "wonderswan", "ngpc"] {
+        let rom = if system == "3ds" { "Game (Europe).3ds" } else if system == "nds" { "Game (Europe).nds" } else { "Game (Europe).zip" };
+        let g = Game::of(system, rom);
+        let (size, (lx, ly, lw, lh)) = match Target::of(system, rom) {
+            Some(Target::Cart { size, label } | Target::Card3ds { size, label }) => (size, label),
+            other => panic!("{system}: expected cartridge/card label target, got {other:?}"),
+        };
         let d = media::LABEL_DETAIL;
         let real = Image { w: (lw * d) as u32, h: (lh * d) as u32, px: vec![green; (lw * d * lh * d) as usize] };
         for h in [120, 300] {
@@ -220,15 +224,100 @@ fn a_real_disc_is_round_its_hole_and_hub_stay_and_its_face_is_printed_between() 
 
 #[test]
 fn what_takes_a_label_and_what_does_not() {
-    assert!(matches!(Target::of("snes", "Super Metroid (USA, Europe).zip"), Some(Target::Cart { .. })));
-    // Owner 26.11.2026: their real labels look plainer than the cover's art on them.
-    for (system, rom) in [("megadrive", "Sonic (USA, Europe).zip"), ("genesis", "Sonic (USA).md"), ("nds", "Mario Kart DS (Europe).nds"), ("3ds", "Game.3ds")] {
-        assert_eq!(Target::of(system, rom), None, "{system}: keeps the cover's art on its label");
+    for (system, rom) in [
+        ("snes", "Super Metroid (USA, Europe).zip"),
+        ("megadrive", "Sonic (USA, Europe).zip"),
+        ("genesis", "Sonic (USA).md"),
+        ("nds", "Mario Kart DS (Europe).nds"),
+        ("gba", "Metroid Fusion (USA).gba"),
+        ("gb", "Tetris (World).gb"),
+        ("gbc", "Pokemon Crystal (USA).gbc"),
+        ("nes", "Super Mario Bros. (World).nes"),
+        ("n64", "Super Mario 64 (USA).z64"),
+    ] {
+        assert!(matches!(Target::of(system, rom), Some(Target::Cart { .. })), "{system}: takes a cartridge/card label");
     }
-    assert!(matches!(Target::of("psx", "Ridge Racer (Europe).chd"), Some(Target::Disc { .. })));
-    assert_eq!(Target::of("psp", "Game.iso"), None, "a UMD's paper label keeps the cover");
+    assert!(matches!(Target::of("3ds", "Mario Kart 7 (Europe).3ds"), Some(Target::Card3ds { .. })), "3ds: takes a 3DS card label");
+    assert!(matches!(Target::of("n3ds", "Mario Kart 7 (Europe).3ds"), Some(Target::Card3ds { .. })), "n3ds: takes a 3DS card label");
+    for (system, rom) in [("psx", "Ridge Racer (Europe).chd"), ("ps2", "Gran Turismo 4.iso"), ("gamecube", "Melee.rvz"), ("wii", "Galaxy.rvz"), ("dreamcast", "Sonic.chd")] {
+        assert!(matches!(Target::of(system, rom), Some(Target::Disc { .. })), "{system}: takes a disc label");
+    }
+    assert!(matches!(Target::of("psp", "Patapon.iso"), Some(Target::Umd { .. })), "psp: takes a UMD label");
     assert_eq!(Target::of("pico8", "celeste.p8.png"), None, "a memory card has no label to find");
     assert_eq!(Target::of("nes", "x.nes").map(|t| t.faces()), Some([Face::SupportTexture, Face::Support]));
+    assert_eq!(Target::of("nds", "x.nds").map(|t| t.faces()), Some([Face::SupportTexture, Face::Support]));
+    assert_eq!(Target::of("3ds", "x.3ds").map(|t| t.faces()), Some([Face::SupportTexture, Face::Support]));
+    assert_eq!(Target::of("psp", "x.iso").map(|t| t.faces()), Some([Face::Support, Face::SupportTexture]));
+}
+
+#[test]
+fn card3ds_tabbed_support_2d_crops_the_label_not_the_right_tab() {
+    let ((cw, ch), (lx, ly, lw, lh)) = media::label_cell(Game::Card3ds).unwrap();
+    let k = 2;
+    let tab_w = 18 * k; // realistic protruding right-hand tab on a 3DS cartridge photo (~38x33 vs 35x33 body)
+    let m = 6;
+    let (w, h) = (cw * k + tab_w + 2 * m, ch * k + 2 * m);
+    let mut px = vec![0u32; (w * h) as usize];
+    for y in 0..ch * k {
+        for x in 0..cw * k + tab_w {
+            let in_tab = x >= cw * k;
+            let on_tab_height = y < (ch * k) / 3;
+            if in_tab && !on_tab_height {
+                continue;
+            }
+            let on_label = !in_tab && x >= lx * k && x < (lx + lw) * k && y >= ly * k && y < (ly + lh) * k;
+            px[((y + m) * w + x + m) as usize] = 0xff00_0000 | if on_label { RED } else { 0xf0f0f0 };
+        }
+    }
+    let photo = Rgba { w: w as u32, h: h as u32, px };
+    let target = Target::of("3ds", "Mario Kart 7 (Europe).3ds").unwrap();
+    let made = prepare(&photo, Face::Support, target).unwrap();
+    assert_eq!((made.w as i32, made.h as i32), (lw * media::LABEL_DETAIL, lh * media::LABEL_DETAIL));
+    let red = made.px.iter().filter(|&&p| near(p, RED, 40)).count();
+    let white = made.px.iter().filter(|&&p| near(p, 0xf0f0f0, 20)).count();
+    assert!(red as f32 >= made.px.len() as f32 * 0.9, "3DS tabbed support-2D should extract the sticker ({red} of {} red, {white} white tab)", made.px.len());
+    assert!(white < made.px.len() / 20, "the right-hand white plastic tab must not bleed into the label ({white} px)");
+}
+
+#[test]
+fn psp_umd_carries_its_real_label_inside_the_white_caddy() {
+    let mut t = text();
+    let target = Target::of("psp", "Patapon (Europe).iso").unwrap();
+    let Target::Umd { size: (cw, ch), label: (lx, ly, lw, lh) } = target else { panic!("expected UMD target") };
+    // A UMD support-2D photo: white caddy around a blue circular label print.
+    let k = 2;
+    let mut px = vec![0u32; (cw * k * ch * k) as usize];
+    for y in 0..ch * k {
+        for x in 0..cw * k {
+            let on_label = x >= lx * k && x < (lx + lw) * k && y >= ly * k && y < (ly + lh) * k;
+            px[(y * cw * k + x) as usize] = 0xff00_0000 | if on_label { BLUE } else { 0xf0f0f0 };
+        }
+    }
+    let prepared = prepare(&Rgba { w: (cw * k) as u32, h: (ch * k) as u32, px }, Face::Support, target).unwrap();
+    assert_eq!((prepared.w as i32, prepared.h as i32), (lw * media::LABEL_DETAIL, lh * media::LABEL_DETAIL));
+    let plain = media::disc_pic(&mut t, DiscKind::Umd, 200, look(), "Patapon", None);
+    let with = media::disc_pic_labelled(&mut t, DiscKind::Umd, 200, look(), "Patapon", None, Some(&prepared));
+    let (w, h) = (with.w, with.h);
+    let mid = with.px[((h / 2) * w + w / 2) as usize];
+    assert!(near(mid & 0xffffff, BLUE, 30), "UMD centre carries the real label: {mid:08x}");
+    // Top-left white plastic corner of the UMD caddy stays unchanged.
+    assert_eq!(with.px[(8 * w + 8) as usize], plain.px[(8 * w + 8) as usize], "UMD plastic shell stays intact");
+}
+
+#[test]
+fn transparent_label_region_in_support_2d_falls_back_cleanly() {
+    // An opaque border frame with a completely transparent centre (corrupted/hollow support-2D PNG): must return None.
+    let target = Target::of("nds", "Mario Kart DS (Europe).nds").unwrap();
+    let (w, h) = (160u32, 160u32);
+    let mut px = vec![0u32; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            if x < 6 || x >= w - 6 || y < 6 || y >= h - 6 {
+                px[(y * w + x) as usize] = 0xff60_6060;
+            }
+        }
+    }
+    assert!(prepare(&Rgba { w, h, px }, Face::Support, target).is_none(), "hollow support-2D falls back to cover");
 }
 
 #[test]
@@ -324,4 +413,86 @@ fn after_a_run_the_label_scan_takes_the_place_of_the_cartridge_s_photo() {
     sync.forget();
     let scan = sync.get("snes", &rom, target).unwrap();
     assert!(near(scan.px[(scan.h / 2 * scan.w + 24) as usize], BLUE, 30), "the scan now");
+}
+
+#[test]
+fn corrupt_or_hollow_preferred_file_falls_back_to_second_face_sync_and_async() {
+    let dir = TestDir::new("real-label-fallback-face");
+
+    // Cartridge: preferred Face::SupportTexture is corrupt, Face::Support is a valid red cartridge photo.
+    let rom = dir.join("roms/snes/Super Metroid (Europe).sfc");
+    let target = Target::of("snes", "Super Metroid (Europe).sfc").unwrap();
+    let bad_tex = crate::screenscraper::path(&dir, Face::SupportTexture, "snes", &rom);
+    std::fs::create_dir_all(bad_tex.parent().unwrap()).unwrap();
+    std::fs::write(&bad_tex, b"corrupt png bytes").unwrap();
+    png_file(&crate::screenscraper::path(&dir, Face::Support, "snes", &rom), &cart_photo(Game::Snes, 2));
+
+    let mut sync = Labels::new(&dir, None);
+    sync.sync = true;
+    let img = sync.get("snes", &rom, target).expect("sync path falls back to valid support-2D");
+    assert!(img.px.iter().filter(|&&p| near(p, RED, 40)).count() as f32 > img.px.len() as f32 * 0.9);
+
+    let mut async_labels = Labels::new(&dir, None);
+    assert!(async_labels.get("snes", &rom, target).is_none());
+    let until = Instant::now() + Duration::from_secs(10);
+    let img_async = loop {
+        if let Some(l) = async_labels.get("snes", &rom, target) {
+            break l;
+        }
+        assert!(Instant::now() < until, "worker fallback never completed");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(img_async.px.iter().filter(|&&p| near(p, RED, 40)).count() as f32 > img_async.px.len() as f32 * 0.9);
+
+    // UMD: preferred Face::Support is hollow (rejected by region_has_pixels), Face::SupportTexture is a valid scan.
+    let umd_rom = dir.join("roms/psp/Patapon (Europe).iso");
+    let umd_target = Target::of("psp", "Patapon (Europe).iso").unwrap();
+    let (w, h) = (160u32, 160u32);
+    let mut hollow = vec![0u32; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            if x < 6 || x >= w - 6 || y < 6 || y >= h - 6 {
+                hollow[(y * w + x) as usize] = 0xff60_6060;
+            }
+        }
+    }
+    png_file(&crate::screenscraper::path(&dir, Face::Support, "psp", &umd_rom), &Rgba { w, h, px: hollow });
+    png_file(&crate::screenscraper::path(&dir, Face::SupportTexture, "psp", &umd_rom), &label_scan(120, 120));
+
+    let umd_img = sync.get("psp", &umd_rom, umd_target).expect("UMD falls back to valid support-texture");
+    assert!(near(umd_img.px[(umd_img.h / 2 * umd_img.w + 24) as usize], BLUE, 30));
+}
+
+#[test]
+fn missing_and_pending_cache_entries_are_bounded() {
+    let mut made = HashMap::new();
+    let target = Target::Disc { diameter: 4 };
+    let t0 = Instant::now();
+    for i in 0..KEEP {
+        let at = t0 + Duration::from_millis(i as u64);
+        keep(&mut made, ("snes".into(), PathBuf::from(format!("r{i}")), target), State::Ready(Arc::new(Image { w: 1, h: 1, px: vec![0] }), at));
+    }
+    for i in 0..KEEP_MISSING + 40 {
+        let at = t0 + Duration::from_millis(i as u64);
+        keep(&mut made, ("snes".into(), PathBuf::from(format!("m{i}")), target), State::Missing(at));
+    }
+    assert_eq!(made.values().filter(|s| matches!(s, State::Ready(..))).count(), KEEP, "Missing eviction must not evict Ready");
+    assert_eq!(made.values().filter(|s| matches!(s, State::Missing(..))).count(), KEEP_MISSING, "Missing entries capped at KEEP_MISSING");
+    assert!(!made.contains_key(&("snes".to_string(), PathBuf::from("m0"), target)), "oldest Missing evicted");
+    assert!(made.contains_key(&("snes".to_string(), PathBuf::from(format!("m{}", KEEP_MISSING + 39)), target)), "newest Missing kept");
+
+    // Pending Loading entries are bounded to MAX_PENDING.
+    let dir = TestDir::new("real-label-pending-cap");
+    let mut labels = Labels::new(&dir, None);
+    {
+        let mut m = labels.made.lock().unwrap();
+        for i in 0..MAX_PENDING {
+            m.insert(("snes".into(), PathBuf::from(format!("busy{i}.sfc")), target), State::Loading);
+        }
+    }
+    for i in 0..20 {
+        assert!(labels.get("snes", &PathBuf::from(format!("extra{i}.sfc")), target).is_none());
+    }
+    let loading = labels.made.lock().unwrap().values().filter(|s| matches!(s, State::Loading)).count();
+    assert_eq!(loading, MAX_PENDING, "Loading entries capped at MAX_PENDING");
 }

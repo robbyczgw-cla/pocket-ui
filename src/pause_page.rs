@@ -273,6 +273,7 @@ fn on_window() -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
     Continue,
+    Swap,
     Options,
     Quit,
     /// Save, Load, Earlier: their own window. Disc, Zoom, Pixel Path, Players, Achievements: their line beside the rows.
@@ -523,8 +524,27 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
     for (i, row) in v.rows.iter().enumerate() {
         let label = row.label.as_str();
         let y = top + i as i32 * step;
-        let label_w = text.width(Face::Body, FONT, label);
         let baseline = y + step / 2 + type_scale::mid(FONT);
+        // A row that opens a page ends in the drawn angle on every row: Retro's at the window's right edge, as a
+        // Settings list's; the plain look's after the name, inside the selected pill.
+        let angle_w = if row.opens { SMALL as i32 / 2 + text.width(Face::Body, FONT, ">") } else { 0 };
+        let label_room = if retro {
+            pad + list_w - RETRO_ROW_END - text_x - angle_w
+        } else if square {
+            list_w - 2 * BTN_PAD - angle_w
+        } else if beside {
+            c.w - pad - c.w / 2 - 2 * r - 16 - (pad + 2 * BTN_PAD) - angle_w
+        } else {
+            c.w / 2 - pad - (pad + 2 * BTN_PAD) - angle_w
+        };
+        let (label_px, label_text, label_w) = if text.width(Face::Body, FONT, label) <= label_room {
+            (FONT, std::borrow::Cow::Borrowed(label), text.width(Face::Body, FONT, label))
+        } else {
+            let (px, fit) = text.fit_sizes(Face::Body, &[FONT, FONT * 5 / 6, FONT * 2 / 3, SMALL, SMALL * 5 / 6], label, label_room.max(0));
+            let w = text.width(Face::Body, px, &fit);
+            (px, std::borrow::Cow::Owned(fit), w)
+        };
+        let label_baseline = y + step / 2 + type_scale::mid(label_px);
         out.rows.push(Area::new(pad, y, if retro || square { list_w } else { c.w / 2 - pad }, step));
         // Save and Load show their state: the slot ("3" at rest, "‹ 3 ›" when selected), or on Load also "Auto" and
         // "Undo"; Disc the disc chosen ("1 of 3", "‹ 2 of 3 ›").
@@ -579,9 +599,6 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
         });
         let (chip_px, chip, chip_text_w) = chip.map_or((FONT, None, 0), |(px, t, w)| (px, Some(t), w));
         let chip_w = if chip.is_some() { SMALL as i32 / 2 + chip_text_w } else { 0 };
-        // A row that opens a page ends in the drawn angle on every row: Retro's at the window's right edge, as a
-        // Settings list's; the plain look's after the name, inside the selected pill.
-        let angle_w = if row.opens { SMALL as i32 / 2 + text.width(Face::Body, FONT, ">") } else { 0 };
         // Barlow: Linux's white and grey on its always dark menu; Android's light appearance the page's own (27.11.2026).
         let fg = if i == sel { pal().ink } else if !row.enabled { if retro { pal().off } else { 0x7f7f7f } } else if retro { pal().text } else { pal().pick(0xffffff, pal().text) };
         if retro {
@@ -590,8 +607,7 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
             }
             let icon_y = y + (step - retro::ICON * icon_k) / 2;
             retro::icon(c, row.icon, icon_x, icon_y, icon_k);
-            let label = text.fit(Face::Body, FONT, label, pad + list_w - RETRO_ROW_END - text_x - angle_w);
-            text.draw(c, Face::Body, FONT, text_x, baseline, fg, &label);
+            text.draw(c, Face::Body, label_px, text_x, label_baseline, fg, &label_text);
         } else if i == sel {
             let pill_w = label_w + chip_w + angle_w + 2 * BTN_PAD;
             crate::nav_probe::focus(c, (pad, y, pill_w, step));
@@ -600,9 +616,9 @@ pub fn paint_main(c: &mut Canvas, text: &mut Text, v: &MainPage) -> MainOut {
                 c.round_rect(pad - SELECT_RIM, y - SELECT_RIM, pill_w + 2 * SELECT_RIM, step + 2 * SELECT_RIM, step / 2 + SELECT_RIM, pal().label_dust);
             }
             c.round_rect(pad, y, pill_w, step, step / 2, pal().select);
-            text.draw(c, Face::Body, FONT, pad + BTN_PAD, baseline, pal().ink, label);
+            text.draw(c, Face::Body, label_px, pad + BTN_PAD, label_baseline, pal().ink, &label_text);
         } else {
-            text.draw(c, Face::Body, FONT, pad + BTN_PAD, baseline, fg, label);
+            text.draw(c, Face::Body, label_px, pad + BTN_PAD, label_baseline, fg, &label_text);
         }
         if row.opens {
             let right = if retro { pad + list_w - RETRO_ROW_END } else { text_x + label_w + angle_w };
@@ -1287,8 +1303,7 @@ mod tests {
                 }
             }
         }
-        crate::palette::set_colours(crate::palette::Colours::Warm);
-        crate::retro::set_colours(crate::retro::Colours::Cocoa);
+        crate::palette::set_colours(crate::palette::Colours::Cocoa);
         assert!(faults.is_empty(), "{} pause page lines don't read:\n{}", faults.len(), faults.join("\n"));
     }
 
@@ -1356,5 +1371,179 @@ mod tests {
         let (_, lines) = note_lines(&mut text, note, 360);
         assert!(lines.len() == 3 && lines.iter().any(|l| l.contains("14:02")) && !lines.concat().contains('…'), "{lines:?}");
         assert!(!lines.iter().any(|l| l.trim_end().ends_with(|c: char| c.is_ascii_digit())), "a number torn from its word: {lines:?}");
+    }
+
+    /// Pause menu with `Swap screens` and the filled-slot confirmation page across all required screen sizes
+    /// (`640x480` at 2x, `720x720` at 2x, `1280x720`, `1920x1080`), both text sizes (`Normal` & `Large`), both styles
+    /// (`Barlow`, `Retro` Pixelify & Departure Mono), and all 10 languages: zero row-label truncation (`…`), zero row
+    /// spillover into the preview window, and real rendered preview pixels.
+    #[test]
+    fn swap_screens_and_slot_confirm_fit_and_render_cleanly_across_matrix() {
+        use crate::font_style::{for_this_thread, FontStyle, RetroLetters};
+        let screens: [((u32, u32), (u32, u32)); 4] = [
+            ((1280, 960), (640, 480)),
+            ((1440, 1440), (720, 720)),
+            ((1280, 720), (1280, 720)),
+            ((1920, 1080), (1920, 1080)),
+        ];
+        let looks = [
+            (FontStyle::Barlow, RetroLetters::Pixelify),
+            (FontStyle::Retro, RetroLetters::Pixelify),
+            (FontStyle::Retro, RetroLetters::Departure),
+        ];
+        let sample_img = Image {
+            w: 256,
+            h: 192,
+            px: (0..256 * 192).map(|i| if (i / 256 + i % 256) % 2 == 0 { 0xff2a8844 } else { 0xff1e6299 }).collect(),
+        };
+        let swap_rows: Vec<MainRow> = [
+            ("Continue", retro::Icon::Continue, None, false),
+            ("Save", retro::Icon::Save, Some("1"), true),
+            ("Load", retro::Icon::Load, Some("2"), true),
+            ("Swap screens", retro::Icon::Look, None, false),
+            ("Options", retro::Icon::Options, None, true),
+            ("Save & quit", retro::Icon::Quit, None, false),
+        ]
+        .into_iter()
+        .map(|(label, icon, chip, arrows)| MainRow {
+            label: label.into(),
+            icon,
+            enabled: true,
+            opens: label == "Options",
+            chip: chip.map(Into::into),
+            widest: chip.map(Into::into),
+            arrows: arrows && chip.is_some(),
+        })
+        .collect();
+        let confirm_rows: Vec<MainRow> = [
+            ("Cancel", retro::Icon::Continue),
+            ("Load", retro::Icon::Load),
+            ("Overwrite", retro::Icon::Save),
+        ]
+        .into_iter()
+        .map(|(label, icon)| MainRow { label: label.into(), icon, enabled: true, opens: false, chip: None, widest: None, arrows: false })
+        .collect();
+        let swap_hints = main_hints(None, false, false, false);
+        let confirm_hints: [(&str, &str); 2] = [("B", "Cancel"), ("A", "OK")];
+        let strip_h = |_: i32| 28;
+        let mut text = Text::builtin_with_cjk().following_font();
+        let mut faults = Vec::new();
+        let was_size = type_scale::get();
+
+        for (style, letters) in looks {
+            let _style = for_this_thread(style, letters);
+            let retro = style == FontStyle::Retro;
+            for size in [type_scale::TextSize::Normal, type_scale::TextSize::Large] {
+                type_scale::set(size);
+                for ((cw, ch), (pw, ph)) in screens {
+                    crate::scaled_layout::set_step((cw, ch), (pw, ph));
+                    let _panel = type_scale::panel(type_scale::wide_page(cw as i32, ch as i32));
+                    let square = square_main(cw as i32, ch as i32);
+                    for lang in crate::i18n::Lang::ALL {
+                        let _lang = crate::i18n::for_this_thread(lang);
+                        let at = format!("{pw}x{ph} {style:?}/{letters:?} {size:?} {lang:?}");
+                        let confirm_title = crate::i18n::tr("Load slot 2?");
+                        let cases: [(&str, &str, &[MainRow], usize, &str, &[(&str, &str)]); 2] = [
+                            (
+                                "swap",
+                                "Chrono Trigger",
+                                &swap_rows,
+                                3,
+                                "Swap top and bottom displays. Also tap R2 in play.",
+                                &swap_hints,
+                            ),
+                            (
+                                "confirm",
+                                &confirm_title,
+                                &confirm_rows,
+                                1,
+                                "Saved 2 min ago. Replaces your current progress.",
+                                &confirm_hints,
+                            ),
+                        ];
+                        for (tag, title, rows, sel, note, hints) in cases {
+                            let mut px = vec![0u32; (cw * ch) as usize];
+                            let mut c = Canvas::new(&mut px, cw, ch);
+                            c.clear(pal().void);
+                            let page = MainPage {
+                                title,
+                                battery: None,
+                                trouble: None,
+                                rows,
+                                sel,
+                                window: Some(Window {
+                                    picture: Some(&sample_img),
+                                    empty: "No picture",
+                                    note: note.into(),
+                                    slots: false,
+                                    strip_h: &strip_h,
+                                    crop: None,
+                                }),
+                                quitting: None,
+                                note: None,
+                                hints,
+                                shape: Some((4, 3)),
+                            };
+                            let out = paint_main(&mut c, &mut text, &page);
+                            finish_main(&mut c, &mut text, &mut HitMap::default(), &page, &out);
+
+                            // Preview window must exist and hold visible pixels from the screenshot.
+                            let Some((wx, wy, ww, wh)) = out.window else {
+                                faults.push(format!("{at} {tag}: missing preview window"));
+                                continue;
+                            };
+                            let px_ref = &px;
+                            let preview_lit = (wy + 4..wy + wh - 4)
+                                .step_by(8)
+                                .flat_map(|y| (wx + 4..wx + ww - 4).step_by(8).map(move |x| px_ref[(y as u32 * cw + x as u32) as usize]))
+                                .filter(|&p| p != 0 && p != pal().void)
+                                .count();
+                            if preview_lit == 0 {
+                                faults.push(format!("{at} {tag}: preview window has no visible screenshot pixels"));
+                            }
+
+                            // Selected row pill/label must stay strictly left of the preview window frame (zero overlap) and never truncate with '…'.
+                            let frame_r = if retro { 16 } else { 12 };
+                            let win_left = wx - frame_r;
+                            let sel_row = &rows[sel];
+                            let angle_w = if sel_row.opens { SMALL as i32 / 2 + text.width(Face::Body, FONT, ">") } else { 0 };
+                            let u = retro::U;
+                            let row_a = out.rows[sel];
+                            let icon_k = (2 * row_a.h.min(80) / 80).max(1);
+                            let text_x = if retro { PAD + 10 * u + retro::ICON * icon_k + 4 * u } else { PAD + BTN_PAD };
+                            let label_room = if retro {
+                                PAD + out.list_w - RETRO_ROW_END - text_x - angle_w
+                            } else if square {
+                                out.list_w - 2 * BTN_PAD - angle_w
+                            } else {
+                                cw as i32 - PAD - cw as i32 / 2 - 2 * frame_r - 16 - (PAD + 2 * BTN_PAD) - angle_w
+                            };
+                            let (_, fitted) = text.fit_sizes(
+                                Face::Body,
+                                &[FONT, FONT * 5 / 6, FONT * 2 / 3, SMALL, SMALL * 5 / 6],
+                                &sel_row.label,
+                                label_room.max(0),
+                            );
+                            if fitted.contains('…') {
+                                faults.push(format!("{at} {tag}: row {:?} truncated to {fitted:?} (room={label_room})", sel_row.label));
+                            }
+                            if !retro && !square {
+                                // Check real pixels in the clear gap column just left of the preview frame along the selected row: must be background void, no leaked pill/text!
+                                let gap_x = (win_left - 6).max(0) as u32;
+                                let leaked = (row_a.y..row_a.y + row_a.h)
+                                    .filter(|&y| px[(y as u32 * cw + gap_x) as usize] != pal().void)
+                                    .count();
+                                if leaked > 0 {
+                                    faults.push(format!("{at} {tag}: selected row {:?} spilled into preview gap ({leaked} px at x={gap_x}, win_left={win_left})", sel_row.label));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        crate::scaled_layout::set_step((1280, 720), (1280, 720));
+        type_scale::set(was_size);
+        assert!(faults.is_empty(), "{} pause-page layout faults:\n{}", faults.len(), faults.join("\n"));
     }
 }

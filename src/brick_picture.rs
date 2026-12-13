@@ -243,8 +243,7 @@ impl Layer {
         if width == 0 || height == 0 || stride < width as usize * 4 || pixels.len() < stride * (height as usize - 1) + width as usize * 4 {
             return Err(format!("a picture of {width}x{height}, {stride} bytes per row, {} bytes", pixels.len()));
         }
-        let frame = Frame { width, height, pitch: stride, format: crate::libretro::PIXEL_XRGB8888, data: pixels.to_vec() };
-        self.renderer.upload(&frame);
+        self.renderer.upload_pixels(width, height, stride, crate::libretro::PIXEL_XRGB8888, pixels);
         self.renderer.draw(screen.0, screen.1, request.aspect, &self.settings);
         Ok(())
     }

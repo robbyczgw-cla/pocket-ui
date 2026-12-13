@@ -45,7 +45,7 @@ not answer right**, **2 saves did not sync**, or **Not synced yet**. Press **A**
 
 **On the game card,** a quiet line below play time notes the last transfer ("Pocket Sync · With TrimUI Brick at 14:05").
 
-**Games from RomM:** while Settings → System → Advanced → RomM → **Sync saves** is on, the saves of your RomM games sync through
+**Games from RomM:** while Settings → Games → RomM → **Sync saves** is on, the saves of your RomM games sync through
 your RomM server instead ([Your saves on every Pocket](romm.md#your-saves-on-every-pocket)); Pocket Sync keeps every
 other game's. With the Syncthing switch, a RomM game's save it carries is the same file RomM has, so nothing goes twice.
 

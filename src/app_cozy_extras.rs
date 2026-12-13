@@ -24,6 +24,9 @@ pub(crate) const SETTINGS_NAME: &str = "Cozy extras";
 pub(crate) const LIVED_IN_NAME: &str = "Lived-in shelf";
 pub(crate) const LIVED_IN_LINE: &str = "Shelf layout: some cases lean, a few lie on a small stack, like a shelf at home.";
 pub(crate) const GBA_MODEL_NAME: &str = "GBA console";
+pub(crate) const PET_NAME: &str = "Companion";
+/// The Companion row's line while it is Off: the rest of the room stays.
+pub(crate) const PET_OFF_LINE: &str = "No pet on your shelves or the desk. Your other decorations stay.";
 pub(crate) const TV_PLAYED_NAME: &str = "Played games on TV";
 pub(crate) const TV_PLAYED_LINE: &str = "For games you already played, show where you left off or the same Playing view as unplayed games.";
 
@@ -36,9 +39,9 @@ fn name_rows() -> Vec<&'static pocket_ui::region_pairs::Pair> {
     pocket_ui::region_pairs::rows().collect()
 }
 
-/// The page's rows: the extras, Lived-in shelf, the GBA console, the console names, and Played games on TV.
+/// The page's rows: the extras, Lived-in shelf, the GBA console, the console names, Played games on TV and Companion.
 fn page_len() -> usize {
-    rows().len() + 2 + name_rows().len() + 1
+    rows().len() + 2 + name_rows().len() + 2
 }
 
 impl App {
@@ -125,6 +128,11 @@ impl App {
                 pocket_ui::system_art::set_gba_model(pocket_ui::system_art::gba_model().next());
                 self.console_look_changed();
                 self.save_settings();
+            } else if sel == len - 1 {
+                self.companion = self.companion.step(b == Button::Left);
+                self.cabinet.room_changed();
+                self.second_redraw();
+                self.save_settings();
             } else {
                 let next = pocket_ui::look_settings::tv_played().toggled();
                 pocket_ui::look_settings::set_tv_played(next);
@@ -153,6 +161,10 @@ impl App {
         if matches!(e, Extra::Stickers | Extra::PrintedDiscs | Extra::ShrinkWrap | Extra::ProgressFromSaves) {
             self.cases_look_changed();
         }
+        if e == Extra::Decorations {
+            self.cabinet.room_changed();
+            self.second_redraw();
+        }
         // Trophies: the Cabinet's shelves are made again (its Trophies shelf comes or goes); the room's cups are read again.
         if e == Extra::Trophies {
             self.cabinet.dirty = true;
@@ -168,11 +180,14 @@ impl App {
         if e == Extra::TvPlaysGame && !cozy_extras::on(e) {
             self.cabinet.tv.showcase_stop();
         }
+        if e == Extra::DeskCharge && !cozy_extras::on(e) {
+            self.desk_dock.exit(std::time::Instant::now());
+        }
     }
 
     /// Where the page's switches stand: a change is what the menu sounds and haptics answer.
-    pub(crate) fn cozy_extras_mark(&self) -> (cozy_extras::Extras, bool, pocket_ui::system_art::GbaModel, std::collections::BTreeMap<String, String>, pocket_ui::look_settings::TvPlayed) {
-        (cozy_extras::get(), self.lived_in, pocket_ui::system_art::gba_model(), pocket_ui::region_pairs::chosen(), pocket_ui::look_settings::tv_played())
+    pub(crate) fn cozy_extras_mark(&self) -> (cozy_extras::Extras, bool, pocket_ui::system_art::GbaModel, std::collections::BTreeMap<String, String>, pocket_ui::look_settings::TvPlayed, pocket_ui::room_props::Pet) {
+        (cozy_extras::get(), self.lived_in, pocket_ui::system_art::gba_model(), pocket_ui::region_pairs::chosen(), pocket_ui::look_settings::tv_played(), self.companion)
     }
 
     pub(crate) fn paint_cozy_extras(&mut self, c: &mut Canvas, sel: usize) {
@@ -190,6 +205,13 @@ impl App {
         // The selected row's line and the looks it is seen in, under the list over the hints.
         let desc = match list.get(sel) {
             None if sel == list.len() => LIVED_IN_LINE.to_string(),
+            None if sel == len - 1 => if self.companion.animal().is_none() {
+                PET_OFF_LINE
+            } else if self.companion.visible().is_some() {
+                "Choose a pet for the Firefly shelves and the desk."
+            } else {
+                "Turn on Decorations to see your pet."
+            }.to_string(),
             None if sel == tv_played_row => format!("{TV_PLAYED_LINE}\nCabinet look only."),
             None if pair_at(sel).is_some() => pair_at(sel).map_or("", |p| p.blurb).to_string(),
             None => "Choose the GBA console: Game Boy Advance or Game Boy Advance SP. Changes its picture everywhere and its cartridge slot at launch.".to_string(),
@@ -208,6 +230,7 @@ impl App {
             let (label, v) = match (list.get(i), pair_at(i)) {
                 (Some(e), _) => (e.label(), pocket_ui::settings_values::on_off(x.get(*e))),
                 (None, _) if i == list.len() => (LIVED_IN_NAME, pocket_ui::settings_values::on_off(self.lived_in)),
+                (None, _) if i == len - 1 => (PET_NAME, self.companion.label()),
                 (None, _) if i == tv_played_row => (TV_PLAYED_NAME, pocket_ui::look_settings::tv_played().label()),
                 (None, Some(p)) => (p.row, pocket_ui::region_pairs::name_of(p).label),
                 (None, None) => (GBA_MODEL_NAME, pocket_ui::system_art::gba_model().label()),
@@ -217,7 +240,17 @@ impl App {
             let vw = self.text.width(Face::Body, font, &shown);
             let name = self.text.fit(Face::Body, font, label, right - pad - 2 * NU_BTN_PAD - vw - 24);
             let base = pocket_ui::kit::row_label(c, &mut self.text, (pad, y, right - pad, row), font, &name, i == sel);
-            pocket_ui::kit::row_value(c, &mut self.text, font, right - NU_BTN_PAD, base, &shown, i == sel);
+            let used = pocket_ui::kit::row_value(c, &mut self.text, font, right - NU_BTN_PAD, base, &shown, i == sel);
+            if let Some(pet) = self.companion.animal().filter(|_| i == len - 1) {
+                let pet = pet.awake();
+                let start = pad + NU_BTN_PAD + self.text.width(Face::Body, font, &name) + 12;
+                let end = right - NU_BTN_PAD - used - 12;
+                let step = pocket_ui::scaled_layout::step() as i32;
+                let k = ((row - 6) / pet.h as i32).min((end - start) / pet.w as i32) / step * step;
+                if k > 0 {
+                    pocket_ui::year_shelf::paint_sprite(c, pet, end - pet.w as i32 * k, y + (row - pet.h as i32 * k) / 2, k, false, 0);
+                }
+            }
         }
         pocket_ui::kit::scrollbar(c, top, visible as i32 * row, first, visible, len);
         self.hits.list(sel, len, 0.0, row as f32);
@@ -293,7 +326,7 @@ mod tests {
         // with the TV's switch-off and evening glow (19.11.2026; the Window and the power switch taken off again), sixteen
         // with Handheld switch-on and Power lights, seventeen with Trophies (05.12.2026), eighteen with Soft lamp light (0.9);
         // the page scrolls.
-        assert!(r.len() < 19);
+        assert!(r.len() < 20);
         assert!(r.iter().all(|e| e.home() == pocket_ui::cozy_extras::Home::Page));
     }
 }

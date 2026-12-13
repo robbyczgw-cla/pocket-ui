@@ -66,14 +66,15 @@ otherwise Android prompts you to unlock first.
 
 ## Which systems play where
 
-- **In pocket-ui's built-in player:** Game Boy, Game Boy Color, Game Boy Advance, NES, SNES, Master System, Game Gear,
-  Mega Drive, PC Engine, WonderSwan, Atari 2600, Atari Lynx, Neo Geo Pocket, PlayStation, Nintendo DS, Nintendo 64, PSP,
-  Saturn and Dreamcast are all built into the app with nothing extra to download. Saturn requires your own BIOS file in
+- **In pocket-ui's built-in player:** Game Boy, Game Boy Color, Game Boy Advance, NES, Famicom Disk System, SNES,
+  Master System, Game Gear, Mega Drive, 32X, PC Engine, PC Engine CD, WonderSwan, Atari 2600, Atari Lynx, Neo Geo Pocket,
+  PlayStation, Nintendo DS, Nintendo 64, PSP, Saturn and Dreamcast are all built into the app with nothing extra to
+  download. Saturn, PC Engine CD (`syscard3.pce`) and Famicom Disk System (`disksys.rom`) need your own BIOS file in
   `ROMs/bios`. If you prefer an installed emulator app, choose it on the **Runs on** page:
-  - **For an entire console:** open Settings › Games › [Emulators](settings.md#emulators) and press **A** on the console
+  - **For an entire console:** open Settings › Playing › [Emulators](settings.md#emulators) and press **A** on the console
     (or press **X** on a console from the shelf, then **START**).
-  - **For a single game:** open the game card with **X**, press **START** for **This game**, then pick **Runs on**
-    (you can also press **X** for **More** on a game box and open **This game**).
+  - **For a single game:** open the game card with **X**, press **START** for **Game options**, then pick **Runs on**
+    (you can also press **X** for **More** on a game box and open **Game options**).
   Runs on is set before launching a game and does not appear in the pause menu.
 - **Experimental built-in cores:** Nintendo 64, PSP, Saturn and Dreamcast are still being refined in the built-in player.
   Some games may drop frames or stutter; keep regular in-game saves for these four systems.

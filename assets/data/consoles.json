@@ -212,7 +212,7 @@
    "launch_price": {
     "NA": "US$140"
    },
-   "cpu": "Atari SALLY, 1.19–1.79 MHz",
+   "cpu": "Atari SALLY, 1.19-1.79 MHz",
    "gpu": "MARIA, 7.16 MHz",
    "memory": "4 KB RAM",
    "media": "ROM cartridge",
@@ -347,7 +347,7 @@
    "discontinued": "1994",
    "units_sold": {
     "value": 12500000,
-    "note": "Wikipedia infobox: 12.5 – 17 million; estimates differ."
+    "note": "Wikipedia infobox: 12.5 to 17 million; estimates differ."
    },
    "launch_price": {
     "NA": "US$595"
@@ -363,7 +363,7 @@
     "released": "1982 NA",
     "ended": "1994",
     "inside": "MOS 6510 · VIC-II · SID",
-    "sold": "12.5 – 17 million"
+    "sold": "12.5 to 17 million"
    },
    "sources": [
     "https://en.wikipedia.org/wiki/Commodore_64",
@@ -387,7 +387,7 @@
    "units_sold": {
     "value": 2000000,
     "as_of": "1983",
-    "note": "Wikipedia infobox: more than 2 million (1982–83)."
+    "note": "Wikipedia infobox: more than 2 million (1982-83)."
    },
    "cpu": "Zilog Z80A, 3.58 MHz",
    "gpu": "TMS9928A (NTSC), TMS9929A (PAL)",
@@ -1328,9 +1328,9 @@
     "NA": "US$249.99",
     "EU": "€249"
    },
-   "cpu": "MIPS R4000-based, 222–333 MHz",
+   "cpu": "MIPS R4000-based, 222-333 MHz",
    "gpu": "Custom Rendering Engine + Surface Engine",
-   "memory": "32–64 MB RAM, 2 MB video",
+   "memory": "32-64 MB RAM, 2 MB video",
    "media": "UMD (not PSP Go), digital download",
    "display": "4.3 in 480×272 LCD (PSP Go 3.8 in)",
    "predecessor": "PocketStation",
@@ -1340,7 +1340,7 @@
     "headline": "Sony · 2004 · seventh generation",
     "released": "2004 JP · 2005 NA/EU",
     "ended": "2014",
-    "inside": "MIPS 222–333 MHz",
+    "inside": "MIPS 222-333 MHz",
     "sold": "over 80 million"
    },
    "sources": [
@@ -2007,6 +2007,28 @@
    "sources": [
     "https://en.wikipedia.org/wiki/ZX_Spectrum",
     "https://www.wikidata.org/wiki/Q23882"
+   ]
+  },
+  {
+   "id": "pc-9800",
+   "name": "NEC PC-98",
+   "aka": [
+    "PC-9800 series"
+   ],
+   "maker": "NEC",
+   "kind": "home",
+   "released": {
+    "JP": "1982-10"
+   },
+   "summary": "The PC-9801 was the first computer in this Japanese series. It could display Japanese text and colour graphics at the same time.",
+   "lines": {
+    "headline": "NEC · 1982 · personal computer",
+    "released": "1982 JP"
+   },
+   "sources": [
+    "https://museum.ipsj.or.jp/en/heritage/pc9801.html",
+    "https://en.wikipedia.org/wiki/PC-98",
+    "https://www.wikidata.org/wiki/Q183505"
    ]
   }
  ],

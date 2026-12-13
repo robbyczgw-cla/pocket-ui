@@ -219,13 +219,11 @@ fn magenta(px: &[u8]) -> usize {
 
 #[test]
 fn a_real_label_goes_into_the_console_and_without_one_the_start_is_as_before() {
-    // 26.11.: offline, with ScreenScraper off or before its run, everything looks exactly as it did; with the
-    // game's label on the card, the cartridge carries it into the console.
+    // Offline, with ScreenScraper off or before its run, everything looks as before; with the game's label on the
+    // card (support-texture or support-2D), every physical cartridge and card carries it into the console.
     let w = World::new("labels");
     let data = w.lib.join("data");
-    for (system, ms) in [("snes", 1000), ("megadrive", 1000), ("nes", 1000), ("n64", 1000), ("gba", 350), ("nds", 350)] {
-        // The Mega Drive and the DS keep the cover's art on their label (owner 26.11.2026: their real ones look plainer).
-        let real = !matches!(system, "megadrive" | "nds");
+    for (system, ms) in [("snes", 1000), ("megadrive", 1000), ("nes", 1000), ("n64", 1000), ("gba", 350), ("nds", 350), ("3ds", 350)] {
         let before = w.frame(system, COZY, ms);
         // Another game's label and a ScreenScraper folder: nothing of it on this one.
         let first = std::fs::read_dir(w.lib.join("roms").join(system)).unwrap().map(|e| e.unwrap().path()).min().unwrap();
@@ -236,13 +234,17 @@ fn a_real_label_goes_into_the_console_and_without_one_the_start_is_as_before() {
         let own = data.join("supporttextures").join(system).join(format!("{}.png", first.file_stem().unwrap().to_string_lossy()));
         write_label(&own, 300, 150);
         let with = w.frame(system, COZY, ms);
-        if real {
-            assert!(magenta(&with) > 300, "{system}: the game's own label is on the cartridge going in ({} px)", magenta(&with));
-        } else {
-            assert_eq!(with, before, "{system}: the cover's art on its label, its real label on the card or not");
-        }
+        assert!(magenta(&with) > 300, "{system}: the game's own label is on the cartridge going in ({} px)", magenta(&with));
         std::fs::remove_file(&own).unwrap();
         assert_eq!(w.frame(system, COZY, ms), before, "{system}: its label gone, the start is as before");
+        // Also verify support-2D (whole-cartridge photo) works cleanly when support-texture is absent.
+        let own_2d = data.join("supports").join(system).join(format!("{}.png", first.file_stem().unwrap().to_string_lossy()));
+        write_label(&own_2d, 300, 300);
+        let with_2d = w.frame(system, COZY, ms);
+        assert!(magenta(&with_2d) > 300, "{system}: support-2D label is on the cartridge going in ({} px)", magenta(&with_2d));
+        std::fs::remove_file(&own_2d).unwrap();
+        assert_eq!(w.frame(system, COZY, ms), before, "{system}: support-2D gone, the start is as before");
         std::fs::remove_dir_all(data.join("supporttextures")).unwrap();
+        std::fs::remove_dir_all(data.join("supports")).unwrap();
     }
 }

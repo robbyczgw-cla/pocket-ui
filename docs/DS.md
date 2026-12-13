@@ -27,11 +27,11 @@ missing PCM; they do not make every demanding scene run at full speed on H700.
 
 ## Resolution
 
-On SM8250/SM8550 with pocket-ui OS, Options → Picture → **Resolution** has Original, 2x and 3x for the DS, 2x to start with
+On SM8250/SM8550+ handhelds (Linux and Android, including Retroid Pocket Duo `CQ7790S`), Options → Picture → **Resolution** offers Original up to 3x on SM8250 and up to 4x on SM8550+ for the DS, 2x to start with
 (`src/render_scale.rs`). It sets DSperate's `dsperate_gpu3d_scale` at the start (`scripts/dsperate/vk-nx.patch`): above 1x
 DSperate draws its 3D with its GPU raster (Vulkan, which the core loads itself) at that factor, merges it with the DS's 2D layers on the CPU (`Gpu::merge_split3d_scaled`, the merge upstream's headless
-`--dump-screens-scaled` uses) and hands pocket-core an ordinary software frame of both screens at 2x or 3x (512x768,
-768x1152 stacked). pocket-core needs no Vulkan; touch, layouts and Pixel Path count the screens at their scale. Without a GPU
+`--dump-screens-scaled` uses) and hands the player an ordinary software frame of both screens at 2x, 3x or 4x (512x768,
+768x1152 or 1024x1536 stacked). Neither host requires Vulkan for DSperate; touch, layouts and Pixel Path count the screens at their scale. Without a GPU
 raster that draws the factor (no Vulkan; the OpenGL ES raster draws at 1x only) the core draws on the CPU at 1x, reports a
 1x picture and logs "drawing on the CPU at 1x" (`scripts/dsperate/gpu_scale.h`, tests/dsperate_gpu_scale.rs), never a 1x
 picture repeated as 2x. Measurements: docs/HOST.md, "DS 2x".
@@ -40,8 +40,7 @@ melonDS DS has no row. Its OpenGL (Classic) renderer draws repeated textures as 
 DS's grass; at 1x, with llvmpipe and in RetroArch too, melonDS-emu/melonDS#2402), and its Compute renderer (1.4.0 only) was
 too slow at 2x on the SM8250. Options → Emulator hides `melonds_render_mode` and `melonds_opengl_resolution`
 (`core_options::curation`): a switch there mid-game would also ask pocket-core for a GL context it makes only while a game
-loads. A value saved there earlier still applies. Android's melonDS DS is built without OpenGL, and its DSperate has no GPU
-raster, so Android has no DS row.
+loads. A value saved there earlier still applies. Android's melonDS DS is built without OpenGL and never shows the Resolution row (`render_scale::here_for_core`), while Android's DSperate builds with its Vulkan GPU 3D raster (`android/cores.lock.json`, [ANDROID-VULKAN.md](ANDROID-VULKAN.md)).
 
 ## Controls
 

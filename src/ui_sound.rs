@@ -179,7 +179,8 @@ pub fn going_in(game: Game, form: FormFactor) -> Sound {
         G::Gb | G::Gbc | G::Gba | G::GameGear | G::NeoGeoPocket | G::WonderSwan | G::Lynx => Sound::HandheldCartIn,
         G::Disc | G::MiniDisc | G::Umd => Sound::DiscIn,
         G::Card | G::Card3ds | G::Memory => Sound::CardIn,
-        G::Floppy35 => Sound::FloppyIn,
+        // The Disk System's drive takes its Quick Disk with a floppy drive's clack.
+        G::Floppy35 | G::QuickDisk => Sound::FloppyIn,
         G::Floppy525 => Sound::Floppy525In,
         G::Tape => Sound::TapeIn,
     }
@@ -715,6 +716,8 @@ enum Msg {
     Warm(bool),
     /// Nothing came in while a mute answer was due for sounds that wait for it (`held`): look at the answer.
     Recheck,
+    /// The handheld is entering sleep/suspend: cut and close the audio stream immediately and reply once closed.
+    CloseForSleep(SyncSender<()>),
 }
 
 /// Whether this device never changes PipeWire's quantum (`Model::fixed_audio_quantum`, the RG556).
@@ -1082,11 +1085,12 @@ pub fn close_when_done(restore_quantum: bool) {
 /// Mini V2 and 100 to 220 ms on an H700 (PipeWire's stream setup), and a speaker sink suspended after 5 s of quiet takes
 /// up to 0.8 s more to wake there (scripts/ui-sounds `ui_open_bench`). Called every turn of the event loop; only a
 /// change is sent. A press after a longer rest reopens the output on the sound thread.
+static WARM: AtomicBool = AtomicBool::new(false);
+
 pub fn keep_warm(warm: bool) {
     // Reconcile the route fence every turn, even without a Warm transition: a next game's missing ROM may have
     // returned to the shelf without game_ended, while sleep or Sounds Off must revoke periodic route work.
     SHELF_REQUESTED.store(warm, Ordering::SeqCst);
-    static WARM: AtomicBool = AtomicBool::new(false);
     if WARM.swap(warm, Ordering::Relaxed) != warm {
         start();
         if let Some(tx) = TX.get() {
@@ -1096,6 +1100,36 @@ pub fn keep_warm(warm: bool) {
             }
         }
     }
+}
+
+/// Closes any open UI sound stream immediately before sleep or kernel suspend, waiting briefly
+/// for the mixer thread to drop its PCM handle so no ALSA stream stays open across `mem` suspend.
+pub fn close_for_sleep() -> bool {
+    SHELF_REQUESTED.store(false, Ordering::SeqCst);
+    WARM.store(false, Ordering::Relaxed);
+    let Some(tx) = TX.get() else { return true };
+    close_for_sleep_on(tx, Duration::from_millis(250))
+}
+
+fn close_for_sleep_on(tx: &SyncSender<Msg>, wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    let (ack_tx, ack_rx) = sync_channel(1);
+    let mut msg = Some(Msg::CloseForSleep(ack_tx));
+    while let Some(m) = msg.take() {
+        match tx.try_send(m) {
+            Ok(()) => break,
+            Err(std::sync::mpsc::TrySendError::Full(m)) => {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                msg = Some(m);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return true,
+        }
+    }
+    let left = deadline.saturating_duration_since(Instant::now());
+    ack_rx.recv_timeout(left).is_ok()
 }
 
 /// Cuts what is playing and closes the output now (a game or an app is starting and wants the device), and gives
@@ -1342,6 +1376,20 @@ fn mixer_with<O: MixerOutput>(
         for msg in first.into_iter().chain(replay).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
             let (sound, gain, in_game, asked, after) = match msg {
                 Msg::Recheck => continue,
+                Msg::CloseForSleep(ack) => {
+                    warm = false;
+                    closing = None;
+                    voices.clear();
+                    waiting.clear();
+                    held.clear();
+                    close(&mut out);
+                    if on_shelf {
+                        ask(Q::Leave(true));
+                        on_shelf = false;
+                    }
+                    let _ = ack.try_send(());
+                    continue;
+                }
                 Msg::Stop(restore) => {
                     voices.clear();
                     waiting.clear();
@@ -2504,6 +2552,77 @@ mod tests {
         drop(tx);
         h.join().unwrap();
         assert!(q_rx.try_recv().is_err(), "deferred mixer must not request Q::Shelf when stop_for ran first");
+    }
+
+    #[test]
+    fn close_for_sleep_drops_active_and_warm_stream_synchronously_before_returning() {
+        use std::sync::atomic::AtomicUsize;
+        struct TrackedSink {
+            ring: crate::audio::Ring,
+            active: Arc<AtomicUsize>,
+            closed: Arc<AtomicUsize>,
+        }
+        impl MixerOutput for TrackedSink {
+            fn ring(&self) -> Option<crate::audio::Ring> { Some(self.ring) }
+            fn write(&mut self, _: &[i16]) -> bool {
+                std::thread::sleep(Duration::from_millis(2));
+                true
+            }
+            fn name(&self) -> &'static str { "tracked" }
+            fn latency_us(&mut self) -> u64 { 0 }
+        }
+        impl Drop for TrackedSink {
+            fn drop(&mut self) {
+                self.active.fetch_sub(1, Ordering::SeqCst);
+                self.closed.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let active = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicUsize::new(0));
+        let (a2, c2) = (active.clone(), closed.clone());
+        let (tx, rx) = sync_channel(16);
+        let (q_tx, _q_rx) = sync_channel(8);
+        let h = std::thread::spawn(move || {
+            // This mixer has no quantum worker. Disable requests as in Rig and clear any
+            // pending change on exit, including if the mixer unwinds.
+            struct ResetChanging;
+            impl Drop for ResetChanging {
+                fn drop(&mut self) {
+                    CHANGING.store(false, Ordering::Relaxed);
+                }
+            }
+            let _reset = ResetChanging;
+            mixer_with(
+                rx,
+                move |ring| {
+                    a2.fetch_add(1, Ordering::SeqCst);
+                    Some(TrackedSink { ring, active: a2.clone(), closed: c2.clone() })
+                },
+                || {
+                    let (atx, arx) = sync_channel(1);
+                    let _ = atx.send(true);
+                    arx
+                },
+                q_tx,
+                Some(0),
+                Duration::from_secs(60),
+                || false,
+            );
+        });
+        // Open warm stream and play a sound (well within KEEP_OPEN = 2 s).
+        tx.send(Msg::Warm(true)).unwrap();
+        tx.send(Msg::Play(Sound::Confirm, 0.5, false, Instant::now(), Duration::ZERO)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while active.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(active.load(Ordering::SeqCst), 1, "UI sound stream is open before sleep");
+        // Suspend must close the stream synchronously before returning, even while warm and within KEEP_OPEN.
+        assert!(close_for_sleep_on(&tx, Duration::from_millis(250)), "close_for_sleep must acknowledge");
+        assert_eq!(active.load(Ordering::SeqCst), 0, "ALSA/PipeWire stream must already be closed when close_for_sleep returns");
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+        drop(tx);
+        h.join().unwrap();
     }
 
     #[test]

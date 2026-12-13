@@ -21,8 +21,8 @@ final class GameCopy {
     private static final long COPIED_EVERY_START=64L<<20;
     /** Size cap for the other systems: `document_check::MAX_IN_MEMORY`. Some of their loaders also open paths. */
     private static final long LARGEST_IN_MEMORY=512L<<20;
-    /** The cores that open the game's file themselves: `document_library::plays_from_its_file` (PSP, PlayStation). */
-    private static final Set<String> PLAYED_FROM_FILE=new HashSet<>(Arrays.asList("ppsspp","pcsx_rearmed","flycast","yabasanshiro"));
+    /** The cores that open the game's file themselves: `document_library::plays_from_its_file` (disc, 3D and DOS images). */
+    private static final Set<String> PLAYED_FROM_FILE=new HashSet<>(Arrays.asList("ppsspp","pcsx_rearmed","swanstation","flycast","yabasanshiro","dosbox_pure","azahar","dolphin","mednafen_pce_fast"));
     /** What a big copy leaves free for saves and moments: `document_check::KEEP_FREE`. Change them together. */
     private static final long KEEP_FREE=256L<<20;
     /** The big copies kept: `frozen::MOST`, so that the games standing open start without a wait. */
@@ -94,12 +94,17 @@ final class GameCopy {
      * `.stage` ("size time crc" of the whole, then "size time name" for each file), and nothing left of an older copy.
      */
     File prepareSet(Uri document,String name,List<Part> parts,String key,int turn,String core,Words words,Progress progress) throws IOException {
+        // A sheet that names files in a folder beside its own comes first in `parts` itself, with its place under the folder
+        // that holds them all (`document_library::parts_of`): the copy starts from there, and no name leaves the copy's folder.
+        String start=startName(document,name,parts);
         List<Part> all=new ArrayList<>();
-        all.add(new Part(document,name));
+        all.add(new Part(document,start));
         Set<String> names=new HashSet<>();
-        for(Part p:parts){
+        names.add(start.toLowerCase(Locale.ROOT));
+        for(int i=start.equals(name)?0:1;i<parts.size();i++){
+            Part p=parts.get(i);
             // The copy's folder holds the game and nothing else: a name that leaves it, or names it twice, isn't followed.
-            if(!placeable(p.name)||!names.add(p.name.toLowerCase(Locale.ROOT))||p.name.equalsIgnoreCase(name))throw new IOException(words.outside());
+            if(!placeable(p.name)||!names.add(p.name.toLowerCase(Locale.ROOT)))throw new IOException(words.outside());
             all.add(p);
         }
         long[][] now=new long[all.size()][];
@@ -108,7 +113,7 @@ final class GameCopy {
         if(!PLAYED_FROM_FILE.contains(core)&&whole>LARGEST_IN_MEMORY)throw new IOException(words.tooBig(shown(whole),shown(LARGEST_IN_MEMORY)));
         File folder=new File(content,key);
         if(!folder.mkdirs()&&!folder.isDirectory())throw new IOException("Cannot prepare content");
-        File stage=new File(folder,STAGE), rom=new File(folder,name);
+        File stage=new File(folder,STAGE), rom=new File(folder,start);
         File[] files=new File[all.size()], partFiles=new File[all.size()];
         for(int i=0;i<all.size();i++){
             files[i]=new File(folder,all.get(i).name);
@@ -168,6 +173,14 @@ final class GameCopy {
             trim(key);
         }
         return rom;
+    }
+    /** Where the sheet goes in the copy: its own name, or the place the first part gives it (the same document, a placeable
+     *  path ending in its name). */
+    static String startName(Uri document,String name,List<Part> parts){
+        if(parts.isEmpty())return name;
+        Part first=parts.get(0);
+        if(first.document.equals(document)&&placeable(first.name)&&first.name.endsWith("/"+name))return first.name;
+        return name;
     }
     /** A place inside the copy's folder: plain names between slashes, none of them `.` or `..`. */
     private static boolean placeable(String name) {

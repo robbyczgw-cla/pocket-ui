@@ -361,7 +361,7 @@ fn missing_connections_and_history_always_explain_the_next_step_in_both_styles()
 fn easy_details_explain_when_a_game_has_no_description() {
     let card = sparse_card(&["Pocket Homebrew Demo.gba"]);
     for font in ["barlow", "retro"] {
-        let (words, _) = card.screen_styled("big-details", "640x480", "en", "normal", font);
+        let (words, _) = card.screen_styled("big-details:description", "640x480", "en", "normal", font);
         let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(words.contains("Pocket Homebrew Demo") && words.contains("No description yet."), "Easy/{font}: missing information needs words too: {words}");
     }
