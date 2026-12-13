@@ -20,7 +20,7 @@
 <p align="center">
   <a href="https://pocketui.xyz/try"><img src="docs/media/hero.webp" width="600" alt="Try the shelf in your browser. The Cabinet layout shows Axelay beside a Super Nintendo and a CRT, above a row of game boxes."></a><br>
   <a href="https://pocketui.xyz/try">Try it in your browser</a> ·
-  <a href="https://youtu.be/kzV0gkhulpw">Watch the tour</a> ·
+  <a href="https://www.youtube.com/watch?v=nSJVrwJLN4Q">Watch the tour</a> ·
   <a href="https://discord.gg/sDqUV4M49g">Join Discord</a>
 </p>
 

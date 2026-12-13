@@ -11,62 +11,123 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 #### Unified pixel-art consoles & Top-30 launch animations
 
-- **60 unified pixel-art consoles across over 70 recognized systems** · Every major console across your shelf, console page, Cabinet TV and dual-screen console desk now shares one crisp, unified pixel-art style. pocket-ui recognizes over 70 systems in total across Nintendo, Sega, Sony, Microsoft, NEC, SNK, Bandai, Atari, classic computers, fantasy consoles and arcade.
-- **Top-30 launch animations perfected** · Enjoy perfected keyframe launch animations across 30 flagship consoles, including PlayStation, PlayStation 2, PlayStation 3, PSP (rear UMD flip), GameCube, Wii, Wii U, NES, Famicom, Super Nintendo (PAL, Super Famicom and US), Nintendo 64, Game Boy, Game Boy Color, Game Boy Advance, Game Boy Advance SP, Nintendo DS, Nintendo 3DS, Mega Drive, Master System, Game Gear, Sega Saturn, Dreamcast, PC Engine, Xbox and Amiga. Additional animated launch rigs also cover 3DO, Atari 2600, 5200, 7800, 800 and Jaguar, Commodore 64, ColecoVision, DOS PC, Famicom Disk System (Quick Disk), Intellivision, Neo Geo CD, PC Engine CD, PlayStation Vita, Pokémon mini, Sega 32X, Sega CD, SG-1000, SuperGrafx, TurboGrafx-16, Vectrex, Virtual Boy and ZX Spectrum +2.
-- **Live handheld displays & ground shadows** · Nintendo DS, 3DS, Game Boy Advance and PSP show your selected game right inside their tilted pixel-art glass on the dual-screen desk, anchored with soft elliptical contact shadows.
-- **Real labels & 3DS spines** · ScreenScraper now fetches real cartridge and disc labels for Nintendo DS, 3DS, Mega Drive and PSP UMD games, real 3DS box spines and serial-and-name matches for large loose Nintendo DS ROMs over 64 MB.
-- **Nine new console colours & PC-98 artwork** · Press **Left** or **Right** on a console page for Dreamcast (Sega Sports Black), Game Boy Advance SP (Cobalt Blue), Nintendo DS (Jet Black), Nintendo 3DS (Aqua Blue and Cosmo Black), PSP (Ceramic White), PlayStation 2 (Satin Silver), PlayStation 3 (Ceramic White) and Wii U (Basic White), plus dedicated NEC PC-9801 pixel artwork and its own hardware console page.
+- **60 unified pixel-art consoles** · Shelf, console page, Cabinet TV and the dual-screen console desk share one crisp pixel-art style. pocket-ui recognizes over 70 systems in total.
+- **Top-30 launch animations** · Polished keyframe launches for PlayStation 1 to 3, PSP (rear UMD flip), GameCube, Wii, Wii U, NES, Famicom, Super Nintendo (PAL, Super Famicom and US) and Nintendo 64.
+- **Top-30, continued** · Game Boy, Game Boy Color, Game Boy Advance, GBA SP, Nintendo DS, 3DS, Mega Drive, Master System, Game Gear, Saturn, Dreamcast, PC Engine, Xbox and Amiga.
+- **More animated launch rigs** · 3DO, Atari 2600, 5200, 7800, 800 and Jaguar, Commodore 64, ColecoVision, DOS PC, Famicom Disk System, Intellivision, Neo Geo CD and PC Engine CD.
+- **Even more launch rigs** · PlayStation Vita, Pokémon mini, Sega 32X, Sega CD, SG-1000, SuperGrafx, TurboGrafx-16, Vectrex, Virtual Boy and ZX Spectrum +2.
+- **Live handheld displays** · Nintendo DS, 3DS, Game Boy Advance and PSP show your selected game inside their tilted glass on the dual-screen desk, with soft contact shadows.
+- **Real labels & 3DS spines** · ScreenScraper fetches real cartridge and disc labels for DS, 3DS, Mega Drive and PSP UMD games, real 3DS box spines, and serial matches for DS ROMs over 64 MB.
+- **Nine new console colours** · Press **Left** or **Right** on a console page: Dreamcast Sega Sports Black, GBA SP Cobalt Blue, DS Jet Black, 3DS Aqua Blue and Cosmo Black, PSP and PS3 Ceramic White, PS2 Satin Silver and Wii U Basic White.
+- **NEC PC-9801** · Its own pixel artwork and hardware console page.
 
 #### Firefly theme, 11 unified themes & Cozy Companions
 
-- **Firefly room theme** · Relax beside a glowing lake from a cherry-wood shelf with spruce enamel accents, brass highlights, drifting fireflies and a warm cabin across the water in Dark mode, or sunrise tones with berry-red highlights in Light mode, across both Barlow and Retro.
-- **OLED Black & 11 unified themes** · Barlow and Retro now share the exact same 11 themes in the same order: Cocoa, Pea, OLED Black, Indigo Cube, Grey Brick, Green X, Blue Station, 80s, 90s, 2000s and Firefly. Changing Style keeps your active theme intact.
-- **Cozy Companions** · Choose your shelf and desk friend under **Settings → Look → Cozy extras → Companion**: **Cat**, **Jack Russell** or **Maltese**. Each companion has resting shelf poses, breathing Cabinet animations, vinyl record-player frames on the desk, Desk charge mode poses and Year in Review appearances.
-- **Desk charge mode** · Turn on **Desk charge mode** under **Settings → Look → Cozy extras** to turn your handheld into a calm bedside clock while charging, with an OLED-safe clock refreshing once per minute, a battery indicator, an animated cocoa mug and candle, and your chosen companion.
-- **Living shelf touches** · Subtle angle-dependent tilt glint and playtime patina on cardboard boxes, plus record-store cardstock divider tabs and cloth bookmarks on larger alphabetical shelves.
+- **Firefly room theme** · A glowing lake, drifting fireflies and a warm cabin from a cherry-wood shelf in Dark mode, sunrise tones with berry-red highlights in Light mode. Barlow and Retro.
+- **OLED Black & 11 unified themes** · Barlow and Retro share the same 11 themes in the same order: Cocoa, Pea, OLED Black, Indigo Cube, Grey Brick, Green X, Blue Station, 80s, 90s, 2000s and Firefly.
+- **Theme stays put** · Changing Style keeps your active theme.
+- **Cozy Companions** · Pick a **Cat**, **Jack Russell** or **Maltese** under **Settings → Look → Cozy extras → Companion**.
+- **Companions everywhere** · Shelf poses, breathing Cabinet animations, record-player frames on the desk, Desk charge mode poses and Year in Review appearances.
+- **Desk charge mode** · Under **Settings → Look → Cozy extras**: a calm bedside clock while charging, OLED-safe and refreshed once a minute, with battery, cocoa mug, candle and your companion.
+- **Living shelf touches** · A subtle tilt glint and playtime patina on boxes, plus cardstock divider tabs and cloth bookmarks on larger alphabetical shelves.
 
 #### Redesigned 5-card Game Details & RetroAchievements browser
 
-- **5-card Game Details with 3D box in header** · Game Details now uses a clean two-column, five-card layout (**Play & options**, **Saves**, **Info**, **Manual & media**, **Cozy extras**) with the 3D game box right in the header so status, saves, options, achievements and artwork sit clearly at a glance. Backing out of any section subpage returns cleanly to the opening section, and case-sticker press animations wait smoothly until the covering section sheet closes.
-- **Per-game RetroAchievements browser** · Press **X** on a game and open **Info → Achievements** to browse its full trophy list even before launching, complete with progress bar, Mastered badge, **All / Locked / Unlocked** filters and an offline cache that merges pending unlocks.
-- **Dual-screen lower trophy panel** · On dual-screen handhelds (Android dual-screen and RG DS Plus), **Settings → Screen & sound → Lower screen** now cycles **Game info**, **Achievements** and **Off**. Games without achievements automatically fall back to the 3D console desk.
+- **5-card Game Details** · A two-column layout with **Play & options**, **Saves**, **Info**, **Manual & media** and **Cozy extras**, and the 3D game box right in the header.
+- **Calm section navigation** · Backing out of a subpage returns to its section, and case-sticker animations wait until the section sheet closes.
+- **Per-game Achievements browser** · Press **X** on a game and open **Info → Achievements**, even before you play. Progress bar, Mastered badge and **All / Locked / Unlocked** filters.
+- **Offline achievements** · The list is cached and merges your pending unlocks.
+- **Dual-screen lower trophy panel** · On Android dual-screen and RG DS Plus, **Settings → Screen & sound → Lower screen** cycles **Game info**, **Achievements** and **Off**. Games without achievements show the console desk.
 
 #### Android built-in systems, Vulkan & dual-screen upgrades
 
-- **Sega 32X, TurboGrafx-CD / PC Engine CD & Famicom Disk System in the built-in player** · Play Sega 32X (PicoDrive, 4:3 default, 6-button layout), PC Engine CD / TurboGrafx-CD (Beetle PCE Fast, pause-menu disc swapping and `syscard3.pce` check) and Famicom Disk System (Nestopia, **L1 / R1** or touch **Side / Disk** controls and `disksys.rom` check) directly inside pocket-ui for Android.
-- **SwanStation, FAKE-08 & DOSBox Pure on Android** · Choose **SwanStation** as an optional built-in PlayStation core (1x to 4x scaling) beside default PCSX ReARMed, and play PICO-8 (`.p8` and `.p8.png`) and DOS games straight inside the built-in player.
-- **Android Vulkan rendering & DSperate 2x to 4x GPU scaling** · Hardware Vulkan support (Android 8.0+ / API 26+) with zero-copy `AHardwareBuffer` composition, up to 4x 3D scaling on DSperate, and clean CPU staging and OpenGL ES fallback.
-- **Dual-screen Play on & top-lid frames** · Choose **Play on (Top screen / Lower screen)** for single-screen games on dual-screen Android handhelds, enjoy top-lid Console frames on DS, GBA DS and 3DS split play, and tap **Swap screens** directly from the pause menu.
+- **Sega 32X** · PicoDrive in the built-in player, 4:3 by default with a 6-button layout.
+- **PC Engine CD / TurboGrafx-CD** · Beetle PCE Fast with disc swapping in the pause menu and a `syscard3.pce` check.
+- **Famicom Disk System** · Nestopia with **L1 / R1** or touch **Side / Disk** controls and a `disksys.rom` check.
+- **SwanStation** · An optional built-in PlayStation core with 1x to 4x scaling. PCSX ReARMed stays the default.
+- **PICO-8 & DOS** · FAKE-08 (`.p8` and `.p8.png`) and DOSBox Pure run inside the built-in player.
+- **Vulkan rendering** · Hardware Vulkan on Android 8.0 and newer (API 26+) with zero-copy `AHardwareBuffer` composition and a clean OpenGL ES fallback.
+- **DSperate 2x to 4x** · Up to 4x 3D scaling for DS games with Vulkan.
+- **Play on top or lower screen** · Choose **Play on (Top screen / Lower screen)** for single-screen games on dual-screen Android handhelds.
+- **Top-lid frames & Swap screens** · Console frames on the top lid for DS, GBA and 3DS split play, and **Swap screens** right in the pause menu.
 
 #### Multi-disc organizer, DS microphone, Web uploads & controllers
 
-- **1-click Organize multi-disc games** · Open **Settings → Help & tools → Organize multi-disc games** to group complete multi-disc sets into tidy `.m3u` playlists without overwriting existing playlists, safely copying disc 1 saves to the playlist name.
-- **Nintendo DS microphone button** · Hold **L3** to blow into the DS microphone, or assign **Blow into mic** to any button under **Options → Controls** on both pocket-ui OS and Android.
-- **Live Web companion upload bar** · Keep **Web companion** open on your handheld to watch live file upload progress bars and transfer speeds in MB/s.
-- **Retro Bluetooth controllers & Pause menu binding** · Out-of-the-box mappings for classic Bluetooth and USB NSO SNES, NES and 8BitDo (M30, Lite 2, Micro, Zero 2) controllers on pocket-ui OS, plus a per-controller **Pause menu** choice (`HOME`, `Select + Start`, `L2`, `R2`, `L3`, `R3`) under **Settings → Controls → Controller setup**.
+- **Organize multi-disc games** · **Settings → Help & tools → Organize multi-disc games** groups complete disc sets into `.m3u` playlists. Existing playlists stay, disc 1 saves are copied over.
+- **Nintendo DS microphone** · Hold **L3** to blow into the mic, or map **Blow into mic** to any button under **Options → Controls**. pocket-ui OS and Android.
+- **Live Web companion uploads** · Keep **Web companion** open to watch upload bars and MB/s speeds.
+- **Retro Bluetooth controllers** · Ready mappings for Bluetooth and USB NSO SNES and NES pads and 8BitDo M30, Lite 2, Micro and Zero 2 on pocket-ui OS.
+- **Pause menu button** · Pick `HOME`, `Select + Start`, `L2`, `R2`, `L3` or `R3` per controller under **Settings → Controls → Controller setup**.
 
 ### Changed
 
-- **Safe, unambiguous Save Slots on Android & dual-screen** · Empty lower-screen slots clearly show **Save here** with their slot number, filled slots show their thumbnail with **Load · N**, tapping a filled slot opens a confirmation card (**Cancel** default, **Load**, or **Overwrite**) with thumbnail and timestamp that rejects stale previews, and **L1 / R1** only step slots on Save and Load rows.
-- **Cleaner Settings layout & honest shortcuts** · **RomM** and **Shelf space** moved up to **Settings → Games**, **Emulators** and **Photos of big moments** moved to **Settings → Playing**, **Controller setup** and **Test buttons** moved to **Settings → Controls**, and **Hidden games** sits directly under **Settings → Games** on Android. Press **X** anywhere in Settings to open **Shortcuts**, and every shortcut list and Android Controls help card now reflects your actual active buttons and remaps.
-- **Predictable game card controls** · Pressing **X** opens Game Details consistently instead of alternating silently between Details and the 3D box, **Y** focuses cleanly on play status and star rating, **START** opens **Game options** with **Runs on** first, and **Artwork & match** stays together under **Manual & media**.
-- **Retro Cocoa visual polish** · Warmer wood tones, pixel-aligned value arrows, cleaner keycap spacing and borders, and high-contrast dark-mode focus meeting WCAG AA across all 11 Retro themes.
-- **Clearer first-minute onboarding** · Plain, concise copy across Welcome, Your games and empty-shelf views in all ten languages.
-- **ARM64 NEON `tv_glow` speedup, faster cold boot & 1 GB handheld stability** · Vectorized Cabinet evening TV glow blending with ARM64 NEON, eliminated redundant post-boot double library scans, shared font parsing across Retro title and body faces, sped up Android save checks with indexed lookups, streamed PNG cover decodes row by row to sharply reduce peak memory, cached launch shadows and bookmark ribbons, and enforced 12 MiB per-cache budgets on 1 GB handhelds (Anbernic H700 and TrimUI Brick).
+#### Save Slots
+
+- **Clear slots** · Empty lower-screen slots show **Save here** with their number, filled ones show a thumbnail with **Load · N**.
+- **Confirm before load or overwrite** · Tapping a filled slot opens a card (**Cancel** by default, **Load**, **Overwrite**) with thumbnail and time. Stale previews are refused.
+- **Slot buttons** · **L1 / R1** step slots only on the Save and Load rows.
+
+#### Settings & controls
+
+- **Settings → Games** · Now holds **RomM**, **Shelf space** and, on Android, **Hidden games**.
+- **Settings → Playing** · Now holds **Emulators** and **Photos of big moments**.
+- **Settings → Controls** · Now holds **Controller setup** and **Test buttons**.
+- **Honest shortcuts** · Press **X** anywhere in Settings for **Shortcuts**. Every shortcut list and the Android Controls help card show your real buttons and remaps.
+- **Predictable game card** · **X** always opens Game Details, **Y** goes to play status and star rating, **START** opens **Game options** with **Runs on** first.
+- **Artwork & match** · Stays together under **Manual & media**.
+
+#### Look & first minute
+
+- **Retro Cocoa polish** · Warmer wood, pixel-aligned value arrows, cleaner keycaps and dark-mode focus contrast at WCAG AA across all 11 Retro themes.
+- **Clearer onboarding** · Plain, short texts on Welcome, Your games and empty shelves in all ten languages.
+
+#### Speed & memory
+
+- **ARM64 NEON** · The Cabinet evening TV glow (`tv_glow`) blends with NEON.
+- **Faster cold boot** · No second library scan after boot, and Retro title and body fonts share one parse.
+- **Lighter memory** · Covers decode row by row, launch shadows and bookmark ribbons are cached, and Android save checks use an index.
+- **1 GB handhelds** · Each cache keeps to 12 MiB on Anbernic H700 and TrimUI Brick.
 
 ### Fixed
 
-- **RomM 5.5.2 save channels & atomic snapshot sync** · Confirmed RomM 5.5+ servers now sync through native save channels and atomic snapshot pushes (`POST /api/snapshots`) with deterministic channel IDs to prevent duplicate `default` channels, parent-snapshot state continuity, Hardcore protection, safe HTTP 409 conflict handling and deterministic channel convergence. Legacy RomM 5.4 and older servers continue syncing both `default` and `autosave` slots cleanly so browser-player saves are always picked up.
-- **Aspect-preserving cover fitting across physical media** · Cartridge stickers and disc labels now preserve aspect ratio inside rounded cartridge corners, disc hubs and title rings without clipping game logos.
-- **Straight cartridge insertion on Game Boy, GBC & GBA** · Fixed skewed insertion vectors so Game Boy, Game Boy Color and Game Boy Advance cartridges slide cleanly and straight into their slots.
-- **Balanced dual-screen desk proportions** · Properly scaled the Firefly moon lamp and console sizes on the lower console desk, centered wide 16:9 stages (such as Retroid Pocket Duo), removed blind full-screen lower taps, and kept live Look previews bright while dimming menus calmly.
-- **Sleep and wake audio, frame pacing & TrimUI Brick / H700 stability** · Bounded post-suspend ALSA recovery loops, primed reopened audio streams cleanly without underrun storms, closed UI audio synchronously before sleep, reset game frame pacing across all wake paths so wakes never trigger catch-up bursts, cancelled GPU animations and idle-waited poll loops when the Brick display blanks, and parked the background save reader on a condition variable instead of 150 ms polling wakeups during play.
-- **HDMI TV EDID fallback & panel recovery** · Sends standard CEA-861 720p or 1080p modelines when a TV or adapter omits EDID so 16:9 TVs no longer stretch a 4:3 1024x768 signal, and reliably re-enables the handheld panel when HDMI is unplugged.
-- **Calm Bluetooth recovery on slow adapters** · Slow-starting Bluetooth chips (such as RTL8821CS on H700) now show a calm **Starting Bluetooth…** / **Waiting for Bluetooth adapter…** state and recover automatically instead of flashing red errors.
-- **RomM & Java transfer overlays** · Live progress bars now draw cleanly above Search, Series, Game Card and the recent-games switcher views, and pressing **B** cancels immediately without losing focus.
-- **TrimUI Brick stock SSH handover, fast boot probe & clean OTA unmounts** · Detects and stops foreign stock SSH daemons (`dropbear` / `sshd`) cleanly before starting hardened dropbear, speeds up board detection at boot, and unmounts all 40 system cover mounts during updates and rollbacks.
-- **Game check & disc tracks** · Multi-track `.bin`, `.img` and `.sub` files referenced by `.cue`, `.ccd`, `.gdi` or `.m3u` sheets are no longer flagged as misfiled files on CD systems, and `.p8.png` carts are recognized cleanly.
-- **Android dual-screen & Vulkan reliability** · Fixed Vulkan frame synchronization and fence hang protection, guarded launcher surface readiness to keep both displays covered cleanly through game startup, preserved non-UTF-8 paths and Wii document identities, and fixed rewind guards for cores without save states.
+#### RomM sync
+
+- **RomM 5.5.2 save channels** · RomM 5.5+ servers sync through native save channels and atomic snapshots (`POST /api/snapshots`).
+- **No duplicate channels** · Fixed channel IDs prevent duplicate `default` channels and keep snapshots in order.
+- **Safe conflicts** · Hardcore protection and calm handling of HTTP 409 conflicts.
+- **Older RomM** · RomM 5.4 and older still sync both `default` and `autosave`, so browser-player saves come through.
+- **Transfer bars** · RomM and Java transfer bars draw above Search, Series, Game Card and the recent-games switcher, and **B** cancels at once without losing focus.
+
+#### Covers, cartridges & desk
+
+- **Cover fitting** · Cartridge stickers and disc labels keep their aspect ratio inside rounded corners, disc hubs and title rings, so logos are never clipped.
+- **Straight cartridges** · Game Boy, Game Boy Color and Game Boy Advance carts slide straight into their slots.
+- **Dual-screen desk** · Firefly moon lamp and consoles are scaled right, wide 16:9 stages (Retroid Pocket Duo) are centered, and blind full-screen lower taps are gone.
+- **Bright previews** · Live Look previews stay bright while menus dim.
+
+#### Sleep, sound & displays
+
+- **Sleep and wake audio** · Bounded ALSA recovery after suspend, reopened streams start without underruns, and UI sound closes before sleep.
+- **Frame pacing after wake** · Every wake path resets game pacing, so there are no catch-up bursts.
+- **Brick display off** · GPU animations and idle loops pause while the Brick screen is blank, and the save reader waits instead of polling every 150 ms.
+- **HDMI without EDID** · Standard 720p or 1080p modes when a TV or adapter sends no EDID, so 16:9 TVs no longer stretch a 4:3 picture.
+- **Panel after HDMI** · The handheld screen comes back reliably when HDMI is unplugged.
+- **Slow Bluetooth adapters** · Chips like the RTL8821CS on H700 show **Starting Bluetooth…** or **Waiting for Bluetooth adapter…** and recover on their own.
+
+#### TrimUI Brick & game check
+
+- **Brick SSH handover** · Stock `dropbear` or `sshd` stops cleanly before the hardened dropbear starts.
+- **Brick boot & updates** · Faster board detection at boot, and all 40 system cover mounts unmount during updates and rollbacks.
+- **Disc tracks** · Multi-track `.bin`, `.img` and `.sub` files listed in `.cue`, `.ccd`, `.gdi` or `.m3u` sheets are no longer flagged as misfiled on CD systems.
+- **PICO-8 carts** · `.p8.png` carts are recognized.
+
+#### Android dual-screen & Vulkan
+
+- **Vulkan frames** · Steady frame sync with fence hang protection.
+- **Both screens covered** · The launcher waits for its surface, so both displays stay covered while a game starts.
+- **Paths & rewind** · Non-UTF-8 paths and Wii document identities are kept, and rewind is guarded on cores without save states.
+
+**Thank you** to kubrick89 for hours of testing, ideas and bug reports, and to everyone who tested 0.11.0.
 
 ## [0.10.0] - 2026-12-11
 
