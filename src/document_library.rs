@@ -180,47 +180,7 @@ pub fn system(id: &str) -> Option<(&'static str, &'static str, &'static str, u32
     known(&normalized).or_else(|| crate::layouts::system_ids(&normalized).into_iter().find_map(known))
 }
 fn known(id: &str) -> Option<(&'static str, &'static str, &'static str, u32)> {
-    Some(match id {
-        "gb" | "gameboy" => ("gb", "Game Boy", "retroarch:gambatte", 0x80a878),
-        "gbc" | "gameboycolor" => ("gbc", "Game Boy Color", "retroarch:gambatte", 0x80a878),
-        "gba" | "gameboyadvance" => ("gba", "Game Boy Advance", "retroarch:mgba", 0xa49bc7),
-        "nes" | "famicom" => ("nes", "Nintendo Entertainment System", "retroarch:nestopia", 0xc97468),
-        "fds" => ("fds", "Famicom Disk System", "retroarch:nestopia", 0xc97468),
-        "sfc" | "smc" | "snes" | "snesna" => ("snes", "Super Nintendo", "retroarch:bsnes", 0xb8a6cc),
-        "sms" | "mastersystem" => ("mastersystem", "Master System", "retroarch:gearsystem", 0x7ca9c1),
-        "gg" | "gamegear" => ("gamegear", "Game Gear", "retroarch:gearsystem", 0x7ca9c1),
-        "md" | "gen" | "genesis" | "megadrive" => ("megadrive", "Mega Drive", "retroarch:clownmdemu", 0x6999bf),
-        "sega32x" | "32x" => ("sega32x", "Sega 32X", "retroarch:picodrive", 0x6999bf),
-        "z64" | "n64" | "v64" => ("n64", "Nintendo 64", "retroarch:mupen64plus_next", 0xa49bc7),
-        "nds" => ("nds", "Nintendo DS", "nds", 0xa49bc7),
-        "ps2" => ("ps2", "PlayStation 2", "ps2", 0x6999bf),
-        "psp" | "cso" | "pbp" => ("psp", "PlayStation Portable", "psp", 0x6999bf),
-        "psx" | "ps1" => ("psx", "PlayStation", "psx", 0x6999bf),
-        "wii" | "wbfs" | "wad" => ("wii", "Wii", "dolphin", 0xa49bc7),
-        "rvz" | "gcm" | "gcz" | "ciso" | "gc" | "gamecube" => ("gamecube", "GameCube", "dolphin", 0xa49bc7),
-        "3ds" | "n3ds" | "cci" | "cxi" | "3dsx" => ("3ds", "Nintendo 3DS", "3ds", 0xa49bc7),
-        // No file type of its own: an Xbox disc is an `.iso` (or `.xiso.iso`) in a folder named for it.
-        "xbox" => ("xbox", "Xbox", "xbox", 0x80a878),
-        // Cemu's Android build (info.cemu.cemu), started as ES-DE does with the game as the intent's data (Discord #testers
-        // 05.12.2026). The one-file formats only: a .rpx game is a folder a single file's address can't carry.
-        "wua" | "wud" | "wux" | "wuhb" | "wiiu" => ("wiiu", "Wii U", "wiiu", 0x7ca9c1),
-        "vita" | "psvita" => ("psvita", "PlayStation Vita", "vita", 0x6999bf),
-        "saturn" => ("saturn", "Sega Saturn", "retroarch:yabause", 0x6999bf),
-        "dreamcast" | "cdi" => ("dreamcast", "Dreamcast", "retroarch:flycast", 0xb8a6cc),
-        "segacd" | "megacd" => ("segacd", "Mega CD", "retroarch:clownmdemu", 0x6999bf),
-        "pcengine" | "pce" => ("pcengine", "PC Engine", "retroarch:mednafen_pce_fast", 0xc97468),
-        "pcenginecd" | "pcecd" | "tg16cd" | "tg-cd" => ("pcenginecd", "PC Engine CD", "retroarch:mednafen_pce_fast", 0xc97468),
-        "ws" | "wsc" | "wswan" | "wonderswan" => ("wonderswan", "WonderSwan", "retroarch:mednafen_wswan", 0xa49bc7),
-        "wonderswancolor" | "wswanc" => ("wonderswancolor", "WonderSwan Color", "retroarch:mednafen_wswan", 0xa49bc7),
-        "ngp" | "neogeopocket" => ("ngp", "Neo Geo Pocket", "retroarch:mednafen_ngp", 0x80a878),
-        "ngc" | "ngpc" | "neogeopocketcolor" => ("ngpc", "Neo Geo Pocket Color", "retroarch:mednafen_ngp", 0x80a878),
-        "lnx" | "lynx" | "atarilynx" => ("atarilynx", "Atari Lynx", "retroarch:handy", 0xc97468),
-        "a26" | "atari2600" => ("atari2600", "Atari 2600", "retroarch:stella", 0xc97468),
-        "neogeo" | "arcade" | "fbneo" => ("neogeo", "Neo Geo / Arcade", "retroarch:mame", 0x80a878),
-        "p8" | "pico-8" | "pico8" => ("pico-8", "PICO-8", "retroarch:fake08", 0xc97468),
-        "dosz" | "pc" | "dos" => ("pc", "DOS", "retroarch:dosbox_pure", 0x7ca9c1),
-        _ => return None,
-    })
+    crate::systems::catalog(id)
 }
 /// What a player calls the system with folder or id `id`: "Super Nintendo" for "snes". An id this list doesn't know is its
 /// own name, as before. A raw folder name must never reach the screen where a system is named (it once read
@@ -228,48 +188,12 @@ fn known(id: &str) -> Option<(&'static str, &'static str, &'static str, u32)> {
 pub fn system_name(id: &str) -> String {
     system(id).map_or_else(|| id.to_string(), |s| s.1.to_string())
 }
-/// The canonical id of every system above.
-pub const SYSTEM_IDS: [&str; 35] = [
-    "gb", "gbc", "gba", "nes", "fds", "snes", "mastersystem", "gamegear", "megadrive", "sega32x", "n64", "nds", "ps2", "psp", "psx", "gamecube", "wii", "3ds", "psvita", "saturn", "dreamcast", "segacd", "pcengine", "pcenginecd", "wonderswan",
-    "wonderswancolor", "ngp", "ngpc", "atarilynx", "atari2600", "neogeo", "xbox", "wiiu", "pico-8", "pc",
-];
+/// The canonical id of every system in the catalog (assets/data/systems.toml), in the file's order.
+pub const SYSTEM_IDS: [&str; 35] = crate::systems::CATALOG_IDS;
 /// The file types a system's players open, as far as the shelf lists them (`shelf_type`): its bundled core's or its
 /// emulator app's. Used by the Game check: another type in its folder won't start.
 pub fn takes(id: &str) -> &'static [&'static str] {
-    match id {
-        "gb" | "gbc" => &["gb", "gbc", "zip", "7z"],
-        "gba" => &["gba", "gb", "gbc", "zip", "7z"],
-        "nes" => &["nes", "zip", "7z"],
-        "fds" => &["fds", "zip", "7z"],
-        "snes" => &["sfc", "smc", "zip", "7z"],
-        "mastersystem" | "gamegear" => &["sms", "gg", "bin", "zip", "7z"],
-        "megadrive" => &["md", "gen", "bin", "zip", "7z"],
-        "sega32x" => &["32x", "bin", "md", "zip", "7z"],
-        "n64" => &["z64", "n64", "v64", "zip", "7z"],
-        "nds" => &["nds", "zip"],
-        "ps2" => &["iso", "chd", "cso", "bin", "m3u"],
-        "psp" => &["iso", "cso", "pbp", "chd"],
-        "psx" => &["cue", "chd", "pbp", "iso", "bin", "m3u"],
-        "gamecube" => &["rvz", "gcm", "iso", "gcz", "ciso", "wbfs", "m3u"],
-        "wii" => &["rvz", "gcm", "iso", "gcz", "ciso", "wbfs", "wad"],
-        "3ds" => &["3ds", "cci", "cxi", "3dsx"],
-        "xbox" => &["iso"],
-        "wiiu" => &["wua", "wud", "wux", "wuhb"],
-        "psvita" => &["vpk"],
-        "saturn" => &["cue", "chd", "iso", "m3u"],
-        "dreamcast" => &["gdi", "cue", "chd", "cdi", "m3u"],
-        "segacd" => &["cue", "chd", "iso", "bin", "m3u"],
-        "pcengine" => &["pce", "cue", "chd", "m3u", "zip", "7z"],
-        "pcenginecd" => &["cue", "chd", "ccd", "m3u"],
-        "wonderswan" | "wonderswancolor" => &["ws", "wsc", "zip", "7z"],
-        "ngp" | "ngpc" => &["ngp", "ngc", "ngpc", "zip", "7z"],
-        "atarilynx" => &["lnx", "zip", "7z"],
-        "atari2600" => &["a26", "bin", "zip", "7z"],
-        "neogeo" => &["zip"],
-        "pico-8" => &["p8"],
-        "pc" => &["zip", "dosz"],
-        _ => &[],
-    }
+    crate::systems::takes(id)
 }
 /// A file type the shelf lists at all.
 pub fn shelf_type(ext: &str) -> bool {

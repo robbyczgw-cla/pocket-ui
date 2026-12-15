@@ -219,6 +219,21 @@ public final class ExtrasKeysTest {
             check(FileAccess.shownName(pkg, "").equals("WatermelonDS"), pkg + ": empty label becomes WatermelonDS");
             check(EmulatorKeys.watched(pkg), pkg + ": watched by pause menu");
         }
+        String[][] n64Apps = {
+            {"io.github.gopher64.gopher64", "Gopher64"},
+            {"com.joeysretro.joey64", "Joey64"},
+            {"org.mupen64plusae.v3.fzurita.pro", "M64Plus FZ Pro"},
+            {"org.mupen64plusae.v3.fzurita", "M64Plus FZ"},
+            {"org.mupen64plusae.v3.alpha", "M64Plus FZ"},
+        };
+        for (String[] entry : n64Apps) {
+            String pkg = entry[0], label = entry[1];
+            check(FileAccess.shownName(pkg, pkg).equals(label), pkg + ": raw package becomes " + label);
+            check(FileAccess.shownName(pkg, "").equals(label), pkg + ": empty label becomes " + label);
+            check(FileAccess.shownName(pkg, label).equals(label), pkg + ": explicit label stays");
+            check(!FileAccess.wantsPath(pkg, "/storage/emulated/0/ROMs/n64/Super Mario 64.z64"), pkg + ": uses content URI");
+            check(EmulatorKeys.watched(pkg), pkg + ": watched by pause menu");
+        }
         check(FileAccess.readsPathsSurely(33, false, FileAccess.ALLOWED, false), "All files access: surely");
         check(FileAccess.readsPathsSurely(33, false, FileAccess.DEFAULT, true), "All files access by permission: surely");
         check(!FileAccess.readsPathsSurely(29, true, -1, false), "Android 10 legacy storage is a guess: not surely");
@@ -537,10 +552,12 @@ public final class ExtrasKeysTest {
             check(EmulatorKeys.stateDirs(n[0], "/storage/emulated/0").length > 0, n[0] + " has state folders");
             for (String d : EmulatorKeys.stateDirs(n[0], "/storage/emulated/0")) check(d.startsWith("/storage/emulated/0/"), d);
         }
-        // hakuX, Cemu and WatermelonDS (user-chosen SAF state folder): no fixed state directory, so never falsely "Saved".
+        // hakuX, Cemu, WatermelonDS and N64 apps (app-private or user-chosen SAF state folder): no fixed state directory, so never falsely "Saved".
         java.util.List<String> unknown = java.util.Arrays.asList(
             "com.rfandango.haku_x", "info.cemu.cemu", "info.cemu.Cemu",
-            "me.magnum.melondualds", "me.magnum.melondualds.nightly", "me.magnum.melondualds.playstore");
+            "me.magnum.melondualds", "me.magnum.melondualds.nightly", "me.magnum.melondualds.playstore",
+            "io.github.gopher64.gopher64", "com.joeysretro.joey64",
+            "org.mupen64plusae.v3.fzurita.pro", "org.mupen64plusae.v3.fzurita", "org.mupen64plusae.v3.alpha");
         for (String app : unknown) {
             check(EmulatorKeys.statePattern(app).equals("-") && EmulatorKeys.stateDirs(app, "/s").length == 0, app + ": folders unknown, so never \"Saved\"");
         }

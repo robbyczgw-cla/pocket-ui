@@ -110,6 +110,7 @@ impl App {
         c.clear(side);
         c.copy_design(x0, 0, cw as usize, &buf, None);
         self.hits.shift_x(first_hit, x0);
+        self.starter.shift_home_areas(x0);
         pocket_ui::text::boxes::moved(&buf, cw, c, x0);
         self.column_buf = buf;
     }

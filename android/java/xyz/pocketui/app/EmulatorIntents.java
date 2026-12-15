@@ -55,6 +55,17 @@ final class EmulatorIntents {
                 {"me.magnum.melondualds", "me.magnum.melonds.ui.emulator.EmulatorActivity", "me.magnum.melondualds.LAUNCH_ROM", null},
                 {"me.magnum.melondualds.nightly", "me.magnum.melonds.ui.emulator.EmulatorActivity", "me.magnum.melondualds.nightly.LAUNCH_ROM", null},
                 {"me.magnum.melondualds.playstore", "me.magnum.melonds.ui.emulator.EmulatorActivity", "me.magnum.melondualds.playstore.LAUNCH_ROM", null}};
+            // Nintendo 64: Gopher64 (SlintActivity), Joey64 (MainActivity) and M64Plus FZ / Pro / Mupen64Plus AE (SplashActivity) take
+            // ACTION_VIEW with a content URI as data and read URI permission; RetroArch keeps mupen64plus_next for existing choices.
+            case "n64": return new String[][]{
+                {"io.github.gopher64.gopher64", "io.github.gopher64.gopher64.SlintActivity", VIEW, null},
+                {"com.joeysretro.joey64", "com.joeysretro.joey64.MainActivity", VIEW, null},
+                {"org.mupen64plusae.v3.fzurita.pro", "paulscode.android.mupen64plusae.SplashActivity", VIEW, null},
+                {"org.mupen64plusae.v3.fzurita", "paulscode.android.mupen64plusae.SplashActivity", VIEW, null},
+                {"org.mupen64plusae.v3.alpha", "paulscode.android.mupen64plusae.SplashActivity", VIEW, null},
+                {"com.retroarch.aarch64", RA_ACTIVITY, MAIN, "ROM"},
+                {"com.retroarch", RA_ACTIVITY, MAIN, "ROM"},
+                {"com.retroarch.ra32", RA_ACTIVITY, MAIN, "ROM"}};
             default: return new String[0][];
         }
     }
@@ -101,37 +112,54 @@ final class EmulatorIntents {
     private static void cleanTaskFor(String profile, Intent intent) {
         if (profile.equals("3ds")) intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
     }
-    static Intent create(Context context, Uri document, String relative, String profile, String preferred) throws Exception {
-        if (!"content".equals(document.getScheme()) || !DocumentsContract.isDocumentUri(context, document))
-            throw new IOException("A SAF document is required");
-        Intent intent = new Intent(Intent.ACTION_MAIN);
-        String pkg;
-        Uri grant = document;
+    /** RetroArch (64-bit, universal or 32-bit). */
+    static boolean isRetroArch(String pkg) {
+        return pkg != null && (pkg.equals("com.retroarch") || pkg.startsWith("com.retroarch."));
+    }
+    /** The RetroArch libretro core for `profile` (`retroarch:<core>`, or `"n64"` -> `mupen64plus_next`). */
+    private static String retroArchCore(String profile) throws IOException {
         if (profile.startsWith("retroarch:")) {
             String[] parts = profile.split(":", -1);
             if (parts.length != 2 || !parts[1].matches("[a-z0-9_]+")) throw new IOException("Invalid RetroArch core");
-            pkg = installed(context, prefer(apps(profile), preferred), intent);
+            return parts[1];
+        }
+        if (profile.equals("n64")) return "mupen64plus_next";
+        throw new IOException("No RetroArch core for " + profile);
+    }
+    private static void populateRetroArch(Context context, Intent intent, String pkg, String core, String rom) throws Exception {
+        intent.putExtra("ROM", rom);
+        android.content.pm.ApplicationInfo app = context.getPackageManager().getApplicationInfo(pkg, 0);
+        String external = android.os.Environment.getExternalStorageDirectory().getAbsolutePath() + "/Android/data/" + pkg + "/files";
+        intent.putExtra("LIBRETRO", app.dataDir + "/cores/" + core + "_libretro_android.so");
+        // The same defaults RetroArch's own MainMenuActivity supplies. Never override SRAM/state directories.
+        intent.putExtra("CONFIGFILE", external + "/retroarch.cfg");
+        intent.putExtra("DATADIR", app.dataDir);
+        intent.putExtra("APK", app.sourceDir);
+        intent.putExtra("SDCARD", android.os.Environment.getExternalStorageDirectory().getAbsolutePath());
+        intent.putExtra("EXTERNAL", external);
+        intent.putExtra("IME", android.provider.Settings.Secure.getString(context.getContentResolver(), android.provider.Settings.Secure.DEFAULT_INPUT_METHOD));
+    }
+    static Intent create(Context context, Uri document, String relative, String profile, String preferred) throws Exception {
+        if (!"content".equals(document.getScheme()) || !DocumentsContract.isDocumentUri(context, document))
+            throw new IOException("A SAF document is required");
+        if (profile.startsWith("retroarch:")) retroArchCore(profile);
+        Intent intent = new Intent(Intent.ACTION_MAIN);
+        String pkg;
+        Uri grant = document;
+        String[] app = chosen(context, prefer(apps(profile), preferred), intent);
+        if (app == null) throw new IOException("No emulator profile for " + profile);
+        pkg = app[0];
+        if (isRetroArch(pkg)) {
+            String core = retroArchCore(profile);
             // RetroArch 1.22.2's VFS uses saf://<escaped tree>/<relative path>, not a content:// ROM path.
             grant = DocumentsContract.buildTreeDocumentUri(document.getAuthority(), DocumentsContract.getTreeDocumentId(document));
             if (relative.startsWith("/") || relative.contains("\\") || java.util.Arrays.asList(relative.split("/")).contains(".."))
                 throw new IOException("Invalid relative ROM name");
             String saf = "saf://" + grant.toString().replace("%", "%25").replace("/", "%2F") + "/" + relative;
-            intent.putExtra("ROM", saf);
-            android.content.pm.ApplicationInfo app = context.getPackageManager().getApplicationInfo(pkg, 0);
-            String external = android.os.Environment.getExternalStorageDirectory().getAbsolutePath() + "/Android/data/" + pkg + "/files";
-            intent.putExtra("LIBRETRO", app.dataDir + "/cores/" + parts[1] + "_libretro_android.so");
-            // The same defaults RetroArch's own MainMenuActivity supplies. Never override SRAM/state directories.
-            intent.putExtra("CONFIGFILE", external + "/retroarch.cfg");
-            intent.putExtra("DATADIR", app.dataDir);
-            intent.putExtra("APK", app.sourceDir);
-            intent.putExtra("SDCARD", android.os.Environment.getExternalStorageDirectory().getAbsolutePath());
-            intent.putExtra("EXTERNAL", external);
-            intent.putExtra("IME", android.provider.Settings.Secure.getString(context.getContentResolver(), android.provider.Settings.Secure.DEFAULT_INPUT_METHOD));
-            android.util.Log.i("PocketMvp", "RetroArch ROM=" + saf);
+            populateRetroArch(context, intent, pkg, core, saf);
+            // Folder and game names stay out of the log (it goes into problem reports): only that a saf:// path was given.
+            android.util.Log.i("PocketMvp", "RetroArch ROM=saf://[path]");
         } else {
-            String[] app = chosen(context, prefer(apps(profile), preferred), intent);
-            if (app == null) throw new IOException("No emulator profile for " + profile);
-            pkg = app[0];
             intent.setAction(app[2]);
             if (app[3] == null) intent.setDataAndType(document, "application/octet-stream");
             else intent.putExtra(app[3], document.toString());
@@ -152,27 +180,16 @@ final class EmulatorIntents {
      * the intent. Same apps, extras and task rules as `create`, which starts a SAF document.
      */
     static Intent createForPath(Context context, java.io.File file, String profile, String preferred) throws Exception {
+        if (profile.startsWith("retroarch:")) retroArchCore(profile);
         Intent intent = new Intent(Intent.ACTION_MAIN);
         Uri uri = RomProvider.uriOf(context, file);
         String pkg;
-        if (profile.startsWith("retroarch:")) {
-            String[] parts = profile.split(":", -1);
-            if (parts.length != 2 || !parts[1].matches("[a-z0-9_]+")) throw new IOException("Invalid RetroArch core");
-            pkg = installed(context, prefer(apps(profile), preferred), intent);
-            intent.putExtra("ROM", file.getAbsolutePath());
-            android.content.pm.ApplicationInfo app = context.getPackageManager().getApplicationInfo(pkg, 0);
-            String external = android.os.Environment.getExternalStorageDirectory().getAbsolutePath() + "/Android/data/" + pkg + "/files";
-            intent.putExtra("LIBRETRO", app.dataDir + "/cores/" + parts[1] + "_libretro_android.so");
-            intent.putExtra("CONFIGFILE", external + "/retroarch.cfg");
-            intent.putExtra("DATADIR", app.dataDir);
-            intent.putExtra("APK", app.sourceDir);
-            intent.putExtra("SDCARD", android.os.Environment.getExternalStorageDirectory().getAbsolutePath());
-            intent.putExtra("EXTERNAL", external);
-            intent.putExtra("IME", android.provider.Settings.Secure.getString(context.getContentResolver(), android.provider.Settings.Secure.DEFAULT_INPUT_METHOD));
+        String[] app = chosen(context, prefer(apps(profile), preferred), intent);
+        if (app == null) throw new IOException("No emulator profile for " + profile);
+        pkg = app[0];
+        if (isRetroArch(pkg)) {
+            populateRetroArch(context, intent, pkg, retroArchCore(profile), file.getAbsolutePath());
         } else {
-            String[] app = chosen(context, prefer(apps(profile), preferred), intent);
-            if (app == null) throw new IOException("No emulator profile for " + profile);
-            pkg = app[0];
             intent.setAction(app[2]);
             if (app[3] == null) intent.setDataAndType(uri, "application/octet-stream");
             else {
@@ -247,9 +264,6 @@ final class EmulatorIntents {
             android.util.Log.w("PocketMvp", "readsSharedFiles " + pkg + ": " + e);
             return null;
         }
-    }
-    private static String installed(Context context, String[][] candidates, Intent intent) throws IOException {
-        return chosen(context, candidates, intent)[0];
     }
     /** The first candidate on the phone, its component set on `intent`. Null: the profile has none. */
     private static String[] chosen(Context context, String[][] candidates, Intent intent) throws IOException {

@@ -291,12 +291,21 @@ for s in $COVER_SYSTEMS; do mkdir -p "$CARD/Roms/$s"; done
 # Engine data is checked once per release; unchanged files are read, never recopied. The helper uses idle I/O, a
 # 2 MiB/s write budget, chunk fsyncs and atomic replacement. It invalidates the marker before changing any file,
 # so a failed update's rollback also repairs partially seeded new data from the old app's bundled files.
+# A single card hiccup (a slow or briefly busy card) gets one more try after a second; only a second failure stops the start.
+seed_data() { # attempt number -> 0 when the data is in place; every failure names its step and exit code in the log
+  mkdir -p "$CARD/Roms/bios" >>"$LOG" 2>&1
+  seed_rc=$?
+  if [ $seed_rc -ne 0 ]; then say "BIOS-folder data, try $1: making Roms/bios failed (exit $seed_rc)"; return 1; fi
+  LD_LIBRARY_PATH="$P/lib:$FW/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" nice -n 19 "$P/bin/pocket-ui" --brick-seed-data "$P/bios-data" "$CARD/Roms/bios" "$(cat "$P/RELEASE" 2>/dev/null)" >>"$LOG" 2>&1
+  seed_rc=$?
+  if [ $seed_rc -ne 0 ]; then say "BIOS-folder data, try $1: the seed helper failed (exit $seed_rc)"; return 1; fi
+  return 0
+}
 if [ -d "$P/bios-data" ] && [ "$(cat "$CARD/Roms/bios/.pocket-ui-data" 2>/dev/null)" != "$(cat "$P/RELEASE" 2>/dev/null)" ]; then
-  if mkdir -p "$CARD/Roms/bios" &&
-    LD_LIBRARY_PATH="$P/lib:$FW/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" nice -n 19 "$P/bin/pocket-ui" --brick-seed-data "$P/bios-data" "$CARD/Roms/bios" "$(cat "$P/RELEASE")" >>"$LOG" 2>&1; then
+  if seed_data 1 || { say "BIOS-folder data: trying once more in 1 s"; sleep 1; seed_data 2; }; then
     say "BIOS-folder data of $(cat "$P/RELEASE" 2>/dev/null) checked in Roms/bios"
   else
-    say "BIOS-folder data could not be prepared"
+    say "BIOS-folder data could not be prepared after 2 tries"
     stop_starting
     give_up missing
   fi

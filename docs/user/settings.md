@@ -21,7 +21,7 @@ Rows ending with **›** open a subpage (**A Open**); rows without **›** switc
 |---|---|
 | **Connections** | Wi-Fi, Bluetooth, Web companion, Remote access (SSH), Tailscale, Syncthing, PC streaming. See [Connections](settings-system.md#connections) |
 | **Look** | Layout, Appearance, Style, Theme, Text size, Motion, Game start animation, Cozy extras, Seasons. See [Look](#look) |
-| **Screen & sound** | Brightness, Volume, Night light, Lower screen (two-screen handhelds), Menu sounds, Case sounds, Mono audio. See [Screen & sound](settings-sound.md#screen--sound) |
+| **Screen & sound** | Brightness, Volume, Night light, Lower screen (two-screen handhelds), While playing (two-screen Android handhelds), Menu sounds, Case sounds, Mono audio, Clock. See [Screen & sound](settings-sound.md#screen--sound) |
 | **Controls** | Buttons, Controller setup, Test buttons, Haptics, Game rumble, LEDs. See [Controls](settings-sound.md#controls) |
 | **Playing** | Emulators, On start, Continue where I quit, Remind me where I was, Screen frames, Photos of big moments, RetroAchievements. See [Playing](settings-playing.md#playing) |
 | **Games** | Shelf space, RomM, Add games, Box art & downloads, Game check, Import saves, Systems on the shelf, Hidden games (Android only), Curator, Screenshots, Ports & apps (Android only). See [Games](settings-playing.md#games) |
@@ -59,7 +59,7 @@ press **L2** during first start.
 | **Layout** | Pick Shelf, Easy, Split or Cabinet with a live preview of your own games, and the **Order** of your shelves: **By console** (default) or **By series**. See [Choose a look](#choose-a-look) and [Shelves by series](playing.md#shelves-by-series) |
 | **Appearance** | **Dark** (default), **Light** or **Automatic** (follows time of day). Switch with A or Left/Right. See [Appearance](#appearance) |
 | **Style** | Crisp Barlow font, or **Retro** (pixel fonts, frames, icons, pixel selection bars and blip sounds; **Retro Pixelify** uses rounder pixel letters). Keeping your Theme intact when switching. See [Theme and style](theme.md#style) |
-| **Theme** | Colours across every screen in both Barlow and Retro: Cocoa (default), Pea, OLED Black, Indigo Cube, Grey Brick, Green X, Blue Station, plus four full rooms (80s, 90s, 2000s and Firefly). See [Theme and style](theme.md) |
+| **Theme** | Colours across every screen in both Barlow and Retro: Cocoa (default), Pea, OLED Black, Indigo Cube, Grey Brick, Green X, Blue Station, Rose, Berry, Lagoon, Honey, plus four full rooms (80s, 90s, 2000s and Firefly). See [Theme and style](theme.md) |
 | **Text size** | **Normal** (default) or **Large** for easier reading. See [Text size](#text-size) |
 | **Motion** | **Full** (default), **Reduced** or **Off** to dial back or disable UI movement. See [Motion](#motion) |
 | **Game start animation** | **Cozy**: watch cartridges and discs slide into your console (and back out on Quit) with gentler transitions. **Quick**: launch straight in with minimal animation. Defaults to Cozy in Shelf and Cabinet, Quick elsewhere. See [Game start animation](#game-start-animation) |
@@ -97,7 +97,7 @@ Settings → Look → **Style** switches between Barlow, Retro and Retro Pixelif
 ### Theme
 
 Settings → Look → **Theme** changes the colours of every page live, or the whole room with 80s, 90s, 2000s and Firefly,
-with the exact same eleven choices in both Barlow and Retro. See [Theme and style](theme.md#theme).
+with the exact same fifteen choices in both Barlow and Retro. See [Theme and style](theme.md#theme).
 
 ### Text size
 
@@ -178,6 +178,7 @@ toggles (**Case sounds**) live under [Screen & sound](settings-sound.md#screen--
 | **Light by time of day** | Shifts room lighting subtly with your clock: cool morning light, warm evening lamp glow, dim late-night tone while keeping covers and text true (Shelf and Cabinet) | On |
 | **Evening TV glow** | After dark, dims the room slightly while the cabinet TV casts a warm glow onto nearby boards and cases (Cabinet only) | On |
 | **Decorations** | Living shelf mementos: a plant that grows with play hours, a trophy for your first completed game, a framed "100 %" for your first 100% sticker, and a mini figurine for every console you play 10+ hours (where space allows; Shelf and Cabinet) | On |
+| **Shelf props** | Your own little figures and collectibles on the shelves. Put PNG pictures with a clear background into `pocket-ui/shelf-props` inside your games folder (`roms/pocket-ui/shelf-props` on Linux handhelds, `/storage/pocket-ui/shelf-props` over SSH, `ports/pocket-ui/storage/pocket-ui/shelf-props` or `ports/pocket-ui/storage/roms/pocket-ui/shelf-props` inside the port folder on dArkOS, or `ROMs/pocket-ui/shelf-props` in any direct-storage games folder on Android; SAF-only placeholder folders are not read directly). Legacy `shelf-props` folders beside `bios` and in pocket-ui's own data folder continue to work as silent fallbacks. Up to two stand on each shelf after the cases, a different pair on each. pocket-ui reads up to 8 pictures, each at most 1 MB and 256 x 256 pixels; others are skipped. Pixel art stays crisp: each prop is drawn at whole steps, about a figurine's height. pocket-ui reads the folder when it starts and when you switch this on. Shelf and Cabinet | On |
 | **Trophies** | Displays your RetroAchievements as cups: bronze for a game's first achievement, silver for half the set, and gold for completing all of them. In Cabinet, a **Trophies** shelf (below Continue and Favourites) gathers every cup by console; press A to play its game or X to open its card. In Shelf, a console's cups stand beside its bookend instead of the default trophy and framed "100 %". Uses your cached achievement data, so it works offline ([Achievements](achievements.md#trophies-on-the-shelf)). Shelf and Cabinet | Off |
 | **Progress from saves** | Reads your in-game saves to show real milestones on the box back, beside Continue and on Where was I? ([details](library.md#where-you-are-in-the-game)). Off hides progress and stops reading saves | On |
 | **Game connections** | Turns developer, publisher, series and genre on game cards and box backs into clickable links to matching games in your library ([Connections](library.md#connections)). Off displays them as plain text | On |

@@ -8,3 +8,5 @@ description = "pocket-ui's browser demo: softbuffer 0.4's Surface over a frame t
 
 [dependencies]
 raw-window-handle = "0.6"
+# The window a surface paints for: the upper canvas or the lower one (two screens).
+winit = { path = "../winit" }

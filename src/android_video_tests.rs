@@ -1086,8 +1086,10 @@ fn android_720x720_pause_menu_text_legibility_and_dark_dimming() {
                     lit_rows >= 8 && solid + partial >= 500,
                     "{screen_name} {text_size:?} {style_tag}: footer strokes missing/broken (rows={lit_rows}, solid={solid}, partial={partial})"
                 );
-                if style == FontStyle::Retro && letters == RetroLetters::Departure {
-                    // Departure Mono is crisp 1-bit pixel art on EVERY screen in BOTH Normal AND Large!
+                // Departure Mono is crisp 1-bit pixel art on every screen in Normal and Large, but for its one half step
+                // on 2:1 panels in Normal (one and a half screen pixels per font pixel, `text::on_screen_grid`), which is
+                // averaged per screen pixel as Pixelify's in-between sizes are.
+                if style == FontStyle::Retro && letters == RetroLetters::Departure && !(is_2x && text_size == type_scale::TextSize::Normal) {
                     assert_eq!(
                         partial, 0,
                         "{screen_name} {text_size:?}: Departure Mono must have zero blurred pixels (got {partial}, solid {solid})"
@@ -1179,6 +1181,7 @@ fn android_linux_parity_ledger_accounts_for_every_hidden_item_and_excluded_value
         ("import_saves", "Linux SD-card separate saves folder importer (Android uses Save backup ZIP)"),
         ("tv_plays_game", "Cabinet TV live demo runs a second Linux pocket-core process; Android player is a separate Activity"),
         ("game_table", "In-game Manual & notes reader is Linux pocket-core only"),
+        ("clock_format", "The status corner follows Android's own 12/24-hour setting (phone_corner)"),
     ];
     let hides_actual: BTreeSet<&str> = device::ANDROID_HIDES.iter().copied().collect();
     let hides_ledger: BTreeSet<&str> = HIDDEN_LEDGER.iter().map(|(k, _)| *k).collect();
@@ -1736,9 +1739,9 @@ fn cold_launch_case_covers_only_the_initial_blank_game_pictures() {
         let mut text = crate::text::Text::builtin();
         let mut pixels = Vec::new();
         for panel in [(720,720), (640,480), (960,720), (1024,768), (1280,720), (1920,1080), (2560,1600)] {
-            assert!(start.paint(&mut pixels, &mut text, panel, system, "Intro"));
-            assert!(pixels.iter().filter(|&&p| p & 0xffffff != 0).count() > pixels.len() / 50, "{system} {panel:?}");
-            assert!(!start.paint(&mut pixels, &mut text, panel, system, "Intro"), "reuse until resize");
+            assert!(start.paint(&mut pixels, &mut text, panel, "Intro"));
+            assert!(pixels.iter().any(|&p| p & 0xffffff != 0), "{system} {panel:?}: the start view shows its title");
+            assert!(!start.paint(&mut pixels, &mut text, panel, "Intro"), "reuse until resize");
         }
         frame.data[3 * pitch + 7 * bytes] = 1;
         assert!(!start.waiting(now + Duration::from_secs(13), Some(&frame), false), "first lit pixel");
@@ -1748,5 +1751,87 @@ fn cold_launch_case_covers_only_the_initial_blank_game_pictures() {
         let mut stalled = video::Opening::default();
         assert!(stalled.waiting(now, None, false));
         assert!(!stalled.waiting(now + Duration::from_secs(21), None, false), "a missing picture cannot hold the cover forever");
+    }
+}
+
+/// A cold start shows the game's own cover large and centred on black, its title and "Starting…" under it; a game
+/// without a cover shows its title alone. Never the plain brown case, on any panel the player runs on.
+#[test]
+fn cold_start_view_shows_the_games_own_cover_or_its_title_on_black() {
+    let dir = crate::testutil::TestDir::new("android-start-cover");
+    // A cover with four coloured quarters, saved where the Handheld view keeps covers for its path of the game.
+    let (cw, ch) = (300u32, 420u32);
+    let quarter = |x: u32, y: u32| match (x * 2 / cw, y * 2 / ch) { (0, 0) => 0xd02020, (1, 0) => 0x2040d0, (0, _) => 0x20b040, _ => 0xe0c020 };
+    let art = Image { w: cw, h: ch, px: (0..cw * ch).map(|i| quarter(i % cw, i / cw)).collect() };
+    let (files, handheld) = (dir.join("files"), dir.join("files/handheld"));
+    let shelf_game = std::path::PathBuf::from("/storage/emulated/0/ROMs/psx/Colin McRae Rally 2.0 (Europe).chd");
+    video::png(&crate::covers::cover_path(&handheld, "psx", &shelf_game), &art).unwrap();
+    let copy = files.join("direct-content/0123456789abcdef/Colin McRae Rally 2.0 (Europe).chd");
+    let cover = video::launch_cover(&[(handheld.clone(), shelf_game.clone()), (files.clone(), copy.clone())], "psx", 1200).expect("the shelf's cover");
+    assert_eq!(cover.px, art.px, "the cover the shelf shows, as it is");
+    assert!(video::launch_cover(&[(files.clone(), copy.clone())], "psx", 1200).is_none(), "no cover: nothing made up");
+
+    let brownish = |p: u32| {
+        let (r, g, b) = ((p >> 16 & 0xff) as i32, (p >> 8 & 0xff) as i32, (p & 0xff) as i32);
+        (r - 0x80).abs() < 48 && (g - 0x50).abs() < 48 && (b - 0x38).abs() < 48 && r - g >= 20 && r - b >= 40
+    };
+    let title = "Colin McRae Rally 2.0";
+    let mut text = crate::text::Text::builtin();
+    for panel in [(720u32, 720u32), (640, 480), (960, 720), (1024, 768), (1280, 720), (1920, 1080), (2560, 1600)] {
+        let (w, h) = (panel.0 as i32, panel.1 as i32);
+        let at = |px: &[u32], x: i32, y: i32| px[(y * w + x) as usize] & 0xffffff;
+        // With the cover: its quarters at their places, large and centred, crisp at the panel's own pixels.
+        let mut start = video::Opening::with_cover(Some(cover.clone()));
+        let mut pixels = Vec::new();
+        let (_, drawn) = crate::text::boxes::capture_drawn(|| assert!(start.paint(&mut pixels, &mut text, panel, title)));
+        let lit = |p: u32| p == 0xd02020 || p == 0x2040d0 || p == 0x20b040 || p == 0xe0c020;
+        let rows: Vec<i32> = (0..h).filter(|&y| (0..w).any(|x| lit(at(&pixels, x, y)))).collect();
+        let cols: Vec<i32> = (0..w).filter(|&x| (0..h).any(|y| lit(at(&pixels, x, y)))).collect();
+        let (top, bottom, left, right) = (rows[0], *rows.last().unwrap(), cols[0], *cols.last().unwrap());
+        let (shown_w, shown_h) = (right - left + 1, bottom - top + 1);
+        assert!(shown_h * 100 >= h * 44 && shown_h * 100 <= h * 58 || shown_w * 100 >= w * 66, "{panel:?}: cover {shown_w}x{shown_h}");
+        assert!(shown_w * 100 <= w * 71, "{panel:?}: cover at most 70 % of the width");
+        assert!(((left + right) - (w - 1)).abs() <= 2, "{panel:?}: centred across ({left}..{right})");
+        assert!((shown_w * ch as i32 - shown_h * cw as i32).abs() <= ch as i32 * 2, "{panel:?}: the cover keeps its shape ({shown_w}x{shown_h})");
+        let (qx, qy) = (left + shown_w / 4, top + shown_h / 4);
+        assert_eq!(at(&pixels, qx, qy), 0xd02020, "{panel:?}: top left quarter");
+        assert_eq!(at(&pixels, right - shown_w / 4, qy), 0x2040d0, "{panel:?}: top right quarter");
+        assert_eq!(at(&pixels, qx, bottom - shown_h / 4), 0x20b040, "{panel:?}: bottom left quarter");
+        assert_eq!(at(&pixels, right - shown_w / 4, bottom - shown_h / 4), 0xe0c020, "{panel:?}: bottom right quarter");
+        assert_eq!((at(&pixels, 0, 0), at(&pixels, w - 1, h - 1)), (0, 0), "{panel:?}: black ground");
+        let around = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| x < left || x > right || y < top || y > bottom);
+        let brown = around.into_iter().find(|&(x, y)| brownish(at(&pixels, x, y)));
+        assert!(brown.is_none(), "{panel:?}: no plain case around the cover {left}..{right} {top}..{bottom}: {brown:?} {:06x}", brown.map_or(0, |(x, y)| at(&pixels, x, y)));
+        let n = crate::scaled_layout::native_divisor_for(crate::scaled_layout::Paint::Native, panel).unwrap_or(1) as i32;
+        let inside = |(x0, y0, x1, y1): (i32, i32, i32, i32)| x0 >= 0 && y0 >= 0 && x1 <= w * n && y1 <= h * n;
+        let title_box = drawn.iter().find(|(_, _, s)| title.starts_with(s.trim_end_matches('\u{2026}').trim()) && !s.is_empty()).unwrap_or_else(|| panic!("{panel:?}: title drawn, {drawn:?}"));
+        let starting = drawn.iter().find(|(_, _, s)| s.starts_with("Starting")).unwrap_or_else(|| panic!("{panel:?}: Starting drawn, {drawn:?}"));
+        for (rect, cut, s) in &drawn {
+            assert!(!cut && inside(*rect), "{panel:?}: {s:?} inside the screen {rect:?}");
+        }
+        assert!(title_box.0 .1 > bottom * n && starting.0 .1 > title_box.0 .3, "{panel:?}: cover, title, Starting from the top");
+        assert!(starting.0 .3 < h * n * 97 / 100, "{panel:?}: room under Starting");
+
+        // Without a cover: the title alone on the black, centred, larger; no case.
+        let mut bare = video::Opening::default();
+        let (_, drawn) = crate::text::boxes::capture_drawn(|| assert!(bare.paint(&mut pixels, &mut text, panel, title)));
+        assert!(!pixels.iter().any(|&p| brownish(p & 0xffffff)), "{panel:?}: no plain case without a cover");
+        assert!(pixels.iter().filter(|&&p| p & 0xffffff != 0).count() > 200, "{panel:?}: the title is to be seen");
+        assert!(drawn.iter().any(|(_, _, s)| s.starts_with("Starting")), "{panel:?}: Starting without a cover");
+        let first = drawn.iter().find(|(_, _, s)| title.starts_with(s.as_str()) && !s.is_empty()).expect("title without a cover");
+        assert!(((first.0 .0 + first.0 .2) - w * n).abs() <= 4 * n, "{panel:?}: title centred {:?}", first.0);
+        for (rect, cut, s) in &drawn {
+            assert!(!cut && inside(*rect), "{panel:?}: {s:?} inside the screen {rect:?}");
+        }
+        // A long name wraps into lines that stay on the screen.
+        let long = "The Legend of the Extremely Long Title: Chapter Two of the Special Collectors Edition";
+        let (_, drawn) = crate::text::boxes::capture_drawn(|| assert!(video::Opening::with_cover(Some(cover.clone())).paint(&mut pixels, &mut text, panel, long)));
+        assert!(drawn.len() >= 2, "{panel:?}: {drawn:?}");
+        for (rect, cut, s) in &drawn {
+            assert!(!cut && inside(*rect), "{panel:?}: {s:?} inside the screen {rect:?}");
+        }
+        // No title at all still says what happens.
+        let (_, drawn) = crate::text::boxes::capture_drawn(|| assert!(video::Opening::default().paint(&mut pixels, &mut text, panel, "")));
+        assert!(drawn.iter().any(|(_, _, s)| s.starts_with("Starting")), "{panel:?}: an empty title still says Starting");
     }
 }

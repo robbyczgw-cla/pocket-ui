@@ -96,6 +96,11 @@ pub fn fan_label(f: Fan) -> &'static str {
 }
 
 /// The fan rows cannot be changed here: ROCKNIX owns the fan (SM8550/SM4450), or there is none (the H700 handhelds).
+/// [`PerfFanPage::repeats_sideways`] for `row`.
+fn row_repeats_sideways(row: Row) -> bool {
+    row != Row::SmoothFan && !fan_not_ours(row)
+}
+
 fn fan_not_ours(row: Row) -> bool {
     row != Row::GamesPerformance && (crate::device::current().rocknix_fan() || !crate::device::current().has_fan())
 }
@@ -112,6 +117,12 @@ impl PerfFanPage {
 
     pub fn row(&self) -> Row {
         rows()[self.sel.min(rows().len() - 1)]
+    }
+
+    /// Whether a held Left/Right may step the selected row again and again: a list of levels, not the Smooth fan
+    /// switch (it would flicker), nor a fan row that isn't the page's (`fan_not_ours`).
+    pub fn repeats_sideways(&self) -> bool {
+        row_repeats_sideways(self.row())
     }
 
     /// A and Left/Right change the selected row: not a fan row where the fan isn't the page's (`fan_not_ours`).
@@ -296,6 +307,28 @@ mod tests {
 
     fn press(p: &mut PerfFanPage, b: Button) -> Action {
         p.press(b, CONFIRM, CANCEL)
+    }
+
+    /// A held Left/Right repeats only a row that walks levels: Smooth fan is a switch (two presses come back to where
+    /// they started), and a row the page doesn't change repeats nothing.
+    #[test]
+    fn held_sideways_never_repeats_the_smooth_fan_switch() {
+        for (i, row) in rows().iter().enumerate() {
+            let mut p = PerfFanPage::new(Prefs::default());
+            p.sel = i;
+            let start = p.prefs;
+            let one = press(&mut p, Button::Right);
+            let after_one = p.prefs;
+            press(&mut p, Button::Right);
+            let switch = after_one != start && p.prefs == start;
+            let mut q = PerfFanPage::new(Prefs::default());
+            q.sel = i;
+            if q.repeats_sideways() {
+                assert!(!switch, "{row:?} repeats but is a switch");
+                assert!(matches!(one, Action::Save(_)), "{row:?} repeats but changes nothing");
+            }
+        }
+        assert!(!row_repeats_sideways(Row::SmoothFan), "Smooth fan never repeats, with a fan or without");
     }
 
     #[test]

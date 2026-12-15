@@ -118,12 +118,16 @@ pub mod search;
 pub mod document_library;
 pub mod document_check;
 pub mod system_names;
+/// Every system by id, generated from assets/data/systems.toml (scripts/systems-gen.py).
+pub mod systems;
 /// Consoles sold under regional names are one shelf, named as the player chooses (`region_pairs`).
 pub mod region_pairs;
 pub mod game_check;
 pub mod game_check_page;
 pub mod game_files;
 
+/// The board tables and usage slugs, generated from assets/data/devices.toml (scripts/devices-gen.py).
+pub mod devices;
 #[path = "device_model.rs"]
 pub mod device;
 
@@ -174,6 +178,8 @@ pub mod era_room;
 pub mod tv_glow;
 pub mod room_deco;
 pub mod room_props;
+/// The player's own PNG props on the Shelf and the Cabinet (Cozy extras → Shelf props), from `shelf-props` folders.
+pub mod shelf_props;
 /// Cups for RetroAchievements progress (bronze, silver, gold) from the kept tallies (Cozy extras → Trophies).
 pub mod trophies;
 pub mod seasons;

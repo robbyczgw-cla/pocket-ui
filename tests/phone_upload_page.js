@@ -57,7 +57,7 @@ function pocket() {
 function page(systems, language = "en", serve = null) {
   const byId = {};
   const get = (id) => (byId[id] = byId[id] || new Node_("div", id));
-  get("data").textContent = JSON.stringify({ systems, saves: ["srm"], disc: ["cue", "bin", "gdi", "raw", "iso"], prefer: { gdi: "dreamcast" } });
+  get("data").textContent = JSON.stringify({ systems, saves: ["srm"], disc: ["cue", "bin", "gdi", "raw", "iso"], prefer: { gdi: "dreamcast", p8: "pico-8", "p8.png": "pico-8" } });
   get("folder").webkitdirectory = true;
   get("stopped").hidden = true;
   const sent = [];
@@ -296,6 +296,21 @@ const DISCS = [
     assert.ok(/^The connection to the (Pocket|Brick) broke off/.test(p.row("Lost.iso").children[1].textContent), p.row("Lost.iso").children[1].textContent);
     assert.ok(p.stopped.hidden, "the Pocket still answers: no word of it closing the page");
     assert.ok(p.pk.log.includes("cancel"), "the part on the Pocket is thrown away");
+  }
+  // PICO-8 takes .p8 and .p8.png automatically (case-insensitive); plain .png and binaries are refused.
+  {
+    const systems = DISCS.concat([{ id: "pico-8", name: "PICO-8", folder: "roms/pico-8", ext: ["p8", "p8.png"], max: 64 * MB }]);
+    const p = page(systems);
+    p.pick("files", [file("Cart.p8"), file("Celeste.p8.png"), file("MICRO.P8.PNG"), file("photo.png"), file("pico8_64")]);
+    await p.settle();
+    assert.deepStrictEqual(p.sent.slice().sort(), [
+      "name=Cart.p8&size=1&system=pico-8",
+      "name=Celeste.p8.png&size=1&system=pico-8",
+      "name=MICRO.P8.PNG&size=1&system=pico-8",
+    ]);
+    assert.strictEqual(p.list.all("select").length, 0);
+    assert.ok(p.row("photo.png").children[1].className.includes("alert"), "plain .png is refused");
+    assert.ok(p.row("pico8_64").children[1].className.includes("alert"), "pico8_64 is refused");
   }
   // Only when the Pocket answers no more does the page say it was closed.
   {

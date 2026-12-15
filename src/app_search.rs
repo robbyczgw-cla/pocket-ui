@@ -352,7 +352,7 @@ impl App {
 
     /// L2 (`forward` false) or R2: to the previous or next first letter, with the letter shown large.
     pub(crate) fn letter_jump(&mut self, forward: bool) {
-        if self.theme == Theme::Cabinet {
+        if self.theme == Theme::Cabinet && self.screen != Screen::Crate {
             // The cabinet's L1/R1 already jump by letter along a shelf (`cabinet::step`).
             let before = self.items.get(self.sel).copied();
             self.cabinet_step(if forward { Button::R1 } else { Button::L1 });
@@ -537,9 +537,30 @@ impl App {
         if !self.find.is_open() {
             return;
         }
+        // The search opened over the crate: a game from the crate leads back there.
+        let from_crate = self.screen == Screen::Crate;
         self.close_search();
         let found = self.systems.iter().enumerate().find_map(|(s, sys)| sys.games.iter().position(|g| g.path == path).map(|g| (s, g)));
         let Some((s, g)) = found else { return };
+        if !self.shelf_space.on_shelf(path) {
+            // A game in the crate has no console shelf: B after it leads to the crate it was found from, the game
+            // selected there, or else Home.
+            if from_crate && self.shelf_space_on() {
+                self.home_item = Some(Item::Crate);
+                self.screen = Screen::Crate;
+                self.rebuild();
+                if let Some(at) = self.items.iter().position(|i| *i == Item::Game(s, g)) {
+                    self.sel = at;
+                    self.prev_sel = at;
+                    self.moved_at = Instant::now() - Duration::from_secs(1);
+                }
+                return;
+            }
+            self.home_item = None;
+            self.screen = Screen::Home;
+            self.rebuild();
+            return;
+        }
         // By series, a game on a series' shelf is not on its console's: B leads back to that series.
         let series = if self.on_console_shelf(path) { None } else { self.series.shelves.iter().position(|sh| sh.games.iter().any(|(at, p, _)| *at == (s, g) && p == path)) };
         match series {
@@ -1035,7 +1056,7 @@ impl App {
 
     /// The cabinet's top shelf, where Up opens the search.
     pub(crate) fn cabinet_top_search(&self) -> bool {
-        self.theme == Theme::Cabinet && self.cabinet_cursor().is_some_and(|(s, _)| s == 0) && !self.systems.is_empty()
+        self.theme == Theme::Cabinet && self.screen != Screen::Crate && self.cabinet_cursor().is_some_and(|(s, _)| s == 0) && !self.systems.is_empty()
     }
 
     /// The search has something to find: a game on the card, and not in Kids Mode (whose shelf takes SELECT itself). SELECT

@@ -83,6 +83,41 @@ pub fn layout_with(w: i32, h: i32, card_min: i32) -> Layout {
     }
 }
 
+/// The deck while its game is played, as the companion's desk on the lower display (`lower_deck::desk_size`): the same
+/// table at rest with no info card under it (the upper screen plays the game, the tiles below name it), so the table
+/// runs to the picture's foot, the horizon sits near the middle and the console stands large in its room. Across, it is
+/// the deck's own layout (`layout`): the medium's lane, the console's room and the group's middle.
+pub fn layout_desk(w: i32, h: i32) -> Layout {
+    let base = layout_with(w, h, 0);
+    let px = |n: f32| (n * base.k).round() as i32;
+    let floor = h - px(56.0).max(h / 12);
+    let table_top = ((h as f32 * 0.55).round() as i32).min(floor - px(90.0)).max(h / 4);
+    // The desk's picture is wider than the deck's screen (the display's width over 72 % of its height): its stage
+    // takes up to 1.9 times its height across, where the deck at rest keeps 1.44 for its card.
+    let margin = px(40.0);
+    let stage_w = w.min((h as f32 * 1.9).round() as i32);
+    let strip = ((w - stage_w) / 2 + margin, h, stage_w - 2 * margin, 0);
+    let lane = (strip.0, strip.0 + (strip.2 as f32 * LANE_SHARE).round() as i32);
+    let console_w = strip.0 + strip.2 - lane.1;
+    Layout {
+        table_top,
+        floor,
+        console_cx: lane.1 + console_w / 2,
+        console_room: (console_w, ((h as f32 * 0.70).round() as i32).min(floor - px(20.0)).max(1)),
+        medium_cx: (lane.0 + lane.1) / 2,
+        lane,
+        // No card: the strip keeps its width (the table's middle, the props' right edge) and lies under the picture.
+        strip,
+        ..base
+    }
+}
+
+/// The height the game's medium is made at on the deck laid out as `l`: as on the deck at rest, where the console's
+/// room is 0.53 of the screen and the case 0.40 (`deck_case_h`), in proportion to the console's room.
+pub fn desk_case_h(l: &Layout) -> i32 {
+    (l.console_room.1 as f32 * (0.40 / 0.53)).round() as i32
+}
+
 /// The table's middle under the info card (where a system's console stands alone).
 pub fn table_mid(l: &Layout) -> i32 {
     l.strip.0 + l.strip.2 / 2
@@ -682,6 +717,29 @@ pub fn knows_line(case: Option<&str>, slots: Option<(usize, usize)>) -> Option<S
 
 #[cfg(test)]
 mod tests {
+
+    /// The companion's desk while playing (no card under the table): on the Duo's lower display (1280x960, the desk
+    /// 1280x691), a square one (720x720, the desk 720x518) and a wide one (1920x1080), the table reaches the picture's
+    /// foot with room in front of the floor, the horizon stays near the middle, and the console's room is larger than
+    /// at rest with the card (where it shares the screen with the card).
+    #[test]
+    fn the_playing_desk_fills_its_picture_with_the_table_and_a_large_console() {
+        for (w, h) in [(1280, 960), (720, 720), (1920, 1080), (1024, 768)] {
+            let (dw, dh) = crate::lower_deck::desk_size(w as u32, h as u32);
+            let (dw, dh) = (dw as i32, dh as i32);
+            let d = layout_desk(dw, dh);
+            let rest = layout(w, h);
+            assert_eq!((d.strip.1, d.strip.3), (dh, 0), "{w}x{h}: no card on the desk");
+            assert!(d.floor < dh && dh - d.floor >= dh / 14, "{w}x{h}: the table in front of the floor ({} of {dh})", d.floor);
+            assert!(d.table_top * 100 >= dh * 40 && d.table_top * 100 <= dh * 60, "{w}x{h}: horizon near the middle ({} of {dh})", d.table_top);
+            assert!(d.floor - d.table_top >= dh / 5, "{w}x{h}: a table deep enough to stand on");
+            assert!(d.console_room.1 * 100 >= dh * 60, "{w}x{h}: the console large in its picture ({} of {dh})", d.console_room.1);
+            assert!(d.console_room.1 * h >= rest.console_room.1 * dh, "{w}x{h}: larger in its picture than at rest");
+            assert!(d.floor - d.console_room.1 >= 0, "{w}x{h}: the console's room inside the picture");
+            assert!(desk_case_h(&d) > 0 && desk_case_h(&d) < d.console_room.1, "{w}x{h}: the medium smaller than the console");
+        }
+    }
+
     use super::*;
 
     #[test]

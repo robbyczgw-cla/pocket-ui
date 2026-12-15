@@ -249,6 +249,17 @@ impl StartOption {
             }
         }
     }
+
+    /// Places a handheld default resolution (`!self.first`) into `recommended` without overriding an explicit
+    /// game-profile resolution recommendation, covering the Flycast legacy key alias too.
+    pub fn place_recommended(&self, recommended: &mut Vec<(String, String)>) {
+        let legacy = (self.key == FLYCAST_RESOLUTION).then_some(REICAST_RESOLUTION);
+        for key in std::iter::once(self.key).chain(legacy) {
+            if !recommended.iter().any(|(k, _)| k == key) {
+                recommended.push((key.to_string(), self.value.clone()));
+            }
+        }
+    }
 }
 
 /// Whether the Resolution row is there for the system this core plays (the core's id, `core_options::core_id`).

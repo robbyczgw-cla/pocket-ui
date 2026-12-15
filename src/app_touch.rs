@@ -47,6 +47,7 @@ impl App {
     }
 
     pub(crate) fn touch_event(&mut self, el: &ActiveEventLoop, ev: TouchEvent) {
+        self.box_key.disarm();
         // The picture is on a TV and the panel is dark: a touch there would tap blindly (`app_display_out`).
         if self.on_tv() {
             return self.touch_ignored(touch::Ignored::TvOutput);
@@ -88,7 +89,13 @@ impl App {
         let place = self.where_now().place;
         // The game's manual swipes sideways by pages (`ManualView::touch`), every other page by its rows.
         let pitch = if place == Place::GameManual { pocket_ui::manual_view::ManualView::swipe_pitch(w) } else { self.hits.pitch() };
-        let pitch = if place == Place::Box && pitch == (0.0, 0.0) { (w as f32 / 16.0, 0.0) } else { pitch };
+        // The 3D box turns with the finger, pixel by pixel (`touch::box_pitch`), only while the box itself is in front.
+        let box_drag = place == Place::Box
+            && self.card.as_ref().is_some_and(|o| {
+                matches!(o.card.mode, pocket_ui::game_card::Mode::View)
+                    && o.card.boxed.as_ref().is_some_and(|bx| bx.album.is_none() && !bx.zoomed())
+            });
+        let pitch = if box_drag { touch::box_pitch(pitch) } else { pitch };
         let gesture = self.touch_rec.feed(ev.phase, x, y, std::time::Instant::now(), pitch);
         // The game's manual: its hints are buttons; a swipe or a tap on a half of the page turns the page.
         if place == Place::GameManual {
@@ -160,7 +167,7 @@ impl App {
                     .and_then(|o| o.card.boxed.as_mut())
                     .filter(|bx| bx.album.is_none() && !bx.zoomed())
                 {
-                    bx.rotate(-steps as f32 / 12.0);
+                    bx.drag(steps as f32 * touch::BOX_PITCH_PX, w as f32);
                     self.request_redraw();
                     return;
                 }
@@ -184,6 +191,12 @@ impl App {
         if let Some(Gesture::Tap { x, y }) = gesture.filter(|_| matches!(place, Place::Settings { page: crate::SettingsPage::Manual, .. })) {
             if self.manual.tap_link(x, y) {
                 return self.request_redraw();
+            }
+        }
+        // Empty Home screen: tapping either action pill activates that exact button regardless of D-pad focus.
+        if let Some(Gesture::Tap { x, y }) = gesture.filter(|_| matches!(place, Place::Shelf(_)) && self.showing_starter_screen()) {
+            if let Some(button) = self.starter_home_tap(x, y) {
+                return self.tap_button(el, button);
             }
         }
         match gesture {
@@ -220,6 +233,7 @@ impl App {
     /// The pointer's left button: a click is a tap where it is, a drag the swipe it makes — the same rules as a
     /// finger (`touch_event`), so a trackpad can do nothing a touch couldn't.
     pub(crate) fn mouse_button(&mut self, el: &ActiveEventLoop, pressed: bool, size: (u32, u32)) {
+        self.box_key.disarm();
         self.mouse_down = pressed;
         let phase = if pressed { touch::Phase::Down } else { touch::Phase::Up };
         if let Some(ev) = self.mouse_touch(phase, size) {
@@ -246,6 +260,7 @@ impl App {
     /// The wheel (a circling trackpad, the left pad of the shipped layout): the selection follows it, as far as
     /// this page's rows reach; a game, the pause menu and the other blocked screens keep theirs (`touch_blocked`).
     pub(crate) fn mouse_wheel(&mut self, el: &ActiveEventLoop, lines: f32) {
+        self.box_key.disarm();
         let n = touch::wheel_steps(lines, &mut self.wheel_carry);
         if n == 0 || self.touch_blocked().is_some() || self.sys.quick_open() || self.sys.power_menu_open() {
             return;

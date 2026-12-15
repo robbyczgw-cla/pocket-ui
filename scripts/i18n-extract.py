@@ -45,7 +45,9 @@ SKIP_FILES = {"doc_checks.rs", "bin/store_tool.rs", "manual.rs", "curator/tests.
               # ScreenScraper: the fake server of the tests (made-up games, the API's French error lines), never painted.
               "screenscraper_tests.rs",
               # Android Vulkan FFI loader & EGLImage bridge: Vulkan symbol names and log diagnostics, never painted.
-              "platform/android_vulkan.rs"}
+              "platform/android_vulkan.rs",
+              # Declarative game-profile data and startup resolver: ROM identifiers, core option values and log lines, not UI text.
+              "game_profiles_data.rs", "game_profiles.rs"}
 # Calls whose strings are for a log, a developer or the machine.
 SKIP_CALLS = {
     "println", "eprintln", "print", "eprint", "panic", "assert", "assert_eq", "assert_ne", "debug_assert",

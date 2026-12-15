@@ -74,6 +74,7 @@ impl Redactor {
 
     fn clean_for(&self, text: &str, phone: bool) -> String {
         let t = self.secrets_out(text);
+        let t = scan(&t, saf_uri_at);
         let t = self.names_out(&t);
         let t = if phone { scan(&t, content_uri_at) } else { t };
         let t = if phone { scan(&t, phone_path_at) } else { t };
@@ -178,6 +179,27 @@ fn content_uri_at(t: &str, i: usize) -> Option<(usize, String)> {
         end += 1;
     }
     Some((end, format!("{SCHEME}{provider}/[removed]")))
+}
+
+/// `saf://<escaped tree>/<relative path>`: RetroArch's address of a game in a folder the player picked, with the folder's
+/// and the game's names in it. Every one goes, in every report and wherever it stands: the scheme stays, the rest up
+/// to the end of the line or a quote (a game's name may hold spaces and commas).
+fn saf_uri_at(t: &str, i: usize) -> Option<(usize, String)> {
+    const SCHEME: &str = "saf://";
+    let b = t.as_bytes();
+    if !b.get(i..i + SCHEME.len())?.eq_ignore_ascii_case(SCHEME.as_bytes()) {
+        return None;
+    }
+    let from = i + SCHEME.len();
+    if b.get(from).is_none_or(u8::is_ascii_whitespace) {
+        return None;
+    }
+    let quote = (i > 0 && matches!(b[i - 1], b'"' | b'\'' | b'`')).then(|| b[i - 1]);
+    let mut end = from;
+    while end < b.len() && b[end] != b'\n' && b[end] != b'\r' && Some(b[end]) != quote && !b"\"<>|".contains(&b[end]) {
+        end += 1;
+    }
+    (end > from).then(|| (end, format!("{SCHEME}[path]")))
 }
 
 /// Paths in Android's shared storage (`/storage/emulated/0/…`, `/storage/1A2B-3C4D/…`, `/sdcard/…`): the folders the
@@ -398,8 +420,10 @@ fn mac_at(t: &str, i: usize) -> Option<(usize, String)> {
     if edge(prev(t, i)) || !b.get(i).is_some_and(u8::is_ascii_hexdigit) {
         return None;
     }
-    // Twelve hex digits in a row.
-    if i + 12 <= b.len() && b[i..i + 12].iter().all(u8::is_ascii_hexdigit) && !edge(at_byte(t, i + 12)) {
+    // Twelve hex digits in a row. Kept only as pocket-ui's own commit (`rev-parse --short=12`) in system.txt's version
+    // line, `pocket_ui = 0.11.0 (commit 13a8fc1cd5b2)`, closed by its bracket: "commit" alone in any other line can
+    // stand before an address as well.
+    if !own_commit(t, i) && i + 12 <= b.len() && b[i..i + 12].iter().all(u8::is_ascii_hexdigit) && !edge(at_byte(t, i + 12)) {
         return Some((i + 12, "[mac]".into()));
     }
     // Six groups of two hex digits, separated by `:`, `-` or their percent encoding.
@@ -425,6 +449,36 @@ fn mac_at(t: &str, i: usize) -> Option<(usize, String)> {
         }
     }
     (!edge(at_byte(t, j))).then(|| (j, "[mac]".into()))
+}
+
+/// Whether the twelve hex digits at `i` are the commit in system.txt's own version line, exactly as `report` writes
+/// it: `pocket_ui = <own_version_text> (commit <12hex>)` ending the line or the text, with nothing after `)`.
+fn own_commit(t: &str, i: usize) -> bool {
+    let version = t[line_start(t, i)..i].strip_prefix("pocket_ui = ").and_then(|v| v.strip_suffix(" (commit "));
+    version.is_some_and(own_version_text)
+        && at_byte(t, i + 12) == b')'
+        && t.as_bytes().get(i + 13).map_or(true, |b| matches!(b, b'\n' | b'\r'))
+}
+
+/// A pocket-ui version as `update::app_version` gives it: `0` and two or three more numbers (`0.11.0`, a test build's
+/// `0.11.0.1`), then after a dash an optional prerelease of letters, digits and dots starting with a letter
+/// (`0.12.0-beta.1`, `0.11.0.1-rc.1`, `0.12.0-dev`, `0.1.14-brick.6`). No other word passes for one.
+fn own_version_text(v: &str) -> bool {
+    let (numbers, pre) = v.split_once('-').map_or((v, None), |(n, p)| (n, Some(p)));
+    let parts: Vec<&str> = numbers.split('.').collect();
+    let numbers_ok = parts[0] == "0"
+        && (3..=4).contains(&parts.len())
+        && parts.iter().all(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
+    let pre_ok = pre.map_or(true, |p| {
+        p.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+            && p.split('.').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
+    });
+    numbers_ok && pre_ok
+}
+
+/// Where the line holding byte `i` starts.
+fn line_start(t: &str, i: usize) -> usize {
+    t[..i].rfind('\n').map_or(0, |n| n + 1)
 }
 
 /// An IPv6 address: hex groups with "::" in them or eight groups. Times ("10:00:00") and Rust paths (`a::b`) are not.
@@ -498,6 +552,10 @@ const VERSION_SUFFIXES: &[&str] = &["rc", "alpha", "beta", "dev", "git", "pre", 
 ///   `-wlan0`), or `+git`, `~pre` (a plus or tilde, then a letter).
 fn version_like(t: &str, i: usize, j: usize) -> bool {
     let b = t.as_bytes();
+    // On our own version lines (`pocket-ui …`), only `0.…` is a version; any other quad (even with `-rc1`) is an IP.
+    if OWN_VERSION_LINES.contains(&&t[line_start(t, i)..i]) {
+        return own_version(t, i);
+    }
     if i >= 2 && b[i - 1] == b'-' && b[i - 2].is_ascii_alphanumeric() {
         return true;
     }
@@ -516,8 +574,20 @@ fn version_like(t: &str, i: usize, j: usize) -> bool {
         k -= 1;
     }
     let word = t[k..end].to_ascii_lowercase();
-    end < i && (word == "v" || word == "ver" || word == "version" || word.ends_with("_version"))
+    end < i && (word == "v" || word == "ver" || word == "version" || word.ends_with("_version") || own_version(t, i))
 }
+
+/// pocket-ui's and pocket-core's own version lines with a test build's four numbers: system.txt's `pocket_ui = 0.11.0.1`
+/// and `pocket_core = pocket-core 0.11.0.1`, the log's `pocket-ui 0.11.0.1`. Kept only when the line starts with one of
+/// these exactly and the version starts with `0.`: no host has an address in 0.0.0.0/8, so `pocket-ui 198.51.100.50`
+/// (a peer's address after the name) is an address whatever stands before it. From 1.0 on a four-number version in
+/// these lines is taken for an address: a lost version, never a kept address.
+fn own_version(t: &str, i: usize) -> bool {
+    t.as_bytes()[i] == b'0' && at_byte(t, i + 1) == b'.' && OWN_VERSION_LINES.contains(&&t[line_start(t, i)..i])
+}
+
+/// How pocket-ui's and pocket-core's version lines start, up to the version (`own_version`).
+const OWN_VERSION_LINES: &[&str] = &["pocket_ui = ", "pocket_core = pocket-core ", "pocket-ui ", "pocket-core "];
 
 /// Keys whose values are private, at the end of a key (`wifi.key`, `ra_token`, `"password"`).
 const PRIVATE_KEYS: &[&str] = &[
@@ -588,3 +658,31 @@ fn assignment_at(t: &str, i: usize) -> Option<(usize, String)> {
     Some((to, format!("{}[removed]", &t[i..from])))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RetroArch's `saf://` game addresses carry the picked folder's and the game's names: none of it is left, in a
+    /// phone's log or a Linux report, whatever stands around it.
+    #[test]
+    fn saf_addresses_never_keep_folder_or_game_names() {
+        let r = Redactor::new(Vec::new(), &[]);
+        let uri = "saf://content%3A%2F%2Fcom.android.externalstorage.documents%2Ftree%2Fprimary%253AAlex%2520Games/snes/Chrono Trigger, The (USA).sfc";
+        for (text, want) in [
+            (format!("I PocketMvp: RetroArch ROM={uri}"), "I PocketMvp: RetroArch ROM=saf://[path]".to_string()),
+            (format!("{{\"rom\":\"{uri}\",\"core\":\"snes9x\"}}"), "{\"rom\":\"saf://[path]\",\"core\":\"snes9x\"}".to_string()),
+            (format!("launch '{uri}'\nnext line"), "launch 'saf://[path]'\nnext line".to_string()),
+            (format!("x{}", uri.replace("saf://", "SAF://")), "xsaf://[path]".to_string()),
+        ] {
+            for out in [r.clean(&text), r.clean_phone(&text)] {
+                assert_eq!(out, want);
+                for private in ["Alex", "Games", "Chrono", "Trigger", "USA", "snes/"] {
+                    assert!(!out.contains(private), "{private} left in {out}");
+                }
+            }
+        }
+        // Cleaned twice, the same; the bare scheme alone says nothing.
+        assert_eq!(r.clean("ROM=saf://[path]"), "ROM=saf://[path]");
+        assert_eq!(r.clean("saf:// and on"), "saf:// and on");
+    }
+}

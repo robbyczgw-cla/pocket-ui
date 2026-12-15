@@ -70,6 +70,7 @@ mod app_cover_prefetch;
 mod app_home_panel;
 /// The game card (X on a game), play status and notes, offline game facts.
 mod app_card;
+mod app_shelf_tips;
 /// Games recognised by their checksum, and the card's "Look up artwork again".
 mod app_identify;
 /// The console pages and the short facts about a system on the shelf.
@@ -355,17 +356,70 @@ mod saving_wait_tests {
 const REPEAT_DELAY: Duration = Duration::from_millis(300);
 const REPEAT_EVERY: Duration = Duration::from_millis(70);
 
-/// The shelf's held direction after a button event, whichever page the event goes to: it ends when it is
-/// let go (Left/Right repeat as Up/Down) or when another button is pressed, which may open a page whose input never
-/// shows the shelf the release; it used to repeat on behind Settings and after it.
+/// The held navigation button after a button event, whichever page the event goes to: it ends when it is
+/// let go or when another button is pressed, which may open a page whose input never shows the original page
+/// the release.
 fn repeat_after(held: Option<(Button, Instant)>, button: Button, pressed: bool) -> Option<(Button, Instant)> {
     let as_held = match button {
         Button::Left => Button::Up,
         Button::Right => Button::Down,
         b => b,
     };
-    held.filter(|(b, _)| if pressed { *b == as_held } else { *b != button && *b != as_held })
+    held.filter(|(b, _)| if pressed { *b == button || *b == as_held } else { *b != button && *b != as_held })
 }
+/// Whether `ev` ends every held key's repeat (the pages' `held`, the manual's `manual_hold` and active held scroll): a
+/// touch, on either screen. `user_event` asks before anything routes the event, so no screen's own way (the lower one's,
+/// Android's second display, Desk charge's) skips it.
+fn ends_key_repeats(ev: &UserEvent) -> bool {
+    #[cfg(target_os = "emscripten")]
+    if matches!(ev, UserEvent::WebLowerTouch(_)) {
+        return true;
+    }
+    #[cfg(all(target_os = "android", feature = "handheld"))]
+    if matches!(ev, UserEvent::AndroidSecond(app_android_second::Note::Touch(_))) {
+        return true;
+    }
+    matches!(ev, UserEvent::Touch(_))
+}
+
+/// Whether a touch must stop the manual's held scroll: either while `manual_hold` is waiting to start, or after it has
+/// already started moving (when `manual_hold` has been cleared).
+fn touch_stops_manual(manual_hold: &mut Option<(Button, Instant)>, moving: bool) -> bool {
+    manual_hold.take().is_some() || moving
+}
+
+/// What the manual's own scroll does on a tick (`manual_hold`, the velocity a held key or the stick gave it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ManualTick {
+    /// Nothing held, nothing moving.
+    Idle,
+    /// Up/Down held, not long enough yet.
+    Wait,
+    /// Up/Down held long enough: it scrolls on by itself at this velocity.
+    Scroll(f32),
+    /// The manual is no longer the page in front (a cover over it, another page): its hold and its motion end, since
+    /// the key's release goes to what is in front now.
+    Stop,
+}
+
+/// The manual's scroll on a tick: `front`, the manual is the page in front with nothing over it (`manual_in_front`).
+fn manual_tick(front: bool, hold: Option<(Button, Instant)>, moving: bool, now: Instant) -> ManualTick {
+    if !front {
+        return if hold.is_some() || moving { ManualTick::Stop } else { ManualTick::Idle };
+    }
+    match hold {
+        Some((b, at)) if now >= at => ManualTick::Scroll(if b == Button::Up { -MANUAL_HELD } else { MANUAL_HELD }),
+        Some(_) => ManualTick::Wait,
+        None => ManualTick::Idle,
+    }
+}
+
+/// The manual is the page in front: Settings' Manual with no cover (Quick settings, Power, a notice, Leave, TV "More
+/// actions" sheet) over it.
+fn manual_in_front(w: &app_where::Where, tv_sheet_open: bool) -> bool {
+    !tv_sheet_open && matches!(w.place, app_where::Place::Settings { page: SettingsPage::Manual, .. }) && w.covers.is_empty()
+}
+
 /// Pixels a second the manual scrolls with a stick pushed all the way, and with Up/Down held.
 const MANUAL_STICK: f32 = 1500.0;
 const MANUAL_HELD: f32 = 900.0;
@@ -429,6 +483,11 @@ enum UserEvent {
     KidsTick,
     /// The frame kept at Quit is written (`app_switcher`, on a thread): the Cabinet's TV reads its picture again.
     KeptFrameWritten,
+    /// The `shelf-props` folders were read and the set changed (`shelf_props::load_in_background`): the shelves' pictures
+    /// are made again (`Room::key`).
+    ShelfProps,
+    /// Companion preview portraits finished decoding off the UI thread (`room_props::Pet::request_awake_prewarm`).
+    PetAwake,
     /// Android's handheld view: the display's millimetres changed (another display, `type_scale::set_android_display`); the
     /// next frame sizes the type for it (android/handheld/app_android.rs).
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -600,9 +659,15 @@ enum UserEvent {
     /// Android's handheld view: our own player running on a secondary display (`Play on: Lower screen`) ended after
     /// core teardown and acknowledged `launch_id` over the app-internal channel (`HandheldActivity.nativePlayerEnded`).
     PlayerEnded(u64),
+    /// Android's handheld view: Android put the view in front again (`HandheldActivity.onResume`/`onNewIntent`). With its
+    /// window kept, a game still out never took it over: the way back (`android_handheld::way_back_in_front`). Carries the
+    /// starts handed to Android when it was said (`HandheldActivity.HAND_OFFS`): one said before a start's hand-over never
+    /// ends that start.
+    ViewInFront(u64),
     /// Android's handheld view: actual display/task launch route reported by `HandheldActivity.startGame`
-    /// (`secondary`, `launch_id`, `failed`, `error`), keeping fallback and failure handling in sync with Rust.
-    LaunchRoute { secondary: bool, launch_id: u64, failed: bool, error: String },
+    /// (`secondary`, `launch_id`, `hand_off`, `failed`, `error`), keeping fallback and failure handling in sync with Rust.
+    /// `hand_off`: which of the starts handed to Android it was (`HandheldActivity.HAND_OFFS`).
+    LaunchRoute { secondary: bool, launch_id: u64, hand_off: u64, failed: bool, error: String },
     /// Android said what the extras are now (`app_android_extras.rs`; `Extras.status`'s JSON).
     /// Android extras' status, what the press before it could not do on its row (`android_extras::note_for`), the question's
     /// page and number (`android_extras::Asks`).
@@ -657,6 +722,9 @@ enum UserEvent {
     /// A second screen is there: the shelf's output and the second screen's (`app_second_screen`).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     SecondScreen(Option<(String, String)>),
+    /// The browser demo's lower canvas was touched (web/app_web_demo.rs): the deck's, as the touch screen below.
+    #[cfg(target_os = "emscripten")]
+    WebLowerTouch(touch::TouchEvent),
     /// In-game table reader manual loading, guide loading and page decoding (`app_game_table`).
     Table(app_game_table::TableEvent),
 }
@@ -686,8 +754,14 @@ enum Opens {
     /// Two screens only (`second_screen::offered`, the RG DS Plus): the lower screen shows the selected game's console and
     /// cartridge (`app_second_screen`), or is off.
     SecondScreen,
+    /// Settings › Screen & sound › While playing (`lower_deck::LowerPlayMode`): what our player's built-in lower panel
+    /// shows during a one-screen game. Android with such a panel and Lower screen on only (`second_display::lower_play_available`).
+    LowerPlay,
     /// Settings › Screen & sound › Mono audio (`audio::set_mono`): mix left and right channels into one mono signal.
     MonoAudio,
+    /// Settings › Screen & sound › Clock (`status_corner::ClockFormat`): the corner's time on 24 or 12 hours. Linux only: Android
+    /// follows its own system setting (`device::ANDROID_HIDES`).
+    Clock,
     /// Warmer or cooler screen colour, as SELECT + Vol (`Sys::set_warmth`).
     ScreenColour,
     /// A level, not a page: the quick settings' Brightness, Left/Right one step (`Sys::step_level`).
@@ -858,7 +932,7 @@ const SETTINGS_GROUPS: [(&str, &[SettingsRow]); 8] = [
         ("Appearance", Opens::Appearance, "Dark, Light, or Automatic by the time of day."),
         ("Style", Opens::Font, "Barlow, or Retro: pixel letters, frames and icons everywhere."),
         // "Theme", not "Colours": 80s, 90s, 2000s and Firefly change the whole room, not just colours.
-        // Barlow and Retro share the same 11 themes; settings.json saves "colours" (migrating legacy "retro_colours" and "warm").
+        // Barlow and Retro share the same 15 themes; settings.json saves "colours" (migrating legacy "retro_colours" and "warm").
         ("Theme", Opens::Colours, THEME_LINE),
         ("Text size", Opens::TextSize, "Larger text on every screen, fewer rows on a page."),
         ("Motion", Opens::Motion, "Full: selections glide. Reduced: only fades. Off: nothing moves."),
@@ -874,9 +948,14 @@ const SETTINGS_GROUPS: [(&str, &[SettingsRow]); 8] = [
         (app_night_light::SETTINGS_NAME, Opens::NightLight, "Warmer, less blue colours in the evening."),
         // Only on a handheld with two screens (`second_screen::offered`, the RG DS Plus); never on Android.
         ("Lower screen", Opens::SecondScreen, "Below the shelf: the game's console and cartridge, its achievements, or off. DS games use both screens."),
+        // Android with a built-in lower panel and Lower screen on only (`device::hides_in`, `second_display::lower_play_available`).
+        (LOWER_PLAY_ROW, Opens::LowerPlay, LOWER_PLAY_LINE),
         (MENU_SOUNDS_ROW, Opens::Sounds, "Soft clicks in menus, not in games. Left/right: how loud."),
         (Extra::CaseSounds.label(), Opens::Extra(Extra::CaseSounds), Extra::CaseSounds.blurb()),
         ("Mono audio", Opens::MonoAudio, "Mix left and right sound into one channel in games and menus."),
+        // 0.11.1: last, so the rows above keep their places; not under Look, which START opens and which must fit whole
+        // at Large text. Linux only (`device::ANDROID_HIDES`).
+        ("Clock", Opens::Clock, "How the time at the top reads: 24-hour (13:28) or 12-hour (1:28 PM)."),
     ]),
     // The buttons in one place, and what you feel and see on the controller.
     (CONTROLS_CATEGORY, &[
@@ -905,7 +984,7 @@ const SETTINGS_GROUPS: [(&str, &[SettingsRow]); 8] = [
         (app_card_save_import::SETTINGS_NAME, Opens::ImportSaves, app_card_save_import::SETTINGS_LINE),
         ("Systems on the shelf", Opens::ShelfSystems, "Which systems are on Home, and whether favourites sit first on each console."),
         (app_storage::HIDDEN_GAMES_NAME, Opens::HiddenGames, app_storage::HIDDEN_GAMES_LINE),
-        (app_curator::SETTINGS_NAME, Opens::Curator, "Lens, smart shelves, Echoes, versions and play history."),
+        (app_curator::SETTINGS_NAME, Opens::Curator, "Lens, smart shelves, similar games, versions and play history."),
         (app_gallery::SETTINGS_NAME, Opens::Screenshots, "The pictures you took with HOME + A, newest first."),
         (app_android_games::SETTINGS_NAME, Opens::AndroidGames, "Your game apps and ports on a shelf of their own, beside your consoles."),
     ]),
@@ -978,6 +1057,13 @@ const SEASONS_ROW: &str = "Seasons";
 /// The line under Seasons.
 const SEASONS_LINE: &str = "A wreath, candles and warm lights in winter. Lights only: just the string of lights.";
 
+/// Settings › Screen & sound › While playing: the lower screen during a one-screen game (`lower_deck::LowerPlayMode`),
+/// under Lower screen as its second half.
+const LOWER_PLAY_ROW: &str = "While playing";
+
+/// The line under While playing.
+const LOWER_PLAY_LINE: &str = "The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.";
+
 /// Games' row of box art, PortMaster games, cheats and the starter pack (it was called "Extras"), as its page's title.
 const EXTRAS_ROW: &str = pocket_ui::extras_page::TITLE;
 
@@ -992,7 +1078,7 @@ const THEME_LINE: &str = "Press left or right for colours, Firefly or an 80s, 90
 
 #[derive(Debug)]
 enum UpdateEvent {
-    Checked { result: Result<Manifest, String>, hakux_repair: bool },
+    Checked { result: Result<Manifest, String>, source_url: Option<String>, hakux_repair: bool },
     CheckingCard,
     Progress(u64),
     Worker { job: u64, snapshot: update::WorkerSnapshot },
@@ -1002,7 +1088,7 @@ enum UpdateEvent {
     /// The system update was staged; the note says what the new system lacks that pocket-ui uses (`os_compat`).
     OsStaged(Option<String>),
     /// The quiet look from the shelf for a newer pocket-ui (`app_update_hint`).
-    Looked { job_at_start: u64, result: Result<Manifest, String>, hakux_repair: bool },
+    Looked { job_at_start: u64, generation: u64, channel: update::UpdateChannel, result: Result<Manifest, String>, source_url: Option<String>, hakux_repair: bool },
     /// What the card holds (`app_card_update`): at the start, or from "Look on the card". `offline`: looked at because a
     /// check found no network (`UpdateAction::Check`) on a handheld whose Wi-Fi pocket-ui sets up, so the page also says
     /// Wi-Fi is the other way.
@@ -1083,6 +1169,8 @@ struct Updates {
     release_build: Option<bool>,
     sel: usize,
     manifest: Option<Manifest>,
+    /// The signed feed URL (`stable` or `beta`) that produced `manifest`, used to resolve relative download URLs.
+    manifest_url: Option<String>,
     /// Off-thread result of whether the current same-version manifest needs a hakuX repair on this device.
     hakux_repair_needed: bool,
     /// When the manifest now on offer was read successfully. Wall time counts sleep between visits.
@@ -1142,10 +1230,22 @@ impl Updates {
             .is_some_and(|age| age < FRESH_FOR)
     }
 
-    fn remember_manifest(&mut self, manifest: Manifest, now: std::time::SystemTime, hakux_repair: bool) {
+    fn remember_manifest(&mut self, manifest: Manifest, manifest_url: Option<String>, now: std::time::SystemTime, hakux_repair: bool) {
         self.manifest = Some(manifest);
+        self.manifest_url = manifest_url;
         self.hakux_repair_needed = hakux_repair;
         self.manifest_checked_at = Some(now);
+    }
+
+    fn clear_network_offer(&mut self) {
+        if self.card.is_none() {
+            self.manifest = None;
+            self.manifest_url = None;
+            self.manifest_checked_at = None;
+            self.hakux_repair_needed = false;
+            self.message = None;
+        }
+        self.next_job = self.next_job.wrapping_add(1).max(1);
     }
 
     fn start(&mut self, task: UpdateTask) {
@@ -1241,10 +1341,23 @@ mod update_job_characterisation {
         let now = std::time::SystemTime::now();
         let mut updates = Updates { manifest: Some(Manifest::default()), ..Updates::default() };
         assert!(!updates.network_offer_is_fresh(now), "an undated list is stale");
-        updates.remember_manifest(Manifest::default(), now, false);
+        updates.remember_manifest(Manifest::default(), Some(update::DEFAULT_URL.into()), now, false);
         assert!(updates.network_offer_is_fresh(now + Duration::from_secs(299)));
         assert!(!updates.network_offer_is_fresh(now + Duration::from_secs(300)));
         assert!(!updates.network_offer_is_fresh(now - Duration::from_secs(1)), "the player's clock went backwards");
+        // Switching channels clears the cached network offer and invalidates in-flight background looks.
+        let before_job = updates.next_job;
+        updates.clear_network_offer();
+        assert!(updates.manifest.is_none() && updates.manifest_url.is_none() && !updates.network_offer_is_fresh(now));
+        assert!(updates.next_job > before_job);
+    }
+
+    #[test]
+    fn semver_prerelease_and_android_ordering_guard() {
+        assert!(update::newer("0.12.0", "0.12.0-rc.1"), "final release must beat rc");
+        assert!(update::newer("0.12.0-rc.2", "0.12.0-rc.1"), "later rc must beat earlier rc");
+        assert!(update::newer("0.11.0-android.1", "0.11.0-rc.1"), "android release build must beat rc");
+        assert!(update::newer("0.12.0-rc.1", "0.12.0-beta.2"), "rc must beat beta");
     }
 
     #[test]
@@ -1979,8 +2092,14 @@ struct App {
     /// Settings → Screen & sound → Lower screen: show the selected game's RetroAchievements panel (falling back to the
     /// 3D console desk when a game has no achievements).
     second_screen_achievements: bool,
+    /// Settings → Screen & sound → While playing (settings.json's `lower_play`): our player's lower panel during a
+    /// one-screen game (`second_display::other_panel_mode`). Off unless chosen.
+    lower_play: pocket_ui::lower_deck::LowerPlayMode,
     /// Settings → Screen & sound → Mono audio (`audio::set_mono`, settings.json's `mono_audio`): Off unless switched on.
     mono_audio: bool,
+    /// Settings → Games → RomM → Sync Continue states (settings.json's `romm_states_off`, the other way round): On unless
+    /// switched off. The Continue sync reads it from the file on its worker (`settings::romm_states`).
+    romm_states_on: bool,
     /// Why the last game could not start, from pocket-core; and every other message of what went wrong, which stays
     /// until A, B or a tap closes it (`app_messages`).
     notice: Option<Notice>,
@@ -1998,6 +2117,8 @@ struct App {
     fallback: pocket_ui::fallback::Fallback,
     /// SELECT on the shelf: a tap opens the search, a hold Recent games (`select_key`).
     select_key: pocket_ui::select_key::SelectKey,
+    /// X on a game on the shelf: a tap opens its details, a hold (or R3) its 3D box (`box_key`).
+    box_key: pocket_ui::box_key::BoxKey,
     /// START pressed and let go on its own opens Settings.
     start_tap: StartTap,
     /// Game switcher (SELECT on the shelf, HOME + SELECT in a game) and what it chose in a game.
@@ -2031,6 +2152,7 @@ struct App {
     settings_page: Option<SettingsPage>,
     updates: Updates,
     update_url: Option<String>,
+    update_channel: update::UpdateChannel,
     /// Retained catalog choice for package downloads; existing settings keep their value.
     store_url: Option<String>,
     /// Settings → Games → Box art & downloads → Starter pack and Home's hint on an empty card (`app_starter`).
@@ -2038,6 +2160,8 @@ struct App {
     /// Exit code for main once the event loop ends (`update::RESTART_CODE` after an update).
     exit_code: i32,
     onboarded: bool,
+    first_game_tip: Option<shelf::FirstGameTip>,
+    tip_check_until: Option<Instant>,
     es_systems: PathBuf,
     /// Scaled box art per (file, max width, max height); `None` = no cover for that game.
     covers: std::collections::HashMap<(PathBuf, i32, i32), Option<Rc<Image>>>,
@@ -2105,6 +2229,7 @@ struct App {
     /// The game (system, file) Android's photo picker is choosing a cover for (`app_cover_pick`).
     cover_pick: Option<(String, PathBuf)>,
     touch_rec: touch::Recognizer,
+    touch_pointer: touch::PrimaryPointer,
     /// where it is in window pixels, whether its left button is down, and the wheel's fraction (`app_touch`).
     cursor: Option<(f64, f64)>,
     mouse_down: bool,
@@ -2317,6 +2442,10 @@ struct App {
     pixel_path: bool,
     /// The picture of where the starting game was left (`pocket_ui::launch_picture`), until the game ends.
     launch_picture: Option<pocket_ui::launch_picture::Prepared>,
+    /// Android: the player's start view of the starting game, faded in while the player's window opens over this one
+    /// (`pocket_ui::launch_start::Bridge`).
+    #[cfg(all(target_os = "android", feature = "handheld"))]
+    launch_start: pocket_ui::launch_start::Bridge,
     /// The games that stand open (`app_frozen`), newest first.
     frozen: Vec<PathBuf>,
     /// The first open-case hint (`OPEN_CASE_NOTE`) is waiting for the free shelf (`app_frozen::frozen_open_case_tick`).
@@ -2359,6 +2488,23 @@ struct App {
 }
 
 impl App {
+    /// Whether a game stands on its console's shelf: not in Shelf space's crate, and not on a series shelf.
+    pub(crate) fn game_on_console_shelf(&self, path: &std::path::Path) -> bool {
+        self.shelf_space.on_shelf(path) && self.on_console_shelf(path)
+    }
+
+    /// Game indices of system `s` that stand on its console shelf, in the shelf's display order.
+    /// Shared by `Screen::Games(s)` and the Cabinet's console shelves so both always agree on
+    /// membership and ordering.
+    pub(crate) fn console_shelf_games(&self, s: usize, favs: Option<&std::collections::HashSet<&std::path::Path>>) -> Vec<usize> {
+        let indices: Vec<usize> = (0..self.systems[s].games.len())
+            .filter(|&g| self.game_on_console_shelf(&self.systems[s].games[g].path))
+            .collect();
+        pocket_ui::shelf::order_console_games(indices, self.favourites_first, |g| {
+            favs.is_some_and(|set| set.contains(self.systems[s].games[g].path.as_path()))
+        })
+    }
+
     /// A recent game Home, the switcher and On start show: its file is there, its system is on the shelf, and the
     /// player did not hide it (Hide or delete on the card, `app_storage`).
     fn recent_visible(&self, r: &recents::Recent) -> bool {
@@ -2377,7 +2523,7 @@ impl App {
         let mut systems = shelf::visible_systems(self.systems.iter().map(|s| s.name.as_str()), &self.hidden);
         // Shelf space: a system shows while one of its games is on the shelf; the rest are in the crate (`app_crate`).
         // By series: while one of them is on no series' shelf (`app_series::on_console_shelf`).
-        systems.retain(|&s| self.systems[s].games.iter().any(|g| self.shelf_space.on_shelf(&g.path) && self.on_console_shelf(&g.path)));
+        systems.retain(|&s| self.systems[s].games.iter().any(|g| self.game_on_console_shelf(&g.path)));
         let home = Item::with_crate(Item::with_apps(Item::home(recents.take(RECENTS_ON_HOME), !self.favorite_items().is_empty(), systems), self.streaming && self.streaming_on), self.shelf_space_on());
         let home = Item::with_curator(home, self.curator_home_rows(), self.theme != Theme::Cabinet);
         // "Search" above Continue in the list looks (`app_search`); the cabinet opens it with Up on its top shelf.
@@ -2389,6 +2535,9 @@ impl App {
     }
 
     fn rebuild(&mut self) {
+        // Shelf space off (switched off in Settings opened over the crate): the crate is no screen any more, and its
+        // picker cannot change the remembered shelf (`app_crate::crate_without_shelf_space`).
+        let crate_gone = self.crate_without_shelf_space();
         let big_was = self.big_before_rebuild();
         // Games arrived: the empty card's hint is over for good (`app_starter`).
         if !self.systems.is_empty() {
@@ -2408,15 +2557,29 @@ impl App {
             Screen::Home => self.home_items(),
             Screen::Games(s) => {
                 let favs = self.favourites_first.then(|| self.favorites.path_set());
-                let indices: Vec<usize> = (0..self.systems[s].games.len())
-                    .filter(|&g| self.shelf_space.on_shelf(&self.systems[s].games[g].path) && self.on_console_shelf(&self.systems[s].games[g].path))
+                let items: Vec<Item> = self
+                    .console_shelf_games(s, favs.as_ref())
+                    .into_iter()
+                    .map(|g| Item::Game(s, g))
                     .collect();
-                pocket_ui::shelf::order_console_games(indices, self.favourites_first, |g| {
-                    favs.as_ref().is_some_and(|set| set.contains(self.systems[s].games[g].path.as_path()))
-                })
-                .into_iter()
-                .map(|g| Item::Game(s, g))
-                .collect()
+                if items.is_empty() && !self.systems[s].games.is_empty() {
+                    // Every game of this console is in the crate or on a series shelf: return Home instead of showing an empty list.
+                    self.screen = Screen::Home;
+                    self.home_item = None;
+                    if self.kids_live() {
+                        self.sel = 0;
+                        self.kids_items()
+                    } else if self.big_on() {
+                        self.sel = 0;
+                        self.big_items()
+                    } else {
+                        let home = self.home_items();
+                        self.sel = Item::first_row(&home);
+                        home
+                    }
+                } else {
+                    items
+                }
             }
             Screen::Favorites => self.favorite_items(),
             Screen::Crate => self.crate_items(),
@@ -2425,6 +2588,9 @@ impl App {
             screen => self.curator.released_items(screen).map_or_else(|| self.curator_items(screen), <[Item]>::to_vec),
         };
         self.big_after_rebuild(big_was);
+        if crate_gone {
+            self.sel = if self.kids_live() || self.big_on() { 0 } else { Item::first_row(&self.items) };
+        }
         self.sel = self.sel.min(self.items.len().saturating_sub(1));
         self.prev_sel = self.sel;
         self.cabinet.dirty = true;
@@ -2451,6 +2617,7 @@ impl App {
 
     fn select(&mut self, to: usize) {
         if to != self.sel {
+            self.box_key.disarm();
             self.prev_sel = self.sel;
             self.sel = to;
             self.moved_at = Instant::now();
@@ -2475,6 +2642,9 @@ impl App {
     }
 
     fn step(&mut self, b: Button) {
+        if self.showing_starter_screen() {
+            return;
+        }
         if self.big_live() {
             return self.big_step(b, true);
         }
@@ -2482,31 +2652,304 @@ impl App {
         if matches!(b, Button::L2 | Button::R2) {
             return self.letter_jump(b == Button::R2);
         }
-        if self.theme == Theme::Cabinet {
+        if self.theme == Theme::Cabinet && self.screen != Screen::Crate {
             return self.cabinet_step(b);
         }
         let last = self.items.len().saturating_sub(1);
         match b {
-            Button::Up => self.select(self.sel.saturating_sub(1)),
-            Button::Down => self.select((self.sel + 1).min(last)),
+            Button::Up | Button::Left => self.select(self.sel.saturating_sub(1)),
+            Button::Down | Button::Right => self.select((self.sel + 1).min(last)),
             Button::L1 => self.select(self.sel.saturating_sub(5)),
             Button::R1 => self.select((self.sel + 5).min(last)),
             _ => {}
         }
     }
 
+    /// Whether holding `b` should repeat on the page currently in front.
+    /// Exhaustive over `app_where::Place`: only safe navigation and multi-step sliders repeat,
+    /// never destructive confirmations, button capture, cover overlays, or running games.
+    fn repeat_allowed_here(&self, b: Button) -> bool {
+        use app_where::Place;
+        if self.pending_launch.is_some()
+            || self.android_files_ask
+            || self.sleep.state() != pocket_ui::sleep::State::Awake
+            || self.desk_dock.is_active()
+            || self.tv_sheet.is_some()
+        {
+            return false;
+        }
+        let w = self.where_now();
+        if !w.covers.is_empty() {
+            return false;
+        }
+        let dpad = matches!(b, Button::Up | Button::Down | Button::Left | Button::Right);
+        let vertical = matches!(b, Button::Up | Button::Down);
+        let nav = dpad || matches!(b, Button::L1 | Button::R1);
+        match w.place {
+            Place::PoweringOff | Place::AppStarting | Place::Game => false,
+            Place::Kids(_) => self.kids_repeat_allowed(b),
+            Place::Settings { page, .. } => self.settings_repeat_allowed(page, b),
+            Place::Tour => dpad,
+            Place::Setup { .. } => dpad,
+            Place::PortFiles => vertical || matches!(b, Button::L1 | Button::R1),
+            Place::Curator(_) => nav,
+            Place::RunsOn | Place::ThisGame | Place::PortPerf => dpad,
+            Place::GameManual => nav,
+            Place::Gallery => dpad,
+            Place::Conflicts | Place::SaveHistory | Place::Trophies | Place::RommDownload => {
+                vertical || matches!(b, Button::L1 | Button::R1)
+            }
+            Place::Card(_) | Place::Box => self.card.as_ref().is_some_and(|open| open.card.allows_repeat(b)),
+            Place::Console | Place::Series => vertical || matches!(b, Button::L1 | Button::R1),
+            Place::Search => nav,
+            Place::Switcher { .. } => dpad,
+            Place::Pause(page) => self.pause_repeat_allowed(page, b),
+            Place::Shelf(_) => {
+                if self.empty_ports() || self.showing_starter_screen() || self.big_failure_open() {
+                    return false;
+                }
+                if self.screen == Screen::Crate {
+                    if self.crate_ui.swap.is_some() {
+                        return false;
+                    }
+                    if self.crate_ui.pick.is_some() {
+                        return dpad;
+                    }
+                }
+                if self.big_live() {
+                    dpad
+                } else {
+                    nav || matches!(b, Button::L2 | Button::R2)
+                }
+            }
+        }
+    }
+
+    /// Which inline rows in Settings support held Left/Right stepping (continuous sliders and long choice lists,
+    /// never simple On/Off switches that would rapidly flicker).
+    fn settings_row_sideways_repeats(sel: usize) -> bool {
+        match SETTINGS[sel].1 {
+            Opens::Brightness
+            | Opens::Volume
+            | Opens::Sounds
+            | Opens::ScreenColour
+            | Opens::Colours
+            | Opens::Language
+            | Opens::ShelfSpace => true,
+            #[cfg(feature = "brick")]
+            Opens::Haptics if pocket_ui::device::brick() => true,
+            _ => false,
+        }
+    }
+
+    fn settings_repeat_allowed(&self, page: SettingsPage, b: Button) -> bool {
+        let dpad = matches!(b, Button::Up | Button::Down | Button::Left | Button::Right);
+        let vertical = matches!(b, Button::Up | Button::Down);
+        let sideways = matches!(b, Button::Left | Button::Right);
+        let list_nav = vertical || matches!(b, Button::L1 | Button::R1);
+        match page {
+            // Manual has its own continuous scroll (`manual_hold`); TestButtons inspects live raw inputs.
+            SettingsPage::Manual | SettingsPage::TestButtons => false,
+            SettingsPage::Battery(_) => matches!(b, Button::L1 | Button::R1),
+            SettingsPage::List(sel) => {
+                list_nav || (matches!(b, Button::Left | Button::Right) && Self::settings_row_sideways_repeats(sel))
+            }
+            SettingsPage::Advanced(sel) => {
+                vertical || (matches!(b, Button::Left | Button::Right) && Self::settings_row_sideways_repeats(sel))
+            }
+            SettingsPage::Tabs(_) => matches!(b, Button::Left | Button::Right | Button::L1 | Button::R1),
+            SettingsPage::Updates
+            | SettingsPage::About
+            | SettingsPage::Shortcuts(_)
+            | SettingsPage::Buttons(_)
+            | SettingsPage::CozyExtras(_) => vertical,
+            SettingsPage::Controllers(_) => vertical && self.controller_setup.capture.is_none(),
+            // Up/Down walk the rows; Left/Right repeat only a row that walks a list, never a switch or a page it opens.
+            SettingsPage::Leds(sel) => vertical || (sideways && self.leds_repeats_sideways(sel)),
+            SettingsPage::PerfFan => vertical || (sideways && self.perf_fan_repeats_sideways()),
+            // Night light's rows are all lists (three modes, times, strength); Sleep's stop at their ends (no flicker).
+            SettingsPage::NightLight(_) | SettingsPage::SleepPower | SettingsPage::Screenshots => dpad,
+            SettingsPage::Emulators => list_nav || (dpad && self.emulators_choice_open()),
+            SettingsPage::Romm => list_nav || (dpad && self.romm_row().is_some_and(|(_, _, v)| v == 2)),
+            SettingsPage::Achievements => list_nav || (dpad && self.achievements_row().is_some_and(|(v, ..)| matches!(v, 1 | 2))),
+            SettingsPage::Starter
+            | SettingsPage::Sync
+            | SettingsPage::Pockets
+            | SettingsPage::Tailscale
+            | SettingsPage::Bluetooth
+            | SettingsPage::Web
+            | SettingsPage::Curator
+            | SettingsPage::Tools
+            | SettingsPage::MultiDisc
+            | SettingsPage::GameCheck
+            | SettingsPage::PcStreaming
+            | SettingsPage::Backup
+            | SettingsPage::Storage
+            | SettingsPage::Gamelist
+            | SettingsPage::AndroidGames
+            | SettingsPage::AndroidApps
+            | SettingsPage::AndroidExtras
+            | SettingsPage::SaveBackup => list_nav,
+        }
+    }
+
+    fn pause_repeat_allowed(&self, page: Option<Page>, b: Button) -> bool {
+        let Some(menu) = self.menu.as_ref() else { return false };
+        if menu.quitting {
+            return false;
+        }
+        let dpad = matches!(b, Button::Up | Button::Down | Button::Left | Button::Right);
+        let vertical = matches!(b, Button::Up | Button::Down);
+        // The Emulator page's L1/R1 step a value five at a time, the same rows as Left/Right.
+        let sideways = matches!(b, Button::Left | Button::Right)
+            || (matches!(page, Some(Page::Emulator { .. })) && matches!(b, Button::L1 | Button::R1));
+        match page {
+            None => false,
+            Some(
+                Page::LoadBlocked
+                | Page::RetroArchStateUnconfirmed(_)
+                | Page::QuitUnsaved { .. }
+                | Page::PowerOffUnsaved { .. },
+            ) => false,
+            // Up/Down walk the rows; Left/Right only where the row walks a list (`pause_row_repeats_sideways`).
+            Some(
+                page @ (Page::Main
+                | Page::Controls { .. }
+                | Page::Group { .. }
+                | Page::Emulator { .. }
+                | Page::Standalone { .. }),
+            ) => vertical || (sideways && Self::pause_row_repeats_sideways(menu, page)),
+            Some(Page::Options { .. } | Page::Achievements { .. } | Page::Cheats { .. } | Page::Players | Page::ShortcutList { .. }) => {
+                vertical
+            }
+            // Pages of their own whose directions move a view or a choice, never a switch or an action.
+            Some(Page::PixelPath | Page::EmuChoice | Page::Zoom | Page::Table | Page::PortPerf) => dpad,
+        }
+    }
+
+    /// Whether a held Left/Right may step the selected row of a pause menu list page again and again: only rows that
+    /// walk a list of three values or more (a slider, a button's action, a save slot). An On/Off switch would flicker
+    /// and an action (Reset controls, Controller setup, a category, More…) must happen once.
+    fn pause_row_repeats_sideways(menu: &QuickMenu, page: Page) -> bool {
+        match page {
+            Page::Main => match menu.item() {
+                MainItem::Earlier | MainItem::Disc => true,
+                MainItem::Load => menu.states.is_some() && menu.load_stops() > 2,
+                MainItem::Save => menu.states.is_some() && menu.filled.len() > 2,
+                _ => false,
+            },
+            Page::Controls { sel } => {
+                sel != menu.controller_setup_row() && menu.emu.as_ref().is_some_and(|e| e.control_repeats_sideways(sel))
+            }
+            Page::Group { group, sel } => menu.settings.as_ref().is_some_and(|s| {
+                let visible = options::GROUPS[group].visible(Some(s));
+                visible.get(sel.min(visible.len().saturating_sub(1))).is_some_and(|setting| s.repeats_sideways(setting))
+            }),
+            Page::Emulator { cat, sel } => menu.emu.as_ref().is_some_and(|e| e.repeats_sideways(cat, sel)),
+            Page::Standalone { sel } => menu.emu_set.as_ref().is_some_and(|e| e.repeats_sideways(sel)),
+            _ => false,
+        }
+    }
+
+    /// Executes one repeat tick of a held navigation button for the page currently in front.
+    fn repeat_step(&mut self, b: Button) {
+        use app_where::Place;
+        match self.where_now().place {
+            Place::PoweringOff | Place::AppStarting | Place::Game => {}
+            Place::Kids(_) => self.kids_repeat_step(b),
+            Place::Settings { .. } => self.settings_input(b),
+            Place::Tour => self.tour_input(b),
+            Place::Setup { .. } => self.setup_input(b),
+            Place::PortFiles => self.port_files_input(b),
+            Place::Curator(_) => self.curator_input(b),
+            Place::RunsOn => self.emu_choice_input(b),
+            Place::ThisGame => self.this_game_input(b),
+            Place::GameManual => self.game_manual_input(b),
+            Place::PortPerf => self.port_perf_input(b),
+            Place::Gallery => self.gallery_card_input(b),
+            Place::Conflicts => self.conflicts_input(b),
+            Place::SaveHistory => self.save_history_input(b),
+            Place::Trophies => self.trophies_input(b),
+            Place::RommDownload => self.romm_sheet_input(b),
+            Place::Card(_) | Place::Box => self.card_input(b),
+            Place::Console => self.console_input(b),
+            Place::Series => self.series_card_input(b),
+            Place::Search => self.search_input(b),
+            Place::Switcher { .. } => self.switcher_input(b),
+            Place::Pause(Some(Page::Players)) => self.players_input(b, 0),
+            Place::Pause(Some(_)) => self.menu_input(b),
+            Place::Pause(None) => {}
+            Place::Shelf(_) => {
+                if self.screen == Screen::Crate && self.crate_ui.pick.is_some() {
+                    let _ = self.crate_press(b);
+                } else {
+                    self.step(b);
+                }
+            }
+        }
+    }
+
+    /// Cadence between repeated steps: slower for letter jumps, shelf/system jumps, and Settings category jumps
+    /// so each heading stays readable while held.
+    fn repeat_interval(&self, b: Button) -> Duration {
+        use app_where::Place;
+        if matches!(b, Button::L2 | Button::R2) {
+            return pocket_ui::letters::REPEAT;
+        }
+        match self.where_now().place {
+            Place::Shelf(_) if (self.big_live() || self.theme == Theme::Cabinet) && matches!(b, Button::Up | Button::Down) => {
+                pocket_ui::letters::REPEAT
+            }
+            Place::Settings { page: SettingsPage::List(_), .. } if matches!(b, Button::L1 | Button::R1) => {
+                pocket_ui::letters::REPEAT
+            }
+            Place::Settings { page: SettingsPage::Tabs(_), .. }
+                if matches!(b, Button::Left | Button::Right | Button::L1 | Button::R1) =>
+            {
+                pocket_ui::letters::REPEAT
+            }
+            _ => REPEAT_EVERY,
+        }
+    }
+
     fn press(&mut self, b: Button) {
+        self.press_on_page(b);
+        // A button that left Report a problem's QR code (HOME, B, any other way) ends its download now, not a frame later.
+        self.guard_report_share();
+    }
+
+    fn press_on_page(&mut self, b: Button) {
+        // Any other button press cancels a pending X hold before look-specific handlers (e.g. cabinet) can return early.
+        if b != Button::North {
+            self.box_key.disarm();
+        }
         // A button during the way back from a game ends it and goes on to the shelf (`app_cabinet::skip_eject`).
         self.skip_eject();
         // A button ends a sticker landing on the box's case or lifting off it: it sits (or is gone) at once.
         self.end_sticker_press();
-        if self.empty_ports_press(b) { return; }
-        if self.big_live() {
-            return self.big_press(b);
+        if b == CANCEL && self.shelf_tip().is_some() {
+            self.skip_tips();
         }
-        // A on Home while the card has no games: the starter pack (`app_starter`).
-        if self.starter_home_press(b) {
-            return;
+        if self.empty_ports_press(b) { return; }
+        // Starter screen on empty Home owns input before any look-specific handler (including Easy/Big),
+        // even if a non-ROM tile such as PC streaming is present in `items`.
+        match home_press_route(self.showing_starter_screen(), self.empty_home_around(), self.big_live()) {
+            HomePressRoute::Starter => {
+                let _ = self.starter_home_press(b);
+                return;
+            }
+            HomePressRoute::EmptyAround => {
+                if self.starter_home_press(b) {
+                    return;
+                }
+                if self.big_live() {
+                    return self.big_press(b);
+                }
+            }
+            HomePressRoute::BigShelf => {
+                return self.big_press(b);
+            }
+            HomePressRoute::Regular => {}
         }
         // Shelf space's crate: A takes a game out, the swap's own moves (`app_crate`), in every look.
         if self.crate_press(b) {
@@ -2514,24 +2957,21 @@ impl App {
         }
         // Up on the cabinet's top shelf opens the search, which the list looks have as a row above Continue (and SELECT
         // everywhere).
-        if self.theme == Theme::Cabinet && b == Button::Up && self.cabinet_top_search() {
+        if self.theme == Theme::Cabinet && self.screen != Screen::Crate && b == Button::Up && self.cabinet_top_search() {
             return self.open_search();
         }
         // The cabinet moves in two directions (`app_cabinet`).
-        if self.theme == Theme::Cabinet && self.cabinet_press(b) {
+        if self.theme == Theme::Cabinet && self.screen != Screen::Crate && self.cabinet_press(b) {
             return;
         }
-        // The card carousel runs sideways; left and right move like up and down everywhere.
-        let b = match b {
-            Button::Left => Button::Up,
-            Button::Right => Button::Down,
-            other => other,
-        };
+        // X on a game waits for its release or its hold, R3 opens the box at once (`box_key`).
+        if self.box_key_pressed(b) {
+            return;
+        }
         match b {
             Button::Select => self.select_key.pressed(Button::Select, self.select_alone_now(), Instant::now()),
-            Button::Up | Button::Down | Button::L1 | Button::R1 | Button::L2 | Button::R2 => {
+            Button::Up | Button::Down | Button::Left | Button::Right | Button::L1 | Button::R1 | Button::L2 | Button::R2 => {
                 self.step(b);
-                self.held = Some((b, Instant::now() + REPEAT_DELAY));
             }
             b if b == CONFIRM => self.activate(),
             // Y (the left face button) stars or unstars a game; on a smart shelf or sticker it pins it to Home.
@@ -2837,6 +3277,7 @@ impl App {
         // How it ends decides whether Settings > On start may continue it (`on_start`).
         // Play history: the session's start, written off this thread (`play_log`); whether it goes back to the saved
         // moment (the open case, Continue) as decided above (the same test as HOLD_PAUSE's), the attempt, not the result.
+        self.set_game_tip(None);
         pocket_ui::play_log::started(&system, &name, &path, &emulator, &core, resumable && !fresh);
         // TV-on must open onto the game for the first time: a preview here would flash over the shelf before
         // pocket-core starts dark. The deliberate picture behind a readable reminder still needs to be there.
@@ -4901,12 +5342,17 @@ impl App {
                 Some(stay)
             }
             // On or off: A, Left and Right switch it the same way (`flip_settings_switch`).
-            Opens::Haptics | Opens::GameRumble | Opens::RememberQuit | Opens::RemindWhere | Opens::ZoomInPause | Opens::BootScreen | Opens::Cartridge | Opens::MonoAudio => {
+            Opens::Haptics | Opens::GameRumble | Opens::RememberQuit | Opens::RemindWhere | Opens::ZoomInPause | Opens::BootScreen | Opens::Cartridge | Opens::MonoAudio | Opens::Clock => {
                 self.flip_settings_switch(SETTINGS[sel].1);
                 Some(stay)
             }
             Opens::SecondScreen => {
                 self.second_screen_step(true);
+                self.save_settings();
+                Some(stay)
+            }
+            Opens::LowerPlay => {
+                self.lower_play = self.lower_play.step(true);
                 self.save_settings();
                 Some(stay)
             }
@@ -5005,10 +5451,9 @@ impl App {
     /// Left/Right on an inline row `sel` of `SETTINGS`, staying on `stay`.
     fn step_settings_row(&mut self, sel: usize, b: Button, stay: SettingsPage) -> Option<SettingsPage> {
         match SETTINGS[sel].1 {
-            // Left and right set how loud; turning it up or down also switches the sounds on.
+            // Left and right set how loud, with Off below the lowest step (`ui_sound::Config::slide`).
             Opens::Sounds => {
-                self.sound.on = true;
-                self.sound.step(if b == Button::Left { -1 } else { 1 });
+                self.sound.slide(if b == Button::Left { -1 } else { 1 });
                 self.sound.save(&self.data_dir);
             }
             Opens::Extra(e) => self.switch_extra(e),
@@ -5059,7 +5504,11 @@ impl App {
                 self.second_screen_step(matches!(b, Button::Right));
                 self.save_settings();
             }
-            Opens::Haptics | Opens::GameRumble | Opens::RememberQuit | Opens::RemindWhere | Opens::ZoomInPause | Opens::BootScreen | Opens::Cartridge | Opens::MonoAudio => {
+            Opens::LowerPlay => {
+                self.lower_play = self.lower_play.step(matches!(b, Button::Right));
+                self.save_settings();
+            }
+            Opens::Haptics | Opens::GameRumble | Opens::RememberQuit | Opens::RemindWhere | Opens::ZoomInPause | Opens::BootScreen | Opens::Cartridge | Opens::MonoAudio | Opens::Clock => {
                 self.flip_settings_switch(SETTINGS[sel].1);
             }
             Opens::ShelfSpace => self.shelf_space_step(b == Button::Right),
@@ -5139,7 +5588,7 @@ impl App {
                     Button::Up => self.updates.sel = (self.updates.sel + n - 1) % n,
                     Button::Down => self.updates.sel = (self.updates.sel + 1) % n,
                     // The switches also turn with Left/Right.
-                    Button::Left | Button::Right if matches!(self.update_actions().get(self.updates.sel), Some(UpdateAction::Auto | UpdateAction::Usage)) => {
+                    Button::Left | Button::Right if matches!(self.update_actions().get(self.updates.sel), Some(UpdateAction::Auto | UpdateAction::Usage | UpdateAction::Channel)) => {
                         if let Some(action) = self.update_actions().get(self.updates.sel).copied() {
                             self.update_action(action);
                         }
@@ -5384,15 +5833,17 @@ impl App {
                 let games: usize = self.systems.iter().map(|s| s.games.len()).sum();
                 // Free space (statvfs on the card) and the address (`ip`, a process): read on a thread every few
                 // seconds while the page is drawn, "…" until the first read is in (`ABOUT`).
-                let proxy = self.proxy.clone();
                 // Android's handheld view: the app's own volume (Android owns the network, and "/storage" is not a card there).
                 let android = pocket_ui::device::android_profile();
-                let data_dir = self.data_dir.clone();
-                ABOUT.refresh(ABOUT_EVERY, move || {
-                    if android { (free_space(&data_dir.to_string_lossy()), None) } else { (free_space("/storage"), pocket_ui::wifi::ip_now()) }
-                }, move || {
-                    let _ = proxy.send_event(UserEvent::SettingsValues);
-                });
+                if !(snapshot_run() && std::env::var_os("POCKETUI_MOCK").is_some()) {
+                    let proxy = self.proxy.clone();
+                    let data_dir = self.data_dir.clone();
+                    ABOUT.refresh(ABOUT_EVERY, move || {
+                        if android { (free_space(&data_dir.to_string_lossy()), None) } else { (free_space("/storage"), pocket_ui::wifi::ip_now()) }
+                    }, move || {
+                        let _ = proxy.send_event(UserEvent::SettingsValues);
+                    });
+                }
                 let (free, network) = match ABOUT.get() {
                     Some((free, ip)) => (free.unwrap_or_else(|| "unknown".into()), ip.map_or("Not connected".into(), |ip| format!("Connected, {ip}"))),
                     None => ("…".to_string(), "…".to_string()),
@@ -5418,7 +5869,12 @@ impl App {
                     }),
                     ("Free space", free),
                     // The status corner's figure (its thread's memory): no sysfs read in every frame of this page.
-                    ("Battery", pocket_ui::status_corner::status().battery.map_or_else(|| "unknown".into(), |b| b.label())),
+                    // Mock snapshots without an explicit battery fixture keep "unknown" instead of reading the host.
+                    ("Battery", if snapshot_run() && std::env::var_os("POCKETUI_MOCK").is_some() && std::env::var_os("POCKETUI_BATTERY").is_none() {
+                        "unknown".into()
+                    } else {
+                        pocket_ui::status_corner::status().battery.map_or_else(|| "unknown".into(), |b| b.label())
+                    }),
                 ];
                 // The Linux card's facts: its address, and its logs' folder (not shared over the network, only the games are; see
                 // the troubleshooting page for SSH). Android's handheld view has neither (`about_has`).
@@ -5426,7 +5882,14 @@ impl App {
                     lines.insert(3, ("Network", network));
                 }
                 if about_has("Logs", android) {
-                    lines.push(("Logs", self.data_dir.join(pocket_ui::logs::DIR_NAME).display().to_string()));
+                    // Mock snapshots use a per-test temp POCKETUI_DATA whose path varies; paint the standard card path
+                    // so About stays identical across runs and temp folders.
+                    let logs = if snapshot_run() && std::env::var_os("POCKETUI_MOCK").is_some() {
+                        format!("/storage/.config/pocket-ui/{}", pocket_ui::logs::DIR_NAME)
+                    } else {
+                        self.data_dir.join(pocket_ui::logs::DIR_NAME).display().to_string()
+                    };
+                    lines.push(("Logs", logs));
                 }
                 // "pocket-ui OS 0.1.7 · built on ROCKNIX 20261001 (SM8250)" on our SD image, "ROCKNIX 20261001 (SM8250)" on a
                 // ROCKNIX card with pocket-ui added (`update::os_brand_line`); no row where there is no ROCKNIX.
@@ -5711,6 +6174,8 @@ impl App {
                 self.mono_audio = !self.mono_audio;
                 pocket_ui::audio::set_mono(self.mono_audio);
             }
+            // Process wide, read by every corner on its next frame (`status_corner::clock`).
+            Opens::Clock => pocket_ui::status_corner::set_clock_format(pocket_ui::status_corner::clock_format().other()),
             _ => return,
         }
         if !matches!(opens, Opens::Haptics | Opens::GameRumble) {
@@ -5722,8 +6187,10 @@ impl App {
         Settings {
             theme: self.kids_saved_settings().0,
             shelf_order: self.series.order,
+            first_game_tip: self.first_game_tip,
             onboarded: self.onboarded,
             update_url: self.update_url.clone(),
+            update_channel: self.update_channel,
             store_url: self.store_url.clone(),
             hidden_systems: self.hidden.clone(),
             streaming_on_home: self.streaming_on,
@@ -5743,7 +6210,10 @@ impl App {
             second_screen_off: !self.second_screen_on,
             second_screen_external: self.second_screen_external,
             second_screen_achievements: self.second_screen_achievements,
+            lower_play: self.lower_play,
             mono_audio: self.mono_audio,
+            romm_states_off: !self.romm_states_on,
+            clock: pocket_ui::status_corner::clock_format(),
             big_shelf: false,
             button_layout: self.button_layout,
             prompts: pocket_ui::button_prompts::get(),
@@ -5854,7 +6324,7 @@ impl App {
     fn update_action(&mut self, action: UpdateAction) {
         let action = match (pocket_ui::device::no_wifi_chip(), action) {
             (true, UpdateAction::Check) => UpdateAction::Card,
-            (true, UpdateAction::Auto | UpdateAction::Usage) => return,
+            (true, UpdateAction::Auto | UpdateAction::Usage | UpdateAction::Channel) => return,
             _ => action,
         };
         // The switches work at any time, even while something downloads.
@@ -5869,6 +6339,16 @@ impl App {
         if self.updates.is_busy() {
             return;
         }
+        if action == UpdateAction::Channel {
+            self.update_channel = self.update_channel.toggled();
+            self.save_settings();
+            self.updates.clear_network_offer();
+            self.update_hint_channel_changed(Instant::now());
+            if let Some(pos) = self.update_actions().iter().position(|a| *a == UpdateAction::Channel) {
+                self.updates.sel = pos;
+            }
+            return;
+        }
         // Android's handheld view reads Android's own list through the app's reader, as its notice does (`app_update_hint`).
         let url = if app_update_hint::ANDROID_APK { self.hint_url() } else { self.manifest_url() };
         let proxy = self.proxy.clone();
@@ -5881,17 +6361,27 @@ impl App {
             UpdateAction::Check => {
                 self.updates.start(UpdateTask::Check);
                 let supports_card = !pocket_ui::device::android_profile();
+                let channel = self.update_channel;
                 std::thread::spawn(move || {
-                    let result = app_update_hint::fetch(&url);
-                    if result.is_err() && supports_card && pocket_ui::wifi::ip_now().is_none() {
+                    let fetched = pocket_ui::update_channel::fetch_channel(
+                        channel,
+                        &url,
+                        pocket_ui::update_channel::beta_url_for(&url),
+                        app_update_hint::fetch,
+                    );
+                    if fetched.is_err() && supports_card && pocket_ui::wifi::ip_now().is_none() {
                         send(UpdateEvent::CheckingCard);
                         // Wi-Fi is the other way on only where pocket-ui sets it up (not dArkOS or a ConnMan card): asked here,
                         // off the UI thread (`connman_only` may look at the disk).
                         let offline = !pocket_ui::device::no_own_wifi() && !pocket_ui::wifi::connman_only();
                         send(UpdateEvent::CardLooked { at_start: false, offline, look: update::card::look() });
                     } else {
+                        let (result, source_url) = match fetched {
+                            Ok((manifest, source)) => (Ok(manifest), Some(source)),
+                            Err(e) => (Err(e), None),
+                        };
                         let hakux_repair = result.as_ref().is_ok_and(check_hakux_repair);
-                        send(UpdateEvent::Checked { result, hakux_repair });
+                        send(UpdateEvent::Checked { result, source_url, hakux_repair });
                     }
                 });
             }
@@ -5904,7 +6394,7 @@ impl App {
                 self.updates.set_confirmation(false);
                 self.updates.sel = 0;
             }
-            UpdateAction::Auto | UpdateAction::Usage => {}
+            UpdateAction::Auto | UpdateAction::Usage | UpdateAction::Channel => {}
             UpdateAction::Card => {
                 self.updates.start(UpdateTask::CheckCard);
                 std::thread::spawn(move || send(UpdateEvent::CardLooked { at_start: false, offline: false, look: update::card::look() }));
@@ -5929,6 +6419,7 @@ impl App {
                     });
                     return;
                 }
+                let url = self.updates.manifest_url.clone().unwrap_or(url);
                 let hakux = self.updates.manifest.as_ref().and_then(|m| m.hakux.clone());
                 std::thread::spawn(move || {
                     #[cfg(feature = "brick")]
@@ -5962,8 +6453,8 @@ impl App {
                 }
                 return;
             }
-            UpdateEvent::Looked { job_at_start, result, hakux_repair } => {
-                self.update_hint_looked(result, hakux_repair, Instant::now(), job_at_start);
+            UpdateEvent::Looked { job_at_start, generation, channel, result, source_url, hakux_repair } => {
+                self.update_hint_looked(generation, channel, result, source_url, hakux_repair, Instant::now(), job_at_start);
                 self.resume_shelf_after_update();
                 return;
             }
@@ -5982,10 +6473,10 @@ impl App {
                 return;
             }
             UpdateEvent::CardLooked { at_start: false, offline, look } => self.card_update_looked(look, offline),
-            UpdateEvent::Checked { result: Ok(m), hakux_repair } => {
+            UpdateEvent::Checked { result: Ok(m), source_url, hakux_repair } => {
                 self.updates.card = None;
-                self.updates.remember_manifest(m, std::time::SystemTime::now(), hakux_repair);
-                let channel = if app_update_hint::ANDROID_APK { self.hint_url() } else { self.manifest_url() };
+                let channel = source_url.unwrap_or_else(|| if app_update_hint::ANDROID_APK { self.hint_url() } else { self.manifest_url() });
+                self.updates.remember_manifest(m, Some(channel.clone()), std::time::SystemTime::now(), hakux_repair);
                 self.maybe_dispatch_usage_ping(&channel);
                 let none = !self.update_actions().iter().any(|a| matches!(a, UpdateAction::InstallApp));
                 self.updates.message = none.then(|| if self.updates.release_build() { "Everything is up to date." } else { update::DEVELOPMENT_BUILD }.to_string());
@@ -6089,6 +6580,7 @@ impl App {
             None => self.updates.message.clone().unwrap_or_else(|| match actions.get(self.updates.sel) {
                 Some(UpdateAction::InstallApp) => m.as_ref().and_then(|m| m.app.as_ref()).map(|a| a.notes.clone()).unwrap_or_default(),
                 Some(UpdateAction::Usage) => if pocket_ui::device::android_profile() { pocket_ui::update_page::ANDROID_USAGE_NOTE } else { pocket_ui::update_page::USAGE_NOTE }.to_string(),
+                Some(UpdateAction::Channel) => pocket_ui::update_page::CHANNEL_NOTE.to_string(),
                 _ if !self.updates.release_build() => update::DEVELOPMENT_BUILD.to_string(),
                 _ => String::new(),
             }),
@@ -6102,9 +6594,10 @@ impl App {
         let footer = self.text.translated(&footer).to_string();
         let tight = c.h < 768;
         let close = (row * 4 / 5).max(pocket_ui::type_scale::px(font) as i32 + 22).min(row);
-        // With the anonymous count's switch the page has one row more: Large text on 720 lines then needs the rows snug too.
+        // With the anonymous count and channel switches the page has extra rows: Large text on 720 lines can draw rows snug or compact.
         let snug = (pocket_ui::type_scale::px(font) as i32 + 12).min(close);
-        let layouts = [(row, NU_SMALL), (close, NU_SMALL), (close, NU_SMALL * 7 / 8), (close, NU_SMALL * 3 / 4), (snug, NU_SMALL * 3 / 4)];
+        let compact = (pocket_ui::type_scale::px(font) as i32 + 6).min(snug);
+        let layouts = [(row, NU_SMALL), (close, NU_SMALL), (close, NU_SMALL * 7 / 8), (close, NU_SMALL * 3 / 4), (snug, NU_SMALL * 3 / 4), (compact, NU_SMALL * 3 / 4)];
         let mut chosen = None;
         for (i, &(r, px)) in layouts.iter().enumerate() {
             let mut lines: Vec<String> = Vec::new();
@@ -6152,17 +6645,18 @@ impl App {
                 pocket_ui::kit::selection(c, pad, y, right - pad, row);
             }
             let ink = if selected { pal().ink } else if busy && !matches!(*action, UpdateAction::Auto | UpdateAction::Usage) { pal().dust } else { pal().text };
-            if matches!(*action, UpdateAction::Auto | UpdateAction::Usage) {
+            if matches!(*action, UpdateAction::Auto | UpdateAction::Usage | UpdateAction::Channel) {
                 // The switches: state at the right; the label gives way to a short wording where the full one is too long.
-                let on = if *action == UpdateAction::Auto { self.update_auto() } else { self.update_usage() };
-                let short = if *action == UpdateAction::Auto {
-                    "Check automatically"
-                } else if android {
-                    pocket_ui::update_page::ANDROID_USAGE_SHORT
-                } else {
-                    pocket_ui::update_page::USAGE_SHORT
+                let (short, raw_value) = match *action {
+                    UpdateAction::Auto => ("Check automatically", pocket_ui::settings_values::on_off(self.update_auto())),
+                    UpdateAction::Usage => (
+                        if android { pocket_ui::update_page::ANDROID_USAGE_SHORT } else { pocket_ui::update_page::USAGE_SHORT },
+                        pocket_ui::settings_values::on_off(self.update_usage()),
+                    ),
+                    UpdateAction::Channel => (pocket_ui::update_page::CHANNEL_SHORT, self.update_channel.label()),
+                    _ => unreachable!(),
                 };
-                let value = self.text.translated(pocket_ui::settings_values::on_off(on)).to_string();
+                let value = self.text.translated(raw_value).to_string();
                 let room = c.w - 2 * (pad + NU_BTN_PAD) - self.text.width(Face::Body, font, &value) - 24;
                 let full = self.text.translated(&label).to_string();
                 let label = if self.text.width(Face::Body, font, &full) <= room { full } else { self.text.fit(Face::Body, font, short, room) };
@@ -6222,7 +6716,8 @@ impl App {
         self.pictures_changed();
         self.look_previews = None;
         // From Settings the list stays open; after first-start setup Home starts at the top.
-        if self.settings_page.is_none() {
+        // Easy has no per-console or crate screens on top of Home, so switching into Easy returns to Home.
+        if self.settings_page.is_none() || (self.big_on() && matches!(self.screen, Screen::Games(_) | Screen::Favorites | Screen::Series(_) | Screen::Crate)) {
             self.screen = Screen::Home;
             self.sel = 0;
         }
@@ -6372,7 +6867,7 @@ impl App {
         // Only a shelf that is drawn moves (`app_where`): not behind a page, Kids Mode or a game.
         let shelf_visible = self.shelf_in_front();
         self.setup.as_ref().is_some_and(|s| s.animating()) || self.switcher.as_ref().is_some_and(|s| s.animating()) ||
-        self.pending_launch.is_some() || self.quit.is_some() || self.save_filling() || self.kids_animating() || self.pull_moving(Instant::now()) || self.motion_animating(Instant::now()) || self.sync_note_active() || self.tailscale_animating() || self.romm_animating() || self.bluetooth_animating() || self.tools_animating() || self.multidisc_animating() || self.test_buttons_animating() || self.game_check_animating() || self.pc_streaming_animating() || self.backup_animating() || (self.updates.restart_at.is_some() && self.running.is_none()) || self.launch_at.is_some_and(|t| t.elapsed() < FADE + self.cabinet.launch_delay() + LAST_FADE_FRAME) || (self.theme == Theme::Cabinet && shelf_visible && self.cabinet.animating(Instant::now())) || (self.theme == Theme::Shelf && shelf_visible && self.shelf_media_animating(Instant::now())) || self.stream_message_due() || self.exit_since.is_some() || (if self.sys.quiet_game_controls(&self.sys_ctx()) { self.sys.animating_on_screen(Instant::now()) } else { self.sys.animating(Instant::now()) }) || (self.manual.moving() && self.settings_page == Some(SettingsPage::Manual)) || self.appearance_animating() || self.card.as_ref().is_some_and(|o| o.card.animating(Instant::now())) || self.find_animating() || self.boot_fade.active() || self.ejecting() || (self.theme == Theme::Cabinet && shelf_visible && self.ajar_sliding(Instant::now()))
+        self.pending_launch.is_some() || self.quit.is_some() || self.save_filling() || self.kids_animating() || self.pull_moving(Instant::now()) || self.motion_animating(Instant::now()) || self.sync_note_active() || self.tailscale_animating() || self.romm_animating() || self.bluetooth_animating() || self.tools_animating() || self.multidisc_animating() || self.test_buttons_animating() || self.game_check_animating() || self.pc_streaming_animating() || self.backup_animating() || (self.updates.restart_at.is_some() && self.running.is_none()) || self.launch_at.is_some_and(|t| t.elapsed() < FADE + self.cabinet.launch_delay() + LAST_FADE_FRAME) || (self.theme == Theme::Cabinet && shelf_visible && self.cabinet.animating(Instant::now())) || (self.theme == Theme::Shelf && shelf_visible && self.shelf_media_animating(Instant::now())) || (shelf_visible && self.crate_animating(Instant::now())) || self.stream_message_due() || self.exit_since.is_some() || (if self.sys.quiet_game_controls(&self.sys_ctx()) { self.sys.animating_on_screen(Instant::now()) } else { self.sys.animating(Instant::now()) }) || (self.manual.moving() && self.settings_page == Some(SettingsPage::Manual)) || self.appearance_animating() || self.card.as_ref().is_some_and(|o| o.card.animating(Instant::now())) || self.find_animating() || self.boot_fade.active() || self.ejecting() || (self.theme == Theme::Cabinet && shelf_visible && self.ajar_sliding(Instant::now()))
     }
 
     fn openness(&self, i: usize) -> f32 {
@@ -6464,6 +6959,8 @@ impl App {
     }
 
     fn draw(&mut self) {
+        // A page left without a button (touch, a notice): Report a problem's download stops before anything is painted.
+        self.guard_report_share();
         let Some(window) = self.window.clone() else { return };
         // Cozy slows every timed animation a little (`motion::COZY_SLOWER`); the look can change it.
         pocket_ui::motion::set_cozy(self.cozy());
@@ -6874,13 +7371,13 @@ impl App {
     fn paint_home_page(&mut self, c: &mut Canvas, with_hints: bool, big: bool) -> bool {
         // The Cabinet clears the page itself and paints its own top line with the shelf's name (`paint_cabinet`): a
         // second clear of the whole page here cost the Brick a millisecond a frame for nothing (docs/TRIMUI-BRICK.md).
-        let own_page = !big && self.theme == Theme::Cabinet && !self.items.is_empty() && !self.starter_home();
+        let own_page = !big && self.theme == Theme::Cabinet && self.screen != Screen::Crate && !self.items.is_empty() && !self.showing_starter_screen();
         if big {
             app_big_shelf::paint_background(c);
         } else if !own_page {
             // An era theme's room behind the Shelf look's plank (`pocket_ui::era_room`), else the plain page.
             // Not in Shelf space's crate, which has its own page whether it holds games or not.
-            let room = self.theme == Theme::Shelf && self.screen != Screen::Crate && !self.items.is_empty() && !self.starter_home() && self.paint_shelf_backdrop(c);
+            let room = self.theme == Theme::Shelf && self.screen != Screen::Crate && !self.items.is_empty() && !self.showing_starter_screen() && self.paint_shelf_backdrop(c);
             if !room {
                 c.clear(pal().void);
             }
@@ -6892,7 +7389,7 @@ impl App {
         let corner_left = self.paint_top_line(c, title.as_deref(), pal().dust);
 
         // A card with no games: a calm hint and the one thing to press (`app_starter`), not an empty shelf.
-        if self.starter_home() {
+        if self.showing_starter_screen() {
             self.paint_starter_home(c, with_hints);
             return false;
         }
@@ -6933,8 +7430,11 @@ impl App {
             let hint = if pocket_ui::card_health::image_card() { pocket_ui::card_health::IMAGE_CARD_NOTE }
                 else if pocket_ui::device::darkos_port() { app_starter::DARKOS_OWN_GAMES }
                 else { "Copy your games into /storage/roms, one folder per system, then restart." };
-            for (i, line) in self.text.wrap_prose(Face::Body, 28, hint, c.w - 2 * MARGIN).iter().enumerate() {
-                self.text.draw(c, Face::Body, 28, MARGIN, 350 + dy + i as i32 * 38, pal().dust, line);
+            let lines = self.text.wrap_prose(Face::Body, 28, hint, c.w - 2 * MARGIN);
+            let clear = lines.first().map_or(0, |l| self.text.lower_under((Face::Title, 50, &msg), (Face::Body, 28, l), 50));
+            let step = pocket_ui::type_scale::line(28, 10);
+            for (i, line) in lines.iter().enumerate() {
+                self.text.draw(c, Face::Body, 28, MARGIN, 350 + dy + clear + i as i32 * step, pal().dust, line);
             }
             return false;
         }
@@ -7013,7 +7513,7 @@ impl App {
         // The way back from a game over the live shelf (`app_cabinet::paint_eject`).
         self.paint_eject(c, pocket_ui::frame_clock::now());
         // Not on the way in or out: a finished scene is let go (`paint_insert`).
-        if self.theme == Theme::Cabinet && self.launch_at.is_none() && !self.ejecting() {
+        if self.theme == Theme::Cabinet && self.screen != Screen::Crate && self.launch_at.is_none() && !self.ejecting() {
             self.paint_insert(c, pocket_ui::frame_clock::now());
         }
         // The Cabinet's playing TV grows into the game instead of the launch fade.
@@ -7026,15 +7526,17 @@ impl App {
             }
             let p = self.cabinet.launch_fade_at(p);
             self.cabinet.launch_veil(c, p);
-            // The Android player may still be opening its surface when the insert
-            // has faded out. Keep the same case in view across the window change.
+            // The Android player may still be opening its surface when the insert has faded out: fade into the
+            // player's own start view of the game (its cover, title and "Starting…" on black), so its window opens
+            // onto the picture already shown (`launch_start::Bridge`).
             #[cfg(all(target_os = "android", feature = "handheld"))]
             if p > 0.5 && self.launch_picture.is_none() && (self.cabinet_inserting() || self.theme != Theme::Shelf && !big) {
                 let game = self.pending_launch.as_ref().map(|p| &p.run).filter(|r| r.player == Player::Hosted)
-                    .map(|r| (&r.system, &r.name))
-                    .or_else(|| self.running.as_ref().filter(|r| r.hosted()).map(|r| (&r.system, &r.name)));
-                if let Some((system, title)) = game {
-                    pocket_ui::media::launch_case(c, &mut self.text, system, title, ((p - 0.5) * 512.0) as u32);
+                    .map(|r| (r.system.clone(), r.name.clone(), r.path.clone()))
+                    .or_else(|| self.running.as_ref().filter(|r| r.hosted()).map(|r| (r.system.clone(), r.name.clone(), r.path.clone())));
+                if let Some((system, title, path)) = game {
+                    self.launch_start.prepare(&self.data_dir, &system, &path);
+                    self.launch_start.paint(c, &mut self.text, &title, ((p - 0.5) * 512.0) as u32);
                 }
             }
             // On the shelf the selected case's front stays lit while everything else goes dark (no animation).
@@ -7329,7 +7831,7 @@ impl App {
             Item::System(s) => {
                 let sys = &self.systems[s];
                 // Shelf space: the games on the shelf (the rest are in the crate); by series, those on no series' shelf.
-                let n = sys.games.iter().filter(|g| self.shelf_space.on_shelf(&g.path) && self.on_console_shelf(&g.path)).count();
+                let n = sys.games.iter().filter(|g| self.game_on_console_shelf(&g.path)).count();
                 let count = if n == 1 { "1 game".to_string() } else { format!("{n} games") };
                 (sys.fullname.clone(), sys.name.clone(), count.clone(), count)
             }
@@ -7414,7 +7916,7 @@ impl App {
         // The cabinet has no level to go back to: all its shelves are Home (but a Curator list opened from the
         // Curator shelf or the Lens goes back there, `app_curator`).
         let details = self.has_console_page(selected);
-        let home = self.screen == Screen::Home || (self.theme == Theme::Cabinet && !self.curator_has_back());
+        let home = self.screen == Screen::Home || (self.theme == Theme::Cabinet && self.screen != Screen::Crate && !self.curator_has_back());
         let mut hints = shelf::hints(selected, home, starred, details, self.search_works());
         // The crate: A takes the game out onto the shelf; while one is picked to make room, A swaps (`app_crate`).
         if self.screen == Screen::Crate {
@@ -7428,7 +7930,7 @@ impl App {
         // right after X Details (`kit::SHELF_LEAD`).
         let _order = pocket_ui::kit::start_yields(shelf::start_yields(selected, home));
         let _lead = pocket_ui::kit::lead_ranks(pocket_ui::kit::SHELF_LEAD);
-        self.paint_hint_row(c, &hints);
+        self.paint_game_hints(c, &hints);
     }
 
     /// Button hints along the bottom edge; the ones for a single button can be tapped. When they change at rest, the
@@ -7658,6 +8160,10 @@ fn snapshot(app: &mut App, args: &[String]) {
     }
     // What a running pocket-ui reads on threads (shown as "Loading…" until then) is read before the picture.
     pocket_ui::battery_history::load_now(&app.data_dir);
+    // The player's shelf props, read on a thread at a real start (`shelf_props::load_for_data_dir`).
+    if pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::ShelfProps) {
+        pocket_ui::shelf_props::keep(pocket_ui::shelf_props::scan(&pocket_ui::shelf_props::current_dirs(&app.data_dir)));
+    }
     // The player's EmulationStation gamelists (`app_gamelist`): the card's description and the covers come from them.
     app.gamelist_load_now();
     app.port_perf_wait_loaded();
@@ -7954,10 +8460,7 @@ fn snapshot(app: &mut App, args: &[String]) {
                 "Pocket CD Demo",
                 Some("Sega CD needs a BIOS file in roms/bios: bios_CD_U.bin, bios_CD_E.bin or bios_CD_J.bin"),
             ),
-            #[cfg(feature = "brick")]
-            "switched-off" => pocket_ui::auto_off::Note { minutes: 180, hours: 0, brightness: None }.text(),
-            #[cfg(not(feature = "brick"))]
-            "switched-off" => pocket_ui::auto_off::Note { hours: 3, brightness: None }.text(),
+            "switched-off" => pocket_ui::auto_off::Note::after(180, None).text(),
             "twin" => pocket_ui::frozen::SHARED.to_string(),
             "controls-reset" => pocket_ui::stale_controls::reset_line("saturn"),
             "saturn-bios" => pocket_ui::swap_note::saturn_without_bios("YabaSanshiro"),
@@ -8251,7 +8754,20 @@ fn snapshot(app: &mut App, args: &[String]) {
     if let Some(rest) = state.strip_prefix("shelf:") {
         // A live language change after both shelf/cabinet caches were painted, exercised by sealed_saves.
         let (rest, switch) = rest.split_once(":language=").map_or((rest, None), |(r, l)| (r, Some(l)));
+        let (rest, keys) = rest.split_once(":tips=").map_or((rest, None), |(r, k)| (r, Some(k)));
+        if keys.is_some() && pocket_ui::proc::mock() && !app.onboarded {
+            app.finish_setup();
+        }
         app.shelf_snapshot(rest);
+        if let Some(keys) = keys.filter(|_| pocket_ui::proc::mock()) {
+            for key in keys.chars() {
+                let button = match key {
+                    'x' => Button::North, 'y' => Button::West, 'b' => Button::South, 's' => Button::Start, 'r' => Button::R3,
+                    _ => panic!("unknown tip key {key}"),
+                };
+                if app.card.is_some() { app.card_input(button); } else { app.press_tap(button); }
+            }
+        }
         app.frozen_snapshot();
         let mut buf = vec![0u32; (w * h) as usize];
         SPLIT_SEEN.set([0; 10]);
@@ -8671,10 +9187,15 @@ fn snapshot(app: &mut App, args: &[String]) {
                     pocket_ui::status_corner::force_battery(pocket_ui::status_corner::Battery { percent: 14, charging: kind == ":confirm-charging" });
                 }
             }
+            ":beta" => {
+                app.update_channel = update::UpdateChannel::Beta;
+                app.updates.message = None;
+                app.updates.sel = app.update_actions().iter().position(|a| *a == UpdateAction::Channel).unwrap_or(0);
+            }
             ":development" => {
                 app.updates.release_build = Some(false);
                 let app_release = update::Release { version: "0.3.2".into(), url: "unused.tar".into(), preferred_sources: Vec::new(), mirrors: Vec::new(), sha256: String::new(), size: 1, notes: String::new() };
-                app.update_event(UpdateEvent::Checked { result: Ok(Manifest { format: 1, app: Some(app_release), ..Default::default() }), hakux_repair: false });
+                app.update_event(UpdateEvent::Checked { result: Ok(Manifest { format: 1, app: Some(app_release), ..Default::default() }), source_url: None, hakux_repair: false });
             }
             ":timeout" => app.updates.message = Some("The download server stopped responding. Nothing was installed. Try again.".into()),
             // An update file on the card (`app_card_update`): found and asked about, refused, none there; and a handheld
@@ -8695,7 +9216,7 @@ fn snapshot(app: &mut App, args: &[String]) {
             ":no-wifi" => app.updates.message = Some(update::NO_WIFI_HERE.into()),
             ":unreachable" => {
                 app.updates.manifest = None;
-                app.update_event(UpdateEvent::Checked { result: Err("Couldn't reach the update server. Check Wi-Fi.".into()), hakux_repair: false });
+                app.update_event(UpdateEvent::Checked { result: Err("Couldn't reach the update server. Check Wi-Fi.".into()), source_url: None, hakux_repair: false });
             }
             _ => {}
         }
@@ -8736,8 +9257,13 @@ fn snapshot(app: &mut App, args: &[String]) {
         }
         let connected = pocket_ui::status_corner::status().wifi;
         pocket_ui::settings_values::set(pocket_ui::settings_values::read(&*app.sys.shared_hw(), &app.sys.net(), &app.data_dir, connected));
-        // And the About page's (`ABOUT`) and the Bluetooth row's.
-        ABOUT.set((free_space("/storage"), pocket_ui::wifi::ip_now()));
+        // And the About page's (`ABOUT`) and the Bluetooth row's. Mock snapshots never read the host's /storage or
+        // live network interface, so About stays deterministic across hosts and repeated runs.
+        ABOUT.set(if std::env::var_os("POCKETUI_MOCK").is_some() {
+            (None, None)
+        } else {
+            (free_space("/storage"), pocket_ui::wifi::ip_now())
+        });
         app.bluetooth_row_now();
     }
     let group = |name: &str| options::GROUPS.iter().position(|g| g.name == name).unwrap_or(0);
@@ -9343,12 +9869,24 @@ fn eject_shot(app: &mut App, buf: &mut [u32], w: u32, h: u32, out: &str) -> bool
     done
 }
 
+/// Whether a snapshot's frames go to their PNG files: always, unless `POCKETUI_SNAPSHOT_PNG=0` asks for the records only.
+fn snapshot_png_wanted() -> bool {
+    static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WANTED.get_or_init(|| std::env::var("POCKETUI_SNAPSHOT_PNG").map_or(true, |v| v.trim() != "0"))
+}
+
 /// A 0RGB frame as an RGB PNG (`--snapshot`).
 fn write_png(buf: &[u32], w: u32, h: u32, out: &str) {
     pocket_ui::text::boxes::finish(buf, w as i32, h as i32);
     // The pages' main pictures in the canvas' pixels (`POCKETUI_SHARES`, tests/brick_proportions.rs).
     for line in pocket_ui::shares::take(w, h) {
         println!("{line}");
+    }
+    // `POCKETUI_SNAPSHOT_PNG=0`: the text checks read only the records above (boxes, misses, visible text, navigation), so
+    // the picture is neither scaled nor encoded. Everything painted and recorded up to here is the same as with the picture.
+    if !snapshot_png_wanted() {
+        println!("no png {out}");
+        return;
     }
     let panel = snapshot_panel_dims();
     let mut reduced = Vec::new();
@@ -9430,6 +9968,9 @@ fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&str, String)
     use std::os::unix::process::CommandExt;
     let (system, path, core) = (run.system.as_str(), run.path.as_path(), run.core.as_str());
     let started = Instant::now();
+    // H700 at zero volume: the speaker route (the PCM clock its audio queue waits on) is powered before the game
+    // process exists; the event loop keeps it so while the game runs (`App::about_to_wait`).
+    pocket_ui::h700_volume::game_running(true);
     if system == "ports" && !pocket_ui::device::darkos_port() && !pocket_ui::ports::trimui_standalone() {
         // A PortMaster unpacked by an older pocket-ui lacks execute bits (gptokeyb): repair it before the port starts.
         if let Err(e) = pocket_ui::ports::ensure_ready() {
@@ -9549,6 +10090,8 @@ fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&str, String)
 fn spawn_app(proxy: EventLoopProxy<UserEvent>, mut cmd: std::process::Command) -> Option<i32> {
     use std::os::unix::process::CommandExt;
     let started = Instant::now();
+    // As for a game (`spawn_game`): an app's audio may wait on the H700 PCM clock at zero volume.
+    pocket_ui::h700_volume::game_running(true);
     // A pocket-ui that crashes takes the stream or the tool with it.
     control::die_with_parent(&mut cmd);
     if cmd.get_current_dir().is_none() {
@@ -9644,6 +10187,17 @@ fn spawn_command_fifo(proxy: EventLoopProxy<UserEvent>) {
                 }
                 continue;
             }
+            // "swipe <x0> <y0> <x1> <y1>": a finger down at the first place, moved to the second and lifted there, in
+            // fractions of the screen, for the touch journeys' swipes.
+            if let Some(v) = line.trim().strip_prefix("swipe ").map(|r| r.split_whitespace().map(str::parse::<f32>).collect::<Result<Vec<_>, _>>()) {
+                use pocket_ui::touch::{Phase, TouchEvent};
+                if let Some(&[x0, y0, x1, y1]) = v.as_deref().ok() {
+                    for (phase, x, y) in [(Phase::Down, x0, y0), (Phase::Move, x1, y1), (Phase::Up, x1, y1)] {
+                        let _ = proxy.send_event(UserEvent::Touch(TouchEvent { phase, x, y }));
+                    }
+                }
+                continue;
+            }
             // "play <system> <file>": the smoke test's (and the route starts') way to start its own test game through the same
             // `launch` as the shelf, on every Linux handheld.
             #[cfg(target_os = "linux")]
@@ -9734,6 +10288,8 @@ fn spawn_command_fifo(proxy: EventLoopProxy<UserEvent>) {
                 "y" => Button::West,
                 "select" => Button::Select,
                 "start" => Button::Start,
+                // The right stick's click: the game's 3D box from the shelf (`box_key`).
+                "r3" => Button::R3,
                 "power" => Button::Power,
                 "volup" => Button::VolUp,
                 "voldown" => Button::VolDown,
@@ -9783,6 +10339,16 @@ fn spawn_command_fifo(proxy: EventLoopProxy<UserEvent>) {
                 }
                 "poweroff" => {
                     let _ = proxy.send_event(UserEvent::PowerOff);
+                    continue;
+                }
+                // X held on a game until it opens the 3D box, then let go (`box_key`; "x" is a quick press, the details).
+                "xhold" if test_driver_dir().is_some() => {
+                    for pressed in [true, false] {
+                        let _ = proxy.send_event(UserEvent::Pad(PadEvent::Button { source: usize::MAX, button: Button::North, pressed }));
+                        if pressed {
+                            std::thread::sleep(pocket_ui::box_key::HOLD + Duration::from_millis(150));
+                        }
+                    }
                     continue;
                 }
                 // The power button held: "powerdown", wait, "powerup" (a long press opens the menu).
@@ -9839,6 +10405,196 @@ impl App {
                 self.feedback.push(format!("sound:{sound:?}"));
             }
             self.play_sound(sound);
+        }
+    }
+
+    /// Handles one button press inside the first-start or Settings setup flow (used by both live input and key repeat).
+    fn setup_input(&mut self, button: Button) {
+        let before_wifi = self.setup.as_ref().is_some_and(|s| !s.past_wifi());
+        let page_before = self.setup.as_ref().map(|s| s.at());
+        let done = self.setup.as_mut().is_some_and(|s| s.press(button));
+        // A button changed the page (A on Your games' Real box pictures row opens its page): a finger already on
+        // the screen began on the last page, so its tap must not land on this one's START.
+        if self.setup.as_ref().map(|s| s.at()) != page_before {
+            self.touch_rec.reset();
+        }
+        // "For a child…" on the welcome, after your games (`app_kids`): its steps take the look step's place. With
+        // no game it could start the look step comes instead: never a locked, empty shelf.
+        if self.setup.as_mut().is_some_and(|s| s.take_kids_asked()) {
+            self.kids_open_flow(true);
+            if !self.kids_flow_has_games() {
+                self.kids_close_flow();
+                if let Some(s) = self.setup.as_mut() {
+                    s.kids_no_games();
+                }
+            }
+        }
+        // The Style panel's Theme row: the next or previous set, as Settings › Look › Theme.
+        if let Some(forward) = self.setup.as_mut().and_then(|s| s.take_colours_step()) {
+            self.step_colours(forward);
+        }
+        // Its Style row: Barlow or Retro, as Settings › Look › Style.
+        if let Some(forward) = self.setup.as_mut().and_then(|s| s.take_font_step()) {
+            self.step_font(forward);
+        }
+        // Y on the look step: the new appearance shows at once and is kept.
+        if let Some(a) = self.setup.as_ref().map(|s| s.appearance()).filter(|a| *a != self.appearance) {
+            self.set_appearance(a);
+        }
+        // Left/Right on the welcome step: the language is used at once and kept.
+        if let Some(lang) = self.setup.as_mut().and_then(|s| s.take_language()) {
+            self.set_language(lang);
+        }
+        // R1 on the first start's look step: the text size is used at once (the setup set it) and kept.
+        if let Some(size) = self.setup.as_mut().and_then(|s| s.take_text_size()) {
+            self.set_text_size(size);
+        }
+        // L1 on the look step: Cozy or Quick, kept (the look decides only until then).
+        if let Some(a) = self.setup.as_mut().and_then(|s| s.take_animations()) {
+            self.animations = Some(a);
+            pocket_ui::motion::set_cozy(self.cozy());
+            self.save_settings();
+        }
+        // R1 on Settings > Look: Motion is used at once and kept.
+        if let Some(m) = self.setup.as_ref().map(|s| s.motion()).filter(|m| *m != pocket_ui::motion::level()) {
+            pocket_ui::motion::set_level(m);
+            self.night_light_motion_changed();
+            self.save_settings();
+        }
+        // Past the first start's Wi-Fi step: covers for the games already on the card.
+        if before_wifi && self.setup.as_ref().is_some_and(|s| s.past_wifi()) {
+            self.auto_covers("after the Wi-Fi step");
+        }
+        // A tick in Systems on the shelf is saved at once.
+        if let Some(hidden) = self.setup.as_mut().and_then(|s| s.take_hidden()) {
+            self.hidden = hidden;
+            self.look_previews = None;
+            self.save_settings();
+            // Home's Curator row counts the systems on the shelf only (`Index::today_on`): made again for them.
+            self.curator.touch();
+            self.rebuild();
+        }
+        // Settings > Games > Box art & downloads > Pictures: kept at once; a choice that brings more downloads starts them,
+        // Off stops the one that runs (after the file it is on).
+        // Android's "Your games": a games folder of another app, read from now on; the emulator apps found, kept as
+        // Plays with's choices.
+        if let Some(folder) = self.setup.as_mut().and_then(|s| s.take_android_folder()) {
+            self.android_folder_added(&folder);
+        }
+        // "Pick a folder…" (Your games, Add games): Android's folder picker; the folder is read when the view is back
+        // (`FoldersRead`).
+        if self.setup.as_mut().is_some_and(|s| s.take_android_pick()) {
+            #[cfg(all(target_os = "android", feature = "handheld"))]
+            app_android::pick_folder();
+        }
+        if let Some(offers) = self.setup.as_mut().and_then(|s| s.take_android_apps()) {
+            self.phone_take_offers(&offers);
+        }
+        if let Some(url) = self.setup.as_mut().and_then(|s| s.take_android_page()) {
+            self.phone_open_page(url);
+        }
+        // "How cozy should it be?": its level's switches, used at once and kept.
+        if let Some(level) = self.setup.as_mut().and_then(|s| s.take_cozy()) {
+            self.adopt_cozy(level);
+        }
+        // Its row under the levels (Seasons in your room): that one setting, at once and kept.
+        if let Some((i, v)) = self.setup.as_mut().and_then(|s| s.take_cozy_extra()) {
+            let mut s = self.switches();
+            pocket_ui::update_tour::set_value(&pocket_ui::features::FEATURES[i], &mut s, v);
+            self.adopt_switches(&s);
+        }
+        if let Some(art) = self.setup.as_mut().and_then(|s| s.take_art()) {
+            self.pictures.set_wanted(art == pocket_ui::settings::Art::Pictures);
+            self.art_off = art == pocket_ui::settings::Art::Off;
+            self.save_settings();
+            if self.art_off {
+                self.cover_run.game_started();
+                // Pictures Off: nothing downloads by itself, ScreenScraper's run neither.
+                self.screenscraper_stop();
+            } else {
+                self.auto_covers("game pictures switched on");
+            }
+        }
+        // The rows under ScreenScraper (Real spines, labels, box backs, manuals) first: a run that the switch below
+        // starts (the first start's Real box pictures page sets both at once) fetches only the kinds ticked.
+        if let Some(show) = self.setup.as_mut().and_then(|s| s.take_screenscraper_pictures()) {
+            self.screenscraper_pictures_switched(show);
+        }
+        // Box art & downloads → ScreenScraper: switched, signed in or out.
+        if let Some(on) = self.setup.as_mut().and_then(|s| s.take_screenscraper()) {
+            self.screenscraper_switched(on);
+        }
+        if let Some((user, password)) = self.setup.as_mut().and_then(|s| s.take_ss_login()) {
+            self.screenscraper_sign_in(user, password);
+        }
+        if self.setup.as_mut().is_some_and(|s| s.take_ss_logout()) {
+            self.screenscraper_sign_out();
+        }
+        if let Some(on) = self.setup.as_mut().and_then(|s| s.take_streaming()) {
+            self.streaming_on = on;
+            self.save_settings();
+            self.rebuild();
+        }
+        if let Some(on) = self.setup.as_mut().and_then(|s| s.take_favourites_first()) {
+            self.favourites_first = on;
+            self.save_settings();
+            self.forget_shelf_row();
+            self.rebuild_after_favorites_change();
+        }
+        // "Your handheld" → Start on the shelf: Android's own question (its answer comes when this view is back).
+        if self.setup.as_mut().is_some_and(|s| s.take_home_app_ask()) {
+            #[cfg(all(target_os = "android", feature = "handheld"))]
+            app_android::ask_home_app();
+        }
+        // Settings › Look › Layout › Order: by console or by series, at once and kept (`app_series`).
+        if let Some(o) = self.setup.as_mut().and_then(|s| s.take_order()) {
+            self.series.order = o;
+            self.look_previews = None;
+            self.save_settings();
+            self.rebuild();
+        }
+        // The first start's Easy row (`Profile::look`): at once, the shelf behind the next steps is that one.
+        if let Some(i) = self.setup.as_mut().and_then(|s| s.take_profile_look()) {
+            self.theme = Theme::ALL[i];
+            self.save_settings();
+            self.rebuild();
+        }
+        // A profile or a feature card (`features`): each switch is used at once and saved.
+        if let Some((mut switches, later)) = self.setup.as_mut().and_then(|s| s.take_tour()) {
+            self.tour.later = later;
+            // The setup's copy is from when it opened; ScreenScraper and Order are its own rows (Box art, the
+            // look), already taken above, and no profile or card of it sets them (`features::FIRST_START_ASKS`).
+            (switches.screenscraper, switches.screenscraper_show, switches.shelf_order) =
+                (self.screenscraper.row.on, self.screenscraper.row.show, self.series.order);
+            self.adopt_switches(&switches);
+            self.save_settings();
+        }
+        // The phone page without Wi-Fi, opened from Settings: A leads to the Wi-Fi settings.
+        let wifi = self.setup.as_mut().and_then(|s| s.take_open_wifi());
+        let starter = self.setup.as_mut().is_some_and(|s| s.take_open_starter());
+        // Games came from the phone: the folders are read again now, the shelf swaps the list in when setup is left.
+        if self.setup.as_mut().is_some_and(|s| s.take_phone_added()) {
+            self.library_rescan("games added");
+        }
+        // B on the welcome of the first start opened from Settings: back to its row, nothing finished.
+        if starter {
+            self.setup = None;
+            self.settings_page = self.open_starter(false);
+            self.starter.from_extras = true;
+        } else if done && self.setup.as_ref().is_some_and(|s| s.backed_out()) {
+            self.setup = None;
+            self.settings_page = Some(SettingsPage::List(settings_row("First-start setup")));
+        } else if let Some(from) = done.then(|| self.setup.as_mut().and_then(|s| s.take_back_to_games())).flatten() {
+            // The Wi-Fi settings Add games asked for: leaving them goes back there, on the tile (and the phone page) that asked.
+            let games = self.new_setup().only(Only::Games);
+            self.setup = Some(games.back_on_way(from));
+        } else if done && self.settings_page.is_none() && self.empty_ports() {
+            self.setup = None;
+        } else if done {
+            self.finish_setup();
+        }
+        if let Some(from) = wifi {
+            self.setup = Some(self.new_setup().only(Only::Wifi).back_to_games(from));
         }
     }
 
@@ -9931,6 +10687,7 @@ impl App {
                 self.resume_game(None);
             }
             if out.consumed {
+                self.box_key.disarm();
                 let system_visible_after = self.sys.has_visible_content() || self.menu.is_some() || self.switcher.is_some();
                 if pocket_ui::idle::system_input_needs_redraw(self.sys.quiet_game_controls(&ctx), system_visible_before, system_visible_after) {
                     self.request_redraw();
@@ -10026,6 +10783,8 @@ impl App {
             UserEvent::Leave => self.open_leave(pocket_ui::rescue::DialogKind::Leave),
             UserEvent::KeptFrameWritten => self.cabinet.tv.pictures_changed(),
             UserEvent::DisplayChanged => self.request_redraw(),
+            UserEvent::ShelfProps => self.request_redraw(),
+            UserEvent::PetAwake => self.request_redraw(),
             UserEvent::Wake => {
                 if !self.sleep.wake_from_light("the command FIFO's wake") {
                     return;
@@ -10127,7 +10886,8 @@ impl App {
             UserEvent::AndroidApps(apps, fronts, why) => self.android_apps_event(apps, fronts, why),
             UserEvent::AppHanded => app_handed_check(self),
             UserEvent::PlayerEnded(launch_id) => player_ended_check(self, launch_id),
-            UserEvent::LaunchRoute { secondary, launch_id, failed, error } => launch_route_check(self, secondary, launch_id, failed, error),
+            UserEvent::ViewInFront(hand_offs) => view_in_front_check(self, hand_offs),
+            UserEvent::LaunchRoute { secondary, launch_id, hand_off, failed, error } => launch_route_check(self, secondary, launch_id, hand_off, failed, error),
             UserEvent::AndroidExtras(json, note, asked) => self.android_extras_event(json, note, asked),
             UserEvent::SaveBackup(status, turn) => self.save_backup_event(status, turn),
             UserEvent::Gallery(e) => self.gallery_event(e),
@@ -10209,6 +10969,9 @@ impl App {
                 if !self.library_rescan("back in front") {
                     self.library_ui_rescan_after_game();
                 }
+                if pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::ShelfProps) {
+                    self.read_shelf_props();
+                }
             }
             UserEvent::LibraryUnread { count, rose } => self.library_unread(count, rose),
             UserEvent::SystemListCheckDeferred => self.library_ui.system_list_check_due = true,
@@ -10227,6 +10990,11 @@ impl App {
                 Some((main, output)) => self.second_screen_found(el, main, output),
                 None => { self.second = None; },
             },
+            #[cfg(target_os = "emscripten")]
+            UserEvent::WebLowerTouch(t) => match self.second_touch(el, t) {
+                Some(why) => self.touch_ignored(why),
+                None => self.ignore_log.accepted(),
+            },
             // A frame only while the corner is on screen (every event below ends in one).
             UserEvent::StatusCorner => {
                 if !self.status_corner_shown() {
@@ -10235,6 +11003,8 @@ impl App {
             }
             // A frame only while a category's list, System → Advanced or the About page shows them.
             UserEvent::SettingsValues => {
+                // Report a problem's download on the phone ticks this every second: once its page is gone, it stops.
+                self.guard_report_share();
                 if !matches!(self.settings_page, Some(SettingsPage::List(_) | SettingsPage::Advanced(_) | SettingsPage::About)) {
                     return;
                 }
@@ -10283,192 +11053,7 @@ impl App {
                 }
             }
             UserEvent::Pad(PadEvent::Button { button, pressed: true, .. }) if self.setup.is_some() => {
-                let before_wifi = self.setup.as_ref().is_some_and(|s| !s.past_wifi());
-                let page_before = self.setup.as_ref().map(|s| s.at());
-                let done = self.setup.as_mut().is_some_and(|s| s.press(button));
-                // A button changed the page (A on Your games' Real box pictures row opens its page): a finger already on
-                // the screen began on the last page, so its tap must not land on this one's START.
-                if self.setup.as_ref().map(|s| s.at()) != page_before {
-                    self.touch_rec.reset();
-                }
-                // "For a child…" on the welcome, after your games (`app_kids`): its steps take the look step's place. With
-                // no game it could start the look step comes instead: never a locked, empty shelf.
-                if self.setup.as_mut().is_some_and(|s| s.take_kids_asked()) {
-                    self.kids_open_flow(true);
-                    if !self.kids_flow_has_games() {
-                        self.kids_close_flow();
-                        if let Some(s) = self.setup.as_mut() {
-                            s.kids_no_games();
-                        }
-                    }
-                }
-                // The Style panel's Theme row: the next or previous set, as Settings › Look › Theme.
-                if let Some(forward) = self.setup.as_mut().and_then(|s| s.take_colours_step()) {
-                    self.step_colours(forward);
-                }
-                // Its Style row: Barlow or Retro, as Settings › Look › Style.
-                if let Some(forward) = self.setup.as_mut().and_then(|s| s.take_font_step()) {
-                    self.step_font(forward);
-                }
-                // Y on the look step: the new appearance shows at once and is kept.
-                if let Some(a) = self.setup.as_ref().map(|s| s.appearance()).filter(|a| *a != self.appearance) {
-                    self.set_appearance(a);
-                }
-                // Left/Right on the welcome step: the language is used at once and kept.
-                if let Some(lang) = self.setup.as_mut().and_then(|s| s.take_language()) {
-                    self.set_language(lang);
-                }
-                // R1 on the first start's look step: the text size is used at once (the setup set it) and kept.
-                if let Some(size) = self.setup.as_mut().and_then(|s| s.take_text_size()) {
-                    self.set_text_size(size);
-                }
-                // L1 on the look step: Cozy or Quick, kept (the look decides only until then).
-                if let Some(a) = self.setup.as_mut().and_then(|s| s.take_animations()) {
-                    self.animations = Some(a);
-                    pocket_ui::motion::set_cozy(self.cozy());
-                    self.save_settings();
-                }
-                // R1 on Settings > Look: Motion is used at once and kept.
-                if let Some(m) = self.setup.as_ref().map(|s| s.motion()).filter(|m| *m != pocket_ui::motion::level()) {
-                    pocket_ui::motion::set_level(m);
-                    self.night_light_motion_changed();
-                    self.save_settings();
-                }
-                // Past the first start's Wi-Fi step: covers for the games already on the card.
-                if before_wifi && self.setup.as_ref().is_some_and(|s| s.past_wifi()) {
-                    self.auto_covers("after the Wi-Fi step");
-                }
-                // A tick in Systems on the shelf is saved at once.
-                if let Some(hidden) = self.setup.as_mut().and_then(|s| s.take_hidden()) {
-                    self.hidden = hidden;
-                    self.look_previews = None;
-                    self.save_settings();
-                    // Home's Curator row counts the systems on the shelf only (`Index::today_on`): made again for them.
-                    self.curator.touch();
-                    self.rebuild();
-                }
-                // Settings > Games > Box art & downloads > Pictures: kept at once; a choice that brings more downloads starts them,
-                // Off stops the one that runs (after the file it is on).
-                // Android's "Your games": a games folder of another app, read from now on; the emulator apps found, kept as
-                // Plays with's choices.
-                if let Some(folder) = self.setup.as_mut().and_then(|s| s.take_android_folder()) {
-                    self.android_folder_added(&folder);
-                }
-                // "Pick a folder…" (Your games, Add games): Android's folder picker; the folder is read when the view is back
-                // (`FoldersRead`).
-                if self.setup.as_mut().is_some_and(|s| s.take_android_pick()) {
-                    #[cfg(all(target_os = "android", feature = "handheld"))]
-                    app_android::pick_folder();
-                }
-                if let Some(offers) = self.setup.as_mut().and_then(|s| s.take_android_apps()) {
-                    self.phone_take_offers(&offers);
-                }
-                if let Some(url) = self.setup.as_mut().and_then(|s| s.take_android_page()) {
-                    self.phone_open_page(url);
-                }
-                // "How cozy should it be?": its level's switches, used at once and kept.
-                if let Some(level) = self.setup.as_mut().and_then(|s| s.take_cozy()) {
-                    self.adopt_cozy(level);
-                }
-                // Its row under the levels (Seasons in your room): that one setting, at once and kept.
-                if let Some((i, v)) = self.setup.as_mut().and_then(|s| s.take_cozy_extra()) {
-                    let mut s = self.switches();
-                    pocket_ui::update_tour::set_value(&pocket_ui::features::FEATURES[i], &mut s, v);
-                    self.adopt_switches(&s);
-                }
-                if let Some(art) = self.setup.as_mut().and_then(|s| s.take_art()) {
-                    self.pictures.set_wanted(art == pocket_ui::settings::Art::Pictures);
-                    self.art_off = art == pocket_ui::settings::Art::Off;
-                    self.save_settings();
-                    if self.art_off {
-                        self.cover_run.game_started();
-                        // Pictures Off: nothing downloads by itself, ScreenScraper's run neither.
-                        self.screenscraper_stop();
-                    } else {
-                        self.auto_covers("game pictures switched on");
-                    }
-                }
-                // The rows under ScreenScraper (Real spines, labels, box backs, manuals) first: a run that the switch below
-                // starts (the first start's Real box pictures page sets both at once) fetches only the kinds ticked.
-                if let Some(show) = self.setup.as_mut().and_then(|s| s.take_screenscraper_pictures()) {
-                    self.screenscraper_pictures_switched(show);
-                }
-                // Box art & downloads → ScreenScraper: switched, signed in or out.
-                if let Some(on) = self.setup.as_mut().and_then(|s| s.take_screenscraper()) {
-                    self.screenscraper_switched(on);
-                }
-                if let Some((user, password)) = self.setup.as_mut().and_then(|s| s.take_ss_login()) {
-                    self.screenscraper_sign_in(user, password);
-                }
-                if self.setup.as_mut().is_some_and(|s| s.take_ss_logout()) {
-                    self.screenscraper_sign_out();
-                }
-                if let Some(on) = self.setup.as_mut().and_then(|s| s.take_streaming()) {
-                    self.streaming_on = on;
-                    self.save_settings();
-                    self.rebuild();
-                }
-                if let Some(on) = self.setup.as_mut().and_then(|s| s.take_favourites_first()) {
-                    self.favourites_first = on;
-                    self.save_settings();
-                    self.forget_shelf_row();
-                    self.rebuild_after_favorites_change();
-                }
-                // "Your handheld" → Start on the shelf: Android's own question (its answer comes when this view is back).
-                if self.setup.as_mut().is_some_and(|s| s.take_home_app_ask()) {
-                    #[cfg(all(target_os = "android", feature = "handheld"))]
-                    app_android::ask_home_app();
-                }
-                // Settings › Look › Layout › Order: by console or by series, at once and kept (`app_series`).
-                if let Some(o) = self.setup.as_mut().and_then(|s| s.take_order()) {
-                    self.series.order = o;
-                    self.look_previews = None;
-                    self.save_settings();
-                    self.rebuild();
-                }
-                // The first start's Easy row (`Profile::look`): at once, the shelf behind the next steps is that one.
-                if let Some(i) = self.setup.as_mut().and_then(|s| s.take_profile_look()) {
-                    self.theme = Theme::ALL[i];
-                    self.save_settings();
-                    self.rebuild();
-                }
-                // A profile or a feature card (`features`): each switch is used at once and saved.
-                if let Some((mut switches, later)) = self.setup.as_mut().and_then(|s| s.take_tour()) {
-                    self.tour.later = later;
-                    // The setup's copy is from when it opened; ScreenScraper and Order are its own rows (Box art, the
-                    // look), already taken above, and no profile or card of it sets them (`features::FIRST_START_ASKS`).
-                    (switches.screenscraper, switches.screenscraper_show, switches.shelf_order) =
-                        (self.screenscraper.row.on, self.screenscraper.row.show, self.series.order);
-                    self.adopt_switches(&switches);
-                    self.save_settings();
-                }
-                // The phone page without Wi-Fi, opened from Settings: A leads to the Wi-Fi settings.
-                let wifi = self.setup.as_mut().and_then(|s| s.take_open_wifi());
-                let starter = self.setup.as_mut().is_some_and(|s| s.take_open_starter());
-                // Games came from the phone: the folders are read again now, the shelf swaps the list in when setup is left.
-                if self.setup.as_mut().is_some_and(|s| s.take_phone_added()) {
-                    self.library_rescan("games added");
-                }
-                // B on the welcome of the first start opened from Settings: back to its row, nothing finished.
-                if starter {
-                    self.setup = None;
-                    self.settings_page = self.open_starter(false);
-                    self.starter.from_extras = true;
-                } else if done && self.setup.as_ref().is_some_and(|s| s.backed_out()) {
-                    self.setup = None;
-                    self.settings_page = Some(SettingsPage::List(settings_row("First-start setup")));
-                } else if let Some(from) = done.then(|| self.setup.as_mut().and_then(|s| s.take_back_to_games())).flatten() {
-                    // The Wi-Fi settings Add games asked for: leaving them goes back there, on the tile (and the phone page) that asked.
-                    let games = self.new_setup().only(Only::Games);
-                    self.setup = Some(games.back_on_way(from));
-                } else if done && self.settings_page.is_none() && self.empty_ports() {
-                    self.setup = None;
-                } else if done {
-                    self.finish_setup();
-                }
-                if let Some(from) = wifi {
-                    self.setup = Some(self.new_setup().only(Only::Wifi).back_to_games(from));
-                }
+                self.setup_input(button);
             }
             UserEvent::Pad(_) if self.setup.is_some() => {}
             // The feature cards, over Settings or the shelf (`app_tour`).
@@ -10476,6 +11061,7 @@ impl App {
             UserEvent::Pad(_) if self.tour.is_open() => {}
             UserEvent::Pad(PadEvent::Button { button, pressed: true, .. }) if self.settings_page.is_some() => {
                 self.settings_input(button);
+                self.guard_report_share();
             }
             UserEvent::Pad(_) if self.settings_page.is_some() => {}
             // The game switcher on the shelf; in a game it goes through `in_game_input`.
@@ -10580,6 +11166,7 @@ impl App {
                             Some(pocket_ui::select_key::Gesture::Hold) => self.select_held(),
                             None => {}
                         }
+                        self.box_key_released(button);
                     }
                 }
                 let combo = self.pad.is_pressed(Button::Select) && self.pad.is_pressed(Button::Start);
@@ -10667,6 +11254,13 @@ impl ApplicationHandler<UserEvent> for App {
         // Presses that came during a slow start's wait go first, in order (`app_start_wait::take_held`).
         #[cfg(target_os = "linux")]
         self.replay_held(el);
+        // A touch ends every key repeat before any screen's own way takes it (`ends_key_repeats`).
+        if ends_key_repeats(&ev) {
+            self.held = None;
+            if touch_stops_manual(&mut self.manual_hold, self.manual.moving()) {
+                self.manual.set_velocity(0.0, Instant::now());
+            }
+        }
         // Android Back (`HandheldActivity.nativeBack`): Quick settings on top-level Home, CANCEL everywhere else.
         let ev = self.resolve_android_back(ev);
         // TV mode: held OK's sheet takes every button while it is open (`app_tv`).
@@ -10679,6 +11273,12 @@ impl ApplicationHandler<UserEvent> for App {
         // hold (`select_key`). First, before sleep, a failed start's way back or any page can consume the press.
         if matches!(&ev, UserEvent::Pad(PadEvent::Button { button, pressed: true, .. }) if *button != Button::Select) {
             self.select_key.disarm();
+        }
+        // Any other pad input or touch while X is down cancels a pending X hold immediately (`box_key`).
+        match &ev {
+            UserEvent::Pad(pe) => self.box_key.cancel_on_pad(pe),
+            UserEvent::Touch(_) => self.box_key.disarm(),
+            _ => {}
         }
         // The same rule as sleep's (`pad::counts_as_input`): a resting or drifting stick is nobody using the device.
         if matches!(ev, UserEvent::Touch(_)) || matches!(&ev, UserEvent::Pad(pe) if pocket_ui::pad::counts_as_input(pe)) {
@@ -10739,7 +11339,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.touch_event(el, t);
             return;
         }
-        // The shelf's key repeat ends with the release or another press, whatever page they go to.
+        // Key repeat ends with the release or another press, whatever page they go to.
         if let UserEvent::Pad(PadEvent::Button { button, pressed, .. }) = &ev {
             self.held = repeat_after(self.held, *button, *pressed);
         }
@@ -10791,10 +11391,24 @@ impl ApplicationHandler<UserEvent> for App {
             _ => None,
         };
         let sound_from = sound_input.map(|_| self.feedback_view());
+        let press_button = match &ev {
+            UserEvent::Pad(PadEvent::Button { button, pressed: true, .. }) => Some(*button),
+            _ => None,
+        };
+        let can_repeat_before = press_button.is_some_and(|b| self.repeat_allowed_here(b));
         // A sound played by hand for an input that never reached `sound_after` doesn't silence this one.
         pocket_ui::ui_sound::take_played();
         self.volume_step = false;
         self.user_event_inner(el, ev);
+        if let Some(button) = press_button {
+            if can_repeat_before && self.on_press_page(button) && self.repeat_allowed_here(button) {
+                if self.held.is_none_or(|(h, _)| h != button) {
+                    self.held = Some((button, Instant::now() + REPEAT_DELAY));
+                }
+            } else {
+                self.held = None;
+            }
+        }
         if let Some(before) = moved_from {
             self.tick_after(before);
         }
@@ -10827,6 +11441,14 @@ impl ApplicationHandler<UserEvent> for App {
         if self.android_window_event(el, &event) { return; }
         match event {
             WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Focused(false) => {
+                self.held = None;
+                self.box_key.disarm();
+                self.select_key.disarm();
+                self.start_tap.disarm();
+                self.touch_pointer.reset();
+                self.touch_rec.reset();
+            }
             WindowEvent::Resized(_) => self.request_redraw(),
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::KeyboardInput {
@@ -10896,6 +11518,8 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // SELECT held alone on the shelf: Recent games, while it is still down (`select_key`).
         self.select_hold_tick();
+        // X held on a game on the shelf: its 3D box, while X is still down (`box_key`).
+        self.box_hold_tick();
         // A frame is on screen and the loop has turned since: a freshly installed version works, and the launcher's
         // black screen guard is told (`rescue::note_first_frame`, once, off this thread).
         if self.drew_first && test_driver_dir().is_none() {
@@ -10951,36 +11575,44 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // The same for a game still ending after it handed over (`app_fast_switch`).
         let draining = self.drain_tick(now);
-        // A held direction repeats only on the page its press was on: a page that came up over the shelf without a key (the
-        // power menu, the dialog SELECT + START opens) doesn't scroll the shelf behind it.
-        if self.held.is_some_and(|(b, _)| !self.on_press_page(b)) {
+        // A held direction repeats only on the page its press was on: a page that came up without a key (the
+        // power menu, the dialog SELECT + START opens) never scrolls behind it.
+        if self.held.is_some_and(|(b, _)| !self.on_press_page(b) || !self.repeat_allowed_here(b)) {
             self.held = None;
         }
         if let Some((b, next)) = self.held {
             if now >= next {
                 let before = self.feedback_view();
-                self.step(b);
+                self.repeat_step(b);
                 if pocket_ui::rumble::menu_haptics() || pocket_ui::nav_probe::on() {
                     self.tick_after(before);
                 }
                 self.sound_after(pocket_ui::ui_sound::Input::Repeat(b), before);
-                // A held L2/R2 goes letter by letter slowly enough to read (`letters::REPEAT`).
-                let every = if matches!(b, Button::L2 | Button::R2) || self.big_live() && matches!(b, Button::Up | Button::Down) { pocket_ui::letters::REPEAT } else { REPEAT_EVERY };
-                self.held = Some((b, now + every));
+                if !self.on_press_page(b) || !self.repeat_allowed_here(b) {
+                    self.held = None;
+                } else {
+                    let every = self.repeat_interval(b);
+                    self.held = Some((b, now + every));
+                }
                 self.request_redraw();
             }
         }
-        // The manual scrolls on while Up/Down is held or the stick is pushed.
-        if self.settings_page == Some(SettingsPage::Manual) {
-            if let Some((b, _)) = self.manual_hold.filter(|(_, at)| now >= *at) {
-                self.manual.set_velocity(if b == Button::Up { -MANUAL_HELD } else { MANUAL_HELD }, now);
+        // The manual scrolls on while Up/Down is held or the stick is pushed, only while it is in front: a cover over it
+        // takes the key's release, so its hold and motion end there (`manual_tick`).
+        let manual_front = self.settings_page == Some(SettingsPage::Manual) && manual_in_front(&self.where_now(), self.tv_sheet.is_some());
+        match manual_tick(manual_front, self.manual_hold, self.manual.moving(), now) {
+            ManualTick::Scroll(v) => {
+                self.manual.set_velocity(v, now);
                 self.manual_hold = None;
             }
-            if self.manual.tick(now) {
-                self.request_redraw();
+            ManualTick::Stop => {
+                self.manual_hold = None;
+                self.manual.set_velocity(0.0, now);
             }
-        } else if self.manual.moving() {
-            self.manual.set_velocity(0.0, now);
+            ManualTick::Idle | ManualTick::Wait => {}
+        }
+        if manual_front && self.manual.tick(now) {
+            self.request_redraw();
         }
         let ctx = self.sys_ctx();
         if self.sys.tick(&ctx, now) {
@@ -10991,7 +11623,10 @@ impl ApplicationHandler<UserEvent> for App {
             if let Some(cheats) = self.menu.as_mut().and_then(|m| m.cheats.as_mut()) { cheats.poll_download(); }
             self.request_redraw();
         }
-        let mut wake = self.held.map(|(_, next)| next).or(self.quit.as_ref().and_then(Escalation::next));
+        let mut wake = self.held.map(|(_, next)| next);
+        if let Some(q) = self.quit.as_ref().and_then(Escalation::next) {
+            wake = Some(wake.map_or(q, |w| w.min(q)));
+        }
         if cheats_busy {
             let next = now + Duration::from_millis(200);
             wake = Some(wake.map_or(next, |w| w.min(next)));
@@ -11004,6 +11639,9 @@ impl ApplicationHandler<UserEvent> for App {
             wake = Some(wake.map_or(at, |w| w.min(at)));
         }
         if let Some(at) = self.select_key.wake() {
+            wake = Some(wake.map_or(at, |w| w.min(at)));
+        }
+        if let Some(at) = self.box_key.wake() {
             wake = Some(wake.map_or(at, |w| w.min(at)));
         }
         let asleep = self.sleep.tick(self.sleep_ctx());
@@ -11046,6 +11684,10 @@ impl ApplicationHandler<UserEvent> for App {
             pocket_ui::ui_sound::keep_warm(sound_warm);
             if sound_warm { wake = Some(wake.map_or(sound_until, |w| w.min(sound_until))); }
         }
+        // H700 at zero volume: the speaker route (the codec's PCM clock, and its amplifier) stays powered only while a
+        // game, app or tool runs or starts; on the shelf it is off, so no stream there can wake the amplifier.
+        #[cfg(target_os = "linux")]
+        pocket_ui::h700_volume::game_running(self.running.is_some() || self.pending_launch.is_some());
         // The fan outside games follows games, sleep and the Settings page.
         self.perf_fan_sync();
         // The night light looks at the clock again after a sleep (`app_night_light`).
@@ -11216,7 +11858,11 @@ impl ApplicationHandler<UserEvent> for App {
         let marquee_wake = (self.sleep.state() == pocket_ui::sleep::State::Awake
             && (self.running.is_none() || self.switcher.is_some()))
             .then(|| self.marquee.next_wake()).flatten();
-        for at in [toast_wake, marquee_wake, self.sync_note_wake(now)].into_iter().flatten() {
+        let check_wake = self.tip_check_until;
+        if check_wake.is_some_and(|end| now >= end) {
+            self.tip_check_until = None;
+        }
+        for at in [toast_wake, check_wake, marquee_wake, self.sync_note_wake(now)].into_iter().flatten() {
             if now >= at { self.request_redraw(); }
             let next = at.max(now + FRAME);
             wake = Some(wake.map_or(next, |w| w.min(next)));
@@ -11516,8 +12162,9 @@ impl App {
                 kids_active: self.kids_live() || self.kids_view().is_some(),
                 big_live: self.big_live(),
                 big_failure: self.big_failure_open(),
-                starter_home: self.starter_home() && !self.kids_live() && !pocket_ui::device::darkos_port(),
+                starter_home: self.showing_starter_screen() && !self.kids_live() && !pocket_ui::device::darkos_port(),
                 curator_has_back: self.curator_has_back(),
+                shelf_tip_active: self.shelf_tip().is_some(),
             },
         )
     }
@@ -11583,6 +12230,8 @@ impl App {
         self.core_prewarm_start();
         // The second screen (RG DS Plus): one look at sway's outputs on a thread (`app_second_screen`). Nothing elsewhere.
         self.second_screen_start();
+        // Decode only the active companion preview portrait off the UI thread (nothing when Companion is Off).
+        self.companion.prewarm_for_startup();
         // The threads and programs the start put off (`startup::after_first_frame`).
         pocket_ui::startup::first_frame_done();
     }
@@ -11738,6 +12387,9 @@ fn main() {
     #[cfg(feature = "brick")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--brick-seed-data")) {
         let args: Vec<_> = std::env::args_os().skip(2).collect();
+        let shown: Vec<_> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        eprintln!("brick data: seeding {}", shown.join(" -> "));
+        let started = std::time::Instant::now();
         let result = if args.len() == 2 {
             update::seed_brick_data(std::path::Path::new(&args[0]), std::path::Path::new(&args[1]))
         } else if args.len() == 3 {
@@ -11748,9 +12400,12 @@ fn main() {
         } else {
             Err(std::io::Error::other("--brick-seed-data needs source, destination and optional release"))
         };
-        if let Err(e) = result {
-            eprintln!("brick data: {e}");
-            std::process::exit(1);
+        match result {
+            Ok(()) => eprintln!("brick data: done in {} ms", started.elapsed().as_millis()),
+            Err(e) => {
+                eprintln!("brick data: failed after {} ms ({:?}): {e}", started.elapsed().as_millis(), e.kind());
+                std::process::exit(1);
+            }
         }
         return;
     }
@@ -11981,6 +12636,7 @@ fn main() {
     let settings_damaged = settings.damaged;
     pocket_ui::motion::set_level(settings.motion);
     pocket_ui::audio::set_mono(settings.mono_audio);
+    pocket_ui::status_corner::set_clock_format(settings.clock);
     pocket_ui::cozy_extras::set(settings.extras);
     pocket_ui::system_art::set_gba_model(settings.gba_model);
     pocket_ui::look_settings::set_tv_played(settings.tv_played);
@@ -12080,6 +12736,19 @@ fn main() {
     {
         let data_dir = data_dir.clone();
         pocket_ui::startup::after_first_frame("frames-folder", move || pocket_ui::bezel::make_frames_dir(&data_dir));
+    }
+    // The player's own shelf props (`shelf_props`): their folder made, so it can be found on the card, and the pictures
+    // read off the UI thread; a frame follows when some were found.
+    {
+        let (data_dir, proxy) = (data_dir.clone(), proxy.clone());
+        pocket_ui::startup::after_first_frame("shelf-props", move || {
+            pocket_ui::shelf_props::make_dir(&data_dir);
+            if pocket_ui::cozy_extras::on(pocket_ui::cozy_extras::Extra::ShelfProps) {
+                pocket_ui::shelf_props::load_for_data_dir(data_dir, move || {
+                    let _ = proxy.send_event(UserEvent::ShelfProps);
+                });
+            }
+        });
     }
     // Same for the stick lights: ROCKNIX turns them on at full brightness when nobody chose (`leds.rs`).
     #[cfg(target_os = "linux")]
@@ -12220,7 +12889,10 @@ fn main() {
     let mock_release_build = (mock_update_manifest.is_some() || app_card_update::mocked().is_some()).then_some(true);
     // With the mock notice on, the fixture stands in for a just-completed automatic look.
     let mock_checked_at = (mock_update_manifest.is_some() && !update_hint.state.off).then(std::time::SystemTime::now);
+    let first_game_tip = app_shelf_tips::initial(&settings, &data_dir, &library, &recents, !played_files.is_empty());
     let mut app = App {
+        first_game_tip,
+        tip_check_until: None,
         proxy,
         started,
         window: None,
@@ -12277,7 +12949,9 @@ fn main() {
         second_screen_on: !settings.second_screen_off,
         second_screen_external: settings.second_screen_external,
         second_screen_achievements: settings.second_screen_achievements,
+        lower_play: settings.lower_play,
         mono_audio: settings.mono_audio,
+        romm_states_on: !settings.romm_states_off,
         notice: crash_notice,
         notice_painted: false,
         toast_painted: false,
@@ -12286,6 +12960,7 @@ fn main() {
         swap_told: Default::default(),
         fallback,
         select_key: Default::default(),
+        box_key: Default::default(),
         start_tap: StartTap::default(),
         switcher: None,
         switch_to: None,
@@ -12315,6 +12990,7 @@ fn main() {
         // A mock run's stand-in list (`POCKETUI_UPDATE_HINT`) also has its pocket-ui on the Updates page, with notes.
         updates: Updates { release_build: mock_release_build, manifest: mock_update_manifest, manifest_checked_at: mock_checked_at, ..Updates::default() },
         update_url: settings.update_url.clone(),
+        update_channel: settings.update_channel,
         store_url: settings.store_url.clone(),
         starter: Default::default(),
         exit_code: 0,
@@ -12344,6 +13020,7 @@ fn main() {
         setup_launch: None,
         cover_pick: None,
         touch_rec: Default::default(),
+        touch_pointer: Default::default(),
         cursor: None,
         mouse_down: false,
         wheel_carry: 0.0,
@@ -12437,6 +13114,8 @@ fn main() {
         animations: settings.animations_chosen(),
         button_layout: pocket_ui::button_layout::effective(settings.button_layout),
         launch_picture: None,
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        launch_start: Default::default(),
         frozen: Vec::new(),
         open_case_pending: false,
         moment_reads: Default::default(),
@@ -12863,6 +13542,62 @@ mod snapshot_size_tests {
 mod repeat_tests {
     use super::{repeat_after, Button, Instant};
 
+    /// A touch ends every key repeat, on either screen: the lower screen's touches (a dual-screen device, the browser
+    /// demo's lower canvas) too, which go their own way before the upper screen's handling.
+    #[test]
+    fn a_touch_on_either_screen_ends_key_repeats_and_a_button_does_not() {
+        use super::{ends_key_repeats, touch_stops_manual, UserEvent};
+        use pocket_ui::touch::{Phase, TouchEvent};
+        let t = TouchEvent { phase: Phase::Down, x: 0.5, y: 0.5 };
+        assert!(ends_key_repeats(&UserEvent::Touch(t)), "a touch on the upper or only screen");
+        #[cfg(target_os = "emscripten")]
+        assert!(ends_key_repeats(&UserEvent::WebLowerTouch(t)), "a touch on the browser demo's lower screen");
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        {
+            assert!(ends_key_repeats(&UserEvent::AndroidSecond(super::app_android_second::Note::Touch(t))), "a touch on Android's second display");
+            assert!(!ends_key_repeats(&UserEvent::AndroidSecond(super::app_android_second::Note::Surface)), "surface notice is not a touch");
+        }
+        let press = UserEvent::Pad(pocket_ui::pad::PadEvent::Button { source: 0, button: Button::Down, pressed: true });
+        assert!(!ends_key_repeats(&press), "a button goes by `repeat_after`");
+        let mut waiting = Some((Button::Down, Instant::now()));
+        assert!(touch_stops_manual(&mut waiting, false), "touch stops a waiting hold");
+        assert!(waiting.is_none());
+        let mut started = None;
+        assert!(touch_stops_manual(&mut started, true), "touch stops an already-running manual scroll");
+        assert!(!touch_stops_manual(&mut started, false), "idle manual needs no stop");
+    }
+
+    /// The manual's own scroll (`manual_hold`) goes on only while the manual is in front: a cover over it (Quick
+    /// settings, Power, a notice, Leave, TV "More actions" sheet) or another page takes the key's release, so its hold
+    /// and its motion end.
+    #[test]
+    fn the_manuals_held_scroll_stops_under_any_cover_and_runs_only_in_front() {
+        use super::app_where::{Cover, Place, Where};
+        use super::{manual_in_front, manual_tick, ManualTick, SettingsPage, MANUAL_HELD};
+        use std::time::Duration;
+        let manual = |covers: Vec<Cover>| Where { place: Place::Settings { page: SettingsPage::Manual, over_setup: false, over_pause: false }, covers };
+        assert!(manual_in_front(&manual(vec![]), false));
+        assert!(!manual_in_front(&manual(vec![]), true), "TV More actions sheet over the manual");
+        for cover in [Cover::Quick, Cover::Power, Cover::Notice, Cover::Leave, Cover::WhereWasI] {
+            assert!(!manual_in_front(&manual(vec![cover]), false), "{cover:?} over the manual");
+        }
+        let other = Where { place: Place::Settings { page: SettingsPage::About, over_setup: false, over_pause: false }, covers: vec![] };
+        assert!(!manual_in_front(&other, false));
+
+        let now = Instant::now();
+        let due = Some((Button::Down, now - Duration::from_millis(1)));
+        let early = Some((Button::Up, now + Duration::from_millis(100)));
+        assert_eq!(manual_tick(true, due, false, now), ManualTick::Scroll(MANUAL_HELD));
+        assert_eq!(manual_tick(true, Some((Button::Up, now)), false, now), ManualTick::Scroll(-MANUAL_HELD));
+        assert_eq!(manual_tick(true, early, false, now), ManualTick::Wait);
+        assert_eq!(manual_tick(true, None, true, now), ManualTick::Idle, "in front, a scroll goes on");
+        // A cover came up while Up/Down was held: neither the waiting hold nor the scroll it started goes on.
+        assert_eq!(manual_tick(false, due, false, now), ManualTick::Stop);
+        assert_eq!(manual_tick(false, early, false, now), ManualTick::Stop);
+        assert_eq!(manual_tick(false, None, true, now), ManualTick::Stop);
+        assert_eq!(manual_tick(false, None, false, now), ManualTick::Idle);
+    }
+
     #[test]
     fn the_shelfs_repeat_ends_with_its_release_or_another_press_wherever_they_go() {
         let t = Instant::now();
@@ -12924,6 +13659,36 @@ mod repeat_tests {
         shelf(&mut pad, &mut held, b(3, Button::Up, false));
         assert_eq!(held, None);
     }
+
+    #[test]
+    fn left_and_right_repeats_stay_active_on_duplicate_press_and_stop_on_release() {
+        let t = Instant::now();
+        let left = Some((Button::Left, t));
+        let right = Some((Button::Right, t));
+        assert_eq!(repeat_after(left, Button::Left, true), left);
+        assert_eq!(repeat_after(right, Button::Right, true), right);
+        assert_eq!(repeat_after(left, Button::Left, false), None);
+        assert_eq!(repeat_after(right, Button::Right, false), None);
+        assert_eq!(repeat_after(left, Button::Start, true), None);
+        assert_eq!(repeat_after(right, Button::East, true), None);
+    }
+
+    #[test]
+    fn settings_sideways_repeat_only_allows_sliders_and_long_lists() {
+        use super::{settings_row, App};
+        for slider in ["Brightness", "Volume", "Theme", "Language", "Shelf space"] {
+            assert!(
+                App::settings_row_sideways_repeats(settings_row(slider)),
+                "{slider} should repeat when Left/Right is held"
+            );
+        }
+        for toggle in ["Clock", "Mono audio", "Continue where I quit", "Layout", "Style", "Text size"] {
+            assert!(
+                !App::settings_row_sideways_repeats(settings_row(toggle)),
+                "{toggle} should not flicker when Left/Right is held"
+            );
+        }
+    }
 }
 
 struct TopLevelHomeGuards {
@@ -12941,6 +13706,7 @@ struct TopLevelHomeGuards {
     big_failure: bool,
     starter_home: bool,
     curator_has_back: bool,
+    shelf_tip_active: bool,
 }
 
 fn top_level_home_state(here: &app_where::Where, screen: Screen, theme: Theme, g: TopLevelHomeGuards) -> bool {
@@ -12960,6 +13726,7 @@ fn top_level_home_state(here: &app_where::Where, screen: Screen, theme: Theme, g
         || (g.big_live && g.big_failure)
         || g.starter_home
         || g.curator_has_back
+        || g.shelf_tip_active
     {
         return false;
     }
@@ -12984,9 +13751,54 @@ fn resolve_back_button(android: bool, top_level_home: bool, pressed: bool, back_
     }
 }
 
+/// Which top-level Home handler owns shelf button presses (`App::press`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HomePressRoute {
+    Starter,
+    EmptyAround,
+    BigShelf,
+    Regular,
+}
+
+fn home_press_route(showing_starter: bool, empty_around: bool, big_live: bool) -> HomePressRoute {
+    if showing_starter {
+        HomePressRoute::Starter
+    } else if empty_around {
+        HomePressRoute::EmptyAround
+    } else if big_live {
+        HomePressRoute::BigShelf
+    } else {
+        HomePressRoute::Regular
+    }
+}
+
 #[cfg(test)]
 mod home_tests {
-    use super::{home_leaves_settings, page_lets_home_go, SettingsPage::*};
+    use super::{home_leaves_settings, home_press_route, page_lets_home_go, HomePressRoute, Screen, SettingsPage::*};
+
+    /// Guard test: in Big look with 0 ROMs and an active PC streaming tile in `items`, the visible starter
+    /// screen suppresses `big_live` and owns all Home input so Left/Right/A/X/B stay on the starter screen
+    /// instead of falling into `big_press` and launching PC streaming.
+    #[test]
+    fn big_look_with_empty_roms_and_streaming_tile_routes_to_starter_screen() {
+        let items = [pocket_ui::shelf::Item::Streaming];
+        let showing_starter = true;
+        let big_live = crate::app_big_shelf::big_live_state(true, Screen::Home, items.is_empty(), showing_starter);
+        assert!(!big_live, "Big shelf must stay inactive while Home shows the starter screen even with Item::Streaming");
+        assert_eq!(
+            home_press_route(showing_starter, false, big_live),
+            HomePressRoute::Starter,
+            "Starter screen must capture Left/Right/A/X/B before big_press can activate PC streaming"
+        );
+        // Even if someone passes a stale big_live=true while showing_starter=true, Starter still wins.
+        assert_eq!(home_press_route(true, false, true), HomePressRoute::Starter);
+        // After pressing B to look around, EmptyAround runs first so A brings back the starter screen before BigShelf.
+        let big_after_b = crate::app_big_shelf::big_live_state(true, Screen::Home, items.is_empty(), false);
+        assert!(big_after_b);
+        assert_eq!(home_press_route(false, true, big_after_b), HomePressRoute::EmptyAround);
+        // With actual games on Home (neither starter nor empty-around), Big look owns Home input normally.
+        assert_eq!(home_press_route(false, false, true), HomePressRoute::BigShelf);
+    }
 
     /// Settings → Emulators → a console's Runs on with a choice not saved yet: HOME no longer throws it away (it closed
     /// Settings, the page's "Not saved yet" line said otherwise). Saved or untouched, HOME still goes Home.
@@ -13038,6 +13850,7 @@ mod home_tests {
             big_failure: false,
             starter_home: false,
             curator_has_back: false,
+            shelf_tip_active: false,
         };
         let home_where = Where { place: Place::Shelf(Screen::Home), covers: Vec::new() };
         assert!(top_level_home_state(&home_where, Screen::Home, Theme::Shelf, base_guards()), "plain Home shelf is top-level Home");
@@ -13051,6 +13864,8 @@ mod home_tests {
         assert!(!top_level_home_state(&Where { place: Place::Shelf(Screen::Favorites), covers: Vec::new() }, Screen::Favorites, Theme::Shelf, base_guards()), "Favourites goes back to Home");
         assert!(!top_level_home_state(&Where { place: Place::Shelf(Screen::Crate), covers: Vec::new() }, Screen::Crate, Theme::Cabinet, base_guards()), "Crate goes back to Home");
         assert!(!top_level_home_state(&home_where, Screen::Home, Theme::Cabinet, TopLevelHomeGuards { curator_has_back: true, ..base_guards() }), "Cabinet Curator sub-view goes back");
+        assert!(!top_level_home_state(&home_where, Screen::Home, Theme::Cabinet, TopLevelHomeGuards { shelf_tip_active: true, ..base_guards() }), "Cabinet shelf tip takes Back to skip tips");
+        assert!(!top_level_home_state(&home_where, Screen::Home, Theme::Big, TopLevelHomeGuards { big_live: true, shelf_tip_active: true, ..base_guards() }), "Easy shelf tip takes Back to skip tips");
         assert!(!top_level_home_state(&home_where, Screen::Home, Theme::Big, TopLevelHomeGuards { big_live: true, big_failure: true, ..base_guards() }), "Easy failure page closes with Back");
         assert!(!top_level_home_state(&home_where, Screen::Home, Theme::Shelf, TopLevelHomeGuards { starter_home: true, ..base_guards() }), "Starter pack prompt uses Back to look around");
         assert!(!top_level_home_state(&home_where, Screen::Home, Theme::Shelf, TopLevelHomeGuards { tv_sheet_open: true, ..base_guards() }), "TV remote sheet closes with Back");
@@ -13494,11 +14309,17 @@ fn player_ended_check(app: &mut App, launch_id: u64) {
 #[cfg(not(all(target_os = "android", feature = "handheld")))]
 fn player_ended_check(_app: &mut App, _launch_id: u64) {}
 #[cfg(all(target_os = "android", feature = "handheld"))]
-fn launch_route_check(app: &mut App, secondary: bool, launch_id: u64, failed: bool, error: String) {
-    app.android_launch_route(secondary, launch_id, failed, error);
+fn view_in_front_check(app: &mut App, hand_offs: u64) {
+    app.android_view_in_front(hand_offs);
 }
 #[cfg(not(all(target_os = "android", feature = "handheld")))]
-fn launch_route_check(_app: &mut App, _secondary: bool, _launch_id: u64, _failed: bool, _error: String) {}
+fn view_in_front_check(_app: &mut App, _hand_offs: u64) {}
+#[cfg(all(target_os = "android", feature = "handheld"))]
+fn launch_route_check(app: &mut App, secondary: bool, launch_id: u64, hand_off: u64, failed: bool, error: String) {
+    app.android_launch_route(secondary, launch_id, hand_off, failed, error);
+}
+#[cfg(not(all(target_os = "android", feature = "handheld")))]
+fn launch_route_check(_app: &mut App, _secondary: bool, _launch_id: u64, _hand_off: u64, _failed: bool, _error: String) {}
 #[cfg(all(target_os = "android", feature = "handheld"))]
 fn android_secondary_game_dark() -> bool {
     app_android::secondary_game_dark()

@@ -1028,6 +1028,12 @@ impl Sys {
                     });
                     // ROCKNIX acts when the key goes down; look right away and then every 90 ms.
                     self.poll_now(what);
+                    // On H700 the volume worker looks at once too (it polls every 500 ms otherwise): down to 0 % on
+                    // the shelf switches the speaker route off and tells the menu sounds without that wait.
+                    #[cfg(target_os = "linux")]
+                    if what == What::Volume {
+                        crate::h700_volume::key_activity();
+                    }
                 }
             }
         }
@@ -1655,7 +1661,12 @@ impl Sys {
         if p.seq != self.seen {
             self.seen = p.seq;
             let (volume_moved, brightness_moved) = (p.volume != self.view.volume, p.brightness != self.view.brightness);
+            let mute_moved = p.muted != self.view.muted;
+            let had_volume = self.view.volume.is_some() || self.view.muted.is_some();
             self.view = p;
+            if had_volume && (volume_moved || mute_moved) {
+                crate::ui_sound::recheck_mute();
+            }
             // A frame only when the panel or Settings' level rows show it (the look at the start comes with the shelf on screen).
             changed |= self.is_open() || self.levels_watch.is_some_and(|at| now < at + REFRESH_EVERY);
             let first_look = self.observe.as_ref().is_some_and(|o| o.last.is_none());

@@ -1,7 +1,8 @@
 //! The lower display of a dual-screen handheld during a game of ours (`pocket_ui::lower_deck`, `PlayerSecond.java`):
-//! after each frame Java asks what it shows (black while playing, the paused deck under the pause menu, its Continue pill
-//! on the menu's main page), and a tap there goes on with the game when it hit Continue. All on the GL thread, as the
-//! player itself.
+//! after each frame Java asks what it shows (while playing black, the calm desk or the game's reading as While playing
+//! says; the paused deck under the pause menu, its Continue pill on the menu's main page), and a tap there goes on with
+//! the game when it hit Continue. Taps on the desk or the reading while playing stay Java's: they never come here, and
+//! `nativeLowerTap` acts only under the pause menu's main page anyway. All on the GL thread, as the player itself.
 
 use super::{Menu, PLAYER};
 use jni::{

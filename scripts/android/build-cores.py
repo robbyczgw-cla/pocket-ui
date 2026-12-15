@@ -26,6 +26,11 @@ PAGE='-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384'
 def run(args,cwd=None):subprocess.run([str(a)for a in args],cwd=cwd,check=True)
 def git(p,*args):return subprocess.check_output(['git','-C',str(p),*args])
 def sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+ARCHIVE_SUFFIXES=('.zip','.gz','.tgz','.xz','.bz2','.zst','.7z','.tar','.rar','.jar')
+def is_binary_licence(p):
+    """An archive or binary blob that only sits among licence files; never shipped as a licence text."""
+    if p.name.lower().endswith(ARCHIVE_SUFFIXES):return True
+    with open(p,'rb')as f:return b'\0'in f.read(8192)
 def load_alignments(binary):
     return [int(m,16)for m in re.findall(r'^\s*LOAD\s.*\s(0x[0-9a-fA-F]+)\s*$',subprocess.check_output([str(tools/'llvm-readelf'),'-lW',str(binary)],text=True),re.M)]
 def archive(src,dest,prefix,dependencies=(),extra_files=()):
@@ -179,7 +184,8 @@ for core in lock['cores']:
         if not raw:continue
         relative=os.fsdecode(raw);p=base/relative
         relative=(base.name+'/'if base!=src else'')+relative
-        if (p.name.lower().startswith(('license','licence','copying','copyright'))or any(part.lower()in ['licenses','licences']for part in p.parts))and p.is_file():
+        # Licence texts only: an archive or other binary file in a licence folder (Dolphin's license_zstd.zip) is not a notice.
+        if (p.name.lower().startswith(('license','licence','copying','copyright'))or any(part.lower()in ['licenses','licences']for part in p.parts))and p.is_file()and not is_binary_licence(p):
             dest=out/'licences'/(cid+'--'+relative.replace('/','--'))
             shutil.copyfile(p,dest);notices.append({'path':relative,'sha256':sha(p),'asset':dest.name})
         if p.suffix.lower()in ['.c','.cpp','.h','.hpp','.cc']and p.is_file():

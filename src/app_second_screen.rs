@@ -69,9 +69,11 @@ pub(crate) struct Second {
     pub(crate) eject: Option<(Instant, bool)>,
     /// On Android, true while waiting for the Presentation surface to attach after `secondShow` so eject starts at Frame 0.
     pub(crate) eject_wait_surface: bool,
-    /// Touches on this screen, and where the pause's Continue card was painted last (x, y, w, h).
+    /// Touches on this screen, where the pause's Continue card was painted last (x, y, w, h) in logical canvas
+    /// coordinates, and the logical canvas size of that paint.
     touch_rec: touch::Recognizer,
     pub(crate) pill: Option<(i32, i32, i32, i32)>,
+    pub(crate) logical: Option<(u32, u32)>,
     /// The pause menu's main page is in front (nothing over it): only then the Continue card shows and takes a tap.
     pill_on: bool,
 }
@@ -82,6 +84,21 @@ impl Second {
     pub(crate) fn starting(&self) -> bool {
         self.start.is_some()
     }
+}
+
+/// Maps a normalized touch on the lower panel into the logical canvas coordinates where `Second::pill` was painted.
+pub(crate) fn second_touch_px(pos: (f32, f32), panel: (u32, u32), painted_logical: Option<(u32, u32)>) -> (f32, f32) {
+    let (w, h) = painted_logical
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .unwrap_or_else(|| pocket_ui::scaled_layout::logical_size(panel));
+    touch::to_px(pos, w, h)
+}
+
+/// Whether logical touch coordinate `(x, y)` lands inside the lower screen's Continue pill.
+pub(crate) fn second_pill_hit(pill: Option<(i32, i32, i32, i32)>, x: f32, y: f32) -> bool {
+    pill.is_some_and(|(px, py, pw, ph)| {
+        (x as i32) >= px && (x as i32) < px + pw && (y as i32) >= py && (y as i32) < py + ph
+    })
 }
 
 /// After a game appears below: painted again this long after, for the cover and the label still being read.
@@ -99,6 +116,11 @@ impl App {
             self.second_control = second_screen::Controller::start(move |outputs| {
                 proxy.lock().is_ok_and(|p| p.send_event(UserEvent::SecondScreen(outputs)).is_ok())
             });
+        }
+        // The browser demo with two screens (web/demo: the page sets `second_screen::ENV`): its lower canvas is there.
+        #[cfg(target_os = "emscripten")]
+        if second_screen::offered() {
+            let _ = self.proxy.send_event(UserEvent::SecondScreen(Some(("browser".into(), "browser-lower".into()))));
         }
     }
 
@@ -160,6 +182,7 @@ impl App {
             eject_wait_surface: false,
             touch_rec: Default::default(),
             pill: None,
+            logical: None,
             pill_on: false,
         });
     }
@@ -174,7 +197,11 @@ impl App {
 
     /// The touch screen lies on the lower screen (the RG DS Plus, or a named test output): every touch is the deck's. On
     /// Android each display has its own touches; the deck's come from its Presentation (`app_android_second`).
+    #[cfg_attr(target_os = "emscripten", allow(unreachable_code))]
     pub(crate) fn touch_on_lower_screen(&self) -> bool {
+        // The browser demo: each canvas has its own pointer; the lower one's come as `UserEvent::WebLowerTouch`.
+        #[cfg(target_os = "emscripten")]
+        return false;
         cfg!(not(all(target_os = "android", feature = "handheld"))) && (second_screen::Panels::current().is_some() || self.second.is_some())
     }
 
@@ -565,13 +592,12 @@ impl App {
         }
         let sec = self.second.as_mut()?;
         let size = sec.window.inner_size();
-        let (x, y) = touch::to_px((ev.x, ev.y), size.width, size.height);
+        let (x, y) = second_touch_px((ev.x, ev.y), (size.width, size.height), sec.logical);
         let Some(Gesture::Tap { x, y }) = sec.touch_rec.feed(ev.phase, x, y, Instant::now(), (64.0, 64.0)) else { return None };
         let (paused, pill) = (sec.paused, sec.pill);
         let deck = sec.deck.as_ref().and_then(|d| d.item.zip(d.path.clone()));
         if paused {
-            let on_pill = pill.is_some_and(|(px, py, pw, ph)| (x as i32) >= px && (x as i32) < px + pw && (y as i32) >= py && (y as i32) < py + ph);
-            if on_pill && self.second_pause_in_front() {
+            if second_pill_hit(pill, x, y) && self.second_pause_in_front() {
                 println!("second screen: Continue tapped below");
                 self.resume_game(None);
                 return None;
@@ -673,13 +699,17 @@ impl App {
         {
             c.fade(115);
         }
-        if let Some(sec) = self.second.as_mut() { sec.pill = places.cont; }
+        if let Some(sec) = self.second.as_mut() {
+            sec.pill = places.cont;
+            sec.logical = Some(logical);
+        }
     }
 
     /// The paused deck of the game at `path` for our player's lower display (`pocket_ui::lower_deck`), painted at
     /// `w` x `h`: the game in its console calm, with its controls (Continue and the save slots our player loads and
-    /// saves), and for a DS game (`ds`) with Swap screens as well, in one file. The deck below is used when it shows that
-    /// game (its pictures are loaded), else one is made for it.
+    /// saves), and for a DS game (`ds`) with Swap screens as well, in one file; with it the companion's desk while the
+    /// game is played (`Scene::Desk`, at `lower_deck::desk_size`): the table at rest, its console large, no card. The
+    /// deck below is used when it shows that game (its pictures are loaded), else one is made for it.
     pub(crate) fn second_pause_picture(&mut self, path: &std::path::Path, w: u32, h: u32, ds: bool) -> Vec<u8> {
         let kept = self.second.as_ref().and_then(|s| s.deck.as_ref()).is_some_and(|d| d.path.as_deref() == Some(path));
         let mut deck = match kept {
@@ -690,26 +720,30 @@ impl App {
             }
         };
         let pill_before = self.second.as_ref().and_then(|s| s.pill);
-        let panel = (w, h);
         let mut first = !kept;
-        let mut paint = |app: &mut App, pause: Pause| {
+        let (dw, dh) = pocket_ui::lower_deck::desk_size(w, h);
+        let mut paint = |app: &mut App, scene: Scene| {
+            let (w, h) = if scene == Scene::Desk { (dw, dh) } else { (w, h) };
             let mut buf = vec![0u32; (w * h) as usize];
             let mut c = Canvas::new(&mut buf, w, h);
             let mut places = Places::default();
-            // Twice for a deck made just now, as the snapshot does: the first frame asks for its pictures.
-            for _ in 0..if std::mem::take(&mut first) { 2 } else { 1 } {
+            // Twice for a deck made just now (or at another size, the desk's), as the snapshot does: the first frame
+            // asks for its pictures.
+            let again = std::mem::take(&mut first) || scene == Scene::Desk;
+            for _ in 0..if again { 2 } else { 1 } {
                 app.paint_in_appearance(&mut c, &mut |app, c| {
                     let logical = (c.w.max(1) as u32, c.h.max(1) as u32);
                     let d = deck.get_or_insert_with(|| app.make_deck(None));
-                    places = pocket_ui::type_scale::on_second_display(logical, panel, || app.paint_deck(c, d, Scene::Paused(pause))).0;
+                    places = pocket_ui::type_scale::on_second_display(logical, (w, h), || app.paint_deck(c, d, scene)).0;
                 });
             }
             (buf, places)
         };
-        let (calm, _) = paint(self, Pause { controls: false, slots: true, swap: false, filled: [false; 4] });
-        let (with, places) = paint(self, Pause { controls: true, slots: true, swap: false, filled: [false; 4] });
-        let with_swap = ds.then(|| paint(self, Pause { controls: true, slots: true, swap: true, filled: [false; 4] }));
-        let (with_filled, _) = paint(self, Pause { controls: true, slots: true, swap: false, filled: [true; 4] });
+        let (calm, _) = paint(self, Scene::Paused(Pause { controls: false, slots: true, swap: false, filled: [false; 4] }));
+        let (with, places) = paint(self, Scene::Paused(Pause { controls: true, slots: true, swap: false, filled: [false; 4] }));
+        let with_swap = ds.then(|| paint(self, Scene::Paused(Pause { controls: true, slots: true, swap: true, filled: [false; 4] })));
+        let (with_filled, _) = paint(self, Scene::Paused(Pause { controls: true, slots: true, swap: false, filled: [true; 4] }));
+        let (desk, _) = paint(self, Scene::Desk);
         if let Some(sec) = self.second.as_mut() {
             sec.pill = pill_before;
             if kept {
@@ -717,7 +751,7 @@ impl App {
             }
         }
         let controls = Places { swap: with_swap.as_ref().and_then(|(_, p)| p.swap), ..places };
-        pocket_ui::lower_deck::Picture::encode(w, h, &calm, &with, with_swap.as_ref().map(|(b, _)| &b[..]), Some(&with_filled), controls)
+        pocket_ui::lower_deck::Picture::encode_with_desk(w, h, &calm, &with, with_swap.as_ref().map(|(b, _)| &b[..]), Some(&with_filled), controls, Some((dw, dh, &desk)))
     }
 
     /// `--snapshot second:game:<system>:<name>`, `second:start:<system>:<name>:<ms>`, `second:pause:<system>:<name>`,
@@ -726,7 +760,7 @@ impl App {
     /// game ended, a system, or a row that is no game. `second:lower:<system>:<name>[:continue[:swap]]`: what our
     /// player's lower display shows under its pause menu on Android, read back from the file the view writes for it
     /// (`second_pause_picture`), on a page of the menu or with the controls of its main page (and Swap screens, a DS game
-    /// split over two displays: `swap`).
+    /// split over two displays: `swap`), or the companion's desk while the game is played (`desk`).
     pub(crate) fn second_snapshot(&mut self, rest: &str, c: &mut Canvas) {
         let parts: Vec<&str> = rest.split(':').collect();
         let system = |app: &App| parts.get(1).and_then(|n| app.systems.iter().position(|s| s.name == *n));
@@ -767,6 +801,45 @@ impl App {
                         pocket_ui::shares::mark(name, x, y, w, h);
                     }
                 }
+            }
+            // `desk`: the companion's desk while the game is played, as the file carries it, at the top of the lower
+            // display where `LowerManualView` shows it (its tiles under it are Android's own, black here).
+            if parts.get(3) == Some(&"desk") {
+                let (dw, dh) = pocket_ui::lower_deck::desk_size(c.w.max(1) as u32, c.h.max(1) as u32);
+                let mut deck = Some(self.make_deck(item));
+                let mut buf = vec![0u32; (dw * dh) as usize];
+                let mut band = Canvas::new(&mut buf, dw, dh);
+                for _ in 0..2 {
+                    self.paint_in_appearance(&mut band, &mut |app, c| {
+                        let d = deck.get_or_insert_with(|| app.make_deck(None));
+                        pocket_ui::type_scale::on_second_display((dw, dh), (dw, dh), || app.paint_deck(c, d, Scene::Desk));
+                    });
+                }
+                c.clear(0);
+                let w = c.w as usize;
+                match pocket_ui::lower_deck::Picture::decode(&file) {
+                    Some(p) if p.header.desk.2 as usize == w => {
+                        for (to, from) in c.pixels_mut().chunks_mut(w).zip(p.desk.chunks(w)) {
+                            to.iter_mut().zip(from).for_each(|(t, f)| *t = f & 0x00ff_ffff);
+                        }
+                    }
+                    // A file without a playing desk: the calm paused deck fitted whole into the desk's place, as
+                    // `PlayerSecond.java` falls back to it.
+                    Some(p) => {
+                        let (bw, bh) = (p.header.w as i32, p.header.h as i32);
+                        let k = (dw as f32 / bw as f32).min(dh as f32 / bh as f32);
+                        let (fw, fh) = ((bw as f32 * k) as i32, (bh as f32 * k) as i32);
+                        let (ox, oy) = ((dw as i32 - fw) / 2, (dh as i32 - fh) / 2);
+                        for y in 0..fh {
+                            for x in 0..fw {
+                                let from = p.base[((y as f32 / k) as i32 * bw + (x as f32 / k) as i32) as usize];
+                                c.pixels_mut()[((oy + y) as usize) * w + (ox + x) as usize] = from & 0x00ff_ffff;
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                return;
             }
             // As the player draws it (`Picture::composed`): the slots of the game as they are (their pictures put in),
             // and with `swap` over the split DS game's lower screen (`POCKETUI_SNAPSHOT_DS_LOWER=<png>`, fitted as the
@@ -840,6 +913,85 @@ impl App {
             if let [x, y, class] = v[..] {
                 pocket_ui::type_scale::set_second_ppi(pocket_ui::type_scale::android_ppi_from(x, y, class, panel));
             }
+        }
+    }
+}
+
+/// While playing (`lower_deck::LowerPlayMode`): what a game of ours hands its lower display with the start. Android's
+/// (`app_android_second`); the parts are put together and tested in `lower_reading::gather`.
+#[cfg(all(target_os = "android", feature = "handheld"))]
+impl App {
+    /// The game's reading for the lower display (`lower_reading`): what the card has of its manual, box back, note, map
+    /// and description, its controls as the player has them and its achievements as kept, its title and the theme's
+    /// colours. Reads only the card, never the network; small files only, as the start's deck picture does.
+    pub(crate) fn lower_reading(&mut self, system: &str, path: &std::path::Path, name: &str) -> pocket_ui::lower_reading::Reading {
+        let wiki = self.game_info(system, path).and_then(|i| i.enwiki);
+        let values = pocket_ui::options::GameSettings::load(&self.data_dir, system, path).values;
+        let set = self.achievements.game_set(&self.data_dir, system, path);
+        let game = pocket_ui::lower_reading::Game { system, rom: path, title: name, wiki: wiki.as_deref(), controls: &values, achievements: set.as_ref() };
+        pocket_ui::lower_reading::gather(&self.data_dir, &game, pocket_ui::i18n::current().code(), pocket_ui::palette::pal())
+    }
+
+    /// The game's map from ScreenScraper, when it lists one and the card has none: fetched on a thread of its own, never
+    /// waited for (`screenscraper::manual::fetch_map`), so it shows from the game's next start. Only with ScreenScraper
+    /// on, its pictures not switched off, and Wi-Fi.
+    pub(crate) fn lower_map_fetch(&self, system: &str, path: &std::path::Path) {
+        if !self.screenscraper.row.on || self.art_off || !pocket_ui::screenscraper::available() || pocket_ui::wifi::ip().is_none() {
+            return;
+        }
+        if pocket_ui::screenscraper::manual::map_on_card(&self.data_dir, system, path).is_some() {
+            return;
+        }
+        let (data_dir, system, rom) = (self.data_dir.clone(), system.to_string(), path.to_path_buf());
+        let lang = pocket_ui::i18n::current().code();
+        let _ = std::thread::Builder::new().name("lower-map".into()).spawn(move || {
+            pocket_ui::web::lower_priority();
+            let net = pocket_ui::romm_net::system();
+            let got = pocket_ui::screenscraper::manual::fetch_map(net.as_ref(), &data_dir, &system, &rom, lang, &|| false);
+            log::info!("lower screen: map of {} {}", rom.display(), if got { "on the card" } else { "not fetched" });
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{second_pill_hit, second_touch_px};
+    use pocket_ui::console_deck::{pause_layout, PauseType};
+    use pocket_ui::scaled_layout;
+    use pocket_ui::touch::{Gesture, Phase, Recognizer};
+    use std::time::Instant;
+
+    /// Tapping the lower screen's Continue pill during pause must map normalized touch coordinates into the
+    /// logical canvas space used by `draw_scaled`, so panels smaller than 1024x720 (e.g. 720x540 -> 1280x960)
+    /// hit the pill just like native 1920x1080 panels.
+    #[test]
+    fn second_touch_maps_continue_pill_on_small_and_native_panels() {
+        for panel in [(640u32, 480u32), (720, 540), (1024, 768), (1920, 1080)] {
+            let logical = scaled_layout::logical_size(panel);
+            let pl = pause_layout(logical.0 as i32, logical.1 as i32, false, false, PauseType { title: 40, line: 28, label: 28, touch: 0, swap_label: 0 });
+            let pill = pl.cont;
+            let (cx, cy) = (pill.0 as f32 + pill.2 as f32 * 0.5, pill.1 as f32 + pill.3 as f32 * 0.5);
+            let norm = (cx / logical.0 as f32, cy / logical.1 as f32);
+
+            for painted in [None, Some(logical)] {
+                let mut rec = Recognizer::default();
+                let (x, y) = second_touch_px(norm, panel, painted);
+                assert!(rec.feed(Phase::Down, x, y, Instant::now(), (64.0, 64.0)).is_none());
+                let tap = rec.feed(Phase::Up, x, y, Instant::now(), (64.0, 64.0));
+                match tap {
+                    Some(Gesture::Tap { x, y }) => {
+                        assert!(
+                            second_pill_hit(Some(pill), x, y),
+                            "panel {panel:?} logical {logical:?} painted {painted:?}: tap ({x},{y}) missed pill {pill:?}"
+                        );
+                    }
+                    other => panic!("panel {panel:?}: expected tap gesture, got {other:?}"),
+                }
+            }
+
+            // Tapping well outside the pill must not trigger Continue.
+            let (ox, oy) = second_touch_px((0.05, 0.05), panel, Some(logical));
+            assert!(!second_pill_hit(Some(pill), ox, oy), "panel {panel:?}: top-left tap must miss pill {pill:?}");
         }
     }
 }

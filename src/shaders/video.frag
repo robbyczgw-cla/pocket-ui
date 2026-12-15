@@ -1,24 +1,34 @@
 #version 300 es
-// Variants are picked by the host with defines inserted after the version line (`video.rs`), followed by the
+// Variants are picked by the host with defines inserted after the version line (`video_program.rs`), followed by the
 // constants of `picture_fx.rs` (GAMMA, BEAM_*, MASK, HALO*, LCD_*, GBA_*):
 //   SHARPNESS n  0 sharp (NEAREST), 1 crisp, 2 soft (LINEAR)
 //   EFFECT n     0 none, 1 LCD grid, 2 scanlines, 3 CRT, 4 soft glow, 5 smooth pixels, 6 SimpleTex, 7 Trinitron
 //   LCD_COLOUR   the Game Boy Advance screen's colours (with EFFECT 1 or 6)
 // Every effect works from the picture's own pixel and line positions, so it stays locked to the game at any
-// scale, and mixes light in linear light (decode, mix, encode). One pass:
-//   none, sharp/soft: 1 tap; crisp: 4 texel fetches; LCD / SimpleTex: as its sharpness; scanlines: 2 taps; CRT: 3 taps;
-//   soft glow: its sharpness's taps + 1 (a mip level blend); smooth pixels: 9 nearest fetches (Crisp: + 4);
-//   Trinitron: 6 linear taps across 2 scanlines (no mipmaps).
-precision highp float;
+// scale, and mixes light in linear light (decode, mix, encode). Coordinates stay highp (FP32) while colour,
+// beam, grid and mask maths run in mediump (FP16) so small mobile GPUs execute at full rate without banding.
+// One pass:
+//   none, sharp/crisp/soft: 1 tap (crisp steers hardware bilinear); LCD: 1 tap; SimpleTex: 1 + 1 grain tile tap;
+//   scanlines: 1-2 taps; CRT: 2-3 taps; soft glow: 2 taps (mip blend);
+//   smooth pixels: 5-9 nearest fetches (plus 1 when Crisp/Soft); Trinitron: 3-4 linear taps (no mipmaps).
+precision mediump float;
+precision highp int;
 uniform mediump sampler2D tex;
-uniform vec2 src;     // source size in texels
-uniform vec2 scale;   // output pixels per source texel, per axis
-uniform vec2 active_uv; // visible fraction of the backing texture on each axis
-uniform int flip_y;   // shared framebuffer with a bottom-left origin
-uniform int swizzle;  // 1: texture holds XRGB8888 uploaded as RGBA, so bytes are B, G, R
-uniform float lines;  // scanlines (EFFECT 2, 3, 7): src.y, or the console's lines for a 3D core rendering above them
-in vec2 v;
-out vec4 o;
+uniform highp vec2 src;        // source size in texels
+uniform highp vec2 inv_src;    // 1.0 / src
+uniform highp vec2 scale;      // output pixels per source texel, per axis
+uniform mediump vec2 inv_scale; // 1.0 / scale
+uniform highp vec2 out_size;   // src * scale (picture size in output pixels)
+uniform highp vec4 uv_xform;   // xy = active_uv (y negated when flip_y), zw = uv bias
+uniform highp vec4 uv_clamp;   // xy = mapped lo, zw = mapped hi
+uniform highp vec2 scan_y;     // x = uv_xform.y / lines, y = 0.5 * x + uv_xform.w
+uniform int flip_y;            // shared framebuffer with a bottom-left origin (used by texelFetch in EFFECT 5)
+uniform int swizzle;           // 1: texture holds XRGB8888 uploaded as RGBA, so bytes are B, G, R
+uniform highp float lines;     // scanlines (EFFECT 2, 3, 7): src.y, or the console's lines for a 3D core rendering above them
+uniform mediump vec4 fx_a;     // precomputed per-frame effect constants (`video_program::Program::draw_region`)
+uniform highp vec4 fx_b;       // precomputed per-frame Trinitron constants (mg, moff, mapped_halo_dx, 0)
+in highp vec2 v;
+out mediump vec4 o;
 
 #ifndef EFFECT
 #define EFFECT 0
@@ -27,93 +37,79 @@ out vec4 o;
 #define SHARPNESS 0
 #endif
 
-vec3 sample_rgb(vec2 uv, float lod) {
-    if (flip_y == 1) uv.y = 1.0 - uv.y;
-    if (any(lessThan(active_uv, vec2(1.0)))) {
-        vec2 half_texel = 0.5 / src;
-        uv = clamp(uv, half_texel, 1.0 - half_texel) * active_uv;
-    }
-    return textureLod(tex, uv, lod).rgb;
+highp vec2 map_uv(highp vec2 uv) {
+    return clamp(uv * uv_xform.xy + uv_xform.zw, uv_clamp.xy, uv_clamp.zw);
 }
 
-vec3 fetch_rgb(ivec2 p) {
-    if (flip_y == 1) p.y = int(src.y) - 1 - p.y;
-    return texelFetch(tex, p, 0).rgb;
+mediump vec3 sample_rgb(highp vec2 uv, mediump float lod) {
+    return textureLod(tex, map_uv(uv), lod).rgb;
 }
 
-vec3 sw(vec3 c) { return swizzle == 1 ? c.bgr : c; }
+mediump vec3 sw(mediump vec3 c) { return swizzle == 1 ? c.bgr : c; }
 // Linear light with gamma 2 (a square and a square root: cheap, and within a few per cent of the panel's 2.2 for
 // mixing; `picture_fx::GAMMA`).
-vec3 lin(vec3 c) { return c * c; }
-vec3 enc(vec3 c) { return sqrt(clamp(c, 0.0, 1.0)); }
-
-// Crisp: the far texel's weight for a position t (0..1) between two texel centres at s output pixels per texel.
-// Flat texels, a ramp one output pixel wide around their edge; exactly 0 or 1 at whole-number scales.
-vec2 crisp_w(vec2 t, vec2 s) { return clamp((t - 0.5) * max(s, vec2(1.0)) + 0.5, 0.0, 1.0); }
+mediump vec3 lin(mediump vec3 c) { return c * c; }
+mediump vec3 enc(mediump vec3 c) { return sqrt(clamp(c, 0.0, 1.0)); }
 
 #if EFFECT < 2 || (EFFECT >= 4 && EFFECT <= 6)
-// The game's colour at this pixel, encoded, by sharpness.
-vec3 base() {
+// The game's colour at this pixel, encoded (before BGR swizzle), by sharpness.
+mediump vec3 base_raw() {
 #if SHARPNESS == 1
-    // Crisp in linear light: the texture unit would blend
-    // the encoded values, which makes a bright pixel on a dark ground lighter or heavier with its phase.
-    vec2 p = v * src - 0.5;
-    vec2 i = floor(p);
-    vec2 w = crisp_w(p - i, scale);
-    ivec2 a = ivec2(i), m = ivec2(src) - 1;
-    vec3 c00 = fetch_rgb(clamp(a, ivec2(0), m));
-    vec3 c10 = fetch_rgb(clamp(a + ivec2(1, 0), ivec2(0), m));
-    vec3 c01 = fetch_rgb(clamp(a + ivec2(0, 1), ivec2(0), m));
-    vec3 c11 = fetch_rgb(clamp(a + ivec2(1, 1), ivec2(0), m));
-    vec3 top = mix(lin(c00), lin(c10), w.x);
-    vec3 bot = mix(lin(c01), lin(c11), w.x);
-    return sw(enc(mix(top, bot, w.y)));
+    // Sharp bilinear steered through the hardware bilinear unit: flat texels with a one-output-pixel ramp at their
+    // edges, exactly nearest at whole-number scales, in one texture tap at any scale.
+    highp vec2 p = v * src - 0.5;
+    highp vec2 i = floor(p);
+    highp vec2 w = clamp((p - i - 0.5) * max(scale, vec2(1.0)) + 0.5, 0.0, 1.0);
+    return sample_rgb((i + 0.5 + w) * inv_src, 0.0);
 #else
     // Level 0: the Soft glow's texture has mipmaps, which a plain lookup would pick when the picture is shrunk.
-    return sw(sample_rgb(v, 0.0));
+    return sample_rgb(v, 0.0);
 #endif
 }
 #endif
 
 #if EFFECT == 1 || EFFECT == 6
 // Share of this output pixel the LCD gaps cover, per axis: gaps `gap` of a texel wide at each texel's start.
-vec2 gap_cover(vec2 p, vec2 s, float gap) {
-    vec2 hp = 0.5 / s;
-    vec2 a = p - hp, b = p + hp;
-    vec2 k = floor(a);
-    vec2 o1 = max(min(b, k + gap) - max(a, k), 0.0);
-    vec2 o2 = max(min(b, k + 1.0 + gap) - max(a, k + 1.0), 0.0);
+mediump vec2 gap_cover(highp vec2 p, mediump float gap) {
+    highp vec2 a = p - 0.5 * inv_scale;
+    mediump vec2 fa = fract(a);
+    mediump vec2 fb = fa + inv_scale;
+    mediump vec2 o1 = max(min(fb, vec2(gap)) - fa, 0.0);
+    mediump vec2 o2 = clamp(fb - 1.0, 0.0, gap);
+    mediump vec2 s = scale;
     return min((o1 + o2) * s, 1.0);
 }
 
-// Game colour decoded into linear light (GAMMA), with the GBA screen's colour profile when LCD_COLOUR is set.
-vec3 lcd_linear(vec3 e) {
 #ifdef LCD_COLOUR
-    // Pokefan531's GBA screen profile (public domain): darker decoding, then the screen's colour mix.
-    vec3 c = clamp(GBA_MATRIX * min(pow(e, vec3(GBA_GAMMA + GBA_DARKEN)) * GBA_LUM, 1.0), 0.0, 1.0);
+// Game colour decoded into linear light (GAMMA), with Pokefan531's GBA screen colour profile (public domain).
+mediump vec3 lcd_linear(mediump vec3 e) {
+    mediump vec3 c = clamp(GBA_MATRIX * min(pow(e, vec3(GBA_GAMMA + GBA_DARKEN)) * GBA_LUM, 1.0), 0.0, 1.0);
     return pow(c, vec3(GAMMA / GBA_GAMMA));  // from the profile's gamma 2.2 to ours
-#else
-    return lin(e);
-#endif
 }
+#endif
 #endif
 
 #if EFFECT == 2 || EFFECT == 3
-// Antiderivative of the beam's soft edge: 0 below -BEAM_EDGE/2, 1 above BEAM_EDGE/2, linear between.
-vec3 ramp_integral(vec3 t) {
-    vec3 q = clamp(t + 0.5 * BEAM_EDGE, 0.0, BEAM_EDGE);
-    return q * q / (2.0 * BEAM_EDGE) + max(t - 0.5 * BEAM_EDGE, 0.0);
-}
-// One scanline's beam seen by this output pixel, whose centre is d lines from the line's centre and which is h
-// lines tall: a plateau with soft edges, its half-height w following each channel's brightness (a TV's three
-// guns), averaged exactly over the pixel and divided by its area (2w), so each line gives off the light of its
-// colour whatever its height and whatever the scale, and the plateau never needs more than full brightness.
-vec3 beam(vec3 e, float d, float h) {
-    vec3 w = mix(vec3(BEAM_DARK), vec3(BEAM_BRIGHT), e * e);
-    float a = d - 0.5 * h, b = d + 0.5 * h;
-    vec3 ga = ramp_integral(w + a) - ramp_integral(w - a);
-    vec3 gb = ramp_integral(w + b) - ramp_integral(w - b);
-    return (gb - ga - h) / (h * 2.0 * w);
+// Both adjacent scanlines' trapezoid beams evaluated together in one packed mediump vec2 (v2f16), already
+// multiplied by `scan_fade` (`scan_k = 0.5 * px * scan_fade / (2 * BEAM_EDGE)`). Uses each line's peak channel
+// so bright saturated colours keep full beam width with zero clipping or hue shift, and the exact symmetry
+// R(t) = t + R(-t) scaled by 2 * BEAM_EDGE so the integral runs branchless in FP16 with no -h cancellation.
+mediump vec2 beam_pair(mediump vec2 peak, mediump float d0, mediump float half_h, mediump float scan_k) {
+    const mediump float E = BEAM_EDGE;
+    const mediump float HE = 0.5 * BEAM_EDGE;
+    const mediump float TWO_E = 2.0 * BEAM_EDGE;
+    mediump vec2 w = mix(vec2(BEAM_DARK), vec2(BEAM_BRIGHT), peak);
+    mediump vec2 d = vec2(d0, 1.0 - d0);
+    mediump vec2 ha = (HE + half_h) - d;
+    mediump vec2 hb = (HE - half_h) - d;
+    mediump vec2 ua = w + ha;
+    mediump vec2 ub = w + hb;
+    mediump vec2 qa = clamp(ua, 0.0, E);
+    mediump vec2 qb = clamp(ub, 0.0, E);
+    mediump vec2 q2 = max(ha - w, 0.0);
+    mediump vec2 lin_part = max(ua - E, 0.0) - max(ub - E, 0.0);
+    mediump vec2 num = lin_part * TWO_E + qa * qa - qb * qb - q2 * q2;
+    return (num * scan_k) / w;
 }
 #endif
 
@@ -122,17 +118,16 @@ vec3 beam(vec3 e, float d, float h) {
 // texture unit). Only where the blur is brighter than the picture itself (light spilling into darker pixels, so
 // bright areas stay as they are) and scaled by the blur (the brighter the surroundings, the more: a dark detail
 // beside a mid-tone gets none), added in linear light.
-vec3 soft_glow() {
-    vec3 c = lin(base());
-    float lod = max(log2(src.y / SOFT_GLOW_LINES), 0.0);
-    vec3 b = lin(sw(sample_rgb(v, lod)));
-    return enc(c + SOFT_GLOW_GAIN * max(b - c, 0.0) * b);
+mediump vec3 soft_glow() {
+    mediump vec3 c = lin(base_raw());
+    mediump vec3 b = lin(sample_rgb(v, fx_a.x));
+    return sw(enc(c + SOFT_GLOW_GAIN * max(b - c, 0.0) * b));
 }
 #endif
 
 #if EFFECT == 5
-bool same(vec3 a, vec3 b) {
-    vec3 d = abs(a - b);
+bool same(mediump vec3 a, mediump vec3 b) {
+    mediump vec3 d = abs(a - b);
     return max(d.r, max(d.g, d.b)) < SMOOTH_TOL;
 }
 // Smooth pixels: a one-texel stair-step of a diagonal edge, seen in the eight neighbours: the texel P is on the
@@ -140,143 +135,163 @@ bool same(vec3 a, vec3 b) {
 // sides, and the two texels along the edge's direction are P's own colour. The half of P on the corner's side
 // of its diagonal then takes the corner's colour, cut one output pixel wide whatever the scale, in linear light.
 // Flat areas, straight edges, one-texel lines, rectangle corners and dither never match, so they stay as they
-// are; longer slopes are left alone too. One pass: 8 nearest fetches around P's own.
-vec3 smooth_pixels() {
-    vec2 p = v * src;
-    vec2 f = fract(p);
+// are; longer slopes are left alone too. Cardinal neighbours filter out non-corners before fetching diagonals.
+mediump vec3 smooth_pixels() {
+    highp vec2 p = v * src;
+    mediump vec2 f = fract(p);
     ivec2 a = ivec2(p), m = ivec2(src) - 1;
-#define NB(dx, dy) sw(fetch_rgb(clamp(a + ivec2(dx, dy), ivec2(0), m)))
-    vec3 pc = NB(0, 0);
-    vec3 n = NB(0, -1), e = NB(1, 0), s = NB(0, 1), w = NB(-1, 0);
-    vec3 nw = NB(-1, -1), ne = NB(1, -1), sw_ = NB(-1, 1), se = NB(1, 1);
-#undef NB
+    int ay = flip_y == 1 ? m.y - a.y : a.y;
+    int yd = flip_y == 1 ? -1 : 1;
+#define NB(dx, dy) texelFetch(tex, clamp(ivec2(a.x + (dx), ay + (dy) * yd), ivec2(0), m), 0).rgb
+    mediump vec3 pc = NB(0, 0);
+    mediump vec3 n = NB(0, -1), e = NB(1, 0), s = NB(0, 1), w = NB(-1, 0);
 #if SHARPNESS == 0
-    vec3 c = lin(pc);
+    mediump vec3 base_e = pc;
 #else
-    vec3 c = lin(base());
+    mediump vec3 base_e = base_raw();
 #endif
-    float len = length(1.0 / scale);  // change of a diagonal's distance (texels) per output pixel
+    bool n_eq_p = same(n, pc), s_eq_p = same(s, pc);
+    bool n_eq_e = !n_eq_p && same(n, e);
+    bool n_eq_w = !n_eq_p && same(n, w);
+    bool s_eq_w = !s_eq_p && same(s, w);
+    bool s_eq_e = !s_eq_p && same(s, e);
+    if (!(n_eq_e || n_eq_w || s_eq_w || s_eq_e)) {
+        return sw(base_e);
+    }
+    mediump vec3 nw = NB(-1, -1), ne = NB(1, -1), sw_ = NB(-1, 1), se = NB(1, 1);
+#undef NB
+    mediump vec3 c = lin(base_e);
+    mediump float inv_len = fx_a.x;
     bool d1 = same(nw, pc) && same(se, pc);   // the edge runs from top left to bottom right through P
     bool d2 = same(ne, pc) && same(sw_, pc);  // ... from top right to bottom left
-    if (d1 && same(n, e) && !same(n, w) && !same(e, s) && !same(n, pc)) c = mix(c, lin(n), clamp((f.x - f.y - 0.5) / len + 0.5, 0.0, 1.0));
-    if (d2 && same(n, w) && !same(n, e) && !same(w, s) && !same(n, pc)) c = mix(c, lin(n), clamp((0.5 - f.x - f.y) / len + 0.5, 0.0, 1.0));
-    if (d1 && same(s, w) && !same(s, e) && !same(w, n) && !same(s, pc)) c = mix(c, lin(s), clamp((f.y - f.x - 0.5) / len + 0.5, 0.0, 1.0));
-    if (d2 && same(s, e) && !same(s, w) && !same(e, n) && !same(s, pc)) c = mix(c, lin(s), clamp((f.x + f.y - 1.5) / len + 0.5, 0.0, 1.0));
-    return enc(c);
+    if (d1 && n_eq_e && !same(n, w) && !same(e, s)) c = mix(c, lin(n), clamp((f.x - f.y - 0.5) * inv_len + 0.5, 0.0, 1.0));
+    if (d2 && n_eq_w && !same(n, e) && !same(w, s)) c = mix(c, lin(n), clamp((0.5 - f.x - f.y) * inv_len + 0.5, 0.0, 1.0));
+    if (d1 && s_eq_w && !same(s, e) && !same(w, n)) c = mix(c, lin(s), clamp((f.y - f.x - 0.5) * inv_len + 0.5, 0.0, 1.0));
+    if (d2 && s_eq_e && !same(s, w) && !same(e, n)) c = mix(c, lin(s), clamp((f.x + f.y - 1.5) * inv_len + 0.5, 0.0, 1.0));
+    return sw(enc(c));
 }
 #endif
 
 #if EFFECT == 6
-// Bit-exact 2D PCG integer hash (32-bit highp uint so mobile GLES never truncates to 16-bit), returning 0..1.
-float paper_hash(highp uvec2 p) {
-    highp uvec2 v = p * 1664525u + 1013904223u;
-    v.x += v.y * 1664525u;
-    v.y += v.x * 1664525u;
-    v ^= v >> 16u;
-    v.x += v.y * 1664525u;
-    v.x ^= v.x >> 16u;
-    return float(v.x >> 8u) * (1.0 / 16777215.0);
-}
+// Matte-paper / LCD diffuser micro-texture: a seamless tile baked once on the CPU (`picture_fx::simpletex_grain_tile`:
+// 2-pixel soft fibre mixed with 1-pixel fine grain), one nearest, repeating lookup per display pixel.
+uniform mediump sampler2D grain_tex;
 
-// Procedural matte-paper / LCD diffuser micro-texture in display-pixel coordinates, zero-mean in [-0.5, 0.5].
-// Blends 2-pixel soft paper fiber with 1-pixel fine grain so it looks tactile rather than harsh static.
-float paper_grain(vec2 out_px) {
-    vec2 half_px = out_px * 0.5;
-    vec2 fl = floor(half_px);
-    vec2 f = half_px - fl;
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    highp uvec2 c0 = uvec2(max(fl, vec2(0.0)));
-    float n00 = paper_hash(c0);
-    float n10 = paper_hash(c0 + uvec2(1u, 0u));
-    float n01 = paper_hash(c0 + uvec2(0u, 1u));
-    float n11 = paper_hash(c0 + uvec2(1u, 1u));
-    float coarse = mix(mix(n00, n10, u.x), mix(n01, n11, u.x), u.y) - 0.5;
-    float fine = paper_hash(uvec2(max(floor(out_px), vec2(0.0)))) - 0.5;
-    return SIMPLETEX_COARSE * coarse + (1.0 - SIMPLETEX_COARSE) * fine;
-}
-
-vec3 simpletex() {
-    vec3 c = lcd_linear(base());
-    float fade = smoothstep(LCD_FADE_LO, LCD_FADE_HI, min(scale.x, scale.y));
-    vec2 cv = gap_cover(v * src, scale, SIMPLETEX_GAP);
-    float cover = cv.x + cv.y - cv.x * cv.y;
-    float avg_cover = 2.0 * SIMPLETEX_GAP - SIMPLETEX_GAP * SIMPLETEX_GAP;
-    float gain = 1.0 / (1.0 - SIMPLETEX_DARK * avg_cover);
-    float grid = 1.0 + fade * (gain * (1.0 - SIMPLETEX_DARK * cover) - 1.0);
-    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    float grain = paper_grain(v * src * scale);
-    float tex = 1.0 + fade * SIMPLETEX_PAPER * grain * mix(SIMPLETEX_SHADOW, 1.0, sqrt(clamp(lum, 0.0, 1.0)));
-    return enc(c * grid * tex);
+mediump vec3 simpletex() {
+    mediump vec3 e = sw(base_raw());
+    mediump vec2 cv = gap_cover(v * src, SIMPLETEX_GAP);
+    mediump float cover = cv.x + cv.y - cv.x * cv.y;
+    mediump float grid = fx_a.x - fx_a.y * cover;
+    mediump float grain = texture(grain_tex, (floor(v * out_size) + 0.5) * (1.0 / SIMPLETEX_GRAIN_SIZE)).r - SIMPLETEX_GRAIN_MID;
+#ifdef LCD_COLOUR
+    mediump vec3 c = lcd_linear(e);
+    mediump float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    mediump float tex_m = 1.0 + fx_a.z * grain * mix(SIMPLETEX_SHADOW, 1.0, sqrt(clamp(lum, 0.0, 1.0)));
+    return enc(c * grid * tex_m);
+#else
+    mediump float lum = dot(e * e, vec3(0.2126, 0.7152, 0.0722));
+    mediump float tex_m = 1.0 + fx_a.z * grain * mix(SIMPLETEX_SHADOW, 1.0, sqrt(clamp(lum, 0.0, 1.0)));
+    return min(e * sqrt(max(grid * tex_m, 0.0)), 1.0);
+#endif
 }
 #endif
 
 #if EFFECT == 7
-vec3 trinitron_ramp_integral(vec3 t) {
-    vec3 q = clamp(t + 0.5 * TRINITRON_BEAM_EDGE, 0.0, TRINITRON_BEAM_EDGE);
-    return q * q / (2.0 * TRINITRON_BEAM_EDGE) + max(t - 0.5 * TRINITRON_BEAM_EDGE, 0.0);
+// Both adjacent Trinitron beams and their luminance-aware boosts computed together in one packed mediump vec2 (v2f16).
+mediump vec2 trinitron_beam_pair(mediump vec2 peak, mediump float d0, mediump float half_h, mediump float scan_k) {
+    const mediump float E = TRINITRON_BEAM_EDGE;
+    const mediump float HE = 0.5 * TRINITRON_BEAM_EDGE;
+    const mediump float TWO_E = 2.0 * TRINITRON_BEAM_EDGE;
+    mediump vec2 w = mix(vec2(TRINITRON_BEAM_DARK), vec2(TRINITRON_BEAM_BRIGHT), peak);
+    mediump vec2 boost = mix(vec2(TRINITRON_BOOST_DARK), vec2(TRINITRON_BOOST_BRIGHT), peak);
+    mediump vec2 d = vec2(d0, 1.0 - d0);
+    mediump vec2 ha = (HE + half_h) - d;
+    mediump vec2 hb = (HE - half_h) - d;
+    mediump vec2 ua = w + ha;
+    mediump vec2 ub = w + hb;
+    mediump vec2 qa = clamp(ua, 0.0, E);
+    mediump vec2 qb = clamp(ub, 0.0, E);
+    mediump vec2 q2 = max(ha - w, 0.0);
+    mediump vec2 lin_part = max(ua - E, 0.0) - max(ub - E, 0.0);
+    mediump vec2 num = lin_part * TWO_E + qa * qa - qb * qb - q2 * q2;
+    return (num * (boost * scan_k)) / w;
 }
 
-vec3 trinitron_beam(vec3 c, float d, float h) {
-    vec3 w = mix(vec3(TRINITRON_BEAM_DARK), vec3(TRINITRON_BEAM_BRIGHT), clamp(c, 0.0, 1.0));
-    float a = d - 0.5 * h, b = d + 0.5 * h;
-    vec3 ga = trinitron_ramp_integral(w + a) - trinitron_ramp_integral(w - a);
-    vec3 gb = trinitron_ramp_integral(w + b) - trinitron_ramp_integral(w - b);
-    return (gb - ga - h) / (h * 2.0 * w);
-}
-
-float trinitron_boost(vec3 c) {
-    float peak = clamp(max(c.r, max(c.g, c.b)), 0.0, 1.0);
-    return mix(TRINITRON_BOOST_DARK, TRINITRON_BOOST_BRIGHT, peak);
-}
-
-vec3 trinitron_line(float u_core, float u_raw, float row_v) {
-    float half_tx = 0.5 / src.x;
-    float dx = TRINITRON_HALO_DX / src.x;
-    vec3 c = lin(sw(sample_rgb(vec2(u_core, row_v), 0.0)));
-    vec3 cl = lin(sw(sample_rgb(vec2(clamp(u_raw - dx, half_tx, 1.0 - half_tx), row_v), 0.0)));
-    vec3 cr = lin(sw(sample_rgb(vec2(clamp(u_raw + dx, half_tx, 1.0 - half_tx), row_v), 0.0)));
-    vec3 avg = 0.5 * (cl + cr);
-    return c + TRINITRON_HALO * max(avg - c, 0.0) * avg;
-}
-
-vec3 trinitron() {
-    float y = v.y * lines - 0.5;
-    float k0 = floor(y);
-    float d0 = y - k0;
-    float px = scale.y * src.y / lines;
-    float h = 1.0 / max(px, 0.25);
-    float x = v.x * src.x;
+mediump vec3 trinitron() {
+    highp float y = v.y * lines - 0.5;
+    highp float k0 = floor(y);
+    mediump float d0 = y - k0;
+    highp float x = v.x * src.x;
 #if SHARPNESS != 2
-    float xp = x - 0.5;
-    float xi = floor(xp);
-    x = xi + 0.5 + crisp_w(vec2(xp - xi), vec2(min(scale.x, TRINITRON_H_SHARP))).x;
+    highp float xp = x - 0.5;
+    highp float xi = floor(xp);
+    x = xi + 0.5 + clamp((xp - xi - 0.5) * fx_a.w + 0.5, 0.0, 1.0);
 #endif
-    float u_core = x / src.x;
-    vec3 c0 = k0 < 0.0 ? vec3(0.0) : trinitron_line(u_core, v.x, (k0 + 0.5) / lines);
-    vec3 c1 = k0 + 1.0 >= lines ? vec3(0.0) : trinitron_line(u_core, v.x, (k0 + 1.5) / lines);
-    vec3 lit = c0 * trinitron_boost(c0) * trinitron_beam(c0, d0, h)
-             + c1 * trinitron_boost(c1) * trinitron_beam(c1, d0 - 1.0, h);
-    vec3 c = mix(d0 < 0.5 ? c0 : c1, lit, smoothstep(SCAN_FADE_LO, SCAN_FADE_HI, px));
-    float mfade = smoothstep(TRINITRON_MASK_FADE_LO, TRINITRON_MASK_FADE_HI, min(scale.x, scale.y));
-    float m = TRINITRON_MASK * mfade;
-    float mg = 1.0 / (1.0 - (2.0 / 3.0) * m);
-    float moff = (1.0 - m) * mg;
-    highp uint col = uint(max(floor(v.x * src.x * scale.x), 0.0)) % 3u;
-    vec3 mask = col == 0u ? vec3(mg, moff, moff) : (col == 1u ? vec3(moff, mg, moff) : vec3(moff, moff, mg));
+    highp float u_c = clamp(x * inv_src.x * uv_xform.x + uv_xform.z, uv_clamp.x, uv_clamp.z);
+    highp float u_raw = v.x * uv_xform.x + uv_xform.z;
+    highp float u_l = clamp(u_raw - fx_b.z, uv_clamp.x, uv_clamp.z);
+    highp float u_r = clamp(u_raw + fx_b.z, uv_clamp.x, uv_clamp.z);
+    mediump float scan_fade = fx_a.z;
+    bool near0 = d0 < 0.5;
+    mediump vec3 c;
+    if (scan_fade <= 0.0) {
+        highp float kn = near0 ? k0 : k0 + 1.0;
+        mediump float inn = (kn >= 0.0 && kn < lines) ? 1.0 : 0.0;
+        highp float yn = clamp(kn * scan_y.x + scan_y.y, uv_clamp.y, uv_clamp.w);
+        c = lin(textureLod(tex, vec2(u_c, yn), 0.0).rgb);
+        mediump vec3 avg = 0.5 * (lin(textureLod(tex, vec2(u_l, yn), 0.0).rgb)
+                                + lin(textureLod(tex, vec2(u_r, yn), 0.0).rgb));
+        c = (c + TRINITRON_HALO * max(avg - c, 0.0) * avg) * inn;
+    } else {
+        mediump float half_h = fx_a.x;
+        mediump float scan_k = fx_a.y;
+        mediump float flat_w = 1.0 - scan_fade;
+        highp float y0_raw = k0 * scan_y.x + scan_y.y;
+        highp float y0 = clamp(y0_raw, uv_clamp.y, uv_clamp.w);
+        highp float y1 = clamp(y0_raw + scan_y.x, uv_clamp.y, uv_clamp.w);
+        // Horizontal halation only lifts dark pixels, whose narrow beam fades out before the far scanline,
+        // so one lockstep pair of fetches on the closer scanline gives identical glow with 4 total taps.
+        highp float y_near = near0 ? y0 : y1;
+        mediump float in0 = step(0.0, k0);
+        mediump float in1 = k0 + 1.0 < lines ? 1.0 : 0.0;
+        mediump vec3 c0 = lin(textureLod(tex, vec2(u_c, y0), 0.0).rgb) * in0;
+        mediump vec3 c1 = lin(textureLod(tex, vec2(u_c, y1), 0.0).rgb) * in1;
+        mediump vec3 avg = 0.5 * (lin(textureLod(tex, vec2(u_l, y_near), 0.0).rgb)
+                                + lin(textureLod(tex, vec2(u_r, y_near), 0.0).rgb));
+        mediump vec3 c_near = near0 ? c0 : c1;
+        mediump vec3 halo = TRINITRON_HALO * max(avg - c_near, 0.0) * avg;
+        c0 += near0 ? halo * in0 : vec3(0.0);
+        c1 += near0 ? vec3(0.0) : halo * in1;
+        mediump vec2 peak = min(vec2(max(c0.r, max(c0.g, c0.b)), max(c1.r, max(c1.g, c1.b))), 1.0);
+        mediump vec2 w_scan = (near0 ? vec2(flat_w, 0.0) : vec2(0.0, flat_w))
+                            + trinitron_beam_pair(peak, d0, half_h, scan_k);
+        c = c0 * w_scan.x + c1 * w_scan.y;
+    }
+    c = sw(c);
+    mediump float mg = fx_b.x;
+    mediump float moff = fx_b.y;
+    // This pixel's column of the RGB triad (0, 1, 2) via fract((col + 0.5) / 3): half-column margin keeps it exact
+    // without an integer modulo (slow on small mobile GPUs).
+    highp float phase = fract((floor(v.x * out_size.x) + 0.5) * (1.0 / 3.0));
+    mediump vec3 mask = phase < (1.0 / 3.0) ? vec3(mg, moff, moff) : (phase < (2.0 / 3.0) ? vec3(moff, mg, moff) : vec3(moff, moff, mg));
     return enc(c * mask);
 }
 #endif
 
 void main() {
 #if EFFECT == 0
-    o = vec4(base(), 1.0);
+    o = vec4(sw(base_raw()), 1.0);
 #elif EFFECT == 1
-    vec3 c = lcd_linear(base());
-    vec2 cv = gap_cover(v * src, scale, LCD_GAP);
-    float cover = cv.x + cv.y - cv.x * cv.y;
-    float fade = smoothstep(LCD_FADE_LO, LCD_FADE_HI, min(scale.x, scale.y));
-    c *= 1.0 + fade * (LCD_GAIN - 1.0 - LCD_DARK * cover * LCD_GAIN);
-    o = vec4(enc(c), 1.0);
+    mediump vec2 cv = gap_cover(v * src, LCD_GAP);
+    mediump float cover = cv.x + cv.y - cv.x * cv.y;
+    mediump float grid = fx_a.x - fx_a.y * cover;
+#ifdef LCD_COLOUR
+    mediump vec3 c = lcd_linear(sw(base_raw()));
+    o = vec4(enc(c * grid), 1.0);
+#else
+    mediump vec3 e = sw(base_raw());
+    o = vec4(min(e * sqrt(max(grid, 0.0)), 1.0), 1.0);
+#endif
 #elif EFFECT == 4
     o = vec4(soft_glow(), 1.0);
 #elif EFFECT == 5
@@ -287,35 +302,50 @@ void main() {
     o = vec4(trinitron(), 1.0);
 #else
     // Scanlines in the picture's line space: line k's centre at y = k, this pixel between lines k0 and k0 + 1.
-    float y = v.y * lines - 0.5;
-    float k0 = floor(y);
-    float d0 = y - k0;
-    float px = scale.y * src.y / lines;  // output pixels per line
-    float h = 1.0 / max(px, 0.25);       // and one pixel's height in lines
+    highp float y = v.y * lines - 0.5;
+    highp float k0 = floor(y);
+    mediump float d0 = y - k0;
     // Across a line the beam is soft like a TV's: crisp steering for Sharp and Crisp (no uneven columns), plain
     // bilinear for Soft. The texture is LINEAR for these effects.
-    float x = v.x * src.x;
+    highp float x = v.x * src.x;
 #if SHARPNESS != 2
-    float xp = x - 0.5;
-    float xi = floor(xp);
-    x = xi + 0.5 + crisp_w(vec2(xp - xi), scale).x;
+    highp float xp = x - 0.5;
+    highp float xi = floor(xp);
+    x = xi + 0.5 + clamp((xp - xi - 0.5) * max(scale.x, 1.0) + 0.5, 0.0, 1.0);
 #endif
-    float u = x / src.x;
-    vec3 e0 = k0 < 0.0 ? vec3(0.0) : sw(sample_rgb(vec2(u, (k0 + 0.5) / lines), 0.0));
-    vec3 e1 = k0 + 1.0 >= lines ? vec3(0.0) : sw(sample_rgb(vec2(u, (k0 + 1.5) / lines), 0.0));
-    vec3 c0 = lin(e0), c1 = lin(e1);
-    vec3 lit = c0 * beam(e0, d0, h) + c1 * beam(e1, d0 - 1.0, h);
-    vec3 c = mix(d0 < 0.5 ? c0 : c1, lit, smoothstep(SCAN_FADE_LO, SCAN_FADE_HI, px));
+    highp float u = clamp(x * inv_src.x * uv_xform.x + uv_xform.z, uv_clamp.x, uv_clamp.z);
+    mediump float scan_fade = fx_a.z;
+    bool near0 = d0 < 0.5;
+    mediump vec3 c;
+    if (scan_fade <= 0.0) {
+        highp float kn = near0 ? k0 : k0 + 1.0;
+        mediump float inn = (kn >= 0.0 && kn < lines) ? 1.0 : 0.0;
+        highp float yn = clamp(kn * scan_y.x + scan_y.y, uv_clamp.y, uv_clamp.w);
+        c = lin(textureLod(tex, vec2(u, yn), 0.0).rgb) * inn;
+    } else {
+        mediump float half_h = fx_a.x;
+        mediump float scan_k = fx_a.y;
+        mediump float flat_w = 1.0 - scan_fade;
+        highp float y0_raw = k0 * scan_y.x + scan_y.y;
+        highp float y0 = clamp(y0_raw, uv_clamp.y, uv_clamp.w);
+        highp float y1 = clamp(y0_raw + scan_y.x, uv_clamp.y, uv_clamp.w);
+        mediump vec3 c0 = lin(textureLod(tex, vec2(u, y0), 0.0).rgb) * step(0.0, k0);
+        mediump vec3 c1 = lin(textureLod(tex, vec2(u, y1), 0.0).rgb) * (k0 + 1.0 < lines ? 1.0 : 0.0);
+        mediump vec2 peak = vec2(max(c0.r, max(c0.g, c0.b)), max(c1.r, max(c1.g, c1.b)));
+        mediump vec2 w_scan = (near0 ? vec2(flat_w, 0.0) : vec2(0.0, flat_w))
+                            + beam_pair(peak, d0, half_h, scan_k);
+        c = c0 * w_scan.x + c1 * w_scan.y;
+    }
 #if EFFECT == 3
     // Glow: a little of a blurred picture: the mip level about HALO_LINES texels tall, each of its texels 1/28 of
     // the picture's height (8 lines of a SNES picture).
-    float lod = max(log2(src.y / HALO_LINES), 0.0);
-    c = mix(c, lin(sw(sample_rgb(v, lod))), HALO);
+    c = mix(c, lin(sample_rgb(v, fx_a.w)), HALO);
     // Mask: magenta and green columns, two output pixels a pair (0.16 mm: beyond the eye at arm's length, and in
     // step with an OLED's subpixels where they come in pairs); a white pair averages white.
-    float g = 1.0 / (1.0 - 0.5 * MASK);
-    c *= mod(gl_FragCoord.x, 2.0) < 1.0 ? vec3(g, (1.0 - MASK) * g, g) : vec3((1.0 - MASK) * g, g, (1.0 - MASK) * g);
+    const mediump float G = 1.0 / (1.0 - 0.5 * MASK);
+    const mediump float OFF = (1.0 - MASK) * G;
+    c *= fract(gl_FragCoord.x * 0.5) < 0.5 ? vec3(G, OFF, G) : vec3(OFF, G, OFF);
 #endif
-    o = vec4(enc(c), 1.0);
+    o = vec4(sw(enc(c)), 1.0);
 #endif
 }

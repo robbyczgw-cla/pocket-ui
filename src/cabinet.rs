@@ -50,27 +50,10 @@ impl FormFactor {
         FormFactor::DvdCase,
     ];
 
-    /// The case a ROCKNIX system's games come in; a CD case for anything without a box of its own.
+    /// The case a ROCKNIX system's games come in (`case` in assets/data/systems.toml); a CD case for anything without a
+    /// box of its own.
     pub fn of(system: &str) -> FormFactor {
-        use FormFactor::*;
-        match system {
-            "gb" | "gbh" | "gbc" | "gbch" | "gba" | "gbah" | "gamegear" | "ggh" | "ngp" | "ngpc" | "wonderswan" | "wonderswancolor" | "atarilynx" | "lynx"
-            | "virtualboy" | "pokemini" | "supervision" | "gamate" | "gameandwatch" | "arduboy" | "pico-8" | "pico8" | "tic-80" | "tic80"
-            // Phone games: the phone is the handheld, its display goes on (`insert_scene::lights_up_only`).
-            | "j2me"
-            // The other handhelds of ROCKNIX's list: Game Boy Advance Video, GamePark 32, Mega Duck and the Palm (15.11.: they
-            // started on a TV); DSiWare goes into the DS's card box below.
-            | "gbav" | "gp32" | "megaduck" | "palm" => HandheldCart,
-            "nes" | "nesh" | "famicom" | "fds" | "snes" | "snesh" | "sfc" | "satellaview" | "sufami" | "n64" | "megadrive" | "megadriveh"
-            | "megadrive-japan" | "genesis" | "genh" | "sega32x" | "mastersystem" | "sg-1000" | "sg1000" | "atari2600" | "atari5200" | "atari7800"
-            | "colecovision" | "intellivision" | "vectrex" | "odyssey2" | "videopac" | "channelf" | "neogeo" | "msx" | "msx2"
-            // The PC Engine's HuCard goes in like a cartridge.
-            | "pcengine" | "tg16" | "supergrafx" => ConsoleCart,
-            "ps2" | "gamecube" | "wii" | "wiiware" | "wiiu" | "xbox" | "ps3" => DvdCase,
-            "psp" | "pspminis" => UmdCase,
-            "nds" | "ndsiware" | "3ds" | "n3ds" | "psvita" => CardBox,
-            _ => JewelCase,
-        }
+        crate::systems::case_of(system)
     }
 
     /// The size of its typical medium (`media::Medium`); each case stands at its own medium's size.

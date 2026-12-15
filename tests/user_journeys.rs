@@ -449,6 +449,8 @@ fn romm_says_what_is_going_on_in_every_state() {
         ("romm:savesoff", &["Sync saves", "Off"]),
         ("romm:saveswait", &["2 saves will go to RomM with the next sync."]),
         ("romm:savesread", &["Pair again", "Pair again by QR code to sync saves"]),
+        ("romm:states", &["Sync Continue states", "On", "In-game saves still sync when this is off."]),
+        ("romm:statesoff", &["Sync Continue states", "Off", "Off: only in-game saves sync."]),
         ("romm:justpaired", &["Saves sync with RomM after you play. Switch it off above anytime."]),
         ("romm:bios", &["Download BIOS files", "Gets missing BIOS files from RomM", "never replaced"]),
         ("romm:biosbusy", &["Downloading BIOS files", "2 / 5"]),
@@ -631,6 +633,106 @@ mod fifo {
         });
     }
 
+    /// X and R3 on a game on the shelf (`box_key`): a quick X opens the details as always, X held opens the 3D box at
+    /// once, R3 too, and B from a box opened that way goes straight back to the shelf (not to the details behind it).
+    #[test]
+    fn x_held_or_r3_opens_the_box_from_the_shelf_and_b_puts_it_back() {
+        let mut ui = Driver::new("shelf-box-shortcut", true);
+        let place = |d: &Driver| status_of(d).split('\t').find_map(|f| f.strip_prefix("place=").map(str::to_string)).unwrap_or_default();
+        let wait_place = |d: &mut Driver, want: &str| {
+            d.wait(|d| place(d) == want);
+        };
+        ui.sees("Game Boy");
+        ui.send("a");
+        ui.sees("Tobu Tobu Girl");
+        let shelf = place(&ui);
+        assert!(shelf.starts_with("shelf:"), "on the console's shelf: {shelf}");
+
+        // A quick X: the game's details, as the hint says.
+        ui.send("x");
+        ui.sees("Game details");
+        assert_eq!(place(&ui), "card", "a quick X opens the details, never the box");
+        ui.send("b");
+        wait_place(&mut ui, &shelf);
+
+        // X held: the 3D box, and B puts it back on the shelf.
+        ui.send("xhold");
+        wait_place(&mut ui, "box");
+        ui.send("b");
+        wait_place(&mut ui, &shelf);
+        ui.wait_frame(|f| f.contains("Tobu Tobu Girl") && !f.contains("Game details"));
+
+        // R3: the box without a wait; B back to the shelf again.
+        ui.send("r3");
+        wait_place(&mut ui, "box");
+        ui.send("b");
+        wait_place(&mut ui, &shelf);
+
+        // On a console X stays the console page at once.
+        ui.send("b");
+        ui.sees("Game Boy");
+        ui.send("x");
+        ui.wait(|d| place(d) == "console");
+    }
+
+    /// Holding X on game A in the Cabinet and moving to game B cancels the X hold so game B's box never opens;
+    /// also R3 -> X (More) -> Details -> SELECT -> B returns to Details rather than jumping back to the shelf.
+    #[test]
+    fn x_hold_cancels_on_move_and_more_details_clears_shelf_box_return() {
+        let mut ui = Driver::start("shelf-box-p1-fixes", true, |tmp, _| {
+            let folder = tmp.join("gb");
+            let _ = std::fs::remove_file(folder.join("Tobu Tobu Girl (World).gb"));
+            std::fs::write(folder.join("Alpha Quest.gb"), "x").unwrap();
+            std::fs::write(folder.join("Beta Quest.gb"), "x").unwrap();
+            std::fs::write(
+                tmp.join("data/settings.json"),
+                r#"{"onboarded":true,"seen_version":"9.9.9","motion":"off","art":"off","theme":"cabinet"}"#,
+            )
+            .unwrap();
+        });
+        let place = |d: &Driver| status_of(d).split('\t').find_map(|f| f.strip_prefix("place=").map(str::to_string)).unwrap_or_default();
+        let wait_place = |d: &mut Driver, want: &str| {
+            d.wait(|d| place(d) == want);
+        };
+        ui.sees("Alpha Quest");
+        let shelf = place(&ui);
+        assert!(shelf.starts_with("shelf:"), "on cabinet shelf: {shelf}");
+
+        // Hold X on Alpha Quest, move right to Beta Quest, wait past HOLD, release X: must stay on shelf.
+        ui.send("tbtn 0 x down");
+        ui.send("tbtn 0 right down");
+        ui.send("tbtn 0 right up");
+        ui.sees("Beta Quest");
+        std::thread::sleep(pocket_ui::box_key::HOLD + Duration::from_millis(150));
+        ui.send("tbtn 0 x up");
+        ui.send("frame");
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(place(&ui), shelf, "moving to Beta Quest while holding X must cancel the X hold");
+
+        // Same for a stick push while holding X: must cancel the X hold.
+        ui.send("tbtn 0 x down");
+        ui.send("taxis 0 lx 0.9");
+        ui.send("taxis 0 lx 0.0");
+        std::thread::sleep(pocket_ui::box_key::HOLD + Duration::from_millis(150));
+        ui.send("tbtn 0 x up");
+        ui.send("frame");
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(place(&ui), shelf, "stick input while holding X must cancel the X hold");
+
+        // R3 -> X (More) -> A (Details) -> SELECT (Box) -> B: must return to Details (card), not shelf.
+        ui.send("r3");
+        wait_place(&mut ui, "box");
+        ui.send("x");
+        ui.sees("Details");
+        ui.send("a");
+        wait_place(&mut ui, "card");
+        ui.send("select");
+        wait_place(&mut ui, "box");
+        ui.send("b");
+        wait_place(&mut ui, "card");
+        assert_eq!(place(&ui), "card", "B after R3 -> X -> More -> Details -> SELECT must return to Details");
+    }
+
     /// Launching a game from a console shelf, starring it in the in-game Recent games switcher,
     /// then quitting returns to the reordered console shelf with focus still on that same game.
     #[test]
@@ -799,6 +901,19 @@ mod fifo {
         assert!(at("Curator") < at("Search") && at("Search") < at("Your 2026"), "Curator on top, the year below: {text}");
     }
 
+    /// The driver's `POCKETUI_POWEROFF_CMD`: records immediately whether `run-game.quit` already existed at the moment
+    /// poweroff was invoked (into `power.quit-before`, before any delay so the write guard can never hide an early
+    /// poweroff), then creates `power.log` and writes its line 0.2 s later so any test reading `power.log` before a
+    /// whole line lands fails reliably (`Driver::written`).
+    fn poweroff_cmd(tmp: &Path) -> String {
+        format!(
+            "q=no; [ -s '{quit}' ] && q=yes; printf '%s\\n' \"$q\" >> '{seen}'; : >> '{log}'; sleep 0.2; echo poweroff >> '{log}'",
+            quit = tmp.join("run-game.quit").display(),
+            seen = tmp.join("power.quit-before").display(),
+            log = tmp.join("power.log").display(),
+        )
+    }
+
     struct Driver {
         card: Card,
         child: std::process::Child,
@@ -871,7 +986,10 @@ while [ "$i" -lt 2400 ]; do sleep 0.05; i=$((i+1)); done
                 .env("POCKETUI_ES_SYSTEMS", card.tmp.join("es_systems.cfg"))
                 .env("POCKETUI_RTC_ALARM", card.tmp.join("wakealarm"))
                 .env("POCKETUI_SUSPEND_CMD", "false")
-                .env("POCKETUI_POWEROFF_CMD", format!("echo poweroff >> '{}'", card.tmp.join("power.log").display()))
+                // Check whether the running game had already quit BEFORE any delay (so the 0.2 s write guard below
+                // can never mask an early poweroff), then create power.log and write its line 0.2 s later so a test
+                // reading the file as soon as it exists fails every time, not only on a loaded host (`Driver::written`).
+                .env("POCKETUI_POWEROFF_CMD", poweroff_cmd(&card.tmp))
                 .env("POCKETUI_NO_AUTOSUSPEND", "1")
                 .env("POCKETUI_NO_HISTORY", "1")
                 .env_remove("SWAYSOCK")
@@ -914,6 +1032,19 @@ while [ "$i" -lt 2400 ]; do sleep 0.05; i=$((i+1)); done
         }
         fn log(&self) -> String {
             std::fs::read_to_string(self.card.tmp.join("ui.log")).unwrap_or_default()
+        }
+        /// What a command appended to `name` in the card's folder, once it holds a whole line: the power commands append
+        /// with `>>`, and the shell makes the file before it writes (the driver's own wait in between). A test that waited for the file
+        /// alone and read it then found it empty under load (`cartridge_mode_starts_the_lone_game_and_its_quit_powers_off`,
+        /// seven times in the merge gate).
+        fn written(&mut self, name: &str) -> String {
+            let path = self.card.tmp.join(name);
+            let mut text = String::new();
+            self.wait(|_| {
+                text = std::fs::read_to_string(&path).unwrap_or_default();
+                text.ends_with('\n')
+            });
+            text
         }
         fn send(&mut self, commands: &str) {
             let path = std::ffi::CString::new(self.card.tmp.join("ui.in").to_str().unwrap()).unwrap();
@@ -1574,6 +1705,17 @@ sleep 30
         d.send("left");
         d.wait_frame(|t| !t.lines().any(|l| l == "Off"));
         d.wait(|_| std::fs::read_to_string(&file).is_ok_and(|t| !t.contains("\"usage_off\"")));
+        // Next row: Update channel, Stable by default, toggles with A/Left/Right and persists to settings.json.
+        d.send("down");
+        let channel = d.sees("Update channel");
+        assert!(channel.lines().any(|l| l == "Stable") && channel.contains("Stable gets finished releases only."), "{channel}");
+        d.send("right");
+        d.wait_frame(|t| t.lines().any(|l| l == "Beta"));
+        let settings_file = d.card.tmp.join("data").join("settings.json");
+        d.wait(|_| std::fs::read_to_string(&settings_file).is_ok_and(|t| t.split_whitespace().collect::<String>().contains("\"update_channel\":\"beta\"")));
+        d.send("a");
+        d.wait_frame(|t| t.lines().any(|l| l == "Stable"));
+        d.wait(|_| std::fs::read_to_string(&settings_file).is_ok_and(|t| !t.contains("\"update_channel\"")));
     }
 
     /// 0.3.1: switched Off, a newer version is not said at all (no request, no card).
@@ -2403,6 +2545,20 @@ exit 0
         d.send("a");
         d.wait(|d| !status_of(d).contains("game=playing") && !status_of(d).contains("game=paused"));
         d.sees("Tobu Tobu Girl");
+    }
+
+    #[test]
+    fn first_game_tips_end_when_the_player_goes_straight_to_play() {
+        let mut d = Driver::start("play-with-tips", true, |tmp, _| {
+            std::fs::write(tmp.join("data/curator.json"), r#"{"lens":false}"#).unwrap();
+            std::fs::write(tmp.join("data/settings.json"), r#"{"onboarded":true,"seen_version":"9.9.9","first_game_tip":"details"}"#).unwrap();
+        });
+        d.sees("Game Boy");
+        d.send("a");
+        d.sees("Skip tips");
+        d.send("a");
+        d.wait(|d| d.card.tmp.join("run-game.started").exists());
+        d.wait(|d| pocket_ui::settings::Settings::load(&d.card.tmp.join("data")).first_game_tip.is_none());
     }
 
     fn first_start_game(name: &str) -> Driver {
@@ -3449,7 +3605,7 @@ raise SystemExit(1)
         d.send("a");
         let file = d.card.tmp.join("data/kids.json");
         d.wait(|_| std::fs::read_to_string(&file).is_ok_and(|t| t.contains("\"on\": true") || t.contains("\"on\":true")));
-        d.sees("Tobu Tobu Girl");
+        assert!(!d.sees("Tobu Tobu Girl").contains("Skip tips"));
         assert!(!d.card.tmp.join("data/setup-step").exists(), "the first start is over");
     }
 
@@ -3831,6 +3987,18 @@ raise SystemExit(1)
         ui.send("a");
         let text = ui.sees("Tobu Tobu Girl");
         assert!(!text.contains("Ghost") && !text.contains("README"), "{text}");
+        ui.sees("Skip tips");
+        ui.send("x");
+        ui.sees("Set status and stars");
+        ui.send("y");
+        ui.wait_frame(|f| f.contains("Not started") && !f.contains("Skip tips"));
+        ui.send("b");
+        ui.sees("Options and emulator");
+        ui.send("start");
+        ui.sees("All set!");
+        ui.wait_frame(|f| f.contains("Runs on") && !f.contains("All set!"));
+        ui.send("b");
+        assert!(!ui.sees("Tobu Tobu Girl").contains("Skip tips"));
     }
 
     /// A cold first start on an empty card in a handheld without Wi-Fi (the R36S: no Wi-Fi step, the clock set by hand):
@@ -4340,9 +4508,57 @@ sleep 30
         assert!(menu.contains("Lone Cart") && menu.contains("Shelf"), "the card's game, with the way to the shelf: {menu}");
         // Up from Continue wraps to the last row, Quit (here: Power off).
         ui.send("up\na");
-        ui.wait(|d| d.card.tmp.join("power.log").exists());
-        assert_eq!(std::fs::read_to_string(ui.card.tmp.join("power.log")).unwrap(), "poweroff\n");
+        assert_eq!(ui.written("power.log"), "poweroff\n");
+        assert_eq!(
+            std::fs::read_to_string(ui.card.tmp.join("power.quit-before")).ok().as_deref(),
+            Some("yes\n"),
+            "the game had already quit before poweroff was invoked: {}",
+            ui.log()
+        );
         ui.wait(|d| matches!(std::fs::read_to_string(d.card.tmp.join("run-game.quit")).as_deref(), Ok("quit\n")));
+    }
+
+    /// The driver's poweroff command checks `run-game.quit` before its 0.2 s write delay: an early poweroff whose game
+    /// only quits during the sleep is still recorded as "no", while `power.log` still appears empty before its line.
+    #[test]
+    fn poweroff_command_captures_quit_order_before_its_write_delay() {
+        let early = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let mut child = Command::new("/bin/sh").args(["-c", &poweroff_cmd(early.path())]).spawn().unwrap();
+        let deadline = Instant::now() + test_clock::timeout(Duration::from_secs(5));
+        while !early.path().join("power.log").exists() {
+            assert!(Instant::now() < deadline, "power.log was not created");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let initial = std::fs::read_to_string(early.path().join("power.log")).unwrap();
+        let read_at = started.elapsed();
+        if read_at < Duration::from_millis(150) {
+            assert_eq!(
+                initial, "",
+                "power.log exists empty while the 0.2 s write guard is sleeping (keeps Driver::written sharp)"
+            );
+        }
+        // Simulate a game quitting late, while poweroff is still inside its 0.2 s sleep.
+        std::fs::write(early.path().join("run-game.quit"), "quit\n").unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(
+            started.elapsed() >= Duration::from_millis(180),
+            "poweroff kept its 0.2 s write delay ({:?})",
+            started.elapsed()
+        );
+        assert_eq!(std::fs::read_to_string(early.path().join("power.log")).unwrap(), "poweroff\n");
+        assert_eq!(
+            std::fs::read_to_string(early.path().join("power.quit-before")).unwrap(),
+            "no\n",
+            "late quit during the 0.2 s delay must still be caught as wrong order"
+        );
+
+        let ordered = tempfile::tempdir().unwrap();
+        std::fs::write(ordered.path().join("run-game.quit"), "quit\n").unwrap();
+        let status = Command::new("/bin/sh").args(["-c", &poweroff_cmd(ordered.path())]).status().unwrap();
+        assert!(status.success());
+        assert_eq!(std::fs::read_to_string(ordered.path().join("power.log")).unwrap(), "poweroff\n");
+        assert_eq!(std::fs::read_to_string(ordered.path().join("power.quit-before")).unwrap(), "yes\n");
     }
 
     /// The pause menu's Shelf ends the cartridge's game and keeps the Pocket on, on the shelf with every game.
@@ -6264,7 +6480,7 @@ raise SystemExit(1)
         let mut ui = Driver::start("power-key-only", true, |tmp, cmd| {
             cmd.env("POCKETUI_POWER_KEY", "1")
                 .env("POCKETUI_BACKLIGHT", tmp.join("no-backlight"))
-                .env("POCKETUI_REBOOT_CMD", format!("echo reboot >> '{}'", tmp.join("power.log").display()));
+                .env("POCKETUI_REBOOT_CMD", format!(": >> '{0}'; sleep 0.2; echo reboot >> '{0}'", tmp.join("power.log").display()));
         });
         ui.sees("Quick settings");
         ui.send("powerdown");
@@ -6282,8 +6498,7 @@ raise SystemExit(1)
         ui.sees("Let go to confirm");
         assert!(!ui.card.tmp.join("power.log").exists(), "holding alone runs nothing");
         ui.send("powerup");
-        ui.wait(|d| d.card.tmp.join("power.log").exists());
-        assert_eq!(std::fs::read_to_string(ui.card.tmp.join("power.log")).unwrap(), "reboot\n");
+        assert_eq!(ui.written("power.log"), "reboot\n");
         let log = ui.log();
         assert!(!log.contains("sleep: power key\n") && !log.contains("sleep: suspending"), "nothing slept on the way: {log}");
     }
@@ -6303,9 +6518,9 @@ raise SystemExit(1)
         ui.send("powermenu");
         ui.sees("Power off");
         ui.send("down\ndown\na\na");
-        ui.wait(|d| d.card.tmp.join("power.log").exists());
+        let power = ui.written("power.log");
         ui.sees("Switching off");
-        assert_eq!(std::fs::read_to_string(ui.card.tmp.join("power.log")).unwrap(), "poweroff\n");
+        assert_eq!(power, "poweroff\n");
         assert_eq!(std::fs::read_to_string(alarm).unwrap(), "0");
         let log = ui.card.tmp.join("data/logs/shutdown.log");
         ui.wait(|_| std::fs::read_to_string(&log).is_ok_and(|text| text.contains("ended: exit 0")));
@@ -6416,6 +6631,158 @@ raise SystemExit(1)
         d.send("tbtn 21 down up\nb");
         d.wait(|d| status_of(d).contains("\tplace=shelf:Home\tcover=none\t"));
         assert_eq!(focused_in(&nav_record(&mut d)), after_step);
+    }
+
+    /// Holding Up or Down on the 2D Cabinet flips smoothly across console shelves (not just Left/Right
+    /// within one shelf), stops immediately on release, and never leaks into Search at the top shelf.
+    #[test]
+    fn cabinet_up_and_down_hold_flips_across_shelves_and_stops_cleanly() {
+        let mut d = Driver::start("hold-repeat-cabinet", true, |tmp, _| {
+            let mut cfg = String::from("<systemList>\n");
+            for (id, name, ext, rom) in [
+                ("gb", "Game Boy", ".gb", "Alpha.gb"),
+                ("gba", "Game Boy Advance", ".gba", "Beta.gba"),
+                ("nes", "NES", ".nes", "Gamma.nes"),
+                ("snes", "Super Nintendo", ".sfc", "Delta.sfc"),
+                ("segacd", "Sega CD", ".cue", "Epsilon.cue"),
+            ] {
+                let folder = tmp.join(id);
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join(rom), "x").unwrap();
+                cfg += &format!(
+                    "  <system><name>{id}</name><fullname>{name}</fullname><path>{}</path><extension>{ext}</extension><command>true</command></system>\n",
+                    folder.display()
+                );
+            }
+            cfg += "</systemList>\n";
+            std::fs::write(tmp.join("es_systems.cfg"), cfg).unwrap();
+            std::fs::write(
+                tmp.join("data/settings.json"),
+                r#"{"onboarded":true,"seen_version":"9.9.9","motion":"off","art":"off","theme":"cabinet"}"#,
+            )
+            .unwrap();
+        });
+        let place_of = |d: &Driver| {
+            status_of(d)
+                .split('\t')
+                .find_map(|f| f.strip_prefix("place=").map(str::to_string))
+                .unwrap_or_default()
+        };
+        d.sees("Alpha");
+        d.send("tconnect 21 builtin Pocket");
+        d.wait(|d| place_of(d).starts_with("shelf:"));
+        let top_shelf = place_of(&d);
+
+        // Hold Down once: must advance across at least 3 shelves without additional presses.
+        let mut seen = vec![top_shelf.clone()];
+        d.send("tbtn 21 down down");
+        d.wait(|d| {
+            let p = place_of(d);
+            if p.starts_with("shelf:") && !seen.contains(&p) {
+                seen.push(p);
+            }
+            seen.len() >= 4
+        });
+        d.send("tbtn 21 down up");
+        let _ = d.frame();
+        let landed = place_of(&d);
+        std::thread::sleep(Duration::from_millis(450));
+        assert_eq!(place_of(&d), landed, "releasing Down must stop shelf repeat immediately");
+        assert_ne!(landed, top_shelf, "holding Down must leave the top shelf");
+
+        // Hold Up once: must climb back across multiple shelves and stay on the shelf (never leaking into Search).
+        let mut seen_up = vec![landed.clone()];
+        d.send("tbtn 21 up down");
+        d.wait(|d| {
+            let p = place_of(d);
+            if p.starts_with("shelf:") && !seen_up.contains(&p) {
+                seen_up.push(p);
+            }
+            seen_up.len() >= 3 && (place_of(d) == top_shelf || place_of(d) == "shelf:Home")
+        });
+        std::thread::sleep(Duration::from_millis(450));
+        d.send("tbtn 21 up up");
+        let _ = d.frame();
+        let top_after = place_of(&d);
+        assert!(top_after.starts_with("shelf:"), "holding Up at the top shelf must not leak into Search: {top_after}");
+        std::thread::sleep(Duration::from_millis(350));
+        assert_eq!(place_of(&d), top_after, "releasing Up must stop shelf repeat immediately");
+    }
+
+    /// Holding Down scrolls continuously through Settings lists and long Settings subpages, stops on
+    /// release, never scrolls behind a cover opened over Settings, and never carries over after closing Settings.
+    #[test]
+    fn settings_hold_scrolls_lists_and_subpages_and_stops_on_release_or_cover() {
+        let mut d = release_card("hold-repeat-settings");
+        d.send("start");
+        d.wait(|d| status_of(d).contains("\tplace=settings:List Look\t"));
+
+        // Hold Down in Settings > Look: must advance across at least 4 distinct rows.
+        let mut seen_look: Vec<String> = focused_in(&nav_record(&mut d)).into_iter().collect();
+        d.send("tbtn 21 down down");
+        d.wait(|d| {
+            if let Some(row) = focused_in(&nav_record(d)) {
+                if !seen_look.contains(&row) {
+                    seen_look.push(row);
+                }
+            }
+            seen_look.len() >= 4
+        });
+        d.send("tbtn 21 down up");
+        let landed = focused_in(&nav_record(&mut d));
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(focused_in(&nav_record(&mut d)), landed, "releasing Down must stop Settings list repeat");
+
+        // Open Controls > Controller setup (long Settings subpage) and verify hold-repeat scrolls it too.
+        d.send("r1\nr1");
+        d.wait(|d| status_of(d).contains("\tplace=settings:List Controls\t"));
+        d.send("down\na");
+        d.wait(|d| status_of(d).contains("\tplace=settings:Controllers\t"));
+        let mut seen_sub: Vec<String> = focused_in(&nav_record(&mut d)).into_iter().collect();
+        d.send("tbtn 21 down down");
+        d.wait(|d| {
+            if let Some(row) = focused_in(&nav_record(d)) {
+                if !seen_sub.contains(&row) {
+                    seen_sub.push(row);
+                }
+            }
+            seen_sub.len() >= 4
+        });
+        d.send("tbtn 21 down up");
+        let sub_landed = focused_in(&nav_record(&mut d));
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(focused_in(&nav_record(&mut d)), sub_landed, "releasing Down must stop subpage repeat");
+
+        // Return to Settings > Controls list; holding Down while powermenu opens must stop repeat immediately.
+        d.send("b");
+        d.wait(|d| status_of(d).contains("\tplace=settings:List Controls\t"));
+        let before_hold = focused_in(&nav_record(&mut d));
+        d.send("tbtn 21 down down");
+        let mut after_step = None;
+        d.wait(|d| {
+            after_step = focused_in(&nav_record(d));
+            after_step.is_some() && after_step != before_hold
+        });
+        d.send("powermenu");
+        d.wait(|d| status_of(d).contains("cover=power"));
+        std::thread::sleep(Duration::from_millis(1200));
+        d.send("tbtn 21 down up\nb");
+        d.wait(|d| status_of(d).contains("\tplace=settings:List Controls\tcover=none\t"));
+        assert_eq!(focused_in(&nav_record(&mut d)), after_step, "Settings must not scroll behind the power menu");
+
+        // Closing Settings with B while holding Down must stop repeat and never scroll the shelf underneath.
+        d.send("tbtn 21 down down");
+        let mut moved_again = None;
+        d.wait(|d| {
+            moved_again = focused_in(&nav_record(d));
+            moved_again.is_some() && moved_again != after_step
+        });
+        d.send("b");
+        d.wait(|d| status_of(d).contains("\tplace=shelf:Home\tcover=none\t"));
+        let shelf_row = focused_in(&nav_record(&mut d));
+        std::thread::sleep(Duration::from_millis(800));
+        d.send("tbtn 21 down up");
+        assert_eq!(focused_in(&nav_record(&mut d)), shelf_row, "closing Settings while holding Down must not scroll the shelf");
     }
 
     /// HOME on a Settings page goes to the shelf on its press; its release there is no HOME tap that opens the quick
@@ -6670,13 +7037,17 @@ raise SystemExit(1)
                         .or_else(|| record_until(d, |q| q.at.starts_with(list_prefix)));
                     let after = after.unwrap_or_else(|| panic!("{name}: A left the list"));
                     if after.rows() != before {
-                        for key in ["left", "right"] {
+                        // Menu sounds: A switches them off and on at the level they had, while Right from Off starts at
+                        // the lowest step (`ui_sound::Config::slide`, the RG40XX V tester's "Left to Off"). So A again
+                        // is its way back; Left/Right would land on 10 %, not on the level before.
+                        let back: &[&str] = if name == "Menu sounds" { &["a"] } else { &["left", "right"] };
+                        for &key in back {
                             if Record::of(&nav_record(d)).rows() != before {
                                 d.send(key);
                                 let _ = record_until(d, |q| q.rows() == before);
                             }
                         }
-                        assert!(Record::of(&nav_record(d)).rows() == before, "{name}: A then Left/Right comes back");
+                        assert!(Record::of(&nav_record(d)).rows() == before, "{name}: A then {back:?} comes back");
                     }
                     values.push(name);
                 } else {
@@ -7608,9 +7979,15 @@ raise SystemExit(1)
             ui.send("powermenu");
             ui.sees("Power off");
             ui.send("down\ndown\na\na");
-            ui.wait(|d| std::fs::read_to_string(d.card.tmp.join("power.log")).is_ok_and(|s| s.ends_with('\n')));
+            let power = ui.written("power.log");
+            assert_eq!(
+                std::fs::read_to_string(ui.card.tmp.join("power.quit-before")).ok().as_deref(),
+                Some("yes\n"),
+                "the game had already quit before poweroff was invoked (checked before the 0.2 s write delay): {}",
+                ui.log()
+            );
             assert!(ui.card.tmp.join("run-game.quit").exists(), "the game was asked to quit before the power went: {}", ui.log());
-            assert_eq!(std::fs::read_to_string(ui.card.tmp.join("power.log")).unwrap(), "poweroff\n", "switched off once");
+            assert_eq!(power, "poweroff\n", "switched off once");
             let note = std::fs::read_to_string(ui.card.tmp.join("data/resume.json")).expect("the note of the game that was playing");
             assert!(note.contains("Tobu Tobu Girl"), "{note}");
             // The next start: the same note on a fresh card (its own game file), and the game opens with no press.
@@ -8467,4 +8844,47 @@ fn favourites_first_puts_starred_games_at_the_top_of_their_console_shelf() {
     // Systems on the shelf exposes the Favourites first toggle row.
     let sys_page = card.shot("setup:look-systems", "normal");
     assert!(sys_page.contains("Favourites first") && sys_page.contains("Each console"), "{sys_page}");
+}
+
+#[test]
+fn first_game_tips_follow_real_buttons_and_stay_finished() {
+    for look in ["shelf", "split"] {
+        let card = Card::new("first-game");
+        let render = |keys: &str| card.shot(&format!("shelf:gb:{look}:games:0:tips={keys}"), "normal");
+        let shelf = render("");
+        assert!(shelf.contains("See game details") && shelf.contains("Skip tips"), "{shelf}");
+        let status = render("x");
+        assert!(status.contains("Set status and stars") && !status.contains("See game details"), "{status}");
+        let picker = render("xy");
+        assert!(!picker.contains("Skip tips"), "{picker}");
+        let options = render("xyb");
+        assert!(options.contains("Options and emulator"), "{options}");
+        let done = render("xs");
+        assert!(done.contains("All set!") && done.contains("Runs on"), "{done}");
+        for keys in ["", "x", "xs"] {
+            let again = render(keys);
+            assert!(!again.contains("Skip tips") && !again.contains("All set!"), "{again}");
+        }
+    }
+    // Opening the 3D box directly from the shelf (R3 / X hold) advances the tip and shows Turn over.
+    let card = Card::new("first-game-box");
+    let render = |keys: &str| card.shot(&format!("shelf:gb:shelf:games:0:tips={keys}"), "normal");
+    let boxed_status = render("r");
+    assert!(boxed_status.contains("Set status and stars") && boxed_status.contains("Turn over"), "{boxed_status}");
+    let boxed_options = render("ryb");
+    assert!(boxed_options.contains("Options and emulator"), "{boxed_options}");
+    let boxed_done = render("rs");
+    assert!(boxed_done.contains("All set!") && boxed_done.contains("Runs on"), "{boxed_done}");
+}
+
+#[test]
+fn first_game_tips_can_be_skipped_from_every_step() {
+    for keys in ["b", "xb", "xybb"] {
+        let card = Card::new("skip-tips");
+        card.shot(&format!("shelf:gb:shelf:games:0:tips={keys}"), "large");
+        for key in ["", "x"] {
+            let next = card.shot(&format!("shelf:gb:shelf:games:0:tips={key}"), "large");
+            assert!(!next.contains("Skip tips"), "{keys}: {next}");
+        }
+    }
 }

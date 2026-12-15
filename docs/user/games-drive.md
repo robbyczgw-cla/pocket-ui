@@ -26,8 +26,8 @@ Good to know:
   **GAMES** side by side. Pop slot 2 out and only **GAMES** remains.
 - Re-flashing the card usually keeps **GAMES** intact since the layout matches, though you should still back up anything
   important first, as flashing tools can wipe the entire card.
-- **Offline updates** work the same way: drop the update zip from pocketui.xyz/install onto **GAMES** right next to
-  `roms` and power on ([No Wi-Fi? Update from the card](updates.md#no-wi-fi-update-from-the-card)).
+- **Offline updates** work the same way: drop the update zip from pocketui.xyz/install into `roms/pocket-ui/updates` on
+  **GAMES** (or directly onto **GAMES** next to `roms`) and power on ([No Wi-Fi? Update from the card](updates.md#no-wi-fi-update-from-the-card)).
 - A handful of PortMaster games rely on symlinks, which the exFAT **GAMES** drive doesn't support (true for any exFAT
   games card).
 

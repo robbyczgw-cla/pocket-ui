@@ -55,8 +55,6 @@ Several systems take this cover: more than one has a game with that name.	Più s
 The time zone could not be kept on the card: {s}	Impossibile salvare il fuso orario sulla scheda: {s}
 The system didn't take the new time zone: {s}	Il sistema non ha accettato il nuovo fuso orario: {s}
 PC Engine CD needs a BIOS file in Roms/bios: syscard3.pce	PC Engine CD richiede un file BIOS in Roms/bios: syscard3.pce
-Switched off after {n} min asleep to save the battery.	Spento dopo {n} min in standby per risparmiare la batteria.
-Switched off after {n} min with the screen off to save the battery.	Spento dopo {n} min a schermo spento per risparmiare la batteria.
 
 # Update 5: own colour, speed, colour cycle
 Hue	Tonalità

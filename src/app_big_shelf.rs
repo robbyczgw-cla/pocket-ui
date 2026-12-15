@@ -16,7 +16,7 @@ use pocket_ui::settings::Theme;
 use pocket_ui::shelf::Item;
 use pocket_ui::text::Face;
 
-use super::{App, MainItem, Screen, CANCEL, CONFIRM, REPEAT_DELAY};
+use super::{App, MainItem, Screen, CANCEL, CONFIRM};
 
 /// The lines under a game's name (`big_info`).
 #[derive(Default)]
@@ -137,9 +137,10 @@ impl App {
         self.theme == Theme::Big && !self.kids_live()
     }
 
-    /// The big case is on Home. An empty card keeps the normal way (`paint_home`: "No games yet", the starter pack).
+    /// The big case is on Home. An empty card showing the starter screen keeps the normal starter flow even when
+    /// a non-ROM tile such as PC streaming is present in `items`.
     pub(crate) fn big_live(&self) -> bool {
-        self.big_on() && self.screen == Screen::Home && !self.items.is_empty()
+        big_live_state(self.big_on(), self.screen, self.items.is_empty(), self.showing_starter_screen())
     }
 
     /// The pause menu is Continue, Stop and More; More and its other pages (a card that refuses saves) are the normal ones.
@@ -427,6 +428,9 @@ impl App {
 
     /// A button on the shelf. SELECT does nothing, START opens Settings as everywhere.
     pub(crate) fn big_press(&mut self, b: Button) {
+        if b != Button::North {
+            self.box_key.disarm();
+        }
         // The failure's page: B goes back, A does the one thing that helps, and plays nothing.
         if let Some((failure, _)) = self.big.failure.as_ref() {
             let fix = failure.fix;
@@ -449,10 +453,13 @@ impl App {
         if matches!(b, Button::Left | Button::Right | Button::Up | Button::Down) || b == CONFIRM {
             self.big_open_told();
         }
+        // X on a game waits for its release or its hold, R3 opens the box at once (`box_key`).
+        if self.box_key_pressed(b) {
+            return;
+        }
         match b {
             Button::Left | Button::Right | Button::Up | Button::Down => {
                 self.big_step(b, false);
-                self.held = Some((b, Instant::now() + REPEAT_DELAY));
             }
             b if b == CONFIRM => self.activate(),
             // The normal game card, as in the other looks (`show_card`); B comes back here.
@@ -737,7 +744,7 @@ impl App {
         }
         let _three = pocket_ui::kit::at_most(pocket_ui::kit::EASY_HINTS);
         let _lead = pocket_ui::kit::lead_ranks(pocket_ui::kit::EASY_LEAD);
-        self.paint_hint_row(c, &hints);
+        self.paint_game_hints(c, &hints);
     }
 
     /// A description in at most two lines, cut after a whole sentence where one fits; a longer first sentence ends in "…".
@@ -910,6 +917,12 @@ fn below_top_line(h: i32, top: f32, room: (f32, f32)) -> (f32, (f32, f32)) {
 
 /// Air between the top line's type and the case.
 const TOP_LINE_GAP: i32 = 12;
+
+/// Pure predicate for `App::big_live`: Big-look shelf rendering and input are suppressed whenever Home is
+/// showing the empty-library starter screen.
+pub(crate) fn big_live_state(big_on: bool, screen: Screen, items_empty: bool, showing_starter: bool) -> bool {
+    big_on && screen == Screen::Home && !items_empty && !showing_starter
+}
 
 /// Only a game that saves nothing but in the game asks before it quits.
 fn asks_before_quit(saves: pocket_ui::pause_saves::Saves) -> bool {

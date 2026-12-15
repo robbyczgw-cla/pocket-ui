@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::status_corner::{format_clock, Battery, Corner, TIME_SET_AFTER};
+use crate::status_corner::{format_clock_as, Battery, ClockFormat, Corner};
 
 /// How often the Activity is asked again; the minute turning asks as well (`Reading::next_look`).
 pub const EVERY: Duration = Duration::from_secs(5);
@@ -41,13 +41,8 @@ impl Reading {
     /// the clock was never set (`unix` before `TIME_SET_AFTER`: no "00:00" from 1970) or the hour is unknown.
     pub fn clock_text(&self, unix: Option<i64>) -> Option<String> {
         let (hour, minute) = self.clock?;
-        if self.is24 {
-            return format_clock(unix?, hour as i32, minute as i32);
-        }
-        (unix? >= TIME_SET_AFTER).then(|| {
-            let shown = if hour % 12 == 0 { 12 } else { hour % 12 };
-            format!("{shown}:{minute:02} {}", if hour < 12 { "AM" } else { "PM" })
-        })
+        let format = if self.is24 { ClockFormat::H24 } else { ClockFormat::H12 };
+        format_clock_as(unix?, hour as i32, minute as i32, format)
     }
 
     /// The corner from the widest to the narrowest form that is worth showing: time and battery with "charging", time
@@ -90,6 +85,7 @@ impl Reading {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::status_corner::TIME_SET_AFTER;
 
     const NOW: Option<i64> = Some(TIME_SET_AFTER + 86_400);
     /// 10 px a character: easy to add up.

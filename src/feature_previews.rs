@@ -245,7 +245,7 @@ pub fn lens(c: &mut Canvas, text: &mut Text) {
 /// Curator's Echoes page for a sample game; `elsewhere`: with the names of games not on this device under it.
 fn echoes_page(c: &mut Canvas, text: &mut Text, elsewhere: bool) {
     c.clear(pal().void);
-    page_top(c, text, "Echoes");
+    page_top(c, text, "Similar games");
     heading(c, text, "More like Sample game", "4 games you own, the closest first");
     let rows = [
         ("Sample game 2", "gba", "GBA · arcade racer, fast"),
@@ -387,7 +387,7 @@ fn card(c: &mut Canvas, text: &mut Text, focus: usize) {
         rows: vec![
             CuratorRow {
                 kind: RowKind::Echoes,
-                title: "Echoes".into(),
+                title: "Similar games".into(),
                 line: "Sample game 2 · Sample game 3 · Sample game 4".into(),
             },
             CuratorRow {

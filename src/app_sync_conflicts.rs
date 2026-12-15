@@ -525,7 +525,12 @@ impl App {
         // The dates in a column after the widest name (and its "Newer"): a wider font or German needs more than 360.
         let newer_w = self.text.width(Face::Body, 24, "Newer") + 18;
         let names_w = rows.iter().map(|r| self.text.width(Face::Title, 37, &r.label) + if r.newest { newer_w } else { 0 }).max().unwrap_or(0);
-        let date_x = left + pocket_ui::type_scale::wide(360, 37).max(names_w + 24);
+        // The dates and sizes keep their room on the right: the column starts no later than where the widest date still
+        // ends 24 px before the widest size, and a name too long for the room left of it is cut ("Newer" at a larger
+        // size ran the dates into the sizes in Large German at 640x480).
+        let when_w = rows.iter().map(|r| self.text.width(Face::Body, 28, &r.when)).max().unwrap_or(0);
+        let size_w = rows.iter().map(|r| self.text.width(Face::Body, 28, &r.size)).max().unwrap_or(0);
+        let date_x = (left + pocket_ui::type_scale::wide(360, 37).max(names_w + 24)).min(right - size_w - 24 - when_w).max(left);
         for (i, r) in rows.iter().enumerate() {
             let ry = y + i as i32 * row;
             self.hits.row(Area::new(x0, ry, c.w - 2 * x0, row), i);
@@ -535,7 +540,8 @@ impl App {
                 pocket_ui::retro::select(c, x0, ry + 6, c.w - 2 * x0, row - 12, (row - 12) / 2, pal().select);
             }
             let (fg, dim) = if selected { (pal().ink, pal().ink) } else { (pal().text, pal().text) };
-            let lw = self.text.draw(c, Face::Title, 37, left, base + 2, fg, &r.label);
+            let label = self.text.fit(Face::Title, 37, &r.label, date_x - 24 - left - if r.newest { newer_w } else { 0 });
+            let lw = self.text.draw(c, Face::Title, 37, left, base + 2, fg, &label);
             if r.newest {
                 self.text.draw(c, Face::Body, 24, left + lw + 18, base, if selected { pal().ink } else { pal().amber }, "Newer");
             }

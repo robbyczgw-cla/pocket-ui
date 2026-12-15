@@ -61,32 +61,29 @@ pub struct Device {
 /// The Mini V2's screen, landscape: every fallback size before this module was this.
 pub const MINI_V2_SCREEN: (u32, u32) = (1240, 1080);
 
-/// The diagonal of an H700, RK3566 or RK3326 row's panel in inches (`Model::panel_inches`), by its key; the dArkOS rows
-/// (`darkos-<key>`) by the same name. None for a row whose panel size isn't known for sure.
-pub fn board_inches(key: &str) -> Option<f32> {
-    Some(match key.strip_prefix("darkos-").unwrap_or(key) {
-        "rg28xx" => 2.83,
-        "rg35xx-2024" | "rg35xx-plus" | "rg35xx-h" | "rg35xx-pro" | "rg35xx-sp" => 3.5,
-        "rg40xx-h" | "rg40xx-v" => 4.0,
-        "rg34xx" | "rg34xx-sp" => 3.4,
-        "rgcubexx" => 3.95,
-        "rg353m" | "rg353p" | "rg353ps" | "rg353v" | "rg353vs" | "rk2023" | "rg351mp" | "g350" | "r36s" => 3.5,
-        "rg503" => 4.95,
-        "rgb30" | "rgb20sx" => 4.0,
-        // The Powkiddy RGB20 Pro: 3.2" at 1024x768 (Powkiddy's specification), the Brick's size; dArkOS's key and ROCKNIX's row.
-        "rgb20pro" | "rgb20-pro" => 3.2,
-        // ROCKNIX's RG ARC panel driver (st7701 fixup patch): 63 x 84 mm, 4.13"; the maker says 4.0".
-        "rg-arc-d" | "rg-arc-s" => 4.13,
-        // Makers' specifications (not in ROCKNIX's panel data): the RGB10 Max 3's 5", the X55's 5.5", the RGB20S's 3.5". The
-        // RGB10X and the EE clones (panels vary) stay unknown and keep the design's sizes.
-        "rgb10max3" => 5.0,
-        "x55" => 5.5,
-        "rgb20s" => 3.5,
-        _ => return None,
-    })
-}
+/// A board row's panel diagonal, from assets/data/devices.toml (`crate::devices`).
+pub use crate::devices::board_inches;
 
 impl Model {
+    /// The models with an enum variant of their own (no board table row, no Brick), in `POCKETUI_DEVICE`'s lookup order. Each
+    /// has a row in assets/data/devices.toml with the same key, name, screen and size (`devices::tests`).
+    pub const FIXED: [Model; 14] = [
+        Model::PocketClassic,
+        Model::MiniV2,
+        Model::MiniV1,
+        Model::Pocket5,
+        Model::Flip2,
+        Model::Pocket6,
+        Model::Nova,
+        Model::Odin2,
+        Model::Odin2Mini,
+        Model::Odin2Portal,
+        Model::RgDsPlus,
+        Model::RgRotate,
+        Model::Rg556,
+        Model::RgVitaPro,
+    ];
+
     /// The name people know it by, for the About page and first start (stays English in every language: a name).
     pub fn name(self) -> &'static str {
         match self {
@@ -491,6 +488,12 @@ impl Device {
         self.model.is_some_and(Model::lid_turns_screen)
     }
 
+    /// A real clamshell lid (Flip 2, RG DS Plus, RG35XX SP, RG34XX SP): closing it sleeps, opening it is someone there.
+    /// Not the RG Rotate's swivel, which is played turned (`lid_turns_screen`).
+    pub fn clamshell_lid(&self) -> bool {
+        self.has_lid() && !self.lid_turns_screen()
+    }
+
     /// Settings › System › About's Device row: "Retroid Pocket 5 (experimental)". None on the Mini V2 and on an
     /// unknown device, whose About page stays as it was.
     pub fn about_line(&self) -> Option<String> {
@@ -579,7 +582,7 @@ pub fn from_override(v: &str) -> Device {
         Some(k) => (k, Panel::Visionox),
         None => (lower.as_str(), Panel::Original),
     };
-    match [Model::PocketClassic, Model::MiniV2, Model::MiniV1, Model::Pocket5, Model::Flip2, Model::Pocket6, Model::Nova, Model::Odin2, Model::Odin2Mini, Model::Odin2Portal, Model::RgDsPlus, Model::RgRotate, Model::Rg556, Model::RgVitaPro]
+    match Model::FIXED
         .into_iter()
         .chain(H700_BOARDS.iter().map(Model::H700))
         .chain(RK3566_BOARDS.iter().map(Model::Rk3566))
@@ -750,7 +753,10 @@ pub const ANDROID_HIDES: &[&str] = &["leds", "haptics", "sync", "tailscale", "to
     // Cabinet TV live demo runs a second Linux pocket-core process (`showcase`): Android's player is a separate Activity.
     "tv_plays_game",
     // In-game Manual & notes reader (`app_game_table`): Android's player pause menu has no Manual & notes page.
-    "game_table"];
+    "game_table",
+    // Settings › System › Clock (24 or 12 hours): Android's handheld view writes the time as Android's own 12/24-hour
+    // setting says (`phone_corner`), so a row of ours would be a second switch for the same thing.
+    "clock_format"];
 
 pub use crate::option_table::{game_setting_out_in, ANDROID_PLAYER_SETTINGS};
 
@@ -783,6 +789,12 @@ pub fn hides_in(key: &str, sticks: bool, nextui_owned: bool, android: bool) -> b
     // A dual-screen handheld on Android: Lower screen shows while its second display is there.
     if android && key == "lower_screen" && android_second_display() {
         return false;
+    }
+    // While playing (`lower_deck::LowerPlayMode`): our Android player's lower display during a one-screen game, so only
+    // on Android with a built-in panel below or above and Lower screen on (`second_display::lower_play_available`). The
+    // RG DS Plus under Linux has no such choice: pocket-core keeps its lower panel dark while playing (docs/PLATFORMS.md).
+    if key == "lower_play" {
+        return !(android && crate::second_display::lower_play_available());
     }
     if android && ANDROID_HIDES.contains(&key) {
         return true;
@@ -944,6 +956,20 @@ mod tests {
             assert!(super::hides_in(key, true, false, true), "{key} on Android");
             assert!(super::hides_in(key, true, true, false), "{key} with NextUI's card");
             assert!(!super::hides_in(key, true, false, false), "{key} on Linux");
+        }
+    }
+
+    /// While playing is our Android player's choice for its built-in lower panel: never on Linux (the RG DS Plus's
+    /// lower panel stays dark under pocket-core while playing), on Android only while a built-in panel is there and Lower
+    /// screen is on for it.
+    #[test]
+    fn while_playing_is_android_only_with_a_lit_built_in_lower_panel() {
+        for available in [true, false] {
+            crate::second_display::with_lower_play_available(available, || {
+                assert!(super::hides_in("lower_play", true, false, false), "never on Linux (available {available})");
+                assert!(super::hides_in("lower_play", false, true, false), "never on a card another system owns");
+                assert_eq!(super::hides_in("lower_play", true, false, true), !available, "Android follows the panel and Lower screen");
+            });
         }
     }
 
@@ -1344,13 +1370,13 @@ mod tests {
         assert_eq!(d.prompt_style(), crate::button_prompts::PromptStyle::Nintendo, "Anbernic: plain letters");
         assert_eq!(d.about_line().as_deref(), Some("Anbernic RG Rotate (experimental)"));
         // The swivel: logind's lid handling is still inhibited (ROCKNIX's HandleLidSwitch=suspend), but it turns, not sleeps.
-        assert!(d.has_lid() && d.lid_turns_screen());
+        assert!(d.has_lid() && d.lid_turns_screen() && !d.clamshell_lid());
         for k in ["flip2", "flip2-visionox", "rgdsplus", "rg35xx-sp", "rg34xx-sp", "rg-sp"] {
             let d = from_override(k);
-            assert!(d.has_lid() && !d.lid_turns_screen(), "{k}: a real lid, closing it sleeps");
+            assert!(d.has_lid() && !d.lid_turns_screen() && d.clamshell_lid(), "{k}: a real lid, closing it sleeps");
         }
         for k in ["miniv2", "rp5", "odin2", "rgcubexx", "r36s"] {
-            assert!(!from_override(k).lid_turns_screen(), "{k}");
+            assert!(!from_override(k).lid_turns_screen() && !from_override(k).clamshell_lid(), "{k}");
         }
         assert!(!identify("", b"").lid_turns_screen());
     }

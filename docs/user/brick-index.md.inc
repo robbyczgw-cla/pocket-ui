@@ -49,7 +49,7 @@ Include the six-character code when you report the problem. It tells us the caus
 10. [Theme and style](theme.md): colours, era rooms, fonts and the Retro style for every screen, switched in place.
 11. [Performance](performance.md): how fast the processor may run in games and menus.
 12. [Features and the Tour](tour.md): every feature on a card, the first start's profiles, new in this version.
-13. [Your library](library.md): game cards, play status, ratings and notes; [your files, gamelists and discs](library-files.md); [Curator](curator.md): Lens, smart shelves, Echoes, Versions and play history.
+13. [Your library](library.md): game cards, play status, ratings and notes; [your files, gamelists and discs](library-files.md); [Curator](curator.md): Lens, smart shelves, Similar games, Versions and play history.
 14. [Achievements](achievements.md): RetroAchievements, signing in, unlocks, offline play.
 15. [Arcade games](arcade.md): which core plays them, matching romsets, parents, BIOS and CHD files, when a game does not start.
 16. [Patches, translations and MSU-1](patches-msu1.md): patching a game on a computer or with RetroArch, and one MSU-1 recipe (not checked on the device).

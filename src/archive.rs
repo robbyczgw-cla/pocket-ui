@@ -270,10 +270,19 @@ fn directory_in_bounded(f: &mut (impl std::io::Read + std::io::Seek), max_entrie
 /// None: no directory at the end (a copy that stopped on the way, or no zip). Compressed, encrypted and ZIP64 entries, and
 /// ones whose bytes would end past the file, are left out.
 pub fn stored_entries(zip_path: &Path) -> Result<Option<Vec<(String, u64, u64)>>, String> {
-    use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(zip_path).map_err(|e| e.to_string())?;
-    let len = f.metadata().map_err(|e| e.to_string())?.len();
-    let Some(list) = directory_in(&mut f)? else { return Ok(None) };
+    stored_entries_in(&mut f)
+}
+
+/// [`stored_entries`] for an already-opened regular file descriptor so callers can enforce `O_NOFOLLOW`.
+pub fn stored_entries_in(f: &mut std::fs::File) -> Result<Option<Vec<(String, u64, u64)>>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let meta = f.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Ok(None);
+    }
+    let len = meta.len();
+    let Some(list) = directory_in(f)? else { return Ok(None) };
     let mut out = Vec::new();
     for e in list {
         if e.method != 0 || e.flags & 1 != 0 || e.csize != e.usize || e.csize == 0xFFFF_FFFF || e.name.ends_with('/') {
@@ -930,6 +939,130 @@ pub fn selected_entry_matches<S>(
         _ => None,
     };
     checked.is_some_and(|(len, crc)| len == expected && crc == e.crc) && done(state)
+}
+
+/// Hard cap on `rom_head` output bytes so a caller can never accidentally request megabytes.
+const MAX_HEAD_BYTES: usize = 64 << 10;
+
+/// Reads up to the first `max_bytes` unpacked bytes of the single ROM entry inside a `.zip` file that
+/// [`extract_rom`] would select for `wanted`, using streaming inflate without unpacking the full ROM.
+///
+/// Bounded against corrupt archives, zip bombs, encrypted entries, multi-ROM archives, and oversized directories.
+/// Returns `None` for `.7z` or any archive that cannot be safely read.
+pub fn rom_head(zip_path: &Path, wanted: &[&str], max_bytes: usize) -> Option<Vec<u8>> {
+    if max_bytes == 0 || crate::seven_zip::is_7z(zip_path) {
+        return None;
+    }
+    let mut f = std::fs::File::open(zip_path).ok()?;
+    rom_head_in(&mut f, wanted, max_bytes)
+}
+
+/// [`rom_head`] over an already-opened seekable zip stream.
+pub fn rom_head_in(f: &mut (impl std::io::Read + std::io::Seek), wanted: &[&str], max_bytes: usize) -> Option<Vec<u8>> {
+    use miniz_oxide::inflate::stream::{inflate, InflateState};
+    use miniz_oxide::{DataFormat, MZFlush, MZStatus};
+    use std::io::SeekFrom;
+
+    if max_bytes == 0 {
+        return None;
+    }
+    let file_len = f.seek(SeekFrom::End(0)).ok()?;
+    let list = directory_in_bounded(f, Some(MAX_STREAM_ENTRIES)).ok()??;
+    let e = pick(&list, wanted, "").ok()?;
+    if e.name.ends_with('/')
+        || is_junk(&e.name)
+        || e.flags & 1 != 0
+        || !matches!(e.method, 0 | 8)
+        || e.csize == 0xFFFF_FFFF
+        || e.usize == 0xFFFF_FFFF
+        || (e.method == 0 && e.csize != e.usize)
+    {
+        return None;
+    }
+    let want = max_bytes.min(e.usize).min(MAX_HEAD_BYTES);
+    if want == 0 {
+        return Some(Vec::new());
+    }
+    let compressed = e.csize as u64;
+    let mut head = [0u8; 30];
+    f.seek(SeekFrom::Start(e.local as u64)).ok()?;
+    f.read_exact(&mut head).ok()?;
+    if !head.starts_with(b"PK\x03\x04") {
+        return None;
+    }
+    let data_start = (e.local as u64)
+        .checked_add(30)
+        .and_then(|n| n.checked_add(le16(&head, 26)? as u64))
+        .and_then(|n| n.checked_add(le16(&head, 28)? as u64))?;
+    if data_start.checked_add(compressed).is_none_or(|end| end > file_len) {
+        return None;
+    }
+    f.seek(SeekFrom::Start(data_start)).ok()?;
+
+    if e.method == 0 {
+        let mut out = vec![0u8; want];
+        f.read_exact(&mut out).ok()?;
+        return Some(out);
+    }
+
+    // Streaming deflate: cap compressed input read so zero-output streams or malformed zips cannot stall.
+    let max_in = compressed.min((want as u64).saturating_mul(8).max(4096).min(MAX_HEAD_BYTES as u64));
+    let mut remaining_in = max_in;
+    let mut in_buf = [0u8; 4096];
+    let mut out_buf = vec![0u8; want.clamp(64, 4096)];
+    let mut out = Vec::with_capacity(want);
+    let mut state = InflateState::new_boxed(DataFormat::Raw);
+    let mut in_pos = 0usize;
+    let mut in_len = 0usize;
+
+    while out.len() < want {
+        if in_pos == in_len && remaining_in > 0 {
+            let chunk = (remaining_in as usize).min(in_buf.len());
+            let n = f.read(&mut in_buf[..chunk]).ok()?;
+            if n == 0 {
+                return None;
+            }
+            in_pos = 0;
+            in_len = n;
+            remaining_in -= n as u64;
+        }
+        let res = inflate(&mut state, &in_buf[in_pos..in_len], &mut out_buf, MZFlush::None);
+        in_pos += res.bytes_consumed;
+        if res.bytes_written > 0 {
+            let need = want - out.len();
+            let take = res.bytes_written.min(need);
+            out.extend_from_slice(&out_buf[..take]);
+            if out.len() >= want {
+                return Some(out);
+            }
+        }
+        match res.status {
+            Ok(MZStatus::StreamEnd) => return Some(out),
+            Ok(MZStatus::Ok) => {
+                if res.bytes_consumed == 0 && res.bytes_written == 0 {
+                    if remaining_in == 0 {
+                        return None;
+                    }
+                    let left = in_len - in_pos;
+                    if left == in_buf.len() {
+                        return None;
+                    }
+                    in_buf.copy_within(in_pos..in_len, 0);
+                    in_pos = 0;
+                    in_len = left;
+                    let chunk = (remaining_in as usize).min(in_buf.len() - in_len);
+                    let n = f.read(&mut in_buf[in_len..in_len + chunk]).ok()?;
+                    if n == 0 {
+                        return None;
+                    }
+                    in_len += n;
+                    remaining_in -= n as u64;
+                }
+            }
+            Ok(MZStatus::NeedDict) | Err(_) => return None,
+        }
+    }
+    Some(out)
 }
 
 fn stream_stored(
@@ -1737,5 +1870,65 @@ pub(crate) mod tests {
             ),
             "same stream succeeds once compressed input fits the budget",
         );
+    }
+
+    #[test]
+    fn rom_head_reads_prefix_safely_and_rejects_corrupt_or_oversized_streams() {
+        let dir = crate::testutil::TestDir::new("archive-rom-head");
+        let mut rom = vec![0xCDu8; 256 << 10];
+        rom[..8].copy_from_slice(&[0x80, 0x37, 0x12, 0x40, 0xAA, 0xBB, 0xCC, 0xDD]);
+        let crc = crc32fast::hash(&rom);
+
+        // Stored zip: returns exact 64-byte prefix.
+        let stored_zip = dir.join("Stored.zip");
+        std::fs::write(&stored_zip, zip(&[F { name: "Game.z64", method: 0, flags: 0, stored: rom.clone(), size: rom.len(), crc }])).unwrap();
+        assert_eq!(rom_head(&stored_zip, &["z64", "v64", "n64"], 64).as_deref(), Some(&rom[..64]));
+
+        // Deflated zip with readme alongside: streams only the 64-byte prefix of the ROM entry.
+        let packed = miniz_oxide::deflate::compress_to_vec(&rom, 6);
+        let deflated_zip = dir.join("Deflated.zip");
+        std::fs::write(
+            &deflated_zip,
+            zip(&[
+                F { name: "readme.txt", method: 0, flags: 0, stored: b"notes".to_vec(), size: 5, crc: crc32fast::hash(b"notes") },
+                F { name: "Game.z64", method: 8, flags: 0, stored: packed.clone(), size: rom.len(), crc },
+            ]),
+        )
+        .unwrap();
+        assert_eq!(rom_head(&deflated_zip, &["z64", "v64", "n64"], 64).as_deref(), Some(&rom[..64]));
+
+        // Multi-game zip and encrypted zip are refused.
+        let multi_zip = dir.join("Multi.zip");
+        std::fs::write(
+            &multi_zip,
+            zip(&[
+                F { name: "A.z64", method: 0, flags: 0, stored: rom[..64].to_vec(), size: 64, crc: crc32fast::hash(&rom[..64]) },
+                F { name: "B.z64", method: 0, flags: 0, stored: rom[..64].to_vec(), size: 64, crc: crc32fast::hash(&rom[..64]) },
+            ]),
+        )
+        .unwrap();
+        assert_eq!(rom_head(&multi_zip, &["z64"], 64), None);
+
+        let enc_zip = dir.join("Encrypted.zip");
+        std::fs::write(&enc_zip, zip(&[F { name: "A.z64", method: 8, flags: 1, stored: packed, size: rom.len(), crc }])).unwrap();
+        assert_eq!(rom_head(&enc_zip, &["z64"], 64), None);
+
+        // Zero-output deflate stream exceeding the head input budget (64 KiB) is rejected instead of stalling.
+        let mut bomb = Vec::with_capacity(20_000 * 5 + 10);
+        for _ in 0..20_000 {
+            bomb.extend_from_slice(&[0x00, 0x00, 0x00, 0xFF, 0xFF]);
+        }
+        bomb.extend_from_slice(&[0x01, 0x04, 0x00, 0xFB, 0xFF]);
+        bomb.extend_from_slice(&[0x80, 0x37, 0x12, 0x40]);
+        let bomb_zip = dir.join("Bomb.zip");
+        std::fs::write(
+            &bomb_zip,
+            zip(&[F { name: "Bomb.z64", method: 8, flags: 0, stored: bomb, size: 4, crc: crc32fast::hash(&[0x80, 0x37, 0x12, 0x40]) }]),
+        )
+        .unwrap();
+        assert_eq!(rom_head(&bomb_zip, &["z64"], 64), None, "zero-output deflate stream over head budget must fail fast");
+
+        // Zero max_bytes returns None.
+        assert_eq!(rom_head(&stored_zip, &["z64"], 0), None);
     }
 }

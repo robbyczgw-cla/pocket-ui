@@ -187,7 +187,7 @@ Could not save: is this device full?	Không lưu được: thiết bị này có
 # pocket-ui's own names keep their word (docs/i18n-glossary.md); as lines, so a list of them is translated whole.
 Curator	Curator
 Lens	Lens
-Echoes	Echoes
+Similar games	Game tương tự
 More like this:	Game tương tự:
 Pixel Path	Pixel Path
 Deleted “{s}”	Đã xóa “{s}”
@@ -231,16 +231,16 @@ Lens & smart shelves	Lens & kệ thông minh
 The Curator row on Home: combine filters, and keep a filter as a smart shelf that updates itself.	Hàng Curator trên Home: kết hợp bộ lọc và lưu thành kệ thông minh tự động cập nhật.
 Just Play on Home	Chơi ngay trên Home
 A row on Home: A starts a game that suits you now, X shows it first, with a line why, and Right on that card brings another.	Một hàng trên Home: A mở game hợp với bạn lúc này, X xem trước kèm lý do gợi ý, và nhấn Phải trên thẻ đó để đổi game khác.
-Echoes on the game card	Echoes trên thẻ game
+Similar games on the game card	Game tương tự trên thẻ game
 More like this: games you own that play alike, each with a short reason.	Game tương tự: những game bạn có với lối chơi gần giống, kèm lý do ngắn gọn.
 Up next after a game	Gợi ý tiếp theo sau một game
 When you quit a game you played for a while, one line on the shelf suggests a game of yours like it. X plays it; any other button puts it away. Nothing starts by itself.	Khi bạn thoát một game đã chơi khá lâu, một dòng trên kệ sẽ gợi ý một game tương tự bạn có. X để chơi; nút bất kỳ khác để ẩn đi. Không có gì tự khởi chạy.
 Merge versions in mixed lists	Gộp phiên bản trong danh sách tổng hợp
-A game you own on several systems shows once in Favourites, smart shelves and Echoes, and starts the version you prefer.	Game bạn có trên nhiều hệ máy chỉ hiện một lần trong Yêu thích, kệ thông minh và Echoes, và mở phiên bản bạn ưu tiên.
+A game you own on several systems shows once in Favourites, smart shelves and Similar games, and starts the version you prefer.	Game bạn có trên nhiều hệ máy chỉ hiện một lần trong Yêu thích, kệ thông minh và Game tương tự, và mở phiên bản bạn ưu tiên.
 Labels	Nhãn
 Your own labels for games, such as Couch co-op. Put them on from the game card; pin one to see it on Home.	Nhãn riêng của bạn cho game, như Chơi cùng trên máy. Gắn từ thẻ game; ghim một nhãn để hiện trên Home.
-Games not on this device in Echoes	Game không có trên máy trong Echoes
-Echoes also names a few games you don't have, from the offline game list. Names only.	Echoes cũng nêu tên vài game bạn chưa có từ danh sách game ngoại tuyến. Chỉ hiện tên.
+Games not on this device in Similar games	Game tương tự không có trên máy
+Similar games also lists a few games you don't have, from the offline game list. Names only.	Game tương tự cũng nêu tên vài game bạn chưa có từ danh sách game ngoại tuyến. Chỉ hiện tên.
 Everything Curator knows comes with pocket-ui and stays on the Pocket: it works without a network.	Mọi thông tin Curator biết đều đi kèm pocket-ui và nằm ngay trên Pocket: hoạt động không cần mạng.
 Pixel Path in the pause menu	Pixel Path trong menu tạm dừng
 How a game's picture and sound reach you, stage by stage, graded in colour, in the pause menu of every game. The line beside the picture is under Settings › System › Advanced › Over the game.	Cách hình ảnh và âm thanh của game đến với bạn qua từng bước, được chấm điểm theo màu, ngay trong menu tạm dừng của mọi game. Dòng cạnh khung hình nằm ở Cài đặt › Hệ thống › Nâng cao › Hiển thị trên game.
@@ -1310,7 +1310,7 @@ Pick each feature with a preview: on, off, or later.	Bật, tắt hoặc để s
 Combine mood, genre and length filters, then pin any mix as an auto-updating shelf.	Kết hợp bộ lọc tâm trạng, thể loại và thời lượng, rồi ghim thành một kệ tự cập nhật.
 On every game card: similar games you already own, with a short reason why.	Trên mỗi thẻ game: gợi ý các game tương tự bạn đã có, kèm lý do ngắn gọn.
 When you quit a game, one line on the shelf suggests a game of yours like it. X plays it; nothing starts by itself.	Khi bạn thoát game, một dòng trên kệ sẽ gợi ý game tương tự của bạn. Nhấn X để chơi; không có gì tự khởi chạy.
-Echoes beyond this device	Echoes vượt ngoài thiết bị này
+Similar games beyond this device	Game tương tự vượt ngoài thiết bị này
 Multi-system games show once in mixed lists and launch your favourite version.	Game có trên nhiều hệ máy chỉ hiện một lần trong danh sách gộp và mở phiên bản bạn ưu tiên.
 Your own labels for games, such as Couch co-op. Pin one to see it on Home.	Tự gắn nhãn riêng cho game, như Chơi cùng trên máy. Ghim nhãn để thấy ngay trên Home.
 In the pause menu: how a game's picture and sound reach you, stage by stage, graded in colour.	Trong menu tạm dừng: cách hình ảnh và âm thanh đi qua từng bước, đánh giá bằng màu sắc.
@@ -1558,6 +1558,8 @@ Switch off after sleeping	Tắt nguồn sau khi ngủ
 After this long asleep on battery, the Pocket saves the game and switches off. Sleeping uses a few percent of the battery an hour.	Sau khoảng thời gian ngủ bằng pin này, Pocket sẽ lưu game rồi tắt nguồn. Chế độ ngủ tiêu hao vài phần trăm pin mỗi giờ.
 The Pocket stays asleep until you wake it. Sleeping uses a few percent of the battery an hour.	Pocket giữ trạng thái ngủ cho đến khi bạn đánh thức. Chế độ ngủ tiêu hao vài phần trăm pin mỗi giờ.
 Switched off after {n} h asleep to save the battery.	Đã tắt nguồn sau {n} giờ ở chế độ ngủ để tiết kiệm pin.
+Switched off after {n} min asleep to save the battery.	Đã tắt nguồn sau {n} phút ngủ để tiết kiệm pin.
+Switched off after {n} min with the screen off to save the battery.	Đã tắt nguồn sau {n} phút tắt màn hình để tiết kiệm pin.
 Sleep & power	Ngủ & nguồn
 When the screen goes off and the device sleeps, and the power button.	Thời gian tắt màn hình, vào chế độ ngủ và chức năng nút nguồn.
 Time, sleep & power, updates, storage, backup & reset, Tour, manual, about.	Thời gian, ngủ & nguồn, cập nhật, bộ nhớ, sao lưu & đặt lại, Giới thiệu, hướng dẫn, thông tin.
@@ -1674,6 +1676,11 @@ Sends only your device model and pocket-ui version once a day. No ID, no game da
 Send anonymous chip class, memory and version	Gửi ẩn danh nhóm chip, bộ nhớ và phiên bản
 Chip, memory & version	Chip, bộ nhớ & phiên bản
 Sends only your chip class, memory size and pocket-ui version once a day. No ID, no game data.	Chỉ gửi nhóm chip, dung lượng bộ nhớ và phiên bản pocket-ui tối đa mỗi ngày một lần. Không gửi ID hay dữ liệu game.
+Update channel	Kênh cập nhật
+Channel	Kênh
+Stable	Ổn định
+Beta	Beta
+Stable gets finished releases only. Beta adds signed test builds and upgrades to Stable.	Ổn định chỉ nhận bản chính thức. Beta thêm các bản thử nghiệm đã ký và tự nâng cấp lên Ổn định.
 The battery is at {n}%. Plug in the charger first, so it cannot run out during the update.	Pin đang ở mức {n}%. Hãy cắm sạc trước để máy không bị sập nguồn khi cập nhật.
 Install pocket-ui {s}	Cài pocket-ui {s}
 pocket-ui {s} is ready. Your games and settings stay.	pocket-ui {s} đã sẵn sàng. Game và cài đặt của bạn vẫn được giữ nguyên.
@@ -4031,8 +4038,8 @@ Left out: addresses, passwords, tokens, folder names. Games show as a short code
 Share the report	Chia sẻ báo cáo
 Copy the report	Sao chép báo cáo
 Report not saved	Chưa lưu được báo cáo
-In the reports folder of the games share (roms/reports on the SD card).	Trong thư mục reports của mục chia sẻ game (roms/reports trên thẻ SD).
-On the games card in the second slot, in its reports folder: put that card in a computer to copy it. A copy stays in roms/reports.	Trên thẻ chứa game ở khe thứ hai, trong thư mục reports: cắm thẻ đó vào máy tính để sao chép. Một bản sao vẫn ở roms/reports.
+In the pocket-ui/reports folder of the games share (roms/pocket-ui/reports on the SD card).	Trong thư mục pocket-ui/reports của mục chia sẻ game (roms/pocket-ui/reports trên thẻ SD).
+On the games card in the second slot, in its pocket-ui/reports folder: put that card in a computer to copy it. A copy stays in roms/pocket-ui/reports.	Trên thẻ chứa game ở khe thứ hai, trong thư mục pocket-ui/reports: cắm thẻ đó vào máy tính để sao chép. Một bản sao vẫn ở roms/pocket-ui/reports.
 In the reports folder on the ROCKNIX drive. Power off and plug the system card into your computer.	Trong thư mục reports trên phân vùng ROCKNIX. Tắt nguồn và cắm thẻ hệ thống vào máy tính.
 Attach this file to a GitHub issue or mail it to robby@robbyczesany.com.	Đính kèm tệp này vào GitHub issue hoặc gửi email tới robby@robbyczesany.com.
 Left out: Wi-Fi names and passwords, network addresses, Tailscale, RetroAchievements and sync details, passwords and tokens. Game names are replaced by a short code, so name the game in your report if it matters.	Đã lược bỏ: tên và mật khẩu Wi-Fi, địa chỉ mạng, thông tin Tailscale, RetroAchievements và đồng bộ, mật khẩu cùng token. Tên game được thay bằng mã ngắn, nên hãy ghi rõ tên game trong báo cáo nếu cần thiết.
@@ -4293,6 +4300,20 @@ Deep indigo with lilac, like a little cube of a console.	Chàm đậm pha tím h
 Grey handheld plastic with its dark green.	Nhựa xám máy cầm tay cùng sắc xanh rêu đậm.
 Bright green on black.	Xanh lá sáng trên nền đen.
 Grey plastic with a deep blue.	Nhựa xám kết hợp xanh dương đậm.
+Berry	Quả mọng
+Lagoon	Đầm phá
+Honey	Mật ong
+Dusty pink and cream, like a rosewood shelf.	Hồng phấn và màu kem, như một kệ gỗ hồng.
+Deep berry red on warm blush paper.	Đỏ quả mọng đậm trên nền giấy hồng ấm.
+Sea turquoise over cool mint paper.	Xanh ngọc biển trên nền giấy bạc hà mát.
+Golden honey on warm, buttery paper.	Mật ong vàng óng trên nền giấy màu bơ ấm.
+Clock	Đồng hồ
+How the time at the top reads: 24-hour (13:28) or 12-hour (1:28 PM).	Cách hiển thị giờ ở trên cùng: 24 giờ (13:28) hoặc 12 giờ (1:28 PM).
+24-hour	24 giờ
+12-hour	12 giờ
+Shelf props	Đồ trang trí kệ
+Your own little figures on the shelves: put PNG pictures with a clear background in pocket-ui/shelf-props.	Những mô hình nhỏ của riêng bạn trên kệ: đặt ảnh PNG nền trong suốt vào pocket-ui/shelf-props.
+No props found yet. Put PNG pictures in pocket-ui/shelf-props inside your games folder, then switch this off and on.	Chưa tìm thấy đồ trang trí. Đặt ảnh PNG vào pocket-ui/shelf-props trong thư mục game, rồi tắt và bật lại mục này.
 Your screenshot	Ảnh chụp màn hình của bạn
 From your save	Từ dữ liệu lưu
 Font	Phông chữ
@@ -5218,7 +5239,7 @@ Curator tab	Thẻ Curator
 Put it on a game from its card: X, then Stickers.	Gắn lên game từ thẻ game: nhấn X, rồi chọn Nhãn dán.
 Toggle each tactile detail: real cases, stickers, printed discs and more.	Bật/tắt từng chi tiết sống động: hộp game thật, nhãn dán, đĩa in hình và hơn thế nữa.
 Barlow or Pixel type, or Retro: pixel letters, frames and icons everywhere.	Phông chữ Barlow hoặc Pixel, hoặc Retro: chữ pixel, khung và biểu tượng khắp nơi.
-Lens, smart shelves, Echoes, versions and play history.	Lens, kệ thông minh, Echoes, phiên bản và lịch sử chơi.
+Lens, smart shelves, similar games, versions and play history.	Lens, kệ thông minh, game tương tự, phiên bản và lịch sử chơi.
 Back to NextUI	Quay về NextUI
 New versions of pocket-ui.	Các phiên bản mới của pocket-ui.
 Stickers	Nhãn dán
@@ -5379,7 +5400,7 @@ Drop your games in this device's ROMs folder, one per system: ROMs/gba, ROMs/sne
 Re-run setup for language, games and look. Your games and saves stay safe.	Chạy lại thiết lập ngôn ngữ, trò chơi và giao diện. Game và dữ liệu lưu vẫn an toàn.
 Version, games, free space and battery.	Phiên bản, trò chơi, dung lượng trống và pin.
 Where each system's games and BIOS files go.	Nơi đặt tệp game và BIOS của từng hệ máy.
-Box art and starter pack.	Ảnh bìa và gói khởi đầu.
+Box art, cheats and starter pack.	Ảnh bìa, mã gian lận và gói khởi đầu.
 Fills the space around the picture. Console draws the console's own frame.	Lấp đầy khoảng trống quanh khung hình. Hệ máy sẽ vẽ khung riêng của máy đó.
 CRT TV puts an old tube TV around it.	TV CRT đặt khung chiếc TV cũ quanh hình ảnh.
 None leaves just the picture.	Không để lại mỗi hình ảnh game.
@@ -6565,6 +6586,10 @@ This pairing can't download BIOS files. Pair again by QR code to allow it.	Lần
 Not enough free space for the BIOS files: {s} more needed.	Không đủ dung lượng trống cho file BIOS: cần thêm {s}.
 Saves of RomM games sync with every Pocket paired with it.	Dữ liệu lưu của game RomM đồng bộ với mọi Pocket đã ghép đôi.
 Off: your saves stay on this Pocket.	Tắt: dữ liệu lưu chỉ ở trên Pocket này.
+Sync Continue states	Đồng bộ điểm Tiếp tục
+Works only while Sync saves is on.	Chỉ hoạt động khi Đồng bộ dữ liệu lưu bật.
+Off: only in-game saves sync.	Tắt: chỉ đồng bộ dữ liệu lưu.
+In-game saves still sync when this is off.	Dữ liệu lưu vẫn đồng bộ khi tắt mục này.
 Saves sync with RomM after you play. Switch it off above anytime.	Dữ liệu lưu sẽ đồng bộ với RomM sau khi bạn chơi. Có thể tắt ở trên bất cứ lúc nào.
 1 save will go to RomM with the next sync.	1 bản lưu sẽ được gửi lên RomM ở lần đồng bộ tới.
 {n} saves will go to RomM with the next sync.	{n} bản lưu sẽ được gửi lên RomM ở lần đồng bộ tới.
@@ -7316,3 +7341,51 @@ Settings › Look › Cozy extras › Companion	Cài đặt › Giao diện › 
 Settings › Look › Cozy extras › Desk charge mode	Cài đặt › Giao diện › Tiện ích ấm cúng › Chế độ sạc để bàn
 Settings › Help & tools › Organize multi-disc games	Cài đặt › Trợ giúp & công cụ › Sắp xếp game nhiều đĩa
 Settings › Screen & sound › Lower screen	Cài đặt › Màn hình & âm thanh › Màn hình dưới
+Skip tips	Bỏ qua mẹo
+See game details	Xem chi tiết
+Set status and stars	Trạng thái và số sao
+Options and emulator	Tùy chọn và giả lập
+All set!	Xong rồi!
+Nintendo 64 games play in Gopher64, which isn't installed. Get it from github.com/gopher64/gopher64 (Releases), then start the game again.	Game Nintendo 64 chạy trong Gopher64, nhưng ứng dụng này chưa được cài. Hãy tải từ github.com/gopher64/gopher64 (Releases) rồi chạy lại game.
+Download on phone	Tải về điện thoại
+Your phone and the Pocket need to be on the same Wi-Fi. The report stays saved on the SD card.	Điện thoại và Pocket cần dùng chung một mạng Wi-Fi. Báo cáo vẫn được lưu trên thẻ SD.
+Scan the code with your phone's camera to download the report.	Quét mã bằng camera điện thoại để tải báo cáo về.
+Use only on a trusted Wi-Fi network.	Chỉ dùng trên mạng Wi-Fi đáng tin cậy.
+Sending the report…	Đang gửi báo cáo…
+Downloaded!	Đã tải xong!
+Attach the file from your phone's downloads to a GitHub issue.	Đính kèm tệp trong mục tải xuống của điện thoại vào một issue trên GitHub.
+Expired	Đã hết hạn
+The code is no longer valid. Y makes a new one.	Mã này không còn hiệu lực. Nhấn Y để tạo mã mới.
+Closed: too many wrong requests	Đã đóng: quá nhiều yêu cầu sai
+The download could not start	Không thể bắt đầu tải xuống
+Closes in 1 second	Đóng sau 1 giây
+Closes in {n} seconds	Đóng sau {n} giây
+Or type this address:	Hoặc nhập địa chỉ này:
+New code	Mã mới
+This only works on a home Wi-Fi network.	Chỉ dùng được trên mạng Wi-Fi ở nhà.
+Couldn't get RomM's Continue · playing this Pocket's save	Không lấy được Tiếp tục từ RomM · đang chơi bằng dữ liệu lưu trên Pocket này
+Couldn't load RomM's Continue · playing this Pocket's save	Không thể tải Tiếp tục từ RomM · đang chơi bằng dữ liệu lưu trên Pocket này
+Couldn't reach RomM · Continue of {s} goes up next time	Không kết nối được RomM · Tiếp tục của {s} sẽ được gửi lên lần tới
+Couldn't sync Continue. Your save here stays as it is.	Không thể đồng bộ Tiếp tục. Bản lưu tại đây vẫn được giữ nguyên.
+Couldn't send Continue to RomM.	Không thể gửi Tiếp tục lên RomM.
+RomM has a state for another core.	RomM có trạng thái lưu cho lõi khác.
+RomM has states Continue can't load.	RomM có các trạng thái lưu mà Tiếp tục không thể tải.
+RomM's Continue is for another save.	Tiếp tục trên RomM dành cho bản lưu khác.
+Continue here is from another core.	Tiếp tục tại đây thuộc về lõi khác.
+Continue here is still in use.	Tiếp tục tại đây vẫn đang được dùng.
+RomM's Continue is too big to sync.	Tiếp tục trên RomM quá lớn để đồng bộ.
+Continue waits for its save to sync.	Tiếp tục đang chờ bản lưu của nó đồng bộ.
+RomM has a newer save from another emulator.	RomM có bản lưu mới hơn từ trình giả lập khác.
+RomM has saves outside the default slot.	RomM có bản lưu nằm ngoài khe mặc định.
+Save sent to RomM, but Continue couldn't sync.	Đã gửi dữ liệu lưu lên RomM, nhưng không thể đồng bộ Tiếp tục.
+Save from RomM, but Continue couldn't sync.	Đã nhận dữ liệu lưu từ RomM, nhưng không thể đồng bộ Tiếp tục.
+Continue couldn't sync	Không thể đồng bộ Tiếp tục
+Continue couldn't sync.	Không thể đồng bộ Tiếp tục.
+Save from RomM. State on RomM is for another core.	Đã nhận dữ liệu lưu từ RomM. Trạng thái trên RomM dành cho lõi khác.
+Save from RomM, but Continue was skipped.	Đã nhận dữ liệu lưu từ RomM, nhưng đã bỏ qua Tiếp tục.
+Kept your save, but Continue couldn't sync.	Đã giữ bản lưu của bạn, nhưng không thể đồng bộ Tiếp tục.
+Took RomM's save, but Continue couldn't sync.	Đã lấy bản lưu từ RomM, nhưng không thể đồng bộ Tiếp tục.
+Map	Bản đồ
+Console desk	Bàn máy
+While playing	Khi chơi
+The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	Màn hình dưới khi chơi: tối, bàn máy, hoặc sách hướng dẫn và ghi chú. Chạm vào đó để đổi.

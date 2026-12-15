@@ -1,0 +1,5 @@
+• Second screen companion on dual-screen handhelds: manual, map, box, guide and trophies while you play
+• The full built-in cheat database for classic systems
+• Your game's own cover on a cold start, N64 in Gopher64, Joey64 or M64Plus FZ
+• Four new themes, a 12-hour clock and your own shelf props
+• Much more reliable RomM 5.5.2 save and Continue sync

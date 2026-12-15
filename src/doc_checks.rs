@@ -1777,7 +1777,7 @@ fn i18n_no_two_entries_of_a_list_share_a_name() {
     assert!(bad.is_empty(), "{} entries share a name:\n{}", bad.len(), bad.join("\n"));
 }
 
-/// All 11 unified theme labels, their blurbs (in both Barlow and Retro) and the Settings › Look › Theme help line
+/// All 15 unified theme labels, their blurbs (in both Barlow and Retro) and the Settings › Look › Theme help line
 /// are covered in every one of the 9 shipped translation tables with zero dashes.
 #[test]
 fn unified_theme_labels_blurbs_and_help_line_cover_all_nine_languages() {
@@ -1812,11 +1812,14 @@ fn unified_theme_labels_blurbs_and_help_line_cover_all_nine_languages() {
         if help.contains('—') || help.contains('–') {
             bad.push(format!("{lang:?}: THEME_LINE contains a dash: {help}"));
         }
+        // A table may give a name as the same word on purpose (French "Rose"): only a missing line is untranslated.
+        let table = read(&format!("assets/i18n/{}.tsv", lang.code()));
+        let has_line = |key: &str| table.lines().any(|l| l.split('\t').next() == Some(key));
         let mut seen = BTreeSet::new();
         for c in Colours::ALL {
             let label = c.label();
             let tr = tr_in(lang, label);
-            if !keep.contains(label) && tr == label {
+            if !keep.contains(label) && tr == label && !has_line(label) {
                 bad.push(format!("{lang:?}: theme label {label:?} not translated"));
             }
             if !seen.insert(tr.to_lowercase()) {

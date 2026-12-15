@@ -566,11 +566,11 @@ pub static FEATURES: &[Feature] = &[
     },
     Feature {
         id: "echoes",
-        title: "Echoes",
+        title: "Similar games",
         plain: "suggestions for similar games",
         line: "On every game card: similar games you already own, with a short reason why.",
         place: "Settings › Games › Curator",
-        guide: "curator.md#echoes",
+        guide: "curator.md#similar-games",
         since: "0.1.0",
         switch: Some(Switch {
             get: |s| s.curator.echoes,
@@ -626,11 +626,11 @@ pub static FEATURES: &[Feature] = &[
     },
     Feature {
         id: "echoes_elsewhere",
-        title: "Echoes beyond this device",
+        title: "Similar games beyond this device",
         plain: "suggestions from games you don't own yet",
-        line: "Echoes also names a few games you don't have, from the offline game list. Names only.",
+        line: "Similar games also lists a few games you don't have, from the offline game list. Names only.",
         place: "Settings › Games › Curator",
-        guide: "curator.md#echoes",
+        guide: "curator.md#similar-games",
         since: "0.1.0",
         switch: Some(Switch {
             get: |s| s.curator.not_on_device,
@@ -1592,11 +1592,19 @@ pub fn note(f: &Feature) -> Option<&'static str> {
     NOTES.iter().find(|(id, _)| *id == f.id).map(|(_, n)| *n)
 }
 
+/// Core release version without pre-release or platform build suffix (`0.11.0-rc.1` -> `0.11.0`,
+/// `0.11.0-android.2` -> `0.11.0`), so beta/RC builds show their release's tour once and upgrading
+/// from an RC to the final release does not repeat the same tour.
+fn release_base(v: &str) -> &str {
+    v.split(['-', '+']).next().unwrap_or(v)
+}
+
 /// "New in this version": the features newer than the version last seen (`BASELINE` when none was noted) and not
 /// newer than this one, the newest first, at most `NEW_MAX`. Empty when this version was seen already (also after
 /// going back to an older one).
 pub fn due(seen: Option<&str>, current: &str) -> Vec<usize> {
-    let seen = seen.unwrap_or(BASELINE);
+    let seen = release_base(seen.unwrap_or(BASELINE));
+    let current = release_base(current);
     if !newer(current, seen) {
         return Vec::new();
     }
@@ -1621,7 +1629,8 @@ pub fn due(seen: Option<&str>, current: &str) -> Vec<usize> {
 
 /// Every feature `due` would list, without its limit of `NEW_MAX`: the update tour groups them itself (`update_tour::pages`).
 pub fn due_all(seen: Option<&str>, current: &str) -> Vec<usize> {
-    let seen = seen.unwrap_or(BASELINE);
+    let seen = release_base(seen.unwrap_or(BASELINE));
+    let current = release_base(current);
     if !newer(current, seen) {
         return Vec::new();
     }
@@ -1648,7 +1657,7 @@ pub fn unseen(seen: Option<&str>, current: &str) -> bool {
 /// Structural release guard: every minor or major release `X.Y.0` (from `0.9.0` onwards) must ship at least one
 /// visible update-tour entry on both Linux and Android so an upgrade from the previous version never skips the tour.
 pub fn check_release_has_tour(version: &str) -> Result<(), String> {
-    let core = version.split(['-', '+']).next().unwrap_or(version);
+    let core = release_base(version);
     let parts: Vec<u32> = core.split('.').filter_map(|p| p.parse().ok()).collect();
     if parts.len() < 3 {
         return Ok(());
@@ -1666,7 +1675,7 @@ pub fn check_release_has_tour(version: &str) -> Result<(), String> {
         let due: Vec<usize> = available_in(true, false, android)
             .filter(|(_, f)| {
                 newer(f.since, &prev)
-                    && !newer(f.since, version)
+                    && !newer(f.since, core)
                     // Build/hardware-gated entries that do not appear on every handheld of this platform do not count
                     // toward the guaranteed minimum.
                     && (android || f.id != "lower_screen")
@@ -2589,6 +2598,9 @@ mod tests {
             }
         }
         assert_eq!(due_all(Some("0.10.0"), "0.11.0"), due_all(Some("0.10.0"), "0.11.0-rc.1"));
+        assert_eq!(due_all(Some("0.10.0"), "0.11.0"), due_all(Some("0.10.0"), "0.11.0-beta.1"));
+        assert!(super::due_all(Some("0.11.0-rc.1"), "0.11.0").is_empty(), "upgrading from RC to final must not repeat the same tour");
+        check_release_has_tour("0.11.0-rc.1").unwrap();
         // Seen 0.11 already: nothing again.
         assert!(super::due_all(Some("0.11.0"), "0.11.0").is_empty());
     }

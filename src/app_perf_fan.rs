@@ -111,6 +111,11 @@ impl App {
         Some(SettingsPage::PerfFan)
     }
 
+    /// Whether a held Left/Right may step the page's selected row (`PerfFanPage::repeats_sideways`).
+    pub(crate) fn perf_fan_repeats_sideways(&self) -> bool {
+        self.perf.page.as_ref().is_some_and(|p| p.repeats_sideways())
+    }
+
     pub(crate) fn perf_fan_input(&mut self, b: Button) -> Option<SettingsPage> {
         let back = Some(super::settings_back(SETTINGS_NAME));
         let Some(page) = self.perf.page.as_mut() else { return back };

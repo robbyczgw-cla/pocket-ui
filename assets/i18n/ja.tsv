@@ -188,7 +188,7 @@ Could not save: is this device full?	保存できませんでした。この端�
 # pocket-ui's own names keep their word (docs/i18n-glossary.md); as lines, so a list of them is translated whole.
 Curator	Curator
 Lens	Lens
-Echoes	Echoes
+Similar games	似ているゲーム
 More like this:	似たゲーム：
 Pixel Path	Pixel Path
 Deleted “{s}”	「{s}」を削除しました
@@ -232,16 +232,16 @@ Lens & smart shelves	Lens とスマートシェルフ
 The Curator row on Home: combine filters, and keep a filter as a smart shelf that updates itself.	ホームの Curator 行：条件を組み合わせて絞り込み、自動更新されるスマートシェルフとして保存できます。
 Just Play on Home	ホームにおまかせプレイ
 A row on Home: A starts a game that suits you now, X shows it first, with a line why, and Right on that card brings another.	ホームの 1 行：A で今に合うゲームを起動、X で理由付きプレビューを表示、そのカードで右を押すと別の候補を出します。
-Echoes on the game card	ゲームカードに Echoes を表示
+Similar games on the game card	ゲームカードに似ているゲームを表示
 More like this: games you own that play alike, each with a short reason.	似たゲーム：手持ちの中からプレイ感が近いゲームを短い理由付きで紹介します。
 Up next after a game	プレイ後のおすすめ
 When you quit a game you played for a while, one line on the shelf suggests a game of yours like it. X plays it; any other button puts it away. Nothing starts by itself.	しばらく遊んだゲームを終えると、棚に 1 行だけ似た手持ちゲームを提案します。X で起動、他のボタンで閉じます。自動起動はしません。
 Merge versions in mixed lists	混在リストでバージョンを統合
-A game you own on several systems shows once in Favourites, smart shelves and Echoes, and starts the version you prefer.	複数機種で持っているゲームを、お気に入り・スマートシェルフ・Echoes で 1 件にまとめ、優先バージョンを起動します。
+A game you own on several systems shows once in Favourites, smart shelves and Similar games, and starts the version you prefer.	複数機種で持っているゲームを、お気に入り・スマートシェルフ・似ているゲームで 1 件にまとめ、優先バージョンを起動します。
 Labels	ラベル
 Your own labels for games, such as Couch co-op. Put them on from the game card; pin one to see it on Home.	「ローカル協力」など自由なラベルをゲームに付けられます。ゲームカードから設定し、ピン留めするとホームに表示されます。
-Games not on this device in Echoes	Echoes に未所持ゲームも表示
-Echoes also names a few games you don't have, from the offline game list. Names only.	Echoes でもオフラインのゲーム一覧から、未所持のゲームを少しだけ名前のみ紹介します。
+Games not on this device in Similar games	似ているゲームに未所持ゲームも表示
+Similar games also lists a few games you don't have, from the offline game list. Names only.	似ているゲームでもオフラインのゲーム一覧から、未所持のゲームを少しだけ名前のみ紹介します。
 Everything Curator knows comes with pocket-ui and stays on the Pocket: it works without a network.	Curator の知識はすべて pocket-ui に内蔵され Pocket 内で完結するため、ネットワークなしで動作します。
 Pixel Path in the pause menu	一時停止メニューの Pixel Path
 How a game's picture and sound reach you, stage by stage, graded in colour, in the pause menu of every game. The line beside the picture is under Settings › System › Advanced › Over the game.	ゲームの映像と音声が届く過程を段階ごとに色で評価し、各ゲームの一時停止メニューに表示します。画面横の 1 行表示は「設定 › システム › 詳細設定 › ゲーム中表示」にあります。
@@ -1311,7 +1311,7 @@ Pick each feature with a preview: on, off, or later.	プレビューを見なが
 Combine mood, genre and length filters, then pin any mix as an auto-updating shelf.	気分・ジャンル・プレイ時間のフィルターを組み合わせ、自動更新される棚としてピン留めできます。
 On every game card: similar games you already own, with a short reason why.	各ゲームカードに、所持している似たゲームを短い理由付きで表示します。
 When you quit a game, one line on the shelf suggests a game of yours like it. X plays it; nothing starts by itself.	ゲーム終了後、棚の 1 行に似た所持ゲームを提案します。X で起動でき、勝手に始まることはありません。
-Echoes beyond this device	端末外の Echoes
+Similar games beyond this device	端末外の似ているゲーム
 Multi-system games show once in mixed lists and launch your favourite version.	複数機種にあるゲームを一覧に 1 件だけ表示し、お好みのバージョンで起動します。
 Your own labels for games, such as Couch co-op. Pin one to see it on Home.	「ローカル協力」など独自のラベルを付けられます。ピン留めするとホームに表示されます。
 In the pause menu: how a game's picture and sound reach you, stage by stage, graded in colour.	一時停止メニューで、ゲームの映像と音声が届く過程を段階ごとに色分け評価で表示します。
@@ -1559,6 +1559,8 @@ Switch off after sleeping	スリープ後の電源オフ
 After this long asleep on battery, the Pocket saves the game and switches off. Sleeping uses a few percent of the battery an hour.	バッテリー動作でスリープがこの時間続くと、ゲームを保存して電源を切ります。スリープ中は 1 時間あたり数%のバッテリーを消費します。
 The Pocket stays asleep until you wake it. Sleeping uses a few percent of the battery an hour.	復帰するまでスリープ状態を維持します。スリープ中は 1 時間あたり数%のバッテリーを消費します。
 Switched off after {n} h asleep to save the battery.	バッテリー節約のため、{n} 時間のスリープ後に電源を切りました。
+Switched off after {n} min asleep to save the battery.	バッテリー節約のため、スリープ {n} 分後に電源を切りました。
+Switched off after {n} min with the screen off to save the battery.	バッテリー節約のため、画面オフ {n} 分後に電源を切りました。
 Sleep & power	スリープと電源
 When the screen goes off and the device sleeps, and the power button.	画面オフ・スリープのタイミングと電源ボタンの動作です。
 Time, sleep & power, updates, storage, backup & reset, Tour, manual, about.	時刻、スリープと電源、アップデート、ストレージ、バックアップと初期化、ツアー、マニュアル、情報。
@@ -1675,6 +1677,11 @@ Sends only your device model and pocket-ui version once a day. No ID, no game da
 Send anonymous chip class, memory and version	チップ種別・メモリ容量とバージョンを匿名で送信
 Chip, memory & version	チップ・メモリとバージョン
 Sends only your chip class, memory size and pocket-ui version once a day. No ID, no game data.	チップ種別、メモリ容量、pocket-ui のバージョンのみを 1 日 1 回送信します。ID やゲームデータは送信しません。
+Update channel	更新チャンネル
+Channel	チャンネル
+Stable	安定版
+Beta	ベータ
+Stable gets finished releases only. Beta adds signed test builds and upgrades to Stable.	安定版は正式リリースのみを受け取ります。ベータは署名済みのテスト版も対象にし、正式版公開時に安定版へ更新します。
 The battery is at {n}%. Plug in the charger first, so it cannot run out during the update.	バッテリー残量が {n}% です。アップデート中に電池切れにならないよう、先に充電器を接続してください。
 Install pocket-ui {s}	pocket-ui {s} をインストール
 pocket-ui {s} is ready. Your games and settings stay.	pocket-ui {s} の準備ができました。ゲームと設定はそのまま残ります。
@@ -4032,8 +4039,8 @@ Left out: addresses, passwords, tokens, folder names. Games show as a short code
 Share the report	レポートを共有
 Copy the report	レポートをコピー
 Report not saved	レポートを保存できませんでした
-In the reports folder of the games share (roms/reports on the SD card).	ゲーム共有フォルダ内の reports（SD カード上の roms/reports）に保存されました。
-On the games card in the second slot, in its reports folder: put that card in a computer to copy it. A copy stays in roms/reports.	2 番スロットのゲーム用 SD カード内 reports フォルダに保存されました。PC に挿してコピーできます。roms/reports にも控えが残ります。
+In the pocket-ui/reports folder of the games share (roms/pocket-ui/reports on the SD card).	ゲーム共有フォルダ内の pocket-ui/reports（SD カード上の roms/pocket-ui/reports）に保存されました。
+On the games card in the second slot, in its pocket-ui/reports folder: put that card in a computer to copy it. A copy stays in roms/pocket-ui/reports.	2 番スロットのゲーム用 SD カード内 pocket-ui/reports フォルダに保存されました。PC に挿してコピーできます。roms/pocket-ui/reports にも控えが残ります。
 In the reports folder on the ROCKNIX drive. Power off and plug the system card into your computer.	ROCKNIX ドライブの reports フォルダに保存されました。電源を切ってシステムカードを PC に挿してください。
 Attach this file to a GitHub issue or mail it to robby@robbyczesany.com.	このファイルを GitHub の Issue に添付するか、robby@robbyczesany.com までメールでお送りください。
 Left out: Wi-Fi names and passwords, network addresses, Tailscale, RetroAchievements and sync details, passwords and tokens. Game names are replaced by a short code, so name the game in your report if it matters.	除外項目：Wi-Fi の名前とパスワード、ネットワークアドレス、Tailscale・RetroAchievements・同期の詳細、パスワード、トークン。ゲーム名は短いコードに置き換わるため、必要なら報告時にご記載ください。
@@ -4294,6 +4301,20 @@ Deep indigo with lilac, like a little cube of a console.	小さな立方体の�
 Grey handheld plastic with its dark green.	グレーの携帯機ボディと深緑の組み合わせ。
 Bright green on black.	黒地に鮮やかな緑。
 Grey plastic with a deep blue.	グレーのボディと深い青。
+Berry	ベリー
+Lagoon	ラグーン
+Honey	ハニー
+Dusty pink and cream, like a rosewood shelf.	くすんだピンクとクリーム、ローズウッドの棚のように。
+Deep berry red on warm blush paper.	温かな淡いピンクの紙に、深いベリーレッド。
+Sea turquoise over cool mint paper.	涼しげなミントの紙に、海のターコイズ。
+Golden honey on warm, buttery paper.	温かなバター色の紙に、黄金色のハニー。
+Clock	時計
+How the time at the top reads: 24-hour (13:28) or 12-hour (1:28 PM).	上部の時刻の表示：24時間（13:28）または12時間（1:28 PM）。
+24-hour	24時間
+12-hour	12時間
+Shelf props	棚の小物
+Your own little figures on the shelves: put PNG pictures with a clear background in pocket-ui/shelf-props.	自分だけの小さなフィギュアを棚に：背景が透明なPNG画像を pocket-ui/shelf-props に入れてください。
+No props found yet. Put PNG pictures in pocket-ui/shelf-props inside your games folder, then switch this off and on.	小物はまだ見つかりません。ゲームフォルダー内の pocket-ui/shelf-props にPNG画像を入れて、これをオフにしてからオンにしてください。
 Your screenshot	あなたのスクリーンショット
 From your save	自分のセーブから
 Font	フォント
@@ -5219,7 +5240,7 @@ Curator tab	Curator タブ
 Put it on a game from its card: X, then Stickers.	ゲームカードから貼れます：X を押してから「ステッカー」を選択します。
 Toggle each tactile detail: real cases, stickers, printed discs and more.	リアルなケース、ステッカー、レーベル印刷ディスクなどの細かな演出を個別に切り替えられます。
 Barlow or Pixel type, or Retro: pixel letters, frames and icons everywhere.	Barlow またはドット文字、または Retro（全体をドット文字・枠・アイコンに統一）。
-Lens, smart shelves, Echoes, versions and play history.	Lens、スマートシェルフ、Echoes、バージョン、プレイ履歴。
+Lens, smart shelves, similar games, versions and play history.	Lens、スマートシェルフ、似ているゲーム、バージョン、プレイ履歴。
 Back to NextUI	NextUI に戻る
 New versions of pocket-ui.	pocket-ui の新しいバージョン。
 Stickers	ステッカー
@@ -5380,7 +5401,7 @@ Drop your games in this device's ROMs folder, one per system: ROMs/gba, ROMs/sne
 Re-run setup for language, games and look. Your games and saves stay safe.	言語、ゲーム、外観の初期設定をやり直します。ゲームとセーブはそのまま残ります。
 Version, games, free space and battery.	バージョン、ゲーム数、空き容量、バッテリー。
 Where each system's games and BIOS files go.	各機種のゲームと BIOS ファイルの配置先。
-Box art and starter pack.	カバーとスターターパック。
+Box art, cheats and starter pack.	カバー、チート、スターターパック。
 Fills the space around the picture. Console draws the console's own frame.	映像の周囲の余白を埋めます。「本体」は各機種の専用フレームを表示します。
 CRT TV puts an old tube TV around it.	「ブラウン管 TV」はレトロなテレビ枠を表示します。
 None leaves just the picture.	「なし」は映像のみ表示します。
@@ -6566,6 +6587,10 @@ This pairing can't download BIOS files. Pair again by QR code to allow it.	こ�
 Not enough free space for the BIOS files: {s} more needed.	BIOS ファイル用の空き容量が不足しています：あと {s} 必要です。
 Saves of RomM games sync with every Pocket paired with it.	RomM のゲームのセーブは、ペアリングしたすべての Pocket と同期されます。
 Off: your saves stay on this Pocket.	オフ：セーブはこの Pocket の中だけに残ります。
+Sync Continue states	続きからを同期
+Works only while Sync saves is on.	「セーブを同期」がオンのときだけ使えます。
+Off: only in-game saves sync.	オフ：セーブだけを同期します。
+In-game saves still sync when this is off.	オフでもセーブは同期します。
 Saves sync with RomM after you play. Switch it off above anytime.	プレイ後にセーブが RomM と同期されます。上の項目でいつでもオフにできます。
 1 save will go to RomM with the next sync.	次回の同期で 1 件のセーブを RomM に送ります。
 {n} saves will go to RomM with the next sync.	次回の同期で {n} 件のセーブを RomM に送ります。
@@ -7317,3 +7342,51 @@ Settings › Look › Cozy extras › Companion	設定 › 外観 › ゆった�
 Settings › Look › Cozy extras › Desk charge mode	設定 › 外観 › ゆったり演出 › デスク充電モード
 Settings › Help & tools › Organize multi-disc games	設定 › ヘルプとツール › 複数ディスクのゲームを整理
 Settings › Screen & sound › Lower screen	設定 › 画面とサウンド › 下画面
+Skip tips	ヒントを終了
+See game details	ゲーム情報を見る
+Set status and stars	状態と星を設定
+Options and emulator	設定とエミュレーター
+All set!	準備完了！
+Nintendo 64 games play in Gopher64, which isn't installed. Get it from github.com/gopher64/gopher64 (Releases), then start the game again.	NINTENDO 64 のゲームは Gopher64 で動きますが、インストールされていません。github.com/gopher64/gopher64（Releases）から入手し、ゲームをもう一度起動してください。
+Download on phone	スマホにダウンロード
+Your phone and the Pocket need to be on the same Wi-Fi. The report stays saved on the SD card.	スマホと Pocket を同じ Wi-Fi に接続してください。レポートは SD カードに保存されたままです。
+Scan the code with your phone's camera to download the report.	スマホのカメラでコードを読み取ると、レポートをダウンロードできます。
+Use only on a trusted Wi-Fi network.	信頼できる Wi-Fi でのみ使ってください。
+Sending the report…	レポートを送信中…
+Downloaded!	ダウンロードしました！
+Attach the file from your phone's downloads to a GitHub issue.	スマホのダウンロードからファイルを GitHub の Issue に添付してください。
+Expired	期限切れ
+The code is no longer valid. Y makes a new one.	このコードはもう使えません。Y で新しいコードを作ります。
+Closed: too many wrong requests	閉じました: 不正なリクエストが多すぎます
+The download could not start	ダウンロードを開始できませんでした
+Closes in 1 second	あと 1 秒で閉じます
+Closes in {n} seconds	あと {n} 秒で閉じます
+Or type this address:	またはこのアドレスを入力:
+New code	新しいコード
+This only works on a home Wi-Fi network.	自宅の Wi-Fi でのみ使えます。
+Couldn't get RomM's Continue · playing this Pocket's save	RomM の続きからを取得できません · この Pocket のセーブでプレイします
+Couldn't load RomM's Continue · playing this Pocket's save	RomM の続きからを読み込めません · この Pocket のセーブでプレイします
+Couldn't reach RomM · Continue of {s} goes up next time	RomM に接続できません · {s} の続きからは次回送ります
+Couldn't sync Continue. Your save here stays as it is.	続きからを同期できませんでした。この端末のセーブはそのまま残ります。
+Couldn't send Continue to RomM.	続きからを RomM に送信できませんでした。
+RomM has a state for another core.	RomM に別のコア用のステートがあります。
+RomM has states Continue can't load.	RomM に続きからでは読み込めないステートがあります。
+RomM's Continue is for another save.	RomM の続きからは別のセーブ用です。
+Continue here is from another core.	この端末の続きからは別のコアのものです。
+Continue here is still in use.	この端末の続きからはまだ使用中です。
+RomM's Continue is too big to sync.	RomM の続きからは大きすぎて同期できません。
+Continue waits for its save to sync.	続きからはセーブの同期を待っています。
+RomM has a newer save from another emulator.	RomM に別のエミュレータの新しいセーブがあります。
+RomM has saves outside the default slot.	RomM にデフォルトスロット以外のセーブがあります。
+Save sent to RomM, but Continue couldn't sync.	セーブを RomM に送信しましたが、続きからを同期できませんでした。
+Save from RomM, but Continue couldn't sync.	RomM からセーブを取得しましたが、続きからを同期できませんでした。
+Continue couldn't sync	続きからを同期できませんでした
+Continue couldn't sync.	続きからを同期できませんでした。
+Save from RomM. State on RomM is for another core.	RomM からセーブを取得しました。RomM のステートは別のコア用です。
+Save from RomM, but Continue was skipped.	RomM からセーブを取得しましたが、続きからはスキップされました。
+Kept your save, but Continue couldn't sync.	この端末のセーブを残しましたが、続きからを同期できませんでした。
+Took RomM's save, but Continue couldn't sync.	RomM のセーブを採用しましたが、続きからを同期できませんでした。
+Map	マップ
+Console desk	本体の机
+While playing	プレイ中の表示
+The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	ゲーム中の下画面：暗いまま、本体の机、または説明書とメモ。タップで切り替え。

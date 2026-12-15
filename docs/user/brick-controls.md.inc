@@ -78,7 +78,7 @@ In the list:
 | SELECT | The order of the games: Name, Last played first, Most played first, Best rated first, Oldest first, Shortest first ([Lens](curator.md#lens)). |
 | B | Back. The Lens keeps its picks and order until pocket-ui restarts. |
 
-On a game's card, Down moves onto the Curator rows (Echoes, Versions, Stickers) and A opens them. On the Echoes page
+On a game's card, Down moves onto the Curator rows (Similar games, Versions, Stickers) and A opens them. On the Similar games page
 A plays and X opens the card; on the Versions page A plays and Y makes a version the preferred one. The card's
 other buttons are in [Your library](library.md#opening-a-card); Y there also sets your [rating](library.md#my-rating) (Left /
 Right on the My rating row). On a card opened by X on [Just Play](curator.md#just-play), D-pad Right picks another game.

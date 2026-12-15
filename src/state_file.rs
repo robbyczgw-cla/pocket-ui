@@ -63,6 +63,17 @@ fn encode(raw: &[u8]) -> io::Result<Vec<u8>> {
     Ok(file)
 }
 
+/// A core's moment as the Continue file holds it (the compressed form [`write`] puts under the Auto name), for a moment
+/// that comes from elsewhere as a core wrote it (RomM's Continue, `romm_states`) and is staged before one rename.
+pub fn pack(raw: &[u8]) -> io::Result<Vec<u8>> {
+    encode(raw)
+}
+
+/// The moment inside a Continue file's bytes (the compressed form), checked as [`read`] checks it.
+pub fn unpack_packed(file: &[u8]) -> io::Result<Vec<u8>> {
+    decode(file)
+}
+
 fn decode(file: &[u8]) -> io::Result<Vec<u8>> {
     if file.len() < HEADER || &file[..8] != MAGIC {
         return Err(bad("compressed save state header is damaged or unsupported"));

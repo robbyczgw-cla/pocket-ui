@@ -165,11 +165,13 @@ impl FontStyle {
                 // digits and capitals: they tell apart without the LCD set (`Alt::lcd`). Its letters stand one font
                 // pixel apart instead of two (`Alt::tight`) and a little lower than Barlow's capitals: every letter
                 // as wide as an "M" ran 35 % wider than Pixelify, and pages laid out for Barlow and Pixelify cut lines
-                // at 1024x768 in Large text (the text-size test's Retro runs, 09.11.2026).
+                // at 1024x768 in Large text (the text-size test's Retro runs, 09.11.2026). Its outlines lie on that
+                // grid, so its font pixels are sized in the screen's pixels (`Alt::screen_grid`).
                 let mut f = Fitted::new(Some(DEPARTURE), Some(DEPARTURE));
                 for alt in [f.title.as_mut(), f.body.as_mut()].into_iter().flatten() {
                     alt.grid = DEPARTURE_PIXEL;
                     alt.tight = true;
+                    alt.screen_grid = true;
                 }
                 if let Some(title) = f.title.as_mut() {
                     title.scale *= DEPARTURE_TITLE;
@@ -236,11 +238,15 @@ pub(crate) struct Alt {
     /// Retro paints this pixel face's digits and its look-alike capitals from the LCD set (`retro::LCD`,
     /// `retro::lcd_letter`): Pixelify's, whose own read as other letters; Departure Mono's are its own.
     pub lcd: bool,
-    /// Departure Mono's way (`text::raster`): its letters one font pixel closer than the font sets them where their ink
-    /// leaves the room (two pixels between letters become one; "%", "&", "→", which fill their cell, keep theirs), and
-    /// every font pixel a whole number of the *screen's* pixels, a step smaller when in between (`scaled_layout::step`:
-    /// a 640x480 panel shows half the canvas).
+    /// Departure Mono's spacing (`text::raster`): its letters one font pixel closer than the font sets them where their
+    /// ink leaves the room (two pixels between letters become one; "%", "&", "→", which fill their cell, keep theirs).
+    /// Spacing only: how large a font pixel is painted is `screen_grid`'s.
     pub tight: bool,
+    /// Departure Mono's font pixel sizes (`text::on_screen_grid`): a whole number of the *screen's* pixels, a step
+    /// smaller when in between (`scaled_layout::step`: a 640x480 panel shows half the canvas), with one half step on
+    /// such a 2:1 panel, one and a half screen pixels between one and two: one screen pixel left its eight-pixel
+    /// capitals too small to read there, two made Normal as large as Large. Its glyphs start on the screen's grid.
+    pub screen_grid: bool,
 }
 
 /// A style's faces: `None` keeps Barlow's own for that face.
@@ -262,14 +268,14 @@ impl Fitted {
                     _ => 1.0,
                 };
                 return Fitted {
-                    title: Some(Alt { font: Arc::clone(&font), scale: scale_for(BARLOW_TITLE), grid: 0.0, lcd: false, tight: false }),
-                    body: Some(Alt { font, scale: scale_for(BARLOW_BODY), grid: 0.0, lcd: false, tight: false }),
+                    title: Some(Alt { font: Arc::clone(&font), scale: scale_for(BARLOW_TITLE), grid: 0.0, lcd: false, tight: false, screen_grid: false }),
+                    body: Some(Alt { font, scale: scale_for(BARLOW_BODY), grid: 0.0, lcd: false, tight: false, screen_grid: false }),
                 };
             }
         }
         let face = |bytes: &'static [u8], barlow: &[u8]| {
             let font = Font::from_bytes(bytes, FontSettings::default()).expect("embedded font");
-            Alt { font: Arc::new(font), scale: fit_scale(bytes, barlow), grid: 0.0, lcd: false, tight: false }
+            Alt { font: Arc::new(font), scale: fit_scale(bytes, barlow), grid: 0.0, lcd: false, tight: false, screen_grid: false }
         };
         Fitted { title: title.map(|b| face(b, BARLOW_TITLE)), body: body.map(|b| face(b, BARLOW_BODY)) }
     }

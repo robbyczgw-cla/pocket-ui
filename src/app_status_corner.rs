@@ -10,7 +10,8 @@
 //! - Wi-Fi and the battery come from the corner's thread (`status_corner::start`), which reads them every 3 s only
 //!   while the corner is on screen and wakes the UI (`UserEvent::StatusCorner`) when they change: no file is read
 //!   on this thread.
-//! - `--snapshot`: `POCKETUI_SNAPSHOT_WIFI=1` paints the corner as if Wi-Fi were connected, `0` as if not.
+//! - `--snapshot`: `POCKETUI_SNAPSHOT_WIFI=1` paints the corner as if Wi-Fi were connected, `0` as if not;
+//!   `POCKETUI_SNAPSHOT_BATTERY=<percent>[c]` with that battery (`c`: charging).
 
 use std::time::Instant;
 
@@ -109,5 +110,12 @@ pub(crate) fn snapshot_knobs() {
         Ok("1") => status_corner::force_wifi(true),
         Ok("0") => status_corner::force_wifi(false),
         _ => {}
+    }
+    // POCKETUI_SNAPSHOT_BATTERY=<percent>[c]: the corner's battery at that level, charging with `c` ("100c" is the widest).
+    if let Ok(v) = std::env::var("POCKETUI_SNAPSHOT_BATTERY") {
+        let charging = v.ends_with('c');
+        if let Ok(percent) = v.trim_end_matches('c').parse::<u8>() {
+            status_corner::force_battery(status_corner::Battery { percent: percent.min(100), charging });
+        }
     }
 }

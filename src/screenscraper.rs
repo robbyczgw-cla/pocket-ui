@@ -563,6 +563,9 @@ pub enum Face {
     Support,
     /// The cartridge's or disc's label as a texture (`support-texture`).
     SupportTexture,
+    /// The game's map (`maps`): not one of the box's faces and never fetched by a run over the library (not in
+    /// [`Face::ALL`]); only for the lower screen while playing (`lower_reading`, `manual::fetch_map`).
+    Map,
 }
 
 impl Face {
@@ -579,6 +582,7 @@ impl Face {
             Face::BoxTexture => "box-texture",
             Face::Support => "support-2D",
             Face::SupportTexture => "support-texture",
+            Face::Map => "maps",
         }
     }
 
@@ -593,6 +597,7 @@ impl Face {
             Face::BoxTexture => "boxtextures",
             Face::Support => "supports",
             Face::SupportTexture => "supporttextures",
+            Face::Map => "maps",
         }
     }
 
@@ -607,7 +612,7 @@ impl Face {
         match self {
             Face::Support => 512,
             Face::Snap | Face::Title => 640,
-            Face::BoxTexture | Face::SupportTexture => 2048,
+            Face::BoxTexture | Face::SupportTexture | Face::Map => 2048,
             _ => 1024,
         }
     }

@@ -398,8 +398,6 @@ struct App {
     inject_release: Vec<(u16, Instant)>,
     /// Frames to run before loading the auto-resume state (3D cores need their GL context first).
     resume_in: Option<u32>,
-    /// RetroArch's options for a 3D core, beneath ours (see `retroarch_beneath`); empty otherwise.
-    ra_options: Vec<(String, String)>,
     /// RetroAchievements for this game, when an account is signed in (`pocket_ui::achievements`).
     cheevos: Option<pocket_ui::achievements::session::Session>,
     /// RetroAchievements' Hardcore for this game (`pocket_ui::achievements::hardcore`): chosen, and the session runs. Its
@@ -1364,7 +1362,7 @@ impl App {
         let (categories, options) = self.core.options_snapshot();
         self.video.core_colour = pocket_ui::pixel_path::corrects_colour(&options);
         let targets = controls::targets_for(&self.video_src.0, &self.core.described_inputs());
-        let retroarch_underlay = core_options::retroarch_underlay(&options, &self.ra_options);
+        let retroarch_underlay = self.core.options_retroarch_underlay(&options);
         let file = CoreOptionsFile {
             core: self.core.name.clone(),
             rom: self.video_src.1.to_string_lossy().into_owned(),
@@ -2452,9 +2450,8 @@ impl App {
         let (_, ws) = pocket_ui::dc_widescreen::for_start(&self.video_src.0, &core, settings.values.get(pocket_ui::dc_widescreen::KEY).map(String::as_str));
         saved.retain(|(k, _)| !ws.iter().any(|(w, _)| w == k));
         saved.splice(0..0, ws.into_iter().map(|(k, v)| (k.to_string(), v)));
-        let above: Vec<(&str, &str)> = saved.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let ra = core_options::retroarch_beneath(&self.ra_options, &above);
-        saved.extend(ra);
+        // OptionSet keeps underlay (Layer 1), curation (Layer 2) and recommended tier/game profiles (Layers 3-4)
+        // beneath `saved`, so Restore defaults cleanly returns to recommended values without re-layering RetroArch on top.
         self.core.reload_options(&saved);
         self.ex.apply_settings(pocket_ui::extras::Settings::from_values(&settings.effective()));
         if self.write_snapshot() {
@@ -3375,11 +3372,25 @@ fn main() {
     }
     let settings = GameSettings::load(&data_dir(), &system, &rom);
     let saved = core_options::saved_from(&settings.values);
-    // The user's saved options first (the first match wins), then the ones this system needs.
-    let mut options: Vec<(&str, &str)> = saved.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    options.extend_from_slice(host.map_or(&[][..], |h| h.options));
     let core_so = Path::new(&args[1]);
-    // 3D cores: RetroArch's options beneath all of these (see `retroarch_beneath`).
+    let core_id = core_options::core_id(core_so);
+    // Layer 5 & 6: user's saved `opt.*` choices and explicit pocket-ui comfort rows.
+    let mut options: Vec<(&str, &str)> = saved.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    // Layers 3 & 4: system-required options, device-tier defaults, and matched per-game compatibility profile.
+    let mut recommended: Vec<(String, String)> = host
+        .map_or(&[][..], |h| h.options)
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    let tier = pocket_ui::device_tier::here();
+    let caps = pocket_ui::game_profiles::Capabilities::here();
+    let rom_id = pocket_ui::game_profiles::RomIdentity::from_path(&system, &rom, Some(&data_dir()));
+    let resolved_profile = pocket_ui::game_profiles::resolve(&system, &core_id, &rom_id, tier, caps);
+    if let Some(line) = resolved_profile.log_line(&core_id, &rom_id) {
+        println!("{line}");
+    }
+    recommended.extend(resolved_profile.tier_owned_pairs());
+    let game_profile = resolved_profile.game_owned_pairs();
     // Mesa's threaded context (a driver thread per GL context) costs 3D cores more than it saves here:
     // Flycast, Sonic Adventure 2 89 % → 69 % CPU, PPSSPP 20-26 % → 18 %, Mupen level, frames as
     // steady (docs/HOST.md). Set before any GL context exists; no other thread runs yet.
@@ -3388,45 +3399,46 @@ fn main() {
     }
     // Dreamcast: one memory card per game, the same file the standalone Flycast uses (`vfs`).
     let dc_cards = bios_dir.join("dc");
-    if core_options::core_id(core_so) == "flycast" && dc_cards.is_dir() {
+    if core_id == "flycast" && dc_cards.is_dir() {
         pocket_ui::vfs::share_flycast_vmus(&dc_cards);
     }
+    // Layer 1 (3D cores only): RetroArch's options sit strictly beneath curation and game profiles.
     let ra_options: Vec<(String, String)> = if hw_render::is_3d_core(core_so) {
-        core_options::filter_retroarch(&core_options::core_id(core_so), hw_render::retroarch_options(core_so))
+        core_options::filter_retroarch(&core_id, hw_render::retroarch_options(core_so))
     } else {
         Vec::new()
     };
-    // Options → Picture → Resolution (N64, PSP, Dreamcast on a handheld measured for it, `render_scale`): the player's choice
-    // over every other source of the core's option, the handheld's default only where nothing else chose it. Above RetroArch's.
+    // Options → Picture → Resolution (N64, PSP, Dreamcast on a handheld measured for it, `render_scale`): an explicit
+    // choice wins over every other source; the handheld's default goes into `recommended` (above RetroArch, below saved `opt.*`).
     let scale = pocket_ui::render_scale::for_start(
         pocket_ui::render_scale::here(&system),
-        &core_options::core_id(core_so),
+        &core_id,
         settings.values.get(pocket_ui::render_scale::KEY).map(String::as_str),
     );
     if let Some(s) = &scale {
-        s.place(&mut options);
+        if s.first {
+            s.place(&mut options);
+        } else {
+            s.place_recommended(&mut recommended);
+        }
         println!("resolution: {} = {}{}", s.key, s.value, if s.first { " (chosen)" } else { " (this handheld's default)" });
     }
     // Options → Picture → Mode 7 (Super Nintendo, `mode7_hd`): the mode's options of bsnes-hd or bsnes, over any other source.
     let mode7_offer = pocket_ui::mode7_hd::is_snes(&system).then(pocket_ui::mode7_hd::here).flatten();
     let mode7 = mode7_offer.map(|o| {
         let mode = pocket_ui::mode7_hd::mode(Some(o), settings.values.get(pocket_ui::mode7_hd::KEY).map(String::as_str));
-        (mode, pocket_ui::mode7_hd::core_options(&core_options::core_id(core_so), mode, o.scale))
+        (mode, pocket_ui::mode7_hd::core_options(&core_id, mode, o.scale))
     });
     if let Some((mode, start)) = &mode7 {
         pocket_ui::mode7_hd::place(start, &mut options);
         println!("mode 7: {mode} ({} core options)", start.len());
     }
     // Options → Picture → Widescreen (Dreamcast, `dc_widescreen`): Flycast's patches or hack, over any other source.
-    let (dc_ws_mode, dc_ws) = pocket_ui::dc_widescreen::for_start(&system, &core_options::core_id(core_so), settings.values.get(pocket_ui::dc_widescreen::KEY).map(String::as_str));
+    let (dc_ws_mode, dc_ws) = pocket_ui::dc_widescreen::for_start(&system, &core_id, settings.values.get(pocket_ui::dc_widescreen::KEY).map(String::as_str));
     if !dc_ws.is_empty() {
         pocket_ui::dc_widescreen::place(&dc_ws, &mut options);
         println!("widescreen: {dc_ws_mode}");
     }
-    let ra = core_options::retroarch_beneath(&ra_options, &options);
-    options.extend(ra.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-    // Fill missing keys only, below saved game/console and imported RetroArch choices.
-    core_options::add_game_defaults(&mut options, &core_options::core_id(core_so), &rom);
     // Settings → Playing → Console boot screen: a start that loads no moment runs the console's own boot screen when the player's
     // BIOS file is there (the core's load-time options, so decided here); the file's name for a note when it isn't.
     let auto = pocket_ui::slots::auto_path(&states);
@@ -3436,7 +3448,7 @@ fn main() {
         auto: &auto,
         skip_resume: std::env::var_os(pocket_ui::frozen::SKIP_RESUME_ENV).is_some(),
         handed_over: std::env::var_os(pocket_ui::showcase::STATE_ENV).is_some(),
-        core: &core_options::core_id(core_so),
+        core: &core_id,
         system: &system,
         rom: &rom,
         bios_dir: &bios_dir,
@@ -3449,6 +3461,12 @@ fn main() {
         }
         pocket_ui::boot_screen::Boot::Missing(file) => Some(file),
         pocket_ui::boot_screen::Boot::NotHere => None,
+    };
+    let option_layers = core_options::OptionLayers {
+        underlay: ra_options,
+        recommended,
+        game_profile,
+        saved: options.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
     };
     // ScummVM's ROCKNIX list names the game folder rather than being a game (`hostsys::content_path`).
     let content = hostsys::content_path(&system, &rom);
@@ -3471,7 +3489,7 @@ fn main() {
         #[cfg(feature = "brick")]
         let load_log = watch_load();
         if pocket_ui::startup::n64_start_pending() { pocket_ui::startup::mark("loading core and game"); }
-        let loaded = Core::load_with_patches(core_so, &content, &system_dir, &save_dir, &options, &active_patches);
+        let loaded = Core::load_with_layers(core_so, &content, &system_dir, &save_dir, &option_layers, &active_patches);
         #[cfg(feature = "brick")]
         load_log.done();
         loaded
@@ -3585,6 +3603,8 @@ fn main() {
     // The sound device is opened while the window and GL come up (`resumed` takes it): connecting to PipeWire took
     // 13-18 ms in the virtual device.
     pocket_ui::audio::set_mono(pocket_ui::settings::mono_audio(&data));
+    // The pause menu's and quick settings' pill writes the time as Settings → Screen & sound → Clock says.
+    pocket_ui::status_corner::set_clock_format(pocket_ui::settings::clock_format(&data));
     let audio_opening = {
         let (rate, heavy) = (core.av.timing.sample_rate, hw_render::is_3d_core(core_so) || core.name == "DSperate");
         std::thread::spawn(move || Audio::open(rate, heavy))
@@ -3656,7 +3676,6 @@ fn main() {
         rotate_override: arg("--rotate").and_then(|r| r.parse().ok()),
         inject_release: Vec::new(),
         resume_in: None,
-        ra_options,
         cheevos: None,
         hardcore: false,
         pause_wait: false,

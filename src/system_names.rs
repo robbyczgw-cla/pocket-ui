@@ -4,87 +4,13 @@
 //! System, PlayStation 3", and a ROCKNIX name like "Sega Dreamcast (experimental)" was squeezed onto a spine in small
 //! letters. The long name and its "(experimental)" stay where there is room: the system's own page and the game card.
 
-/// The short name of the system with id `id` (a folder name of ES-DE and ROCKNIX), if the table has one.
+/// The short name of the system with id `id` (a folder name of ES-DE and ROCKNIX), if assets/data/systems.toml has one.
 pub fn short(id: &str) -> Option<&'static str> {
     // A console sold under regional names: the name chosen under Look (`region_pairs`, "Mega Drive" or "Genesis").
     if let Some(n) = crate::region_pairs::current(id) {
         return Some(n.short);
     }
-    Some(match id {
-        "nes" | "famicom" => "NES",
-        "fds" => "FDS",
-        "snes" | "sfc" | "satellaview" | "sufami" => "SNES",
-        "n64" | "n64dd" => "N64",
-        "gamecube" | "gc" => "GameCube",
-        "wii" => "Wii",
-        "wiiu" => "Wii U",
-        "gb" => "GB",
-        "gbc" => "GBC",
-        "gba" => "GBA",
-        "nds" | "ds" => "DS",
-        "3ds" | "n3ds" => "3DS",
-        "virtualboy" => "Virtual Boy",
-        "pokemini" => "Pokémon Mini",
-        "psx" | "ps1" | "playstation" => "PS1",
-        "ps2" => "PS2",
-        "ps3" => "PS3",
-        "psp" => "PSP",
-        "psvita" | "vita" => "Vita",
-        "megadrive" | "genesis" | "megadrivejp" => "Mega Drive",
-        "mastersystem" | "sms" => "Master System",
-        "gamegear" | "gg" => "Game Gear",
-        "sg-1000" | "sg1000" => "SG-1000",
-        "segacd" | "megacd" | "megacdjp" => "Sega CD",
-        "sega32x" | "32x" | "sega32xjp" | "sega32xna" => "32X",
-        "saturn" | "saturnjp" => "Saturn",
-        "dreamcast" => "Dreamcast",
-        "naomi" | "naomi2" => "Naomi",
-        "atomiswave" => "Atomiswave",
-        "neogeo" => "Neo Geo",
-        "arcade" | "mame" | "fbneo" | "cps1" | "cps2" | "cps3" => "Arcade",
-        "ngp" => "NGP",
-        "ngpc" => "NGPC",
-        "pcengine" | "tg16" => "PC Engine",
-        "pcenginecd" | "tg-cd" | "tg16cd" => "PC Engine CD",
-        "pcfx" => "PC-FX",
-        "supergrafx" => "SuperGrafx",
-        "wonderswan" => "WonderSwan",
-        "wonderswancolor" => "WSC",
-        "atarilynx" | "lynx" => "Lynx",
-        "atari2600" => "Atari 2600",
-        "atari5200" => "Atari 5200",
-        "atari7800" => "Atari 7800",
-        "atari800" => "Atari 800",
-        "atarijaguar" | "jaguar" => "Jaguar",
-        "atarist" => "Atari ST",
-        "colecovision" => "ColecoVision",
-        "intellivision" => "Intellivision",
-        "vectrex" => "Vectrex",
-        "odyssey2" | "videopac" => "Odyssey 2",
-        "channelf" => "Channel F",
-        "3do" => "3DO",
-        "cdi" => "CD-i",
-        "xbox" => "Xbox",
-        "xbox360" => "Xbox 360",
-        "amiga" | "amiga600" | "amiga1200" => "Amiga",
-        "amigacd32" => "CD32",
-        "c64" => "C64",
-        "zxspectrum" => "ZX Spectrum",
-        "msx" | "msx1" | "msx2" | "msx2+" | "msxturbor" => "MSX",
-        "amstradcpc" => "Amstrad CPC",
-        // NEC PC-98: ROCKNIX's id is `pc-9800`, dArkOS's `pc98`.
-        "pc-9800" | "pc98" => "PC-98",
-        "dos" | "pc" => "DOS",
-        "scummvm" => "ScummVM",
-        "pico8" | "pico-8" => "PICO-8",
-        "j2me" => "J2ME",
-        "tic80" => "TIC-80",
-        "ports" => "Ports",
-        "openbor" => "OpenBOR",
-        "lutro" => "Lutro",
-        "moonlight" | "streaming" => "Moonlight",
-        _ => return None,
-    })
+    crate::systems::short_name(id)
 }
 
 /// A system's own name for a place with room, without what is only for the card: "Sega Dreamcast (experimental)" is
@@ -103,6 +29,16 @@ pub fn own_long(id: &str) -> Option<&'static str> {
         "j2me" => Some("Java phone games (J2ME)"),
         _ => None,
     }
+}
+
+/// The long name of the system with id `id` for a reader (the controls on the lower display, a card): the regional name
+/// chosen under Look, pocket-ui's own long name, else the catalog's ("gb" is "Game Boy"). None for an id none of them
+/// knows, so a caller never shows the bare folder id.
+pub fn long(id: &str) -> Option<&'static str> {
+    if let Some(n) = crate::region_pairs::current(id) {
+        return Some(n.long);
+    }
+    own_long(id).or_else(|| crate::systems::catalog(id).map(|(_, name, _, _)| name))
 }
 
 /// Whether `name` is one of [`own_long`]'s English names, so `i18n::tr_system` translates it even when a caller hands

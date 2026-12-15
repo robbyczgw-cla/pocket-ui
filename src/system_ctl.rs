@@ -223,6 +223,11 @@ pub struct RealHw {
 /// How long a read of NetworkManager's radio switch is trusted.
 const NM_RADIO_KEPT: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// The RTC device the clock set by hand is written to, under `root`: `rtc0`, or the H700's `rtc1` (`rtc::time_device`).
+fn rtc_device(root: &Path) -> PathBuf {
+    crate::rtc::time_device(&root.join("sys/class/rtc"), &root.join("dev"))
+}
+
 fn read(p: &Path) -> Option<String> {
     std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
 }
@@ -677,6 +682,7 @@ impl Hw for RealHw {
     fn set_volume(&self, pct: u8) {
         if run("volume", &[&pct.min(100).to_string()], QUICK) {
             crate::h700_volume::changed();
+            crate::ui_sound::recheck_mute();
         }
     }
 
@@ -897,7 +903,7 @@ impl Hw for RealHw {
             eprintln!("time: couldn't set the clock: {e}");
             return Err("The system didn't take the new time.".into());
         }
-        Ok(match crate::manual_time::write_rtc(&self.root.join("dev/rtc0"), unix) {
+        Ok(match crate::manual_time::write_rtc(&rtc_device(&self.root), unix) {
             Ok(()) => ClockSet::Saved,
             Err(e) => ClockSet::ClockOnly(e),
         })
@@ -906,7 +912,7 @@ impl Hw for RealHw {
     #[cfg(feature = "brick")]
     fn set_clock(&self, unix: i64) -> Result<ClockSet, String> {
         // Only the machine's own root: a test's `with_root` never sets a clock. The Brick's card root is the
-        // machine's own too (pocket-ui is the system there and runs as root); its RTC is the real /dev/rtc0.
+        // machine's own too (pocket-ui is the system there and runs as root); its RTC is the machine's real one.
         let brick = {
             #[cfg(feature = "brick")]
             {
@@ -924,7 +930,7 @@ impl Hw for RealHw {
             eprintln!("time: couldn't set the clock: {e}");
             return Err("The system didn't take the new time.".into());
         }
-        let rtc = if brick { PathBuf::from("/dev/rtc0") } else { self.root.join("dev/rtc0") };
+        let rtc = rtc_device(if brick { Path::new("/") } else { &self.root });
         Ok(match crate::manual_time::write_rtc(&rtc, unix) {
             Ok(()) => ClockSet::Saved,
             Err(e) => ClockSet::ClockOnly(e),
@@ -1464,7 +1470,9 @@ impl Hw for AutoHw {
     fn set_volume(&self, pct: u8) {
         #[cfg(all(target_os = "android", feature = "handheld"))]
         {
-            return crate::android_controls::set_volume(pct);
+            crate::android_controls::set_volume(pct);
+            crate::ui_sound::recheck_mute();
+            return;
         }
         if self.caps.volume {
             self.real.set_volume(pct)

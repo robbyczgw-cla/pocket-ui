@@ -10,10 +10,12 @@
 //! (`from_bundle`). A folder of the same name holding those files counts the same: a Mac unpacks a downloaded zip by
 //! itself.
 //!
-//! Where it is looked for (`places_for`): the parts of the card a computer shows. On a ROCKNIX card the first part
-//! (`/flash`), the GAMES drive of the RG28XX card and a games card in the second slot (`/storage/games-external`, and its
-//! `roms` folder); on the Brick the card's root and the pocket-ui folder; on dArkOS the games part (EASYROMS) and the port's
-//! folder.
+//! Where it is looked for (`places_for`): `<roms>/pocket-ui/updates/` and `<roms>/pocket-ui/` first (plus
+//! `/storage/pocket-ui/updates/` and `/storage/pocket-ui/` on Linux for SSH users), then the legacy locations for
+//! backwards compatibility. On a ROCKNIX card that covers `/storage/roms`, `/storage/games-external` (the RG28XX's GAMES
+//! drive or a games card in the second slot) and `/flash`; on the Brick the card's `Roms/pocket-ui/`, `pocket-ui/` and
+//! card root; on dArkOS the port's own folder (`ports/pocket-ui/updates/` and `ports/pocket-ui/`, visible inside the
+//! chroot on both `/roms` and second-card `/roms2` setups) plus single-card `/roms` (`EASYROMS`) paths.
 //!
 //! The file is deleted after a good install (`remove_used`; of an unpacked folder only the package's own files, and the
 //! folder only when nothing else is in it; `/flash` is mounted read-only, so it is mounted writable for that
@@ -27,6 +29,12 @@ use super::{Cancel, Manifest, Release};
 
 /// The start of the update file's name (and of a folder made by unpacking it), in any case.
 pub const PREFIX: &str = "pocket-ui-update";
+/// The tidy non-ROM subfolder inside a games folder (`roms/pocket-ui/`).
+pub const POCKET_UI_DIR: &str = "pocket-ui";
+/// The offline update subfolder inside `pocket-ui/` (`roms/pocket-ui/updates/`).
+pub const UPDATES_SUBDIR: &str = "updates";
+/// Linux SSH location for non-ROM files on the storage partition.
+const SSH_POCKET_UI_DIR: &str = "/storage/pocket-ui";
 
 pub const INCOMPLETE: &str = "The update file on the card is incomplete or damaged. Copy it onto the card again. Nothing was installed.";
 pub const NOT_SIGNED: &str = "The update file on the card isn't signed by us. Nothing was installed.";
@@ -93,6 +101,219 @@ fn target_of(json: &[u8], manifest: &Manifest) -> Option<Target> {
     else { None }
 }
 
+/// Splits `dir` into an anchor path and trailing managed segments (`pocket-ui`, `updates`, or an unpacked update
+/// folder and its `assets` child) that must each be traversed with `O_DIRECTORY | O_NOFOLLOW`.
+fn split_managed_dir(dir: &Path) -> std::io::Result<(PathBuf, Vec<std::ffi::OsString>)> {
+    use std::path::Component;
+    let comps: Vec<Component<'_>> = dir.components().collect();
+    if comps.is_empty() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let window_start = comps.len().saturating_sub(4);
+    let split = (window_start..comps.len()).find(|&i| {
+        matches!(comps[i], Component::Normal(seg) if {
+            let low = seg.to_string_lossy().to_lowercase();
+            low == POCKET_UI_DIR || low == UPDATES_SUBDIR || low.starts_with(PREFIX)
+        })
+    });
+    let Some(split) = split else {
+        return Ok((dir.to_path_buf(), Vec::new()));
+    };
+    let mut base = PathBuf::new();
+    for c in &comps[..split] {
+        base.push(c.as_os_str());
+    }
+    if base.as_os_str().is_empty() {
+        base.push(".");
+    }
+    let mut tail = Vec::with_capacity(comps.len() - split);
+    for c in &comps[split..] {
+        match c {
+            Component::Normal(seg) => tail.push(seg.to_os_string()),
+            _ => return Err(std::io::ErrorKind::InvalidInput.into()),
+        }
+    }
+    Ok((base, tail))
+}
+
+fn c_name(name: &std::ffi::OsStr) -> std::io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.contains(&b'/') {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    std::ffi::CString::new(bytes).map_err(|_| std::io::ErrorKind::InvalidInput.into())
+}
+
+fn open_dir_at(parent: &std::fs::File, name: &std::ffi::OsStr) -> std::io::Result<std::fs::File> {
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    let cname = c_name(name)?;
+    // SAFETY: parent is an open directory FD; O_DIRECTORY | O_NOFOLLOW refuses symlinks and non-directories.
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            cname.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: fd is a newly opened owned descriptor.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+fn open_managed_dir(dir: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let (base, tail) = split_managed_dir(dir)?;
+    let mut cur = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&base)?;
+    for seg in &tail {
+        cur = open_dir_at(&cur, seg)?;
+    }
+    Ok(cur)
+}
+
+fn open_file_at(parent: &std::fs::File, name: &std::ffi::OsStr) -> std::io::Result<std::fs::File> {
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    let cname = c_name(name)?;
+    // SAFETY: parent is an open directory FD; O_NOFOLLOW refuses symlinks and O_NONBLOCK prevents FIFO stalls.
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            cname.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: fd is a newly opened owned descriptor.
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    if !file.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
+fn lstat_at(parent: &std::fs::File, name: &std::ffi::OsStr) -> std::io::Result<libc::stat> {
+    use std::os::unix::io::AsRawFd;
+    let cname = c_name(name)?;
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: parent is an open directory FD, cname is NUL-terminated, st is valid writable storage.
+    let rc = unsafe { libc::fstatat(parent.as_raw_fd(), cname.as_ptr(), st.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
+    if rc < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: fstatat succeeded and initialized st.
+    Ok(unsafe { st.assume_init() })
+}
+
+fn is_reg(st: &libc::stat) -> bool {
+    (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+}
+
+fn is_dir(st: &libc::stat) -> bool {
+    (st.st_mode & libc::S_IFMT) == libc::S_IFDIR
+}
+
+fn is_lnk(st: &libc::stat) -> bool {
+    (st.st_mode & libc::S_IFMT) == libc::S_IFLNK
+}
+
+fn list_names_in_dir(dir_fd: &std::fs::File) -> std::io::Result<Vec<std::ffi::OsString>> {
+    use std::ffi::{CStr, OsString};
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: dup clones dir_fd so fdopendir/closedir owns its own descriptor without closing dir_fd.
+    let dup_fd = unsafe { libc::fcntl(dir_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if dup_fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: dup_fd is an owned open directory descriptor.
+    let raw_dir = unsafe { libc::fdopendir(dup_fd) };
+    if raw_dir.is_null() {
+        let err = std::io::Error::last_os_error();
+        // SAFETY: fdopendir failed so dup_fd is still owned by us.
+        unsafe { libc::close(dup_fd) };
+        return Err(err);
+    }
+    unsafe { libc::rewinddir(raw_dir) };
+    let mut out = Vec::new();
+    loop {
+        // SAFETY: raw_dir is a valid DIR* stream.
+        let entry = unsafe { libc::readdir(raw_dir) };
+        if entry.is_null() {
+            break;
+        }
+        // SAFETY: d_name is NUL-terminated within the dirent buffer returned by readdir.
+        let bytes = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()).to_bytes().to_vec() };
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        out.push(OsString::from_vec(bytes));
+    }
+    // SAFETY: closes both raw_dir and dup_fd.
+    unsafe { libc::closedir(raw_dir) };
+    Ok(out)
+}
+
+fn sha256_file_at(dir_fd: &std::fs::File, name: &std::ffi::OsStr) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut f = open_file_at(dir_fd, name)?;
+    let mut hash = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn unlink_reg_at(parent: &std::fs::File, name: &std::ffi::OsStr) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    match lstat_at(parent, name) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+        Ok(st) if !is_reg(&st) => return Err(std::io::Error::from_raw_os_error(libc::ELOOP)),
+        Ok(_) => {}
+    }
+    let cname = c_name(name)?;
+    // SAFETY: parent is an open directory FD and cname is a verified non-symlink regular file name.
+    let rc = unsafe { libc::unlinkat(parent.as_raw_fd(), cname.as_ptr(), 0) };
+    if rc < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::NotFound {
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+fn rmdir_at(parent: &std::fs::File, name: &std::ffi::OsStr) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let cname = c_name(name)?;
+    // SAFETY: parent is an open directory FD; AT_REMOVEDIR fails on non-empty dirs and symlinks.
+    let rc = unsafe { libc::unlinkat(parent.as_raw_fd(), cname.as_ptr(), libc::AT_REMOVEDIR) };
+    if rc < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn fsync_fd(dir_fd: &std::fs::File) {
+    use std::os::unix::io::AsRawFd;
+    // SAFETY: dir_fd is an open descriptor.
+    unsafe {
+        let _ = libc::fsync(dir_fd.as_raw_fd());
+    }
+}
+
 /// One file of an update file: in a zip `at` bytes into it, in a folder a file of its own.
 #[derive(Clone, Debug)]
 struct Entry { name: String, path: PathBuf, at: u64, size: u64 }
@@ -103,21 +324,40 @@ pub struct Bundle { entries: Vec<Entry> }
 
 impl Bundle {
     pub fn open(file: &Path) -> Result<Bundle, String> {
+        let (Some(parent), Some(name)) = (file.parent(), file.file_name()) else {
+            return Err(INCOMPLETE.to_string());
+        };
+        let parent_fd = open_managed_dir(parent).map_err(|_| INCOMPLETE.to_string())?;
+        let st = lstat_at(&parent_fd, name).map_err(|_| INCOMPLETE.to_string())?;
         let mut entries = Vec::new();
-        if file.is_dir() {
-            for (dir, prefix) in [(file.to_path_buf(), ""), (file.join("assets"), "assets/")] {
-                let Ok(list) = std::fs::read_dir(&dir) else { continue };
-                for e in list.flatten() {
-                    let Ok(meta) = e.metadata() else { continue };
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    if meta.is_file() && !name.starts_with("._") {
-                        entries.push(Entry { name: format!("{prefix}{name}"), path: e.path(), at: 0, size: meta.len() });
+        if is_dir(&st) {
+            let root_fd = open_dir_at(&parent_fd, name).map_err(|_| INCOMPLETE.to_string())?;
+            let mut scan_folder = |dir_fd: &std::fs::File, base: &Path, prefix: &str| {
+                let Ok(names) = list_names_in_dir(dir_fd) else { return };
+                for raw in names {
+                    let entry_name = raw.to_string_lossy().into_owned();
+                    if entry_name.starts_with("._") { continue; }
+                    let Ok(est) = lstat_at(dir_fd, &raw) else { continue };
+                    if is_reg(&est) {
+                        entries.push(Entry {
+                            name: format!("{prefix}{entry_name}"),
+                            path: base.join(&raw),
+                            at: 0,
+                            size: est.st_size.max(0) as u64,
+                        });
                     }
                 }
+            };
+            scan_folder(&root_fd, file, "");
+            if let Ok(assets_fd) = open_dir_at(&root_fd, std::ffi::OsStr::new("assets")) {
+                scan_folder(&assets_fd, &file.join("assets"), "assets/");
             }
-        } else {
-            let list = crate::archive::stored_entries(file).map_err(|_| INCOMPLETE.to_string())?.ok_or(INCOMPLETE)?;
+        } else if is_reg(&st) {
+            let mut f = open_file_at(&parent_fd, name).map_err(|_| INCOMPLETE.to_string())?;
+            let list = crate::archive::stored_entries_in(&mut f).map_err(|_| INCOMPLETE.to_string())?.ok_or(INCOMPLETE)?;
             entries = list.into_iter().map(|(name, at, size)| Entry { name, path: file.to_path_buf(), at, size }).collect();
+        } else {
+            return Err(INCOMPLETE.to_string());
         }
         Ok(Bundle { entries })
     }
@@ -127,7 +367,11 @@ impl Bundle {
     }
 
     fn reader(e: &Entry) -> std::io::Result<impl Read> {
-        let mut f = std::fs::File::open(&e.path)?;
+        let (Some(parent), Some(name)) = (e.path.parent(), e.path.file_name()) else {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        };
+        let parent_fd = open_managed_dir(parent)?;
+        let mut f = open_file_at(&parent_fd, name)?;
         f.seek(SeekFrom::Start(e.at))?;
         Ok(f.take(e.size))
     }
@@ -260,9 +504,10 @@ pub fn found_message(version: &str) -> String {
 }
 
 fn file_id(file: &Path) -> String {
-    let meta = std::fs::metadata(file).ok();
-    let mtime = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    let size = meta.filter(|m| m.is_file()).map_or(0, |m| m.len());
+    let st = file.parent().and_then(|p| file.file_name().map(|n| (p, n)))
+        .and_then(|(p, n)| open_managed_dir(p).ok().and_then(|fd| lstat_at(&fd, n).ok()));
+    let mtime = st.as_ref().map_or(0, |s| s.st_mtime.max(0) as u64);
+    let size = st.as_ref().filter(|s| is_reg(s)).map_or(0, |s| s.st_size.max(0) as u64);
     format!("{}|{size}|{mtime}", file.display())
 }
 
@@ -332,31 +577,111 @@ fn inspect_for(
     Ok(Found { file: file.to_path_buf(), manifest, id: file_id(file) })
 }
 
-/// The update files and unpacked folders directly in `dir`.
+/// The update files and unpacked folders directly in `dir`, refusing symlinks in managed directories (`pocket-ui`,
+/// `updates`) and on candidate entries themselves.
 fn candidates(dir: &Path) -> Vec<PathBuf> {
-    let Ok(list) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut out: Vec<PathBuf> = list.flatten().filter_map(|e| {
-        let name = e.file_name().to_string_lossy().to_lowercase();
-        let dir = e.metadata().is_ok_and(|m| m.is_dir());
-        // A folder without the signed list is none (any more): what a player kept there after an install (`remove_used`).
-        let list = || ["update.json", "update.json.sig"].iter().any(|f| e.path().join(f).is_file());
-        (name.starts_with(PREFIX) && ((dir && list()) || (!dir && name.ends_with(".zip")))).then(|| e.path())
+    let Ok(dir_fd) = open_managed_dir(dir) else { return Vec::new() };
+    let Ok(names) = list_names_in_dir(&dir_fd) else { return Vec::new() };
+    let mut out: Vec<PathBuf> = names.into_iter().filter_map(|raw| {
+        let name = raw.to_string_lossy().to_lowercase();
+        if !name.starts_with(PREFIX) {
+            return None;
+        }
+        let st = lstat_at(&dir_fd, &raw).ok()?;
+        if is_reg(&st) && name.ends_with(".zip") {
+            return Some(dir.join(&raw));
+        }
+        if is_dir(&st) {
+            // A folder without the signed list is none (any more): what a player kept there after an install (`remove_used`).
+            let sub_fd = open_dir_at(&dir_fd, &raw).ok()?;
+            let has_list = ["update.json", "update.json.sig"].iter().any(|f| {
+                lstat_at(&sub_fd, std::ffi::OsStr::new(f)).is_ok_and(|s| is_reg(&s))
+            });
+            if has_list {
+                return Some(dir.join(&raw));
+            }
+        }
+        None
     }).collect();
     out.sort();
     out
 }
 
+fn push_unique(out: &mut Vec<PathBuf>, dir: PathBuf) {
+    if !dir.as_os_str().is_empty() && !out.contains(&dir) {
+        out.push(dir);
+    }
+}
+
+fn push_pocket_ui_update_dirs(out: &mut Vec<PathBuf>, root: &Path) {
+    let base = root.join(POCKET_UI_DIR);
+    push_unique(out, base.join(UPDATES_SUBDIR));
+    push_unique(out, base);
+}
+
+fn rocknix_places(storage: &Path, flash: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let roms = storage.join("roms");
+    let external = storage.join("games-external");
+    // Primary tidy locations first (visible from Windows/macOS on the games partition or share).
+    push_pocket_ui_update_dirs(&mut out, &roms);
+    push_pocket_ui_update_dirs(&mut out, &external);
+    // Linux SSH option on the storage partition.
+    push_pocket_ui_update_dirs(&mut out, storage);
+    // Legacy locations kept as silent fallback.
+    push_unique(&mut out, flash.to_path_buf());
+    push_unique(&mut out, external);
+    push_unique(&mut out, roms);
+    out
+}
+
 /// Where a computer puts the file, for this kind of card. `card`: the Brick's or the dArkOS port's pocket-ui folder.
+/// Checks `<roms>/pocket-ui/updates/` and `<roms>/pocket-ui/` first (plus `/storage/pocket-ui/{updates,}` on Linux),
+/// then falls back silently to all legacy locations without duplicate entries.
 pub fn places_for(target: Target, card: Option<&Path>) -> Vec<PathBuf> {
     if let Ok(list) = std::env::var("POCKETUI_CARD_PLACES") {
-        return std::env::split_paths(&list).filter(|p| !p.as_os_str().is_empty()).collect();
+        let mut out = Vec::new();
+        for p in std::env::split_paths(&list) {
+            push_unique(&mut out, p);
+        }
+        return out;
     }
+    let ssh = Path::new(SSH_POCKET_UI_DIR);
     match (target, card) {
-        (Target::Rocknix, _) | (_, None) => ["/flash", "/storage/games-external", "/storage/roms"].iter().map(PathBuf::from).collect(),
-        // The card's root (the folder over pocket-ui) and pocket-ui's own folder.
-        (Target::Brick, Some(card)) => [card.parent().map(Path::to_path_buf), Some(card.to_path_buf())].into_iter().flatten().collect(),
-        // /roms (the games part) over ports/pocket-ui, and the port's folder.
-        (Target::Darkos, Some(card)) => [card.parent().and_then(Path::parent).map(Path::to_path_buf), Some(card.to_path_buf())].into_iter().flatten().collect(),
+        (Target::Rocknix, _) | (_, None) => rocknix_places(Path::new("/storage"), Path::new("/flash")),
+        // Primary: <card_root>/Roms/pocket-ui/{updates,} and <card>/updates; SSH bonus; legacy card root and <card>.
+        (Target::Brick, Some(card)) => {
+            let mut out = Vec::new();
+            if let Some(root) = card.parent() {
+                push_pocket_ui_update_dirs(&mut out, &root.join("Roms"));
+            }
+            push_unique(&mut out, card.join(UPDATES_SUBDIR));
+            push_unique(&mut out, ssh.join(UPDATES_SUBDIR));
+            push_unique(&mut out, ssh.to_path_buf());
+            if let Some(root) = card.parent() {
+                push_unique(&mut out, root.to_path_buf());
+            }
+            push_unique(&mut out, card.to_path_buf());
+            out
+        }
+        // Primary: <port>/updates (always visible inside the dArkOS chroot on both /roms and second-card /roms2);
+        // single-card /roms also exposes <roms>/pocket-ui/{updates,}; /storage/pocket-ui/{updates,} maps to
+        // <port>/storage/pocket-ui/{updates,}; legacy fallbacks: <port> and single-card <roms>.
+        (Target::Darkos, Some(card)) => {
+            let mut out = Vec::new();
+            let roms = card.parent().and_then(Path::parent);
+            push_unique(&mut out, card.join(UPDATES_SUBDIR));
+            if let Some(roms) = roms {
+                push_pocket_ui_update_dirs(&mut out, roms);
+            }
+            push_unique(&mut out, ssh.join(UPDATES_SUBDIR));
+            push_unique(&mut out, ssh.to_path_buf());
+            push_unique(&mut out, card.to_path_buf());
+            if let Some(roms) = roms {
+                push_unique(&mut out, roms.to_path_buf());
+            }
+            out
+        }
     }
 }
 
@@ -372,11 +697,14 @@ pub fn places() -> Vec<PathBuf> {
 /// What the card holds for this pocket-ui: the newest update that passes, else the first file that doesn't and why, else
 /// the newest that isn't newer. The same file seen twice (a folder bound into another) counts once.
 pub fn look_in(places: &[PathBuf], current: &str, release_build: bool, key: &[u8; 32], target: Target) -> Look {
-    use std::os::unix::fs::MetadataExt;
-    let mut seen = std::collections::HashSet::new();
+    let mut seen: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
     let (mut offer, mut refused, mut older): (Option<Found>, Option<Look>, Option<String>) = (None, None, None);
     for file in places.iter().flat_map(|p| candidates(p)) {
-        if !std::fs::metadata(&file).is_ok_and(|m| seen.insert((m.dev(), m.ino()))) { continue; }
+        let Some((dev, ino)) = file.parent().and_then(|p| file.file_name().map(|n| (p, n)))
+            .and_then(|(p, n)| open_managed_dir(p).ok().and_then(|fd| lstat_at(&fd, n).ok()))
+            .filter(|s| is_reg(s) || is_dir(s))
+            .map(|s| (s.st_dev as u64, s.st_ino as u64)) else { continue };
+        if !seen.insert((dev, ino)) { continue; }
         match inspect(&file, current, release_build, key, target) {
             Ok(found) => {
                 if offer.as_ref().is_none_or(|o| super::newer(found.version(), o.version())) { offer = Some(found); }
@@ -463,64 +791,122 @@ pub fn remove_after_use(file: &Path) -> bool {
 /// a package of another release too. Symbolic links to folders are never followed: a linked update folder or `assets`
 /// keeps what is behind it.
 fn remove_used(file: &Path, used: &[PathBuf], named: &std::collections::HashSet<String>) -> bool {
-    let linked = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
-    let remove = |f: &Path| -> std::io::Result<()> {
-        if !f.is_dir() { return std::fs::remove_file(f); }
-        if linked(f) { return Ok(()); }
-        let assets = f.join("assets");
-        let assets_linked = linked(&assets);
-        let readme = f.join("README.txt");
-        let ours = std::fs::read(&readme).is_ok_and(|b| b.starts_with(b"pocket-ui update "));
-        let mut members: Vec<PathBuf> = [f.join("update.json"), f.join("update.json.sig")].into_iter().chain(ours.then_some(readme)).collect();
-        members.extend(used.iter().filter(|p| p.parent() == Some(f) || (p.parent() == Some(assets.as_path()) && !assets_linked)).cloned());
+    let remove = |f: &Path| -> std::io::Result<bool> {
+        let (Some(parent), Some(name)) = (f.parent(), f.file_name()) else {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        };
+        let parent_fd = open_managed_dir(parent)?;
+        let st = lstat_at(&parent_fd, name)?;
+        if is_lnk(&st) {
+            return Err(std::io::Error::from_raw_os_error(libc::ELOOP));
+        }
+        if is_reg(&st) {
+            unlink_reg_at(&parent_fd, name)?;
+            fsync_fd(&parent_fd);
+            return Ok(true);
+        }
+        if !is_dir(&st) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let folder_fd = open_dir_at(&parent_fd, name)?;
+        let assets_path = f.join("assets");
+        let assets_fd = open_dir_at(&folder_fd, std::ffi::OsStr::new("assets")).ok();
+        let ours = open_file_at(&folder_fd, std::ffi::OsStr::new("README.txt")).ok().is_some_and(|mut r| {
+            let mut head = [0u8; 17];
+            r.read_exact(&mut head).is_ok() && &head == b"pocket-ui update "
+        });
+        let mut root_members: Vec<std::ffi::OsString> = vec![
+            std::ffi::OsString::from("update.json"),
+            std::ffi::OsString::from("update.json.sig"),
+        ];
+        if ours {
+            root_members.push(std::ffi::OsString::from("README.txt"));
+        }
+        let mut asset_members: Vec<std::ffi::OsString> = Vec::new();
+        for p in used {
+            if let Some(m) = p.file_name() {
+                if p.parent() == Some(f) {
+                    root_members.push(m.to_os_string());
+                } else if p.parent() == Some(assets_path.as_path()) && assets_fd.is_some() {
+                    asset_members.push(m.to_os_string());
+                }
+            }
+        }
         // Unpacked ROCKNIX hakuX tarball on a non-Xbox device (named by manifest.hakux, not installed here):
         // remove it only when its SHA-256 matches what the signed manifest named.
-        if let Ok(list) = std::fs::read_dir(f) {
-            for e in list.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with("pocket-ui-hakux-") && name.ends_with(".tar.gz")
-                    && e.file_type().is_ok_and(|t| t.is_file())
-                    && crate::store::sha256_file(&e.path()).is_ok_and(|h| named.contains(&h.to_lowercase()))
+        if let Ok(names) = list_names_in_dir(&folder_fd) {
+            for raw in names {
+                let s = raw.to_string_lossy();
+                if s.starts_with("pocket-ui-hakux-") && s.ends_with(".tar.gz")
+                    && lstat_at(&folder_fd, &raw).is_ok_and(|m| is_reg(&m))
+                    && sha256_file_at(&folder_fd, &raw).is_ok_and(|h| named.contains(&h.to_lowercase()))
                 {
-                    members.push(e.path());
+                    root_members.push(raw);
                 }
             }
         }
         // A component package this handheld already had (so the install didn't take it): ours when the installed release
         // names it and its content is the SHA-256 its name carries (`<platform>-asset-<sha256>.tar.gz`,
         // scripts/brick-update-pack.py).
-        if let Some(list) = (!assets_linked).then(|| std::fs::read_dir(&assets).ok()).flatten() {
-            for e in list.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let Some((_, sha)) = name.strip_suffix(".tar.gz").and_then(|n| n.rsplit_once("asset-")) else { continue };
-                if sha.len() == 64 && named.contains(&sha.to_lowercase()) && e.file_type().is_ok_and(|t| t.is_file())
-                    && crate::store::sha256_file(&e.path()).is_ok_and(|h| h.eq_ignore_ascii_case(sha)) {
-                    members.push(e.path());
+        if let Some(afd) = assets_fd.as_ref() {
+            if let Ok(names) = list_names_in_dir(afd) {
+                for raw in names {
+                    let s = raw.to_string_lossy();
+                    let Some((_, sha)) = s.strip_suffix(".tar.gz").and_then(|n| n.rsplit_once("asset-")) else { continue };
+                    if sha.len() == 64 && named.contains(&sha.to_lowercase())
+                        && lstat_at(afd, &raw).is_ok_and(|m| is_reg(&m))
+                        && sha256_file_at(afd, &raw).is_ok_and(|h| h.eq_ignore_ascii_case(sha))
+                    {
+                        asset_members.push(raw);
+                    }
                 }
             }
         }
-        for m in &members {
-            match std::fs::remove_file(m) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-                _ => {}
+        let unlink_with_shadow = |dir_fd: &std::fs::File, member: &std::ffi::OsStr| -> std::io::Result<()> {
+            match lstat_at(dir_fd, member) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+                Ok(m) if is_reg(&m) => unlink_reg_at(dir_fd, member)?,
+                Ok(_) => {}
             }
-            if let (Some(dir), Some(name)) = (m.parent(), m.file_name()) {
-                let _ = std::fs::remove_file(dir.join(format!("._{}", name.to_string_lossy())));
+            let mut shadow = std::ffi::OsString::from("._");
+            shadow.push(member);
+            if lstat_at(dir_fd, &shadow).is_ok_and(|m| is_reg(&m)) {
+                let _ = unlink_reg_at(dir_fd, &shadow);
             }
+            Ok(())
+        };
+        for m in &root_members {
+            unlink_with_shadow(&folder_fd, m)?;
         }
-        // remove_dir fails on a folder that still holds something (and on a link): that's the point.
-        if !assets_linked { let _ = std::fs::remove_dir(&assets); }
-        let _ = std::fs::remove_dir(f);
-        Ok(())
+        if let Some(afd) = assets_fd.as_ref() {
+            for m in &asset_members {
+                unlink_with_shadow(afd, m)?;
+            }
+            fsync_fd(afd);
+            drop(assets_fd);
+            // AT_REMOVEDIR fails on a folder that still holds something (and on a link): that's the point.
+            let _ = rmdir_at(&folder_fd, std::ffi::OsStr::new("assets"));
+        }
+        fsync_fd(&folder_fd);
+        drop(folder_fd);
+        let _ = rmdir_at(&parent_fd, name);
+        fsync_fd(&parent_fd);
+        // A folder kept for the player's own files is no failure; it isn't newer any more and is passed over in silence.
+        let gone_or_kept_dir = match lstat_at(&parent_fd, name) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Ok(m) => is_dir(&m),
+            _ => false,
+        };
+        Ok(gone_or_kept_dir)
     };
-    let delete = || {
-        remove(file)?;
-        if let Some(parent) = file.parent() { crate::fsutil::sync_dir(parent); }
-        Ok(())
+    let delete = || remove(file);
+    let res = if file.starts_with("/flash") {
+        crate::fsutil::with_writable_flash(delete)
+    } else {
+        delete()
     };
-    let done = if file.starts_with("/flash") { crate::fsutil::with_writable_flash(delete) } else { delete() }.is_ok();
-    // A folder kept for the player's own files is no failure; it isn't newer any more and is passed over in silence.
-    done && (!file.exists() || file.is_dir())
+    matches!(res, Ok(true))
 }
 
 #[cfg(test)]

@@ -159,7 +159,14 @@
     }
     var li = el("li");
     // Where several systems take it, the one the extension usually means (the Pocket's own rule, `PREFER`).
-    var want = data.prefer[e] || e;
+    var matched = e;
+    var lowerName = file.name.toLowerCase();
+    cands.forEach(function (s) {
+      (s.ext || []).forEach(function (x) {
+        if (x && x.length > matched.length && lowerName.length > x.length + 1 && lowerName.slice(-(x.length + 1)) === "." + x) matched = x;
+      });
+    });
+    var want = data.prefer[matched] || matched;
     var usual = cands.filter(function (s) { return s.id === want; })[0];
     var row = { file: file, dir: dir, source: source, cands: cands, system: cands.length === 1 ? cands[0].id : (usual ? usual.id : ""), state: "waiting", li: li };
     li.appendChild(el("div", "name", file.name));

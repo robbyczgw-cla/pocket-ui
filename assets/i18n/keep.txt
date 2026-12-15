@@ -49,7 +49,6 @@ pocket-ui
 pocket-core
 Curator
 Lens
-Echoes
 Pixel Path
 RetroAchievements
 RetroArch
@@ -837,6 +836,9 @@ Rice
 GLideN64
 Glide64mk2
 Gopher64
+Joey64
+M64Plus FZ
+M64Plus FZ Pro
 xemu
 # The Options page of xemu (its name is lowercase): French "Options" is the same word
 re:^Options   xemu$

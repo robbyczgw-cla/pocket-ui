@@ -43,4 +43,6 @@ java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.DisplayGuardTest
 java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.BackDedupeTest
 # Android :player lifecycle: relaunching a game tears down a parked background PlayerActivity and releases its lock.
 java -Xmx128m -cp "$reader_test_dir/classes" xyz.pocketui.app.PlayerSlotTest
+# The lower screen companion while playing (LowerManualView): its rules, page folders and translated words.
+bash scripts/android/test/lower-manual-pager.sh
 python3 -I scripts/android/test/run-java-reader-rule.py "$reader_test_dir/classes" "$reader_test_dir/faults"

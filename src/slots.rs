@@ -211,6 +211,35 @@ pub fn prepare_prev(auto: &Path) -> Option<PrevPlan> {
     Some(PrevPlan { from, staged, picture })
 }
 
+/// [`prepare_prev`] for a Continue that comes from elsewhere (RomM's, `romm_states`) and replaces the one here by one
+/// rename: on a card without links (exFAT) the one here is copied aside instead (synced, its size checked), since it is
+/// this Pocket's own play and no other copy of it is left. None when there is none; an error when there is one and it
+/// couldn't be kept (neither linked nor copied whole): then the one here must not be replaced.
+pub fn prepare_prev_kept(auto: &Path) -> std::io::Result<Option<PrevPlan>> {
+    if let Some(plan) = prepare_prev(auto) {
+        return Ok(Some(plan));
+    }
+    if !auto.is_file() {
+        return Ok(None);
+    }
+    let to = staged_prev(auto);
+    let copied = std::fs::copy(auto, &to).and_then(|n| std::fs::File::open(&to)?.sync_all().map(|_| n)).and_then(|n| {
+        let len = std::fs::metadata(auto)?.len();
+        if len == n {
+            Ok(())
+        } else {
+            Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("copied {n} of {len} bytes")))
+        }
+    });
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(&to);
+        return Err(e);
+    }
+    let picture = with_suffix(&staged_prev(auto), ".png");
+    let picture = std::fs::copy(preview_path(auto), &picture).is_ok().then_some(picture);
+    Ok(Some(PrevPlan { from: auto.to_path_buf(), staged: Some(to), picture }))
+}
+
 /// The new Auto is on the card: what [`prepare_prev`] set aside becomes Previous quit, with its picture (the Previous quit
 /// before it goes). Call before `auto_written`, which retires the taken and raw ones.
 pub fn commit_prev(auto: &Path, plan: PrevPlan) {
@@ -220,9 +249,11 @@ pub fn commit_prev(auto: &Path, plan: PrevPlan) {
         Some(staged) => std::fs::rename(staged, &prev),
         None => crate::state_file::move_file(&plan.from, &prev),
     };
+    // The new Auto replaced the Continue already: what was set aside is the only copy of it left, so it stays where it is
+    // (with its picture), never removed.
     if let Err(e) = moved {
-        eprintln!("previous quit: couldn't keep {}: {e}", plan.from.display());
-        abort_prev(plan);
+        let kept = plan.staged.as_deref().unwrap_or(&plan.from);
+        eprintln!("previous quit: couldn't move {} to {}: {e}; it stays at {}", plan.from.display(), prev.display(), kept.display());
         return;
     }
     match plan.picture {
@@ -860,6 +891,24 @@ mod tests {
         assert!(!taken_auto_path(&auto).exists());
         let set = crate::states::StateSet::pocket_core(&dir.join("Game"));
         assert_eq!(set.path(crate::states::Target::Prev), Some(prev.as_path()));
+    }
+
+    /// The new Auto is on the card but what was set aside can't become Previous quit (something in the way): it stays where
+    /// it is, the only copy of the Continue before, never removed.
+    #[test]
+    fn a_previous_quit_that_cant_move_in_is_never_removed() {
+        let dir = TestDir::new("prev-kept-on-failed-move");
+        let auto = auto_path(&dir.join("Game"));
+        crate::state_file::write(&auto, b"monday").unwrap();
+        std::fs::write(preview_path(&auto), b"monday png").unwrap();
+        let monday = std::fs::read(&auto).unwrap();
+        let plan = prepare_prev(&auto).unwrap();
+        crate::state_file::write(&auto, b"tuesday").unwrap();
+        let prev = prev_path(&auto);
+        std::fs::create_dir_all(prev.join("in the way")).unwrap();
+        commit_prev(&auto, plan);
+        assert_eq!(std::fs::read(staged_prev(&auto)).ok(), Some(monday), "monday is still on the card");
+        assert_eq!(crate::state_file::read(&auto).unwrap(), b"tuesday");
     }
 
     /// A Quit that kept the Continue: the taken one is Continue's again, with its time; an Auto already there wins.

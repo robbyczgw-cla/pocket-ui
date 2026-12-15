@@ -29,10 +29,9 @@ from pathlib import Path
 README = """pocket-ui update {version} for handhelds without Wi-Fi ({kind})
 
 Copy this file onto the SD card as it is. Do not unpack it.
-- RG28XX card: onto the GAMES drive. Other pocket-ui cards: onto the small first part your computer shows, or onto
-  the games card in the second slot.
-- TrimUI Brick: onto the card, next to the pocket-ui folder.
-- dArkOS: onto the EASYROMS part.
+- pocket-ui OS cards: into roms/pocket-ui/updates/ (or onto the GAMES drive, the small first part, or your TF2 games card).
+- TrimUI Brick: into Roms/pocket-ui/updates/ or pocket-ui/updates/ (the card root also works).
+- dArkOS: into ports/pocket-ui/updates/ (or ports/pocket-ui/; on single-card setups EASYROMS/pocket-ui/updates/ also works).
 Put the card back and switch on: pocket-ui asks "Update to pocket-ui {version} found on the card". Press A.
 Your games, saves and settings stay. More: https://pocketui.xyz/install
 """

@@ -61,7 +61,7 @@ Once granted, these toggles apply system-wide across Android (turning a toggle *
 
 **Pause menu in other emulators** needs no ADB, Shizuku or root at all. When turned on, HOME or SELECT + START opens
 pocket-ui's pause menu over games launched in other emulator apps (ARMSX2, NetherSX2, Dolphin, Azahar, PPSSPP, DuckStation,
-hakuX and RetroArch), giving you Continue, Back to the shelf and the emulator's own menu. With Shizuku or root on Android
+WatermelonDS, Gopher64, Joey64, M64Plus FZ, hakuX and RetroArch), giving you Continue, Back to the shelf and the emulator's own menu. With Shizuku or root on Android
 13 or newer, it also adds **Save state** and **Load state** by sending F2 and F4 to the emulator (on Android 14+ the key goes
 strictly to the emulator; on Android 13 pocket-ui verifies the emulator is in front first, though in rare cases another window
 can catch the key). RetroArch already uses F2/F4; for other emulators, open their hotkey settings, select save state, and

@@ -116,7 +116,7 @@ impl App {
         // A console's list whose every game went to a series' shelf (Order turned By series while it was open): Home,
         // never an empty list.
         if let Screen::Games(s) = self.screen {
-            let keeps = self.systems.get(s).is_some_and(|sys| sys.games.iter().any(|g| self.shelf_space.on_shelf(&g.path) && self.on_console_shelf(&g.path)));
+            let keeps = self.systems.get(s).is_some_and(|sys| sys.games.iter().any(|g| self.game_on_console_shelf(&g.path)));
             if self.series_on() && !keeps {
                 self.screen = Screen::Home;
                 self.home_item = None;

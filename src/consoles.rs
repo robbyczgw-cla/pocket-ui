@@ -415,6 +415,9 @@ pub fn core_name(core: &str) -> String {
 
 /// The name of a standalone emulator as ROCKNIX's es_systems.cfg calls it ("armsx2", "dolphin", "flycast-sa").
 pub fn emulator_name(emulator: &str) -> String {
+    if let Some(known) = crate::play_route::known_package_label(emulator) {
+        return known.to_string();
+    }
     let e = emulator
         .strip_suffix("-sa")
         .or_else(|| emulator.strip_suffix("sa").filter(|e| e.ends_with('-')))
@@ -433,7 +436,9 @@ pub fn emulator_name(emulator: &str) -> String {
         "ppsspp" => "PPSSPP".to_string(),
         "melonds" => "melonDS".to_string(),
         "drastic" => "DraStic".to_string(),
-        "me.magnum.melondualds" | "me.magnum.melondualds.nightly" | "me.magnum.melondualds.playstore" | "watermelonds" => "WatermelonDS".to_string(),
+        "watermelonds" => "WatermelonDS".to_string(),
+        "gopher64" => "Gopher64".to_string(),
+        "joey64" => "Joey64".to_string(),
         "yabasanshiro" => "YabaSanshiro".to_string(),
         "mupen64plus" => "Mupen64Plus".to_string(),
         "duckstation" => "DuckStation".to_string(),

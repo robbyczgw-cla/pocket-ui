@@ -326,6 +326,8 @@ pub struct Card {
     pub info: Option<crate::game_info::InfoView>,
     /// Opened as the info page: SELECT goes between it and the full page, and the box is never shown.
     pub info_look: bool,
+    /// The box was opened straight from the shelf (X held, R3; `show_box`): B puts it back on the shelf, not on the details.
+    box_from_shelf: bool,
     overview: Option<details::Overview>,
 }
 
@@ -357,8 +359,15 @@ impl Card {
             boxed: None,
             info: None,
             info_look: false,
+            box_from_shelf: false,
             overview: None,
         }
+    }
+
+    fn box_scroll_targets(&self) -> Option<(usize, usize)> {
+        let bx = self.boxed.as_ref()?;
+        let links = if self.data.plain { 0 } else { self.data.links.len() };
+        bx.touch_rows(STEP, links)
     }
 
     pub fn sheet_targets(&self, hits: &mut HitMap) {
@@ -368,6 +377,12 @@ impl Card {
             Mode::More { sel, rows } => (*sel, rows.len()),
             Mode::Choose { sel, rows } => (*sel, rows.len()),
             Mode::Patch { sel, rows } => (*sel, rows.len()),
+            Mode::View => {
+                if let Some((sel, len)) = self.box_scroll_targets() {
+                    hits.list(sel, len, 0.0, STEP as f32);
+                }
+                return;
+            }
             _ => return,
         };
         hits.clear();
@@ -566,12 +581,49 @@ impl Card {
     /// Opens the card as the info page (`game_info`) instead of the page or the box.
     pub fn show_info(&mut self) {
         self.boxed = None;
+        self.box_from_shelf = false;
         self.info = Some(crate::game_info::InfoView::default());
         self.info_look = true;
     }
 
     pub fn press(&mut self, b: Button) -> Out {
         self.press_at(b, Instant::now())
+    }
+
+    /// Whether holding `b` should repeat on this card or its open box: scrolling, grid navigation,
+    /// zoomed back panning, album flipping, and keyboard cursor moves repeat, while destructive
+    /// dialogs, the slots overview, box flips, and Just Play re-rolls never repeat.
+    pub fn allows_repeat(&self, b: Button) -> bool {
+        let dpad = matches!(b, Button::Up | Button::Down | Button::Left | Button::Right);
+        let scroll = matches!(b, Button::Up | Button::Down | Button::L1 | Button::R1);
+        match &self.mode {
+            Mode::Delete(_) | Mode::Slots => false,
+            Mode::View => {
+                if let Some(bx) = &self.boxed {
+                    if bx.album.is_some() {
+                        matches!(b, Button::Left | Button::Right)
+                    } else if bx.zoomed() {
+                        dpad
+                    } else if bx.back {
+                        scroll
+                    } else {
+                        false
+                    }
+                } else if self.overview.as_ref().is_some_and(|v| !v.report) && self.info.is_none() {
+                    matches!(b, Button::Up | Button::Down | Button::Left)
+                        || (b == Button::Right && self.data.surprise.is_none())
+                } else {
+                    scroll
+                }
+            }
+            Mode::Section { .. }
+            | Mode::Status { .. }
+            | Mode::Note(_)
+            | Mode::Choose { .. }
+            | Mode::Artwork(_)
+            | Mode::More { .. }
+            | Mode::Patch { .. } => dpad,
+        }
     }
 
     pub fn press_at(&mut self, b: Button, now: Instant) -> Out {
@@ -666,6 +718,12 @@ impl Card {
                     bx.scroll_by(if matches!(b, Button::Up | Button::L1) { -step } else { step });
                     return Out::None;
                 }
+                // Opened straight from the shelf: B puts the box back there (`show_box`).
+                Button::South if self.box_from_shelf => {
+                    self.boxed = None;
+                    self.box_from_shelf = false;
+                    return Out::Back;
+                }
                 Button::South => {
                     self.boxed = None;
                     if let Some((section, sel)) = self.take_return_section() {
@@ -675,6 +733,7 @@ impl Card {
                 }
                 Button::Select => {
                     self.boxed = None;
+                    self.box_from_shelf = false;
                     self.clear_return_section();
                     return Out::Details { boxed: false };
                 }
@@ -709,6 +768,7 @@ impl Card {
                 }
                 Button::Select => {
                     self.boxed = Some(crate::game_box::BoxView::new());
+                    self.box_from_shelf = false;
                     self.focus = None;
                     Out::Details { boxed: true }
                 }
@@ -977,6 +1037,7 @@ impl Card {
         match row {
             MoreRow::Details => {
                 self.boxed = None;
+                self.box_from_shelf = false;
                 self.clear_return_section();
                 Out::Details { boxed: false }
             }
@@ -2072,6 +2133,32 @@ mod tests {
     /// An Android game's card (Android's handheld view): its app starts it, so START opens no "Game options" page and no hint
     /// names it; A still plays.
     #[test]
+    fn allows_repeat_guards_destructive_and_front_box_actions() {
+        let mut card = Card::new(data());
+        assert!(card.allows_repeat(Button::Up));
+        assert!(card.allows_repeat(Button::Down));
+        assert!(card.allows_repeat(Button::L1));
+        assert!(card.allows_repeat(Button::R1));
+        assert!(!card.allows_repeat(Button::East));
+        assert!(!card.allows_repeat(Button::South));
+
+        card.mode = Mode::Note(Box::new(crate::keyboard::Keyboard::default()));
+        assert!(card.allows_repeat(Button::Left));
+        assert!(card.allows_repeat(Button::Right));
+        assert!(card.allows_repeat(Button::Up));
+        assert!(card.allows_repeat(Button::Down));
+
+        card.mode = Mode::Slots;
+        assert!(!card.allows_repeat(Button::Down));
+
+        card.mode = Mode::Delete(DeleteSheet::open_at(Instant::now()));
+        assert!(!card.allows_repeat(Button::Up));
+        assert!(!card.allows_repeat(Button::Down));
+        assert!(!card.allows_repeat(Button::Left));
+        assert!(!card.allows_repeat(Button::Right));
+    }
+
+    #[test]
     fn an_android_game_s_card_has_no_this_game() {
         let mut d = data();
         d.app_game = true;
@@ -2124,6 +2211,128 @@ mod tests {
         for _ in 0..12 { card.press(Button::Down); }
         card.press(Button::Right);
         assert_eq!(card.press(Button::East), Out::SetRating(1));
+    }
+
+    #[test]
+    fn a_box_opened_from_the_shelf_goes_back_to_the_shelf_and_one_from_the_details_to_them() {
+        // X held or R3 on the shelf: the box in front, B back to the shelf (the card closes).
+        let mut card = Card::new(data());
+        assert!(card.show_box());
+        assert!(card.boxed.is_some() && !card.on_grid());
+        assert_eq!(card.press(Button::South), Out::Back);
+        assert!(card.boxed.is_none());
+        // SELECT on that box shows the details behind it; B there is the card's B as always.
+        let mut card = Card::new(data());
+        card.show_box();
+        assert_eq!(card.press(Button::Select), Out::Details { boxed: false });
+        assert!(card.boxed.is_none() && card.on_grid());
+        card.press(Button::Select);
+        assert!(card.boxed.is_some(), "SELECT on the details shows the box again");
+        assert_ne!(card.press(Button::South), Out::Back, "that box was opened from the details: B goes back to them");
+        // A game without a box keeps its details in front.
+        let mut d = data();
+        d.plain = true;
+        let mut card = Card::new(d);
+        assert!(!card.show_box());
+        assert!(card.boxed.is_none() && card.on_grid());
+    }
+
+    #[test]
+    fn r3_more_details_select_b_returns_to_details_not_shelf() {
+        let mut card = Card::new(data());
+        assert!(card.show_box(), "opened straight from shelf");
+        // X opens the More sheet (first row is Details); A switches to Details.
+        assert_eq!(card.press(Button::North), Out::None);
+        assert!(matches!(card.mode, Mode::More { sel: 0, .. }));
+        assert_eq!(card.press(Button::East), Out::Details { boxed: false });
+        assert!(card.boxed.is_none() && card.on_grid());
+        // SELECT opens the 3D box again from Details; B must return to Details, not back to the shelf.
+        assert_eq!(card.press(Button::Select), Out::Details { boxed: true });
+        assert!(card.boxed.is_some());
+        assert_eq!(card.press(Button::South), Out::Details { boxed: false }, "B from a box opened via Details must return to Details");
+        assert!(card.boxed.is_none() && card.on_grid());
+    }
+
+    #[test]
+    fn box_back_registers_vertical_pitch_and_scrolls_on_vertical_swipe() {
+        use crate::cabinet_art::Look;
+        use crate::media::Medium;
+        use crate::touch::{box_pitch, Gesture, Phase, Recognizer};
+        let mut d = data();
+        d.summary = Summary::Wikipedia {
+            title: "Long".into(),
+            text: "A very long game description that spans many lines on the back of the box. ".repeat(24),
+        };
+        let mut card = Card::new(d);
+        assert!(card.show_box());
+        let (w, h) = (1280u32, 960u32);
+        let mut px = vec![0u32; (w * h) as usize];
+        let mut text = Text::builtin();
+        let medium = Medium::Gb;
+        let inp = crate::game_box::Inputs {
+            medium,
+            kind: medium.game(),
+            look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x202020, tape: false },
+            front: None,
+            game: None,
+            cover: None,
+            console: None,
+            back: None,
+            back_zoom: None,
+            moving: &[],
+        };
+
+        // On the front of the box, no vertical scroll pitch is registered.
+        let mut front_hits = HitMap::default();
+        card.paint_box(&mut Canvas::new(&mut px, w, h), &mut text, &inp, None);
+        card.sheet_targets(&mut front_hits);
+        assert_eq!(front_hits.pitch().1, 0.0, "box front must not register vertical scroll pitch");
+
+        // Turn to the back and settle the flip, then paint to measure max_scroll.
+        card.press(Button::Right);
+        card.boxed.as_mut().unwrap().snapshot_settle();
+        let mut hits = HitMap::default();
+        card.paint_box(&mut Canvas::new(&mut px, w, h), &mut text, &inp, None);
+        card.sheet_targets(&mut hits);
+        assert!(card.boxed.as_ref().unwrap().scrollable(), "back text must overflow for scroll test");
+        assert!(hits.pitch().1 > 0.0, "box back must register vertical pitch");
+        let pitch = box_pitch(hits.pitch());
+        assert!(pitch.1 > 0.0, "box_pitch must preserve vertical pitch on box back");
+
+        // Swipe up vertically to scroll down the back text.
+        let t0 = Instant::now();
+        let mut rec = Recognizer::default();
+        rec.feed(Phase::Down, 640.0, 600.0, t0, pitch);
+        let gesture = rec.feed(Phase::Move, 640.0, 420.0, t0 + Duration::from_millis(30), pitch);
+        let Some(Gesture::Scroll { steps, vertical: true }) = gesture else {
+            panic!("expected vertical Scroll gesture on box back, got {gesture:?}");
+        };
+        assert!(steps < 0, "upward swipe yields negative steps");
+        let clamped = hits.clamp_steps(-steps);
+        assert!(clamped > 0, "HitMap must allow downward scroll steps on box back");
+        for _ in 0..clamped {
+            card.press(Button::Down);
+        }
+        let scrolled = card.boxed.as_ref().unwrap().scroll;
+        assert!(scrolled > 0, "vertical swipe up must scroll box back text down");
+
+        // Repaint at scrolled position and swipe down to scroll back up.
+        let mut hits2 = HitMap::default();
+        card.paint_box(&mut Canvas::new(&mut px, w, h), &mut text, &inp, None);
+        card.sheet_targets(&mut hits2);
+        let pitch2 = box_pitch(hits2.pitch());
+        rec.reset();
+        rec.feed(Phase::Down, 640.0, 300.0, t0, pitch2);
+        let gesture2 = rec.feed(Phase::Move, 640.0, 480.0, t0 + Duration::from_millis(30), pitch2);
+        let Some(Gesture::Scroll { steps: steps2, vertical: true }) = gesture2 else {
+            panic!("expected downward vertical Scroll gesture, got {gesture2:?}");
+        };
+        let clamped2 = hits2.clamp_steps(-steps2);
+        assert!(clamped2 < 0, "HitMap must allow upward scroll steps when scrolled down");
+        for _ in 0..clamped2.unsigned_abs() {
+            card.press(Button::Up);
+        }
+        assert!(card.boxed.as_ref().unwrap().scroll < scrolled, "vertical swipe down must scroll box back text up");
     }
 
     #[test]

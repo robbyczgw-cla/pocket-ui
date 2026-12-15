@@ -28,7 +28,7 @@ use pocket_ui::text::{Face, Text};
 use pocket_ui::title_block;
 use pocket_ui::touch::Area;
 
-use super::{stripe, App, Button, Item, Screen, CANCEL, CONFIRM, REPEAT_DELAY};
+use super::{stripe, App, Button, Item, Screen, CANCEL, CONFIRM};
 
 /// The cabinet's sides on screen.
 pub(crate) const CAB_X: i32 = 16;
@@ -965,6 +965,11 @@ impl Drop for CabinetUi {
 }
 
 impl CabinetUi {
+    /// Drops remembered horizontal shelf scrolls (e.g. after Shelf space changes which games stand on shelves).
+    pub(crate) fn clear_scroll(&mut self) {
+        self.scroll_x.clear();
+    }
+
     /// The room's light or the decorations changed (`app_room_extras::room_sync`): the wood and the Shelf look's tiles
     /// are made again with the next frame.
     pub(crate) fn room_changed(&mut self) {
@@ -1474,7 +1479,7 @@ impl App {
         let recent: Vec<Case> = self
             .home_items()
             .into_iter()
-            .filter(|i| matches!(i, Item::Recent(_) | Item::Streaming | Item::JustPlay))
+            .filter(|i| matches!(i, Item::Recent(_) | Item::Streaming | Item::JustPlay | Item::Crate))
             .map(|i| case(self, i))
             .collect();
         let favorites: Vec<Case> = self.favorite_items().into_iter().map(|i| case(self, i)).collect();
@@ -1490,20 +1495,17 @@ impl App {
         let favs = self.favourites_first.then(|| self.favorites.path_set());
         systems.extend(pocket_ui::shelf::visible_systems(self.systems.iter().map(|s| s.name.as_str()), &self.hidden).into_iter().filter_map(|s| {
             let (ff, medium) = (FormFactor::of(&self.systems[s].name), Medium::of(&self.systems[s].name));
-            let indices: Vec<usize> = (0..self.systems[s].games.len())
-                .filter(|&g| !by_series || (self.shelf_space.on_shelf(&self.systems[s].games[g].path) && self.on_console_shelf(&self.systems[s].games[g].path)))
-                .collect();
-            let cases: Vec<Case> = pocket_ui::shelf::order_console_games(indices, self.favourites_first, |g| {
-                favs.as_ref().is_some_and(|set| set.contains(self.systems[s].games[g].path.as_path()))
-            })
+            let cases: Vec<Case> = self
+                .console_shelf_games(s, favs.as_ref())
                 .into_iter()
                 .map(|g| Case { item: Item::Game(s, g), ff, medium })
                 .collect();
-            (!by_series || !cases.is_empty()).then_some((ShelfKey::System(s), cases))
+            (!cases.is_empty()).then_some((ShelfKey::System(s), cases))
         }));
         let curator_shelves = curator.iter().map(|&k| (k, self.cabinet_curator_items(k).into_iter().map(|i| case(self, i)).collect())).collect();
         self.cabinet.curator_keys = curator;
         self.cabinet.cab = Cabinet::build_keyed(recent, favorites, curator_shelves, systems);
+        self.cabinet.scroll_x.retain(|k, _| self.cabinet.cab.shelves.iter().any(|s| s.key == *k));
         self.cabinet.trophy_spans = None;
         // The Trophies shelf after Continue and Favourites, its games standing as their cups (`app_trophies`).
         if cozy_extras::on(Extra::Trophies) && !self.empty_home_around() {
@@ -1541,12 +1543,15 @@ impl App {
                 _ => cab.find(key, item),
             }
         });
-        found.or_else(|| match self.screen {
-            Screen::Games(s) => shelf(ShelfKey::System(s)).map(|i| (i, 0)),
-            Screen::Series(i) => shelf(ShelfKey::Series(i)).map(|x| (x, 0)),
-            Screen::Favorites => shelf(ShelfKey::Favorites).map(|i| (i, 0)),
-            Screen::Trophies => shelf(ShelfKey::Trophies).map(|i| (i, 0)),
-            _ => curator.and_then(shelf).map(|i| (i, 0)).or(Some((0, 0))),
+        found.or_else(|| {
+            match self.screen {
+                Screen::Games(s) => shelf(ShelfKey::System(s)).map(|i| (i, 0)),
+                Screen::Series(i) => shelf(ShelfKey::Series(i)).map(|x| (x, 0)),
+                Screen::Favorites => shelf(ShelfKey::Favorites).map(|i| (i, 0)),
+                Screen::Trophies => shelf(ShelfKey::Trophies).map(|i| (i, 0)),
+                _ => curator.and_then(shelf).map(|i| (i, 0)),
+            }
+            .or(Some((0, 0)))
         })
     }
 
@@ -1577,6 +1582,9 @@ impl App {
             key => super::app_curator::shelf_screen(key).unwrap_or(Screen::Home),
         };
         let moved = self.screen != screen || self.items.get(self.sel) != Some(&item);
+        if moved {
+            self.box_key.disarm();
+        }
         if self.screen != screen {
             self.curator_left();
             self.screen = screen;
@@ -1612,7 +1620,6 @@ impl App {
         match b {
             Button::Up | Button::Down | Button::Left | Button::Right | Button::L1 | Button::R1 => {
                 self.cabinet_step(b);
-                self.held = Some((b, Instant::now() + REPEAT_DELAY));
                 true
             }
             // There is no level above the cabinet to go back to, but a Curator list opened from the Curator shelf
@@ -1633,13 +1640,17 @@ impl App {
     /// One step of the cursor (also a held button repeating).
     pub(crate) fn cabinet_step(&mut self, b: Button) {
         let Some(at) = self.cabinet_sync() else { return };
+        let view = self.cabinet.warm_geometry.map(|(_, v)| v);
         let scroll = |s: usize| {
             self.cabinet
                 .cab
                 .shelves
                 .get(s)
-                .and_then(|sh| self.cabinet.scroll_x.get(&sh.key))
-                .map_or(0.0, |t| t.target())
+                .and_then(|sh| {
+                    let raw = self.cabinet.scroll_x.get(&sh.key)?.target();
+                    Some(view.map_or(raw, |v| raw.clamp(0.0, (sh.width - v).max(0) as f32)))
+                })
+                .unwrap_or(0.0)
         };
         let on_system = matches!(self.cabinet.cab.shelves.get(at.0).map(|sh| sh.key), Some(ShelfKey::System(_)));
         let favs = (self.favourites_first && on_system && matches!(b, Button::L1 | Button::R1)).then(|| self.favorites.path_set());
@@ -1671,7 +1682,7 @@ impl App {
     pub(crate) fn cabinet_in_front(&self) -> bool {
         // The cabinet with nothing over it (`app_where`): a tap on a dialog, the search or a page in front of the cases is
         // that page's, never a case's behind it.
-        self.theme == pocket_ui::settings::Theme::Cabinet && !self.cabinet.drawn.is_empty() && self.shelf_alone()
+        self.theme == pocket_ui::settings::Theme::Cabinet && self.screen != super::Screen::Crate && !self.cabinet.drawn.is_empty() && self.shelf_alone()
     }
 
     pub(crate) fn cabinet_tap(&mut self, x: f32, y: f32) -> Option<bool> {
@@ -2823,6 +2834,14 @@ impl App {
         let view = cab_w - 2 * art::WALL;
         let inner_x = CAB_X + art::WALL;
         self.cabinet.warm_geometry = Some((cab_w, view));
+        for sh in &self.cabinet.cab.shelves {
+            let max = (sh.width - view).max(0) as f32;
+            if let Some(t) = self.cabinet.scroll_x.get_mut(&sh.key) {
+                if t.target() > max {
+                    t.jump(max);
+                }
+            }
+        }
         // The frame (top board, showcase, TV) is the cabinet's, the same on every shelf; the shelves scroll under it.
         let (room, top, sink) = self.cabinet_plan(c.w, c.h);
         self.cabinet.show_room = room;
@@ -3210,11 +3229,14 @@ impl App {
         }
         // What was earned, in a row after the bookend: whatever fits whole.
         // The Cabinet's cups stand on its Trophies shelf, not again on their consoles' shelves.
-        let deco: Vec<Rc<Pic>> = super::app_room_extras::deco_for(earned, system.as_deref(), awards)
+        let mut deco: Vec<Rc<Pic>> = super::app_room_extras::deco_for(earned, system.as_deref(), awards)
             .into_iter()
             .filter(|p| !matches!(p, Prop::Cup(_)))
             .map(|p| self.room_prop_pic(p, earned, media::shelf_scale()))
             .collect();
+        // Then the player's own shelf props (Cozy extras → Shelf props): after what was earned, whatever fits whole.
+        let (max_w, max_h) = self.shelf_user_prop_box(earned, media::shelf_scale(), room);
+        deco.extend(self.shelf_user_props(seed, max_w, max_h));
         let widths: Vec<i32> = deco.iter().map(|p| if p.h <= room { p.w } else { 0 }).collect();
         for (i, x) in pocket_ui::room_deco::place(after, right, 22, &widths) {
             free_from = free_from.max(x + deco[i].w + 30);
@@ -4478,8 +4500,10 @@ impl App {
     /// Report the final painted case and shelf for host snapshot outcome checks. Uses the same
     /// rectangles as touch/launch, so a case clipped out of the picture cannot pass as visible.
     pub(crate) fn cabinet_snapshot_outcome(&self, h: i32, page_px: u64) {
-        let Some((s, _)) = self.cabinet_cursor() else { return };
+        let Some((s, i)) = self.cabinet_cursor() else { return };
         let Some((_, (x, y, w, case_h))) = self.cabinet.last_out else { return };
+        // The selected case's system (`paint_cabinet_tv`'s): what stands on the board follows it.
+        let system = self.cabinet.cab.shelves[s].cases.get(i).map(|c| self.case_info(c.item).system).filter(|s| !s.is_empty()).unwrap_or_else(|| "none".into());
         let top = self.cabinet.cab.y(s) - self.cabinet.scroll_y.value(Instant::now()).round() as i32;
         let rect = |r: Option<(i32, i32, i32, i32)>| r.map_or("none".to_string(), |(x, y, w, h)| format!("{x},{y},{w},{h}"));
         let place = rect(self.cabinet.tv.place);
@@ -4488,7 +4512,7 @@ impl App {
         // The pixels the frame cleared, against the page's own (`page_px`, screen pixels; `gfx::take_cleared`): the whole
         // page once, not twice.
         let cleared = pocket_ui::gfx::take_cleared();
-        println!("cabinet-outcome case={x},{y},{w},{case_h} shelf={top},{} showcase={} tv={} hints={} board={} place={place} ajar={ajar} handheld={} cleared={cleared}/{} console={} console_place={} drawn={} plate={} case_room={}",
+        println!("cabinet-outcome case={x},{y},{w},{case_h} shelf={top},{} showcase={} tv={} hints={} board={} place={place} ajar={ajar} handheld={} cleared={cleared}/{} console={} console_place={} drawn={} plate={} case_room={} system={system}",
             top + self.cabinet.cab.shelves[s].height, self.cabinet.show_room,
             self.cabinet.tv.left.is_some(), pocket_ui::kit::hint_bar_top(h), self.cabinet.show_top.target().round() as i32, self.cabinet.tv.handheld, page_px,
             rect(self.cabinet.tv.console_at), rect(self.cabinet.tv.console_place), rect(self.cabinet.tv.drawn), self.cabinet.plate_shown, self.case_room(self.cabinet.show_room));
@@ -6705,7 +6729,8 @@ impl App {
     }
 
     /// A bookend right after the last case at `end`, what the player earned after it (`app_room_extras::deco_for`:
-    /// the row's system's figurine, the trophy, the framed "100 %"), and one of the other props (`media::Prop::beside`,
+    /// the row's system's figurine, the trophy, the framed "100 %") and the player's own shelf props
+    /// (`App::shelf_user_props`), and one of the other props (`media::Prop::beside`,
     /// picked by `seed`, the same every time) where there is room further along before `right`, the lamp glowing in
     /// the evening and night light; whatever doesn't fit whole is left out. At the shelf's scale `f`, standing on the
     /// bottom of `c` (`room` high).
@@ -6724,8 +6749,11 @@ impl App {
             Some(Item::Game(s, _)) => self.systems.get(*s).map(|sys| sys.name.clone()),
             _ => None,
         };
-        let deco: Vec<Rc<Pic>> =
+        let mut deco: Vec<Rc<Pic>> =
             super::app_room_extras::deco_for(&earned, system.as_deref(), true).into_iter().map(|p| self.room_prop_pic(p, &earned, f)).collect();
+        // Then the player's own shelf props (Cozy extras → Shelf props): after what was earned, whatever fits whole.
+        let (max_w, max_h) = self.shelf_user_prop_box(&earned, f, room);
+        deco.extend(self.shelf_user_props(seed, max_w, max_h));
         let widths: Vec<i32> = deco.iter().map(|p| if p.h <= room * 2 / 3 { p.w } else { 0 }).collect();
         let gap = (f * 6.0) as i32;
         for (i, at) in pocket_ui::room_deco::place(x, right, gap, &widths) {
@@ -7465,7 +7493,7 @@ fn prune_pic_cache<K: Eq + std::hash::Hash + Clone>(
 /// A game's own file (a game on a system's shelf, a recent game), not one of the shelf's boxes (Curator, a sticker,
 /// Just Play, a system, PC streaming): only those are made home-made when they have no box art.
 fn is_game_file(info: &Info) -> bool {
-    !info.rom.as_os_str().is_empty() && !matches!(info.system.as_str(), "curator" | "sticker" | "streaming" | "favorites" | "search")
+    !info.rom.as_os_str().is_empty() && !matches!(info.system.as_str(), "curator" | "sticker" | "streaming" | "favorites" | "search" | "crate")
 }
 
 #[cfg(test)]

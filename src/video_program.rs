@@ -129,15 +129,25 @@ pub(crate) fn variant_defines((sharpness, effect, lcd_colour): Variant) -> Strin
 /// A compiled variant and its uniform locations.
 pub struct Program {
     pub program: glow::Program,
+    effect: Effect,
     rect: Option<glow::UniformLocation>,
     src: Option<glow::UniformLocation>,
+    inv_src: Option<glow::UniformLocation>,
     scale: Option<glow::UniformLocation>,
+    inv_scale: Option<glow::UniformLocation>,
+    out_size: Option<glow::UniformLocation>,
+    uv_xform: Option<glow::UniformLocation>,
+    uv_clamp: Option<glow::UniformLocation>,
+    scan_y: Option<glow::UniformLocation>,
     swizzle: Option<glow::UniformLocation>,
     flip_y: Option<glow::UniformLocation>,
-    active_uv: Option<glow::UniformLocation>,
     tex: Option<glow::UniformLocation>,
     rot: Option<glow::UniformLocation>,
     lines: Option<glow::UniformLocation>,
+    fx_a: Option<glow::UniformLocation>,
+    fx_b: Option<glow::UniformLocation>,
+    /// SimpleTex's paper grain tile and its sampler, read from texture unit `GRAIN_UNIT`.
+    grain: Option<(glow::Texture, Option<glow::UniformLocation>)>,
 }
 
 /// What one picture pass draws: where (NDC, `rect` = x0, y0, x1, y1), the texture's size, output pixels per texel
@@ -153,8 +163,46 @@ pub struct Pass {
     pub lines: f32,
 }
 
+/// Texture unit of SimpleTex's grain tile; the game picture stays on unit 0.
+const GRAIN_UNIT: u32 = 1;
+
+/// Uploads SimpleTex's paper grain tile (`picture_fx::simpletex_grain_tile`) as a repeating, nearest-sampled R8 texture
+/// on unit `GRAIN_UNIT`. The game texture's unit and binding and the unpack state are left as they were.
+pub fn grain_texture(gl: &glow::Context) -> Result<glow::Texture, String> {
+    let n = crate::picture_fx::SIMPLETEX_GRAIN_SIZE as i32;
+    unsafe {
+        let active = gl.get_parameter_i32(glow::ACTIVE_TEXTURE) as u32;
+        let row_length = gl.get_parameter_i32(glow::UNPACK_ROW_LENGTH);
+        let alignment = gl.get_parameter_i32(glow::UNPACK_ALIGNMENT);
+        let unpack_buffer = gl.get_parameter_i32(glow::PIXEL_UNPACK_BUFFER_BINDING);
+        let texture = gl.create_texture()?;
+        gl.active_texture(glow::TEXTURE0 + GRAIN_UNIT);
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, None);
+        gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R8 as i32, n, n, 0, glow::RED, glow::UNSIGNED_BYTE, Some(crate::picture_fx::simpletex_grain_tile()));
+        for (param, value) in [(glow::TEXTURE_MIN_FILTER, glow::NEAREST), (glow::TEXTURE_MAG_FILTER, glow::NEAREST), (glow::TEXTURE_WRAP_S, glow::REPEAT), (glow::TEXTURE_WRAP_T, glow::REPEAT)] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, param, value as i32);
+        }
+        gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, row_length);
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, alignment);
+        if unpack_buffer != 0 {
+            gl.bind_buffer(glow::PIXEL_UNPACK_BUFFER, std::num::NonZeroU32::new(unpack_buffer as u32).map(glow::NativeBuffer));
+        }
+        gl.active_texture(active);
+        Ok(texture)
+    }
+}
+
 impl Program {
-    pub fn compile(gl: &glow::Context, variant: Variant) -> Result<Program, String> {
+    /// Compiles `variant`; SimpleTex also needs `grain`, the tile from `grain_texture` (without it the variant fails).
+    pub fn compile(gl: &glow::Context, variant: Variant, grain: Option<glow::Texture>) -> Result<Program, String> {
+        let grain = match (variant.1, grain) {
+            (Effect::SimpleTex, None) => return Err("SimpleTex without its grain tile".into()),
+            (Effect::SimpleTex, grain) => grain,
+            _ => None,
+        };
         let defines = variant_defines(variant);
         unsafe {
             let program = gl.create_program()?;
@@ -185,11 +233,33 @@ impl Program {
                 return Err(log);
             }
             let loc = |name: &str| gl.get_uniform_location(program, name);
-            Ok(Program { program, rect: loc("rect"), src: loc("src"), scale: loc("scale"), swizzle: loc("swizzle"), flip_y: loc("flip_y"), active_uv: loc("active_uv"), tex: loc("tex"), rot: loc("rot"), lines: loc("lines") })
+            let grain = grain.map(|texture| (texture, loc("grain_tex")));
+            Ok(Program {
+                program,
+                effect: variant.1,
+                rect: loc("rect"),
+                src: loc("src"),
+                inv_src: loc("inv_src"),
+                scale: loc("scale"),
+                inv_scale: loc("inv_scale"),
+                out_size: loc("out_size"),
+                uv_xform: loc("uv_xform"),
+                uv_clamp: loc("uv_clamp"),
+                scan_y: loc("scan_y"),
+                swizzle: loc("swizzle"),
+                flip_y: loc("flip_y"),
+                tex: loc("tex"),
+                rot: loc("rot"),
+                lines: loc("lines"),
+                fx_a: loc("fx_a"),
+                fx_b: loc("fx_b"),
+                grain,
+            })
         }
     }
 
-    /// Draws one pass with the texture bound to unit 0 (the caller binds it, sets the viewport and filters).
+    /// Draws one pass with the texture bound to unit 0 (the caller binds it, sets the viewport and filters). Ends with
+    /// unit 0 active.
     pub fn draw(&self, gl: &glow::Context, p: &Pass) {
         self.draw_region(gl, p, false, (1.0, 1.0));
     }
@@ -197,17 +267,90 @@ impl Program {
     /// Draw the visible region of a texture, which can have extra rows or
     /// columns and can be stored with its first row at the bottom.
     pub fn draw_region(&self, gl: &glow::Context, p: &Pass, flip_y: bool, active_uv: (f32, f32)) {
+        use crate::picture_fx as fx;
+        let smoothstep = |e0: f32, e1: f32, x: f32| {
+            let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let (sw, sh) = (p.src.0.max(1.0), p.src.1.max(1.0));
+        let (sx, sy) = (p.scale.0.max(1e-4), p.scale.1.max(1e-4));
+        let lines = p.lines.max(1.0);
+        let (hx, hy) = (0.5 / sw, 0.5 / sh);
+        let (uv_my, uv_ay) = if flip_y { (-active_uv.1, active_uv.1) } else { (active_uv.1, 0.0) };
+        let (u_lo, u_hi) = (hx * active_uv.0, (1.0 - hx) * active_uv.0);
+        let (y_a, y_b) = (hy * uv_my + uv_ay, (1.0 - hy) * uv_my + uv_ay);
+        let (y_lo, y_hi) = (y_a.min(y_b), y_a.max(y_b));
+        let y_step = uv_my / lines;
+        let y_base = 0.5 * y_step + uv_ay;
         unsafe {
             gl.use_program(Some(self.program));
             gl.uniform_4_f32(self.rect.as_ref(), p.rect[0], p.rect[1], p.rect[2], p.rect[3]);
             gl.uniform_1_i32(self.tex.as_ref(), 0);
-            gl.uniform_2_f32(self.src.as_ref(), p.src.0, p.src.1);
+            gl.uniform_2_f32(self.src.as_ref(), sw, sh);
+            gl.uniform_2_f32(self.inv_src.as_ref(), 1.0 / sw, 1.0 / sh);
             gl.uniform_2_f32(self.scale.as_ref(), p.scale.0, p.scale.1);
+            gl.uniform_2_f32(self.inv_scale.as_ref(), 1.0 / sx, 1.0 / sy);
+            gl.uniform_2_f32(self.out_size.as_ref(), sw * p.scale.0, sh * p.scale.1);
+            gl.uniform_4_f32(self.uv_xform.as_ref(), active_uv.0, uv_my, 0.0, uv_ay);
+            gl.uniform_4_f32(self.uv_clamp.as_ref(), u_lo, y_lo, u_hi, y_hi);
+            gl.uniform_2_f32(self.scan_y.as_ref(), y_step, y_base);
             gl.uniform_1_i32(self.rot.as_ref(), (p.turns & 3) as i32);
             gl.uniform_1_i32(self.swizzle.as_ref(), i32::from(p.bgr));
             gl.uniform_1_i32(self.flip_y.as_ref(), i32::from(flip_y));
-            gl.uniform_2_f32(self.active_uv.as_ref(), active_uv.0, active_uv.1);
-            gl.uniform_1_f32(self.lines.as_ref(), p.lines);
+            gl.uniform_1_f32(self.lines.as_ref(), lines);
+            match self.effect {
+                Effect::None => {}
+                Effect::Grid => {
+                    let fade = smoothstep(fx::LCD_FADE.0, fx::LCD_FADE.1, p.scale.0.min(p.scale.1));
+                    let a_gain = 1.0 + fade * (fx::LCD_GAIN - 1.0);
+                    let b_dark = fade * fx::LCD_DARK * fx::LCD_GAIN;
+                    gl.uniform_4_f32(self.fx_a.as_ref(), a_gain, b_dark, 0.0, 0.0);
+                }
+                Effect::SimpleTex => {
+                    let fade = smoothstep(fx::LCD_FADE.0, fx::LCD_FADE.1, p.scale.0.min(p.scale.1));
+                    let avg_cover = 2.0 * fx::SIMPLETEX_GAP - fx::SIMPLETEX_GAP * fx::SIMPLETEX_GAP;
+                    let gain = 1.0 / (1.0 - fx::SIMPLETEX_DARK * avg_cover);
+                    let a_gain = 1.0 + fade * (gain - 1.0);
+                    let b_dark = fade * gain * fx::SIMPLETEX_DARK;
+                    let c_paper = fade * fx::SIMPLETEX_PAPER;
+                    gl.uniform_4_f32(self.fx_a.as_ref(), a_gain, b_dark, c_paper, 0.0);
+                }
+                Effect::Scanlines | Effect::Crt => {
+                    let px = p.scale.1 * sh / lines;
+                    let px_c = px.max(0.25);
+                    let scan_fade = smoothstep(fx::SCAN_FADE.0, fx::SCAN_FADE.1, px);
+                    let scan_k = (0.5 * px_c * scan_fade) / (2.0 * fx::BEAM_EDGE);
+                    let halo_lod = (sh / fx::HALO_LINES).log2().max(0.0);
+                    gl.uniform_4_f32(self.fx_a.as_ref(), 0.5 / px_c, scan_k, scan_fade, halo_lod);
+                }
+                Effect::SoftGlow => {
+                    let lod = (sh / fx::SOFT_GLOW_LINES).log2().max(0.0);
+                    gl.uniform_4_f32(self.fx_a.as_ref(), lod, 0.0, 0.0, 0.0);
+                }
+                Effect::Smooth => {
+                    let len = (1.0 / (sx * sx) + 1.0 / (sy * sy)).sqrt().max(1e-6);
+                    gl.uniform_4_f32(self.fx_a.as_ref(), 1.0 / len, 0.0, 0.0, 0.0);
+                }
+                Effect::Trinitron => {
+                    let px = p.scale.1 * sh / lines;
+                    let px_c = px.max(0.25);
+                    let scan_fade = smoothstep(fx::SCAN_FADE.0, fx::SCAN_FADE.1, px);
+                    let scan_k = (0.5 * px_c * scan_fade) / (2.0 * fx::TRINITRON_BEAM_EDGE);
+                    let h_sharp = p.scale.0.min(fx::TRINITRON_H_SHARP).max(1.0);
+                    let mfade = smoothstep(fx::TRINITRON_MASK_FADE.0, fx::TRINITRON_MASK_FADE.1, p.scale.0.min(p.scale.1));
+                    let m = fx::TRINITRON_MASK * mfade;
+                    let mg = 1.0 / (1.0 - (2.0 / 3.0) * m);
+                    let moff = (1.0 - m) * mg;
+                    gl.uniform_4_f32(self.fx_a.as_ref(), 0.5 / px_c, scan_k, scan_fade, h_sharp);
+                    gl.uniform_4_f32(self.fx_b.as_ref(), mg, moff, fx::TRINITRON_HALO_DX / sw * active_uv.0, 0.0);
+                }
+            }
+            if let Some((grain, sampler)) = &self.grain {
+                gl.uniform_1_i32(sampler.as_ref(), GRAIN_UNIT as i32);
+                gl.active_texture(glow::TEXTURE0 + GRAIN_UNIT);
+                gl.bind_texture(glow::TEXTURE_2D, Some(*grain));
+                gl.active_texture(glow::TEXTURE0);
+            }
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
         }
     }
@@ -217,20 +360,40 @@ impl Program {
 /// rejects falls back to the plain one (Crisp then shows as Sharp).
 pub struct Programs {
     map: HashMap<Variant, Option<Program>>,
+    /// SimpleTex's grain tile, uploaded with the first SimpleTex variant; `Err` remembers a failed upload.
+    grain: Option<Result<glow::Texture, String>>,
 }
 
 impl Programs {
     /// Compiles the plain variant; an error carries the shader log.
     pub fn new(gl: &glow::Context) -> Result<Self, String> {
         let mut map = HashMap::new();
-        map.insert(PLAIN, Some(Program::compile(gl, PLAIN)?));
-        Ok(Programs { map })
+        map.insert(PLAIN, Some(Program::compile(gl, PLAIN, None)?));
+        Ok(Programs { map, grain: None })
+    }
+
+    /// Compiles `variant`, uploading the grain tile first if it needs it and it isn't there yet.
+    fn compile(&mut self, gl: &glow::Context, variant: Variant) -> Result<Program, String> {
+        let grain = if variant.1 == Effect::SimpleTex { Some(self.grain.get_or_insert_with(|| grain_texture(gl)).clone()?) } else { None };
+        Program::compile(gl, variant, grain)
+    }
+
+    /// Deletes every program and the grain tile; the context must be current.
+    pub fn delete(&mut self, gl: &glow::Context) {
+        unsafe {
+            for program in self.map.drain().filter_map(|(_, p)| p) {
+                gl.delete_program(program.program);
+            }
+            if let Some(Ok(grain)) = self.grain.take() {
+                gl.delete_texture(grain);
+            }
+        }
     }
 
     /// Compiles `variant` if it isn't yet; a failure is logged once and remembered.
     pub fn warm(&mut self, gl: &glow::Context, variant: Variant) {
         if !self.map.contains_key(&variant) {
-            let compiled = Program::compile(gl, variant);
+            let compiled = self.compile(gl, variant);
             if let Err(log) = &compiled {
                 eprintln!("video: shader variant {variant:?} failed, using the plain one: {log}");
             }
@@ -252,12 +415,19 @@ impl Programs {
         let all = all_variants();
         for v in &all {
             if !matches!(self.map.get(v), Some(Some(_))) {
-                let p = Program::compile(gl, *v).map_err(|log| format!("{v:?}: {log}"))?;
+                let p = self.compile(gl, *v).map_err(|log| format!("{v:?}: {log}"))?;
                 self.map.insert(*v, Some(p));
             }
         }
         Ok(all.len())
     }
+}
+
+/// Highest mip level `Effect::Crt` or `Effect::SoftGlow` samples for a texture `height` rows tall.
+/// Capping `TEXTURE_MAX_LEVEL` keeps `glGenerateMipmap` from running extra passes for tiny levels nothing reads.
+pub fn max_mip_level(height: u32) -> i32 {
+    let min_lines = crate::picture_fx::HALO_LINES.min(crate::picture_fx::SOFT_GLOW_LINES);
+    (height.max(1) as f32 / min_lines).log2().ceil().max(0.0) as i32
 }
 
 /// The bound texture's state for a variant: its filters, and fresh mipmaps where the variant reads them (CRT, Bloom).

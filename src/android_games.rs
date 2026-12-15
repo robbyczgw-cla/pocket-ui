@@ -182,9 +182,11 @@ pub fn plays_other_games(package: &str, label: &str) -> bool {
         "io.github.lime3ds.android", "org.azahar_emu.azahar", "io.github.azaharplus.android", "com.armsx2", "come.nanodata.armsx2", "com.armsx2.nightly",
         "com.rfandango.haku_x", "info.cemu.cemu", "info.cemu.Cemu", "moe.shizuku.privileged.api", "com.dsemu.drastic",
         "me.magnum.melondualds", "me.magnum.melondualds.nightly", "me.magnum.melondualds.playstore",
+        "io.github.gopher64.gopher64", "com.joeysretro.joey64",
+        "org.mupen64plusae.v3.fzurita.pro", "org.mupen64plusae.v3.fzurita", "org.mupen64plusae.v3.alpha",
         // Other emulators and frontends players have on handhelds.
-        "com.magneticchen.daijishou", "org.es_de.frontend", "org.pegasus_frontend.android", "com.swordfish.lemuroid", "org.mupen64plusae.v3.fzurita",
-        "org.mupen64plusae.v3.alpha", "com.flycast.emulator", "io.recompiled.redream", "me.magnum.melonds", "org.vita3k.emulator", "org.scummvm.scummvm",
+        "com.magneticchen.daijishou", "org.es_de.frontend", "org.pegasus_frontend.android", "com.swordfish.lemuroid",
+        "com.flycast.emulator", "io.recompiled.redream", "me.magnum.melonds", "org.vita3k.emulator", "org.scummvm.scummvm",
         "com.epsxe.epsxe", "com.emulator.fpse", "com.winlator", "org.citra.citra_emu", "org.citra.emu",
     ];
     // By vendor: their Pro and other editions too, and the players of other games' files and streams (the RG556's own list,
@@ -192,7 +194,7 @@ pub fn plays_other_games(package: &str, label: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "com.explusalpha.", "com.seleuco.mame4droid", "com.retroarch.", "org.citra.", "xyz.pocketui.", "org.mupen64plusae.", "org.devmiyax.",
         "com.limelight", "com.fishstix.dosbox", "org.easyrpg.", "org.openbor.", "psplay.", "com.github.stenzek.", "org.dolphinemu.", "org.ppsspp.",
-        "me.magnum.melonds", "me.magnum.melondualds", "com.flycast.", "io.recompiled.", "org.scummvm.", "com.swordfish.lemuroid", "info.cemu.",
+        "me.magnum.melonds", "me.magnum.melondualds", "io.github.gopher64.", "com.joeysretro.", "com.flycast.", "io.recompiled.", "org.scummvm.", "com.swordfish.lemuroid", "info.cemu.",
     ];
     let lower = package.to_ascii_lowercase();
     PACKAGES.iter().any(|p| p.eq_ignore_ascii_case(package))
@@ -710,8 +712,10 @@ mod tests {
         assert!(!plays_other_games("com.example.tower", "Tower Quest") && !plays_other_games("com.premium.game", "Premium Golf"));
         // The RG556's list (device check 06.12.): emulators, a streaming app and engines are no games of the shelf; the ports
         // and store games are.
-        for p in ["org.mupen64plusae.v3.fzurita.pro", "com.limelight", "org.devmiyax.yabasanshioro2.pro", "com.PceEmu", "com.joyemu.fbaapp",
-                  "com.fishstix.dosbox", "org.easyrpg.player", "org.openbor.engine", "psplay.grill.com", "org.dolphinemu.mmjr", "com.dsemu.drastic"] {
+        for p in ["org.mupen64plusae.v3.fzurita.pro", "org.mupen64plusae.v3.fzurita", "org.mupen64plusae.v3.alpha",
+                  "io.github.gopher64.gopher64", "com.joeysretro.joey64", "com.limelight", "org.devmiyax.yabasanshioro2.pro",
+                  "com.PceEmu", "com.joyemu.fbaapp", "com.fishstix.dosbox", "org.easyrpg.player", "org.openbor.engine",
+                  "psplay.grill.com", "org.dolphinemu.mmjr", "com.dsemu.drastic"] {
             assert!(plays_other_games(p, ""), "{p}");
         }
         assert!(!plays_other_games("com.aspyr.swkotorii", "KOTOR II"));

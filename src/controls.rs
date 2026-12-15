@@ -319,42 +319,83 @@ impl ControlsPage {
         rows
     }
 
+    /// What row `sel` is: the page's order (`rows`) in one place, for `step` and for `repeats_sideways`.
+    pub fn row_kind(&self, sel: usize) -> RowKind {
+        if sel == 0 {
+            return RowKind::StickDpad;
+        }
+        let sel = sel + 2 - self.stick_rows();
+        if sel == 1 {
+            RowKind::DpadStick
+        } else if sel <= MENU_ORDER.len() + 1 {
+            RowKind::Button(MENU_ORDER[sel - 2])
+        } else if sel == MENU_ORDER.len() + 2 {
+            RowKind::HoldToggle
+        } else {
+            RowKind::Reset
+        }
+    }
+
+    /// Whether a held Left/Right may step row `sel` again and again: only the rows that walk a list of choices (a
+    /// button's action, Hold to toggle). An On/Off switch would flicker, and Reset controls is an action, done once.
+    pub fn repeats_sideways(&self, sel: usize) -> bool {
+        sel < self.count() && matches!(self.row_kind(sel), RowKind::Button(_) | RowKind::HoldToggle)
+    }
+
     /// Left/Right (`delta`) or A on row `sel`: the stick rows switch, a button gets the next console button (an occupied
     /// one swaps), Hold to toggle the next button it can hold, Reset controls puts everything back.
     pub fn step(&mut self, sel: usize, delta: i32) -> ControlsChange {
         let defaults = Mapping::defaults(&self.system);
         let browse = self.browse.take();
-        if sel == 0 {
-            self.mapping.stick_dpad = !self.mapping.stick_dpad;
-            return ControlsChange::Set(vec![(STICK_KEY, on_off(self.mapping.stick_dpad).into(), self.mapping.stick_dpad == defaults.stick_dpad)]);
-        }
-        let sel = sel + 2 - self.stick_rows();
-        if sel == 1 {
-            self.mapping.dpad_stick = !self.mapping.dpad_stick;
-            ControlsChange::Set(vec![(DPAD_STICK_KEY, on_off(self.mapping.dpad_stick).into(), self.mapping.dpad_stick == defaults.dpad_stick)])
-        } else if sel <= MENU_ORDER.len() + 1 {
-            let id = MENU_ORDER[sel - 2];
-            let choices = self.choices();
-            let shown = self.mapping.target;
-            let now = choices.iter().position(|c| *c == shown[id as usize]).unwrap_or(0) as i32;
-            let next = choices[(now + delta).rem_euclid(choices.len() as i32) as usize];
-            // Still on the same row and nothing else changed the layout: the previous step's swap is undone first.
-            let before = browse.filter(|b| b.button == id && b.after == shown).map_or(shown, |b| b.before);
-            self.mapping.target = before;
-            self.mapping.assign(id, next);
-            self.browse = Some(Browse { button: id, before, after: self.mapping.target });
-            let changed = (0..16u8).filter(|c| self.mapping.target[*c as usize] != shown[*c as usize]);
-            ControlsChange::Set(changed.map(|c| (KEYS[c as usize], self.mapping.value_of(c).to_string(), self.mapping.target[c as usize] == defaults.target[c as usize])).collect())
-        } else if sel == MENU_ORDER.len() + 2 {
-            let choices = self.hold_choices();
-            let now = choices.iter().position(|c| *c == self.mapping.hold_toggle).unwrap_or(0) as i32;
-            self.mapping.hold_toggle = choices[(now + delta).rem_euclid(choices.len() as i32) as usize];
-            ControlsChange::Set(vec![(HOLD_KEY, self.mapping.hold_value().into(), self.mapping.hold_toggle == defaults.hold_toggle)])
-        } else {
-            self.mapping = defaults;
-            ControlsChange::Reset
+        match self.row_kind(sel) {
+            RowKind::StickDpad => {
+                self.mapping.stick_dpad = !self.mapping.stick_dpad;
+                ControlsChange::Set(vec![(STICK_KEY, on_off(self.mapping.stick_dpad).into(), self.mapping.stick_dpad == defaults.stick_dpad)])
+            }
+            RowKind::DpadStick => {
+                self.mapping.dpad_stick = !self.mapping.dpad_stick;
+                ControlsChange::Set(vec![(DPAD_STICK_KEY, on_off(self.mapping.dpad_stick).into(), self.mapping.dpad_stick == defaults.dpad_stick)])
+            }
+            RowKind::Button(id) => {
+                let choices = self.choices();
+                let shown = self.mapping.target;
+                let now = choices.iter().position(|c| *c == shown[id as usize]).unwrap_or(0) as i32;
+                let next = choices[(now + delta).rem_euclid(choices.len() as i32) as usize];
+                // Still on the same row and nothing else changed the layout: the previous step's swap is undone first.
+                let before = browse.filter(|b| b.button == id && b.after == shown).map_or(shown, |b| b.before);
+                self.mapping.target = before;
+                self.mapping.assign(id, next);
+                self.browse = Some(Browse { button: id, before, after: self.mapping.target });
+                let changed = (0..16u8).filter(|c| self.mapping.target[*c as usize] != shown[*c as usize]);
+                ControlsChange::Set(changed.map(|c| (KEYS[c as usize], self.mapping.value_of(c).to_string(), self.mapping.target[c as usize] == defaults.target[c as usize])).collect())
+            }
+            RowKind::HoldToggle => {
+                let choices = self.hold_choices();
+                let now = choices.iter().position(|c| *c == self.mapping.hold_toggle).unwrap_or(0) as i32;
+                self.mapping.hold_toggle = choices[(now + delta).rem_euclid(choices.len() as i32) as usize];
+                ControlsChange::Set(vec![(HOLD_KEY, self.mapping.hold_value().into(), self.mapping.hold_toggle == defaults.hold_toggle)])
+            }
+            RowKind::Reset => {
+                self.mapping = defaults;
+                ControlsChange::Reset
+            }
         }
     }
+}
+
+/// A row of the Controls page (`ControlsPage::row_kind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    /// "Left stick as D-pad", an On/Off switch.
+    StickDpad,
+    /// "D-pad as left stick", an On/Off switch.
+    DpadStick,
+    /// A handheld button and the console button it presses.
+    Button(u8),
+    /// "Hold to toggle" and the button it holds.
+    HoldToggle,
+    /// "Reset controls", an action.
+    Reset,
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -948,6 +989,45 @@ mod tests {
         let described = vec![Described { id: 0, label: "A".into() }];
         assert_eq!(targets_for("saturn", &described), targets_from(&described));
         assert_eq!(targets_for("snes", &[]), targets_from(&[]));
+    }
+
+    /// A held Left/Right on the pause menu's Controls page: every row it may repeat walks a list (three steps leave three
+    /// different layouts or hold buttons), and the rows it must not repeat are the two-state stick switches (two steps
+    /// come back to the start) and Reset controls (an action). For each system and with or without sticks.
+    #[test]
+    fn held_sideways_repeats_only_rows_that_walk_a_list_never_switches_or_reset() {
+        for system in ["snes", "n64", "nds", "3ds", "psx", "gba"] {
+            for sticks in [true, false] {
+                let fresh = || ControlsPage { mapping: Mapping::defaults_on(system, sticks), targets: targets_from(&[]), system: system.into(), browse: None };
+                let page = fresh();
+                let mut seen = 0;
+                for sel in 0..page.count() {
+                    let mut p = fresh();
+                    let kind = p.row_kind(sel);
+                    let start = (p.mapping.target, p.mapping.stick_dpad, p.mapping.dpad_stick, p.mapping.hold_toggle);
+                    let first = p.step(sel, 1);
+                    let one = (p.mapping.target, p.mapping.stick_dpad, p.mapping.dpad_stick, p.mapping.hold_toggle);
+                    p.step(sel, 1);
+                    let two = (p.mapping.target, p.mapping.stick_dpad, p.mapping.dpad_stick, p.mapping.hold_toggle);
+                    let switch_or_action = matches!(first, ControlsChange::Reset) || (one != start && two == start);
+                    if page.repeats_sideways(sel) {
+                        seen += 1;
+                        assert!(!switch_or_action, "{system} sticks={sticks} row {sel} {kind:?}: repeats but is a switch or an action");
+                    } else {
+                        assert!(
+                            matches!(kind, RowKind::StickDpad | RowKind::DpadStick | RowKind::Reset),
+                            "{system} sticks={sticks} row {sel} {kind:?}: a list row must repeat"
+                        );
+                    }
+                }
+                assert_eq!(seen, MENU_ORDER.len() + 1, "{system}: every button row and Hold to toggle repeat");
+                let reset = page.count() - 1;
+                assert_eq!(page.row_kind(reset), RowKind::Reset);
+                assert!(!page.repeats_sideways(reset), "{system}: Reset controls never repeats");
+                assert!(!page.repeats_sideways(0), "{system}: Left stick as D-pad never repeats");
+                assert!(!page.repeats_sideways(page.count()), "{system}: past the last row (Controller setup) nothing repeats");
+            }
+        }
     }
 
     #[test]

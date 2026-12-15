@@ -1,4 +1,4 @@
-//! The optional TrimUI cheat database in Settings → Games → Box art & downloads.
+//! The optional cheat database in Settings → Games → Box art & downloads: on the TrimUI card and in Android's app.
 //! All inspection, hashing and card writes run on the same worker lock as the pause-menu download.
 use std::path::{Path, PathBuf};
 use std::sync::{atomic::{AtomicU64, Ordering}, Arc, mpsc};
@@ -41,17 +41,45 @@ pub struct Source {
     pub destination: PathBuf,
     // Only optional, known pack files; never a cheat preference directory or a custom database.
     legacy: Vec<PathBuf>,
-    /// Where a computer puts the cheats file (`update::card::places`): Look on the card, without a network.
+    /// Where a computer puts the cheats file (`update::card::places`): Look on the card, without a network. None on
+    /// Android, which has no card of ours to look on.
     pub card_places: Vec<PathBuf>,
+    /// Android: the description the signed APK carries (`ANDROID_DESCRIPTOR`), written to `descriptor` by the worker
+    /// before it is read, so both builds read one file the same way.
+    built_in: Option<&'static str>,
 }
+
+/// The cheat database Android's app offers: the very pack (size, SHA-256 and immutable address) the TrimUI card's signed
+/// app describes (`scripts/brick-cheats-data.py --optional`). The APK's signature authenticates it, as the app archive's
+/// hash does the card's copy.
+pub const ANDROID_DESCRIPTOR: &str = include_str!("../android/cheats-download.json");
+
+/// Where Android's app keeps the downloaded database: `<data>/cheats/cht.pack`, beside the per-game switches
+/// (`cheats/<system>/<game>.json`), which a settings backup and reset keep apart from it (`backup::allowed`).
+pub fn android_pack(data: &Path) -> PathBuf { data.join("cheats").join("cht.pack") }
 
 impl Source {
     pub fn for_card(card: &Path) -> Self {
         Self { descriptor: card.join("app/database/cheats-download.json"),
             destination: card.join("storage/pocket-ui/cheats/cht.pack"),
             legacy: vec![card.join("app/cores/cht.pack"), card.join("app.previous/cores/cht.pack")],
-            card_places: update::card::places() }
+            card_places: update::card::places(), built_in: None }
     }
+    /// Android's app: the database in its own data folder (`android_pack`), downloaded through Android's HTTPS like the
+    /// app's other downloads (`update::cheats` goes through the Activity there, never curl).
+    pub fn for_android(data: &Path) -> Self {
+        Self { descriptor: data.join("cheats").join("download.json"), destination: android_pack(data), legacy: Vec::new(),
+            card_places: Vec::new(), built_in: Some(ANDROID_DESCRIPTOR) }
+    }
+    /// The APK's description where the worker reads it; on the worker, never the UI thread.
+    fn prepare(&self) {
+        let Some(text) = self.built_in else { return };
+        if std::fs::read(&self.descriptor).is_ok_and(|have| have == text.as_bytes()) { return; }
+        if let Some(parent) = self.descriptor.parent() { let _ = std::fs::create_dir_all(parent); }
+        let _ = crate::fsutil::write_atomic(&self.descriptor, text.as_bytes());
+    }
+    /// Without a network the cheats file can come from the card (Look on the card); Android has no card of ours.
+    fn card_way(&self) -> bool { !self.card_places.is_empty() }
     fn inspect(&self, cancel: &Cancel) -> Facts {
         let offered = update::cheats::description(&self.descriptor).ok();
         let installed = std::iter::once(&self.destination).chain(&self.legacy)
@@ -173,7 +201,7 @@ impl Page {
             if !self.facts.available { self.error = Some(update::cheats::UNAVAILABLE.into()); }
             else if !self.low_space() { self.start(Work::Download); }
         }
-        else if self.facts.available && !self.low_space() { self.start(Work::FromCard); }
+        else if self.facts.available && self.source.card_way() && !self.low_space() { self.start(Work::FromCard); }
     }
     /// X also allows removing an older installed database instead of taking its offered update.
     pub fn confirm_remove(&mut self) { if self.can_remove() { self.confirm = true; } }
@@ -181,7 +209,7 @@ impl Page {
     pub fn can_remove(&self) -> bool { self.installed() && !self.busy() && !self.confirm }
     pub fn can_activate(&self, online: bool) -> bool {
         !self.busy() && (self.confirm || (self.installed() && (!self.facts.update || !online))
-            || (self.facts.available && !self.low_space()))
+            || (self.facts.available && (online || self.source.card_way()) && !self.low_space()))
     }
     fn low_space(&self) -> bool { self.facts.free.is_some_and(|free| free < update::cheats::space_needed(self.facts.size)) }
     fn start(&mut self, work: Work) {
@@ -197,6 +225,7 @@ impl Page {
         std::thread::spawn(move || {
             let Some(_writer) = crate::optional_data::lock(&cancel) else { return };
             if cancel.is_cancelled() { return; }
+            source.prepare();
             let result = match work {
                 Work::Inspect => Ok(()),
                 Work::Remove => source.remove(),
@@ -232,7 +261,7 @@ impl Page {
             return Row { name: "Cheats".into(), value: format!("Installed · {} MB", mb(self.facts.installed.unwrap())),
                 desc: self.error.clone().unwrap_or_else(|| "Codes for many games. A offers to remove the downloaded cheats.".into()) };
         }
-        if !online && self.facts.available {
+        if !online && self.facts.available && self.source.card_way() {
             let way = crate::device::wifi_or(CARD_WAY, CARD_WAY_NO_WIFI);
             return Row { name: "Cheats".into(), value: LOOK.into(), desc: self.error.clone().unwrap_or_else(|| way.into()) };
         }
@@ -347,6 +376,54 @@ mod tests {
         }
         assert!(!page.busy());
     }
+    /// Android's app: the database goes to `<data>/cheats/cht.pack`, described by the APK's own copy of the card's signed
+    /// description (the same immutable https pack, size and SHA-256), with no card to look on when offline.
+    #[test]
+    fn android_downloads_the_cards_signed_pack_into_its_data_folder() {
+        let _reader = reader_lock();
+        let dir = TestDir::new("cheat-data-android");
+        let source = Source::for_android(&dir);
+        assert_eq!(source.destination, dir.join("cheats/cht.pack"));
+        assert_eq!(source.destination, android_pack(&dir), "the start reads where the download writes");
+        assert!(source.card_places.is_empty() && source.legacy.is_empty());
+        let mut page = Page::new(source.clone());
+        page.inspect();
+        finish(&mut page);
+        assert_eq!(std::fs::read_to_string(&source.descriptor).unwrap(), ANDROID_DESCRIPTOR, "the worker puts the APK's description down");
+        let rel = update::cheats::description(&source.descriptor).expect("a description the updater accepts");
+        assert_eq!(rel.url, format!("https://pocketui.xyz/updates/brick/assets/cheats-{}.pack", rel.sha256), "the card's immutable pack");
+        assert_eq!(rel.version, rel.sha256);
+        assert!(page.facts.available && !page.installed());
+        let row = page.row(true);
+        assert_eq!((row.value.as_str(), page.action(true)), (format!("Get · {} MB", mb(rel.size)).as_str(), "Get"));
+        assert!(page.can_activate(true));
+        // Offline: Wi-Fi first, never the TrimUI card's way.
+        let row = page.row(false);
+        assert_eq!((row.value.as_str(), row.desc.as_str()), (offline_value(), connect()));
+        assert!(!page.can_activate(false), "nothing for A to do offline");
+        page.activate(false);
+        assert!(!page.busy());
+        // Installed: the start finds it; a second inspection keeps the description as it is.
+        std::fs::write(&source.destination, crate::cheat_pack::build(&[("Nintendo - Game Boy", vec![("Tetris.cht".into(), b"cheat0_code = \"01\"\n".to_vec())])])).unwrap();
+        page.inspect();
+        finish(&mut page);
+        assert!(page.installed());
+        assert!(crate::cheat_download::installed(&[android_pack(&dir)]));
+    }
+
+    /// docs/PLATFORMS.md says what the code does: cheats on both, Android with the downloaded database.
+    #[test]
+    fn platforms_doc_lists_the_cheat_database_on_android() {
+        let doc = include_str!("../docs/PLATFORMS.md");
+        let rows: Vec<Vec<&str>> = doc.lines().filter(|l| l.starts_with('|'))
+            .map(|l| l.trim_matches('|').split(" | ").map(str::trim).collect::<Vec<_>>())
+            .filter(|c| c.len() == 4 && c[0].contains("`cheat_data`")).collect();
+        assert_eq!(rows.len(), 1, "one row for `cheat_data`");
+        assert!(rows[0][1].starts_with("yes") && rows[0][2].starts_with("yes"), "{:?}", rows[0]);
+        assert!(rows[0][2].contains("cheat database") && rows[0][3].contains("Source::for_android"), "{:?}", rows[0]);
+        assert!(!crate::device::ANDROID_HIDES.contains(&"cheats"), "Android shows the Cheats row");
+    }
+
     #[test]
     fn signed_description_offers_update_only_for_a_different_pack_and_installed_stays_offline() {
         let dir = TestDir::new("extras-cheats-update"); let source = fixture(&dir);

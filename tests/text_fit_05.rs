@@ -342,7 +342,7 @@ fn ux_010_screens_fit_normal_and_large_without_faults() {
         for (state, must_show) in [
             ("setup:extras-screenscraper=running", i18n::tr_in(l, "Found 7")),
             ("setup:extras-screenscraper=offline", i18n::tr_in(l, "ScreenScraper · Offline")),
-            ("cozy:24", i18n::tr_in(l, "Played games on TV")),
+            ("cozy:25", i18n::tr_in(l, "Played games on TV")),
             ("slot-load:snes", i18n::tr_in(l, "Load")),
         ] {
             let (shown, boxes, _) = scene.shot_env(state, device, resolution, lang, "barlow", size, &[("POCKETUI_SCREENSCRAPER_ROW", "1")]);

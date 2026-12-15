@@ -100,10 +100,7 @@ mod tests {
     fn the_card_after_a_switch_off_opens_the_manual_where_it_belongs() {
         let empty = pocket_ui::low_battery::EmptyNote { game: Some("Metroid Fusion".into()), ran: true }.text();
         assert_eq!(more_about(&empty), Some(pocket_ui::notice::more::BATTERY));
-        #[cfg(not(feature = "brick"))]
-        let slept = pocket_ui::auto_off::Note { hours: 3, brightness: None }.text();
-        #[cfg(feature = "brick")]
-        let slept = pocket_ui::auto_off::Note { minutes: 180, hours: 0, brightness: None }.text();
+        let slept = pocket_ui::auto_off::Note::after(180, None).text();
         assert_eq!(more_about(&slept), Some(pocket_ui::notice::more::SLEEP));
         assert_eq!(more_about("Battery reading reset."), None);
     }

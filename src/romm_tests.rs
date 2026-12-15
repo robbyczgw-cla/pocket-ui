@@ -655,3 +655,72 @@ fn find_by_index_matches_a_full_search() {
     assert_eq!(copy.find("gba", Path::new("/roms/gba/Golden Sun.gba")).map(|g| g.id), Some(5));
     assert_eq!(cat, cat.clone(), "the index is never compared");
 }
+
+/// On FAT32/exFAT SD cards (such as TrimUI Brick), ROM filename or multi-file folder casing can differ from RomM's
+/// metadata. `Catalog::find` prefers an exact-case match and falls back cleanly to an ASCII case-insensitive match.
+#[test]
+fn catalog_find_prefers_exact_case_and_falls_back_case_insensitively() {
+    let e = |id: u64, system: &str, file: &str, launch: Option<&str>| Entry {
+        id,
+        system: system.into(),
+        file: file.into(),
+        name: file.into(),
+        size: 1,
+        parts: Vec::new(),
+        launch: launch.map(str::to_string),
+        cover: None,
+        summary: None,
+    };
+    let cat = Catalog {
+        games: vec![
+            e(1, "gba", "Golden Sun.gba", None),
+            e(2, "psx", "Spyro", Some("Spyro.cue")),
+            e(3, "gba", "ExactCase.gba", None),
+            e(4, "gba", "exactcase.gba", None),
+        ],
+        ..Catalog::default()
+    };
+    assert_eq!(cat.find("gba", Path::new("/roms/gba/golden sun.gba")).map(|g| g.id), Some(1));
+    assert_eq!(cat.find("gba", Path::new("/roms/gba/GOLDEN SUN.GBA")).map(|g| g.id), Some(1));
+    assert_eq!(cat.find("psx", Path::new("/roms/psx/spyro/SPYRO.CUE")).map(|g| g.id), Some(2));
+    assert_eq!(cat.find("gba", Path::new("/roms/gba/exactcase.gba")).map(|g| g.id), Some(4), "exact case wins");
+    assert_eq!(cat.find("gba", Path::new("/roms/gba/ExactCase.gba")).map(|g| g.id), Some(3), "exact case wins");
+    assert_eq!(cat.find("psx", Path::new("/roms/psx/other/spyro.cue")).map(|g| g.id), None);
+}
+
+/// The case-insensitive fallback of `Catalog::find` names a game only when exactly one game matches: two RomM games
+/// whose names differ only in letter case are never picked at random for a file in a third spelling (the index and the
+/// full search alike).
+#[test]
+fn catalog_find_refuses_an_ambiguous_case_insensitive_match() {
+    let e = |id: u64, system: &str, file: &str, launch: Option<&str>| Entry {
+        id,
+        system: system.into(),
+        file: file.into(),
+        name: file.into(),
+        size: 1,
+        parts: Vec::new(),
+        launch: launch.map(str::to_string),
+        cover: None,
+        summary: None,
+    };
+    let mut cat = Catalog {
+        games: vec![
+            e(3, "gba", "ExactCase.gba", None),
+            e(4, "gba", "exactcase.gba", None),
+            e(5, "psx", "Spyro", Some("Spyro.cue")),
+            e(6, "psx", "SPYRO", Some("spyro.cue")),
+            e(7, "gba", "Single.gba", None),
+        ],
+        ..Catalog::default()
+    };
+    for round in ["index", "full search"] {
+        assert_eq!(cat.find("gba", Path::new("/roms/gba/EXACTCASE.GBA")).map(|g| g.id), None, "{round}");
+        assert_eq!(cat.find("psx", Path::new("/roms/psx/Spyro/SPYRO.CUE")).map(|g| g.id), None, "{round}");
+        assert_eq!(cat.find("gba", Path::new("/roms/gba/exactcase.gba")).map(|g| g.id), Some(4), "{round}: exact case still wins");
+        assert_eq!(cat.find("gba", Path::new("/roms/gba/ExactCase.gba")).map(|g| g.id), Some(3), "{round}: exact case still wins");
+        assert_eq!(cat.find("gba", Path::new("/roms/gba/SINGLE.GBA")).map(|g| g.id), Some(7), "{round}: one match still found");
+        // A game added after the index was made: `find` searches the whole list instead.
+        cat.games.push(e(8, "nes", "Other.nes", None));
+    }
+}

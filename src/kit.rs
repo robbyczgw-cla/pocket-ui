@@ -126,6 +126,7 @@ impl Drop for AtMost {
 /// Until the guard is dropped, START ranks where the page lists it instead of next to A and B: for a view whose own keys
 /// matter more than what START opens there (a sub-shelf's START Settings pushed Y Star / Unstar out
 /// of every bar, the 3D case's START pushed out SELECT, the way to stickers and the rest). The bar keeps at most four.
+/// In Large text such a view keeps its four on smaller letters rather than lose one to the larger type (`pill_layout`).
 pub fn start_yields(on: bool) -> StartYields {
     StartYields(START_YIELDS.with(|y| y.replace(on)))
 }
@@ -216,24 +217,65 @@ pub fn hint_bar_top(h: i32) -> i32 {
     h - chrome(HINT_GAP, h) - hint_h(h)
 }
 
+/// The base design size for the hint bar at the current text size.
+/// Normally `SMALL` (30). In `TextSize::Large` with Retro Pixelify on native panels without a density boost
+/// (such as 960x720, 1024x768, 1280x720, 1920x1080, 2560x1600), `type_scale::px(SMALL)` (35) quantizes to the
+/// same 3x font-pixel bucket as Normal (30). Stepping up to the first design size whose Pixelify grid bucket
+/// strictly exceeds Normal's ensures Large hint bars are visibly taller than Normal everywhere, while leaving
+/// Normal text, Barlow, Retro Departure Mono, Vietnamese, and already-growing 2:1 panels untouched.
+fn hint_bar_px() -> u32 {
+    if !type_scale::is_large_scaled() {
+        return SMALL;
+    }
+    if crate::font_style::get() != crate::font_style::FontStyle::Retro
+        || crate::font_style::effective_letters() != crate::font_style::RetroLetters::Pixelify
+    {
+        return SMALL;
+    }
+    let Some(body) = crate::font_style::FontStyle::Retro.fitted().and_then(|f| f.body.as_ref()) else {
+        return SMALL;
+    };
+    if body.grid <= 0.0 || body.scale <= 0.0 || body.screen_grid {
+        return SMALL;
+    }
+    let _one = type_scale::panel(1.0);
+    let unit = body.scale * body.grid;
+    let bucket = |scaled_px: u32| (scaled_px as f32 * unit).round().max(2.0) as u32;
+    let norm_bucket = bucket(type_scale::in_normal_sized(SMALL));
+    if bucket(type_scale::px(SMALL)) > norm_bucket {
+        return SMALL;
+    }
+    for cand in (SMALL + 1)..=48 {
+        if bucket(type_scale::px(cand)) > norm_bucket {
+            return cand;
+        }
+    }
+    SMALL
+}
+
+/// How many design pixels the hint bar's text grew beyond `SMALL` at the active text size. Departure Mono's half step
+/// (`type_scale::without_half_step`) paints its letters larger inside the same bar: the bar is the one height of its
+/// panel and text size in every style (tests/hint_bar.rs).
+fn hint_grow() -> i32 {
+    let _one = type_scale::panel(1.0);
+    (type_scale::without_half_step(|| type_scale::px(hint_bar_px())) as i32 - SMALL as i32).max(0)
+}
+
 /// Where the hint bar's top edge stood before its lines took 960's share of a shorter screen (`chrome`, 0.6.1): the
 /// Cabinet's scene keeps its place over it, as tuned on the Brick (its TV and console in the Plus's share).
 pub fn design_hint_bar_top(h: i32) -> i32 {
-    let _one = type_scale::panel(1.0);
-    h - HINT_GAP - HINT_H - type_scale::grow(SMALL)
+    h - HINT_GAP - HINT_H - hint_grow()
 }
 
 /// The hint bar's height on a screen `h` lines high: `HINT_H` (960's share of the height under 960 lines: `chrome`),
 /// taller by as much as its letters grow (Medium, Large, the Brick's larger Normal).
 pub fn hint_h(h: i32) -> i32 {
-    let _one = type_scale::panel(1.0);
-    chrome(HINT_H, h) + type_scale::grow(SMALL)
+    chrome(HINT_H, h) + hint_grow()
 }
 
 /// A hint key's height on a screen `h` lines high: `HINT_KEY` (`chrome`), taller by as much as its letters grow.
 pub fn hint_key(h: i32) -> i32 {
-    let _one = type_scale::panel(1.0);
-    chrome(HINT_KEY, h) + type_scale::grow(SMALL)
+    chrome(HINT_KEY, h) + hint_grow()
 }
 
 /// The middle line of the hint bar on a screen `h` px high: a line of text beside it stands on it.
@@ -251,7 +293,35 @@ pub fn content_bottom(h: i32) -> i32 {
 /// at most four hints, and when they don't fit whole hints go, the least needed first. Returns where each key can be tapped.
 pub fn page_hints(c: &mut Canvas, text: &mut Text, hints: &[(&str, &str)]) -> Vec<(Area, Button)> {
     let hints = concise(c.h, hints);
-    paint_bar(c, text, &hints).1
+    paint_bar(c, text, &hints, None).1
+}
+
+/// Keep Large on its full pixel grid. Below 28 the small panels would drop a whole
+/// font step, and when Large keeps its full size it drops hints that don't fit.
+/// Shorten the action first, keeping the arrow hint wherever it fits.
+pub(crate) fn fit_game_tip(text: &mut Text, screen: (i32, i32), hints: &mut Vec<(&'static str, &'static str)>) {
+    let fits = |text: &mut Text, hints: &[(&str, &str)]| {
+        let (_, px, _, shown) = pill_layout(text, screen, hints);
+        px >= 28 && shown.len() == hints.len()
+    };
+    if !type_scale::is_large_scaled() || fits(text, hints) {
+        return;
+    }
+    hints[0].1 = match hints[0].0 {
+        "X" => "Details",
+        "Y" => "Status",
+        _ => "Options",
+    };
+    if hints.last().is_some_and(|h| h.0 == "< >") && !fits(text, hints) {
+        hints.pop();
+    }
+}
+
+/// The same touch targets, type sizing and key symbols, with one action picked out.
+pub fn first_game_hints(c: &mut Canvas, text: &mut Text, tip: crate::shelf::FirstGameTip, boxed: bool, play: &'static str) -> Vec<(Area, Button)> {
+    let mut hints = tip.hints(boxed, play);
+    fit_game_tip(text, (c.w, c.h), &mut hints);
+    paint_bar(c, text, &hints, Some(hints[0].0)).1
 }
 
 /// Where `page_hints`' pill starts on a canvas `w` by `h`: nothing of it is left of this (a fade between two bars mixes
@@ -283,7 +353,7 @@ fn concise<'a>(h: i32, hints: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> 
 /// needed first (A, B, HOME and START stay longest; `type_scale::hints_that_fit`). Registers each key with `hits`;
 /// returns where the pill starts (a description beside it ends 24 px short).
 pub fn pill_hints(c: &mut Canvas, text: &mut Text, hits: &mut HitMap, hints: &[(&str, &str)]) -> i32 {
-    let (x0, areas) = paint_bar(c, text, hints);
+    let (x0, areas) = paint_bar(c, text, hints, None);
     for (area, b) in areas {
         hits.button(area, b);
     }
@@ -312,7 +382,7 @@ impl Drop for HintsHidden {
     }
 }
 
-fn paint_bar(c: &mut Canvas, text: &mut Text, hints: &[(&str, &str)]) -> (i32, Vec<(Area, Button)>) {
+fn paint_bar(c: &mut Canvas, text: &mut Text, hints: &[(&str, &str)], highlight: Option<&str>) -> (i32, Vec<(Area, Button)>) {
     if HINTS_HIDDEN.with(|h| h.get()) {
         crate::tv_mode::note_no_bar();
         return (c.w - PAD, Vec::new());
@@ -348,7 +418,8 @@ fn paint_bar(c: &mut Canvas, text: &mut Text, hints: &[(&str, &str)]) -> (i32, V
         let base = y0 + hint_h(c.h) / 2 + type_scale::mid(px);
         key_cap(c, text, (x, y0 + (hint_h(c.h) - hint_key(c.h)) / 2, bw, hint_key(c.h)), key, px, base, (pal().chip, pal().pill));
         x += bw + gap;
-        text.draw(c, Face::Body, px, x, base, pal().soft, label);
+        let ink = if highlight == Some(key) { pal().amber } else { pal().soft };
+        text.draw(c, Face::Body, px, x, base, ink, label);
         x += lw + gap * 2;
         crate::nav_probe::hint(c, (start, y0, x - start - gap, hint_h(c.h)), key, label);
         if let Some(b) = hint_button(key) {
@@ -479,12 +550,23 @@ pub fn pill_width(text: &mut Text, screen: (i32, i32), hints: &[(&str, &str)]) -
 fn pill_layout<'a>(text: &mut Text, (screen_w, screen_h): (i32, i32), hints: &[(&'a str, &'a str)]) -> (i32, u32, i32, Vec<((&'a str, &'a str), (i32, i32))>) {
     // Measured as `paint_bar` paints it: without a wide page's factor.
     let _one = type_scale::panel(1.0);
-    // The `MAX_HINTS` most needed hints choose the type: a fitting bar keeps its exact old spacing and type. Before
-    // losing one of them (French/Italian Details on the Mini), close the gaps, then try slightly smaller letters. Only
-    // the last layout may drop one by priority. The page's further hints never shrink the type: they join at the size
-    // chosen while there is room (`hints_kept`).
+    // The `MAX_HINTS` most needed hints choose the type: a fitting bar keeps its exact old spacing and type at the text
+    // size's hint size (`hint_bar_px`). Before losing one of them (French/Italian Details on the Mini), close the gaps,
+    // then try slightly smaller letters. In Large text a bar keeps its larger letters and lets the least needed hint go
+    // instead (smaller letters would read as Normal, or collapse Retro back to its Normal pixel step), except on a view
+    // whose own keys outrank START (`start_yields`: the 3D case, the details grid, a game below Home): those keys are how
+    // the view is used, so they all stay, on smaller letters if they must. Only the last layout may drop one by
+    // priority. The page's further hints never shrink the type: they join at the size chosen while there is room
+    // (`hints_kept`).
     let core = core_hints(hints);
-    let layouts = [(SMALL, 15), (SMALL, 10), (SMALL, 6), (27, 6), (24, 6), (22, 6)];
+    let top = hint_bar_px();
+    let mut layouts = vec![(top, 15), (top, 10), (top, 6)];
+    if !type_scale::is_large_scaled() || START_YIELDS.with(|y| y.get()) {
+        if top > SMALL {
+            layouts.push((SMALL, 6));
+        }
+        layouts.extend([(27, 6), (24, 6), (22, 6)]);
+    }
     let key = hint_key(screen_h);
     for (index, &(px, gap)) in layouts.iter().enumerate() {
         let widths: Vec<(i32, i32)> = hints.iter().map(|(k, l)| (text.width(Face::Body, px, button_prompts::shown(k)).max(key - 16), text.width(Face::Body, px, l))).collect();
@@ -1244,7 +1326,7 @@ mod tests {
                     let canvas = (logical.0 / n, logical.1 / n);
                     let mut pixels = vec![pal().void; (canvas.0 * canvas.1) as usize];
                     let mut c = Canvas::screen(&mut pixels, canvas, n);
-                    let (left, _) = paint_bar(&mut c, &mut text, &[("B", "Back"), ("A", "Open")]);
+                    let (left, _) = paint_bar(&mut c, &mut text, &[("B", "Back"), ("A", "Open")], None);
                     let key = hint_key(c.h);
                     let top = hint_bar_top(c.h) + (hint_h(c.h) - key) / 2;
                     let edge = |y: i32| (y + c.n() / 2) / c.n() * c.n();
@@ -1466,6 +1548,112 @@ mod tests {
                 assert!(text.width(Face::Body, px, line) <= column, "column {column}: line {i} beside the pill is too wide: {out:?}");
             }
         }
+    }
+
+    /// The hint bar is one height on a panel in Normal whatever the style: Departure Mono's half step on 640x480 and
+    /// 720x720 paints its letters larger inside the same bar (`type_scale::without_half_step`).
+    #[test]
+    fn the_normal_hint_bar_is_one_height_in_every_style_on_the_2_to_1_panels() {
+        use crate::font_style::{for_this_thread, FontStyle, RetroLetters};
+        for (canvas, screen) in [((1280, 960), (640, 480)), ((1440, 1440), (720, 720))] {
+            crate::scaled_layout::set_step(canvas, screen);
+            type_scale::set(type_scale::TextSize::Normal);
+            let heights: Vec<(i32, i32)> = [(FontStyle::Barlow, RetroLetters::Departure), (FontStyle::Retro, RetroLetters::Departure), (FontStyle::Retro, RetroLetters::Pixelify)]
+                .map(|(style, letters)| {
+                    let _s = for_this_thread(style, letters);
+                    (hint_h(canvas.1 as i32), hint_key(canvas.1 as i32))
+                })
+                .to_vec();
+            assert!(heights.windows(2).all(|w| w[0] == w[1]), "{screen:?}: {heights:?}");
+            let _d = for_this_thread(FontStyle::Retro, RetroLetters::Departure);
+            assert!(type_scale::px(SMALL) > type_scale::without_half_step(|| type_scale::px(SMALL)), "{screen:?}: the letters take the half step");
+        }
+        crate::scaled_layout::set_step((1240, 1080), (1240, 1080));
+    }
+
+    /// Empty Home and First-Time Setup hint bars must strictly grow their rendered label ink height in Large text
+    /// across Barlow, Retro Departure Mono, and Retro Pixelify on every resolution from 640x480 to 2560x1600,
+    /// without shrinking below SMALL or overflowing the screen width.
+    #[test]
+    fn large_hint_bar_grows_rendered_glyphs_on_empty_home_and_setup_across_screens_and_fonts() {
+        use crate::font_style::{for_this_thread, FontStyle, RetroLetters};
+        use crate::type_scale::TextSize;
+
+        let bars: &[(&str, &[(&str, &str)])] = &[
+            ("starter-home", &[("A", "Get the starter pack"), ("X", "Add games"), ("B", "Look around"), ("START", "Settings")]),
+            ("starter-home-offline", &[("A", "Connect to Wi-Fi"), ("X", "Add games"), ("B", "Look around"), ("START", "Settings")]),
+            ("setup-wifi", &[("A", "Connect"), ("B", "Back"), ("X", "Scan again"), ("START", "Skip the rest")]),
+            ("setup-welcome", &[("< >", "Change"), ("A", "Next"), ("B", "Back"), ("START", "Skip")]),
+            ("setup-games", &[("A", "All systems"), ("X", "Turn on file sharing"), ("Y", "From your phone"), ("B", "Back")]),
+        ];
+        let panels = [(640, 480), (720, 720), (960, 720), (1024, 768), (1280, 720), (1920, 1080), (2560, 1600)];
+        let styles = [
+            ("barlow", FontStyle::Barlow, RetroLetters::Departure),
+            ("retro-departure", FontStyle::Retro, RetroLetters::Departure),
+            ("retro-pixelify", FontStyle::Retro, RetroLetters::Pixelify),
+        ];
+
+        let mut text = Text::builtin().following_font();
+        text.set_translate(false);
+        let was_size = type_scale::get();
+        let was_step = crate::scaled_layout::step();
+
+        let render_label_ink_h = |text: &mut Text, panel: (u32, u32), size: TextSize, hints: &[(&str, &str)]| -> (i32, u32, u32) {
+            type_scale::set(size);
+            let logical = crate::scaled_layout::logical_size(panel);
+            crate::scaled_layout::set_step(logical, panel);
+            let n = crate::scaled_layout::native_divisor(panel).unwrap_or(1);
+            let canvas = (logical.0 / n, logical.1 / n);
+            let mut pixels = vec![pal().void; (canvas.0 * canvas.1) as usize];
+            let mut c = Canvas::screen(&mut pixels, canvas, n);
+            let (pill_w, px, _gap, shown) = pill_layout(text, (c.w, c.h), hints);
+            assert!(pill_w <= c.w - 2 * PAD, "pill {pill_w} overflows {} on {panel:?}", c.w - 2 * PAD);
+            assert!(!shown.is_empty(), "bar must show at least one hint on {panel:?}");
+            let scaled_px = {
+                let _one = type_scale::panel(1.0);
+                type_scale::px(px)
+            };
+            let (left, _) = paint_bar(&mut c, text, hints, None);
+            assert!(left >= PAD, "pill left {left} < PAD {PAD} on {panel:?}");
+            let top = hint_bar_top(c.h);
+            let bot = top + hint_h(c.h);
+            // Label ink is painted in `pal().soft` inside the pill band; measure its vertical span in design px.
+            let target = pal().soft;
+            let (mut min_y, mut max_y) = (i32::MAX, i32::MIN);
+            for y in top.max(0)..bot.min(c.h) {
+                for x in left.max(0)..(c.w - PAD).min(c.w) {
+                    if c.get(x, y) == target {
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+            assert!(max_y >= min_y, "no label ink painted for {hints:?} on {panel:?}");
+            (max_y - min_y + 1, px, scaled_px)
+        };
+
+        let mut faults = Vec::new();
+        for (style_name, style, letters) in styles {
+            let _style = for_this_thread(style, letters);
+            for panel in panels {
+                for &(bar_name, hints) in bars {
+                    let (norm_h, norm_px, norm_scaled) = render_label_ink_h(&mut text, panel, TextSize::Normal, hints);
+                    let (large_h, large_px, large_scaled) = render_label_ink_h(&mut text, panel, TextSize::Large, hints);
+                    if large_px < SMALL {
+                        faults.push(format!("{style_name} {panel:?} {bar_name}: Large shrank design px to {large_px} (< {SMALL})"));
+                    }
+                    if large_scaled <= norm_scaled {
+                        faults.push(format!("{style_name} {panel:?} {bar_name}: Large scaled px {large_scaled} did not grow over Normal {norm_scaled} (design {norm_px}->{large_px})"));
+                    }
+                    if large_h <= norm_h {
+                        faults.push(format!("{style_name} {panel:?} {bar_name}: Large ink height {large_h} did not strictly grow over Normal {norm_h} (px {norm_px}->{large_px}, scaled {norm_scaled}->{large_scaled})"));
+                    }
+                }
+            }
+        }
+        type_scale::set(was_size);
+        crate::scaled_layout::set_step((was_step, was_step), (1, 1));
+        assert!(faults.is_empty(), "{} hint-bar Large scaling faults:\n{}", faults.len(), faults.join("\n"));
     }
 }
 

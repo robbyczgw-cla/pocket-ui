@@ -1,4 +1,4 @@
-//! End-to-end verification of the unified 11-theme list across Barlow and Retro:
+//! End-to-end verification of the unified 15-theme list across Barlow and Retro:
 //! 1. `Style` sits directly above `Theme` in `Settings › Look` with clean text fit across
 //!    Normal/Large text, Barlow/Retro (Departure & Pixelify), EN/DE, and 640x480 / 720x720 / 1280x720.
 //! 2. Newly unified palettes render their real pixels: `Pea` in Barlow, `Indigo Cube` in Retro,

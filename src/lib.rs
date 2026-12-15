@@ -18,6 +18,14 @@ pub mod ds;
 pub mod fps_line;
 /// Options → Picture → Resolution, the same on Linux and in Android's player (`render_scale`).
 pub mod render_scale;
+/// Four-tier device classification (`Low` / `Mid` / `High` / `Ultra`) shared across Linux and Android (`device_tier`).
+pub mod device_tier;
+/// Nintendo 64 64-byte ROM header parser and cache (`n64_header`).
+pub mod n64_header;
+/// Generated per-device tier defaults and per-game compatibility profile tables (`scripts/game-profiles-gen.py`).
+pub mod game_profiles_data;
+/// Automatic per-device and per-game compatibility profile resolution (`game_profiles`).
+pub mod game_profiles;
 /// Screen scaling's start value per console and screen: Integer, or Aspect where Integer leaves much black (`smart_scale`).
 pub mod smart_scale;
 /// Options → Picture → Mode 7 for the Super Nintendo, the same on Linux and in Android's player (`mode7_hd`).
@@ -48,6 +56,8 @@ pub mod screenshot_name;
 pub mod android_wake;
 /// A dual-screen Android handheld's lower display during a game of our player: black, or the paused deck (docs/ANDROID-DUAL-SCREEN.md).
 pub mod lower_deck;
+/// A game's start view (its cover, title and "Starting…" on black): Android's player and the Handheld view's hand-over to it.
+pub mod launch_start;
 #[cfg(any(target_os = "android", test))]
 #[path = "platform/android_pcm.rs"]
 mod android_pcm;

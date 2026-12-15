@@ -135,6 +135,8 @@ pub mod manual_pdf;
 pub mod manual_view;
 /// Game table: per-game manual, local guides, game note and reading bookmarks.
 pub mod game_table;
+/// What a game hands the lower screen for While playing (`lower_deck`): manual, box back, note, map, controls, text.
+pub mod lower_reading;
 /// In-game table reader UI for the pause menu (`app_game_table`).
 pub mod game_table_view;
 /// The game's own label from ScreenScraper on the drawn cartridge or disc, cut out and kept in its own colours (`real_label`).
@@ -153,6 +155,7 @@ pub mod audio_route;
 pub mod h700_volume;
 pub mod resample;
 pub mod clock_check;
+pub mod rtc;
 pub mod manual_time;
 pub mod libretro;
 #[cfg_attr(any(target_os = "emscripten", target_os = "android"), path = "platform/android_hw_render.rs")] pub mod hw_render;
@@ -336,6 +339,8 @@ pub mod era_room;
 pub mod tv_glow;
 pub mod room_deco;
 pub mod room_props;
+/// The player's own PNG props on the Shelf and the Cabinet (Cozy extras → Shelf props), from `shelf-props` folders.
+pub mod shelf_props;
 /// Cups for RetroAchievements progress (bronze, silver, gold) from the kept tallies (Cozy extras → Trophies).
 pub mod trophies;
 pub mod seasons;
@@ -450,6 +455,8 @@ pub mod web_page;
 /// "Send from your phone": a small upload server that exists only while its page is open (Settings → Games → Add games).
 pub mod phone_upload;
 pub mod phone_upload_page;
+/// "Download on phone": the report just saved, offered to a phone on the same Wi-Fi for two minutes (Report a problem).
+pub mod report_share;
 pub mod bluetooth;
 pub mod bluetooth_page;
 /// Bluetooth headphones: Low latency per device, the quickest A2DP codec (Settings > Bluetooth).
@@ -499,6 +506,8 @@ pub mod search;
 pub mod search_page;
 /// SELECT on the shelf: tap for the search, hold for Recent games.
 pub mod select_key;
+/// X held or R3 on a game on the shelf: its 3D box at once; a short X its details.
+pub mod box_key;
 pub mod letters;
 // Latency trace for scripts/latency.sh (POCKETUI_TRACE, off by default).
 // Settings → Tools (ROCKNIX's tools and the Store's, without EmulationStation) and its page state.
@@ -577,9 +586,13 @@ pub mod touch_ui;
 pub mod document_library;
 pub mod document_check;
 pub mod system_names;
+/// Every system by id, generated from assets/data/systems.toml (scripts/systems-gen.py).
+pub mod systems;
 /// Consoles sold under regional names are one shelf, named as the player chooses (`region_pairs`).
 pub mod region_pairs;
 
+/// The board tables and usage slugs, generated from assets/data/devices.toml (scripts/devices-gen.py).
+pub mod devices;
 pub mod device_model;
 /// pocket-core without a GPU: the Brick, and a handheld whose GPU has no driver yet (the RG556, `soft_screen::wanted`).
 #[cfg(target_os = "linux")]

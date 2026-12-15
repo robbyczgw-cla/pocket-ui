@@ -94,11 +94,11 @@ Sleep works in two stages, both configurable under Settings → System → **Sle
   game closed without a confirmed save, the shelf says so and the next power off goes on. Restart and Restart pocket-ui
   do the same. An empty battery or **Switch off after sleeping** still switches off.
 - **Switch off after sleeping:** off by default so your Pocket stays in standby like other handhelds. Because deep sleep
-  still sips a few percent per hour, a full battery can drain after a day or two in a bag. Turn on a timer (1 h, 3 h or
-  8 h) under Settings → System → **Sleep & power** and your Pocket will save your game and shut down cleanly in the dark
+  still sips a few percent per hour, a full battery can drain after a day or two in a bag. Turn on a timer (15 min, 30 min,
+  1 h, 3 h or 8 h) under Settings → System → **Sleep & power** and your Pocket will save your game and shut down cleanly in the dark
   once that time elapses (3 hours uses ~14% battery). Next power-on resumes your game straight away regardless of **On
-  start** and shows "Switched off after 3 h asleep to save the battery." It never shuts off while charging, waking early
-  works normally, and if a game can't save a Continue state (such as RetroArch) or saving fails, it stays safely asleep
+  start** and shows "Switched off after 3 h asleep to save the battery." It never shuts off while charging, waking it
+  works normally (also opening the lid of a clamshell handheld, even after the time is up), and if a game can't save a Continue state (such as RetroArch) or saving fails, it stays safely asleep
   instead. When **Off**, no wake alarm is ever scheduled.
 - **Low battery:** at 5% on battery (10% on the RG Rotate, pre-alpha, at your own risk), a brief alert appears on the shelf and in pocket-core
   games. At 2% (5% on the RG Rotate), your Pocket saves the running game and powers off cleanly, even from light sleep,
@@ -135,7 +135,7 @@ with Large text, the list scrolls cleanly above the description and hint bar.
 |---|---|
 | **Screen off after** | Never, 30 s, 1 min, **2 min**, 5 min idle before light sleep (screen dark, game paused). Never keeps the screen on until you press Power |
 | **Sleep after** | Never, 1 min, **2 min**, 5 min, 15 min in light sleep before deep sleep (saves first; stays in light sleep if the OS blocks suspend). Never stays awake with the screen dark (drains battery, still auto-saves and shuts down at 2%, 5% on the RG Rotate) |
-| **Switch off after sleeping** | **Off**, 1 h, 3 h, 8 h asleep on battery before auto-saving and powering off cleanly (details above) |
+| **Switch off after sleeping** | **Off**, 15 min, 30 min, 1 h, 3 h, 8 h asleep on battery before auto-saving and powering off cleanly (details above) |
 | **Short press** | **Sleep**, Screen off: action for a brief Power button press |
 | **Hold** | **Power menu**, Sleep: action for holding Power (~1 second) |
 

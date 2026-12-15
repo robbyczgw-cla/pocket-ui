@@ -50,7 +50,7 @@ then does what ROCKNIX's wake hook did). Deep sleep and its wake were then measu
 | Wake | Power | as soon as the system is back: pocket-core `wake` (or SIGCONT), screen on (its own thread); then, while ROCKNIX's wake hooks run, the volume; after them the volume once more, `wake` again (quantum 256 again) and the backlight again if a hook turned it off ([timeline](#waking-timeline-instant-on-2026-10-24)); behind an open pause menu the game stays paused |
 | Power off | `Sleep::power_off` (quick settings), FIFO `poweroff` | game saves and quits, `resume.json`, `systemctl poweroff`; the next pocket-ui start opens that game |
 | Screen off, the game on | Power, short press, with "Short press: Screen off" (`Sleep::screen_off_now`) | backlight 0; the game goes on with its sound: pocket-core gets `screen off` (it draws nothing and gives the game no buttons), other emulators keep drawing; no deep sleep by the timers; any button but Vol± wakes it ([below](#screen-off-with-the-game-running-2026-10-26)) |
-| Switch off after sleeping | Settings → System → Sleep & power "Switch off after sleeping" (**Off by default** since 2026-10-26, 1, 3, 8 h) in deep sleep, on battery | the RTC alarm wakes it with the screen dark, then the Power off path (`src/auto_off.rs`, [below](#l3-switch-off-after-sleeping-2026-10-25)) |
+| Switch off after sleeping | Settings → System → Sleep & power "Switch off after sleeping" (**Off by default** since 2026-10-26, 15 min, 30 min, 1, 3, 8 h) in deep sleep, on battery | the RTC alarm wakes it with the screen dark, then the Power off path (`src/auto_off.rs`, [below](#l3-switch-off-after-sleeping-2026-10-25)) |
 
 - On ROCKNIX's RK3326 boards, including the R36S, the idle timer gives a foreground RetroArch game two minutes to load.
   RetroArch has no reliable first-frame signal on this route. After the window, the configured idle time counts from its
@@ -65,9 +65,11 @@ then does what ROCKNIX's wake hook did). Deep sleep and its wake were then measu
   only the newest of each axis goes on (`pad::decode::Decoder::event_read_at`), so a stick that is back at rest
   wakes nothing; buttons and the d-pad go on as they came. The log names a stick wake's axis, value and source
   (`sleep: awake (a stick (LeftX 0.62, source 5))`).
-- Idle, menu and lid suspends, and every RTC/clock-step re-suspend, use `systemctl suspend --check-inhibitors=yes`.
+- Idle and menu suspends, and every RTC/clock-step re-suspend, use `systemctl suspend --check-inhibitors=yes`.
   A logind sleep block leaves the Pocket in light sleep, logs the refusal and uses the usual retry delay. Only the
-  first suspend requested by the physical power key keeps the ordinary `systemctl suspend` behaviour. Explicit
+  first suspend requested by the physical power key, or by a clamshell's lid closing (`SuspendOrigin::Lid`, as
+  logind's own `LidSwitchIgnoreInhibited=yes`), keeps the ordinary `systemctl suspend` behaviour: a lid closed into a
+  bag must not stay in light sleep behind an inhibitor with the battery running down. Explicit
   `POCKETUI_SUSPEND_CMD` test commands are left intact (the virtual device has no systemd); the device verifier
   rejects custom command overrides in normal use.
 - `no-autosuspend` in either the active data directory or `/storage/.config/pocket-ui` blocks the idle transition
@@ -185,7 +187,11 @@ is told first and the backlight is written on the screen thread as well. `latenc
 Deep sleep costs 4.8 %/h on the Mini V2 (s2idle with a PS1 game open: 27 % in 5.63 h, 2 suspends, 0 failed, no stray
 wakes, main `7963069`): a full battery is empty after about 20 hours asleep, a weekend in a bag. So after a while in
 deep sleep the Pocket saves and powers off, and the next start goes straight back into the game. The choices are Off,
-1 h, 3 h and 8 h (Settings → System → Sleep & power, `sleep.json` `off_after`). **Off is the default since 2026-10-26**
+15 min, 30 min, 1 h, 3 h and 8 h (Settings → System → Sleep & power; `sleep.json` keeps the minutes in `off_after_min`
+and, rounded up to hours, `off_after` for an older version). 15 and 30 min came first on the TrimUI Brick, then on
+every handheld (a player who closes a clamshell for a short break asked for them). A file with `off_after` alone,
+as every handheld but the Brick wrote it before, counts hours: 1, 3 and 8 read as 60, 180 and 480 min, so nobody's
+saved time changes. **Off is the default since 2026-10-26**
 (a Pocket expected asleep was found switched off; ROCKNIX and the community Brick launcher just sleep). With
 Off no plan exists and no wake alarm is ever armed; a `sleep.json` that says 3 h keeps saying it. That includes every file written since the Sleep & power page (or any settings save) existed: it holds `off_after: 3` even when only another row was changed, so those Pockets go on switching off after 3 h until the row is set to Off. The other way round, a very old file with only `light_after` (no `off_after`) changes from 3 h to Off. Code cannot tell a chosen 3 h from an incidental one; a one-time migration would be needed for that and was not built. Of the choices 3 h was the default before: about 14 % of the battery,
 where 1 h would cost a boot every time a Pocket is put down for an evening and 8 h would let a night take 40 %.
@@ -195,11 +201,12 @@ where 1 h would cost a boot every time a Pocket is put down for an evening and 8
 | Step | What |
 |---|---|
 | The time | counts from the first suspend of a dark spell, on CLOCK_BOOTTIME (`auto_off::Plan`, kept by `Sleep` across failed suspends; a wake ends it) |
-| Before each suspend | the RTC alarm for what is left (`echo 0`, then `echo +<s>` into `/sys/class/rtc/rtc0/wakealarm`, the path `scripts/latency.sh --wake` uses; `POCKETUI_RTC_ALARM` replaces it) |
+| Before each suspend | the RTC alarm for what is left (`echo 0`, then `echo +<s>` into the `wakealarm` of the RTC that can wake the system, `rtc::for_alarm`: the lowest numbered one with a `wakealarm` whose `device/power/wakeup` is not `disabled`; an RTC whose wakeup is disabled is never armed (no wake would come), only cleared before a power off. That is `rtc0` on most handhelds and `rtc1` on the H700 ones, which have no `rtc0`, no `/dev/rtc0` and no `/proc/driver/rtc`; until this was found the alarm there was never armed and an H700 never woke to switch off. `POCKETUI_RTC_ALARM` replaces it). Read back at once and logged: `sleep: RTC alarm in 3600 s (switch off after sleeping; rtc1 wakealarm=<epoch> since_epoch=<epoch> wakeup=enabled alarm_IRQ=n/a)` |
 | Back before the time | a normal wake: the only things added before screen and game are two clock reads (`Plan::due`, and the wall clock's offset to CLOCK_BOOTTIME, [below](#l3-switch-off-after-sleeping-2026-10-25)); the alarm is cleared right after `resumed` (screen and game on), so it can't switch off a Pocket that is awake or dark later |
-| Back at the time (the alarm) | nothing comes on. After ROCKNIX's wake hooks and 300 ms for a key pressed at that moment (`settle`), `auto_off::decide`: the power key pressed during the suspend → a normal wake (someone is there); on the charger, or the battery can't be read → suspend again, the alarm a full period on, so a Pocket unplugged later still switches off; on battery → `Msg::SwitchOff` |
+| Back at the time (the alarm) | nothing comes on. After ROCKNIX's wake hooks and 300 ms for a key pressed at that moment (`settle`), `auto_off::decide`: the power key pressed during the suspend, or a clamshell's lid opened (`Watch`, next row) → a normal wake (someone is there); on the charger, or the battery can't be read → suspend again, the alarm a full period on, so a Pocket unplugged later still switches off; on battery → `Msg::SwitchOff` |
+| A clamshell opened | on a real clamshell (`Device::clamshell_lid`: Flip 2, RG DS Plus, RG35XX SP, RG34XX SP; never the RG Rotate's swivel) the lid is someone there, as the power key is (`sleep::Watch`). The lid's hall sensor wakes the system, so a Pocket put away closed and opened past its time comes back by the lid. Two readings, as an event can be lost across the thaw: an opening the pad thread read (`SW_LID` 0, `sleep::note_lid_open`), and the lid's level after `settle` (`pad::linux::lid_level_now`, its own fd) when it was closed at the suspend. A clamshell slept open (the power key, the timers) and woken by its alarm with the lid still open is nobody there and switches off. The look is made once more after the switch-off's save (a lid opened while the game saved wakes it) and before every suspend again in the same deep sleep (on the charger, a clock set, a save that failed), with the lid counted closed when it was closed at any of its suspends. Before this, opening an RG35XX SP past its time turned the game on, saved and powered off in the player's hands |
 | Only with the game saved (2026-11-05) | at the switch-off verdict the game saves once more (`DeepSteps::save`, true only for a new version of the Auto state, `fsutil::wait_new_version`, or no game open; RetroArch and other emulators can't confirm one). Not confirmed: asleep again with the alarm cleared and no plan, until someone wakes it; the state from before the first suspend stays. On the light-sleep path (SM8550, failed suspends) `shut_down_for` confirms a fresh save before the quit, the output switched on first where light sleep powered it off (`output_on_first`: pocket-core takes no command while its output is off; Odin 2 Mini 05.11.: no state in 10 s without it); not confirmed: the RTC gate reopened, `Msg::SwitchOffFailed`, dark light sleep, `shutdown.log` "no confirmed save; not switched off" |
-| Switching off | `shut_down_for(PowerOff, Why::Slept(h))`, the Power off path with the screen dark (no overlay): `resume.json`, the game quits (pocket-core `quit`, RetroArch's `QUIT`, the standalones' state and SIGTERM; the sink muted meanwhile so a game going on for a moment isn't heard, its mute put back after), `<data>/switched-off.json` (hours and the brightness before the dark), `sync`, `systemctl poweroff`. If that fails: back to light sleep, dark, and no second try in that dark spell |
+| Switching off | `shut_down_for(PowerOff, Why::Slept(h))`, the Power off path with the screen dark (no overlay): `resume.json`, the game quits (pocket-core `quit`, RetroArch's `QUIT`, the standalones' state and SIGTERM; the sink muted meanwhile so a game going on for a moment isn't heard, its mute put back after), `<data>/switched-off.json` (`minutes` and the brightness before the dark; a note of a version that wrote `hours` still reads), `sync`, `systemctl poweroff`. If that fails: back to light sleep, dark, and no second try in that dark spell |
 | The clock set during the suspend | `deep_sequence` notes the wall clock against CLOCK_BOOTTIME (`auto_off::wall_offset`) before each suspend. A wake before the time with that offset moved by more than 5 s means the clock was set or stepped (by hand, NTP) after the alarm was armed and the RTC alarm may have gone off early: not a wake of a player (before 2026-10-26 the screen came on in the bag and the next sleep began a full period). After `settle`: a power key pressed → a normal wake; else asleep again, the screen never on, the alarm for what is left of the **same** period |
 | Charger shows up late | the first reading at the alarm's wake that says battery is made twice more, 2 s apart, before the switch-off (`SWITCH_OFF_CONFIRMS`): ROCKNIX's wake hooks can outlast `wait_for_wake_hooks`' 15 s cap, and a charger's state arrives seconds after the wake. A charger, an unreadable battery or a power key press in that window ends it as before (asleep again for a full period, or a normal wake) |
 | Light sleep after failed suspends | a Pocket whose suspends keep failing is dark in light sleep (`Timers::deep_wait`); when the time is up there and the battery, read fresh at that moment (`low_battery::read`, not the guard's reading of up to 30 s before, 2026-10-26), says battery, it switches off the same way; on the charger, or with an unreadable battery, it stays dark and looks again a minute on |
@@ -208,8 +215,8 @@ where 1 h would cost a boot every time a Pocket is put down for an evening and 8
 The low-battery guard is unchanged: at 2 % (5 % on the RG Rotate) it saves and switches off with the screen on ("Battery empty. Saving…"),
 whatever L3 says; a `SwitchOff` after it does nothing (the state is `PoweringOff`). The wake-time measurements are
 untouched: with the harness's suspend command (its own RTC alarm) every wake comes before the switch-off time and is a
-normal wake. Not covered: an RTC alarm the kernel refuses (the log says `couldn't set the RTC alarm`; the Pocket then
-just stays asleep, as before L3). Tests: `sleep.rs` (`FakeDeep` with a fake clock, RTC and power supply; `Sleep` with a
+normal wake. Not covered: an RTC alarm the kernel refuses (the log says `couldn't set the RTC alarm at <path>` with the
+same readback; the Pocket then just stays asleep, as before L3, and a clamshell opened later wakes as always). Tests: `sleep.rs` (`FakeDeep` with a fake clock, RTC and power supply; `Sleep` with a
 power-off command that writes a file) and `auto_off.rs`.
 
 ### Power off, restart and the RTC alarm (2026-10-26, `fix/power-off-rtc`)
@@ -221,10 +228,10 @@ verified disarm right before its command (`auto_off::disarm_before_power_off`, `
 | Step | What |
 |---|---|
 | Where | `Sleep::shut_down_for` (the power menu's Power off, Restart and Restart to boot menu, quick settings, the FIFO's `poweroff`, the low-battery guard, auto-off's switch-off from deep and from light sleep), the safe-mode dialog's Power off (`app_rescue.rs`), the charge screen's switch-off when the charger is unplugged (`app_charge.rs`) and the quick settings' fallback when the app has no shutdown handler (`RealHw::power`). Not Restart pocket-ui: the system stays up and so does the alarm for the next sleep |
-| What | write `0` to `wakealarm`, read it back (empty or `0` = no alarm), read `alarm_IRQ` and `alrm_pending` from `/proc/driver/rtc` when the file exists; up to 3 writes (20 ms apart) until the alarm file is empty and `alarm_IRQ` is not `yes` (`alrm_pending` is only logged: the enable bit is what powers the PMIC on) |
+| What | write `0` to `wakealarm`, read it back (empty or `0` = no alarm), read `alarm_IRQ` and `alrm_pending` from `/proc/driver/rtc` when the file exists and the RTC is `rtc0` (the kernel shows only its own clock's RTC there; the H700's `rtc1` has none, and its disarm is verified by the alarm file alone); up to 3 writes (20 ms apart) until the alarm file is empty and `alarm_IRQ` is not `yes` (`alrm_pending` is only logged: the enable bit is what powers the PMIC on) |
 | Never blocks | a failing write or read is in the log line (`RTC alarm disarm NOT verified (before=… write=failed after=unreadable …); powering off anyway`) and the power off goes on. No RTC at all (the virtual device) reads as `no-rtc` and counts as verified: nothing can be armed |
 | Serialised with the suspend worker | `Rtc` clones share one gate (a mutex held while the alarm is written). The gate is shut at the very start of `shut_down_for` (`Rtc::close`, before the store wait and the game's quit), the disarm follows just before the command. From then `Rtc::set(Some(_))` is refused, a queued deep-sleep worker does not start, and a sequence already going round (asleep again on the charger, a clock set) ends at the top of its next round without arming or suspending (`DeepSteps::shutting_down`); `set(None)` still clears. The quick settings' fallback (`RealHw::power`) does all this for Power off and Restart only, never for Sleep (`systemctl suspend`: the process lives on and the gate would stay shut for good). A power off that fails (`false`, the command not found) opens the gate again, so the next sleep can set its alarm |
-| Logged | `shutdown: <action>: RTC alarm disarm verified (before=<epoch\|none> write=ok after=none alarm_IRQ=no alrm_pending=no tries=1)` on stdout/stderr and in `shutdown.log` ([below](#shutdown-log-logs-that-survive-a-restart)) |
+| Logged | `shutdown: <action>: RTC alarm disarm verified (before=<epoch\|none> write=ok after=none alarm_IRQ=no alrm_pending=no tries=1 rtc=rtc0 wakeup=enabled)` on stdout/stderr and in `shutdown.log` ([below](#shutdown-log-logs-that-survive-a-restart)) |
 | At start | `Sleep::new` starts a thread (`rtc-check`, nothing waits for it) that reads the alarm and `/proc/driver/rtc` and, when an alarm is armed or `alarm_IRQ` is `yes`, clears and verifies it the same way (`auto_off::check_at_start`); the gate stays open. One line either way, `start: RTC alarm disarm verified (before=… rtc_now=… tries=0)` (`tries=0`: nothing to clear), in the log and in `shutdown.log`. Why it is always right to clear: the plan lives in memory and an alarm is only armed inside one run's deep sleep, so at a start (a crash, Restart pocket-ui, a deploy, a new boot) no switch-off can be under way; an alarm found then has nobody to answer it and the next power off would meet it. Every failed clear on the start and shutdown paths is logged, each time; the deep sleep's own clear after a wake logs a failure each time too when the Pocket has an RTC |
 | Test hooks | `POCKETUI_RTC_ALARM` (the `wakealarm` file), `POCKETUI_RTC_PROC` (a stand-in for `/proc/driver/rtc`; without it and with `POCKETUI_RTC_ALARM` set the proc file is not read), `POCKETUI_POWEROFF_CMD`, `POCKETUI_REBOOT_CMD`, `POCKETUI_BOOTLOADER_CMD` |
 
@@ -406,9 +413,9 @@ amixer -c 0 -M set "${DEVICE_AUDIO_MIXER}" ${DEVICE_VOLUME}%
 ## Sleep & power settings (2026-10-26)
 `src/sleep_settings.rs` (the choices, `sleep.json`, the page's keys), `src/app_sleep_power.rs` (painting). One page, Settings → System → Sleep & power, in the manner of the community launcher's System settings (Screen timeout, Suspend
 timeout): **Screen off after** (Never, 30 s, 1, 2, 5 min), **Sleep after** (Never, 1, 2, 5, 15 min), **Switch off
-after sleeping** (Off, 1, 3, 8 h; moved from Settings → System → Battery, which keeps the graph and the estimates),
+after sleeping** (Off, 15 min, 30 min, 1, 3, 8 h; moved from Settings → System → Battery, which keeps the graph and the estimates),
 and under the heading Power button **Short press** (Sleep, Screen off) and **Hold** (Power menu, Sleep). Kept in
-`sleep.json` with the keys `screen_off_secs`, `sleep_after_min` (0 = never), `off_after`, `short_press`, `hold`;
+`sleep.json` with the keys `screen_off_secs`, `sleep_after_min` (0 = never), `off_after_min` (0 = off; `off_after` in hours beside it for an older version), `short_press`, `hold`;
 `Sleep::set_config` applies a change at once. The painter uses the same footer and scrolling row window as Controllers
 and Cozy extras: the selected row is always fully visible above the help and hints, including Retro/Large on 1024x768.
 Names reserve the value's measured width and can use the next smaller body size; the power-button group heading stays
@@ -505,7 +512,15 @@ would suspend without saving the game, as the power key would.
   suspends; Screen off: dark, the game goes on); closed while the screen is already dark goes on into deep sleep when
   the short press is Sleep; **opened** wakes a dark screen; opened from deep sleep, the lid's own wake brings the
   system back and the usual wake path turns the screen on. A lid event never reaches the UI. Without the inhibitor
-  (logind's), pocket-ui does nothing with it.
+  (logind's), pocket-ui does nothing with it. The same on every real clamshell (`Device::clamshell_lid`: the RG DS
+  Plus, RG35XX SP and RG34XX SP too).
+- **Closing it sleeps for sure:** the suspend a closing lid asks for ignores logind sleep inhibitors, as the power key's
+  does and as logind's own lid handling does by default (`SuspendOrigin::Lid`). Never in the middle of what must not be
+  interrupted (`Ctx::busy`: an update, install, download or backup, a game starting or quitting): then the screen goes
+  dark in light sleep at once, no idle timer suspends meanwhile, and the lid's suspend follows once that is over and it
+  is still dark (`Sleep::lid_held`, `lid_tick`, looked at every second).
+- **Opened past the switch-off time:** someone is there, never a switch-off in the player's hands
+  ([L3](#l3-switch-off-after-sleeping-2026-10-25), "A clamshell opened").
 - **Not handled:** the power key pressed while the lid is closed wakes the Pocket with the lid shut (Screen off after
   and Sleep after send it back to sleep, 2 + 2 minutes by default).
 - **A swivel is no lid** (`Model::lid_turns_screen`, the Anbernic RG Rotate, pre-alpha, at your own risk): its hall sensor

@@ -1,14 +1,18 @@
-// The page's side of the browser demo (docs/WEB-DEMO.md): the canvas, keyboard and on-screen pad, the frame loop.
-// Button numbers as in web/app_web_demo.rs. A page brings <canvas id="screen">, an element #status for words while it
-// loads, and #pad: its own buttons with data-b="up|down|…|home", or empty (a plain pad is made). It hears how loading goes
-// as "pocket-demo" events on document: detail {state: "loading", done, total} | {state: "ready"} | {state: "stopped"}.
+// The page's side of the browser demo (docs/WEB-DEMO.md): the canvas, keyboard, game controllers and on-screen pad, the
+// frame loop. Button numbers as in web/app_web_demo.rs. A page brings <canvas id="screen">, an element #status for words
+// while it loads, and #pad: its own buttons with data-b="up|down|…|home", or empty (a plain pad is made). It hears how
+// loading goes as "pocket-demo" events on document: detail {state: "loading", done, total} | {state: "ready"} |
+// {state: "lower"} (two screens: the first frame below) | {state: "gamepad", connected} | {state: "stopped"}.
+// Two screens: window.pocketDemoDual (the page's choice) or ?screens=dual. The console deck then paints into
+// <canvas id="screen-lower"> (made after #screen when the page has none), as on a handheld with a second screen: at the
+// RG DS Plus's 1024 x 768, so the deck is painted natively as there (the page sizes the canvas's box).
 "use strict";
 const HERE = document.currentScript ? document.currentScript.src : location.href;
 const B = { up: 0, down: 1, left: 2, right: 3, a: 4, b: 5, x: 6, y: 7, l1: 8, r1: 9, l2: 10, r2: 11, select: 12, start: 13, home: 14 };
 // Keys by what is printed on them (a German keyboard's Y is its Y), the arrows and the rest by place.
 const KEYS = {
   ArrowUp: B.up, ArrowDown: B.down, ArrowLeft: B.left, ArrowRight: B.right,
-  Enter: B.a, " ": B.a, Backspace: B.b, Escape: B.b,
+  Enter: B.a, " ": B.a, a: B.a, Backspace: B.b, Escape: B.b, b: B.b,
   x: B.x, y: B.y, q: B.l1, e: B.r1, "1": B.l2, "3": B.r2, Shift: B.select, s: B.start, m: B.home, Home: B.home,
 };
 const keyOf = (e) => (e.key.length === 1 ? e.key.toLowerCase() : e.key);
@@ -18,10 +22,19 @@ const PAD = [["l2", "L2"], ["l1", "L1"], ["select", "SELECT"], ["home", "HOME"],
   [null], ["down", "▼"], [null], [null], [null], ["b", "B"], [null]];
 const canvas = document.getElementById("screen");
 const ctx = canvas.getContext("2d");
+const DUAL = window.pocketDemoDual !== undefined ? !!window.pocketDemoDual : /[?&]screens=dual\b/.test(location.search);
+let lower = DUAL ? document.getElementById("screen-lower") : null;
+if (DUAL && !lower) {
+  lower = document.createElement("canvas");
+  lower.id = "screen-lower"; lower.width = 1024; lower.height = 768;
+  canvas.insertAdjacentElement("afterend", lower);
+}
+const lowerCtx = lower ? lower.getContext("2d") : null;
 const statusEl = document.getElementById("status");
 // What the canvas shows now: "card" or "frame" (pocket-ui's), for the tests (window.pocketDemo.cardShown).
 let onCanvas = "";
 let ready = false, seen = 0, image = null, frames = 0;
+let lowerSeen = 0, lowerImage = null, lowerFrames = 0, lowerDark = false;
 function status() {
   try { return Module.FS.readFile("/tmp/pocket-ui.status", { encoding: "utf8" }); } catch { return ""; }
 }
@@ -32,6 +45,7 @@ function paintStats() {
   return { frames: n, meanMs: mean / 1000, maxMs: max / 1000 };
 }
 window.pocketDemo = { frames: () => frames, ready: () => ready, status, paintStats, cardShown: () => onCanvas === "card",
+  dual: DUAL, lowerFrames: () => lowerFrames, lowerDark: () => lowerDark, gamepads: () => padsSeen,
   setSound: (on) => setSound(on), sound: () => ({ on: sound.on, started: !!sound.gain, state: sound.ctx ? sound.ctx.state : "none", ...sound.stats }),
   soundReset: () => { sound.stats = { frames: 0, loud: 0, peak: 0, underruns: 0 }; } };
 
@@ -40,9 +54,19 @@ var Module = {
   canvas,
   // The library beside this script; the program in the folder the page chose (window.pocketDemoCode: simd/ or base/,
   // by what the browser can run), else beside this script too.
-  locateFile: (file) => new URL(file, file.endsWith(".data") ? HERE : new URL(window.pocketDemoCode || "./", HERE)).href,
+  // A site can keep /try/* for a year: its page sets window.pocketDemoVer (content hashes, the site's
+  // tools/stamp-versions.py), and each file is asked for as file?v=<hash>. Without it (web/demo/page) plain names.
+  locateFile: (file) => {
+    const rel = file.endsWith(".data") ? file : (window.pocketDemoCode || "") + file;
+    const v = window.pocketDemoVer && window.pocketDemoVer[rel];
+    const u = new URL(file, file.endsWith(".data") ? HERE : new URL(window.pocketDemoCode || "./", HERE));
+    if (v) u.searchParams.set("v", v);
+    return u.href;
+  },
   preRun: [() => {
-    Object.assign(Module.ENV || ENV, { POCKETUI_DEVICE: "rg35xx-h", POCKETUI_LANG: "en", TZ: "UTC", HOME: "/storage" });
+    Object.assign(Module.ENV || ENV, { POCKETUI_DEVICE: "rg35xx-h", TZ: "UTC", HOME: "/storage", POCKETUI_FONTS_DIR: "/storage/.config/pocket-ui/fonts" });
+    // Two screens: pocket-ui makes the console deck's window (app_second_screen), the lower canvas here.
+    if (DUAL) (Module.ENV || ENV).POCKETUI_SECOND_OUTPUT = "browser-lower";
     // pocket-core's command FIFO, as a stream: what pocket-ui writes waits here until the stand-in game reads it
     // (web/app_web_demo.rs). A plain file lost a command written right after another ("save 1", then "resume").
     const fs = Module.FS, queue = [], dev = fs.makedev(64, 1);
@@ -55,6 +79,7 @@ var Module = {
   onRuntimeInitialized() {
     ready = true;
     Module._pocket_web_resize(canvas.width, canvas.height);
+    if (lower) Module._pocket_web_resize_lower(lower.width, lower.height);
     requestAnimationFrame(tick);
   },
   print: (t) => console.log(t),
@@ -109,7 +134,32 @@ function showCard() {
 // The card comes when the game "runs" and pocket-ui's start animation is over (no new frame for a moment): on a handheld
 // the game's own picture takes over there.
 let playing = false, statusAt = 0, frameAt = 0;
+// The lower canvas (two screens): the console deck's newest frame. While a game "runs" the lower screen is off, as a
+// handheld switches it off for a one-screen game; the pause menu lights it again (the game in its console).
+function tickLower() {
+  if (!lower) return;
+  if (playing) {
+    if (!lowerDark) { lowerCtx.fillStyle = "#000"; lowerCtx.fillRect(0, 0, lower.width, lower.height); lowerDark = true; }
+    const p = Module._pocket_web_frame_lower(lowerSeen);
+    if (p) lowerSeen = Module.HEAPU32[(p >> 2) + 2];
+    return;
+  }
+  if (lowerDark) { lowerDark = false; lowerSeen = 0; }
+  const p = Module._pocket_web_frame_lower(lowerSeen);
+  if (!p) return;
+  const h32 = Module.HEAPU32, at = p >> 2;
+  const w = h32[at], h = h32[at + 1], ptr = h32[at + 3];
+  lowerSeen = h32[at + 2];
+  if (!lowerImage || lowerImage.width !== w || lowerImage.height !== h) {
+    lowerImage = new ImageData(w, h);
+    if (lower.width !== w || lower.height !== h) { lower.width = w; lower.height = h; }
+  }
+  lowerImage.data.set(Module.HEAPU8.subarray(ptr, ptr + w * h * 4));
+  lowerCtx.putImageData(lowerImage, 0, 0);
+  if (lowerFrames++ === 0) tell({ state: "lower" });
+}
 function tick(now) {
+  pollPads();
   if (now - statusAt > 100) {
     statusAt = now;
     const s = status();
@@ -118,6 +168,7 @@ function tick(now) {
     // Leaving the card (the pause menu opened): the newest frame again, even one that came while the card was up.
     if (was && !playing) seen = 0;
   }
+  tickLower();
   if (playing) {
     showCard();
     const p = Module._pocket_web_frame(seen);
@@ -159,7 +210,9 @@ function soundStart() {
   try { ctx = new AC({ sampleRate: 48000, latencyHint: "interactive" }); } catch { try { ctx = new AC(); } catch { return; } }
   sound.ctx = ctx;
   ctx.resume();
-  ctx.audioWorklet.addModule(new URL("sound.js", HERE).href).then(() => {
+  const soundUrl = new URL("sound.js", HERE);
+  if (window.pocketDemoVer && window.pocketDemoVer["sound.js"]) soundUrl.searchParams.set("v", window.pocketDemoVer["sound.js"]);
+  ctx.audioWorklet.addModule(soundUrl.href).then(() => {
     const node = new AudioWorkletNode(ctx, "pocket-ui-sound", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
     const gain = ctx.createGain();
     gain.gain.value = 0.7;
@@ -218,6 +271,48 @@ canvas.addEventListener("pointerdown", (e) => {
 canvas.addEventListener("pointermove", (e) => { if (e.buttons || e.pointerType === "touch") touch(1, e); });
 canvas.addEventListener("pointerup", (e) => touch(2, e));
 canvas.addEventListener("pointercancel", (e) => touch(2, e));
+
+// The lower canvas: its own touch screen (the deck's: the pause menu's Continue). Dark while a game runs.
+function touchLower(phase, e) {
+  if (!ready || !lower || lowerDark) return;
+  if (phase === 0) soundStart();
+  const r = lower.getBoundingClientRect();
+  Module._pocket_web_touch_lower(phase, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+}
+if (lower) {
+  lower.style.touchAction = "none";
+  lower.addEventListener("pointerdown", (e) => { e.preventDefault(); lower.setPointerCapture(e.pointerId); touchLower(0, e); });
+  lower.addEventListener("pointermove", (e) => { if (e.buttons || e.pointerType === "touch") touchLower(1, e); });
+  lower.addEventListener("pointerup", (e) => touchLower(2, e));
+  lower.addEventListener("pointercancel", (e) => touchLower(2, e));
+}
+
+// Game controllers (the Gamepad API, read once a frame): buttons by the names printed on them in the standard layout
+// (A confirms, B goes back), the D-pad and the left stick move, the middle button is HOME. Pressed while the keys are
+// the demo's (window.pocketDemoWantsKeys); everything held is let go when they aren't.
+const PAD_BUTTONS = [B.a, B.b, B.x, B.y, B.l1, B.r1, B.l2, B.r2, B.select, B.start, undefined, undefined,
+  B.up, B.down, B.left, B.right, B.home];
+let padsDown = new Set(), padsSeen = 0;
+function pollPads() {
+  if (!navigator.getGamepads) return;
+  const now = new Set();
+  let pads = [];
+  try { pads = navigator.getGamepads() || []; } catch { pads = []; }
+  if (ready && wantsKeys() && !document.hidden) {
+    for (const gp of pads) {
+      if (!gp || !gp.connected) continue;
+      gp.buttons.forEach((btn, i) => { if ((btn.pressed || btn.value > 0.5) && PAD_BUTTONS[i] !== undefined) now.add(PAD_BUTTONS[i]); });
+      const [x = 0, y = 0] = gp.axes;
+      if (x < -0.5) now.add(B.left); else if (x > 0.5) now.add(B.right);
+      if (y < -0.5) now.add(B.up); else if (y > 0.5) now.add(B.down);
+    }
+  }
+  for (const b of padsDown) if (!now.has(b)) press(b, false);
+  for (const b of now) if (!padsDown.has(b)) press(b, true);
+  padsDown = now;
+}
+addEventListener("gamepadconnected", () => { padsSeen++; tell({ state: "gamepad", connected: true }); });
+addEventListener("gamepaddisconnected", () => { tell({ state: "gamepad", connected: false }); });
 
 const pad = document.getElementById("pad");
 if (pad && !pad.querySelector("[data-b]")) {

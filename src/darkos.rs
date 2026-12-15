@@ -17,12 +17,6 @@ use crate::device_model::H700Board;
 /// `POCKETUI_HOST`'s value that start.sh sets.
 pub const HOST: &str = "darkos";
 
-const fn board(key: &'static str, name: &'static str, screen: (u32, u32), sticks: bool) -> H700Board {
-    // Wi-Fi stays dArkOS's (its own NetworkManager): pocket-ui offers no Wi-Fi page there. No `compatible`: the boards
-    // are found by start.sh (several Powkiddy trees say "anbernic,rg353m"), never by `device::identify`.
-    H700Board { key, name, compatible: &[], screen, sticks, wifi: false, lid: false }
-}
-
 /// The boards whose panel is portrait, used lying down: (key, the panel's own size, pocket-fb's `--turn`). Their row's
 /// `screen` is the landscape screen pocket-ui lays out; start.sh checks fb0 against the panel's size and starts pocket-fb
 /// with the turn. MiniLoong: `rk3566-miniloong.dts` (panel-miniloong-pocket1, 720x960); dArkOS turns its console with
@@ -40,41 +34,10 @@ pub const BETA_SCREENS: &[&str] =
 /// boards and names them.
 pub fn not_yet(b: &H700Board) -> bool { b.screen != (640, 480) && !BETA_SCREENS.contains(&b.key) }
 
-/// Every handheld of dArkOS's build (its Makefile's targets, v08272026), after `darkos-` in `POCKETUI_DEVICE`; the screens
-/// are the device trees' panel timings. `not_yet()`: a screen the test version has no layout check for.
-pub const BOARDS: &[H700Board] = &[
-    // RK3566, kernel 5.10, pad `retrogame_joypad`.
-    board("darkos-rg353m", "Anbernic RG353M", (640, 480), true),
-    board("darkos-rg353v", "Anbernic RG353V/VS", (640, 480), true),
-    board("darkos-rk2023", "Powkiddy RK2023", (640, 480), true),
-    board("darkos-rg503", "Anbernic RG503", (960, 544), true),
-    // The RK2023's controls on a square panel (the mainline tree includes the RK2023's): no F key, so R3 is HOME, as dArkOS's
-    // own hotkey (`pad::linux::home_for`).
-    board("darkos-rgb30", "Powkiddy RGB30", (720, 720), true),
-    board("darkos-rgb20pro", "Powkiddy RGB20 Pro", (1024, 768), true),
-    // The tree's panel is 720x960 portrait; pocket-fb turns it (`TURNED`), so pocket-ui's screen is 960x720. One stick (L3, no
-    // R3), the hotkey is F (BTN_MODE), as on the RG353M; a motor on pwm2.
-    board("darkos-miniloong", "MiniLoong Pocket 1", (960, 720), true),
-    // RK3326, kernel 4.4, pad `GO-Super Gamepad` (`pad_button`). Their trees call themselves "Hardkernel ODROID-GO3".
-    board("darkos-rg351mp", "Anbernic RG351MP", (640, 480), true),
-    board("darkos-g350", "BatleXP G350", (640, 480), true),
-    board("darkos-a10mini", "A10 Mini", (640, 480), true),
-    // The R36S family (R36S, R36XX, R36H, clones) on a community build of dArkOS (southoz's dArkOSRE-R36): the same RK3326,
-    // the same `GO-Super Gamepad`. start.sh finds it by the device tree's `model`, which these builds set per board and panel.
-    board("darkos-r36s", "R36S", (640, 480), true),
-    // The square R36 models on the same builds, the same pad, a 720x720 panel. start.sh finds them by the end of the tree's
-    // `model` ("R36S Plus-V20 2025-03-18 2551", "R36S-V12 2023-08-18 R36 MAX", "GR36S-MB V1.4-2025-07-30 R36 Ultra") or by
-    // `.DEVICE`, and checks the screen: a square R36 whose name says neither runs as `darkos-generic-720`.
-    board("darkos-r36splus", "R36S Plus", (720, 720), true),
-    board("darkos-r36max", "R36 Max", (720, 720), true),
-    board("darkos-r36ultra", "R36 Ultra", (720, 720), true),
-    // The ODROID-GO Advance's 320x480 panel, turned by fbcon.
-    board("darkos-rgb10", "Powkiddy RGB10", (320, 480), false),
-    // Any other dArkOS handheld with a 640x480 screen (start.sh checks the size): a clone, a board not listed yet.
-    board("darkos-generic", "dArkOS handheld", (640, 480), true),
-    // The same with a 720x720 screen.
-    board("darkos-generic-720", "dArkOS handheld", (720, 720), true),
-];
+/// Every handheld of dArkOS's build, after `darkos-` in `POCKETUI_DEVICE` (`DARKOS_BOARDS` of assets/data/devices.toml:
+/// the screens are the device trees' panel timings, Wi-Fi stays dArkOS's). `not_yet()`: a screen the test version has no
+/// layout check for.
+pub const BOARDS: &[H700Board] = crate::devices::DARKOS_BOARDS;
 
 /// The Settings rows and Tour cards that do nothing in the port, by key (`device::hides_in`): a row that does nothing is worse
 /// than none. dArkOS keeps its own Bluetooth, SSH and clock (the stand-ins in `deploy/darkos/hwroot` answer "not available"),

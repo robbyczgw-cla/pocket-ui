@@ -16,9 +16,13 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 include!("common/root.rs");
+#[cfg(unix)]
+#[path = "common/executable.rs"]
+mod fixture_executable;
 #[path = "common/snapshot.rs"]
 mod snapshot;
 use snapshot::SnapshotCommand;
@@ -99,57 +103,141 @@ fn render_all(tmp: &Path, bin: &Path, stub: Option<&Stub>, jobs: Vec<(String, &'
 /// `render_all` with more of the environment set for every snapshot (`POCKETUI_RETRO=cocoa`: Settings → Look → Style →
 /// Retro in that palette).
 fn render_all_in(tmp: &Path, bin: &Path, stub: Option<&Stub>, jobs: Vec<(String, &'static str, &'static str, bool, String)>, picture: Option<&str>, only: &str, env: &[(&str, &str)], reuse: bool) -> Vec<String> {
+    render_jobs(tmp, bin, stub, jobs, picture, only, env, reuse, Pictures::from_env(), false).found
+}
+
+/// What `render_jobs` does with the pictures. The text checks read only the painter's records (`POCKETUI_TEXT_BOXES`,
+/// `POCKETUI_I18N_MISSES`), never a pixel, so by default a snapshot is painted and recorded in full but its PNG is not
+/// encoded (`POCKETUI_SNAPSHOT_PNG=0`; a matrix encoded up to 1440x1440 for each of its tens of thousands of renders). A state
+/// with a finding renders once more with its picture, for the red run to keep. `POCKETUI_TEXTFIT_PNG=1` encodes every
+/// picture as before.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Pictures {
+    OnFinding,
+    Always,
+}
+
+impl Pictures {
+    fn from_env() -> Self {
+        if std::env::var("POCKETUI_TEXTFIT_PNG").is_ok_and(|v| v.trim() == "1") { Pictures::Always } else { Pictures::OnFinding }
+    }
+}
+
+/// Whether a snapshot painted its picture: when `with_png` is set the PNG file must exist; without one
+/// (`POCKETUI_SNAPSHOT_PNG=0`) no PNG is written and stdout must report `no png <path>` for this job's path.
+fn painted(out: &std::process::Output, png: &Path, with_png: bool) -> bool {
+    if !out.status.success() {
+        return false;
+    }
+    if with_png {
+        png.exists()
+    } else {
+        let skipped = format!("no png {}", png.display());
+        !png.exists() && String::from_utf8_lossy(&out.stdout).lines().any(|l| l == skipped)
+    }
+}
+
+/// `render_jobs`' findings and what it did with the pictures.
+struct Rendered {
+    found: Vec<String>,
+    /// Renders after which a PNG of the state was on disk (rerenders for a finding not counted).
+    pngs: usize,
+    /// States rendered once more for their picture, after a finding.
+    rerenders: usize,
+}
+
+/// `render_all_in` with `pictures` as given; `keep` leaves every record (`<name>.box`, `<name>.tsv`) and picture in `tmp`.
+#[allow(clippy::too_many_arguments)]
+fn render_jobs(tmp: &Path, bin: &Path, stub: Option<&Stub>, jobs: Vec<(String, &'static str, &'static str, bool, String)>, picture: Option<&str>, only: &str, env: &[(&str, &str)], reuse: bool, pictures: Pictures, keep: bool) -> Rendered {
     let (tmp, bin, stub) = (tmp.to_path_buf(), bin.to_path_buf(), stub.map(|s| s.path.clone()));
     let env: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     let picture = picture.map(str::to_string);
     let only = only.to_string();
     let work = Arc::new(Mutex::new(jobs));
     let found = Arc::new(Mutex::new(Vec::new()));
+    let (pngs, rerenders) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let threads: Vec<_> = (0..std::thread::available_parallelism().map_or(4, |n| n.get().min(8)))
         .map(|_| {
             let (work, found, tmp, bin, stub, picture, only, env) = (work.clone(), found.clone(), tmp.clone(), bin.clone(), stub.clone(), picture.clone(), only.clone(), env.clone());
+            let (pngs, rerenders) = (pngs.clone(), rerenders.clone());
             std::thread::spawn(move || loop {
                 let Some((name, size, lang, safe, state)) = work.lock().unwrap().pop() else { break };
-                // Its own copy of the data folder: some states write into it, and they run side by side.
                 let data = tmp.join(format!("data-{name}"));
-                copy_dir(&tmp.join("data"), &data);
                 let (png, boxes, misses) = (tmp.join(format!("{name}.png")), tmp.join(format!("{name}.box")), tmp.join(format!("{name}.tsv")));
-                let mut cmd = Command::new(&bin);
-                if safe {
-                    cmd.arg("--safe");
+                // `again`: the second render of a state with a finding, for its picture; its records go beside the first's.
+                let render = |with_png: bool, again: bool| {
+                    let record = |path: &Path| if again { path.with_extension(format!("{}-again", path.extension().unwrap().to_str().unwrap())) } else { path.to_path_buf() };
+                    let (boxes_out, misses_out) = (record(&boxes), record(&misses));
+                    let _ = std::fs::remove_file(&png);
+                    let _ = std::fs::remove_file(&boxes_out);
+                    let _ = std::fs::remove_file(&misses_out);
+                    // Its own copy of the data folder: some states write into it, and they run side by side.
+                    let _ = std::fs::remove_dir_all(&data);
+                    copy_dir(&tmp.join("data"), &data);
+                    let mut cmd = Command::new(&bin);
+                    if safe {
+                        cmd.arg("--safe");
+                    }
+                    if let Some(path) = &stub {
+                        cmd.env("WAYLAND_DISPLAY", path);
+                    }
+                    if let Some(p) = &picture {
+                        cmd.env("POCKETUI_SNAPSHOT_SIZE", p);
+                    }
+                    cmd.envs(env.iter().map(|(k, v)| (k, v)));
+                    cmd
+                        .args(["--snapshot", &state, png.to_str().unwrap()])
+                        .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+                        .env("POCKETUI_LANG", lang)
+                        .env("POCKETUI_TEXT_SIZE", size)
+                        .env("POCKETUI_SNAPSHOT_PNG", if with_png { "1" } else { "0" })
+                        .env("POCKETUI_TEXT_BOXES", &boxes_out)
+                        .env("POCKETUI_I18N_MISSES", &misses_out)
+                        .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
+                        .env("POCKETUI_DATA", &data);
+                    let out = if reuse { cmd.snapshot_output() } else { cmd.output() }.expect("run pocket-ui");
+                    SNAPSHOTS.fetch_add(1, Ordering::Relaxed);
+                    if again {
+                        let _ = std::fs::remove_file(&boxes_out);
+                        let _ = std::fs::remove_file(&misses_out);
+                    }
+                    out
+                };
+                let want_png = pictures == Pictures::Always;
+                let out = render(want_png, false);
+                if png.exists() {
+                    pngs.fetch_add(1, Ordering::Relaxed);
                 }
-                if let Some(path) = &stub {
-                    cmd.env("WAYLAND_DISPLAY", path);
-                }
-                if let Some(p) = &picture {
-                    cmd.env("POCKETUI_SNAPSHOT_SIZE", p);
-                }
-                cmd.envs(env.iter().map(|(k, v)| (k, v)));
-                cmd
-                    .args(["--snapshot", &state, png.to_str().unwrap()])
-                    .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
-                    .env("POCKETUI_LANG", lang)
-                    .env("POCKETUI_TEXT_SIZE", size)
-                    .env("POCKETUI_TEXT_BOXES", &boxes)
-                    .env("POCKETUI_I18N_MISSES", &misses)
-                    .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
-                    .env("POCKETUI_DATA", &data);
-                let out = if reuse { cmd.snapshot_output() } else { cmd.output() }.expect("run pocket-ui");
-                let mut found = found.lock().unwrap();
-                let before = found.len();
-                if !out.status.success() || !png.exists() {
-                    found.push(format!("{state} ({size}, {lang}) didn't render: {}", String::from_utf8_lossy(&out.stderr)));
+                let mut lines = Vec::new();
+                if !painted(&out, &png, want_png) {
+                    lines.push(format!("{state} ({size}, {lang}) didn't render: {}", String::from_utf8_lossy(&out.stderr)));
                     let _ = std::fs::remove_dir_all(&data);
                     let _ = std::fs::remove_file(&png);
+                    found.lock().unwrap().extend(lines);
                     continue;
                 }
                 match std::fs::read_to_string(&boxes) {
-                    Ok(text) => found.extend(text.lines().filter(|l| !l.is_empty() && (only.is_empty() || l.chars().next().is_some_and(|c| only.contains(c)))).map(|l| format!("{state} ({size}, {lang}): {}", l.replace('\t', " | ")))),
-                    Err(_) => found.push(format!("{state} ({size}, {lang}): no record of the painted text (does its snapshot end in write_png?)")),
+                    Ok(text) => lines.extend(text.lines().filter(|l| !l.is_empty() && (only.is_empty() || l.chars().next().is_some_and(|c| only.contains(c)))).map(|l| format!("{state} ({size}, {lang}): {}", l.replace('\t', " | ")))),
+                    Err(_) => lines.push(format!("{state} ({size}, {lang}): no record of the painted text (does its snapshot end in write_png?)")),
                 }
                 if only.contains('X') {
                     if let Ok(text) = std::fs::read_to_string(&misses) {
-                        found.extend(text.lines().filter(|l| l.starts_with("X\t")).map(|l| format!("{state} ({size}, {lang}): {}", l.replace('\t', " | "))));
+                        lines.extend(text.lines().filter(|l| l.starts_with("X\t")).map(|l| format!("{state} ({size}, {lang}): {}", l.replace('\t', " | "))));
+                    }
+                }
+                // A finding keeps its picture for the red run (below): painted again, now with the PNG, from a fresh copy of
+                // the data folder. The findings and records are the first render's.
+                if !lines.is_empty() && !png.exists() {
+                    rerenders.fetch_add(1, Ordering::Relaxed);
+                    PICTURE_RERENDERS.fetch_add(1, Ordering::Relaxed);
+                    let picture_out = render(true, true);
+                    if !painted(&picture_out, &png, true) {
+                        lines.push(format!(
+                            "{state} ({size}, {lang}) didn't render: picture rerender failed (status {:?}, png {}): {}",
+                            picture_out.status.code(),
+                            png.exists(),
+                            String::from_utf8_lossy(&picture_out.stderr),
+                        ));
                     }
                 }
                 let _ = std::fs::remove_dir_all(&data);
@@ -157,11 +245,14 @@ fn render_all_in(tmp: &Path, bin: &Path, stub: Option<&Stub>, jobs: Vec<(String,
                 // state, up to 1440x1440), and they sat in the temp folder until the test ended, four such tests side by side. 19.11.:
                 // the nightly run's /tmp (a tmpfs with a per-user quota) ran full, "write png: Disk quota exceeded". Only the picture of
                 // a state with a finding stays, for the red run to keep (scripts/run-tmp.sh).
-                let _ = std::fs::remove_file(&boxes);
-                let _ = std::fs::remove_file(&misses);
-                if found.len() == before {
-                    let _ = std::fs::remove_file(&png);
+                if !keep {
+                    let _ = std::fs::remove_file(&boxes);
+                    let _ = std::fs::remove_file(&misses);
+                    if lines.is_empty() {
+                        let _ = std::fs::remove_file(&png);
+                    }
                 }
+                found.lock().unwrap().extend(lines);
             })
         })
         .collect();
@@ -169,7 +260,272 @@ fn render_all_in(tmp: &Path, bin: &Path, stub: Option<&Stub>, jobs: Vec<(String,
         t.join().unwrap();
     }
     let found = found.lock().unwrap().clone();
-    found
+    Rendered { found, pngs: pngs.load(Ordering::Relaxed), rerenders: rerenders.load(Ordering::Relaxed) }
+}
+
+/// Snapshots this test process has rendered (`render_all_in`, `nav_records`). The release matrices print it as they end,
+/// so a run's log says how many pocket-ui starts it took.
+static SNAPSHOTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Of `SNAPSHOTS`, the second renders of states with a finding, for their pictures (`Pictures::OnFinding`).
+static PICTURE_RERENDERS: AtomicUsize = AtomicUsize::new(0);
+
+/// What one English run of the matrices depends on: picture, text size, environment and the findings that count. The
+/// label and the names of the jobs only name the files.
+type EnglishRun = (String, &'static str, Vec<(String, String)>, String);
+
+/// The English findings of a run (`render_all_in`'s lines, sorted), rendered once per test process. The seven language
+/// matrices compare each of eight runs with English, and the Large run on every panel size reports English's own: the same
+/// renders, each up to eight times. All of them run in one process (`cargo test --test text_size -- --ignored`), so the
+/// first test to need a run renders it and the others wait for that result. The data folder each test makes is the same
+/// made-up library (`fake_library` with a fixed clock). `POCKETUI_TEXTFIT_ENGLISH=fresh` renders English in every test
+/// as before; `=check` does that too and fails where a fresh render differs from the shared one.
+fn english_once(run: EnglishRun, render: impl Fn() -> Vec<String>) -> Vec<String> {
+    english_once_in(&std::env::var("POCKETUI_TEXTFIT_ENGLISH").unwrap_or_default(), run, render)
+}
+
+/// Whether a line returned by `render_all_in` reports a broken snapshot render rather than a painted text finding.
+/// Render failures must never be cached as a shared English baseline or used to filter out findings in another language.
+fn is_render_error(line: &str) -> bool {
+    line.contains(") didn't render:") || line.contains("): no record of the painted text")
+}
+
+/// Findings in `own` that English did not already have on the same state, prefixed with `label`.
+/// Render failures in either language are never treated as an English baseline and are always kept visible.
+fn filter_new_language_findings(own: Vec<String>, english: &[String], label: &str) -> Vec<String> {
+    let fault = |line: &str| line.split_once(" (").map(|(state, _)| state.to_string());
+    let en_faults: std::collections::HashSet<String> = english
+        .iter()
+        .filter(|l| !is_render_error(l))
+        .filter_map(|l| fault(l))
+        .collect();
+    let mut out: Vec<String> = english
+        .iter()
+        .filter(|l| is_render_error(l))
+        .map(|f| format!("{label}: {f}"))
+        .collect();
+    out.extend(
+        own.into_iter()
+            .filter(|l| is_render_error(l) || !fault(l).is_some_and(|f| en_faults.contains(&f)))
+            .map(|f| format!("{label}: {f}")),
+    );
+    out
+}
+
+/// `english_once` in mode `mode` ("", "fresh" or "check").
+fn english_once_in(mode: &str, run: EnglishRun, render: impl Fn() -> Vec<String>) -> Vec<String> {
+    static RUNS: OnceLock<Mutex<std::collections::HashMap<EnglishRun, Arc<Mutex<Option<Vec<String>>>>>>> = OnceLock::new();
+    let sorted = |mut lines: Vec<String>| {
+        lines.sort();
+        lines
+    };
+    if mode == "fresh" {
+        return sorted(render());
+    }
+    let cell = RUNS.get_or_init(Default::default).lock().unwrap().entry(run.clone()).or_default().clone();
+    let mut rendered_here = false;
+    let shared = {
+        let mut guard = cell.lock().unwrap();
+        if let Some(cached) = guard.as_ref() {
+            cached.clone()
+        } else {
+            rendered_here = true;
+            let lines = sorted(render());
+            if !lines.iter().any(|l| is_render_error(l)) {
+                *guard = Some(lines.clone());
+            }
+            lines
+        }
+    };
+    if mode == "check" && !rendered_here {
+        let fresh = sorted(render());
+        assert!(!fresh.iter().any(|l| is_render_error(l)), "fresh English render failed for {run:?}: {fresh:?}");
+        assert_eq!(fresh, shared, "English rendered again differs from the shared run {run:?}");
+    }
+    shared
+}
+
+/// The shared English run renders once for every test that asks for it, also when they ask at the same time, and once
+/// more for every other picture, text size, environment or set of findings (a key that left one out would hand a test
+/// English of another run). `fresh` renders every time; `check` renders every time too and fails on a difference.
+#[test]
+fn english_of_a_matrix_run_renders_once_per_run() {
+    let renders = Arc::new(AtomicUsize::new(0));
+    let render = |tag: &'static str| {
+        let renders = renders.clone();
+        move || {
+            renders.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            vec![format!("b {tag}"), format!("a {tag}")]
+        }
+    };
+    let run = |picture: &str, size: &'static str, env: &[(&str, &str)], only: &str| -> EnglishRun {
+        (format!("english-once-test {picture}"), size, env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), only.to_string())
+    };
+    let base = run("640x480", "large", &[], "OVEXW");
+    let side_by_side: Vec<_> = (0..6).map(|_| {
+        let (base, render) = (base.clone(), render("base"));
+        std::thread::spawn(move || english_once_in("", base, render))
+    }).collect();
+    for t in side_by_side {
+        assert_eq!(t.join().unwrap(), ["a base", "b base"], "sorted, the one render's lines");
+    }
+    assert_eq!(renders.load(Ordering::SeqCst), 1, "six tests at once, one render");
+    for other in [
+        run("1024x768", "large", &[], "OVEXW"),
+        run("640x480", "normal", &[], "OVEXW"),
+        run("640x480", "large", &[("POCKETUI_RETRO", "cocoa")], "OVEXW"),
+        run("640x480", "large", &[], ""),
+    ] {
+        english_once_in("", other.clone(), render("other"));
+        english_once_in("", other, render("other"));
+    }
+    assert_eq!(renders.load(Ordering::SeqCst), 5, "each other run once");
+    english_once_in("fresh", base.clone(), render("base"));
+    english_once_in("check", base.clone(), render("base"));
+    assert_eq!(renders.load(Ordering::SeqCst), 7, "fresh and check render again");
+    let differs = std::panic::catch_unwind(|| english_once_in("check", base.clone(), || vec!["c changed".to_string()]));
+    assert!(differs.is_err(), "check fails where a fresh render differs");
+}
+
+/// A render failure (`didn't render` or a missing box record) must never be stored in the shared English cache and must
+/// never act as an English baseline that hides a language matrix's real findings or render failures.
+#[test]
+fn english_cache_never_stores_or_hides_render_failures() {
+    let run = |tag: &str| -> EnglishRun {
+        (format!("english-error-test {tag}"), "large", Vec::new(), "OVEXW".to_string())
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let failed = english_once_in("", run("didn't-render"), || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        vec!["about (large, en) didn't render: compositor gone".to_string()]
+    });
+    assert_eq!(failed, ["about (large, en) didn't render: compositor gone"]);
+    let recovered = english_once_in("", run("didn't-render"), || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        vec!["settings (large, en): O | overlap".to_string()]
+    });
+    assert_eq!(recovered, ["settings (large, en): O | overlap"], "a failed render must not poison the cache");
+    let cached = english_once_in("", run("didn't-render"), || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        vec!["should not run".to_string()]
+    });
+    assert_eq!(cached, ["settings (large, en): O | overlap"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "retried once after failure, then served from cache");
+
+    let missing_calls = Arc::new(AtomicUsize::new(0));
+    let missing = english_once_in("", run("missing-boxes"), || {
+        missing_calls.fetch_add(1, Ordering::SeqCst);
+        vec!["about (large, en): no record of the painted text (does its snapshot end in write_png?)".to_string()]
+    });
+    assert!(is_render_error(&missing[0]));
+    let ok = english_once_in("", run("missing-boxes"), || {
+        missing_calls.fetch_add(1, Ordering::SeqCst);
+        Vec::new()
+    });
+    assert!(ok.is_empty());
+    assert_eq!(missing_calls.load(Ordering::SeqCst), 2, "missing box record is not cached either");
+
+    // An English render failure must stay visible and must NOT mask a real finding on the same state in another language.
+    let kept = filter_new_language_findings(
+        vec!["about (large, de): O | overlap".to_string()],
+        &["about (large, en) didn't render: boom".to_string()],
+        "640x480",
+    );
+    assert_eq!(
+        kept,
+        vec![
+            "640x480: about (large, en) didn't render: boom",
+            "640x480: about (large, de): O | overlap",
+        ]
+    );
+
+    // Same when English wrote no painted-text record.
+    let kept_missing = filter_new_language_findings(
+        vec!["about (large, de): E | clipped".to_string()],
+        &["about (large, en): no record of the painted text (does its snapshot end in write_png?)".to_string()],
+        "640x480",
+    );
+    assert_eq!(kept_missing.len(), 2, "both English missing-record and German layout fault stay visible: {kept_missing:?}");
+
+    // A language render failure must NOT be hidden even when English has a genuine layout fault on that state.
+    let own_failed = filter_new_language_findings(
+        vec![
+            "about (large, de) didn't render: oom".to_string(),
+            "settings (large, de): O | overlap".to_string(),
+        ],
+        &[
+            "about (large, en): O | overlap".to_string(),
+            "settings (large, en): O | overlap".to_string(),
+        ],
+        "640x480",
+    );
+    assert_eq!(
+        own_failed,
+        vec!["640x480: about (large, de) didn't render: oom"],
+        "real English fault still filters matching layout fault, never a render failure"
+    );
+}
+
+/// The About snapshot must not leak per-test temp POCKETUI_DATA paths or host live values: two renders with different
+/// data-folder path lengths paint identical visible text and pass `english_once_in("check", ...)`.
+#[test]
+fn about_snapshot_stays_deterministic_across_data_dirs_and_english_cache_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    fake_library(tmp.path());
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
+    let stub = wayland(tmp.path());
+    let render_about = |dir_name: &str| -> (String, Vec<String>) {
+        let data = tmp.path().join(dir_name);
+        copy_dir(&tmp.path().join("data"), &data);
+        let png = tmp.path().join(format!("{dir_name}.png"));
+        let boxes = tmp.path().join(format!("{dir_name}.box"));
+        let visible = tmp.path().join(format!("{dir_name}.txt"));
+        let mut cmd = Command::new(&bin);
+        if let Some(s) = &stub {
+            cmd.env("WAYLAND_DISPLAY", &s.path);
+        }
+        let out = cmd
+            .args(["--snapshot", "about", png.to_str().unwrap()])
+            .env("POCKETUI_MOCK", "1")
+            .env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+            .env("POCKETUI_LANG", "en")
+            .env("POCKETUI_TEXT_SIZE", "normal")
+            .env("POCKETUI_SNAPSHOT_SIZE", "1024x768")
+            .env("POCKETUI_SNAPSHOT_PNG", "1")
+            .env("POCKETUI_TEXT_BOXES", &boxes)
+            .env("POCKETUI_VISIBLE_TEXT", &visible)
+            .env("POCKETUI_ES_SYSTEMS", tmp.path().join("es_systems.cfg"))
+            .env("POCKETUI_DATA", &data)
+            .output()
+            .expect("run pocket-ui");
+        assert!(out.status.success() && png.exists(), "about snapshot failed: {}", String::from_utf8_lossy(&out.stderr));
+        let text = std::fs::read_to_string(&visible).unwrap();
+        let findings: Vec<String> = std::fs::read_to_string(&boxes)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.is_empty() && l.chars().next().is_some_and(|c| "OVEXW".contains(c)))
+            .map(|l| format!("about (normal, en): {}", l.replace('\t', " | ")))
+            .collect();
+        (text, findings)
+    };
+    let (short_text, short_findings) = render_about("d");
+    let (long_text, long_findings) = render_about("very-long-per-test-data-directory-name-0123456789");
+    drop(stub);
+    assert_eq!(short_text, long_text, "About visible text must not depend on POCKETUI_DATA path length");
+    assert!(
+        !short_text.contains(&tmp.path().display().to_string()),
+        "About snapshot must not leak temp POCKETUI_DATA path: {short_text}"
+    );
+    assert!(
+        short_text.contains("/storage/.config/pocket-ui/logs"),
+        "About mock snapshot shows the standard card log path: {short_text}"
+    );
+    assert!(short_text.contains("Not connected") && short_text.contains("unknown"), "mock About uses neutral values, not host live state: {short_text}");
+    let run: EnglishRun = ("about-determinism 1024x768".to_string(), "normal", Vec::new(), "OVEXW".to_string());
+    let first = english_once_in("", run.clone(), || short_findings.clone());
+    let checked = english_once_in("check", run, || long_findings.clone());
+    assert_eq!(first, checked);
 }
 
 #[test]
@@ -410,6 +766,245 @@ fn a_matrix_leaves_no_picture_of_a_state_without_a_finding_in_the_temp_folder() 
     assert!(left.iter().all(|f| f.ends_with(".png")) && left.len() <= found.len(), "left behind after {n} jobs ({} findings): {left:?}", found.len());
 }
 
+/// The text checks encode no picture (`Pictures::OnFinding`, `POCKETUI_SNAPSHOT_PNG=0`) and lose nothing by it. Every
+/// state of a spread over tests/i18n-states.txt, at 640x480 in Normal English, on the CubeXX's square painted natively in
+/// Large German, in Retro at 1024x768 in Large Spanish, and at 640x480 in Large German made of endless words (findings):
+/// - `pocket-ui --snapshot` with and without its PNG writes the same text boxes, misses, visible text, navigation and title
+///   records, byte for byte, and prints the same shares of the canvas and one line where the picture went (`wrote` or `no png`);
+///   the run without leaves no PNG;
+/// - the matrices' renderer (`render_jobs`) leaves no PNG of a state without a finding, has the same findings and records
+///   as when it encodes every picture, and still keeps the picture of a state with a finding.
+#[test]
+fn text_checks_paint_and_record_the_same_without_encoding_their_pictures() {
+    let tmp = tempfile::tempdir().unwrap();
+    fake_library(tmp.path());
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
+    let stub = wayland(tmp.path());
+    let all = states();
+    // The volume, brightness and warmth boxes slide in by the wall clock (`osd::Shown`, `motion::paint_toast`): their place
+    // differs by a few pixels between any two renders, so they are left out.
+    let all: Vec<(bool, String)> = all.into_iter().filter(|(_, state)| !state.starts_with("sys:osd-")).collect();
+    let spread: Vec<(bool, String)> = all.iter().step_by((all.len() / 16).max(1)).cloned().collect();
+    let cubexx = [("POCKETUI_DEVICE", "rgcubexx"), ("POCKETUI_SNAPSHOT_NATIVE", "1")];
+    let retro = [("POCKETUI_RETRO", "cocoa")];
+    // The last run's translation table is one endless word per line: its findings test the picture kept for a red run.
+    let overlong = format!("de:{}", overlong_translation_table(tmp.path()).display());
+    let overlong = [("POCKETUI_I18N_TABLE", overlong.as_str())];
+    let runs: [(&str, &str, &'static str, &[(&str, &str)]); 4] =
+        [("640x480", "normal", "en", &[]), ("1440x1440", "large", "de", &cubexx), ("1024x768", "large", "es", &retro), ("640x480", "large", "de", &overlong)];
+    let records = ["POCKETUI_TEXT_BOXES", "POCKETUI_I18N_MISSES", "POCKETUI_VISIBLE_TEXT", "POCKETUI_NAV_PROBE", "POCKETUI_TITLE_BLOCKS"];
+    let (mut differ, mut kept) = (Vec::new(), 0);
+    for (r, (picture, size, lang, env)) in runs.iter().enumerate() {
+        // The program itself, with every record it can write.
+        for (i, (safe, state)) in spread.iter().enumerate() {
+            // One data folder path for every render of a state: some pages show it (safe mode's "Settings moved to …").
+            let data = tmp.path().join(format!("data-direct-{r}-{i}"));
+            let shot = |with_png: bool| {
+                // Fresh tempdir per run so appending recorders (`POCKETUI_I18N_MISSES`) never mix across renders.
+                let out_dir = tempfile::tempdir().unwrap();
+                let _ = std::fs::remove_dir_all(&data);
+                copy_dir(&tmp.path().join("data"), &data);
+                let png = out_dir.path().join("shot.png");
+                let mut cmd = Command::new(&bin);
+                if *safe {
+                    cmd.arg("--safe");
+                }
+                if let Some(stub) = &stub {
+                    cmd.env("WAYLAND_DISPLAY", &stub.path);
+                }
+                cmd.envs(env.iter().copied())
+                    .env("POCKETUI_SNAPSHOT_SIZE", picture)
+                    .env("POCKETUI_SNAPSHOT_PNG", if with_png { "1" } else { "0" })
+                    .args(["--snapshot", state, png.to_str().unwrap()])
+                    .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
+                    .env("POCKETUI_LANG", lang).env("POCKETUI_TEXT_SIZE", size)
+                    .env("POCKETUI_ES_SYSTEMS", tmp.path().join("es_systems.cfg"))
+                    .env("POCKETUI_DATA", &data);
+                for key in records {
+                    cmd.env(key, out_dir.path().join(key));
+                }
+                let out = cmd.output().expect("run pocket-ui");
+                let _ = std::fs::remove_dir_all(&data);
+                // The line that says where the picture went (or that it was left out) is the one that may differ.
+                let said = if with_png { format!("wrote {}", png.display()) } else { format!("no png {}", png.display()) };
+                // What the end of a snapshot prints (the rest of the output has timings and threads in it): the pictures'
+                // shares of the canvas and where each picture went.
+                let stdout: Vec<String> = String::from_utf8_lossy(&out.stdout).lines()
+                    .map(|l| if l == said { "@picture".to_string() } else { l.to_string() })
+                    .filter(|l| l.starts_with("share ") || l == "@picture").collect();
+                let written: Vec<Option<Vec<u8>>> = records.iter().map(|key| std::fs::read(out_dir.path().join(key)).ok()).collect();
+                (out.status.success(), png.exists(), stdout.iter().filter(|l| l.as_str() == "@picture").count(), stdout, written)
+            };
+            let (with, without) = (shot(true), shot(false));
+            let label = format!("{state} ({picture}, {size}, {lang})");
+            assert!(with.0 && with.1 && with.2 == 1, "{label}: one picture with the PNG on (success {}, png {}, said {})", with.0, with.1, with.2);
+            assert!(without.0 && !without.1 && without.2 == 1, "{label}: POCKETUI_SNAPSHOT_PNG=0 must paint, say so once and write no PNG (success {}, png {}, said {})", without.0, without.1, without.2);
+            assert!(with.4.iter().any(Option::is_some), "{label}: no record written");
+            if with.3 != without.3 {
+                let first = with.3.iter().zip(&without.3).find(|(a, b)| a != b).map(|(a, b)| format!("{a:?} / {b:?}"));
+                differ.push(format!("{label}: printed {}", first.unwrap_or_else(|| format!("{} / {} lines", with.3.len(), without.3.len()))));
+            }
+            for (key, (a, b)) in records.iter().zip(with.4.iter().zip(&without.4)) {
+                if a != b {
+                    let text = |r: &Option<Vec<u8>>| r.as_ref().map(|r| String::from_utf8_lossy(r).into_owned());
+                    let (a, b) = (text(a).unwrap_or_default(), text(b).unwrap_or_default());
+                    let first = a.lines().zip(b.lines()).find(|(x, y)| x != y).map(|(x, y)| format!("{x:?} / {y:?}"));
+                    differ.push(format!("{label}: {key} {}", first.unwrap_or_else(|| format!("{} / {} bytes", a.len(), b.len()))));
+                }
+            }
+        }
+        // The matrices' renderer, as every text check calls it, against the same jobs encoding every picture.
+        // The same job names on both sides, one after the other: the same data folder paths.
+        let jobs: Vec<(String, &'static str, &'static str, bool, String)> =
+            spread.iter().enumerate().map(|(i, (safe, state))| (format!("job-{r}-{i}"), *size, *lang, *safe, state.clone())).collect();
+        let mut sides = Vec::new();
+        for pictures in [Pictures::Always, Pictures::OnFinding] {
+            let mut rendered = render_jobs(tmp.path(), &bin, stub.as_ref(), jobs.clone(), Some(picture), "OVEXWT", env, false, pictures, true);
+            rendered.found.sort();
+            let files: Vec<(String, Option<Vec<u8>>, Option<Vec<u8>>, bool)> = (0..spread.len()).map(|i| {
+                let base = tmp.path().join(format!("job-{r}-{i}"));
+                let read = |ext: &str| {
+                    let bytes = std::fs::read(base.with_extension(ext)).ok();
+                    let _ = std::fs::remove_file(base.with_extension(ext));
+                    bytes
+                };
+                let png = base.with_extension("png").exists();
+                let _ = std::fs::remove_file(base.with_extension("png"));
+                (spread[i].1.clone(), read("box"), read("tsv"), png)
+            }).collect();
+            sides.push((rendered, files));
+        }
+        let (always, on_finding) = (&sides[0], &sides[1]);
+        assert_eq!(always.0.pngs, spread.len(), "{picture}: encoding every picture");
+        assert_eq!(on_finding.0.pngs, 0, "{picture}: the text checks encoded a picture without a finding to keep it for");
+        assert_eq!(always.0.found, on_finding.0.found, "{picture}: findings with and without the pictures");
+        assert!(on_finding.0.found.iter().all(|f| !is_render_error(f)), "{picture}: {:?}", on_finding.0.found);
+        // The records' bytes are compared above, one render at a time. Eight at once, some pages (the save slots, first start's
+        // Wi-Fi on the square) record a little differently than alone, with the pictures as without: here only the findings count.
+        for (_, box_a, _, _) in &always.1 {
+            assert!(box_a.is_some(), "{picture}: no record of the painted text");
+        }
+        for (state, box_b, tsv_b, png_b) in &on_finding.1 {
+            // A finding keeps its picture: rendered again for it, as before.
+            let had_finding = box_b.as_ref().is_some_and(|b| String::from_utf8_lossy(b).lines().any(|l| !l.is_empty() && "OVEWT".contains(l.chars().next().unwrap())))
+                || tsv_b.as_ref().is_some_and(|t| String::from_utf8_lossy(t).lines().any(|l| l.starts_with("X\t")));
+            assert_eq!(*png_b, had_finding, "{state} ({picture}): a picture stays exactly for a finding");
+        }
+        assert_eq!(on_finding.0.rerenders, on_finding.1.iter().filter(|f| f.3).count(), "{picture}: one render again per state with a finding");
+        kept += on_finding.0.rerenders;
+    }
+    drop(stub);
+    assert!(kept > 0, "no state with a finding: the picture kept for a red run went untested");
+    assert!(differ.is_empty(), "records or output differ without the PNG:\n{}", differ.join("\n"));
+}
+
+/// An overlong translation table (`POCKETUI_I18N_TABLE=de:<file>`) whose every plain line is an unbroken English test
+/// token repeated past the screen width, so the text record reliably has findings.
+fn overlong_translation_table(dir: &Path) -> PathBuf {
+    let german = std::fs::read_to_string(Path::new(&ROOT).join("assets/i18n/de.tsv")).unwrap();
+    let mut table = String::from("# Overlong single-word entries for a text check that must produce findings.\n");
+    for line in german.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty() && !l.contains(['{', '\\'])) {
+        let Some((en, _)) = line.split_once('\t') else { continue };
+        table += &format!("{en}\t{}\n", "OverlongCaptionWithoutSpacesForOverflowProof".repeat(en.chars().count() / 8 + 1));
+    }
+    let path = dir.join("overlong-de.tsv");
+    std::fs::write(&path, table).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn painted_matches_png_and_no_png_contracts() {
+    use std::os::unix::process::ExitStatusExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let png = tmp.path().join("job.png");
+    let other = tmp.path().join("cache-entry/png");
+    let ok = |stdout: &str| std::process::Output {
+        status: std::process::ExitStatus::from_raw(0),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: Vec::new(),
+    };
+    let fail = std::process::Output {
+        status: std::process::ExitStatus::from_raw(1 << 8),
+        stdout: format!("no png {}\n", png.display()).into_bytes(),
+        stderr: Vec::new(),
+    };
+    assert!(painted(&ok(&format!("no png {}\n", png.display())), &png, false));
+    assert!(!painted(&ok(&format!("no png {}\n", other.display())), &png, false), "wrong path must not pass");
+    assert!(!painted(&ok(&format!("no png {}\n", png.display())), &png, true), "with_png=true requires the PNG file");
+    assert!(!painted(&fail, &png, false), "non-zero exit must fail even with no png line");
+    std::fs::write(&png, b"fake").unwrap();
+    assert!(painted(&ok(""), &png, true));
+    assert!(!painted(&ok(&format!("no png {}\n", png.display())), &png, false), "with_png=false must not leave a PNG");
+}
+
+#[cfg(unix)]
+#[test]
+fn text_checks_work_through_the_snapshot_cache_without_png() {
+    const CHILD: &str = "TEXT_SIZE_CACHE_CHILD";
+    const NAME: &str = "text_checks_work_through_the_snapshot_cache_without_png";
+    if std::env::var_os(CHILD).is_some() {
+        let tmp = tempfile::tempdir().unwrap();
+        fake_library(tmp.path());
+        let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
+        let stub = wayland(tmp.path());
+        let overlong = format!("de:{}", overlong_translation_table(tmp.path()).display());
+        let env = [("POCKETUI_I18N_TABLE", overlong.as_str())];
+        // Run twice with different job names: first populates the snapshot cache (miss), second hits it.
+        for (pass, prefix) in [(0, "first"), (1, "second")] {
+            let jobs = vec![
+                (format!("{prefix}-clean"), "normal", "en", false, "about".to_string()),
+                (format!("{prefix}-finding"), "large", "de", false, "settings".to_string()),
+            ];
+            let rendered = render_jobs(tmp.path(), &bin, stub.as_ref(), jobs, Some("640x480"), "OVEXWT", &env, true, Pictures::OnFinding, false);
+            assert!(rendered.found.iter().all(|f| !is_render_error(f)), "pass {pass} render errors: {:?}", rendered.found);
+            assert!(!rendered.found.is_empty(), "pass {pass} must have findings on the overlong table");
+            assert_eq!(rendered.pngs, 0, "pass {pass} initial renders must not write PNGs");
+            assert_eq!(rendered.rerenders, 1, "pass {pass} finding state must rerender once for its PNG");
+            assert!(!tmp.path().join(format!("{prefix}-clean.png")).exists(), "pass {pass} clean state must leave no PNG");
+            assert!(tmp.path().join(format!("{prefix}-finding.png")).exists(), "pass {pass} finding state must keep its PNG even with inherited POCKETUI_SNAPSHOT_PNG=0");
+        }
+        drop(stub);
+        let cache = PathBuf::from(std::env::var_os("POCKETUI_SNAPSHOT_CACHE_DIR").unwrap());
+        let stats = std::fs::read_to_string(cache.join("stats.jsonl")).unwrap();
+        let hits = stats.lines().filter(|l| l.contains("\"hit\":true")).count();
+        assert!(hits >= 3, "second pass must hit the snapshot cache for both no-PNG states and the rerendered PNG ({hits} hits):\n{stats}");
+        return;
+    }
+    let cache = tempfile::tempdir().unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture"])
+        .env(CHILD, "1")
+        .env("POCKETUI_SNAPSHOT_CACHE_DIR", cache.path())
+        .env("POCKETUI_SNAPSHOT_PNG", "0")
+        .output()
+        .expect("run child test");
+    assert!(out.status.success(), "child failed:\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+}
+
+#[cfg(unix)]
+#[test]
+fn rerender_failure_for_finding_is_reported_not_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("data")).unwrap();
+    std::fs::write(tmp.path().join("es_systems.cfg"), "<systemList></systemList>").unwrap();
+    for (case, rerender_body) in [
+        ("exit-nonzero", "echo 'png encoder crashed' >&2; exit 2"),
+        ("missing-png", "echo \"no png $out\"; exit 0"),
+    ] {
+        let fake = tmp.path().join(format!("fake-{case}"));
+        let script = format!(
+            "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do if [ \"$1\" = \"--snapshot\" ]; then out=\"$3\"; break; fi; shift; done\nif [ \"${{POCKETUI_SNAPSHOT_PNG:-1}}\" = \"0\" ]; then\n  printf 'O\\t10\\t20\\t30\\t40\\toverlap\\n' > \"$POCKETUI_TEXT_BOXES\"\n  printf '' > \"$POCKETUI_I18N_MISSES\"\n  echo \"no png $out\"\n  exit 0\nfi\n{rerender_body}\n"
+        );
+        fixture_executable::publish(&fake, script).unwrap();
+        let jobs = vec![(format!("job-{case}"), "large", "de", false, "settings".to_string())];
+        let rendered = render_jobs(tmp.path(), &fake, None, jobs, Some("640x480"), "OVEXWT", &[], false, Pictures::OnFinding, false);
+        assert_eq!(rendered.rerenders, 1, "{case}: finding must trigger one rerender");
+        assert!(rendered.found.iter().any(|f| is_render_error(f) && f.contains("picture rerender failed")),
+            "{case}: rerender failure must be reported as a render error, got: {:?}", rendered.found);
+    }
+}
+
 /// 1024x768 is the shortest screen with a big type: in Large text no heading, line or choice may be
 /// cut by the picture's top or bottom edge (`V`: Leave's four choices, the status picker's heading, a keyboard's note
 /// were off the picture). The other findings of that size are the size sweep's (scripts/size-sweep.sh).
@@ -507,7 +1102,7 @@ fn romm_page_with_every_row_fits_small_and_short_pages() {
     fake_library(tmp.path());
     let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
     let stub = wayland(tmp.path());
-    let states = ["romm:free", "romm:paired", "romm:bios", "romm:biosbusy", "romm:biosdone", "romm:biosall", "romm:biosnone", "romm:biosread"];
+    let states = ["romm:free", "romm:paired", "romm:states", "romm:statesoff", "romm:bios", "romm:biosbusy", "romm:biosdone", "romm:biosall", "romm:biosnone", "romm:biosread"];
     let mut found = Vec::new();
     for (picture, device) in [("1280x960", Some("rg35xx-plus")), ("640x480", None), ("1280x720", None)] {
         let mut jobs = Vec::new();
@@ -852,6 +1447,7 @@ fn what_start_opens_fits_without_a_scroll_bar() {
         cmd.args(["--snapshot", "settings", png.to_str().unwrap()])
             .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
             .env("POCKETUI_LANG", "de")
+            .env("POCKETUI_SNAPSHOT_PNG", "1")
             .env_remove("POCKETUI_TEXT_SIZE")
             .env("POCKETUI_ES_SYSTEMS", tmp.join("none.cfg"))
             .env("POCKETUI_DATA", &data);
@@ -898,6 +1494,7 @@ fn long_game_titles_fit_at_rest_in_both_languages_and_large_text() {
                         cmd.args(["--snapshot", state, png.to_str().unwrap()])
                             .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW).env("POCKETUI_LANG", lang)
                             .env("POCKETUI_TEXT_SIZE", size).env("POCKETUI_SNAPSHOT_SIZE", dimensions)
+                            .env("POCKETUI_SNAPSHOT_PNG", "1")
                             .env("POCKETUI_TEXT_BOXES", &boxes).env("POCKETUI_VISIBLE_TEXT", &visible)
                             .env("POCKETUI_ES_SYSTEMS", lib.join("es_systems.cfg"))
                             .env("POCKETUI_DATA", lib.join("data"));
@@ -1815,12 +2412,14 @@ fn language_matrix_with(language: &'static str, name: &str, extra: &[(&str, &str
             let jobs: Vec<_> = states().into_iter().enumerate().map(|(i, (safe, state))| (format!("{lang}-{label}-{size}-{i}"), size, lang, safe, state)).collect();
             render_all_in(tmp.path(), &bin, stub.as_ref(), jobs, Some(picture), only, &env, false)
         };
-        // A finding is the state; where English has a fault of its own on the same page, the language's is not new.
-        let fault = |line: &str| line.split_once(" (").map(|(state, _)| state.to_string());
-        let english: std::collections::HashSet<String> = render("en").iter().filter_map(|l| fault(l)).collect();
-        found.extend(render(language).into_iter().filter(|l| !fault(l).is_some_and(|f| english.contains(&f))).map(|f| format!("{label}: {f}")));
+        // The language first: another matrix may be rendering this run's English meanwhile.
+        let own = render(language);
+        let english_run = (picture.to_string(), size, env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), only.to_string());
+        let english = english_once(english_run, || render("en"));
+        found.extend(filter_new_language_findings(own, &english, label));
     }
     drop(stub);
+    eprintln!("{name} matrix done: {} snapshots in this test process so far ({} again for a picture)", SNAPSHOTS.load(Ordering::Relaxed), PICTURE_RERENDERS.load(Ordering::Relaxed));
     found.sort();
     assert!(found.is_empty(), "{} problems in {name} that English hasn't (O overlap, T touch, E side edge, V top/bottom edge, X past the right edge, W a word broken):\n{}", found.len(), found.join("\n"));
 }
@@ -1860,11 +2459,14 @@ fn every_language_in_large_text_on_every_panel_size_nothing_overlaps_or_runs_off
             let jobs: Vec<_> = states().into_iter().enumerate().map(|(i, (safe, state))| (format!("every-{lang}-{label}-{i}"), "large", lang, safe, state)).collect();
             render_all_in(tmp.path(), &bin, stub.as_ref(), jobs, Some(picture), "OVEXW", env, false)
         };
-        for &lang in std::iter::once(&"en").chain(langs) {
+        for &lang in langs {
             found.extend(render(lang).into_iter().map(|f| format!("{lang} {label}: {f}")));
         }
+        let english_run = (picture.to_string(), "large", env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), "OVEXW".to_string());
+        found.extend(english_once(english_run, || render("en")).into_iter().map(|f| format!("en {label}: {f}")));
     }
     drop(stub);
+    eprintln!("Large text on every panel size done: {} snapshots in this test process so far ({} again for a picture)", SNAPSHOTS.load(Ordering::Relaxed), PICTURE_RERENDERS.load(Ordering::Relaxed));
     found.sort();
     assert!(found.is_empty(), "{} problems at Large text, English's own included (O overlap, T touch, E side edge, V top/bottom edge, X past the right edge, W a word broken):\n{}", found.len(), found.join("\n"));
 }
@@ -1933,7 +2535,7 @@ fn nav_records(tmp: &Path, jobs: Vec<(String, String, &'static str)>, env: &[(&s
                     cmd.env("WAYLAND_DISPLAY", path);
                 }
                 cmd.envs(env.iter().map(|(k, v)| (k, v)));
-                let out = cmd
+                cmd
                     .args(["--snapshot", &state, png.to_str().unwrap()])
                     .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
                     .env("POCKETUI_LANG", "en").env("POCKETUI_DEVICE", "rg40xx-v").env("POCKETUI_SNAPSHOT_SIZE", "640x480")
@@ -1941,9 +2543,13 @@ fn nav_records(tmp: &Path, jobs: Vec<(String, String, &'static str)>, env: &[(&s
                     .env("POCKETUI_TEXT_SIZE", size)
                     .env("POCKETUI_NAV_PROBE", &nav)
                     .env("POCKETUI_ES_SYSTEMS", tmp.join("es_systems.cfg"))
-                    .env("POCKETUI_DATA", &data)
+                    .env("POCKETUI_DATA", &data);
+                // Only the navigation record is read, never the picture (`Pictures`).
+                cmd.env("POCKETUI_SNAPSHOT_PNG", if Pictures::from_env() == Pictures::OnFinding { "0" } else { "1" });
+                let out = cmd
                     .output()
                     .expect("run pocket-ui");
+                SNAPSHOTS.fetch_add(1, Ordering::Relaxed);
                 let record: Vec<(i32, i32, i32, i32, String)> = std::fs::read_to_string(&nav).unwrap_or_default().lines().filter_map(|l| {
                     let mut f = l.splitn(5, '\t');
                     let n: Vec<i32> = f.by_ref().take(4).filter_map(|v| v.parse().ok()).collect();
@@ -2051,6 +2657,7 @@ fn every_page_grows_its_text_from_normal_to_large() {
             flat.push(format!("{state}: its strings are {median:.2} times as high in Large ({} strings)", ratios.len()));
         }
     }
+    eprintln!("every page grows done: {} snapshots in this test process so far ({} again for a picture)", SNAPSHOTS.load(Ordering::Relaxed), PICTURE_RERENDERS.load(Ordering::Relaxed));
     assert!(flat.is_empty(), "{} pages whose text doesn't grow with Large at 640x480:\n{}", flat.len(), flat.join("\n"));
 }
 
@@ -2160,6 +2767,7 @@ fn light_appearance_clearly_raises_rendered_background_luminance() {
                 .env("POCKETUI_MOCK_NOW", FIXTURE_NOW)
                 .env("POCKETUI_LANG", "en")
                 .env("POCKETUI_SNAPSHOT_SIZE", "640x480")
+                .env("POCKETUI_SNAPSHOT_PNG", "1")
                 .env("POCKETUI_ES_SYSTEMS", tmp.path().join("es_systems.cfg"))
                 .env("POCKETUI_DATA", &data)
                 .output()

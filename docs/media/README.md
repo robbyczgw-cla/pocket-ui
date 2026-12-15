@@ -12,7 +12,7 @@ these files. Run it again after a change to the screens.
 | ![Home, Split](home-split.png) | Home in the Split look |
 | ![Cabinet](home-cabinet.png) | The Cabinet look: the selected game's case on the top board, the old TV, and a plant and a trophy that grew with the play time |
 | ![Cases](cases.png) | A list of games as cases on the Shelf: discs, cartridge boxes and cases, each in its console's look |
-| ![Game card](game-card.png) | A game's card: facts from Wikidata, your status, rating and notes, Echoes, versions, stickers |
+| ![Game card](game-card.png) | A game's card: facts from Wikidata, your status, rating and notes, similar games, versions, stickers |
 | ![Game box](game-box.png) | The game as a box with its cartridge beside it |
 | ![Stickers](stickers.png) | The Stickers sheet on a game's card |
 | ![Lens](lens.png) | Curator's Lens: filters with live counts |

@@ -6,7 +6,7 @@
 Each handheld family has its own short page explaining which edition to use, how much it has been tested, where to
 download it and any model-specific notes. The status labels match the [install page](https://pocketui.xyz/install.html):
 **Played on** means we use that model ourselves, while **Beta** and **Experimental** mean support is newer and tester
-reports are welcome. pocket-ui is still in alpha on every handheld, so back up your saves first.
+reports are welcome. Back up your saves before you start.
 
 | Handheld | Edition | Status | Page |
 |---|---|---|---|

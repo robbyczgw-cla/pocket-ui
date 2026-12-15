@@ -34,7 +34,7 @@ def run(tool, *args):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--apk', type=Path, required=True)
-    p.add_argument('--version', required=True, help='exact versionName: X.Y.Z-android.N')
+    p.add_argument('--version', required=True, help='exact versionName: X.Y.Z-android.N (or X.Y.Z.W / -beta.M / -rc.M)')
     p.add_argument('--url', help='immutable HTTPS APK URL (file:// for offline channels)')
     p.add_argument('--out', type=Path, help='prepared root, containing updates/android/')
     p.add_argument('--key', type=Path, default=Path.home() / '.config/pocket-ui/store-signing.key')
@@ -45,8 +45,8 @@ def main():
     tool = os.environ.get('STORE_TOOL') or shutil.which('store-tool')
     if not tool:
         raise ValueError('Set STORE_TOOL to a store-tool built from this checkout.')
-    if not re.fullmatch(r'\d+\.\d+\.\d+-android\.[1-9]\d?', a.version):
-        raise ValueError('Android version must be X.Y.Z-android.N, with N from 1 to 99.')
+    if not re.fullmatch(r'\d+\.\d+\.\d+(?:\.[1-9]|-(?:beta|rc)\.[1-9]\d?)?-android\.[1-9]\d?', a.version):
+        raise ValueError('Android version must be X.Y.Z[-beta.M|-rc.M|.W]-android.N, with N from 1 to 99.')
     if not a.apk.is_file() or not 0 < a.apk.stat().st_size <= 100000000:
         raise ValueError('APK is missing, empty or exceeds the download limit.')
     if a.allow_foreign_key and not a.key.is_file():

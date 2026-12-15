@@ -1919,6 +1919,7 @@ mod tests {
             ],
             default: "disabled".into(),
             current: current.into(),
+            ..Default::default()
         };
         let opts = [
             opt("mgba_color_correction", "Color Correction", "GBA"),

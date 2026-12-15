@@ -29,19 +29,19 @@
 Free and [open source](LICENSE). No ads. No account required. Bring your own games and any BIOS files they need.
 Back up your saves before you start.
 
-- **[Linux handhelds](https://pocketui.xyz/install.html#linux) · pocket-ui OS 0.11.0 (alpha).**
+- **[Linux handhelds](https://pocketui.xyz/install.html#linux) · pocket-ui OS 0.11.1.**
   Choose your exact model. For [Anbernic H700](https://pocketui.xyz/install.html#anbernic), flash the matching image to a spare microSD card.
   For [TrimUI Brick](https://pocketui.xyz/install.html#brick), unzip the whole package onto an empty FAT32 card, including the hidden `.tmp_update` folder.
   Insert the card and power on. Some models need [extra boot steps](docs/INSTALL-DUAL-BOOT.md).
-- **[pocket-ui for Android](https://pocketui.xyz/install.html#android) · [0.11.0-android.6](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v0.11.0-android.6) (preview).**
+- **[pocket-ui for Android](https://pocketui.xyz/install.html#android) · [0.11.1](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v0.11.1-android.1).**
   On Android 8 or later with a 64-bit ARM chip and built-in controls, install `pocket-ui-android.apk`.
   Allow file access, choose your games folder and press A to play. The app includes a player for classic consoles.
-- **[Miyoo Mini family](https://pocketui.xyz/install.html#miyoo-mini) · [pocket-ui mini 0.10.0](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/mini-v0.10.0) (early beta).**
+- **[Miyoo Mini family](https://pocketui.xyz/install.html#miyoo-mini) · [pocket-ui mini 0.11.1](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/mini-v0.11.1).**
   Use Allium on the Mini Flip, Plus or v4, or OnionOS on the Plus or v4.
-  Unzip `pocket-ui-mini-0.10.0.zip` at the root of your card, next to `Roms`. Open **Apps → pocket-ui mini**.
+  Unzip `pocket-ui-mini-0.11.1.zip` at the root of your card, next to `Roms`. Open **Apps → pocket-ui mini**.
   The optional built-in player is off by default. To try its four save slots with screenshots, open Settings and choose **Games & player → Built-in player**.
 
-Use beta builds at your own risk. They come with no warranty.
+The OS images for the Anbernic RG556, RG Rotate and RG Vita Pro are pre-alpha test builds: use them at your own risk, with no warranty, and keep a spare microSD card at hand.
 
 <a href="https://pocketui.xyz/install">All downloads</a> · [Supported systems](https://pocketui.xyz/systems.html) · [First evening with your card](https://pocketui.xyz/guide.html) · [Update without Wi-Fi](https://pocketui.xyz/install.html#offline-updates)
 
@@ -66,7 +66,7 @@ In Pokémon Crystal, you can check your badges and your team before you even sta
 - **On dual-screen Android handhelds**, [play Nintendo DS across both screens](https://pocketui.xyz/features.html#two-screens) and use the lower screen for touch controls.
 - **For fan translations and ROM hacks**, keep [separate saves for each patch](docs/user/patches-msu1.md). Your original game keeps its own progress.
 
-[All features](https://pocketui.xyz/features.html) · [Release notes and checksums](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v0.11.0) · [Changelog](CHANGELOG.md)
+[All features](https://pocketui.xyz/features.html) · [Release notes and checksums](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v0.11.1) · [Changelog](CHANGELOG.md)
 
 ## Quick answers
 

@@ -11,7 +11,7 @@ You can read this guide right on your handheld under Settings → Help & tools �
 while the menus support English, German, Spanish, Brazilian Portuguese, French, Italian, Korean, Simplified Chinese, Vietnamese and Japanese
 ([Settings → System → Language](language.md)).
 
-pocket-ui is in active alpha and tested daily on the Retroid Pocket Mini V2 alongside several other handhelds. These
+pocket-ui is tested daily on the Retroid Pocket Mini V2 alongside several other handhelds. These
 pages cover what works today and clearly flag anything that is still experimental or untested on real hardware.
 
 ## What you need
@@ -54,7 +54,7 @@ pages cover what works today and clearly flag anything that is still experimenta
 - Pairs Bluetooth controllers and headphones in one press, remembering per-controller button layouts
   ([Bluetooth](bluetooth.md), [Controller setup](controls-settings.md#controller-setup),
   [Test buttons](settings-sound.md#test-buttons)).
-- Switches every menu to classic pixel art in one toggle: [Retro style](theme.md#style) across all eleven colour themes and rooms (including 80s, 90s, 2000s and Firefly).
+- Switches every menu to classic pixel art in one toggle: [Retro style](theme.md#style) across all fifteen colour themes and rooms (including 80s, 90s, 2000s and Firefly).
 - Walks you through first boot in five quick steps: language, Wi-Fi, games, layout and coziness
   ([First start](getting-started.md#3-first-start)). Re-run it any time under Settings → Help & tools →
   First-start setup.
@@ -91,7 +91,7 @@ pages cover what works today and clearly flag anything that is still experimenta
 11. [Theme and style](theme.md): colours, era rooms, fonts and the Retro pixel style across every screen.
 12. [Performance and fan](performance.md): default game performance, menu fan settings, Smooth fan and the performance readout.
 13. [Features and the Tour](tour.md): every feature explained on a card, first-start presets and what's new in this version.
-14. **Your library:** [Your library](library.md) (game cards, play status, ratings and notes), [Your files, gamelists and discs](library-files.md) and [Curator](curator.md) (Lens, smart shelves, Echoes, Versions and play history).
+14. **Your library:** [Your library](library.md) (game cards, play status, ratings and notes), [Your files, gamelists and discs](library-files.md) and [Curator](curator.md) (Lens, smart shelves, Similar games, Versions and play history).
 15. [Achievements](achievements.md): RetroAchievements sign-in, unlocks and offline play.
 16. [Systems](systems.md): which emulator runs each console.
 17. [Arcade games](arcade.md): arcade cores, matching romsets, parent ROMs, BIOS and CHD files, and troubleshooting games that won't start.

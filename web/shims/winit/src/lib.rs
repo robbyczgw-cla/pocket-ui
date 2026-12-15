@@ -1,5 +1,5 @@
 //! The browser demo's winit (docs/WEB-DEMO.md): only what pocket-ui's App uses of winit 0.30, for one window that is
-//! the page's canvas. The App runs on its own thread (emscripten's PROXY_TO_PTHREAD); the page hands it input and the
+//! the page's canvas, and with two screens a second one, the lower canvas (the console deck's window, `LOWER_TITLE`). The App runs on its own thread (emscripten's PROXY_TO_PTHREAD); the page hands it input and the
 //! canvas size through `web`, and `EventLoop::run_app` turns the loop as winit does on a device: events, redraws,
 //! `about_to_wait`, then a sleep as the control flow says.
 
@@ -149,7 +149,8 @@ pub mod window {
             self
         }
     }
-    /// The page's canvas. Only the first window is shown; another (a second screen) paints into nothing.
+    /// The page's canvas. The first window is the upper (or only) one; the second screen's window (`LOWER_TITLE`) is
+    /// the lower canvas when the page has two; any other paints into nothing.
     #[derive(Debug)]
     pub struct Window {
         pub(crate) id: WindowId,
@@ -162,8 +163,13 @@ pub mod window {
             self.id
         }
         pub fn inner_size(&self) -> PhysicalSize<u32> {
-            let (w, h) = crate::shared().lock().size;
+            let s = crate::shared().lock();
+            let (w, h) = if s.lower == Some(self.id.0) { s.lower_size } else { s.size };
             PhysicalSize::new(w, h)
+        }
+        /// The lower canvas's window (the page's second screen): its frames go there (softbuffer's `web`).
+        pub fn is_lower(&self) -> bool {
+            crate::shared().lock().lower == Some(self.id.0)
         }
         pub fn outer_size(&self) -> PhysicalSize<u32> {
             self.inner_size()
@@ -172,9 +178,16 @@ pub mod window {
             1.0
         }
         pub fn request_redraw(&self) {
+            let mut s = crate::shared().lock();
             if self.id.0 == 1 {
-                crate::shared().lock().redraw = true;
+                s.redraw = true;
+            } else if s.lower == Some(self.id.0) {
+                s.lower_redraw = true;
+            } else {
+                return;
             }
+            drop(s);
+            crate::shared().cv.notify_all();
         }
         pub fn set_visible(&self, _: bool) {}
         pub fn set_cursor_visible(&self, _: bool) {}
@@ -307,18 +320,25 @@ pub mod event_loop {
                 }
                 let now = Instant::now();
                 let frame_due = last_frame.map_or(now, |t| t + REFRESH);
-                let redraw = {
+                let (redraw, lower) = {
                     let mut s = shared().lock();
-                    let due = s.redraw && now >= frame_due;
+                    let due = (s.redraw || s.lower_redraw) && now >= frame_due;
+                    let both = (due && s.redraw, if due && s.lower_redraw { s.lower } else { None });
                     if due {
                         s.redraw = false;
+                        s.lower_redraw = false;
                     }
-                    due
+                    both
                 };
                 if redraw {
-                    last_frame = Some(now);
                     app.window_event(&el, WindowId(1), WindowEvent::RedrawRequested);
                     web::note_paint(now.elapsed());
+                }
+                if let Some(id) = lower {
+                    app.window_event(&el, WindowId(id), WindowEvent::RedrawRequested);
+                }
+                if redraw || lower.is_some() {
+                    last_frame = Some(now);
                 }
                 app.about_to_wait(&el);
                 let mut s = shared().lock();
@@ -328,7 +348,7 @@ pub mod event_loop {
                 if !s.user.is_empty() || !s.window.is_empty() {
                     continue;
                 }
-                let wake = if s.redraw { Some(last_frame.map_or(now, |t| t + REFRESH)) } else { None };
+                let wake = if s.redraw || s.lower_redraw { Some(last_frame.map_or(now, |t| t + REFRESH)) } else { None };
                 let wake = match (s.flow, wake) {
                     (ControlFlow::Poll, w) => Some(w.map_or(Instant::now(), |w| w.min(Instant::now()))),
                     (ControlFlow::Wait, w) => w,
@@ -357,9 +377,12 @@ pub mod event_loop {
         _private: (),
     }
     impl ActiveEventLoop {
-        pub fn create_window(&self, _attrs: WindowAttributes) -> Result<Window, OsError> {
+        pub fn create_window(&self, attrs: WindowAttributes) -> Result<Window, OsError> {
             let mut s = shared().lock();
             s.windows += 1;
+            if attrs.title == crate::LOWER_TITLE && s.lower.is_none() {
+                s.lower = Some(s.windows);
+            }
             Ok(Window { id: WindowId(s.windows) })
         }
         pub fn exit(&self) {
@@ -416,6 +439,9 @@ pub mod event_loop {
     }
 }
 
+/// The second screen's window title (pocket-ui's `second_screen::TITLE`): that window is the page's lower canvas.
+pub const LOWER_TITLE: &str = "pocket-ui game info";
+
 pub(crate) struct State {
     user: VecDeque<Box<dyn Any + Send>>,
     window: VecDeque<event::WindowEvent>,
@@ -424,6 +450,10 @@ pub(crate) struct State {
     flow: event_loop::ControlFlow,
     size: (u32, u32),
     windows: u64,
+    /// The lower canvas's window, its size and whether it wants a frame.
+    lower: Option<u64>,
+    lower_size: (u32, u32),
+    lower_redraw: bool,
 }
 
 pub(crate) struct Shared {
@@ -456,6 +486,9 @@ pub(crate) fn shared() -> &'static Shared {
                 flow: event_loop::ControlFlow::Wait,
                 size: (640, 480),
                 windows: 0,
+                lower: None,
+                lower_size: (640, 480),
+                lower_redraw: false,
             }),
             cv: Condvar::new(),
         })
@@ -479,6 +512,17 @@ pub mod web {
 
     pub fn size() -> (u32, u32) {
         shared().lock().size
+    }
+
+    /// The lower canvas's size in pixels (two screens); a change paints it again.
+    pub fn set_lower_size(w: u32, h: u32) {
+        let mut s = shared().lock();
+        if s.lower_size != (w, h) {
+            s.lower_size = (w, h);
+            s.lower_redraw = s.lower.is_some();
+        }
+        drop(s);
+        shared().cv.notify_all();
     }
 
     pub fn push(ev: event::WindowEvent) {
@@ -507,7 +551,10 @@ pub mod web {
 
     /// The App wants a frame (the page became visible again, say).
     pub fn request_redraw() {
-        shared().lock().redraw = true;
+        let mut s = shared().lock();
+        s.redraw = true;
+        s.lower_redraw = s.lower.is_some();
+        drop(s);
         shared().cv.notify_all();
     }
 }

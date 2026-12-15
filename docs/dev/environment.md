@@ -18,7 +18,7 @@ These are meant for development and tests; normal use needs none of them. On a d
 | `POCKET_VOLUME_CHECK_EVIDENCE=<json>` | Release tooling: the silent H700 volume-curve proof from the maintainers' device check. `scripts/release-check.sh` requires all ten levels within ±1.5 dB, exact restoration, age under 24 hours and the same running binary as the release programs. See Device tests. |
 | `POCKETUI_PHONE=<json file>` | Tests and `--snapshot`: the program runs as Android's handheld view with this made-up phone (its emulator apps by profile, the cores on it, the download channel), read by `play_route::Phone::from_json`; the choices come from `launcher.json` in the data folder. Never set in a normal run ([ANDROID-MVP.md](../ANDROID-MVP.md#handheld-view-runs-on-and-the-way-a-game-starts), `tests/runs_on_android.rs`) |
 | `POCKETUI_ES_SYSTEMS` | Read another `es_systems.cfg` |
-| `POCKETUI_REPORTS=<dir>` | Write Settings → Help & tools → About → Report a problem's zip into this folder instead of `/storage/roms/reports` |
+| `POCKETUI_REPORTS=<dir>` | Write Settings → Help & tools → About → Report a problem's zip into this folder instead of `/storage/roms/pocket-ui/reports` |
 | `POCKETUI_SCREENSHOTS=<dir>` | Save screenshots (HOME + A) and let the web companion list them from this folder instead of `/storage/roms/screenshots` |
 | `POCKETUI_PORTS_JSON=<file>` | Tests only: `cargo test` also parses this downloaded PortMaster catalog (`ports::tests`) |
 | `POCKETUI_TEST_PM_LIFETIME_HELPER=<file>` | Tests only: the owned fake PortMaster helper for the child-UI lifetime regression (`ports::tests`); never set by a launcher |
@@ -27,6 +27,7 @@ These are meant for development and tests; normal use needs none of them. On a d
 | `POCKETUI_WIFI_IFACE=<name>` | The network interface counted as Wi-Fi (`eth0` in the virtual device; `wlan0` by default) |
 | `POCKETUI_BATTERY=<dir>` | Read the battery from another sysfs directory than `/sys/class/power_supply/battery` |
 | `POCKETUI_SNAPSHOT_NATIVE=1` | Snapshots only: bypass the logical canvas for raw small-panel layout comparisons |
+| `POCKETUI_SNAPSHOT_PNG=0` | `--snapshot`: paint and write every record (`POCKETUI_TEXT_BOXES`, `POCKETUI_I18N_MISSES`, `POCKETUI_VISIBLE_TEXT`, `POCKETUI_NAV_PROBE`, …) as always, but neither scale nor encode the PNG; prints `no png <out.png>` where it would print `wrote <out.png>`. For checks that read only the records (`tests/text_size.rs`) |
 | `POCKETUI_PAINT=native\|scaled` | How a 640x480, 720x480 or 720x720 panel's frames and snapshots are painted: `native` (the default, and any other value) paints the 1280x960 / 1440x960 / 1440x1440 layout straight into the panel's pixels at a divisor of 2; `scaled` (or `old`, the fallback) paints it at that size and reduces it. Read once at start; safe mode always paints `scaled` ([native-paint.md](native-paint.md)) |
 | `POCKETUI_FRAME_BENCH=1` | Snapshots (`home`, `settings`, `main`): report settled paint and paint-plus-reduction (painted natively by default, or with `POCKETUI_PAINT=scaled` the old way) thread CPU medians and p95, excluding startup, PNG and presentation (H700-SCALED-LAYOUT.md) |
 | `POCKETUI_SNAPSHOT_RESTART=A\|D\|G` | `--snapshot`: a "Last restart" code of that cause from today, as after an unexpected restart (Settings › Help & tools shows its row, `restart_code`) |
@@ -34,6 +35,7 @@ These are meant for development and tests; normal use needs none of them. On a d
 | `POCKETUI_START_WAIT_TRY=<s>` | The game list comes that many seconds later at the start, to see the early "Reading your games…" picture on a device or the virtual device (`app_start_wait`); never set in a normal run |
 | `POCKETUI_START_STAGE` | Moves the stage file `/run/pocket-ui-start` that pocket-splash reads for a long start's line (`start_stage`) |
 | `POCKETUI_SNAPSHOT_WIFI=1\|0` | `--snapshot`: the status corner as if Wi-Fi were connected (`1`) or not (`0`) (the `--snapshot` table above) |
+| `POCKETUI_SNAPSHOT_BATTERY=<percent>[c]` | `--snapshot`: the status corner's battery at that level, charging with `c` (`100c` is the widest corner, `tests/wish_pack_0111.rs`) |
 | `POCKETUI_SNAPSHOT_GAMES_CARD=1` | `--snapshot`: Add games as with a games card in (`games_card`) |
 | `POCKETUI_SNAPSHOT_IMAGE_CARD=1` | `--snapshot`: Home and Add games as with a flashed system image in the second slot (`card_health::image_card`) |
 | `POCKETUI_SNAPSHOT_GAME=<system>\|<name>\|<file>` | `--snapshot`: the game behind the pause menu and the slot pages (default `gbc\|uCity\|uCity.gbc`); `scripts/readme-shots.sh` sets it |
@@ -55,6 +57,7 @@ These are meant for development and tests; normal use needs none of them. On a d
 | `POCKETUI_HANDHELD_ON_DUMP=<dir>` | Ignored debug dump test `insert_scene::tests::dump_handheld_power_on_frames` (`-- --ignored`): writes PPM frames of every handheld rig's power-on (at 900, 1200, 1350 and 1500 ms) into that folder |
 | `POCKETUI_TEST_QUICK=1` | The merge gate's sample of the layout matrices and the Android fit tests (`scripts/gate.sh`): German only, the longest language; unset (nightly run, release check), English, German and Spanish are walked |
 | `POCKETUI_FULL_MATRIX=1` | Release-check override for the ignored matrices in `tests/text_size.rs` and `tests/nav_explorer.rs`: runs the full 6-language Cartesian product (`scripts/pre-release.sh` and `scripts/release-check.sh` export it); unset (nightly), runs longest Latin (`de`/`pt`) and CJK (`ja`) across `640x480`, `1024x768`, and `720x720` |
+| `POCKETUI_TEXTFIT_PNG=1` | `tests/text_size.rs`: encode the PNG of every snapshot the text checks render, as before they skipped it; by default they render with `POCKETUI_SNAPSHOT_PNG=0` and render a state again with its picture only when it has a finding |
 | `POCKETUI_TEST_ALL_LANGS=1` | With `POCKETUI_TEST_QUICK=1`: the Android fit tests walk English, German and Spanish anyway. The merge gate's text lane sets it when a change touches visible text (`scripts/gate-parts.py` `TEXT_LANE`) |
 | `POCKETUI_SNAPSHOT_HELD=<steps>:<ms>` | `--snapshot shelf:…:shelf:…`: Right held for that many steps 70 ms apart, painted `ms` after the last one: the spines leaning or swinging back (Playful animations, `App::shelf_playful_snapshot`) |
 | `POCKETUI_SNAPSHOT_MOVED_MS=<ms>` | `--snapshot shelf:…:shelf:…`: the selection that long after it moved: the spine springing up, the front turning and its wiggle (`App::shelf_playful_snapshot`) |
@@ -138,7 +141,7 @@ These are meant for development and tests; normal use needs none of them. On a d
 | `POCKETUI_C_SHIMS=<hex>` | Set by `build.rs` at build time (not by hand): the hash of the `log_shim.c` and `rc_shim.c` it compiled; `src/achievements/ffi.rs` stops the build when the shims it includes differ, so a shared target folder never links another tree's shim ([HOST.md](../HOST.md#retroachievements-srcachievements)) |
 | `POCKETUI_SLEEP_MINUTE_SECS=<n>` | A "minute" of the sleep timers lasts n seconds, so sleep can be tested quickly ([SLEEP.md](../SLEEP.md)) |
 | `POCKETUI_SLEEP_DPMS=1` | Light sleep also switches the panel off through sway, not only the backlight |
-| `POCKETUI_RTC_ALARM=<file>` | The RTC's wake alarm for switching off after sleeping, and the one disarmed before every power off and restart, instead of `/sys/class/rtc/rtc0/wakealarm` ([SLEEP.md](../SLEEP.md#l3-switch-off-after-sleeping-2026-10-25)) |
+| `POCKETUI_RTC_ALARM=<file>` | The RTC's wake alarm for switching off after sleeping, and the one disarmed before every power off and restart, instead of the RTC's own (`rtc::for_alarm`: `/sys/class/rtc/rtc0/wakealarm`, or `rtc1` on the H700) ([SLEEP.md](../SLEEP.md#l3-switch-off-after-sleeping-2026-10-25)) |
 | `POCKETUI_RTC_PROC=<file>` | The stand-in for `/proc/driver/rtc` (`alarm_IRQ`, `alrm_pending`) read back after the disarm; with `POCKETUI_RTC_ALARM` set and this not, the proc file is not read ([SLEEP.md](../SLEEP.md#power-off-restart-and-the-rtc-alarm-2026-10-26-fixpower-off-rtc)) |
 | `POCKETUI_NO_AUTOSUSPEND=1` | Light sleep never goes on to a suspend (as `no-autosuspend` in either `<data>` or `/storage/.config/pocket-ui` does, for 24 h after it was last touched); the low-battery guard still switches off |
 | `POCKETUI_POWER_KEY=1` | Read the power key even without logind (the virtual device) |

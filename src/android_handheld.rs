@@ -284,6 +284,311 @@ pub fn quick_return_hint(package: &str, played: std::time::Duration) -> Option<&
     (!package.is_empty() && played < APP_QUICK_RETURN).then_some(APP_SETUP)
 }
 
+/// What the native loop knows as Android puts the handheld view in front again (`HandheldActivity.onResume` and
+/// `onNewIntent`, `UserEvent::ViewInFront`). The view's `HandheldActivity` is the root of its task and our own player on
+/// the top screen opens in that task above it, so the view in front means nothing of ours is over it any more.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InFront {
+    /// The native window was never taken away since the game was handed over (no `suspended`): Android's `resumed` with
+    /// a new window, the usual way back, will not come.
+    pub window_kept: bool,
+    /// A game is out (`PLAYING`).
+    pub playing: bool,
+    /// The start's scene let the game go (`RELEASED`): before that the start is still the shelf's own.
+    pub released: bool,
+    /// The Activity has the start but hasn't handed it to Android yet (`launchOnItsWay`): the player is still to come.
+    pub on_its_way: bool,
+    /// The game went to another emulator app: its way back is the window's focus (`back_from_app`).
+    pub other_app: bool,
+    /// Our player runs on the lower screen while the view stays in front: its end comes as `PlayerEnded`.
+    pub lower_screen: bool,
+    /// Which hand-over to Android this start's confirmed route was (`LaunchRoute`, `HandheldActivity.HAND_OFFS`). None:
+    /// no route yet, a failed one (its notice is the start's end), or only an earlier start's.
+    pub routed: Option<u64>,
+    /// The hand-overs to Android there had been when the view in front was said (`nativeViewInFront`).
+    pub said_after: u64,
+}
+
+/// Whether the view in front again is the way back from our own player although its window was never taken: Home pressed
+/// while the player was still opening (Android ends the player before it ever covered the view), or a player that ended
+/// before its first frame. Without this the shelf kept the game "out" and gave every button and touch to a game that
+/// wasn't there (the whole view seemed frozen until Android took its window away).
+///
+/// Only a view in front said after this start's confirmed hand-over counts: one said before it (an `onResume` or
+/// `onNewIntent` still queued as the start was handed over) never ends the start, and a start whose route failed ends
+/// with its own notice, never as a quiet way back.
+pub fn way_back_in_front(s: InFront) -> bool {
+    s.window_kept
+        && s.playing
+        && s.released
+        && !s.on_its_way
+        && !s.other_app
+        && !s.lower_screen
+        && s.routed.is_some_and(|hand_off| s.said_after >= hand_off)
+}
+
+#[cfg(test)]
+mod way_back_in_front_tests {
+    use super::{way_back_in_front, InFront};
+    use std::collections::VecDeque;
+
+    /// What `HandheldActivity` says to the native loop, in the order it said it (one queue, as the loop's proxy).
+    enum Said {
+        /// `nativeViewInFront(handOffs)`.
+        InFront(u64),
+        /// `nativeLaunchRoute`: the hand-over's number, and whether `startActivity` failed.
+        Route { hand_off: u64, failed: bool },
+    }
+
+    /// The Activity's side and the native loop's side of the handheld view, event by event: Android's calls on the UI
+    /// thread queue what they say, the loop takes it later (`run`). Counts the ways back (the window's `resumed`, or the
+    /// view in front again) and the start failures said on the shelf.
+    #[derive(Default)]
+    struct View {
+        // The Activity (UI thread).
+        hand_offs: u64,
+        queue: VecDeque<Said>,
+        on_its_way: bool,
+        // The native loop.
+        window: bool,
+        playing: bool,
+        released: bool,
+        turn: u64,
+        routed: Option<(u64, u64)>,
+        way_backs: u32,
+        notices: Vec<&'static str>,
+        shelf_inputs: u32,
+    }
+
+    impl View {
+        fn shelf() -> Self {
+            View { window: true, released: true, ..Default::default() }
+        }
+        /// The loop starts a game (`PLAYING`, a new `LAUNCH_TURN`) with its scene; the Activity has it on its way.
+        fn start(&mut self) {
+            self.playing = true;
+            self.released = false;
+            self.turn += 1;
+            self.on_its_way = true;
+        }
+        fn release(&mut self) {
+            self.released = true;
+        }
+        /// `startGame`: a new hand-over number, `startActivity`, the route said; the start is no longer on its way.
+        fn hand_over(&mut self, fails: bool) {
+            self.hand_offs += 1;
+            self.queue.push_back(Said::Route { hand_off: self.hand_offs, failed: fails });
+            self.on_its_way = false;
+        }
+        /// `onResume` / `onNewIntent`.
+        fn android_in_front(&mut self) {
+            self.queue.push_back(Said::InFront(self.hand_offs));
+        }
+        /// The loop takes what was said (`android_launch_route`, `android_view_in_front`).
+        fn run(&mut self) {
+            while let Some(said) = self.queue.pop_front() {
+                match said {
+                    Said::Route { hand_off, failed } => {
+                        self.routed = (!failed).then_some((self.turn, hand_off));
+                        if failed && std::mem::take(&mut self.playing) {
+                            self.notices.push("Game couldn't start");
+                        }
+                    }
+                    Said::InFront(said_after) => {
+                        let turn = self.turn;
+                        let s = InFront {
+                            window_kept: self.window,
+                            playing: self.playing,
+                            released: self.released,
+                            on_its_way: self.on_its_way,
+                            routed: self.routed.filter(|(t, _)| *t == turn).map(|(_, h)| h),
+                            said_after,
+                            ..Default::default()
+                        };
+                        if way_back_in_front(s) {
+                            self.take_way_back();
+                        }
+                    }
+                }
+            }
+        }
+        fn window_gone(&mut self) {
+            self.window = false;
+        }
+        /// `resumed`: a new window, and with it the way back of a game still out (`android_resumed`).
+        fn window_made(&mut self) {
+            self.window = true;
+            self.take_way_back();
+        }
+        fn take_way_back(&mut self) {
+            if std::mem::take(&mut self.playing) {
+                self.way_backs += 1;
+            }
+        }
+        /// A button or a touch: the shelf takes it only with no game out (with one out it goes to the game).
+        fn press(&mut self) {
+            if !self.playing {
+                self.shelf_inputs += 1;
+            }
+        }
+    }
+
+    /// The Retroid Pocket Duo: the player was started and Home came 76 ms later, before the player ever covered the view.
+    /// Android ended the player and put the view in front, but its window was never taken, so no `resumed` came.
+    #[test]
+    fn home_right_after_the_player_opened_brings_the_shelf_back() {
+        let mut v = View::shelf();
+        v.start();
+        v.release();
+        v.hand_over(false);
+        v.android_in_front();
+        v.run();
+        assert_eq!(v.way_backs, 1, "the view in front again with its window kept is the way back");
+        assert!(!v.playing, "no game is out any more: buttons and touch reach the shelf");
+        // Home pressed a second time on the shelf: nothing more.
+        v.android_in_front();
+        v.run();
+        assert_eq!(v.way_backs, 1);
+    }
+
+    /// After that way back the shelf is the shelf again: buttons and touch reach it, and the next game starts and is out.
+    #[test]
+    fn after_home_the_shelf_takes_buttons_and_touch_again() {
+        let mut v = View::shelf();
+        v.start();
+        v.release();
+        v.hand_over(false);
+        v.press();
+        v.run();
+        assert_eq!(v.shelf_inputs, 0, "with the game out the press goes to it");
+        v.android_in_front();
+        v.run();
+        for _ in 0..3 {
+            v.press();
+        }
+        assert_eq!(v.shelf_inputs, 3, "back from Home every press reaches the shelf");
+        v.start();
+        v.release();
+        v.hand_over(false);
+        v.run();
+        assert!(v.playing, "the next start is out again");
+    }
+
+    /// An `onResume`/`onNewIntent` said before a start was handed over (still in the queue as the Activity handed it to
+    /// Android) never ends that start: its player is still to come.
+    #[test]
+    fn a_view_in_front_said_before_the_hand_over_never_ends_the_start() {
+        let mut v = View::shelf();
+        v.android_in_front();
+        v.start();
+        v.release();
+        v.android_in_front();
+        v.hand_over(false);
+        v.run();
+        assert_eq!((v.way_backs, v.playing), (0, true), "both were said before the hand-over");
+        // Also when the earlier start's route is the one the loop knows (a second game after one that came back).
+        let mut v = View::shelf();
+        v.start();
+        v.release();
+        v.hand_over(false);
+        v.window_gone();
+        v.run();
+        v.window_made();
+        assert_eq!(v.way_backs, 1);
+        v.start();
+        v.release();
+        v.android_in_front();
+        v.hand_over(false);
+        v.run();
+        assert_eq!((v.way_backs, v.playing), (1, true), "said before the second hand-over");
+        // Said after it: that is the way back.
+        v.android_in_front();
+        v.run();
+        assert_eq!((v.way_backs, v.playing), (2, false));
+    }
+
+    /// A start whose `startActivity` failed ends with its notice, also when a view in front was said before the route.
+    #[test]
+    fn a_failed_start_keeps_its_notice_with_a_view_in_front_before_its_route() {
+        let mut v = View::shelf();
+        v.start();
+        v.release();
+        v.android_in_front();
+        v.hand_over(true);
+        v.android_in_front();
+        v.run();
+        assert_eq!(v.notices, ["Game couldn't start"], "the failure is said on the shelf");
+        assert_eq!(v.way_backs, 0, "never a quiet way back instead");
+        assert!(!v.playing);
+    }
+
+    /// The usual way: the player covered the view, its window went, Home brings it back. The way back runs once, with the
+    /// new window, whichever of the two Android reports first.
+    #[test]
+    fn a_game_that_covered_the_view_comes_back_once_with_its_new_window() {
+        for in_front_first in [true, false] {
+            let mut v = View::shelf();
+            v.start();
+            v.release();
+            v.hand_over(false);
+            v.run();
+            v.window_gone();
+            if in_front_first {
+                v.android_in_front();
+                v.run();
+                assert_eq!(v.way_backs, 0, "no window yet: the new window's `resumed` brings the way back");
+                v.window_made();
+            } else {
+                v.window_made();
+                v.android_in_front();
+                v.run();
+            }
+            assert_eq!(v.way_backs, 1, "in front first: {in_front_first}");
+        }
+    }
+
+    /// Home during the start's scene, or while the Activity still holds the start: the start goes on (the player comes),
+    /// no way back from a game that isn't out yet.
+    #[test]
+    fn a_start_not_yet_handed_to_android_is_not_ended_by_the_view_in_front() {
+        let mut v = View::shelf();
+        v.start();
+        v.android_in_front();
+        v.run();
+        assert_eq!((v.way_backs, v.playing), (0, true), "the start's scene");
+        v.release();
+        v.android_in_front();
+        v.run();
+        assert_eq!((v.way_backs, v.playing), (0, true), "the Activity's start still queued");
+        v.hand_over(false);
+        v.android_in_front();
+        v.run();
+        assert_eq!(v.way_backs, 1);
+    }
+
+    /// The view in front with no game out (a dialog of Android's over it, Home on the shelf): nothing happens.
+    #[test]
+    fn no_game_out_no_way_back() {
+        let mut v = View::shelf();
+        v.android_in_front();
+        v.run();
+        assert_eq!(v.way_backs, 0);
+    }
+
+    /// Other emulator apps and our player on the lower screen have their own way back (the focus, `PlayerEnded`); with no
+    /// confirmed route, or one said before it, there is none.
+    #[test]
+    fn other_apps_the_lower_screen_and_unrouted_starts_keep_their_own_way() {
+        let out = InFront { window_kept: true, playing: true, released: true, routed: Some(4), said_after: 4, ..Default::default() };
+        assert!(way_back_in_front(out));
+        assert!(way_back_in_front(InFront { said_after: 5, ..out }));
+        assert!(!way_back_in_front(InFront { other_app: true, ..out }));
+        assert!(!way_back_in_front(InFront { lower_screen: true, ..out }));
+        assert!(!way_back_in_front(InFront { routed: None, ..out }));
+        assert!(!way_back_in_front(InFront { said_after: 3, ..out }));
+    }
+}
+
 #[cfg(test)]
 mod back_from_app_tests {
     use super::back_from_app;
@@ -771,18 +1076,15 @@ impl GamePicture {
     }
 }
 
-/// A same-name `.cht` beside the game (Mobile's sidecar, up to 256 KiB): its text, or "".
-pub fn sidecar_cheats(rom: &Path) -> String {
-    let (Some(dir), Some(stem)) = (rom.parent(), rom.file_stem()) else { return String::new() };
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .find(|p| p.file_stem() == Some(stem) && p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cht")))
-        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() <= 262_144))
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .unwrap_or_default()
+/// A game's cheats for the player (`launch_settings`' `cheat_text`), as Linux's Options › Cheats lists them
+/// (`cheats::launch_text`): the player's own `.cht` first (beside the game, in a `cheats` folder there, or in
+/// `cheats/<system>/` one folder up), then the database's from Settings › Games › Box art & downloads › Cheats
+/// (`cheat_data::android_pack`). None in Hardcore, whose player offers no cheats either (`achievements::hardcore`).
+pub fn launch_cheats(data: &Path, system: &str, rom: &Path, hardcore: bool) -> String {
+    if hardcore {
+        return String::new();
+    }
+    crate::cheats::launch_text(system, rom, &[crate::cheat_data::android_pack(data)], crate::cheats::LAUNCH_MAX)
 }
 
 /// The handheld view keeps RetroAchievements' tallies and badges (`<data>/achievements`) in its own data folder; the player
@@ -1291,17 +1593,82 @@ mod tests {
         }
     }
 
-    /// Cheats: Mobile reads a same-name `.cht` beside the game; so does this view (the card on Linux has no database here).
+    /// The downloaded database as Settings › Games › Box art & downloads › Cheats puts it (`cheat_data::android_pack`).
+    fn android_db(data: &Path, folders: &[(&str, Vec<(String, Vec<u8>)>)]) {
+        let pack = crate::cheat_data::android_pack(data);
+        std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
+        std::fs::write(pack, crate::cheat_pack::build(folders)).unwrap();
+    }
+
+    /// Cheats at a start: the player is handed Linux's Options › Cheats list. The player's own `.cht` beside the game first
+    /// ("[Your file]"), then the downloaded database's (a code already in the own file once), the entries it can't apply
+    /// counted; in Hardcore nothing.
     #[test]
-    fn a_cht_beside_the_game_is_its_cheats() {
-        let d = TestDir::new("handheld-cht");
-        let rom = d.join("Game.gba");
+    fn the_player_gets_the_own_file_first_then_the_downloaded_database() {
+        let d = TestDir::new("handheld-cheat-db");
+        let (data, roms) = (d.join("data"), d.join("roms"));
+        std::fs::create_dir_all(roms.join("gba")).unwrap();
+        let rom = roms.join("gba/Metroid Fusion (USA).gba");
         std::fs::write(&rom, b"rom").unwrap();
-        assert_eq!(sidecar_cheats(&rom), "", "no sidecar, no cheats");
-        std::fs::write(d.join("Game.CHT"), "cheats = 1").unwrap();
-        assert_eq!(sidecar_cheats(&rom), "cheats = 1", "any case of the extension");
-        std::fs::write(d.join("Game.CHT"), vec![b'x'; 262_145]).unwrap();
-        assert_eq!(sidecar_cheats(&rom), "", "more than 256 KiB is not a cheat list");
+        android_db(&data, &[("Nintendo - Game Boy Advance", vec![
+            ("Metroid Fusion (USA).cht".into(), concat!(
+                "cheats = 4\n",
+                "cheat0_desc = \"Infinite Health\"\ncheat0_code = \"AAAA-BBBB\"\n",
+                "cheat1_desc = \"Max Missiles &amp; &quot;Bombs&quot;\"\ncheat1_code = \"CCCC-DDDD\"\n",
+                "cheat2_desc = \"Mine\"\ncheat2_code = \"own-1\"\n",
+                "cheat3_desc = \"Memory\"\ncheat3_address = \"1234\"\ncheat3_value = \"9\"\ncheat3_cheat_type = \"1\"\n").into()),
+            ("Other Game (USA).cht".into(), b"cheat0_desc = \"x\"\ncheat0_code = \"X\"\n".to_vec()),
+        ])]);
+        // The database alone.
+        let text = launch_cheats(&data, "gba", &rom, false);
+        let parsed = crate::cheats::parse_cht_full(&text);
+        let descs: Vec<&str> = parsed.cheats.iter().map(|c| c.desc.as_str()).collect();
+        assert_eq!(descs, ["Infinite Health", "Max Missiles & \"Bombs\"", "Mine"], "{text}");
+        assert_eq!(parsed.unsupported.len(), 1, "the memory entry is counted, as on Linux");
+        // A same-name `.cht` beside the game comes first, labelled; its code is not repeated from the database.
+        std::fs::write(roms.join("gba/Metroid Fusion (USA).CHT"), "cheat0_desc = \"Mine\"\ncheat0_code = \"OWN-1\"\n").unwrap();
+        let text = launch_cheats(&data, "gba", &rom, false);
+        let menu = crate::cheats::CheatMenu::from_text(d.join("store.json"), &text).expect("a Cheats page");
+        let codes: Vec<String> = crate::cheats::parse_cht(&text).into_iter().map(|c| format!("{}={}", c.desc, c.code)).collect();
+        assert_eq!(codes, ["Mine [Your file]=OWN-1", "Infinite Health=AAAA-BBBB", "Max Missiles & \"Bombs\"=CCCC-DDDD"]);
+        assert!(menu.codes().is_empty(), "nothing on until the player switches it on");
+        assert!(text.len() <= crate::cheats::LAUNCH_MAX && !text.contains("\n\n"), "bounded, no empty lines");
+        // Hardcore: no cheats handed over at all.
+        assert_eq!(launch_cheats(&data, "gba", &rom, true), "");
+        // A game the database doesn't know and without a file of its own: nothing.
+        let other = roms.join("gba/Unknown Game (USA).gba");
+        std::fs::write(&other, b"rom").unwrap();
+        assert_eq!(launch_cheats(&data, "gba", &other, false), "");
+        // No database: the own file alone, as before.
+        std::fs::remove_file(crate::cheat_data::android_pack(&data)).unwrap();
+        assert_eq!(crate::cheats::parse_cht(&launch_cheats(&data, "gba", &rom, false)).len(), 1);
+    }
+
+    /// The other places of a player's own file (`cheats::own_dirs`): a `cheats` folder beside the games and RetroArch's
+    /// `cheats/<system>/` one folder up; a GB and a SNES game from the database; an own file over 256 KiB is no list.
+    #[test]
+    fn own_cheat_folders_and_other_systems_reach_the_player() {
+        let d = TestDir::new("handheld-cheat-folders");
+        let (data, roms) = (d.join("data"), d.join("roms"));
+        for sys in ["gb", "snes"] {
+            std::fs::create_dir_all(roms.join(sys)).unwrap();
+        }
+        let (tetris, mario) = (roms.join("gb/Tetris (World).gb"), roms.join("snes/Super Mario World (USA).sfc"));
+        std::fs::write(&tetris, b"rom").unwrap();
+        std::fs::write(&mario, b"rom").unwrap();
+        android_db(&data, &[
+            ("Nintendo - Game Boy", vec![("Tetris (World).cht".into(), b"cheat0_desc = \"Level 9\"\ncheat0_code = \"01099FC2\"\n".to_vec())]),
+            ("Nintendo - Super Nintendo Entertainment System", vec![("Super Mario World (USA).cht".into(), b"cheat0_desc = \"99 Lives\"\ncheat0_code = \"7E0DBE63\"\n".to_vec())]),
+        ]);
+        std::fs::create_dir_all(roms.join("gb/cheats")).unwrap();
+        std::fs::write(roms.join("gb/cheats/Tetris (World).cht"), "cheat0_desc = \"Mine\"\ncheat0_code = \"GB-OWN\"\n").unwrap();
+        std::fs::create_dir_all(roms.join("cheats/snes")).unwrap();
+        std::fs::write(roms.join("cheats/snes/Super Mario World (USA).cht"), "cheat0_desc = \"Mine\"\ncheat0_code = \"SNES-OWN\"\n").unwrap();
+        let codes = |rom: &Path, sys: &str| crate::cheats::parse_cht(&launch_cheats(&data, sys, rom, false)).into_iter().map(|c| c.code).collect::<Vec<_>>();
+        assert_eq!(codes(&tetris, "gb"), ["GB-OWN", "01099FC2"]);
+        assert_eq!(codes(&mario, "snes"), ["SNES-OWN", "7E0DBE63"]);
+        std::fs::write(roms.join("gb/cheats/Tetris (World).cht"), vec![b'x'; 262_145]).unwrap();
+        assert_eq!(codes(&tetris, "gb"), ["01099FC2"], "more than 256 KiB is not a cheat list; the database still is");
     }
 
     /// RetroAchievements' tallies: the handheld view and the player used two folders, so the shelf never saw what the player

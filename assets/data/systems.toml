@@ -1,0 +1,1185 @@
+# Every system pocket-ui knows by id: the one place to add or change one.
+#
+# After an edit run scripts/systems-gen.py; it rewrites src/systems.rs and the pocket-core table in
+# docs/user/systems.md. The library's tests fail while those files, the TOML or pocket-core's routes disagree.
+#
+# [[system]]
+#   id             its folder name on a ROCKNIX card
+#   short          the name on a spine, a chip or a narrow row ("GBA", "Master System"); a regional name chosen
+#                  under Look comes first (src/region_pairs.rs)
+#   case           the case its games stand in on the shelf: handheld-cart, console-cart, jewel-case (CD case, also
+#                  for any folder not listed here), dvd-case, umd-case or card-box
+#   folders        other folders of the same system: they get the short name and the case
+#   short_folders  other folders that get only the short name
+#   case_folders   other folders that get only the case (hacks and video folders)
+#
+# [system.catalog]  the Android library's catalog (src/document_library.rs), in this file's order
+#   name           what a player calls the system
+#   lookup         other names that find it: ES-DE and Daijisho folder names, file types
+#   launcher       what starts its games ("retroarch:<core>" or an emulator app's id)
+#   colour         its tint as 0xRRGGBB
+#   takes          the file types its players open
+#
+# [system.pocket_core]  a system pocket-core plays by default (src/hostsys.rs), one row of the manual's table
+#   folders        the folders that start in pocket-core
+#   core           the libretro core it runs
+#   manual_name    the row's system name
+#   manual_note    words after the folder list, in brackets (optional)
+#   manual_core    the row's emulator column
+#
+# [system.listing]  the system's entry in the manual's list of every recognized system (docs/user/systems.md)
+#   name           its name in the list
+#   folders        the folders the list names for it
+#
+# [[family]]  one row of that list, in this file's order
+#   id             the row's id
+#   name           the row's heading
+#   systems        the ids of the systems it lists, in the list's order; each has a [system.listing]
+
+[[family]]
+id = "nintendo"
+name = "Nintendo"
+systems = ["gb", "gbc", "gba", "nds", "3ds", "nes", "fds", "snes", "n64", "gamecube", "wii", "wiiu", "virtualboy", "pokemini"]
+
+[[family]]
+id = "sega"
+name = "Sega"
+systems = ["mastersystem", "gamegear", "sg-1000", "megadrive", "segacd", "sega32x", "saturn", "dreamcast", "naomi", "atomiswave"]
+
+[[family]]
+id = "sony-microsoft"
+name = "Sony & Microsoft"
+systems = ["psx", "ps2", "ps3", "psp", "psvita", "xbox", "xbox360"]
+
+[[family]]
+id = "nec-snk-bandai-arcade"
+name = "NEC, SNK, Bandai & Arcade"
+systems = ["pcengine", "pcenginecd", "supergrafx", "pcfx", "neogeo", "neocd", "ngp", "ngpc", "wonderswan", "wonderswancolor", "arcade", "cps1"]
+
+[[family]]
+id = "atari-classic"
+name = "Atari & Classic Consoles"
+systems = ["atari2600", "atari5200", "atari7800", "atari800", "atarilynx", "atarijaguar", "atarist", "colecovision", "intellivision", "vectrex", "odyssey2", "channelf", "3do", "cdi"]
+
+[[family]]
+id = "computers-more"
+name = "Computers, Fantasy Consoles & More"
+systems = ["amiga", "amigacd32", "c64", "zxspectrum", "msx", "amstradcpc", "pc-9800", "pc", "scummvm", "pico-8", "tic-80", "j2me", "ports"]
+
+[[system]]
+id = "gb"
+short = "GB"
+case = "handheld-cart"
+case_folders = ["gbh"]
+
+[system.catalog]
+name = "Game Boy"
+lookup = ["gameboy"]
+launcher = "retroarch:gambatte"
+colour = 0x80a878
+takes = ["gb", "gbc", "zip", "7z"]
+
+[system.pocket_core]
+folders = ["gb", "gbh"]
+core = "gambatte"
+manual_name = "Game Boy"
+manual_core = "Gambatte; [armGBA](#armgba) to choose"
+
+[system.listing]
+name = "Game Boy"
+folders = ["gb"]
+
+[[system]]
+id = "gbc"
+short = "GBC"
+case = "handheld-cart"
+case_folders = ["gbch"]
+
+[system.catalog]
+name = "Game Boy Color"
+lookup = ["gameboycolor"]
+launcher = "retroarch:gambatte"
+colour = 0x80a878
+takes = ["gb", "gbc", "zip", "7z"]
+
+[system.pocket_core]
+folders = ["gbc", "gbch"]
+core = "gambatte"
+manual_name = "Game Boy Color"
+manual_core = "Gambatte; [armGBA](#armgba) to choose"
+
+[system.listing]
+name = "Game Boy Color"
+folders = ["gbc"]
+
+[[system]]
+id = "gba"
+short = "GBA"
+case = "handheld-cart"
+case_folders = ["gbah", "gbav"]
+
+[system.catalog]
+name = "Game Boy Advance"
+lookup = ["gameboyadvance"]
+launcher = "retroarch:mgba"
+colour = 0xa49bc7
+takes = ["gba", "gb", "gbc", "zip", "7z"]
+
+[system.pocket_core]
+folders = ["gba", "gbah", "gbav"]
+core = "mgba"
+manual_name = "Game Boy Advance"
+manual_core = "[armGBA](#armgba) on TrimUI Brick/Smart Pro and pocket-ui for Android; gpSP on [H700 and RK3326](#game-boy-advance-on-h700); mGBA elsewhere"
+
+[system.listing]
+name = "Game Boy Advance"
+folders = ["gba"]
+
+[[system]]
+id = "nes"
+short = "NES"
+case = "console-cart"
+folders = ["famicom"]
+case_folders = ["nesh"]
+
+[system.catalog]
+name = "Nintendo Entertainment System"
+lookup = ["famicom"]
+launcher = "retroarch:nestopia"
+colour = 0xc97468
+takes = ["nes", "zip", "7z"]
+
+[system.pocket_core]
+folders = ["nes", "famicom", "nesh"]
+core = "nestopia"
+manual_name = "NES / Famicom"
+manual_core = "Nestopia"
+
+[system.listing]
+name = "NES / Famicom"
+folders = ["nes", "famicom"]
+
+[[system]]
+id = "fds"
+short = "FDS"
+case = "console-cart"
+
+[system.catalog]
+name = "Famicom Disk System"
+launcher = "retroarch:nestopia"
+colour = 0xc97468
+takes = ["fds", "zip", "7z"]
+
+[system.pocket_core]
+folders = ["fds"]
+core = "nestopia"
+manual_name = "Famicom Disk System"
+manual_core = "Nestopia (needs a BIOS, see below)"
+
+[system.listing]
+name = "Famicom Disk System"
+folders = ["fds"]
+
+[[system]]
+id = "snes"
+short = "SNES"
+case = "console-cart"
+folders = ["sfc", "satellaview", "sufami"]
+case_folders = ["snesh"]
+
+[system.catalog]
+name = "Super Nintendo"
+lookup = ["sfc", "smc", "snesna"]
+launcher = "retroarch:bsnes"
+colour = 0xb8a6cc
+takes = ["sfc", "smc", "zip", "7z"]
+
+[system.pocket_core]
+folders = ["snes", "sfc", "snesh"]
+core = "snes9x"
+manual_name = "SNES / Super Famicom"
+manual_core = "Snes9x"
+
+[system.listing]
+name = "Super Nintendo / Super Famicom"
+folders = ["snes", "sfc", "satellaview", "sufami"]
+
+[[system]]
+id = "mastersystem"
+short = "Master System"
+case = "console-cart"
+short_folders = ["sms"]
+
+[system.catalog]
+name = "Master System"
+lookup = ["sms"]
+launcher = "retroarch:gearsystem"
+colour = 0x7ca9c1
+takes = ["sms", "gg", "bin", "zip", "7z"]
+
+[system.pocket_core]
+folders = ["mastersystem"]
+core = "gearsystem"
+manual_name = "Master System"
+manual_core = "Gearsystem; PicoDrive on TrimUI Brick/Smart Pro"
+
+[system.listing]
+name = "Master System"
+folders = ["mastersystem", "sms"]
+
+[[system]]
+id = "gamegear"
+short = "Game Gear"
+case = "handheld-cart"
+short_folders = ["gg"]
+case_folders = ["ggh"]
+
+[system.catalog]
+name = "Game Gear"
+lookup = ["gg"]
+launcher = "retroarch:gearsystem"
+colour = 0x7ca9c1
+takes = ["sms", "gg", "bin", "zip", "7z"]
+
+[system.pocket_core]
+folders = ["gamegear", "ggh"]
+core = "gearsystem"
+manual_name = "Game Gear"
+manual_core = "Gearsystem; PicoDrive on TrimUI Brick/Smart Pro"
+
+[system.listing]
+name = "Game Gear"
+folders = ["gamegear", "gg"]
+
+[[system]]
+id = "sg-1000"
+short = "SG-1000"
+case = "console-cart"
+folders = ["sg1000"]
+
+[system.pocket_core]
+folders = ["sg-1000"]
+core = "gearsystem"
+manual_name = "SG-1000"
+manual_core = "Gearsystem"
+
+[system.listing]
+name = "SG-1000"
+folders = ["sg-1000"]
+
+[[system]]
+id = "megadrive"
+short = "Mega Drive"
+case = "console-cart"
+folders = ["genesis"]
+short_folders = ["megadrivejp"]
+case_folders = ["megadriveh", "megadrive-japan", "genh"]
+
+[system.catalog]
+name = "Mega Drive"
+lookup = ["md", "gen", "genesis"]
+launcher = "retroarch:clownmdemu"
+colour = 0x6999bf
+takes = ["md", "gen", "bin", "zip", "7z"]
+
+[system.pocket_core]
+folders = ["megadrive", "megadrive-japan", "genesis", "genh", "megadriveh"]
+core = "genesis_plus_gx"
+manual_name = "Mega Drive / Genesis"
+manual_core = "Genesis Plus GX; PicoDrive on TrimUI Brick/Smart Pro"
+
+[system.listing]
+name = "Mega Drive / Genesis"
+folders = ["megadrive", "genesis", "megadrive-japan"]
+
+[[system]]
+id = "sega32x"
+short = "32X"
+case = "console-cart"
+short_folders = ["32x", "sega32xjp", "sega32xna"]
+
+[system.catalog]
+name = "Sega 32X"
+lookup = ["32x"]
+launcher = "retroarch:picodrive"
+colour = 0x6999bf
+takes = ["32x", "bin", "md", "zip", "7z"]
+
+[system.listing]
+name = "Sega 32X"
+folders = ["sega32x", "32x"]
+
+[[system]]
+id = "n64"
+short = "N64"
+case = "console-cart"
+short_folders = ["n64dd"]
+
+[system.catalog]
+name = "Nintendo 64"
+lookup = ["z64", "v64"]
+launcher = "n64"
+colour = 0xa49bc7
+takes = ["z64", "n64", "v64", "zip", "7z"]
+
+[system.pocket_core]
+folders = ["n64"]
+core = "mupen64plus_next"
+manual_name = "Nintendo 64"
+manual_core = "Mupen64Plus-Next; [RetroArch on H700, RK3566 and RK3326](#on-standalone-emulators)"
+
+[system.listing]
+name = "Nintendo 64"
+folders = ["n64", "n64dd"]
+
+[[system]]
+id = "nds"
+short = "DS"
+case = "card-box"
+short_folders = ["ds"]
+case_folders = ["ndsiware"]
+
+[system.catalog]
+name = "Nintendo DS"
+launcher = "nds"
+colour = 0xa49bc7
+takes = ["nds", "zip"]
+
+[system.pocket_core]
+folders = ["nds"]
+core = "melondsds"
+manual_name = "Nintendo DS"
+manual_core = "**DSperate** on Snapdragon 865 and 8 Gen 2, H700, RK3566, RK3326, TrimUI Brick/Smart Pro and dArkOS; melonDS DS elsewhere"
+
+[system.listing]
+name = "Nintendo DS"
+folders = ["nds"]
+
+[[system]]
+id = "ps2"
+short = "PS2"
+case = "dvd-case"
+
+[system.catalog]
+name = "PlayStation 2"
+launcher = "ps2"
+colour = 0x6999bf
+takes = ["iso", "chd", "cso", "bin", "m3u"]
+
+[system.listing]
+name = "PlayStation 2"
+folders = ["ps2"]
+
+[[system]]
+id = "psp"
+short = "PSP"
+case = "umd-case"
+case_folders = ["pspminis"]
+
+[system.catalog]
+name = "PlayStation Portable"
+lookup = ["cso", "pbp"]
+launcher = "psp"
+colour = 0x6999bf
+takes = ["iso", "cso", "pbp", "chd"]
+
+[system.pocket_core]
+folders = ["psp"]
+core = "ppsspp"
+manual_name = "PSP"
+manual_core = "PPSSPP; [standalone PPSSPP on RK3326](#on-standalone-emulators)"
+
+[system.listing]
+name = "PlayStation Portable"
+folders = ["psp"]
+
+[[system]]
+id = "psx"
+short = "PS1"
+case = "jewel-case"
+folders = ["ps1", "playstation"]
+
+[system.catalog]
+name = "PlayStation"
+lookup = ["ps1"]
+launcher = "psx"
+colour = 0x6999bf
+takes = ["cue", "chd", "pbp", "iso", "bin", "m3u"]
+
+[system.pocket_core]
+folders = ["psx"]
+core = "pcsx_rearmed"
+manual_name = "PlayStation"
+manual_core = "PCSX ReARMed"
+
+[system.listing]
+name = "PlayStation"
+folders = ["psx", "ps1"]
+
+[[system]]
+id = "gamecube"
+short = "GameCube"
+case = "dvd-case"
+short_folders = ["gc"]
+
+[system.catalog]
+name = "GameCube"
+lookup = ["rvz", "gcm", "gcz", "ciso", "gc"]
+launcher = "dolphin"
+colour = 0xa49bc7
+takes = ["rvz", "gcm", "iso", "gcz", "ciso", "wbfs", "m3u"]
+
+[system.listing]
+name = "GameCube"
+folders = ["gamecube", "gc", "gcn"]
+
+[[system]]
+id = "wii"
+short = "Wii"
+case = "dvd-case"
+case_folders = ["wiiware"]
+
+[system.catalog]
+name = "Wii"
+lookup = ["wbfs", "wad"]
+launcher = "dolphin"
+colour = 0xa49bc7
+takes = ["rvz", "gcm", "iso", "gcz", "ciso", "wbfs", "wad"]
+
+[system.listing]
+name = "Wii"
+folders = ["wii"]
+
+[[system]]
+id = "3ds"
+short = "3DS"
+case = "card-box"
+folders = ["n3ds"]
+
+[system.catalog]
+name = "Nintendo 3DS"
+lookup = ["n3ds", "cci", "cxi", "3dsx"]
+launcher = "3ds"
+colour = 0xa49bc7
+takes = ["3ds", "cci", "cxi", "3dsx"]
+
+[system.listing]
+name = "Nintendo 3DS"
+folders = ["3ds"]
+
+[[system]]
+id = "virtualboy"
+short = "Virtual Boy"
+case = "handheld-cart"
+
+[system.pocket_core]
+folders = ["virtualboy"]
+core = "beetle_vb"
+manual_name = "Virtual Boy"
+manual_core = "Beetle VB"
+
+[system.listing]
+name = "Virtual Boy"
+folders = ["virtualboy"]
+
+[[system]]
+id = "psvita"
+short = "Vita"
+case = "card-box"
+short_folders = ["vita"]
+
+[system.catalog]
+name = "PlayStation Vita"
+lookup = ["vita"]
+launcher = "vita"
+colour = 0x6999bf
+takes = ["vpk"]
+
+[system.listing]
+name = "PlayStation Vita"
+folders = ["psvita", "vita"]
+
+[[system]]
+id = "saturn"
+short = "Saturn"
+case = "jewel-case"
+folders = ["saturnjp"]
+
+[system.catalog]
+name = "Sega Saturn"
+launcher = "retroarch:yabause"
+colour = 0x6999bf
+takes = ["cue", "chd", "iso", "m3u"]
+
+[system.pocket_core]
+folders = ["saturn"]
+core = "yabasanshiro"
+manual_name = "Sega Saturn"
+manual_core = "YabaSanshiro (needs a Saturn BIOS, see below); Yabause on TrimUI Brick/Smart Pro"
+
+[system.listing]
+name = "Sega Saturn"
+folders = ["saturn"]
+
+[[system]]
+id = "dreamcast"
+short = "Dreamcast"
+case = "jewel-case"
+
+[system.catalog]
+name = "Dreamcast"
+lookup = ["cdi"]
+launcher = "retroarch:flycast"
+colour = 0xb8a6cc
+takes = ["gdi", "cue", "chd", "cdi", "m3u"]
+
+[system.pocket_core]
+folders = ["dreamcast"]
+core = "flycast"
+manual_name = "Dreamcast"
+manual_core = "Flycast; [RetroArch Flycast 2021 on H700, RK3566 and RK3326](#on-standalone-emulators)"
+
+[system.listing]
+name = "Dreamcast"
+folders = ["dreamcast"]
+
+[[system]]
+id = "segacd"
+short = "Sega CD"
+case = "jewel-case"
+folders = ["megacd", "megacdjp"]
+
+[system.catalog]
+name = "Mega CD"
+lookup = ["megacd"]
+launcher = "retroarch:clownmdemu"
+colour = 0x6999bf
+takes = ["cue", "chd", "iso", "bin", "m3u"]
+
+[system.listing]
+name = "Mega-CD / Sega CD"
+folders = ["segacd", "megacd"]
+
+# The PC Engine's HuCard goes in like a cartridge.
+[[system]]
+id = "pcengine"
+short = "PC Engine"
+case = "console-cart"
+folders = ["tg16"]
+
+[system.catalog]
+name = "PC Engine"
+lookup = ["pce"]
+launcher = "retroarch:mednafen_pce_fast"
+colour = 0xc97468
+takes = ["pce", "cue", "chd", "m3u", "zip", "7z"]
+
+[system.pocket_core]
+folders = ["pcengine", "tg16"]
+core = "beetle_pce_fast"
+manual_name = "PC Engine / TurboGrafx-16"
+manual_core = "Beetle PCE Fast"
+
+[system.listing]
+name = "PC Engine / TurboGrafx-16"
+folders = ["pcengine", "tg16"]
+
+[[system]]
+id = "pcenginecd"
+short = "PC Engine CD"
+case = "jewel-case"
+folders = ["tg-cd", "tg16cd"]
+
+[system.catalog]
+name = "PC Engine CD"
+lookup = ["pcecd", "tg16cd", "tg-cd"]
+launcher = "retroarch:mednafen_pce_fast"
+colour = 0xc97468
+takes = ["cue", "chd", "ccd", "m3u"]
+
+[system.listing]
+name = "PC Engine CD / TurboGrafx-CD"
+folders = ["pcenginecd", "tg16cd"]
+
+[[system]]
+id = "supergrafx"
+short = "SuperGrafx"
+case = "console-cart"
+
+[system.pocket_core]
+folders = ["supergrafx"]
+core = "beetle_supergrafx"
+manual_name = "PC Engine SuperGrafx"
+manual_note = "HuCards, see below"
+manual_core = "Beetle SuperGrafx"
+
+[system.listing]
+name = "PC Engine SuperGrafx"
+folders = ["supergrafx"]
+
+[[system]]
+id = "wonderswan"
+short = "WonderSwan"
+case = "handheld-cart"
+
+[system.catalog]
+name = "WonderSwan"
+lookup = ["ws", "wsc", "wswan"]
+launcher = "retroarch:mednafen_wswan"
+colour = 0xa49bc7
+takes = ["ws", "wsc", "zip", "7z"]
+
+[system.pocket_core]
+folders = ["wonderswan", "wonderswancolor"]
+core = "beetle_wswan"
+manual_name = "WonderSwan, WonderSwan Color"
+manual_core = "Beetle WonderSwan"
+
+[system.listing]
+name = "WonderSwan"
+folders = ["wonderswan"]
+
+[[system]]
+id = "wonderswancolor"
+short = "WSC"
+case = "handheld-cart"
+
+[system.catalog]
+name = "WonderSwan Color"
+lookup = ["wswanc"]
+launcher = "retroarch:mednafen_wswan"
+colour = 0xa49bc7
+takes = ["ws", "wsc", "zip", "7z"]
+
+[system.listing]
+name = "WonderSwan Color"
+folders = ["wonderswancolor"]
+
+[[system]]
+id = "ngp"
+short = "NGP"
+case = "handheld-cart"
+
+[system.catalog]
+name = "Neo Geo Pocket"
+lookup = ["neogeopocket"]
+launcher = "retroarch:mednafen_ngp"
+colour = 0x80a878
+takes = ["ngp", "ngc", "ngpc", "zip", "7z"]
+
+[system.listing]
+name = "Neo Geo Pocket"
+folders = ["ngp"]
+
+[[system]]
+id = "ngpc"
+short = "NGPC"
+case = "handheld-cart"
+
+[system.catalog]
+name = "Neo Geo Pocket Color"
+lookup = ["ngc", "neogeopocketcolor"]
+launcher = "retroarch:mednafen_ngp"
+colour = 0x80a878
+takes = ["ngp", "ngc", "ngpc", "zip", "7z"]
+
+[system.listing]
+name = "Neo Geo Pocket Color"
+folders = ["ngpc"]
+
+[[system]]
+id = "atarilynx"
+short = "Lynx"
+case = "handheld-cart"
+folders = ["lynx"]
+
+[system.catalog]
+name = "Atari Lynx"
+lookup = ["lnx", "lynx"]
+launcher = "retroarch:handy"
+colour = 0xc97468
+takes = ["lnx", "zip", "7z"]
+
+[system.listing]
+name = "Atari Lynx"
+folders = ["atarilynx", "lynx"]
+
+[[system]]
+id = "atari2600"
+short = "Atari 2600"
+case = "console-cart"
+
+[system.catalog]
+name = "Atari 2600"
+lookup = ["a26"]
+launcher = "retroarch:stella"
+colour = 0xc97468
+takes = ["a26", "bin", "zip", "7z"]
+
+[system.pocket_core]
+folders = ["atari2600"]
+core = "stella"
+manual_name = "Atari 2600"
+manual_core = "Stella"
+
+[system.listing]
+name = "Atari 2600"
+folders = ["atari2600"]
+
+[[system]]
+id = "neogeo"
+short = "Neo Geo"
+case = "console-cart"
+
+[system.catalog]
+name = "Neo Geo / Arcade"
+lookup = ["arcade", "fbneo"]
+launcher = "retroarch:mame"
+colour = 0x80a878
+takes = ["zip"]
+
+[system.listing]
+name = "Neo Geo"
+folders = ["neogeo"]
+
+# No file type of its own: an Xbox disc is an `.iso` (or `.xiso.iso`) in a folder named for it.
+[[system]]
+id = "xbox"
+short = "Xbox"
+case = "dvd-case"
+
+[system.catalog]
+name = "Xbox"
+launcher = "xbox"
+colour = 0x80a878
+takes = ["iso"]
+
+[system.listing]
+name = "Xbox"
+folders = ["xbox"]
+
+# Cemu's Android build (info.cemu.cemu), started as ES-DE does with the game as the intent's data. The one-file
+# formats only: a .rpx game is a folder a single file's address can't carry.
+[[system]]
+id = "wiiu"
+short = "Wii U"
+case = "dvd-case"
+
+[system.catalog]
+name = "Wii U"
+lookup = ["wua", "wud", "wux", "wuhb"]
+launcher = "wiiu"
+colour = 0x7ca9c1
+takes = ["wua", "wud", "wux", "wuhb"]
+
+[system.listing]
+name = "Wii U"
+folders = ["wiiu"]
+
+[[system]]
+id = "pico-8"
+short = "PICO-8"
+case = "handheld-cart"
+folders = ["pico8"]
+
+[system.catalog]
+name = "PICO-8"
+lookup = ["p8", "pico8"]
+launcher = "retroarch:fake08"
+colour = 0xc97468
+takes = ["p8"]
+
+[system.pocket_core]
+folders = ["pico-8"]
+core = "fake08"
+manual_name = "PICO-8"
+manual_core = "FAKE-08 (unless official PICO-8 is installed, see below)"
+
+[system.listing]
+name = "PICO-8"
+folders = ["pico-8", "pico8"]
+
+[[system]]
+id = "tic-80"
+case = "handheld-cart"
+
+[system.pocket_core]
+folders = ["tic-80"]
+core = "tic80"
+manual_name = "TIC-80"
+manual_core = "TIC-80"
+
+[system.listing]
+name = "TIC-80"
+folders = ["tic-80", "tic80"]
+
+[[system]]
+id = "pc"
+short = "DOS"
+case = "jewel-case"
+folders = ["dos"]
+
+[system.catalog]
+name = "DOS"
+lookup = ["dosz", "dos"]
+launcher = "retroarch:dosbox_pure"
+colour = 0x7ca9c1
+takes = ["zip", "dosz"]
+
+[system.pocket_core]
+folders = ["pc"]
+core = "dosbox_pure"
+manual_name = "DOS"
+manual_core = "DOSBox Pure"
+
+[system.listing]
+name = "DOS"
+folders = ["pc", "dos"]
+
+[[system]]
+id = "scummvm"
+short = "ScummVM"
+case = "jewel-case"
+
+[system.pocket_core]
+folders = ["scummvm"]
+core = "scummvm"
+manual_name = "ScummVM"
+manual_note = "see below"
+manual_core = "ScummVM"
+
+[system.listing]
+name = "ScummVM"
+folders = ["scummvm"]
+
+[[system]]
+id = "pokemini"
+short = "Pokémon Mini"
+case = "handheld-cart"
+
+[system.listing]
+name = "Pokémon mini"
+folders = ["pokemini"]
+
+[[system]]
+id = "ps3"
+short = "PS3"
+case = "dvd-case"
+
+[system.listing]
+name = "PlayStation 3"
+folders = ["ps3"]
+
+[[system]]
+id = "naomi"
+short = "Naomi"
+case = "jewel-case"
+folders = ["naomi2"]
+
+[system.listing]
+name = "Sega Naomi"
+folders = ["naomi", "naomi2"]
+
+[[system]]
+id = "atomiswave"
+short = "Atomiswave"
+case = "jewel-case"
+
+[system.listing]
+name = "Atomiswave"
+folders = ["atomiswave"]
+
+[[system]]
+id = "arcade"
+short = "Arcade"
+case = "jewel-case"
+folders = ["mame", "fbneo"]
+
+[system.listing]
+name = "Arcade"
+folders = ["arcade", "mame", "fbneo"]
+
+[[system]]
+id = "cps1"
+short = "Arcade"
+case = "jewel-case"
+folders = ["cps2", "cps3"]
+
+[system.listing]
+name = "Capcom Play System I / II / III"
+folders = ["cps1", "cps2", "cps3"]
+
+[[system]]
+id = "pcfx"
+short = "PC-FX"
+case = "jewel-case"
+
+[system.listing]
+name = "PC-FX"
+folders = ["pcfx"]
+
+[[system]]
+id = "atari5200"
+short = "Atari 5200"
+case = "console-cart"
+
+[system.listing]
+name = "Atari 5200"
+folders = ["atari5200"]
+
+[[system]]
+id = "atari7800"
+short = "Atari 7800"
+case = "console-cart"
+
+[system.listing]
+name = "Atari 7800"
+folders = ["atari7800"]
+
+[[system]]
+id = "atari800"
+short = "Atari 800"
+case = "jewel-case"
+
+[system.listing]
+name = "Atari 800"
+folders = ["atari800"]
+
+[[system]]
+id = "atarijaguar"
+short = "Jaguar"
+case = "jewel-case"
+folders = ["jaguar"]
+
+[system.listing]
+name = "Atari Jaguar"
+folders = ["atarijaguar", "jaguar"]
+
+[[system]]
+id = "atarist"
+short = "Atari ST"
+case = "jewel-case"
+
+[system.listing]
+name = "Atari ST"
+folders = ["atarist"]
+
+[[system]]
+id = "colecovision"
+short = "ColecoVision"
+case = "console-cart"
+
+[system.listing]
+name = "ColecoVision"
+folders = ["colecovision"]
+
+[[system]]
+id = "intellivision"
+short = "Intellivision"
+case = "console-cart"
+
+[system.listing]
+name = "Intellivision"
+folders = ["intellivision"]
+
+[[system]]
+id = "vectrex"
+short = "Vectrex"
+case = "console-cart"
+
+[system.listing]
+name = "Vectrex"
+folders = ["vectrex"]
+
+[[system]]
+id = "odyssey2"
+short = "Odyssey 2"
+case = "console-cart"
+folders = ["videopac"]
+
+[system.listing]
+name = "Magnavox Odyssey 2 / Videopac"
+folders = ["odyssey2", "videopac"]
+
+[[system]]
+id = "channelf"
+short = "Channel F"
+case = "console-cart"
+
+[system.listing]
+name = "Fairchild Channel F"
+folders = ["channelf"]
+
+[[system]]
+id = "3do"
+short = "3DO"
+case = "jewel-case"
+
+[system.listing]
+name = "3DO"
+folders = ["3do"]
+
+[[system]]
+id = "cdi"
+short = "CD-i"
+case = "jewel-case"
+
+[system.listing]
+name = "Philips CD-i"
+folders = ["cdi"]
+
+[[system]]
+id = "xbox360"
+short = "Xbox 360"
+case = "jewel-case"
+
+[system.listing]
+name = "Xbox 360"
+folders = ["xbox360"]
+
+[[system]]
+id = "amiga"
+short = "Amiga"
+case = "jewel-case"
+folders = ["amiga600", "amiga1200"]
+
+[system.listing]
+name = "Amiga"
+folders = ["amiga", "amiga600", "amiga1200"]
+
+[[system]]
+id = "amigacd32"
+short = "CD32"
+case = "jewel-case"
+
+[system.listing]
+name = "Amiga CD32"
+folders = ["amigacd32"]
+
+[[system]]
+id = "c64"
+short = "C64"
+case = "jewel-case"
+
+[system.listing]
+name = "Commodore 64"
+folders = ["c64"]
+
+[[system]]
+id = "zxspectrum"
+short = "ZX Spectrum"
+case = "jewel-case"
+
+[system.listing]
+name = "ZX Spectrum"
+folders = ["zxspectrum"]
+
+[[system]]
+id = "msx"
+short = "MSX"
+case = "console-cart"
+folders = ["msx2"]
+short_folders = ["msx1", "msx2+", "msxturbor"]
+
+[system.listing]
+name = "MSX / MSX2"
+folders = ["msx", "msx1", "msx2", "msx2+"]
+
+[[system]]
+id = "amstradcpc"
+short = "Amstrad CPC"
+case = "jewel-case"
+
+[system.listing]
+name = "Amstrad CPC"
+folders = ["amstradcpc"]
+
+# NEC PC-98: ROCKNIX's id is `pc-9800`, dArkOS's `pc98`.
+[[system]]
+id = "pc-9800"
+short = "PC-98"
+case = "jewel-case"
+folders = ["pc98"]
+
+[system.listing]
+name = "NEC PC-98"
+folders = ["pc98", "pc-9800"]
+
+# Phone games: the phone is the handheld, its display goes on (`insert_scene::lights_up_only`).
+[[system]]
+id = "j2me"
+short = "J2ME"
+case = "handheld-cart"
+
+[system.listing]
+name = "Java phone games / J2ME"
+folders = ["j2me"]
+
+# TIC-80's folder under its other spelling: only the spine's short name knows it.
+[[system]]
+id = "tic80"
+short = "TIC-80"
+case = "handheld-cart"
+
+[[system]]
+id = "ports"
+short = "Ports"
+case = "jewel-case"
+
+[system.listing]
+name = "Ports, OpenBOR & Lutro"
+folders = ["ports", "openbor", "lutro"]
+
+[[system]]
+id = "openbor"
+short = "OpenBOR"
+case = "jewel-case"
+
+[[system]]
+id = "lutro"
+short = "Lutro"
+case = "jewel-case"
+
+[[system]]
+id = "moonlight"
+short = "Moonlight"
+case = "jewel-case"
+folders = ["streaming"]
+
+[[system]]
+id = "supervision"
+case = "handheld-cart"
+
+[[system]]
+id = "gamate"
+case = "handheld-cart"
+
+[[system]]
+id = "gameandwatch"
+case = "handheld-cart"
+
+[[system]]
+id = "arduboy"
+case = "handheld-cart"
+
+# The other handhelds of ROCKNIX's list (Game Boy Advance Video, GamePark 32, Mega Duck, the Palm) stand as
+# handhelds, so they never start on a TV; DSiWare goes into the DS's card box.
+[[system]]
+id = "gp32"
+case = "handheld-cart"
+
+[[system]]
+id = "megaduck"
+case = "handheld-cart"
+
+[[system]]
+id = "palm"
+case = "handheld-cart"
+
+[[system]]
+id = "neocd"
+case = "jewel-case"
+
+[system.listing]
+name = "Neo Geo CD"
+folders = ["neocd"]

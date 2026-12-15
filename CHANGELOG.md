@@ -5,6 +5,66 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-15
+
+### Added
+
+#### Look and feel
+
+- **Four new themes** · **Rose**, **Berry**, **Lagoon** and **Honey** join the theme list in Barlow and Retro.
+- **12-hour clock** · **Settings → Screen & sound → Clock** switches between 24-hour (13:28) and 12-hour (1:28 PM) time.
+- **Shelf props** · Under **Settings → Look → Cozy extras → Shelf props**, your own PNG figures stand right on your shelves. With no pictures yet, the row tells you where to put them.
+
+#### Second screen companion (pocket-ui for Android)
+
+- **While playing** · On dual-screen Android handhelds, **Settings → Screen & sound → While playing** offers **Off**, **Console desk** and **Manual & notes** for the lower screen during a one-screen game.
+- **Companion tiles** · **Manual** (turn pages, double tap to zoom), **Map**, **Box**, **Guide** and **Trophies**, one tap away on a warm wooden desk. **Screen off** keeps the lower panel pure black until you tap it.
+- **Pause stays the same** · Opening the pause menu still brings up Continue and Save Slots.
+
+#### Shelf and game details
+
+- **Turn the box by touch** · The 3D box turns smoothly under your finger. Hold **X** or press **R3** on the shelf to open it right away.
+- **First-start hints** · The hint bar shows what each button does on a game card. All four box actions stay visible in Large text in every language.
+- **Report to your phone** · **Report a problem** can send a saved report to your phone: press **Y** (**Download on phone**) and scan the QR code.
+
+#### Compatibility and Android
+
+- **Game profiles** · N64 and PSP games start with settings tuned for your handheld and for known games. Your own choices always win.
+- **Cheat database on Android** · **Settings → Games → Box art & downloads → Cheats** downloads the full built-in cheat database for classic systems. Your own `.cht` files stay first, and Hardcore mode stays protected.
+- **External N64 apps on Android** · Play N64 games in **Gopher64**, **Joey64** or **M64Plus FZ** if you have them installed.
+- **Update channel** · **Settings → System → Updates** has an **Update channel** row. **Stable** is the default.
+
+### Changed
+
+- **Smooth 60 fps looks on H700** · SimpleTex, LCD grid, Scanlines, Old TV, Trinitron, Bloom and Smooth run at a steady 60 fps on H700 handhelds with the same picture.
+- **Sharper Retro Normal text** · Retro text in Normal size is a step larger and easier to read on 640x480 and 720x720 screens. Large and every other screen look as before.
+- **Similar games** · **Echoes** is now called **Similar games**.
+- **One hold-repeat everywhere** · Holding a direction repeats the same way on shelves, in Settings and in overlays.
+- **Crate and Cabinet** · Both follow your **Shelf space** setting, and you return to the Crate after playing a searched game.
+- **Tidy folders** · Update files, shelf props and problem reports live together in `roms/pocket-ui`. The old folders keep working.
+- **Android cold start** · A game's cold start shows its own cover art on black instead of a plain placeholder box.
+- **Dual-screen shelves on Android** · Handheld games no longer get a TV on the upper shelf when the handheld already stands on the lower desk.
+- **PS2 Fat and Firefly** · The PS2 Fat is redrawn in classic black and Satin Silver, and Firefly's spruce trees frame the lake.
+- **Pet portraits** · Companion portraits load in the background, so browsing never hitches.
+
+### Fixed
+
+- **Silent at zero volume on H700** · At 0 % the speaker stays fully off on the shelf and in the menus, so there is no more faint hiss or ticking while you browse. Games still start and run normally at 0 %, Nintendo 64 included. Thanks to kubrick89 for the report.
+- **RomM 5.5.2 sync** · Save and Continue sync from one Pocket to the next is much more reliable. Errors are reported honestly and never shown as "Up to date".
+- **RomM multi-disc games** · Each disc keeps its own Continue.
+- **RomM browser states** · States made in RomM's browser player or other apps never replace your Continue. Your Pocket says "RomM has states Continue can't load." and starts from your own Continue.
+- **RomM Continue switch** · **Settings → Games → RomM → Sync Continue states** turns Continue sync off. In-game saves still sync as before.
+- **Clamshell lids** · Opening the lid after a long sleep wakes your handheld instead of switching it off.
+- **Switch off after sleeping** · **15 min** and **30 min** are offered on every handheld.
+- **H700 wake timer** · H700 handhelds wake on time again after sleep.
+- **Android Home** · Pressing Home while a game opens no longer freezes the shelf.
+- **Android Back** · Back skips the shelf tips instead of opening Quick settings.
+- **Android second screen** · Touching the second screen stops a held key from repeating.
+- **Android settings reset** · Restoring defaults keeps your migrated core options, and bug reports hide Android `saf://` storage paths.
+- **Phone upload** · PICO-8 files upload cleanly and hidden dotfiles are skipped.
+
+**Thank you** to thaBadfish, kubrick89, controlaltnerd, Righteous Savant and Pixel Echo for testing and for the reports that shaped this release.
+
 ## [0.11.0] - 2026-12-13
 
 ### Added

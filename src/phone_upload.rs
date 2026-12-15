@@ -16,10 +16,10 @@
 //!   at [`MAX_UNAUTH`] and never keep the page open.
 //! - **What:** one page (HTML, its script and its style sheet), a check before each file and the file itself. No
 //!   listing, nothing read back from the card, no other route.
-//! - **Which files:** only the plain game files of the systems in [`ALLOWED`] (cartridges, disc images, arcade sets),
-//!   each with its own size limit; nothing a launcher or an interpreter runs (DOOM's `.doom`, Daphne's `.singe`,
-//!   ports, scripts, PICO-8), no saves, no BIOS files. Disc sheets (`.cue`, `.gdi`, `.m3u`) may name only files beside
-//!   them: no folders, no absolute paths.
+//! - **Which files:** only the plain game files of the systems in [`ALLOWED`] (cartridges, PICO-8 `.p8`/`.p8.png`
+//!   carts, disc images, arcade sets), each with its own size limit; nothing a launcher or an interpreter runs (DOOM's
+//!   `.doom`, Daphne's `.singe`, ports, scripts, executables), no saves, no BIOS files. Disc sheets (`.cue`, `.gdi`,
+//!   `.m3u`) may name only files beside them: no folders, no absolute paths.
 //! - **How files arrive:** nothing is made on the card before the code, the size, the free space (bytes and file
 //!   entries) and the reservation are checked; then the folders, a temporary file in `roms/.pocket-ui-uploads`,
 //!   streamed in 256 KB chunks (a disc sheet, at most 64 KB, is read first to check it), an atomic rename that never
@@ -78,8 +78,9 @@ const DISC: u64 = files::MAX_ROM;
 /// file types that are game files there and the largest one it takes (cartridges at most 64 MB, the most a core
 /// that takes the game in memory gets unpacked; a DS card 512 MB; discs up to a dual-layer DVD, read by the
 /// emulator from the card). A system is offered only where es_systems.cfg lists it, and only the types both lists
-/// have. Not here on purpose: DOOM (`.doom` names files and folders for its launcher), Daphne (`.singe` is a Lua
-/// script), ports, PICO-8 and other interpreters, DOS and computers, music and video players, ScummVM.
+/// have. PICO-8 takes only `.p8` and `.p8.png` cartridges (never plain `.png` or runtime binaries). Not here on
+/// purpose: DOOM (`.doom` names files and folders for its launcher), Daphne (`.singe` is a Lua script), ports,
+/// DOS and computers, music and video players, ScummVM.
 pub const ALLOWED: &[(&[&str], &[&str], u64)] = &[
     (&["gb", "gbh"], &["gb", "zip"], CART),
     (&["gbc", "gbch"], &["gbc", "gb", "zip"], CART),
@@ -116,6 +117,7 @@ pub const ALLOWED: &[(&[&str], &[&str], u64)] = &[
     (&["neocd"], &["cue", "bin", "wav", "chd"], DISC),
     (&["3do"], &["iso", "chd", "cue", "bin", "wav"], DISC),
     (&["3ds"], &["3ds", "cci"], 4 << 30),
+    (&["pico-8", "pico8"], &["p8", "p8.png"], CART),
 ];
 
 /// The system a common extension means where several take it (ROCKNIX lists `.sfc` for snes, sfc, satellaview and
@@ -141,6 +143,8 @@ const PREFER: &[(&str, &str)] = &[
     ("min", "pokemini"),
     ("gdi", "dreamcast"),
     ("cdi", "dreamcast"),
+    ("p8", "pico-8"),
+    ("p8.png", "pico-8"),
 ];
 
 /// Disc files that keep the folder they came in (a `.cue` and its tracks, an `.m3u` and its discs).
@@ -655,10 +659,19 @@ fn respond(inner: &Inner, req: &http::Request, body: &mut BufReader<Timed>) -> R
 }
 
 /// The file types `sys` takes over this page and the largest file: those both [`ALLOWED`] and es_systems.cfg list, and the
-/// [`TRACKS`] of [`ALLOWED`] for a system with disc sheets.
+/// [`TRACKS`] of [`ALLOWED`] for a system with disc sheets. Compound types in [`ALLOWED`] (like `p8.png`) are included
+/// whenever es_systems.cfg lists the compound type or either part (for example `.p8 .png` or `.p8`), while never
+/// admitting bare `.png`.
 pub fn allowed(sys: &SysInfo) -> Option<(Vec<String>, u64)> {
     let (_, exts, max) = ALLOWED.iter().find(|(ids, _, _)| ids.contains(&sys.id.as_str()))?;
     let mut both: Vec<String> = sys.extensions.iter().filter(|e| exts.contains(&e.as_str())).cloned().collect();
+    for &e in *exts {
+        if let Some((stem, tail)) = e.split_once('.') {
+            if !both.iter().any(|b| b == e) && sys.extensions.iter().any(|s| s == e || s == stem || s == tail) {
+                both.push(e.to_string());
+            }
+        }
+    }
     if both.iter().any(|e| e == "cue" || e == "gdi") {
         both.extend(exts.iter().filter(|e| TRACKS.contains(e) && !both.iter().any(|b| b == *e)).map(|e| e.to_string()).collect::<Vec<_>>());
     }
@@ -852,12 +865,36 @@ impl Claim {
     }
 }
 
+/// True when the raw filename (before leading dots are stripped by `sanitize_name`) starts with a dot.
+fn raw_dot_prefixed(raw: &str) -> bool {
+    let last = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    last.trim_start_matches(|c: char| c.is_whitespace() || c.is_control()).starts_with('.')
+}
+
+/// True when a dot-prefixed raw filename collapses after sanitization to a stemless compound extension
+/// (for example `.p8.png` -> `p8.png`), which must never be accepted as a ROM or a cover.
+fn is_stemless_dot_extension(dot_prefixed: bool, sanitized: &str) -> bool {
+    if !dot_prefixed {
+        return false;
+    }
+    let lower = sanitized.to_ascii_lowercase();
+    ALLOWED.iter().any(|(_, exts, _)| exts.iter().any(|e| e.contains('.') && lower == *e))
+}
+
 /// The file `raw` for `system` (or the one system its extension fits), in `dir` (one folder, for disc files). Saves,
 /// BIOS files, file types this page doesn't take and a name that fits several systems without one chosen are refused.
 /// Touches nothing.
 pub fn plan(roots: &Roots, systems: &[SysInfo], raw: &str, system: Option<&str>, dir: Option<&str>) -> Result<Plan, Refused> {
+    let dot_prefixed = raw_dot_prefixed(raw);
     let name = files::sanitize_name(raw).ok_or_else(|| Refused::NotAllowed("That file name can't be used.".into()))?;
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
+    if is_stemless_dot_extension(dot_prefixed, &name) {
+        return Err(Refused::NotAllowed("That file name can't be used.".into()));
+    }
+    let ext = if crate::document_library::is_pico8_cart_png(&name) {
+        "p8.png".to_string()
+    } else {
+        name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default()
+    };
     if SAVES.contains(&ext.as_str()) || ext.starts_with("state") {
         return Err(Refused::NotAllowed("Saves can't be sent this way.".into()));
     }
@@ -872,6 +909,9 @@ pub fn plan(roots: &Roots, systems: &[SysInfo], raw: &str, system: Option<&str>,
     let fits = candidates(roots, systems, &name);
     #[cfg(feature = "brick")]
     if ext == "png" && fits.is_empty() {
+        if dot_prefixed {
+            return Err(Refused::NotAllowed("That file name can't be used.".into()));
+        }
         return cover_plan(roots, systems, name, system);
     }
     let sys = match system {
@@ -908,8 +948,10 @@ pub fn plan(roots: &Roots, systems: &[SysInfo], raw: &str, system: Option<&str>,
 #[cfg(feature = "brick")]
 const COVER_MAX: u64 = 4 << 20;
 
-/// A cover (`Game.png`) goes to `<system>/.media/Game.png`, where pocket-ui looks for box art, into the system that has a game
-/// of that name (a file, or a disc game's folder). A cover for a game that is not on the card is refused: it would be lost.
+/// A cover (`Game.png`) goes to `<system>/.media/Game.png`, where pocket-ui looks for box art, into the allowed system
+/// (including PICO-8 `.p8` and `.p8.png` games) that already has a game of that stem (a file, or a disc game's folder).
+/// A cover for a game that is not on the card, or a hidden/dot-prefixed or stemless name (rejected in `plan` before
+/// reaching here), is always refused.
 #[cfg(feature = "brick")]
 fn cover_plan(roots: &Roots, systems: &[SysInfo], name: String, system: Option<&str>) -> Result<Plan, Refused> {
     let stem = name[..name.len() - 4].to_string();
@@ -923,7 +965,7 @@ fn cover_plan(roots: &Roots, systems: &[SysInfo], name: String, system: Option<&
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 return n == stem;
             }
-            files::matching_ext(&n, &exts).is_some() && n.rsplit_once('.').is_some_and(|(b, _)| b == stem)
+            files::matching_ext(&n, &exts).is_some_and(|m| &n[..n.len() - m.len() - 1] == stem)
         })
     };
     let fits: Vec<&SysInfo> = systems.iter().filter(|s| files::system_folder_ok(roots, s) && system.is_none_or(|id| id == s.id) && has_game(s)).collect();
@@ -1927,7 +1969,18 @@ mod tests {
     #[test]
     fn launcher_files_scripts_and_interpreters_are_never_taken() {
         let env = Env::new(IDLE);
-        for (name, sys) in [("GoodGame.doom", "doom"), ("Game.wad", "doom"), ("GoodGame.singe", "daphne"), ("Lair.daphne", "daphne"), ("start.sh", "ports"), ("Cart.p8", "pico-8")] {
+        for (name, sys) in [
+            ("GoodGame.doom", "doom"),
+            ("Game.wad", "doom"),
+            ("GoodGame.singe", "daphne"),
+            ("Lair.daphne", "daphne"),
+            ("start.sh", "ports"),
+            ("start.sh", "pico-8"),
+            ("pico8_64", "pico-8"),
+            ("pico8.dat", "pico-8"),
+            ("photo.png", "pico-8"),
+            (".p8.png", "pico-8"),
+        ] {
             let (status, body) = env.up(&format!("name={name}&system={sys}"), b"IWAD=game.wad -config /outside/settings.ini");
             assert_eq!(status, 403, "{name}: {body}");
             let (status, _) = env.up(&format!("name={name}"), b"x");
@@ -1937,11 +1990,106 @@ mod tests {
             assert!(!env.roms.join(sys).exists(), "{sys}: nothing made");
         }
         let (_, page) = env.send(&format!("GET /{}/ HTTP/1.1\r\n\r\n", env.token()), b"");
-        for name in ["DOOM", "Daphne", "PICO-8", "\"Ports\""] {
+        for name in ["DOOM", "Daphne", "\"Ports\""] {
             assert!(!page.contains(name), "{name} is not offered");
         }
         // A system's other types are not offered either: .zip for Daphne isn't a way in.
         assert_eq!(env.up("name=Lair.zip&system=daphne", b"x").0, 403);
+    }
+
+    /// PICO-8 takes only `.p8` and `.p8.png` carts (case-insensitive, auto-routed without choosing a system),
+    /// while plain `.png` pictures, runtime binaries and ELF files remain refused.
+    #[test]
+    fn pico8_carts_and_cart_pngs_are_accepted_while_plain_pngs_and_binaries_are_refused() {
+        let env = Env::new(IDLE);
+        // `allowed` exposes `p8` and `p8.png` (never bare `png`) across ROCKNIX/Brick (`.p8 .png`),
+        // Android (`.p8`), and explicit `.p8 .p8.png` lists.
+        for exts in [&["p8", "png"][..], &["p8"][..], &["p8", "p8.png"][..]] {
+            let s = sys(&env.roms, "pico-8", "PICO-8", exts);
+            let (got, max) = allowed(&s).expect("pico-8 allowed");
+            assert_eq!(max, CART);
+            assert!(got.contains(&"p8".to_string()) && got.contains(&"p8.png".to_string()), "{exts:?} -> {got:?}");
+            assert!(!got.contains(&"png".to_string()), "bare png must never be allowed: {got:?}");
+        }
+        assert!(allowed(&sys(&env.roms, "pico-8", "PICO-8", &[])).is_none());
+
+        // Page JSON offers PICO-8 with `["p8","p8.png"]` only.
+        let (status, page) = env.send(&format!("GET /{}/ HTTP/1.1\r\n\r\n", env.token()), b"");
+        assert_eq!(status, 200);
+        let start = page.find("id=\"data\">").expect("data script") + "id=\"data\">".len();
+        let end = page[start..].find("</script>").expect("data end") + start;
+        let data: serde_json::Value = serde_json::from_str(&page[start..end]).expect("valid json");
+        let pico = data["systems"].as_array().unwrap().iter().find(|s| s["id"] == "pico-8").expect("PICO-8 offered");
+        let exts: Vec<&str> = pico["ext"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(exts, ["p8", "p8.png"]);
+
+        // Plain PNGs, runtime binaries, scripts and stemless `.p8.png` are refused with 403.
+        for bad in ["photo.png", "COVER.PNG", ".p8.png", "pico8_64", "pico8_dyn", "pico8.dat", "start.sh"] {
+            let (st, body) = env.up(&format!("name={bad}"), b"not-a-cart");
+            assert_eq!(st, 403, "{bad} without system: {body}");
+            let (st, body) = env.up(&format!("name={bad}&system=pico-8"), b"not-a-cart");
+            assert_eq!(st, 403, "{bad} with pico-8: {body}");
+        }
+        // ELF executables disguised with a PICO-8 extension are rejected by the binary gate.
+        let elf = b"\x7fELF\x02\x01\x01\x00rest";
+        for bad in ["fake.p8", "fake.p8.png"] {
+            let (st, body) = env.up(&format!("name={bad}"), elf);
+            assert_eq!(st, 403, "{bad} ELF: {body}");
+        }
+        assert!(!env.roms.join("pico-8").exists(), "refused files leave no pico-8 folder behind");
+
+        // `.p8` and `.p8.png` (mixed/upper case) auto-route to `roms/pico-8/` without a system parameter.
+        let png_bytes: Vec<u8> = [&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..], b"cartdata"].concat();
+        for (name, bytes) in [
+            ("Cart.p8", b"pico-8 cartridge // http://www.pico-8.com\n".as_slice()),
+            ("Celeste.p8.png", png_bytes.as_slice()),
+            ("MICRO.P8.PNG", png_bytes.as_slice()),
+        ] {
+            let (st, body) = env.up(&format!("name={name}"), bytes);
+            assert_eq!(st, 200, "{name}: {body}");
+            assert_eq!(std::fs::read(env.roms.join("pico-8").join(name)).unwrap(), bytes);
+        }
+        // Explicit `system=pico-8` also works.
+        assert_eq!(env.up("name=Explicit.p8.png&system=pico-8", &png_bytes).0, 200);
+        assert!(env.roms.join("pico-8/Explicit.p8.png").is_file());
+
+        // Even if both `pico-8` and `pico8` exist in es_systems.cfg, `.p8` and `.p8.png` auto-route to `pico-8`.
+        let both = vec![sys(&env.roms, "pico8", "PICO-8 Alt", &["p8", "png"]), sys(&env.roms, "pico-8", "PICO-8", &["p8", "png"])];
+        let roots = Roots::under(&env.roms);
+        assert_eq!(plan(&roots, &both, "Auto.p8", None, None).unwrap().sys.id, "pico-8");
+        assert_eq!(plan(&roots, &both, "Auto.p8.png", None, None).unwrap().sys.id, "pico-8");
+
+        // On Brick, `.p8.png` lands in `roms/pico-8/` (not `.media`), while a cover `Celeste.png` matches `Celeste.p8.png`.
+        #[cfg(feature = "brick")]
+        {
+            assert!(!env.roms.join("pico-8/.media/Celeste.p8.png").exists());
+            let (st, body) = env.up("name=Celeste.png", &png_bytes);
+            assert_eq!(st, 200, "cover for Celeste.p8.png: {body}");
+            assert!(env.roms.join("pico-8/.media/Celeste.png").is_file());
+        }
+
+        // Guard test: even when `p8.p8` exists in `roms/pico-8/` (and `Tetris.gb` exists in `roms/gb/`),
+        // stemless `.p8.png` variants and hidden dotfile PNGs must ALWAYS be refused with 403 (neither game nor cover).
+        assert_eq!(env.up("name=p8.p8", b"pico-8 cartridge\n").0, 200);
+        assert_eq!(env.up("name=Tetris.gb", b"GB DATA").0, 200);
+        for bad in [
+            ".p8.png",
+            ".P8.PNG",
+            "...p8.png",
+            "%20.p8.png",
+            "dir%2F.p8.png",
+            ".Celeste.png",
+            ".Tetris.png",
+            "._Tetris.png",
+        ] {
+            let (st, body) = env.up(&format!("name={bad}"), &png_bytes);
+            assert_eq!(st, 403, "{bad} without system must be 403 even with p8.p8 present: {body}");
+            let (st, body) = env.up(&format!("name={bad}&system=pico-8"), &png_bytes);
+            assert_eq!(st, 403, "{bad} with pico-8 must be 403 even with p8.p8 present: {body}");
+        }
+        assert!(!env.roms.join("pico-8/.media/p8.png").exists(), "stemless .p8.png must never become a cover");
+        assert!(!env.roms.join("pico-8/p8.png").exists(), "stemless .p8.png must never become a game");
+        assert!(!env.roms.join("gb/.media/Tetris.png").exists(), "dotfile .Tetris.png must never become a cover");
     }
 
     /// The moment the Pocket goes dark, the page closes and its code is gone.

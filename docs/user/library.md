@@ -17,7 +17,7 @@ Choose a section with the D-pad and press **A**. Press **A** again on the action
 - **Saves** shows your save states. When available, **Sync saves**, **Older saves** and save conflicts appear here too.
 - **Info** opens the description, the full record under **About the game**, your status and rating, and achievements.
 - **Manual & media** has [Artwork & match](#artwork--match), plus the game's manual and screenshots when available.
-- **Cozy extras** has your note and favourite switch. Look here for Echoes, Stickers, Hide and Delete.
+- **Cozy extras** has your note and favourite switch. Look here for Similar games, Stickers, Hide and Delete.
 
 If a ROM file is empty and can't launch, a **Problem** notice on the info page, box front/back and full card explains
 why and tells you to recopy it (scrolling cleanly even with Large text or long titles).
@@ -224,7 +224,7 @@ or more entries. Links only appear when you actually own another matching game. 
   Press START" when detected; see [PortMaster ports](performance.md#portmaster-ports)).
 - **Two versions of this game's save:** appears only when [Sync](sync.md) spots a save conflict between devices. Press A
   to pick the winner ([Two versions of a save](sync.md#two-versions-of-a-save)).
-- **Echoes**, **Versions** and **Stickers:** Curator rows (each toggleable under Settings → Games → Curator).
+- **Similar games**, **Versions** and **Stickers:** Curator rows (each toggleable under Settings → Games → Curator).
 - **Screenshots (N):** appears once you've snapped screenshots with HOME + A ("Newest: Today"); press A for this game's
   [gallery](playing.md#looking-at-your-screenshots).
 - **Game manual:** appears for games [ScreenScraper](extras.md#screenscraper) has the original manual of; press A to read
@@ -257,7 +257,7 @@ Playing highlighted; picking any status (including Not started) clears the promp
 
 Rate any game 1 to 5 stars under **Y → My rating** (all the way left clears back to "Not rated"). Feeds into
 [Lens](curator.md#lens) filtering, **Best rated first** sorting, plus [Just Play](curator.md#just-play) and
-[Echoes](curator.md#echoes) taste weights (5 stars = strong boost like a Favourite, 4 = mild boost, 3 = neutral, 1 or 2 =
+[Similar games](curator.md#similar-games) taste weights (5 stars = strong boost like a Favourite, 4 = mild boost, 3 = neutral, 1 or 2 =
 discourage similar picks).
 
 ## Wrong game? Choose another

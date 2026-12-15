@@ -5,7 +5,7 @@ forced. Pick a row with Up/Down, check the action on the right and description b
 Games.
 
 **Box art**, **Pictures** and **Starter pack** appear on every handheld, **ScreenScraper** on handhelds with Wi-Fi; **PortMaster games** appears on ROCKNIX and
-TrimUI; **Cheats** appears on TrimUI (ROCKNIX includes cheats built in). Offline, downloads show **Needs Wi-Fi**, while
+TrimUI; **Cheats** appears on TrimUI and Android (ROCKNIX includes cheats built in). Offline, downloads show **Needs Wi-Fi**, while
 already-downloaded pictures and cheats keep working offline. No account needed.
 
 For fast-forward, rewind, rumble and fan during play, see [Options](options.md#speed-rumble-fan).
@@ -81,12 +81,12 @@ or press B to cancel cleanly. The same pack is also offered on Home while your c
 
 ## Cheats
 
-On TrimUI handhelds, **Cheats** offers **Get · 30 MB**: press A to download cheat codes for thousands of games (used via
-MENU → Options → Cheats, which offers the exact same button if missing; opening either page never downloads anything by
-itself). Shows live download, verification and save progress. Press B to pause/cancel safely; retrying resumes from your
+On TrimUI handhelds and Android, **Cheats** offers **Get · 30 MB**: press A to download cheat codes for thousands of games
+(used via MENU → Options → Cheats; on TrimUI that page offers the exact same button if missing; opening either page never
+downloads anything by itself). Shows live download, verification and save progress. Press B to pause/cancel safely; retrying resumes from your
 saved checkpoint (free-space checks reserve room for it too).
 
-**Offline?** The row offers **Look on the card**: grab the `cheats-….pack` file from pocketui.xyz/cheats, drop it onto
+**Offline?** On Android, connect and press A again. On TrimUI, the row offers **Look on the card**: grab the `cheats-….pack` file from pocketui.xyz/cheats, drop it onto
 the root of your SD card or inside the `pocket-ui` folder, and press A. pocket-ui verifies its size and checksum,
 installs it and removes the installer file.
 

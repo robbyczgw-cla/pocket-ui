@@ -348,7 +348,7 @@ impl App {
     /// The shelf's own screen as a page (Home, a system's games, Curator's lists).
     fn screen_page(&self) -> Page {
         // The Cabinet look's shelves are one page with its own scrolling (`app_cabinet`).
-        if self.theme == super::Theme::Cabinet {
+        if self.theme == super::Theme::Cabinet && self.screen != super::Screen::Crate {
             return Page::Home;
         }
         #[allow(unreachable_patterns)]

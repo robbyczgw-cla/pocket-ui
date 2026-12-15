@@ -240,6 +240,22 @@ impl TvState {
         pic
     }
 
+    /// Nothing stands on the board for the selection (`paint_cabinet_tv`: a handheld game whose handheld the lower desk
+    /// shows): a run on the glass ends, the glass forgets its picture and its rest, so the next game on a TV rests anew
+    /// before its showcase and never shows this one's picture.
+    pub(crate) fn hide(&mut self) {
+        self.showcase_stop();
+        self.rest = None;
+        self.played = None;
+        self.dwell_asked = false;
+        self.shown = None;
+        self.prev = None;
+        self.since = None;
+        self.frame = None;
+        self.body = None;
+        self.handheld = false;
+    }
+
     /// A showcase run is playing on the glass.
     pub(crate) fn is_live(&self) -> bool {
         self.live.is_some()
@@ -499,15 +515,28 @@ impl App {
         // The TV's place: its size at this scale, at the board's right end. A handheld game's handheld stands in it.
         let t = cabinet_tv::template();
         let (pw, ph) = (((t.body.w as f32 * f).round() as i32).max(1), ((t.body.h as f32 * f).round() as i32).max(1));
-        // Keep the game preview on the TV while its hardware stands on the lower desk.
+        // The lower desk shows the selection's hardware (`deck_shows_console`): a home console's game keeps its TV up here
+        // for the picture, the console itself stands below.
         let on_desk = self.deck_shows_console();
-        let hand = cabinet_tv::handheld(system).filter(|_| !on_desk);
+        let hand = cabinet_tv::handheld(system);
         let px = c.w - super::app_cabinet::CAB_X - art::WALL - GAP - pw;
         // The console's place beside the TV: the same on every shelf, so the cases out of the shelf keep clear of it
         // there too (a handheld's shelf leaves it empty); left out where the widest case would no longer have its room.
         let (bh, bw) = ((ph as f32 * CONSOLE_H).round() as i32, (ph as f32 * CONSOLE_H * CONSOLE_WIDE).round() as i32);
         let cx = px - CONSOLE_GAP - bw;
         let console_place = (cx >= case_room).then_some((cx, board_y - bh, bw, bh));
+        // A handheld game while the desk shows its handheld, the game's picture lit in the handheld's own display: nothing
+        // stands on the board, no TV and no second handheld. The places stay as on every shelf, so the case out of the
+        // shelf, the era lamp and the seasons' pieces never move with the selection; nothing plays there unseen.
+        if on_desk && hand.is_some() {
+            let tv = &mut self.cabinet.tv;
+            tv.hide();
+            tv.place = Some((px, board_y - ph, pw, ph));
+            tv.console_place = console_place;
+            tv.left = Some(console_place.map_or(px - clear_more, |(cx, ..)| cx));
+            tv.placed_for = (c.w, c.h);
+            return;
+        }
         // A handheld's box: the TV's height, and wider into the console's empty place where there is one (`HAND_WIDE`). On the
         // square a step smaller than the TV where that is bigger (`SQUARE_HAND`), in the TV's place, standing on the board.
         let fh = if square.is_some() { square_scale(c.w, c.h, room, above, SQUARE_HAND).map_or(f, |g| g.min(f)) } else { f };
@@ -829,6 +858,7 @@ impl App {
         let tv = &mut self.cabinet.tv;
         tv.reap(now);
         let seen = self.theme == super::Theme::Cabinet
+            && self.screen != super::Screen::Crate
             && self.shelf_in_front()
             && self.running.is_none()
             && self.pending_launch.is_none()
@@ -1413,6 +1443,48 @@ mod tests {
         showcase_step_with(&mut on, &want, dir.path(), later, true);
         assert!(on.starting.is_some(), "on: the player is being started");
         on.showcase_stop();
+    }
+
+    /// A handheld game whose handheld the lower desk shows hides the TV (`paint_cabinet_tv`): a run that was starting on
+    /// the glass for the game before (a SNES game's TV, then a DS game) is stopped, not left playing unseen; the glass
+    /// keeps neither its picture nor its rest, so the next game on a TV rests anew and never shows the old picture.
+    #[test]
+    fn hiding_the_tv_stops_its_run_and_forgets_the_glass() {
+        let dir = tempfile::tempdir().unwrap();
+        let want = Want { system: "snes".into(), rom: dir.path().join("Game.sfc"), cover: None, w: 90, h: 70, lcd: false, console_fallback: false, quad: None, played: pocket_ui::look_settings::TvPlayed::Saved };
+        let glass = |tv: &mut TvState| {
+            tv.rest = Some((want.clone(), Instant::now()));
+            tv.plays = Some((want.clone(), true));
+            tv.shown = Some((want.clone(), Some(Rc::new(Pic::new(90, 70, 0xff0000)))));
+            tv.played = Some(want.clone());
+            tv.dwell_asked = true;
+        };
+        // A run on its way (pocket-core being copied off the frame): it is stopped as it arrives.
+        let mut tv = TvState::default();
+        glass(&mut tv);
+        let (_tx, rx) = std::sync::mpsc::channel();
+        tv.starting = Some((want.clone(), dir.path().join("starting.frames"), rx));
+        tv.hide();
+        assert!(tv.starting.is_none(), "the run on its way is no longer awaited for the glass");
+        assert_eq!(tv.orphans.len(), 1, "it is stopped as it arrives");
+        // A run playing on the glass: ended at once.
+        let mut tv = TvState::default();
+        glass(&mut tv);
+        let child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let file = dir.path().join("live.frames");
+        tv.live = Some(Live { want: want.clone(), child, core: PathBuf::new(), may: false, reader: pocket_ui::showcase::Reader::new(&file), file, started: Instant::now(), pic: None, frames: 0 });
+        tv.handheld = true;
+        tv.hide();
+        assert!(tv.live.is_none() && !tv.is_live(), "no run goes on behind the hidden TV");
+        let (mut child, _) = tv.reap.pop().expect("the stopped run is reaped");
+        let begun = Instant::now();
+        while child.try_wait().unwrap().is_none() && begun.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(child.try_wait().unwrap().is_some(), "the run was told to end");
+        assert!(tv.rest.is_none() && tv.played.is_none() && !tv.dwell_asked, "the glass rests on nothing: the next game rests anew");
+        assert!(tv.shown.is_none() && tv.prev.is_none() && tv.frame.is_none() && tv.body.is_none(), "no old picture comes back on the next TV");
+        assert!(!tv.handheld, "nothing stands there");
     }
 
     #[test]

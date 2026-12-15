@@ -99,7 +99,12 @@ NOT_SHELL = {"scripts/reader-inventory.py", "scripts/check-changelog.py", "scrip
              # 25.11.2026: their own tests run in gate.sh's fast checks; no shell suite reads them (a kern-walk.py change
              # started both shell lanes, ~6 min, on 25.11.).
              "scripts/test-reader-inventory.py", "scripts/test-i18n-extract.py", "scripts/kern-walk.py",
-             "scripts/host-budgets.sh", "scripts/host-budgets.txt", "scripts/test-host-budgets.sh"}
+             "scripts/host-budgets.sh", "scripts/host-budgets.txt", "scripts/test-host-budgets.sh",
+             # The device tables' generator: gate.sh's fast checks and its own Rust test (src/devices_tests.rs) run it.
+             "scripts/devices-gen.py"}
+# Data the shell suites read although it lives outside deploy/ and scripts/: the release routes' test and the image pins'
+# test take the devices from the TOML and the RK3566 rows from the generated table.
+SHELL_DATA = {"assets/data/devices.toml", "src/devices.rs"}
 # Fixtures only tests/data_sources.rs (through scripts/reader-inventory.py) reads: no layout suite draws from them, so they
 # don't start every slow suite as other fixtures do.
 READER_FIXTURES = re.compile(r"^tests/fixtures/reader-(inventory|coverage|audit)\.tsv$")
@@ -221,7 +226,7 @@ def parts(root, names):
         if FULL.match(name):
             full = True
         stem = Path(name).stem
-        if SHELL.search(name) and name not in NOT_SHELL and not shell:
+        if (SHELL.search(name) and name not in NOT_SHELL or name in SHELL_DATA) and not shell:
             shell, why_shell = 1, name
         if name.startswith("tests/") and name.endswith(".rs") and stem in HEAVY:
             heavy.add(stem)
@@ -245,8 +250,8 @@ def parts(root, names):
             i18n = 1
         # Where a console's name on a card or spine comes from (13.11.: a short-name table left the Atari 800 as "8-bit family"
         # and only the nightly run saw it): the two name suites run, 6 s together when the host is quiet.
-        if re.match(r"src/(system_names|app_home_panel|home_panel|consoles|document_library|library|app_cabinet)\.rs$", name) \
-                or name == "assets/data/consoles.json":
+        if re.match(r"src/(system_names|systems|app_home_panel|home_panel|consoles|document_library|library|app_cabinet)\.rs$", name) \
+                or name in ("assets/data/consoles.json", "assets/data/systems.toml"):
             heavy.update({"home_panel_labels", "spine_names"})
         for suite, inputs in LAYOUT_INPUTS.items():
             if inputs.match(name):

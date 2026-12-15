@@ -162,6 +162,15 @@ grep -q 'gate: fast checks ok: i18n-extract.py reader-inventory.py' "$T/out" || 
 rm -f "$T/tree/scripts/reader-inventory.py"
 pass=$((pass + 1))
 echo 'ok a red fast check (reader inventory, translation audit) stops the gate before any build'
+# The device tables guard is a fast check with --check: a stale src/devices.rs stops the gate before the first cargo call.
+printf 'import sys\nprint("args", *sys.argv[1:])\nprint("src/devices.rs differs from assets/data/devices.toml")\nsys.exit(1)\n' >"$T/tree/scripts/devices-gen.py"
+: >"$T/cargo"; : >"$T/calls"
+GATE_PARALLEL=0 GATE_RUNNER=cargo GATE_PROFILE=gate sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 && { echo 'FAIL a stale device table passed the gate'; exit 1; }
+grep -q 'GATE: fast checks FAILED: scripts/devices-gen.py' "$T/out" && grep -q 'args --check' "$T/out" && grep -q 'src/devices.rs differs' "$T/out" \
+    && [ ! -s "$T/cargo" ] && [ ! -s "$T/calls" ] || { echo 'FAIL a red device tables guard must stop before any build'; cat "$T/out"; cat "$T/cargo"; exit 1; }
+rm -f "$T/tree/scripts/devices-gen.py"
+pass=$((pass + 1))
+echo 'ok a stale device table (scripts/devices-gen.py --check) stops the gate before any build'
 # A tool's self-test runs only when the change touches the tool (25.11.2026, gate false reds): a red test-check-changelog.py
 # is skipped for a source change and stops the gate for a change to the guard; the gate's own fixtures follow the same rule.
 printf 'import sys\nprint("selftest red")\nsys.exit(1)\n' >"$T/tree/scripts/test-check-changelog.py"
@@ -708,7 +717,7 @@ echo 'ok interrupted shell test coordinator cannot pass the gate'
 # The name suites run when a change touches where a console's name comes from (13.11.: the nightly run found "8-bit family").
 mkdir -p "$T/names/tests"
 for suite in home_panel_labels spine_names text_size; do : >"$T/names/tests/$suite.rs"; done
-for changed_path in src/system_names.rs src/app_home_panel.rs assets/data/consoles.json src/library.rs; do
+for changed_path in src/system_names.rs src/systems.rs assets/data/systems.toml src/app_home_panel.rs assets/data/consoles.json src/library.rs; do
     picked=$(printf '%s\n' "$changed_path" | python3 "$ROOT/scripts/gate-parts.py" "$T/names" | sed -n "s/^heavy='\(.*\)'$/\1/p")
     for suite in home_panel_labels spine_names; do
         case " $picked " in *" $suite "*) ;; *) echo "FAIL $changed_path picked '$picked'"; exit 1 ;; esac
@@ -747,6 +756,16 @@ out=$(printf 'scripts/check-changelog.py\nscripts/test-check-changelog.py\nscrip
 case $out in *"shell_tests=1"*|*"heavy='"[a-z]*) echo "FAIL the CHANGELOG guard picked shells or slow suites: $out"; exit 1 ;; esac
 pass=$((pass + 1))
 echo 'ok the CHANGELOG guard and its record run neither the shell lanes nor the slow suites'
+# The device tables: the TOML and the generated table are read by the release routes' and the image pins' shell tests, so
+# they start the shell lanes; the generator itself runs only in the fast checks and its own Rust test.
+for changed_path in assets/data/devices.toml src/devices.rs; do
+    out=$(printf '%s\n' "$changed_path" | python3 "$ROOT/scripts/gate-parts.py" "$T/names")
+    case $out in *"shell_tests=1"*) ;; *) echo "FAIL $changed_path no longer starts the shell lanes: $out"; exit 1 ;; esac
+done
+out=$(printf 'scripts/devices-gen.py\n' | python3 "$ROOT/scripts/gate-parts.py" "$T/names")
+case $out in *"shell_tests=1"*|*"heavy='"[a-z]*) echo "FAIL the device tables' generator picked shells or slow suites: $out"; exit 1 ;; esac
+pass=$((pass + 1))
+echo 'ok the device TOML and table start the shell lanes, their generator neither shells nor slow suites'
 # The Android handheld view's explorer case (05.12.2026): the hint bar, the card and the notices run it; another page doesn't.
 for changed_path in src/kit.rs src/game_card.rs src/app_card.rs src/main.rs src/game_box.rs src/app_nav_probe.rs tests/nav_explorer.rs; do
     out=$(printf '%s\n' "$changed_path" | python3 "$ROOT/scripts/gate-parts.py" "$T/names")

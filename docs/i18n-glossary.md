@@ -47,7 +47,7 @@ They are names, not descriptions, and the manual (still English) uses them:
 
 | Kept | Why |
 |---|---|
-| pocket-ui, pocket-core, Curator, **Lens**, **Echoes**, **Pixel Path** | pocket-ui's own feature names |
+| pocket-ui, pocket-core, Curator, **Lens**, **Pixel Path** | pocket-ui's own feature names |
 | RetroAchievements, RetroArch, EmulationStation, ROCKNIX, PortMaster, Moonlight, Sunshine, Syncthing, Tailscale, Bluetooth, Store | products and services |
 | Home | the name of the screen; also on the hint bar |
 | Run-ahead, Grinding, Shader, Cheats, Core, Tools, Updates, Sync, Extras, Tour, Logs, Screenshot | established in German gaming and tech use |
@@ -185,7 +185,7 @@ release (`i18n`'s release check `every_language_has_every_line`).
 
 ## What stays as it is
 
-pocket-ui, pocket-core, Curator, Lens, Echoes, Pixel Path, ROCKNIX, RetroArch, RetroAchievements, EmulationStation,
+pocket-ui, pocket-core, Curator, Lens, Pixel Path, ROCKNIX, RetroArch, RetroAchievements, EmulationStation,
 PortMaster, Moonlight, Sunshine, Syncthing, Tailscale, Bluetooth, Store, Wi-Fi; console, game, emulator and core names; button
 names as printed (A, B, X, Y, L1, R1, L2, R2, SELECT, START, HOME, Vol+, Vol-); Run-ahead, Grinding, Shader, Core,
 Extras, Sticker(s), Home, FPS, CPU, "Pocket" ("el Pocket", masculine); Little, Big, Prime; English, Deutsch, Español as a language's own name.
@@ -280,7 +280,7 @@ translated from the English source, not from German or Spanish. Every line of `d
 
 ## What stays as it is
 
-pocket-ui, pocket-core, Curator, Lens, Echoes, Pixel Path, ROCKNIX, RetroArch, RetroAchievements, EmulationStation,
+pocket-ui, pocket-core, Curator, Lens, Pixel Path, ROCKNIX, RetroArch, RetroAchievements, EmulationStation,
 PortMaster, Moonlight, Sunshine, Syncthing, Tailscale, Bluetooth, Store, Wi-Fi; game, emulator and core names; button names as
 printed (A, B, X, Y, L1, R1, L2, R2, SELECT, START, HOME, Vol+, Vol-); Run-ahead, Grinding, Shader, Core, Extras, Sticker(s),
 Home, FPS, CPU, "Pocket" ("o Pocket", masculine); Little, Big, Prime; "Português (Brasil)" as the language's own name.
@@ -386,7 +386,7 @@ source, not from German, Spanish or Portuguese. Every line of `de.tsv` gets its 
 
 ## What stays as it is
 
-pocket-ui, pocket-core, Curator, Lens, Echoes, Pixel Path, ROCKNIX, RetroArch, RetroAchievements, EmulationStation,
+pocket-ui, pocket-core, Curator, Lens, Pixel Path, ROCKNIX, RetroArch, RetroAchievements, EmulationStation,
 PortMaster, Moonlight, Sunshine, Syncthing, Tailscale, Bluetooth, Store, Wi-Fi; game, emulator and core names; button names as
 printed (A, B, X, Y, L1, R1, L2, R2, SELECT, START, HOME, Vol+, Vol-); Run-ahead, Shader, Core, Extras, Sticker(s), Home, FPS, CPU,
 "Pocket" ("le Pocket", masculine); Little, Big, Prime; "Français" as the language's own name.
@@ -492,7 +492,7 @@ source, not from German, Spanish or Portuguese. Every line of `de.tsv` gets its 
 
 ## What stays as it is
 
-pocket-ui, pocket-core, Curator, Lens, Echoes, Pixel Path, ROCKNIX, RetroArch, RetroAchievements, EmulationStation,
+pocket-ui, pocket-core, Curator, Lens, Pixel Path, ROCKNIX, RetroArch, RetroAchievements, EmulationStation,
 PortMaster, Moonlight, Sunshine, Syncthing, Tailscale, Bluetooth, Store, Wi-Fi; game, emulator and core names; button names as
 printed (A, B, X, Y, L1, R1, L2, R2, SELECT, START, HOME, Vol+, Vol-); Run-ahead, Grinding, Shader, Core, Extras, Sticker(s),
 Home, FPS, CPU, "Pocket" ("il Pocket", masculine); Little, Big, Prime; "Italiano" as the language's own name.

@@ -2091,7 +2091,7 @@ fn the_updates_page_in_android_s_handheld_view_by_the_pad_in_every_language() {
         assert_eq!(page.at, "settings:Updates", "{lang}: A on {row} opens the page");
         assert_eq!(page.focused().as_deref(), Some(install), "{lang}: the offer first:\n{}", page.text());
         let rows = walk_rows(&mut ui, &page);
-        assert_eq!(rows.len(), 4, "{lang}: the offer, Check again and both switches, no card row on Android: {rows:?}");
+        assert_eq!(rows.len(), 5, "{lang}: the offer, Check again, Update channel and both switches, no card row on Android: {rows:?}");
         let ask = ui.settled(&["a"]).unwrap();
         assert_eq!(ask.focused().as_deref(), Some(now), "{lang}: A asks first:\n{}", ask.text());
         assert!(ask.text().contains(closes), "{lang}: the question says pocket-ui closes and how to come back:\n{}", ask.text());

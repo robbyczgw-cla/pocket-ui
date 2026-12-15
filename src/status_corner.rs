@@ -348,7 +348,84 @@ fn read_files(net: Option<&Path>, battery: &Path) -> Status {
 
 /// "13:28" for a local hour and minute at the Unix time `unix`; None while the clock was never set.
 pub fn format_clock(unix: i64, hour: i32, minute: i32) -> Option<String> {
-    (unix >= TIME_SET_AFTER).then(|| format!("{hour:02}:{minute:02}"))
+    format_clock_as(unix, hour, minute, ClockFormat::H24)
+}
+
+/// The local hour and minute at the Unix time `unix` as `format` writes them: "13:28" on 24 hours, "1:28 PM" on 12 (noon
+/// "12:00 PM", midnight "12:05 AM", never "0:05"). None while the clock was never set. One writer for every corner:
+/// Linux's (Settings → Screen & sound → Clock) and Android's, which follows the system's choice (`phone_corner`).
+pub fn format_clock_as(unix: i64, hour: i32, minute: i32, format: ClockFormat) -> Option<String> {
+    if unix < TIME_SET_AFTER || !(0..24).contains(&hour) || !(0..60).contains(&minute) {
+        return None;
+    }
+    Some(match format {
+        ClockFormat::H24 => format!("{hour:02}:{minute:02}"),
+        ClockFormat::H12 => {
+            let shown = if hour % 12 == 0 { 12 } else { hour % 12 };
+            format!("{shown}:{minute:02} {}", if hour < 12 { "AM" } else { "PM" })
+        }
+    })
+}
+
+/// Settings → Screen & sound → Clock: how the corner writes the time on Linux (settings.json `"clock"`, only "12h" is written).
+/// Android's handheld view follows Android's own 12/24-hour choice instead (`phone_corner`), so the row is not there
+/// (`device::ANDROID_HIDES`, docs/PLATFORMS.md).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum ClockFormat {
+    /// "13:28", as pocket-ui always wrote it.
+    #[default]
+    #[serde(rename = "24h")]
+    H24,
+    /// "1:28 PM".
+    #[serde(rename = "12h")]
+    H12,
+}
+
+impl ClockFormat {
+    /// The value on the Settings row.
+    pub fn label(self) -> &'static str {
+        match self {
+            ClockFormat::H24 => "24-hour",
+            ClockFormat::H12 => "12-hour",
+        }
+    }
+
+    /// The other one: the row has two values, A and Left/Right switch between them.
+    pub fn other(self) -> ClockFormat {
+        match self {
+            ClockFormat::H24 => ClockFormat::H12,
+            ClockFormat::H12 => ClockFormat::H24,
+        }
+    }
+
+    pub fn is_24(&self) -> bool {
+        *self == ClockFormat::H24
+    }
+}
+
+/// The clock format in use, process wide (pocket-ui sets it from settings.json at the start and on the row's switch;
+/// pocket-core reads it on start for its pause menu's pill, `settings::clock_format`). Per thread in the unit tests.
+#[cfg(not(test))]
+static TWELVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    static TWELVE: std::sync::atomic::AtomicBool = const { std::sync::atomic::AtomicBool::new(false) };
+}
+
+pub fn set_clock_format(format: ClockFormat) {
+    let twelve = format == ClockFormat::H12;
+    #[cfg(not(test))]
+    TWELVE.store(twelve, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    TWELVE.with(|t| t.store(twelve, std::sync::atomic::Ordering::Relaxed));
+}
+
+pub fn clock_format() -> ClockFormat {
+    #[cfg(not(test))]
+    let twelve = TWELVE.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let twelve = TWELVE.with(|t| t.load(std::sync::atomic::Ordering::Relaxed));
+    if twelve { ClockFormat::H12 } else { ClockFormat::H24 }
 }
 
 static FROZEN_NOW: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
@@ -366,18 +443,20 @@ pub fn unix_now() -> Option<i64> {
     FROZEN_NOW.get().copied().or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs() as i64))
 }
 
-/// Local time as "13:28" (24 hours, as everywhere in pocket-ui), None while the clock was never set. Worked out at
-/// most once a second: a zone chosen in Settings shows within that second.
+/// Local time as "13:28", or "1:28 PM" with Settings → Screen & sound → Clock on 12-hour (`clock_format`), None while the clock
+/// was never set. Worked out at most once a second: a zone chosen in Settings shows within that second, a new clock
+/// format at once.
 #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
 pub fn clock() -> Option<String> {
-    static KEPT: Mutex<Option<(i64, Option<String>)>> = Mutex::new(None);
+    static KEPT: Mutex<Option<(i64, ClockFormat, Option<String>)>> = Mutex::new(None);
     let now = unix_now()?;
+    let format = clock_format();
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, s)) = kept.as_ref().filter(|(at, _)| *at == now) {
+    if let Some((_, _, s)) = kept.as_ref().filter(|(at, f, _)| *at == now && *f == format) {
         return s.clone();
     }
     let s = local_clock(now);
-    *kept = Some((now, s.clone()));
+    *kept = Some((now, format, s.clone()));
     s
 }
 
@@ -398,7 +477,7 @@ fn local_clock(now: i64) -> Option<String> {
         if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
             return None;
         }
-        format_clock(now, tm.tm_hour, tm.tm_min)
+        format_clock_as(now, tm.tm_hour, tm.tm_min, clock_format())
     }
 }
 

@@ -106,8 +106,15 @@ pub fn allowed(rel: &str) -> bool {
     let first = parts.next().unwrap_or("");
     match parts.next() {
         None => SETTINGS_FILES.contains(&first) || SERVICE_FILES.contains(&first) || LIBRARY_FILES.contains(&first),
-        Some(_) => SETTINGS_DIRS.contains(&first),
+        Some(_) => SETTINGS_DIRS.contains(&first) && !downloaded(rel),
     }
+}
+
+/// What a download keeps in a settings folder: Android's cheat database (`cheat_data::android_pack`, its description and
+/// a download's leftovers) lies right in `cheats/`, whose settings are one folder down (`cheats/<system>/<game>.json`).
+/// Like what the Store installed it is no choice: never in a backup, never written by a restore, kept by a reset.
+fn downloaded(rel: &str) -> bool {
+    rel.strip_prefix("cheats/").is_some_and(|rest| !rest.contains('/'))
 }
 
 /// What of `data_dir` goes into a backup: the listed files that are there, and every plain file under the settings
@@ -259,7 +266,16 @@ fn clear(data_dir: &Path, all: bool) -> Result<(), String> {
         }
     }
     for d in SETTINGS_DIRS {
-        match std::fs::remove_dir_all(data_dir.join(d)) {
+        // `cheats/`: only its system folders; the downloaded database beside them stays (`downloaded`).
+        let gone = if *d == "cheats" {
+            match std::fs::read_dir(data_dir.join(d)) {
+                Ok(entries) => entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).try_for_each(|e| std::fs::remove_dir_all(e.path())),
+                Err(e) => Err(e),
+            }
+        } else {
+            std::fs::remove_dir_all(data_dir.join(d))
+        };
+        match gone {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{d}: {e}")),
             _ => {}
         }
@@ -343,6 +359,29 @@ mod tests {
         let b2 = create(&data, &root, Reason::Manual, 1_792_744_800, "1.2.3").unwrap();
         assert_ne!(b.dir, b2.dir);
         assert_eq!(list(&root).len(), 2);
+    }
+
+    /// Android keeps its downloaded cheat database in `cheats/` beside the per-game switches: a backup holds the switches
+    /// only (never 30 MB of download), a restore can't write the database, and a reset keeps it while the switches go.
+    #[test]
+    fn the_downloaded_cheat_database_is_no_setting() {
+        let (_dir, data, root) = dirs("cheat-db");
+        device(&data);
+        write(&data, "cheats/gba/Game.json", r#"{"on": ["Lives"]}"#);
+        write(&data, "cheats/cht.pack", "PUICHT01");
+        write(&data, "cheats/download.json", "{}");
+        write(&data, "cheats/.cheats-0000000000000000000000000000000000000000000000000000000000000000.part", "part");
+        let names = collect(&data);
+        assert!(names.contains(&"cheats/gba/Game.json".to_string()), "{names:?}");
+        assert!(!names.iter().any(|n| n.starts_with("cheats/") && !n.starts_with("cheats/gba/")), "{names:?}");
+        for bad in ["cheats/cht.pack", "cheats/download.json", "cheats/.legacy.part"] {
+            assert!(!allowed(bad), "{bad}");
+        }
+        let b = reset(&data, &root, 1_792_744_800, "1.2.3").unwrap();
+        assert!(b.dir.join("cheats/gba/Game.json").exists() && !b.dir.join("cheats/cht.pack").exists());
+        assert!(!data.join("cheats/gba").exists(), "the switches go back to off");
+        assert_eq!(std::fs::read_to_string(data.join("cheats/cht.pack")).unwrap(), "PUICHT01", "the download stays");
+        assert!(data.join("cheats/download.json").exists());
     }
 
     #[test]

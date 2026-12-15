@@ -1,5 +1,0 @@
-• 60 unified pixel-art consoles across 70+ systems and Top-30 launch animations
-• Firefly lakeside theme, 11 unified themes, Cozy Companions and Desk charge mode
-• Redesigned 5-card Game Details with 3D box header and per-game RetroAchievements browser
-• Built-in Sega 32X, TurboGrafx-CD, FDS, SwanStation, PICO-8 and DOS, plus Vulkan and DSperate 4x scaling
-• Dual-screen Play on, Swap screens, safe Save Slots and RomM 5.5.2 save channels

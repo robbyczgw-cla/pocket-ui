@@ -27,6 +27,18 @@ thread_local! {
     static PANEL: Cell<f32> = const { Cell::new(1.0) };
     /// Inside a drawing of a fixed size (`drawing`): no density (`in_brick_mm`).
     static DRAWING: Cell<bool> = const { Cell::new(false) };
+    /// Sizes without Departure Mono's half step on 2:1 panels (`without_half_step`).
+    static NO_HALF_STEP: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `measure` with the sizes as they are but for Departure Mono's half step on 2:1 panels (`retro_screen_grid_floor`):
+/// for a frame whose size is the one of its panel and text size in every style, as the hint bar's (`kit::hint_h`).
+/// The half step changes how the letters inside are painted, not the frame around them.
+pub fn without_half_step<R>(measure: impl FnOnce() -> R) -> R {
+    let was = NO_HALF_STEP.with(|n| n.replace(true));
+    let out = measure();
+    NO_HALF_STEP.with(|n| n.set(was));
+    out
 }
 
 /// Screens at least this wide are "wide" (the Retroid Pocket 5's, Flip 2's and Odin's 1920x1080, a 20:9 phone, a TV):
@@ -171,9 +183,24 @@ pub fn is_large_scaled() -> bool {
     get() == TextSize::Large && !FIXED.with(|f| f.get())
 }
 
-/// Whether type is painted larger than the design right now (Large, a density, the Brick, a system font scale).
+/// Whether Retro's 2:1 small-panel screen-grid floor (`retro_screen_grid_floor`) is active on this canvas.
+#[inline]
+fn retro_screen_grid_active() -> bool {
+    !FIXED.with(|f| f.get())
+        && crate::scaled_layout::step() >= 2
+        && crate::font_style::get() == crate::font_style::FontStyle::Retro
+}
+
+/// Whether type is painted larger than the design right now (Large, a density, the Brick, a system font scale,
+/// or Retro's 2:1 small-panel screen-grid floor).
 pub fn scaled() -> bool {
-    paneled() || (get() != TextSize::Normal || SYSTEM.with(|s| s.get()) != 1.0 || on_brick() || density().is_some()) && !FIXED.with(|f| f.get())
+    paneled()
+        || (get() != TextSize::Normal
+            || SYSTEM.with(|s| s.get()) != 1.0
+            || on_brick()
+            || density().is_some()
+            || retro_screen_grid_active())
+            && !FIXED.with(|f| f.get())
 }
 
 /// The TrimUI Brick's screen is 3.2" at 1024x768 (about 15.75 px a millimetre), so the design's sizes are smaller there
@@ -526,31 +553,42 @@ fn quarter_more(px: u32) -> u32 {
     if px >= 64 { px } else { ((px * 5 + 2) / 4).min(px + 10).min(64) }
 }
 
-/// On 2:1 small panels (`step >= 2`), Retro Departure Mono snaps each font pixel to whole screen pixels
-/// (`text::on_screen_grid`), so `Large` on body sizes (`design >= 28`) would otherwise stay at the same 1x step
-/// (8 screen px cap height) as `Normal`. Raising the scaled size to the 2x screen-grid threshold here keeps `Text`,
-/// `line()`, `row()`, and `wide()` in sync so layouts allocate matching height and column widths.
+/// On 2:1 small panels (`step >= 2`, e.g. 640x480), Retro pixel fonts snap to their pixel grid (`text::on_screen_grid`
+/// for Departure Mono, `on_grid` for Pixelify Sans), so a size just under a step paints a whole step smaller. The
+/// smallest scaled size that reaches the step a design size should have: raising it here keeps `Text`, `line()`, `row()`
+/// and `wide()` in sync.
+/// - Large (`design >= 28`): two screen pixels per font pixel (16 px Departure capitals, 14 px Pixelify).
+/// - Normal in Pixelify (`design >= 36`: Settings rows, list views, Search, Game Card headings): two screen pixels; below
+///   that it is one and a half (10.5 px capitals), which `on_grid` reaches from about 26 on its own.
+/// - Normal in Departure Mono (`design >= 24`: rows, headings, descriptions, the hint bar, Home's lines, and a footer
+///   explanation a step smaller, `title_block::smaller(kit::SMALL)` = 25): one and a half (12 px capitals). One screen pixel (8 px) was too small to read on a 4" 640x480 panel, and two made every row and
+///   heading as large as Large's (the RG40XX V, a tester's photos of 0.11.1).
 #[inline]
-fn retro_departure_large_floor(design: u32) -> u32 {
-    if design < 28 || !is_large_scaled() {
+fn retro_screen_grid_floor(design: u32) -> u32 {
+    // Vietnamese keeps its fitted sizes: no floor.
+    if !retro_screen_grid_active() || crate::i18n::current() == crate::i18n::Lang::Vi {
         return 0;
     }
     let step = crate::scaled_layout::step();
-    if step < 2 {
+    let Some(body) = crate::font_style::FontStyle::Retro.fitted().and_then(|f| f.body.as_ref()) else {
+        return 0;
+    };
+    if body.grid <= 0.0 || body.scale <= 0.0 {
         return 0;
     }
-    if crate::font_style::get() != crate::font_style::FontStyle::Retro
-        || crate::font_style::effective_letters() != crate::font_style::RetroLetters::Departure
-        || crate::i18n::current() == crate::i18n::Lang::Vi
-    {
-        return 0;
-    }
-    // Minimum `px` that `on_screen_grid(px * body_scale, DEPARTURE_PIXEL, step)` rounds up to `screen = 2`.
-    let body_scale = crate::font_style::FontStyle::Retro
-        .fitted()
-        .and_then(|f| f.body.as_ref())
-        .map_or(0.818, |b| b.scale);
-    ((1.5 * step as f32) / (body_scale * crate::font_style::DEPARTURE_PIXEL)).floor() as u32 + 1
+    let large = get() == TextSize::Large;
+    // Screen pixels per font pixel this design size reaches at least.
+    let screens = match (large, body.screen_grid) {
+        (true, _) if design >= 28 => 2.0,
+        (false, false) if design >= 36 => 2.0,
+        (_, true) if design >= 24 && !NO_HALF_STEP.with(|n| n.get()) => crate::text::HALF_STEP,
+        _ => return 0,
+    };
+    // The canvas pixels per font pixel (`px * scale * grid`) from which the face paints that step: Departure
+    // (`screen_grid`) takes two screen pixels past one and a half (`text::on_screen_grid`), its half step and
+    // Pixelify every step from half a canvas pixel under it (`on_grid`'s rounding).
+    let threshold = if body.screen_grid && screens >= 2.0 { 1.5 * step as f32 } else { screens * step as f32 - 0.5 };
+    (threshold / (body.scale * body.grid)).floor() as u32 + 1
 }
 
 /// The size `Text` paints a design size `px` at.
@@ -561,7 +599,7 @@ pub fn px(px: u32) -> u32 {
         // Large became 15 % over Normal (`old_large_sized`): the factor enlarges these pages already, their Large was
         // never more than about a tenth over Normal, and their fixed steps are fitted at it.
         let large = get() == TextSize::Large && !FIXED.with(|f| f.get());
-        wide_px(px, if large { old_large_sized(px) } else { in_normal_sized(px) }).max(retro_departure_large_floor(px))
+        wide_px(px, if large { old_large_sized(px) } else { in_normal_sized(px) }).max(retro_screen_grid_floor(px))
     } else {
         sized_px(px)
     }
@@ -586,7 +624,7 @@ fn old_large_sized(px: u32) -> u32 {
 
 /// `sized_px` in Normal, whatever the text size in use.
 #[inline]
-fn in_normal_sized(px: u32) -> u32 {
+pub(crate) fn in_normal_sized(px: u32) -> u32 {
     SIZE.with(|s| {
         let size = s.replace(TextSize::Normal);
         let normal = sized_px(px);
@@ -607,7 +645,10 @@ fn wide_px(px: u32, sized: u32) -> u32 {
 #[inline]
 fn sized_px(px: u32) -> u32 {
     let tv = crate::tv_mode::on();
-    if (get() != TextSize::Normal || SYSTEM.with(|s| s.get()) != 1.0 || on_brick() || tv || density().is_some()) && !FIXED.with(|f| f.get()) {
+    // Inside `paneled()` (e.g. 720x720 `SQUARE_PAGE`), `px()` applies `retro_screen_grid_floor` after `wide_px`
+    // so pages already above the 2x threshold do not double-grow.
+    let retro_floor = if paneled() { 0 } else { retro_screen_grid_floor(px) };
+    if (get() != TextSize::Normal || SYSTEM.with(|s| s.get()) != 1.0 || on_brick() || tv || density().is_some() || retro_floor > 0) && !FIXED.with(|f| f.get()) {
         // Normal on this screen: on the Brick no size is smaller than its Normal (`brick_base`), a TV has the same floor,
         // every other handheld paints at least the Brick's millimetres (`in_brick_mm`). Large grows from that (`LARGE`),
         // so it is as much larger on every screen.
@@ -625,9 +666,9 @@ fn sized_px(px: u32) -> u32 {
                 .max(system)
                 .min(old_large_sized(px))
                 .max(normal)
-                .max(retro_departure_large_floor(px))
+                .max(retro_floor)
         } else {
-            normal.max(system)
+            normal.max(system).max(retro_floor)
         }
     } else {
         px
@@ -1121,5 +1162,117 @@ mod tests {
         assert_eq!(hints_that_fit(&w, &[0, 3, 1, 2], 390, 3), [true, false, true, true], "by rank, not by place");
         assert_eq!(hints_that_fit(&w, &rank, 10, 4), [true, false, false, false], "the first stays");
         assert_eq!(hints_that_fit(&[], &[], 0, 4), Vec::<bool>::new());
+    }
+
+    #[test]
+    fn retro_normal_lifts_rows_and_headings_to_2x_on_640x480_while_staying_more_compact_than_large() {
+        use crate::font_style::{self, FontStyle, RetroLetters};
+        // 4" 640x480 (RG40XX V, density 1.0) and generic 640x480 (density None), both step = 2. Departure Mono's Normal
+        // lifts rows, headings and notes from 24 to its half step (one and a half screen pixels, 34 px), never to
+        // Large's two (41 px); Pixelify's Normal lifts rows and headings to two (39 px).
+        let rg40 = density_for(Some(4.0), (640, 480), (1280, 960), (640, 480));
+        for (letters, floor_2x, rows_to, notes_to) in [(RetroLetters::Departure, 41u32, 34u32, 34u32), (RetroLetters::Pixelify, 39u32, 39u32, 0u32)] {
+            let _style = font_style::for_this_thread(FontStyle::Retro, letters);
+            for dens in [rg40, None] {
+                crate::scaled_layout::set_step((1280, 960), (640, 480));
+                set_density(dens);
+                set(TextSize::Normal);
+                assert!(px(36) >= rows_to, "{letters:?} dens={dens:?}: Normal row 36 was {}, expected >= {rows_to}", px(36));
+                assert!(px(37) >= rows_to, "{letters:?} dens={dens:?}: Normal heading 37 was {}, expected >= {rows_to}", px(37));
+                assert!([24, 25, 26, 28, 30].iter().all(|d| px(*d) >= notes_to), "{letters:?} dens={dens:?}: Normal notes {:?}, expected >= {notes_to}", [24, 25, 26, 28, 30].map(px));
+                assert!(px(28) < floor_2x, "{letters:?} dens={dens:?}: Normal body 28 ({}) must stay below 2x floor {floor_2x}", px(28));
+                assert!(px(30) < floor_2x, "{letters:?} dens={dens:?}: Normal blurb 30 ({}) must stay below 2x floor {floor_2x}", px(30));
+                if letters == RetroLetters::Departure {
+                    assert!(px(36) < floor_2x && px(37) < floor_2x, "{letters:?} dens={dens:?}: Normal rows {} and headings {} under Large's step {floor_2x}", px(36), px(37));
+                }
+                assert!(row(66, 36) >= 66 + (rows_to as i32 - 36) * 6 / 5, "{letters:?}: row height follows 36 floor");
+                assert_eq!(unscaled(|| px(36)), 36, "{letters:?}: unscaled stays fixed");
+                assert!(scaled(), "{letters:?}: scaled() reflects active 2x floor");
+
+                let normals: Vec<u32> = (10..200).map(px).collect();
+                for w in normals.windows(2) {
+                    assert!(w[1] >= w[0], "{letters:?} Normal monotonic: {} -> {}", w[0], w[1]);
+                }
+
+                set(TextSize::Large);
+                assert!(px(28) >= floor_2x, "{letters:?} dens={dens:?}: Large body 28 was {}, expected >= {floor_2x}", px(28));
+                assert!(px(30) >= floor_2x, "{letters:?} dens={dens:?}: Large blurb 30 was {}, expected >= {floor_2x}", px(30));
+                let larges: Vec<u32> = (10..200).map(px).collect();
+                for (i, (&n, &l)) in normals.iter().zip(&larges).enumerate() {
+                    assert!(l >= n, "{letters:?} s={}: Large {l} < Normal {n}", i + 10);
+                }
+                for w in larges.windows(2) {
+                    assert!(w[1] >= w[0], "{letters:?} Large monotonic: {} -> {}", w[0], w[1]);
+                }
+            }
+            // Native high-res panels (step = 1) must stay unchanged vs Barlow.
+            for (panel, inches) in [((1024, 768), Some(3.2)), ((1280, 720), Some(4.96)), ((1920, 1080), Some(5.48)), ((2560, 1600), None)] {
+                crate::scaled_layout::set_step(panel, panel);
+                set_density(density_for(inches, panel, panel, panel));
+                for size in TextSize::ALL {
+                    set(size);
+                    let retro_vals = [21, 28, 30, 36, 37, 46, 50].map(px);
+                    let barlow_vals = {
+                        let _b = font_style::for_this_thread(FontStyle::Barlow, RetroLetters::Departure);
+                        [21, 28, 30, 36, 37, 46, 50].map(px)
+                    };
+                    assert_eq!(retro_vals, barlow_vals, "{letters:?} {panel:?} {size:?}: native step=1 must match Barlow");
+                }
+            }
+        }
+        // Barlow at 640x480 must remain untouched.
+        {
+            let _barlow = font_style::for_this_thread(FontStyle::Barlow, RetroLetters::Departure);
+            crate::scaled_layout::set_step((1280, 960), (640, 480));
+            set_density(rg40);
+            set(TextSize::Normal);
+            assert_eq!([28, 30, 36, 37].map(px), [31, 32, 36, 37]);
+        }
+        set(TextSize::Normal);
+        set_density(None);
+        crate::scaled_layout::set_step((1240, 1080), (1240, 1080));
+    }
+
+    /// Vietnamese in Retro (written in Departure Mono, whichever letters Settings says) gets no 2x floor on the 2:1 small
+    /// panels: every size is the one Barlow gets there, Normal and Large, on 640x480 and on the 720x720 square. English
+    /// on the same panels does get it.
+    #[test]
+    fn vietnamese_in_retro_gets_no_2x_floor_on_640x480_or_720x720() {
+        use crate::font_style::{self, FontStyle, RetroLetters};
+        let panels = [
+            ((1280, 960), (640, 480), density_for(Some(4.0), (640, 480), (1280, 960), (640, 480))),
+            ((1280, 960), (640, 480), None),
+            ((1440, 1440), (720, 720), density_for(Some(3.92), (720, 720), (1440, 1440), (720, 720))),
+        ];
+        let designs: Vec<u32> = (10..80).collect();
+        for (canvas, screen, dens) in panels {
+            crate::scaled_layout::set_step(canvas, screen);
+            set_density(dens);
+            for size in TextSize::ALL {
+                set(size);
+                let barlow: Vec<u32> = {
+                    let _b = font_style::for_this_thread(FontStyle::Barlow, RetroLetters::Departure);
+                    designs.iter().map(|d| px(*d)).collect()
+                };
+                for letters in [RetroLetters::Departure, RetroLetters::Pixelify] {
+                    let _style = font_style::for_this_thread(FontStyle::Retro, letters);
+                    let vi: Vec<u32> = {
+                        let _vi = crate::i18n::for_this_thread(crate::i18n::Lang::Vi);
+                        designs.iter().map(|d| px(*d)).collect()
+                    };
+                    assert_eq!(vi, barlow, "{screen:?} {size:?} {letters:?}: Vietnamese in Retro as in Barlow");
+                    if letters == RetroLetters::Departure && screen == (640, 480) && size == TextSize::Normal {
+                        let en = {
+                            let _en = crate::i18n::for_this_thread(crate::i18n::Lang::En);
+                            px(28)
+                        };
+                        assert!(en > barlow[18], "{screen:?} {size:?}: English note 28 gets the floor ({en} vs {})", barlow[18]);
+                    }
+                }
+            }
+        }
+        set(TextSize::Normal);
+        set_density(None);
+        crate::scaled_layout::set_step((1240, 1080), (1240, 1080));
     }
 }

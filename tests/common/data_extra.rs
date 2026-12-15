@@ -492,7 +492,12 @@ pub fn probe(source: &str, d: &Path, file: &Path, bytes: Option<&[u8]>, valid: b
             let _=android_games::shelf(&got,None);
         }
         "android-mobile-history" => { let mut recent = recents::Recents::load(&data); let got = android_handheld::take_mobile_history(&mut recent, &data, r#"{"played":{}}"#, "<systemList/>"); assert_eq!(got,0); if valid { assert!(pocket_ui::fsutil::read_json_or_backup::<std::collections::BTreeMap<String,(u64,u64)>>(file).unwrap().len()>0); } }
-        "android-sidecar" => { let got = android_handheld::sidecar_cheats(&d.join("gb/Reader Rule Game.gb")); if valid { assert_eq!(got.as_bytes(),CHEAT); } }
+        "android-sidecar" => {
+            let got = android_handheld::launch_cheats(&data, "gb", &d.join("gb/Reader Rule Game.gb"), false);
+            let codes: Vec<(String, String)> = pocket_ui::cheats::parse_cht(&got).into_iter().map(|c| (c.desc, c.code)).collect();
+            if valid { assert_eq!(codes, [("Infinite lives [Your file]".to_string(), "010138CD".to_string())]); }
+            assert!(got.len() <= pocket_ui::cheats::LAUNCH_MAX);
+        }
         "update-card" => { let got = update::card::look_in(&[d.join("card")], "0.0.1", true, &signing_key().verifying_key().to_bytes(), update::card::Target::Rocknix); assert!(!got.message().trim().is_empty()); if valid { assert!(matches!(got,update::card::Look::Offer(_))); } }
         "update-payload" => {
             let rel: update::Release = serde_json::from_value(serde_json::json!({"version":"1","url":"https://example.invalid/payload","sha256":store::sha256_hex(PAYLOAD),"size":PAYLOAD.len(),"notes":"Reader rule"})).unwrap();

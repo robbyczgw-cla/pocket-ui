@@ -85,6 +85,10 @@ impl App {
         self.test_buttons_event(&pe);
         let roster = matches!(pe, PadEvent::Connected { .. } | PadEvent::Disconnected { .. });
         let gone = matches!(pe, PadEvent::Disconnected { .. });
+        if gone {
+            // A pulled controller cancels any pending X hold before `Mux` emits its synthetic release (`box_key`).
+            self.box_key.cancel_on_pad(&pe);
+        }
         let mut merged = self.pad.merge(pe);
         // The power key's release that `Mux` makes up for a device that went away is no release: sleep forgets the press
         // (it confirmed a held power menu entry). Other buttons' releases stay.

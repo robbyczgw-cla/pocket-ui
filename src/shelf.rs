@@ -4,6 +4,31 @@
 
 use crate::pad::Button;
 
+/// Only an unfinished introduction has a value in settings.json.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FirstGameTip {
+    Details,
+    Status,
+    Options,
+}
+
+impl FirstGameTip {
+    /// The bar keeps Play or Open and Back. The 3D box turns with the arrows.
+    pub(crate) fn hints(self, boxed: bool, play: &'static str) -> Vec<(&'static str, &'static str)> {
+        let action = match self {
+            Self::Details => ("X", "See game details"),
+            Self::Status => ("Y", "Set status and stars"),
+            Self::Options => ("START", "Options and emulator"),
+        };
+        let mut hints = vec![action, ("B", "Skip tips"), ("A", play)];
+        if boxed && self == Self::Status {
+            hints.push(("< >", "Turn over"));
+        }
+        hints
+    }
+}
+
 /// The name of Home's one-press entry, in one place (a rename is this line, `assets/i18n` and the docs). `feat/big-shelf`
 /// calls a whole look by this name; which one keeps it is a product decision.
 pub const JUST_PLAY: &str = "Just Play";
@@ -297,6 +322,72 @@ impl StartTap {
 mod tests {
     use super::*;
     use crate::settings::Theme;
+
+    #[test]
+    fn first_game_tips_keep_the_action_and_skip_visible_and_tappable() {
+        use crate::font_style::{self, FontStyle, RetroLetters};
+        use crate::i18n::{self, Lang};
+        use crate::scaled_layout::{Paint, ScaledFrame};
+        use crate::{kit, text::Text, type_scale};
+        let _pad = crate::tv_mode::for_this_thread(false);
+        let mut text = Text::new();
+        let mut frame = ScaledFrame::default();
+        for panel in [(640, 480), (720, 720), (1024, 768), (1280, 720), (960, 720), (1920, 1080), (2560, 1600)] {
+            let mut pixels = vec![0; (panel.0 * panel.1) as usize];
+            let mut plain = pixels.clone();
+            for lang in Lang::ALL {
+                let _lang = i18n::for_this_thread(lang);
+                for (font, letters) in [(FontStyle::Retro, RetroLetters::Departure), (FontStyle::Retro, RetroLetters::Pixelify), (FontStyle::Barlow, RetroLetters::Departure)] {
+                    let _style = font_style::for_this_thread(font, letters);
+                    for size in type_scale::TextSize::ALL {
+                        type_scale::set(size);
+                        for (tip, boxed, key, play) in [
+                            (FirstGameTip::Details, false, Button::North, "Play"),
+                            (FirstGameTip::Status, false, Button::West, "Open"),
+                            (FirstGameTip::Status, true, Button::West, "Play"),
+                            (FirstGameTip::Options, false, Button::Start, "Open"),
+                            (FirstGameTip::Options, true, Button::Start, "Play"),
+                        ] {
+                            let mut hints = tip.hints(boxed, play);
+                            let case = format!("{panel:?} {lang:?} {font:?} {letters:?} {size:?} {tip:?} boxed={boxed}");
+                            if lang != Lang::En {
+                                for (_, label) in &hints {
+                                    assert_ne!(i18n::tr(label), *label, "{case}: untranslated {label}");
+                                }
+                            }
+                            let mut area = None;
+                            frame.render_as(Paint::Native, &mut plain, panel, &mut |c| {
+                                kit::fit_game_tip(&mut text, (c.w, c.h), &mut hints);
+                                kit::page_hints(c, &mut text, &hints);
+                            });
+                            frame.render_as(Paint::Native, &mut pixels, panel, &mut |c| {
+                                let hits = kit::first_game_hints(c, &mut text, tip, boxed, play);
+                                for b in [key, Button::South, Button::East] {
+                                    let hit = hits.iter().find(|h| h.1 == b).unwrap_or_else(|| panic!("{case}: missing {b:?}"));
+                                    assert!(hit.0.x >= 0 && hit.0.x + hit.0.w <= c.w && hit.0.y + hit.0.h <= c.h, "{case}");
+                                    if b == key { area = Some((hit.0, c.w, c.h)); }
+                                }
+                            });
+                            let (a, w, h) = area.unwrap();
+                            let x = |v| (v * panel.0 as i32 / w) as usize;
+                            let y = |v| (v * panel.1 as i32 / h) as usize;
+                            // Antialiased glyphs need not contain even one fully opaque pixel.
+                            let ink_rows = (y(a.y)..y(a.y + a.h)).filter(|&row| {
+                                let start = row * panel.0 as usize;
+                                let span = start + x(a.x)..start + x(a.x + a.w);
+                                pixels[span.clone()] != plain[span]
+                            }).count();
+                            assert!(ink_rows >= 5, "{case}: missing highlighted action ({ink_rows} rows)");
+                            if panel == (640, 480) && font == FontStyle::Retro && letters == RetroLetters::Departure
+                                && size == type_scale::TextSize::Large && lang == Lang::En {
+                                assert!(ink_rows >= 14, "{case}: Large fell back to Normal ({ink_rows} rows)");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fn names(items: &[Item]) -> Vec<String> {
         items.iter().map(|i| format!("{i:?}")).collect()

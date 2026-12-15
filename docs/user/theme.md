@@ -1,7 +1,7 @@
 # Theme and style
 
 Settings → Look → **Style** and **Theme** let you switch between the clean Barlow look and the pixel-art Retro style,
-then pick your colours or a full room. Both styles share the exact same eleven themes, so switching Style always keeps
+then pick your colours or a full room. Both styles share the exact same fifteen themes, so switching Style always keeps
 the theme you already picked. Both rows update live: move with Up/Down, press A or Left/Right to cycle choices, and
 watch the screen change immediately. Your picks are saved with your look and restored by
 [Reset settings](settings-system.md#backup--reset). To change how button prompts look (letters, Xbox colours or
@@ -43,6 +43,10 @@ Light variant that follows [Appearance](settings.md#appearance):
 - **Grey Brick**: classic grey handheld plastic with dark green.
 - **Green X**: bright green on deep dark green-black.
 - **Blue Station**: cool grey plastic with a deep royal blue.
+- **Rose**: dusty pink and cream.
+- **Berry**: deep berry red on warm blush paper.
+- **Lagoon**: sea turquoise over cool mint paper.
+- **Honey**: golden honey on warm, buttery paper.
 - **80s**, **90s**, **2000s** and **Firefly** each bring a full room (on Android too, and in chunkier pixels under Retro):
 - **80s**: an 80s den. Besides the colours it changes the room behind the Shelf and Cabinet layouts: teak wall panels
   under a moulded rail, warm umber plaster above (cream linen and golden oak by day), a lamp on the Cabinet's top board

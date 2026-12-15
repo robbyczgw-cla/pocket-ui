@@ -12,6 +12,11 @@
 //!   opens. Over a split DS game the deck's controls lie over that display's DS screen, dimmed, so where the game
 //!   stands stays in sight.
 //! - Settings › Screen & sound › Lower screen Off: black the whole game.
+//! - Settings › Screen & sound › While playing (`LowerPlayMode`, a one-screen game only): Off keeps the panel black while
+//!   playing (above); Console desk keeps the calm deck lit while playing, dimmed and without controls (`Shows::PlayDeck`);
+//!   Manual & notes shows the game's manual, box back, note, controls, description and achievements there
+//!   (`Shows::PlayManual`, the reading handed over with the start: `Reading`), the calm deck when it has none. The pause
+//!   is the paused deck in every mode, and the game goes back to what it showed on Continue.
 //!
 //! The view and the player are two processes: the view paints the paused deck into a file once (`PICTURE`), the player
 //! shows it (`PlayerSecond.java`) and asks `LowerDeck` what to show after each frame and what a tap there hit.
@@ -26,22 +31,80 @@ pub enum Mode {
     Dark,
     /// Black while playing, the paused deck under the pause menu.
     PauseDeck,
+    /// The calm deck while playing (While playing: Console desk), the paused deck under the pause menu.
+    PlayDeck,
+    /// The game's manual and notes while playing (While playing: Manual & notes), the paused deck under the pause menu.
+    PlayManual,
 }
 
 impl Mode {
+    pub const ALL: [Mode; 4] = [Mode::Dark, Mode::PauseDeck, Mode::PlayDeck, Mode::PlayManual];
+
     /// The name in the player's launch (`lowerMode`).
     pub fn name(self) -> &'static str {
         match self {
             Mode::Dark => "dark",
             Mode::PauseDeck => "deck",
+            Mode::PlayDeck => "play_deck",
+            Mode::PlayManual => "play_manual",
         }
     }
 
     pub fn parse(name: &str) -> Option<Mode> {
-        match name {
-            "dark" => Some(Mode::Dark),
-            "deck" => Some(Mode::PauseDeck),
-            _ => None,
+        Mode::ALL.into_iter().find(|m| m.name() == name)
+    }
+
+    /// The paused deck shows under the pause menu (every mode but Lower screen Off): the view paints its file.
+    pub fn has_deck(self) -> bool {
+        self != Mode::Dark
+    }
+}
+
+/// Settings › Screen & sound › While playing: what a built-in lower panel shows while a one-screen game of our player
+/// runs (`second_display::other_panel_mode`). Off unless chosen: settings.json keeps only the other two.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LowerPlayMode {
+    /// Black while playing: OLED pixels off.
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    /// The calm console desk, dimmed, while playing.
+    #[serde(rename = "desk")]
+    ConsoleDesk,
+    /// The game's manual, box back, note, controls and more while playing.
+    #[serde(rename = "manual")]
+    ManualNotes,
+}
+
+impl LowerPlayMode {
+    pub const ALL: [LowerPlayMode; 3] = [LowerPlayMode::Off, LowerPlayMode::ConsoleDesk, LowerPlayMode::ManualNotes];
+
+    pub fn is_off(&self) -> bool {
+        *self == LowerPlayMode::Off
+    }
+
+    /// The row's value (translated where it is painted).
+    pub fn label(self) -> &'static str {
+        match self {
+            LowerPlayMode::Off => "Off",
+            LowerPlayMode::ConsoleDesk => "Console desk",
+            LowerPlayMode::ManualNotes => "Manual & notes",
+        }
+    }
+
+    /// The next value (A or Right forward, Left backward), round.
+    pub fn step(self, forward: bool) -> LowerPlayMode {
+        let i = LowerPlayMode::ALL.iter().position(|m| *m == self).unwrap_or(0);
+        let n = LowerPlayMode::ALL.len();
+        LowerPlayMode::ALL[if forward { (i + 1) % n } else { (i + n - 1) % n }]
+    }
+
+    /// The player's mode for a one-screen game with Lower screen on.
+    pub fn mode(self) -> Mode {
+        match self {
+            LowerPlayMode::Off => Mode::PauseDeck,
+            LowerPlayMode::ConsoleDesk => Mode::PlayDeck,
+            LowerPlayMode::ManualNotes => Mode::PlayManual,
         }
     }
 }
@@ -54,6 +117,11 @@ pub enum Shows {
     Deck,
     /// The game in its console and its controls: Continue, the slots, Swap screens where it applies.
     DeckWithContinue,
+    /// While playing (Console desk): the calm deck, dimmed, no controls. A tap there never pauses, saves or loads.
+    PlayDeck,
+    /// While playing (Manual & notes): the game's reading (`Reading`); Java shows the calm deck when there is none. A
+    /// tap there never pauses, saves or loads.
+    PlayManual,
 }
 
 impl Shows {
@@ -62,7 +130,14 @@ impl Shows {
             Shows::Black => 0,
             Shows::Deck => 1,
             Shows::DeckWithContinue => 2,
+            Shows::PlayDeck => 3,
+            Shows::PlayManual => 4,
         }
+    }
+
+    /// The game runs while this shows (no pause menu above).
+    pub fn while_playing(self) -> bool {
+        matches!(self, Shows::Black | Shows::PlayDeck | Shows::PlayManual)
     }
 }
 
@@ -72,11 +147,18 @@ pub const SLOTS_CHANGED: i32 = 0x10;
 
 /// What the lower display shows: `paused` the pause menu is open above, `main_page` it shows its first page (where
 /// Continue is), `picture` the view's paused deck could be read.
+/// Under the pause every mode but `Dark` shows the paused deck alike; while playing `PlayDeck` the calm deck (black
+/// without its picture), `PlayManual` the reading (Java falls back to the calm deck, then black), the others black.
 pub fn shows(mode: Mode, picture: bool, paused: bool, main_page: bool) -> Shows {
-    match (mode, picture, paused) {
-        (Mode::PauseDeck, true, true) if main_page => Shows::DeckWithContinue,
-        (Mode::PauseDeck, true, true) => Shows::Deck,
-        _ => Shows::Black,
+    match mode {
+        Mode::Dark => Shows::Black,
+        _ if paused && !picture => Shows::Black,
+        _ if paused && main_page => Shows::DeckWithContinue,
+        _ if paused => Shows::Deck,
+        Mode::PauseDeck => Shows::Black,
+        Mode::PlayDeck if picture => Shows::PlayDeck,
+        Mode::PlayDeck => Shows::Black,
+        Mode::PlayManual => Shows::PlayManual,
     }
 }
 
@@ -110,6 +192,8 @@ pub struct Header {
     pub patch: Rect,
     /// Where Swap screens is painted over the picture with the controls (0, 0, 0, 0: none).
     pub swap_patch: Rect,
+    /// The companion's desk while playing (`desk_size`): (0, 0, its width, its height), (0, 0, 0, 0) for none.
+    pub desk: Rect,
 }
 
 impl Header {
@@ -119,14 +203,24 @@ impl Header {
     }
 }
 
-const MAGIC: &[u8; 8] = b"PUILOW03";
-/// The magic, the size, then sixteen rectangles: Continue, the patch, Swap, its patch, the four slots, their pictures,
-/// and their filled-slot label patches.
-const RECTS: usize = 4 + 3 * SLOTS;
+const MAGIC: &[u8; 8] = b"PUILOW04";
+/// The magic, the size, then seventeen rectangles: Continue, the patch, Swap, its patch, the four slots, their pictures,
+/// their filled-slot label patches, and the desk.
+const RECTS: usize = 4 + 3 * SLOTS + 1;
 const HEADER_LEN: usize = 8 + 4 * 2 + 4 * 4 * RECTS;
 /// No real panel is larger: a larger number is a broken file, not a picture to make room for.
 const MAX_SIDE: u32 = 4096;
 const NONE: Rect = (0, 0, 0, 0);
+
+/// Share of the lower display's height the companion's desk picture takes while playing; the tiles under it take the
+/// rest (`LowerManualPager.DESK_PICTURE` in the Android app).
+pub const DESK_SHARE: f32 = 0.72;
+
+/// The size the companion's desk is painted at for a lower display of `w` x `h`: the whole width, its share of the
+/// height (`DESK_SHARE`), so the picture fills its place without bars.
+pub fn desk_size(w: u32, h: u32) -> (u32, u32) {
+    (w, ((h as f32 * DESK_SHARE).round() as u32).clamp(1, h.max(1)))
+}
 
 /// The paused deck as the view painted it: `base` the calm deck (the menu's other pages), `patch` the pixels of
 /// `Header::patch` with the controls, `swap_patch` those of `Header::swap_patch` with Swap screens too, and
@@ -138,6 +232,8 @@ pub struct Picture {
     pub patch: Vec<u32>,
     pub swap_patch: Vec<u32>,
     pub filled_patches: [Vec<u32>; SLOTS],
+    /// The companion's desk while playing (`Header::desk`), empty without.
+    pub desk: Vec<u32>,
 }
 
 impl Picture {
@@ -153,7 +249,26 @@ impl Picture {
         with_filled: Option<&[u32]>,
         controls: Controls,
     ) -> Vec<u8> {
+        Picture::encode_with_desk(w, h, calm, with, with_swap, with_filled, controls, None)
+    }
+
+    /// [`Picture::encode`] with the companion's desk while playing (`desk`: its width, height and pixels, at most
+    /// `w` x `h`, `desk_size`), kept whole after the patches: the playing desk is its own picture (the table at rest,
+    /// no card), never the paused deck's calm one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_with_desk(
+        w: u32,
+        h: u32,
+        calm: &[u32],
+        with: &[u32],
+        with_swap: Option<&[u32]>,
+        with_filled: Option<&[u32]>,
+        controls: Controls,
+        desk: Option<(u32, u32, &[u32])>,
+    ) -> Vec<u8> {
         let n = (w * h) as usize;
+        let desk = desk.filter(|&(dw, dh, px)| dw > 0 && dh > 0 && dw <= w && dh <= h && px.len() == (dw * dh) as usize);
+        let desk_rect = desk.map_or(NONE, |(dw, dh, _)| (0, 0, dw as i32, dh as i32));
         assert!(
             calm.len() == n
                 && with.len() == n
@@ -175,7 +290,7 @@ impl Picture {
             ..controls
         };
         let label_area: usize = label_rects.iter().map(|r| area(*r)).sum();
-        let mut out = Vec::with_capacity(HEADER_LEN + 4 * (n + area(patch) + area(swap_patch) + label_area));
+        let mut out = Vec::with_capacity(HEADER_LEN + 4 * (n + area(patch) + area(swap_patch) + label_area + area(desk_rect)));
         out.extend_from_slice(MAGIC);
         for v in [w, h] {
             out.extend_from_slice(&v.to_le_bytes());
@@ -186,7 +301,8 @@ impl Picture {
             .into_iter()
             .chain(slots)
             .chain(pics)
-            .chain(label_rects);
+            .chain(label_rects)
+            .chain([desk_rect]);
         for v in rects.flat_map(|r| [r.0, r.1, r.2, r.3]) {
             out.extend_from_slice(&v.to_le_bytes());
         }
@@ -208,6 +324,9 @@ impl Picture {
             for r in label_rects {
                 cut(f, r);
             }
+        }
+        for p in desk.map_or(&[][..], |(_, _, px)| px) {
+            out.extend_from_slice(&(p | 0xff00_0000).to_le_bytes());
         }
         out
     }
@@ -250,7 +369,11 @@ impl Picture {
             slot_pics: four(4 + SLOTS),
             slot_labels: four(4 + 2 * SLOTS),
         };
-        Some(Header { w, h, controls, patch: rects[1], swap_patch: rects[3] })
+        let desk = rects[RECTS - 1];
+        if (desk.2 > 0) != (desk.3 > 0) || desk.0 != 0 || desk.1 != 0 {
+            return None;
+        }
+        Some(Header { w, h, controls, patch: rects[1], swap_patch: rects[3], desk })
     }
 
     /// The whole file, or None when it is cut short or no picture.
@@ -261,7 +384,8 @@ impl Picture {
         let label_rects = header.controls.slot_labels.unwrap_or([NONE; SLOTS]);
         let label_areas: [usize; SLOTS] = label_rects.map(area);
         let label_total: usize = label_areas.iter().sum();
-        if bytes.len() != HEADER_LEN + 4 * (n + m + s + label_total) {
+        let d = area(header.desk);
+        if bytes.len() != HEADER_LEN + 4 * (n + m + s + label_total + d) {
             return None;
         }
         let px = |from: usize, count: usize| -> Vec<u32> {
@@ -279,6 +403,7 @@ impl Picture {
             base: px(HEADER_LEN, n),
             patch: px(HEADER_LEN + 4 * n, m),
             swap_patch: px(HEADER_LEN + 4 * (n + m), s),
+            desk: px(cursor, d),
             filled_patches,
         })
     }
@@ -656,7 +781,7 @@ impl LowerDeck {
     /// None for a mode that is none of ours.
     pub fn open(mode: &str, picture: &std::path::Path) -> Option<LowerDeck> {
         let mode = Mode::parse(mode)?;
-        let header = (mode == Mode::PauseDeck && !picture.as_os_str().is_empty())
+        let header = (mode.has_deck() && !picture.as_os_str().is_empty())
             .then(|| std::fs::File::open(picture).ok().and_then(Picture::read_header))
             .flatten();
         Some(LowerDeck::new(mode, header))
@@ -664,7 +789,7 @@ impl LowerDeck {
 
     /// The paused deck was wanted but its file couldn't be read: black under the pause as well.
     pub fn missing_picture(&self) -> bool {
-        self.mode == Mode::PauseDeck && self.picture.is_none()
+        self.mode.has_deck() && self.picture.is_none()
     }
 
     /// What the lower display shows now (as last told).
@@ -852,10 +977,10 @@ mod tests {
         dark.update(true, true);
         assert_eq!(dark.tap_at(0.77, 0.23, true), None);
         // The view's file couldn't be read: no half deck, black.
-        let mut lost = LowerDeck::new(Mode::PauseDeck, Picture::header(b"PUILOW03 cut"));
+        let mut lost = LowerDeck::new(Mode::PauseDeck, Picture::header(b"PUILOW04 cut"));
         assert_eq!(lost.update(true, true), Some(Shows::Black));
         // Older deck formats from an older view: not read as this one.
-        for magic in [b"PUILOW01", b"PUILOW02"] {
+        for magic in [b"PUILOW01", b"PUILOW02", b"PUILOW03"] {
             let mut old = magic.to_vec();
             old.extend_from_slice(&[0; 400]);
             assert_eq!(Picture::header(&old), None);
@@ -913,6 +1038,28 @@ mod tests {
         let mut huge = bytes.clone();
         huge[8..12].copy_from_slice(&100_000u32.to_le_bytes());
         assert_eq!(Picture::header(&huge), None);
+    }
+
+    /// The companion's desk while playing travels as its own whole picture after the patches, at its own size (the
+    /// lower display's width, `DESK_SHARE` of its height): the paused deck's pictures stay exactly as they were.
+    #[test]
+    fn the_file_carries_the_playing_desk_whole_beside_the_paused_deck() {
+        let (a, b, c, f, controls) = pictures();
+        let (dw, dh) = desk_size(40, 30);
+        assert_eq!((dw, dh), (40, 22));
+        assert_eq!(desk_size(1280, 960), (1280, 691));
+        let desk: Vec<u32> = (0..dw * dh).map(|i| 0x6a4428 + i).collect();
+        let bytes = Picture::encode_with_desk(40, 30, &a, &b, Some(&c), Some(&f), controls, Some((dw, dh, &desk)));
+        let p = Picture::decode(&bytes).expect("its own file");
+        assert_eq!(p.header.desk, (0, 0, 40, 22));
+        assert_eq!(p.desk, desk.iter().map(|p| p | 0xff00_0000).collect::<Vec<_>>());
+        let without = Picture::decode(&Picture::encode(40, 30, &a, &b, Some(&c), Some(&f), controls)).unwrap();
+        assert_eq!((without.header.desk, without.desk.len()), ((0, 0, 0, 0), 0));
+        assert_eq!((p.base, p.patch, p.swap_patch, p.filled_patches), (without.base, without.patch, without.swap_patch, without.filled_patches));
+        // A desk larger than the display, or of the wrong length, is left out rather than written broken.
+        let big = vec![0u32; 41 * 22];
+        assert_eq!(Picture::decode(&Picture::encode_with_desk(40, 30, &a, &b, None, Some(&f), controls, Some((41, 22, &big)))).unwrap().header.desk, (0, 0, 0, 0));
+        assert_eq!(Picture::decode(&bytes[..bytes.len() - 4]), None, "cut in the desk");
     }
 
     /// Java is told about the slots when the controls come up and again only when a slot changed (a save from the menu
@@ -1091,9 +1238,78 @@ mod tests {
         assert_ne!(slot_fingerprint(&base), before, "a picture that comes after its save is news for the deck");
     }
 
+    /// Every mode × pause × main page × picture: the pause shows the paused deck alike in every mode but Dark; while
+    /// playing Console desk shows the calm deck (black without its picture), Manual & notes its reading (even without
+    /// the picture: Java falls back), Off and Dark black.
+    #[test]
+    fn what_each_mode_shows_playing_and_paused() {
+        for mode in Mode::ALL {
+            for picture in [true, false] {
+                for main_page in [true, false] {
+                    let paused = shows(mode, picture, true, main_page);
+                    let want = match (mode, picture, main_page) {
+                        (Mode::Dark, _, _) | (_, false, _) => Shows::Black,
+                        (_, true, true) => Shows::DeckWithContinue,
+                        (_, true, false) => Shows::Deck,
+                    };
+                    assert_eq!(paused, want, "{mode:?} picture {picture} main {main_page}: paused");
+                    let playing = shows(mode, picture, false, main_page);
+                    let want = match (mode, picture) {
+                        (Mode::PlayDeck, true) => Shows::PlayDeck,
+                        (Mode::PlayManual, _) => Shows::PlayManual,
+                        _ => Shows::Black,
+                    };
+                    assert_eq!(playing, want, "{mode:?} picture {picture} main {main_page}: playing");
+                    assert!(playing.while_playing() && !matches!(paused, Shows::PlayDeck | Shows::PlayManual));
+                }
+            }
+        }
+        let codes: Vec<i32> = [Shows::Black, Shows::Deck, Shows::DeckWithContinue, Shows::PlayDeck, Shows::PlayManual].iter().map(|s| s.code()).collect();
+        assert_eq!(codes, [0, 1, 2, 3, 4], "PlayerSecond.java's codes");
+        assert!(codes.iter().all(|c| c & SLOTS_CHANGED == 0));
+    }
+
+    /// While playing the desk or the reading is shown, but nothing there is a control: a tap anywhere hits neither
+    /// Continue nor a slot nor Swap, and the slots are not even looked at. Under the pause the controls answer as before,
+    /// and Continue goes back to the play view.
+    #[test]
+    fn taps_while_playing_never_continue_save_or_load() {
+        let (a, b, c, f, controls) = pictures();
+        for mode in [Mode::PlayDeck, Mode::PlayManual] {
+            let mut lower = LowerDeck::new(mode, Picture::header(&Picture::encode(40, 30, &a, &b, Some(&c[..]), Some(&f[..]), controls)));
+            assert!(!lower.missing_picture());
+            let playing = if mode == Mode::PlayDeck { Shows::PlayDeck } else { Shows::PlayManual };
+            let mut looked = false;
+            assert_eq!(lower.state(false, true, || { looked = true; 1 }), playing.code());
+            assert!(!looked, "{mode:?}: no slots read while playing");
+            for y in 0..=20 {
+                for x in 0..=20 {
+                    assert_eq!(lower.tap_at(x as f32 / 20.0, y as f32 / 20.0, true), None, "{mode:?}: ({x}, {y})");
+                }
+            }
+            assert_eq!(lower.update(true, true), Some(Shows::DeckWithContinue));
+            assert_eq!(lower.tap_at(0.75, 0.23, false), Some(Tap::Continue), "{mode:?}: the pause's Continue as before");
+            assert_eq!(lower.update(false, true), Some(playing), "{mode:?}: back to the play view");
+            assert_eq!(lower.tap_at(0.75, 0.23, false), None);
+        }
+    }
+
+    /// Settings › Screen & sound › While playing: Off, Console desk, Manual & notes, round in both directions, each its
+    /// player's mode.
+    #[test]
+    fn while_playing_steps_round_and_names_its_mode() {
+        use LowerPlayMode::*;
+        assert_eq!([Off.step(true), ConsoleDesk.step(true), ManualNotes.step(true)], [ConsoleDesk, ManualNotes, Off]);
+        assert_eq!([Off.step(false), ConsoleDesk.step(false), ManualNotes.step(false)], [ManualNotes, Off, ConsoleDesk]);
+        assert_eq!(LowerPlayMode::default(), Off);
+        assert_eq!([Off.label(), ConsoleDesk.label(), ManualNotes.label()], ["Off", "Console desk", "Manual & notes"]);
+        assert_eq!([Off.mode(), ConsoleDesk.mode(), ManualNotes.mode()], [Mode::PauseDeck, Mode::PlayDeck, Mode::PlayManual]);
+        assert!(Mode::ALL.iter().all(|m| m.has_deck() == (*m != Mode::Dark)));
+    }
+
     #[test]
     fn modes_go_through_the_launch_by_name() {
-        for m in [Mode::Dark, Mode::PauseDeck] {
+        for m in Mode::ALL {
             assert_eq!(Mode::parse(m.name()), Some(m));
         }
         assert_eq!(Mode::parse(""), None);

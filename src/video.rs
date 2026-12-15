@@ -416,6 +416,7 @@ impl Renderer {
             let size = (width, height, format);
             if self.tex_size != size {
                 gl.tex_image_2d(glow::TEXTURE_2D, 0, prep.internal as i32, width as i32, height as i32, 0, prep.gl_format, prep.kind, Some(&prep.data));
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, crate::video_program::max_mip_level(height));
                 self.tex_size = size;
             } else {
                 gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, width as i32, height as i32, prep.gl_format, prep.kind, glow::PixelUnpackData::Slice(&prep.data));
@@ -435,6 +436,7 @@ impl Renderer {
             if self.tex_size != (w, h, FORMAT_HW) {
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
                 gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, None);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, crate::video_program::max_mip_level(h));
                 self.tex_size = (w, h, FORMAT_HW);
             }
             let (read, draw) = match self.copy_fbos {

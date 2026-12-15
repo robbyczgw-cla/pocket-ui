@@ -85,7 +85,7 @@ tool_changed() { [ -n "${GATE_FULL:-}" ] || [ -z "$changed" ] || printf '%s\n' "
 # back under the published [0.5.1] with a green gate. Here it checks the train's tree after that merge; --no-vetoed keeps
 # its verdict the same on every gate host (the vetoed list is the maintainer's, the queue client checks it before queueing).
 fast_started=$(date +%s) fast_pids= fast_names=
-for fast_check in i18n-extract.py reader-inventory.py check-changelog.py test-check-changelog.py test-reader-inventory.py \
+for fast_check in i18n-extract.py reader-inventory.py check-changelog.py systems-gen.py devices-gen.py game-profiles-gen.py test-check-changelog.py test-reader-inventory.py \
     test-i18n-extract.py kern-walk.py; do
     [ -f "scripts/$fast_check" ] || continue
     case $fast_check in
@@ -95,7 +95,7 @@ for fast_check in i18n-extract.py reader-inventory.py check-changelog.py test-ch
     test-reader-inventory.py) tool_changed '^scripts/(test-)?reader-inventory\.py$' || continue ;;
     test-i18n-extract.py) tool_changed '^scripts/(test-)?i18n-extract\.py$' || continue ;;
     esac
-    case $fast_check in i18n-extract.py) fast_args=--check ;; check-changelog.py) fast_args=--no-vetoed ;; kern-walk.py) fast_args=--self-test ;; *) fast_args= ;; esac
+    case $fast_check in i18n-extract.py|systems-gen.py|devices-gen.py|game-profiles-gen.py) fast_args=--check ;; check-changelog.py) fast_args=--no-vetoed ;; kern-walk.py) fast_args=--self-test ;; *) fast_args= ;; esac
     # shellcheck disable=SC2086
     python3 -I "scripts/$fast_check" $fast_args >"/tmp/gate-fast-$name.$fast_check.log" 2>&1 &
     fast_pids="$fast_pids $!" fast_names="$fast_names $fast_check"

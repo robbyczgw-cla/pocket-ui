@@ -290,6 +290,7 @@ impl Graphics {
             let key = (w, h, internal);
             if *previous != key {
                 gl.tex_image_2d(glow::TEXTURE_2D, 0, internal as i32, w, h, 0, format, kind, Some(data));
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, pocket_ui::video_program::max_mip_level(h as u32));
                 *previous = key;
             } else {
                 gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, w, h, format, kind, glow::PixelUnpackData::Slice(data));
@@ -316,6 +317,7 @@ impl Graphics {
                     glow::UNSIGNED_BYTE,
                     Some(bytes),
                 );
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, pocket_ui::video_program::max_mip_level(size.1.max(1) as u32));
                 *previous = size;
             } else {
                 gl.tex_sub_image_2d(
@@ -687,6 +689,7 @@ impl Drop for Graphics {
             if let Some(sampler) = self.shared_sampler { self.gl.delete_sampler(sampler); }
             self.gl.delete_program(self.program);
             self.gl.delete_program(self.solid_program);
+            self.picture_programs.delete(&self.gl);
             self.gl.delete_vertex_array(self.vao);
         }
     }

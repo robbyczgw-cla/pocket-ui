@@ -67,6 +67,7 @@ Painted out with the console's own plastic: PS2 logo and "playstation2" on top, 
 PixelLab image-to-pixelart: 2 credits (base, tray), strength 300. "PS2 Tray.jpg" (CC BY-SA) was looked at only, not used.
 Scripts: tools/ps2_prep.py ps2_base.py ps2_tray.py ps2_finish.py
 Round 2: slot moved two ridges higher on the front (base re-converted, +1 credit), tray cut to 130 mm out, 16 art px transparent padding at the bottom of base/over, disc hover in front of the tray (flat).
+Pixel frames (`pixel_closed`, `pixel_half`, `pixel_open`, `pixel_led`): generated pixel-art masters, see "PlayStation 2 Fat pixel art" in `assets/systems/SOURCES.md`. `pixel_rig` in `rig.json` (seat in the round well, half-way tray spindle, power light) is measured on the open frame itself. The photo layers above (`base`, `over`, `tray`) stay for the layered fallback.
 
 ## psx
 psx rig. Photos (all Public domain, Evan Amos, via Wikimedia Commons, checked with the Commons API):
@@ -236,7 +237,7 @@ Derived from the consoles' own public-domain pixel-art pictures in `assets/syste
 - `neocd`: `base.png` with an open top-loading CD well, platter, laser sled, and spindle hub; `top.png` cut along the lid seam from the closed console; `under.png` in darkened lid plastic with its central magnetic clamp; `over.png` holds the front rim.
 
 ## Console colours 6 (3ds-aqua, 3ds-black, nds-black, psp-white, ps2-silver)
-Pixel-registered plastic recolours of the existing rig files (`3ds/base.png`, `nds/base.png`, `psp/{front,base,top,under}.png`, `ps2/{base,over,tray}.png`) matching the shelf pictures in `assets/systems/colours/`. Each handheld variant keeps its exact display glass pixels so `insert_rig::display_mask` stays identical to the original; `psp-white` includes its own Ceramic White `front.png` and darkened underside; `ps2-silver` includes its own Satin Silver `over.png` and `tray.png`. Licences are those of the original public-domain/CC0 files they derive from.
+Pixel-registered plastic recolours of the existing rig files (`3ds/base.png`, `nds/base.png`, `psp/{front,base,top,under}.png`) matching the shelf pictures in `assets/systems/colours/`. Each handheld variant keeps its exact display glass pixels so `insert_rig::display_mask` stays identical to the original; `psp-white` includes its own Ceramic White `front.png` and darkened underside. `ps2-silver` is its own pixel frames from the PS2 Fat pixel art (`ps2-silver/pixel_*.png`, see `## ps2`). Licences are those of the original public-domain/CC0 files they derive from.
 
 ## Top-slot cartridges and CD-ROM2 (atari2600, atari7800, atarijaguar, pcenginecd, sega32x)
 - `atari2600`, `atari7800`, `atarijaguar`, `sega32x`: `base.png` is the system picture from `assets/systems/<id>.png` (Evan Amos public-domain photos, sources and licences in `assets/systems/SOURCES.md`), with `over.png` cut along the front lip of the cartridge slot so each cartridge drops behind the front shell edge. `rig.json` measures the slot and seat directly on each picture (`atarijaguar` also places the red power LED below the orange power button). No new PixelLab credits.

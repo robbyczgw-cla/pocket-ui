@@ -15,7 +15,7 @@ profile=${1:-release}
 [ -d "$here/demo/storage/roms" ] || { echo "no demo library: python3 -I web/make-demo-library.py <thumbs> web/demo/storage" >&2; exit 1; }
 command -v emcc >/dev/null || { echo "emcc not on PATH (source emsdk_env.sh)" >&2; exit 1; }
 
-exports=_main,_pocket_web_button,_pocket_web_touch,_pocket_web_resize,_pocket_web_redraw,_pocket_web_frame,_pocket_web_card,_pocket_web_paint_stats,_pocket_web_audio,_pocket_web_audio_running,_malloc,_free
+exports=_main,_pocket_web_button,_pocket_web_touch,_pocket_web_resize,_pocket_web_redraw,_pocket_web_frame,_pocket_web_frame_lower,_pocket_web_touch_lower,_pocket_web_resize_lower,_pocket_web_card,_pocket_web_paint_stats,_pocket_web_audio,_pocket_web_audio_running,_malloc,_free
 features=+atomics,+bulk-memory,+mutable-globals
 cflags=-pthread
 [ "${WEB_SIMD:-1}" = 1 ] && features=$features,+simd128 && cflags="$cflags -msimd128"

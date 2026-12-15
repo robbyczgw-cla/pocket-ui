@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use crate::cabinet_art::Pic;
@@ -106,7 +107,64 @@ impl Pet {
     }
 
     pub fn awake(self) -> &'static Sprite {
-        self.sprite(3)
+        self.sprite(AWAKE_FRAME)
+    }
+
+    /// Non-blocking lookup of the Settings preview sprite (`awake`). Returns `None` for `Off` or while
+    /// the portrait has not been decoded yet; never decodes or waits on `OnceLock`.
+    pub fn awake_cached(self) -> Option<&'static Sprite> {
+        AWAKE_CACHE.try_get(self)
+    }
+
+    /// True when the Settings preview sprite (`awake`) is already decoded in memory (always true for `Off`).
+    pub fn awake_ready(self) -> bool {
+        AWAKE_CACHE.is_ready(self)
+    }
+
+    /// True when every pet's Settings preview sprite (`awake`) is already decoded in memory.
+    pub fn awake_all_ready() -> bool {
+        AWAKE_CACHE.all_ready()
+    }
+
+    /// Decodes only this pet's `awake` portrait into the cache (`Off` is a no-op and decodes nothing).
+    pub fn prewarm_awake_one(self) {
+        AWAKE_CACHE.prewarm_one(self, decode_awake);
+    }
+
+    /// Startup hook after the first frame: only prewarms the active companion off the UI thread, and
+    /// schedules nothing when the companion is `Off` so unused portraits stay out of RAM.
+    #[cfg(not(all(target_os = "android", not(feature = "handheld"))))]
+    pub fn prewarm_for_startup(self) -> bool {
+        let Some(pet) = self.animal() else {
+            return false;
+        };
+        crate::startup::after_first_frame("pet-awake", move || pet.prewarm_awake_one());
+        true
+    }
+
+    /// Starts a single non-blocking background decode of any remaining `awake` portraits and calls
+    /// `on_ready` when finished so the UI can redraw. Returns `true` if a new background decode was spawned.
+    pub fn request_awake_prewarm(on_ready: impl FnOnce() + Send + 'static) -> bool {
+        if !AWAKE_CACHE.try_claim_prewarm() {
+            return false;
+        }
+        let spawned = std::thread::Builder::new().name("pet-awake".into()).spawn(move || {
+            let _guard = PrewarmGuard(&AWAKE_CACHE.in_flight);
+            AWAKE_CACHE.prewarm_all(decode_awake);
+            drop(_guard);
+            on_ready();
+        });
+        if spawned.is_err() {
+            AWAKE_CACHE.in_flight.store(false, Ordering::Release);
+            return false;
+        }
+        true
+    }
+
+    /// Decodes every pet's tiny `awake` portrait off the UI thread so scrolling onto Companion in Settings
+    /// or stepping between pets never stalls on first-frame PNG decoding.
+    pub fn prewarm_awake() {
+        AWAKE_CACHE.prewarm_all(decode_awake);
     }
 
     pub fn vinyl(self, frame: usize) -> &'static Sprite {
@@ -115,14 +173,81 @@ impl Pet {
 
     /// A frame of the pet; `Off` is a clear pixel, so a place that paints the choice as it is shows nothing there.
     fn sprite(self, frame: usize) -> &'static Sprite {
-        static CACHE: [[OnceLock<Sprite>; 8]; Pet::ALL.len()] = [const { [const { OnceLock::new() }; 8] }; Pet::ALL.len()];
         static NONE: OnceLock<Sprite> = OnceLock::new();
         if self == Self::Off {
             return NONE.get_or_init(|| Sprite { w: 1, h: 1, px: vec![0] });
         }
-        CACHE[self as usize][frame].get_or_init(|| system_art::decode(PET_ART[self as usize][frame]).expect("embedded pet"))
+        if frame == AWAKE_FRAME {
+            return AWAKE_CACHE.get_or_decode(self, decode_awake);
+        }
+        PET_CACHE[self as usize][frame].get_or_init(|| system_art::decode(PET_ART[self as usize][frame]).expect("embedded pet"))
     }
 }
+
+fn decode_awake(pet: Pet) -> Sprite {
+    system_art::decode(PET_ART[pet as usize][AWAKE_FRAME]).expect("embedded pet")
+}
+
+struct PrewarmGuard<'a>(&'a AtomicBool);
+
+impl Drop for PrewarmGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct AwakeCache {
+    slots: [OnceLock<Sprite>; Pet::ALL.len()],
+    in_flight: AtomicBool,
+}
+
+impl AwakeCache {
+    const fn new() -> Self {
+        Self {
+            slots: [const { OnceLock::new() }; Pet::ALL.len()],
+            in_flight: AtomicBool::new(false),
+        }
+    }
+
+    fn try_get(&self, pet: Pet) -> Option<&Sprite> {
+        if pet == Pet::Off {
+            return None;
+        }
+        self.slots[pet as usize].get()
+    }
+
+    fn is_ready(&self, pet: Pet) -> bool {
+        pet == Pet::Off || self.slots[pet as usize].get().is_some()
+    }
+
+    fn all_ready(&self) -> bool {
+        Pet::ALL.iter().all(|pet| self.is_ready(*pet))
+    }
+
+    fn get_or_decode(&self, pet: Pet, decode: impl FnOnce(Pet) -> Sprite) -> &Sprite {
+        self.slots[pet as usize].get_or_init(|| decode(pet))
+    }
+
+    fn prewarm_one(&self, pet: Pet, decode: impl FnOnce(Pet) -> Sprite) {
+        if pet != Pet::Off {
+            let _ = self.get_or_decode(pet, decode);
+        }
+    }
+
+    fn prewarm_all(&self, mut decode: impl FnMut(Pet) -> Sprite) {
+        for pet in Pet::ALL {
+            self.prewarm_one(pet, &mut decode);
+        }
+    }
+
+    fn try_claim_prewarm(&self) -> bool {
+        !self.all_ready() && self.in_flight.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+}
+
+const AWAKE_FRAME: usize = 3;
+static AWAKE_CACHE: AwakeCache = AwakeCache::new();
+static PET_CACHE: [[OnceLock<Sprite>; 8]; Pet::ALL.len()] = [const { [const { OnceLock::new() }; 8] }; Pet::ALL.len()];
 
 // Three breaths, one portrait and four frames by the record player.
 const PET_ART: [[&[u8]; 8]; Pet::ALL.len()] = [
@@ -432,6 +557,88 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn pet_awake_prewarm_populates_every_animal_and_keeps_off_empty() {
+        assert!(Pet::Off.awake_ready(), "Off never needs PNG decoding");
+        assert!(Pet::Off.awake_cached().is_none(), "Off never returns a sprite to paint");
+        Pet::prewarm_awake();
+        assert!(Pet::awake_all_ready(), "all pet portraits decoded by prewarm_awake");
+        for pet in Pet::ALL {
+            assert!(pet.awake_ready(), "{pet:?} awake sprite ready");
+            let sp = pet.awake_cached().expect("cached after prewarm");
+            assert!(sp.w > 1 && sp.h > 1 && sp.px.iter().any(|p| p >> 24 == 255), "{pet:?} awake portrait has pixels");
+        }
+        assert_eq!(Pet::Off.animal(), None);
+        assert!(Pet::Off.awake().px.iter().all(|p| p >> 24 == 0));
+    }
+
+    /// Guard test: a cold `AwakeCache` never blocks or decodes synchronously on the render thread even while a
+    /// background decode is mid-flight, deduplicates prewarm requests, keeps `Off` completely uncached, and
+    /// delivers cached sprites after the background decode completes.
+    #[test]
+    fn awake_cache_never_blocks_render_when_cold_and_keeps_off_uncached() {
+        use std::sync::{Arc, Barrier};
+        use std::time::{Duration, Instant};
+
+        let cache = Arc::new(AwakeCache::new());
+        // Prewarming Off must leave all three animal slots cold.
+        cache.prewarm_one(Pet::Off, decode_awake);
+        for pet in Pet::ALL {
+            assert!(cache.try_get(pet).is_none(), "{pet:?} must stay cold after Off");
+        }
+
+        // Single-pet prewarm (startup with an active pet) populates only that pet.
+        cache.prewarm_one(Pet::Cat, decode_awake);
+        assert!(cache.try_get(Pet::Cat).is_some(), "active pet decoded");
+        assert!(cache.try_get(Pet::JackRussell).is_none(), "other pet stays cold");
+        assert!(cache.try_get(Pet::Maltese).is_none(), "other pet stays cold");
+
+        // Now start a background prewarm that pauses mid-decode behind a barrier.
+        assert!(cache.try_claim_prewarm(), "first claim succeeds");
+        assert!(!cache.try_claim_prewarm(), "duplicate claim while in flight is suppressed");
+
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let notified = Arc::new(AtomicBool::new(false));
+
+        let c_bg = Arc::clone(&cache);
+        let e_bg = Arc::clone(&entered);
+        let r_bg = Arc::clone(&release);
+        let n_bg = Arc::clone(&notified);
+        let bg = std::thread::spawn(move || {
+            let _guard = PrewarmGuard(&c_bg.in_flight);
+            c_bg.prewarm_all(|pet| {
+                if pet == Pet::JackRussell {
+                    e_bg.wait();
+                    r_bg.wait();
+                }
+                decode_awake(pet)
+            });
+            drop(_guard);
+            n_bg.store(true, Ordering::Release);
+        });
+
+        // Wait until the worker is actively inside OnceLock::get_or_init for JackRussell.
+        entered.wait();
+
+        // Render-thread lookup MUST return None immediately without waiting on the in-flight decode.
+        let t0 = Instant::now();
+        assert!(cache.try_get(Pet::JackRussell).is_none(), "cold in-flight slot returns None without blocking");
+        assert!(cache.try_get(Pet::Maltese).is_none(), "unstarted slot returns None without blocking");
+        assert!(t0.elapsed() < Duration::from_millis(50), "non-blocking render lookup stalled for {:?}", t0.elapsed());
+
+        // Release the worker and verify all portraits become ready and redraw notification fires.
+        release.wait();
+        bg.join().unwrap();
+        assert!(notified.load(Ordering::Acquire), "redraw callback fired once prewarm finished");
+        assert!(cache.all_ready(), "all portraits ready after background prewarm");
+        assert!(!cache.try_claim_prewarm(), "already-warm cache needs no new prewarm thread");
+        for pet in Pet::ALL {
+            let sp = cache.try_get(pet).expect("portrait available for next paint");
+            assert_eq!((sp.w, sp.h), (45, 24), "{pet:?} dimensions");
         }
     }
 }

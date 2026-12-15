@@ -590,6 +590,19 @@ for SH in dash "busybox ash"; do
   # Enter the app starter directly: exit 76 is the durable boot script's rollback request.
   rc=$(ENTRY=pocket-ui/app/start.sh run_updater "$SHBIN" "$C" 5)
   check "engine data failure: requests rollback without starting UI or publishing success" "[ $rc = 76 ] && grep -q '^seed-failed' $WORK/log && ! grep -q '^ui start' $WORK/log && [ ! -e $C/Roms/bios/.pocket-ui-data ] && [ -s $C/pocket-ui/storage/pocket-ui/update-pending ]"
+  check "engine data failure: tried twice, both exit codes and the stop are in boot.log" "[ \"\$(grep -c '^seed-failed' $WORK/log)\" = 2 ] && grep -q 'try 1: the seed helper failed (exit 8)' $C/pocket-ui/logs/boot.log && grep -q 'trying once more' $C/pocket-ui/logs/boot.log && grep -q 'try 2: the seed helper failed (exit 8)' $C/pocket-ui/logs/boot.log && grep -q 'could not be prepared after 2 tries' $C/pocket-ui/logs/boot.log"
+  # One card hiccup must not cost an update: the first try fails, the retry a second later succeeds, the start goes on.
+  make_card "$C"; rm -f "$C/Roms/bios/.pocket-ui-data" "$C/seed-tries"
+  mkdir -p "$C/pocket-ui/app/bios-data" "$C/pocket-ui/storage/pocket-ui"; echo engine >"$C/pocket-ui/app/bios-data/engine.dat"
+  cat "$C/pocket-ui/app/RELEASE" >"$C/pocket-ui/storage/pocket-ui/update-pending"
+  fake_pocket_ui "$C" 'if [ "${1:-}" = --brick-seed-data ]; then
+    n=$(($(cat "$BRICK_CARD/seed-tries" 2>/dev/null || echo 0) + 1)); echo $n >"$BRICK_CARD/seed-tries"
+    [ $n = 1 ] && { echo seed-failed >>"$BRICK_TEST_LOG"; exit 5; }
+    printf "%s\n" "$4" >"$3/.pocket-ui-data"; echo seed >>"$BRICK_TEST_LOG"; exit 0
+  fi
+  echo "ui start" >>"$BRICK_TEST_LOG"; sleep 30'
+  rc=$(ENTRY=pocket-ui/app/start.sh run_updater "$SHBIN" "$C" 6)
+  check "engine data hiccup: one failed try, the retry succeeds and pocket-ui starts (no rollback)" "[ $rc = 124 ] && [ \"\$(cat $C/seed-tries)\" = 2 ] && grep -q '^seed-failed' $WORK/log && grep -q '^seed\$' $WORK/log && grep -q '^ui start' $WORK/log && cmp -s $C/pocket-ui/app/RELEASE $C/Roms/bios/.pocket-ui-data && grep -q 'try 1: the seed helper failed (exit 5)' $C/pocket-ui/logs/boot.log && grep -q 'checked in Roms/bios' $C/pocket-ui/logs/boot.log && ! grep -q 'could not be prepared' $C/pocket-ui/logs/boot.log"
 
   # 5c. The boot picture ends before pocket-ui starts. Until 08.11. its pocket-fb outlived the kill (aimed at the subshell around
   # it) and held the screen beside the real bridge for the picture's whole 10 minutes.

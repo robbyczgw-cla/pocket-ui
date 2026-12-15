@@ -70,7 +70,7 @@ If two files for the same console would clean down to the exact same title, pock
 time, favourites and notes stay tied to each file. Recent games (Continue and a held SELECT), Play history and the web
 companion all use the same cleaned names.
 
-For Lens, smart shelves, Echoes, Versions, play history and Year in review, see [Curator](curator.md).
+For Lens, smart shelves, Similar games, Versions, play history and Year in review, see [Curator](curator.md).
 
 ## A card from another handheld
 

@@ -217,6 +217,7 @@ updates:ready
 updates:confirm
 updates:confirm-low
 updates:off
+updates:beta
 updates:card
 updates:card-refused
 updates:card-none
@@ -235,6 +236,11 @@ report:saved
 report:saved-card
 report:full
 report:readonly
+report:phone
+report:phone-sending
+report:phone-done
+report:phone-expired
+report:phone-offline
 tools
 tools:99
 tools:all

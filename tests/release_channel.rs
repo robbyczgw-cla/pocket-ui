@@ -541,13 +541,49 @@ fn a_version_other_than_plain_numbers_is_refused() {
     let inp = release_out(&tmp.0);
     let (key, _) = throwaway_key(&tmp.0);
     // 0.3.0-rc1 would count as newer than 0.3.0 on every pocket-ui (update::newer), 0.3 as older than 0.3.0.
-    for bad in ["9.9.9-rc1", "9.9", "9.9.9.1", "v9.9.9", "9.9.9+dev"] {
+    for bad in ["9.9.9-rc1", "9.9.9-beta.1", "9.9.9-rc.1", "9.9", "9.9.9.1", "v9.9.9", "9.9.9+dev"] {
         let (out, _) = build(&tmp.0, &inp, &key, &["--version", bad]);
         assert_eq!(out.status.code(), Some(2), "{bad}: {}", text(&out));
         assert!(text(&out).contains("plain X.Y.Z"), "{bad}: {}", text(&out));
     }
     let (out, _) = build(&tmp.0, &inp, &key, &["--version", VERSION]);
     assert!(out.status.success(), "{}", text(&out));
+}
+
+#[test]
+fn beta_channels_accept_semver_prereleases_and_four_part_versions_while_refusing_malformed() {
+    let tmp = Tmp::new("beta-versions");
+    let (key, public) = throwaway_key(&tmp.0);
+    let make_inp = |ver: &str| {
+        let out = tmp.0.join(format!("in-{ver}"));
+        std::fs::create_dir_all(out.join("bin")).unwrap();
+        std::fs::write(out.join("bin/pocket-ui"), fake_program(183, &format!("pocket-ui {ver}"))).unwrap();
+        std::fs::write(out.join("bin/pocket-core"), fake_program(183, &format!("pocket-core {ver}"))).unwrap();
+        std::fs::write(out.join("NOTES.txt"), b"Beta notes.").unwrap();
+        out
+    };
+    for (channel, ver) in [
+        ("beta", "0.11.1-beta.1"),
+        ("stable-beta", "0.11.1-rc.2"),
+        ("darkos-beta", "0.11.0.1"),
+    ] {
+        let inp = make_inp(ver);
+        let (out, site) = build(&tmp.0, &inp, &key, &["--channel", channel, "--version", ver, "--github-primary"]);
+        assert!(out.status.success(), "{channel}/{ver}: {}", text(&out));
+        let path = site.join(format!("updates/{channel}/update.json"));
+        let manifest = parse_manifest(
+            &std::fs::read(&path).unwrap(),
+            &std::fs::read_to_string(path.with_extension("json.sig")).unwrap(),
+            &public,
+        )
+        .unwrap();
+        assert_eq!(manifest.app.unwrap().version, ver);
+    }
+    let inp = release_out(&tmp.0);
+    for bad in ["0.11.1-beta.0", "0.11.1-rc1", "0.11.1-alpha.1", "0.11.1+dev", "0.11.a.1", "0.11.0.1-beta.1", "v0.11.1-beta.1"] {
+        let (out, _) = build(&tmp.0, &inp, &key, &["--channel", "beta", "--version", bad, "--github-primary"]);
+        assert_eq!(out.status.code(), Some(2), "{bad}: {}", text(&out));
+    }
 }
 
 #[test]

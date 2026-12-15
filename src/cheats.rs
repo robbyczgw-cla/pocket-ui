@@ -372,6 +372,12 @@ pub struct Collected {
 }
 
 pub fn collect(system: &str, rom: &Path, roots: &[PathBuf]) -> Collected {
+    let (collected, _) = collect_entries(system, rom, roots);
+    collected
+}
+
+/// `collect`, and the entries that can't be applied themselves (`Parsed::unsupported`), for `launch_text`.
+fn collect_entries(system: &str, rom: &Path, roots: &[PathBuf]) -> (Collected, BTreeSet<String>) {
     let (mut cheats, mut unsupported, mut problem) = (Vec::new(), BTreeSet::new(), None);
     match read_own(system, rom) {
         Some(Own::Parsed(p)) => {
@@ -389,7 +395,39 @@ pub fn collect(system: &str, rom: &Path, roots: &[PathBuf]) -> Collected {
         }
     }
     unsupported.extend(db.1);
-    Collected { cheats, own, unsupported: unsupported.len(), problem }
+    (Collected { cheats, own, unsupported: unsupported.len(), problem }, unsupported)
+}
+
+/// The most text a start hands Android's player as a game's cheats (`launch_text`): it travels with the start's settings
+/// through Android's Binder, whose transactions must stay well under 1 MB. As much as a player's own file may hold.
+pub const LAUNCH_MAX: usize = OWN_MAX as usize;
+
+/// A game's Cheats list as Linux's Options › Cheats has it (`collect`: the player's own file first, marked "[Your file]",
+/// then the database's, each code once), written as one `.cht` text for Android's player, which reads it back with
+/// `parse_cht_full` (`CheatMenu::from_text`): the same cheats, names and order, and the entries it can't apply, so its
+/// page counts them as Linux's does. At most `max` bytes: whole entries only, the first ones kept. "" when there is nothing.
+pub fn launch_text(system: &str, rom: &Path, roots: &[PathBuf], max: usize) -> String {
+    let (collected, unsupported) = collect_entries(system, rom, roots);
+    let mut entries: Vec<Vec<(&str, String)>> = collected.cheats.iter().map(|c| vec![("desc", c.desc.clone()), ("code", c.code.clone())]).collect();
+    entries.extend(unsupported.iter().filter_map(|u| {
+        let mut f = u.split('\u{1}');
+        let (desc, address, value, kind) = (f.next()?, f.next()?, f.next()?, f.next()?);
+        Some(vec![("desc", desc.to_string()), ("address", address.to_string()), ("value", value.to_string()), ("cheat_type", kind.to_string())])
+    }));
+    // A value on one line, its quotes and ampersands as the database writes them (`unescape` reads them back).
+    let field = |v: &str| v.chars().filter(|c| !c.is_control()).collect::<String>().replace('&', "&amp;").replace('"', "&quot;");
+    let mut body = String::new();
+    let mut n = 0;
+    for entry in entries {
+        let text: String = entry.iter().map(|(k, v)| format!("cheat{n}_{k} = \"{}\"\n", field(v))).collect();
+        // Room for the count line in front (`cheats = N`).
+        if body.len() + text.len() + 24 > max {
+            break;
+        }
+        body.push_str(&text);
+        n += 1;
+    }
+    if n == 0 { String::new() } else { format!("cheats = {n}\n{body}") }
 }
 
 /// The cheats of the database under `roots` for `rom`, and its entries that can't be applied.
@@ -1093,6 +1131,30 @@ cheat1_desc = \"Pok&eacute;mon &amp; Friends\"\ncheat1_code = \"01FF57D8\"\nchea
     }
 
     /// The same files as a folder tree and as one pack file.
+    /// Android's start text (`launch_text`) reads back as the very list `collect` gives Linux's page, in order, and stays
+    /// within its bound by leaving out whole entries at the end, never a cut line.
+    #[test]
+    fn the_launch_text_is_the_linux_list_and_stays_bounded() {
+        let t = scratch("launch-text");
+        let rom = t.join("roms/snes/Game (USA).sfc");
+        std::fs::create_dir_all(rom.parent().unwrap()).unwrap();
+        std::fs::write(&rom, b"rom").unwrap();
+        let many: String = (0..400).map(|i| format!("cheat{i}_desc = \"Cheat {i} &quot;x&quot;\"\ncheat{i}_code = \"7E{i:06X}\"\n")).collect();
+        let (_, pack) = tree_and_pack(&t, &[("Nintendo - Super Nintendo Entertainment System", &[("Game (USA).cht", many.as_str())])]);
+        let roots = [pack];
+        let full = launch_text("snes", &rom, &roots, LAUNCH_MAX);
+        assert!(full.starts_with("cheats = 400\n"), "{}", &full[..40]);
+        assert_eq!(parse_cht(&full), collect("snes", &rom, &roots).cheats, "the same names, codes and order as Linux's page");
+        let small = launch_text("snes", &rom, &roots, 2000);
+        assert!(small.len() <= 2000, "{}", small.len());
+        let kept = parse_cht(&small);
+        assert!(!kept.is_empty() && kept.len() < 400);
+        assert_eq!(kept[..], collect("snes", &rom, &roots).cheats[..kept.len()], "the first whole entries");
+        assert!(small.starts_with(&format!("cheats = {}\n", kept.len())) && small.ends_with("\"\n"));
+        assert_eq!(launch_text("snes", &rom, &roots, 10), "", "no room for one entry: nothing");
+        assert_eq!(launch_text("snes", &t.join("roms/snes/None.sfc"), &roots, LAUNCH_MAX), "");
+    }
+
     fn tree_and_pack(base: &Path, files: &[(&str, &[(&str, &str)])]) -> (PathBuf, PathBuf) {
         for (folder, list) in files {
             db(&base.join("tree"), folder, list);

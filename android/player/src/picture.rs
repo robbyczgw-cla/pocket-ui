@@ -1,8 +1,8 @@
 //! Android player picture policy. Geometry is independent of the density-scaled menu canvas; with a controller it is
 //! Linux's (`Settings::place`).
 use pocket_ui::{bezel::{self, Placed, Style}, core_options::{FileOption, FileValue}, touch::Area, video::{dest_rect, Rect, Scaling}};
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use pocket_ui::pause_options;
 
 /// The Mobile sheet's Picture rows (Linux's settings), then Keep for: `ROWS` in all.
@@ -70,6 +70,8 @@ pub struct Settings {
     /// This game's or its console's own values (`level` says whose), Linux's keys.
     own: BTreeMap<String, String>,
     handed: BTreeMap<String, String>,
+    settings_dir: PathBuf,
+    legacy_options: Option<PathBuf>,
 }
 
 /// The player's Picture files from before 18.11.2026 (`picture/games/<key>.json`, `picture/systems/<system>.json`: indexes
@@ -119,6 +121,207 @@ pub fn old_values(v: &serde_json::Value) -> BTreeMap<String, String> {
     out
 }
 
+/// Legacy per-system core-options filename under `<data>/core-options/` used on Android prior to per-game `opt.*`
+/// storage in `game-settings`.
+pub fn legacy_core_options_name(system: &str, core_path: &Path) -> String {
+    match core_path.file_name().and_then(|n| n.to_str()) {
+        Some("libgambatte_libretro.so") => format!("{system}-gambatte.json"),
+        Some("libarmgba_libretro.so") => format!("{system}-armgba.json"),
+        Some("libgba_ds_libretro.so") => format!("{system}-gba_ds.json"),
+        Some("libswanstation_libretro.so") => format!("{system}-swanstation.json"),
+        _ => format!("{system}.json"),
+    }
+}
+
+/// Per-`settings_dir` marker recording that `legacy_path` has already been migrated for `system`.
+/// Keeping the shared legacy file untouched allows both Android launch paths (Handheld view and Mobile view,
+/// each with its own `settings_dir`) to migrate independently and idempotently without deleting the source or backup.
+pub fn core_options_migration_marker(settings_dir: &Path, system: &str, legacy_path: &Path) -> std::path::PathBuf {
+    let name = legacy_path.file_name().and_then(|n| n.to_str()).unwrap_or("legacy.json");
+    settings_dir.join("core-options-migrated").join(system).join(format!("{name}.done"))
+}
+
+/// Atomically writes the per-`settings_dir` migration marker so future starts will not re-import `legacy_path`.
+pub fn mark_core_options_migrated(settings_dir: &Path, system: &str, legacy_path: &Path) -> std::io::Result<()> {
+    let marker = core_options_migration_marker(settings_dir, system, legacy_path);
+    pocket_ui::fsutil::write_atomic(&marker, b"1\n")
+}
+
+/// Reads a JSON object map from `path`, falling back to its `.bak` if `path` is missing or unreadable.
+fn read_legacy_json_map(path: &Path) -> Option<BTreeMap<String, String>> {
+    let parse = |p: &Path| -> Option<BTreeMap<String, String>> {
+        let bytes = std::fs::read(p).ok()?;
+        if bytes.is_empty() {
+            return None;
+        }
+        serde_json::from_slice(&bytes).ok()
+    };
+    parse(path).or_else(|| parse(&pocket_ui::fsutil::backup_path(path)))
+}
+
+/// Strictly reads an optional target `game-settings` file for migration:
+/// returns `Ok(None)` only when both `path` and its `.bak` are genuinely `NotFound`, `Ok(Some(map))` when valid JSON
+/// is read (recovering from `.bak` only if the primary file is empty/corrupt JSON), and `Err(())` on any other I/O
+/// error (such as `PermissionDenied`), non-regular file, or corrupt file without a valid backup.
+fn read_migration_target(path: &Path) -> Result<Option<BTreeMap<String, String>>, ()> {
+    let bak = pocket_ui::fsutil::backup_path(path);
+    let parse_existing_regular = |p: &Path| -> Result<Option<BTreeMap<String, String>>, ()> {
+        match std::fs::symlink_metadata(p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(()),
+            Ok(meta) => {
+                if !meta.is_file() {
+                    return Err(());
+                }
+                let bytes = std::fs::read(p).map_err(|_| ())?;
+                if bytes.is_empty() {
+                    return Err(());
+                }
+                serde_json::from_slice(&bytes).map(Some).map_err(|_| ())
+            }
+        }
+    };
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => parse_existing_regular(&bak),
+        Err(_) => Err(()),
+        Ok(meta) => {
+            if !meta.is_file() {
+                return Err(());
+            }
+            let bytes = std::fs::read(path).map_err(|_| ())?;
+            if !bytes.is_empty() {
+                if let Ok(map) = serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
+                    return Ok(Some(map));
+                }
+            }
+            match parse_existing_regular(&bak)? {
+                Some(map) => Ok(Some(map)),
+                None => Err(()),
+            }
+        }
+    }
+}
+
+/// One-time atomic, lossless migration of legacy Android `core-options/<system>[-core].json` into
+/// `<settings_dir>/game-settings/<system>.json` (and any existing full-override per-game
+/// `<settings_dir>/game-settings/<system>/*.json` files that do not yet carry those `opt.*` keys).
+///
+/// Separate-only per-game files (for example `{"play_on": "lower"}`) are left untouched so they keep inheriting the
+/// console file's picture, control, and migrated `opt.*` settings. Existing explicit `opt.*` keys always win.
+/// On full success an atomic per-`settings_dir` marker is recorded while the shared legacy file and its backup stay
+/// untouched, so other launch paths can migrate safely too and no failure can delete user data.
+pub fn migrate_core_options(settings_dir: &Path, system: &str, legacy_path: &Path) -> bool {
+    let marker = core_options_migration_marker(settings_dir, system, legacy_path);
+    match std::fs::symlink_metadata(&marker) {
+        Ok(_) => return false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return false,
+    }
+    let backup = pocket_ui::fsutil::backup_path(legacy_path);
+    let legacy_absent = matches!(std::fs::symlink_metadata(legacy_path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        && matches!(std::fs::symlink_metadata(&backup), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    if legacy_absent {
+        return false;
+    }
+    let Some(legacy) = read_legacy_json_map(legacy_path) else {
+        return false;
+    };
+    let apply_legacy = |map: &mut BTreeMap<String, String>| -> bool {
+        let mut changed = false;
+        for (k, v) in &legacy {
+            if k.is_empty() {
+                continue;
+            }
+            let opt_key = if k.starts_with(pocket_ui::core_options::KEY_PREFIX) {
+                k.clone()
+            } else {
+                format!("{}{}", pocket_ui::core_options::KEY_PREFIX, k)
+            };
+            if !map.contains_key(&opt_key) {
+                map.insert(opt_key, v.clone());
+                changed = true;
+            }
+        }
+        changed
+    };
+    let mut planned_writes: Vec<(std::path::PathBuf, BTreeMap<String, String>)> = Vec::new();
+    if !legacy.is_empty() {
+        let files = pocket_ui::game_settings::Files::new(settings_dir, system, Path::new("_"));
+        let console_path = files.console_file();
+        let Ok(console_opt) = read_migration_target(&console_path) else {
+            return false;
+        };
+        let mut console_map = console_opt.clone().unwrap_or_default();
+        let console_bak_missing = !matches!(
+            std::fs::symlink_metadata(&pocket_ui::fsutil::backup_path(&console_path)),
+            Ok(m) if m.is_file()
+        );
+        if apply_legacy(&mut console_map) || (console_opt.is_some() && console_bak_missing) {
+            planned_writes.push((console_path, console_map));
+        }
+        let game_dir = settings_dir.join("game-settings").join(system);
+        match std::fs::read_dir(&game_dir) {
+            Ok(entries) => {
+                let mut targets: BTreeSet<PathBuf> = BTreeSet::new();
+                for entry in entries {
+                    let Ok(entry) = entry else {
+                        return false;
+                    };
+                    let path = entry.path();
+                    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if name.ends_with(".json") {
+                        targets.insert(path);
+                    } else if let Some(primary) = name.strip_suffix(".bak") {
+                        if primary.ends_with(".json") {
+                            targets.insert(game_dir.join(primary));
+                        }
+                    }
+                }
+                for path in targets {
+                    let Ok(Some(mut game_map)) = read_migration_target(&path) else {
+                        return false;
+                    };
+                    if !pocket_ui::game_settings::is_full_override(&game_map) {
+                        continue;
+                    }
+                    let primary_missing = matches!(
+                        std::fs::symlink_metadata(&path),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                    );
+                    let bak_missing = !matches!(
+                        std::fs::symlink_metadata(&pocket_ui::fsutil::backup_path(&path)),
+                        Ok(m) if m.is_file()
+                    );
+                    if apply_legacy(&mut game_map) || primary_missing || bak_missing {
+                        planned_writes.push((path, game_map));
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+    }
+    pocket_ui::fsutil::settle();
+    for (target, map) in &planned_writes {
+        let Ok(bytes) = serde_json::to_vec_pretty(map) else {
+            return false;
+        };
+        if pocket_ui::fsutil::write_atomic(target, &bytes).is_err() {
+            return false;
+        }
+        let bak = pocket_ui::fsutil::backup_path(target);
+        if pocket_ui::fsutil::write_atomic(&bak, &bytes).is_err() {
+            return false;
+        }
+    }
+    if mark_core_options_migrated(settings_dir, system, legacy_path).is_err() {
+        return false;
+    }
+    true
+}
+
 /// Where a game from the Mobile view starts when nothing is saved: as large as fits (the touch pad needs the room).
 pub const MOBILE_START: [(&str, &str); 1] = [("scaling", "aspect")];
 
@@ -134,9 +337,21 @@ impl Settings {
     pub fn load(data: &Path, system: &str, game: &Path, handed: BTreeMap<String, String>) -> Self {
         let files = pocket_ui::game_settings::Files::new(data, system, game);
         let (own, level) = files.read();
-        let mut s = Self { scaling: 0, frame: 0, over_game: false, resolution: None, earlier: None, ff_speed: Default::default(), rewind: false, video: Default::default(), files, level, own, handed };
+        let mut s = Self {
+            scaling: 0, frame: 0, over_game: false, resolution: None, earlier: None,
+            ff_speed: Default::default(), rewind: false, video: Default::default(),
+            files, level, own, handed,
+            settings_dir: data.to_path_buf(),
+            legacy_options: None,
+        };
         s.derive();
         s
+    }
+    /// Associates the system's legacy `core-options` path so `restore_defaults` marks it migrated and prevents a
+    /// previously failed migration from re-importing stale values on the next start.
+    pub fn with_legacy_options(mut self, legacy_path: PathBuf) -> Self {
+        self.legacy_options = Some(legacy_path);
+        self
     }
     /// The value in use for `key`: the file's, else the view's, else None (Linux's default).
     pub fn value(&self, key: &str) -> Option<&str> {
@@ -181,6 +396,43 @@ impl Settings {
         self.earlier = self.value(pocket_ui::timeline_policy::KEY).map(|v| v == "on");
         self.ff_speed = self.value(pocket_ui::play_speed::FF_KEY).map(pocket_ui::play_speed::FastForward::parse).unwrap_or_default();
         self.rewind = self.value(pocket_ui::play_speed::REWIND_KEY) == Some("on");
+    }
+    /// Saved `opt.<key>` core options from this game's or console's settings file, without the `opt.` prefix.
+    pub fn core_options(&self) -> Vec<(String, String)> {
+        pocket_ui::core_options::saved_from(&self.own)
+    }
+    /// One saved `opt.<key>` core option, if explicitly set for this game or console.
+    pub fn core_option(&self, key: &str) -> Option<String> {
+        self.own.get(&format!("{}{}", pocket_ui::core_options::KEY_PREFIX, key)).cloned()
+    }
+    /// Sets (`Some(value)`) or removes (`None`, back to recommended default) one `opt.<key>` core option and persists it
+    /// at the active Keep-for level (this game or every game of the console), matching Linux's `emu_menu`.
+    pub fn set_core_option(&mut self, key: &str, value: Option<&str>) -> Result<(), String> {
+        let full = format!("{}{}", pocket_ui::core_options::KEY_PREFIX, key);
+        let prev = match value {
+            Some(v) => self.own.insert(full.clone(), v.to_string()),
+            None => self.own.remove(&full),
+        };
+        let res = self.keep_own();
+        if res.is_err() {
+            match prev {
+                Some(v) => {
+                    self.own.insert(full, v);
+                }
+                None => {
+                    self.own.remove(&full);
+                }
+            }
+        }
+        res
+    }
+    /// Persists a user-selected `value` for `option` at the active Keep-for level:
+    /// removes `opt.<key>` only when `value` matches that scope's default (`option.default` for this game,
+    /// `option.system_default()` for every game of the console), so an explicit console-wide choice matching the
+    /// current game's profile is never discarded.
+    pub fn keep_core_option(&mut self, option: &FileOption, value: &str) -> Result<(), String> {
+        let is_default = option.is_default_for_scope(value, !self.for_game());
+        self.set_core_option(&option.key, (!is_default).then_some(value))
     }
     /// Options › Controls' choices (`ctl.*`, `controls::ControlsChange`), in the same file as the picture's, kept as Keep
     /// for says, as Linux's pause menu keeps them (`emu_menu::control_step`): `set` entries where they differ from the
@@ -263,6 +515,14 @@ impl Settings {
         self.own.clear();
         self.level = pocket_ui::game_settings::Level::Defaults;
         self.derive();
+        if let Some(ref legacy) = self.legacy_options {
+            let backup = pocket_ui::fsutil::backup_path(legacy);
+            let has_legacy = !matches!(std::fs::symlink_metadata(legacy), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                || !matches!(std::fs::symlink_metadata(&backup), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+            if has_legacy {
+                mark_core_options_migrated(&self.settings_dir, self.files.system(), legacy).map_err(|e| e.to_string())?;
+            }
+        }
         Ok(())
     }
     /// The Mobile view's sheet rows (`ROWS`): Linux's Screen scaling, Screen frame and Look with Linux's values and words for

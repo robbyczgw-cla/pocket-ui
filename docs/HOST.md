@@ -2200,7 +2200,7 @@ log says `audio: Cycle buffer (32 ms)` on headphones.
   `OWN_MAX` (256 KiB), unreadable or without a single cheat/memory entry: `Unusable`, the page's first row says why and
   the database follows (the rows after it shift by one, `CheatMenu::lead`). Works for systems without a database
   folder. On a Brick card without the database the download row (`CheatMenu::get_at`) is the last row below the player's
-  cheats; it is the page's only row (`alone`) when there is nothing of the game's to list. The Android handheld view's `sidecar_cheats` reads the same limit. The Game check and the library skip `.cht`
+  cheats; it is the page's only row (`alone`) when there is nothing of the game's to list. Android's handheld view hands its player the same list as one `.cht` text (`cheats::launch_text`, at most `LAUNCH_MAX`, whole entries) with the downloaded database in `<data>/cheats/cht.pack` (`cheat_data::android_pack`, `android_handheld::launch_cheats`); a settings backup and reset leave that file alone (`backup::downloaded`). The Game check and the library skip `.cht`
   (`game_check::NOT_GAMES`; test `cheat_files_are_no_unknown_games`); fuzzed in `case_knows_fuzz_tests.rs`
   (`a_players_own_cheat_file_never_panics_whatever_it_holds`, part of the crash sweep).
 - **Entries without a code** (`cheats::parse_cht_full`): the newer cht format has `cheatN_address`, `_value`,

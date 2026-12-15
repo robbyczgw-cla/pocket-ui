@@ -121,6 +121,9 @@ pub(crate) struct SaveSync {
     /// (`romm_saves::note_romms_file`, written on a thread) says yet. RomM's checksum may not be of the file as it lands
     /// (a zipped game's is of the ROM inside), so without this the first start skipped the save another Pocket left.
     just_downloaded: AtomicBool,
+    /// Core playing this game on pocket-core when known, sent in RomM 5.5+ snapshots so RomM's bridge and other
+    /// clients recognize the core instead of seeing an unknown frontend name.
+    core: Option<String>,
     /// Before a start: what will play it (the emulator, the core) and the recent games' mark of its Continue, for the
     /// Continue sync (`romm_states::before_start`).
     runner: Option<(String, String, Option<pocket_ui::frozen::Mark>)>,
@@ -144,17 +147,25 @@ impl SaveSync {
     }
 
     fn run(&self) -> romm_saves::Outcome {
+        self.run_report().outcome
+    }
+
+    fn run_report(&self) -> romm_saves::SyncReport {
         if !self.romms_file() {
             println!("romm: no save sync for {}: it isn't RomM's file", self.path.display());
-            return romm_saves::Outcome::Same;
+            return romm_saves::SyncReport { outcome: romm_saves::Outcome::Same, unsynced: romm_saves::UnsyncedSaves::None };
         }
         let Some(place) = save_place(&self.system, &self.game, &self.path) else {
             println!("romm: no save sync for {}: its emulator keeps its saves its own way", self.path.display());
-            return romm_saves::Outcome::Same;
+            return romm_saves::SyncReport { outcome: romm_saves::Outcome::Same, unsynced: romm_saves::UnsyncedSaves::None };
         };
-        let o = self.with_ctx(|ctx| romm_saves::sync_game_for(ctx, self.rom_id, Some(&self.rom_file), &*place));
-        println!("romm: save of {} (game {}): {o:?}", place.name(), self.rom_id);
-        o
+        let r = self.with_ctx(|ctx| romm_saves::sync_game_report(ctx, self.rom_id, Some(&self.rom_file), &*place));
+        if r.unsynced != romm_saves::UnsyncedSaves::None {
+            println!("romm: save of {} (game {}): {:?} (unsynced on RomM: {:?})", place.name(), self.rom_id, r.outcome, r.unsynced);
+        } else {
+            println!("romm: save of {} (game {}): {:?}", place.name(), self.rom_id, r.outcome);
+        }
+        r
     }
 
     /// The way to RomM for one of this game's syncs.
@@ -167,13 +178,14 @@ impl SaveSync {
                 && romm::token(&self.data).as_deref() == Some(self.token.as_str())
                 && romm_saves::Book::load(&self.data).on != Some(false)
         };
+        let emulator = self.core.as_deref().filter(|c| !c.is_empty()).unwrap_or("pocket-ui");
         let ctx = romm_saves::Ctx {
             net: &*net,
             server: &self.server,
             token: &self.token,
             device_id: self.device_id.as_deref(),
             data_dir: &self.data,
-            emulator: "pocket-ui",
+            emulator,
             wanted: &wanted,
             gate: &self.gate,
         };
@@ -192,14 +204,22 @@ impl SaveSync {
 
     /// Before the start, after the save sync: RomM's Continue of the core this start plays with, when it is newer.
     fn continue_down(&self) -> Option<romm_states::Down> {
+        self.continue_down_report().map(|r| r.down)
+    }
+
+    fn continue_down_report(&self) -> Option<romm_states::DownReport> {
         let (emulator, core, mark) = self.runner.as_ref()?;
         if emulator != romm_states::EMULATOR || !self.romms_file() || pocket_ui::achievements::hardcore::skips_moments(&self.system, &self.path) {
             return None;
         }
         let moments = moments_place(&self.system, &self.path, core)?;
         let (save, _) = self.save_here()?;
-        let d = self.with_ctx(|ctx| romm_states::before_start(ctx, self.rom_id, core, &moments, mark.as_ref(), &save, &self.stop));
-        println!("romm: Continue of game {} for {core}: {d:?}", self.rom_id);
+        let d = self.with_ctx(|ctx| romm_states::before_start_report(ctx, self.rom_id, Some(&self.rom_file), core, &moments, mark.as_ref(), &save, &self.stop));
+        if d.foreign_states > 0 {
+            println!("romm: Continue of game {} for {core}: {:?} ({} unmanaged state(s) on RomM)", self.rom_id, d.down, d.foreign_states);
+        } else {
+            println!("romm: Continue of game {} for {core}: {:?}", self.rom_id, d.down);
+        }
         Some(d)
     }
 
@@ -215,7 +235,7 @@ impl SaveSync {
         }
         let Some((save, on_romm)) = self.save_here() else { return romm_states::Up::Nothing };
         let (system, path) = (self.system.clone(), self.path.clone());
-        let u = self.with_ctx(|ctx| romm_states::send_pending(ctx, self.rom_id, &|core| moments_place(&system, &path, core), &save, on_romm));
+        let u = self.with_ctx(|ctx| romm_states::send_pending_for(ctx, self.rom_id, Some(&self.rom_file), &|core| moments_place(&system, &path, core), &save, on_romm));
         if u != romm_states::Up::Nothing {
             println!("romm: Continue of game {} up: {u:?}", self.rom_id);
         }
@@ -271,7 +291,7 @@ impl SaveSync {
                 // Too slow: the download stops (it goes on from there next time) and nothing is written now.
                 self.stop.store(true, Ordering::Release);
                 self.gate.close();
-                ctx_rx.recv_timeout(Duration::from_secs(3)).map_err(|_| ())
+                Ok(ctx_rx.recv_timeout(Duration::from_secs(3)).unwrap_or(romm_states::Down::Late))
             }
         });
         *self.before_continue.lock().unwrap_or_else(|e| e.into_inner()) = d.ok();
@@ -279,13 +299,11 @@ impl SaveSync {
 
     /// The start's note: what the sync before it did, when that is worth a word.
     pub(crate) fn start_note(&self) -> Option<String> {
-        if matches!(*self.before_continue.lock().unwrap_or_else(|e| e.into_inner()), Some(romm_states::Down::Came)) {
-            return Some(romm_page::continue_note_in(pocket_ui::i18n::current(), &self.game));
-        }
         let o = self.before.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let cont = self.before_continue.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let book = romm_saves::Book::load(&self.data);
         let waits = book.games.get(&self.rom_id).is_some_and(|b| b.waiting);
-        romm_page::start_note_in(pocket_ui::i18n::current(), &o, &self.game, waits, HISTORY)
+        romm_page::start_note_with_continue_in(pocket_ui::i18n::current(), &o, cont.as_ref(), &self.game, waits, HISTORY)
     }
 
     /// After the game (or a waiting save's turn): the sync, then the book and the line for the shelf.
@@ -309,8 +327,7 @@ impl SaveSync {
         let waits = book.games.get(&self.rom_id).is_some_and(|b| b.waiting);
         // The Continue goes after its save (not after a sync that a starting game cut short).
         let up = if matches!(o, romm_saves::Outcome::Late) { romm_states::Up::Nothing } else { self.continue_up() };
-        let line = romm_page::continue_line(&o, up == romm_states::Up::Sent, first, &self.game)
-            .or_else(|| romm_page::saves_line(&o, &self.game, romm_page::When::AfterGame, first, waits, HISTORY));
+        let line = romm_page::after_game_line(&o, &up, first, waits, HISTORY, &self.game);
         let came = matches!(o, romm_saves::Outcome::Fetched { .. } | romm_saves::Outcome::KeptTheirs { .. });
         RommNews::Saves { line, came }
     }
@@ -325,7 +342,11 @@ impl SaveSync {
         if !self.romms_file() {
             return ("This file doesn't match RomM's game.".into(), true, false);
         }
-        let o = self.run();
+        if save_place(&self.system, &self.game, &self.path).is_none() {
+            return ("Save sync isn't available for this game.".into(), true, false);
+        }
+        let report = self.run_report();
+        let o = report.outcome;
         if !matches!(o, romm_saves::Outcome::Late) {
             romm_saves::clear_played(&self.data, self.rom_id);
         }
@@ -351,11 +372,11 @@ impl SaveSync {
             return (line, is_error, false);
         }
         let up = self.continue_up();
-        let down = self.continue_down();
+        let down = self.continue_down_report();
         let reported = romm_saves::manual_outcome(o.clone(), &romm_saves::Book::load(&self.data), self.rom_id);
-        let (line, is_error) = romm_page::manual_sync_line(&reported, &up, down.as_ref(), HISTORY);
+        let (line, is_error) = romm_page::manual_sync_line_for(&reported, report.unsynced, &up, down.as_ref(), HISTORY);
         let came = matches!(o, romm_saves::Outcome::Fetched { .. } | romm_saves::Outcome::KeptTheirs { .. })
-            || matches!(down, Some(romm_states::Down::Came));
+            || matches!(down.as_ref().map(|d| &d.down), Some(romm_states::Down::Came));
         (line, is_error, came)
     }
 }
@@ -682,10 +703,12 @@ impl App {
     }
 
     pub(crate) fn open_romm(&mut self) -> Option<SettingsPage> {
+        let states_on = self.romm_states_on;
         let r = self.romm.get_mut();
         let summary = r.catalog.as_deref().map(Summary::of);
         let mut page = RommPage::new(r.account.clone(), r.server.clone(), summary);
         page.saves = saves_of(&r.book);
+        page.states_on = states_on;
         page.shelf = r.shelf;
         page.bios.refused = r.bios_refused.load(Ordering::Acquire);
         if r.refreshing {
@@ -848,6 +871,20 @@ impl App {
                     });
                 });
                 self.romm_saves_owned_update();
+            }
+            Action::SetStates(on) => {
+                // In settings.json at once: the Continue sync reads it there on its worker (`settings::romm_states`), so a
+                // sync under way sees it before it sends or takes a Continue.
+                self.romm_states_on = on;
+                println!("romm: Continue sync {}", if on { "on" } else { "off" });
+                self.save_settings();
+                // Off: a sync under way stops before its next request, and no moment kept until now goes up, even when
+                // it is On again before that moment's turn (the book is cleared on a worker: it waits for a sync).
+                if !on {
+                    let data = self.data_dir.clone();
+                    let at = romm_states::switched_off(&data);
+                    spawn("romm-states-off", move || romm_states::forget_pending(&data, at));
+                }
             }
             Action::Unpair => {
                 let r = self.romm.get_mut();
@@ -1326,6 +1363,9 @@ impl App {
         let bios_refused = r.bios_refused.clone();
         // The start's Continue comes from RomM too, for the core that plays it (`romm_states`).
         let saves = self.romm_save_job(system, path).map(|mut j| {
+            if game.emulator == romm_states::EMULATOR && !game.core.is_empty() {
+                j.core = Some(game.core.clone());
+            }
             j.runner = Some((game.emulator.clone(), game.core.clone(), game.mark.clone()));
             Arc::new(j)
         });
@@ -1351,9 +1391,10 @@ impl App {
         let files = game_files(cat, entry, path);
         let rom_file = rom_file_hint(entry, &files);
         // Only RomM's game itself, where its download goes: another game of the card with the same file name elsewhere
-        // (a subfolder, another build) is not RomM's and keeps its own save.
+        // (a subfolder, another build) is not RomM's and keeps its own save. Compare filenames case-insensitively inside
+        // the system folder so FAT32/exFAT cards still sync when a file differs only in letter case.
         let dirs = pocket_ui::library::all_systems(&self.es_systems).unwrap_or_default();
-        if !dirs.iter().filter(|s| s.id == system).any(|s| entry.path_in(&s.path) == path) {
+        if !dirs.iter().filter(|s| s.id == system).any(|s| same_rom_path(&entry.path_in(&s.path), path, entry.launch.is_some())) {
             return None;
         }
         let mut wanted_exts: Vec<String> = dirs
@@ -1375,6 +1416,8 @@ impl App {
             println!("romm: no save sync for {}: another game of its system has the same name", path.display());
             return None;
         }
+        let (emu, core) = self.runner_for_path(system, path);
+        let core = (emu == romm_states::EMULATOR && !core.is_empty()).then_some(core);
         Some(SaveSync {
             rom_id,
             game,
@@ -1391,6 +1434,7 @@ impl App {
             data: self.data_dir.clone(),
             before: Default::default(),
             just_downloaded: AtomicBool::new(false),
+            core,
             runner: None,
             session: None,
             before_continue: Default::default(),
@@ -1555,6 +1599,9 @@ impl App {
             return;
         }
         if let Some(mut job) = self.romm_save_job(system, path) {
+            if let Some((_, core, _)) = session.filter(|(emulator, core, _)| *emulator == romm_states::EMULATOR && !core.is_empty()) {
+                job.core = Some(core.to_string());
+            }
             job.session = session.filter(|(emulator, ..)| *emulator == romm_states::EMULATOR).map(|(_, core, started)| (core.to_string(), started));
             let job = Arc::new(job);
             let proxy = self.proxy.clone();
@@ -1831,10 +1878,11 @@ impl App {
             self.romm_notice("Save sync isn't available for this game.".into());
             return;
         };
-        let core = self.core_for_path(&own, &path);
-        if !core.is_empty() {
+        let (emulator, core) = self.runner_for_path(&own, &path);
+        if emulator == romm_states::EMULATOR && !core.is_empty() {
             let mark = self.recents.list.iter().find(|r| r.path == path).and_then(|r| r.frozen.clone());
-            job.runner = Some((romm_states::EMULATOR.to_string(), core, mark));
+            job.core = Some(core.clone());
+            job.runner = Some((emulator, core, mark));
         }
         self.romm.get_mut().manual_sync = Some(ManualSyncState::Running(path.clone()));
         self.romm_refresh_open_card(&path);
@@ -2224,14 +2272,15 @@ impl App {
             return self.romm_qol_snapshot(mode);
         }
         // Save sync (`romm_saves`): `saves` its row with the last sync, `savesoff` switched off, `saveswait` two saves that
-        // wait, `savesread` a pairing that may only read ("Pair again"), `justpaired` the line right after pairing.
+        // wait, `savesread` a pairing that may only read ("Pair again"), `justpaired` the line right after pairing. Sync Continue
+        // states (`romm_states`): `states` its row, `statesoff` switched off.
         // Show games and Box art for (`romm_shelf`): `big` a new pairing's list of 12,345 games (art for downloaded games, the
         // page says why), `free` Delete art asking with the size, `downloaded` Show games: Downloaded.
         // Download BIOS files (`romm_bios`): `bios` its row, `biosbusy` 2 of 5 files, `biosdone` 3 downloaded, `biosall` all
         // here already, `biosnone` RomM has none, `biosread` a pairing RomM refused them ("Pair again").
         let account = Account { server: "http://192.0.2.10:8080".into(), user: "sam".into(), device_id: None, saves: mode != "savesread" };
         let summary = Summary { games: 214, systems: 9, skipped: 12, fetched: now_secs().saturating_sub(300), cut: false };
-        let paired = matches!(mode, "paired" | "busy" | "unpair" | "signedout" | "nolist" | "empty" | "saves" | "savesoff" | "saveswait" | "savesread" | "justpaired" | "big" | "free" | "downloaded" | "bios" | "biosbusy" | "biosdone" | "biosall" | "biosnone" | "biosread");
+        let paired = matches!(mode, "paired" | "busy" | "unpair" | "signedout" | "nolist" | "empty" | "saves" | "savesoff" | "saveswait" | "savesread" | "states" | "statesoff" | "justpaired" | "big" | "free" | "downloaded" | "bios" | "biosbusy" | "biosdone" | "biosall" | "biosnone" | "biosread");
         let server = (!mode.is_empty() && mode != "typing").then(|| account.server.clone());
         let summary = match mode {
             "nolist" => None,
@@ -2296,6 +2345,10 @@ impl App {
                     waiting: if mode == "saveswait" { 2 } else { 0 },
                     synced_at: now_secs().saturating_sub(600),
                 };
+            }
+            "states" | "statesoff" => {
+                page.sel = at(&page, Row::SyncStates);
+                page.states_on = mode != "statesoff";
             }
             "justpaired" => {
                 page.sel = 1;
@@ -2503,6 +2556,7 @@ impl App {
             Row::Server | Row::ShowGames | Row::ArtFor => "Change",
             Row::SyncSaves if page.may_sync_saves() => "Change",
             Row::SyncSaves => "Pair",
+            Row::SyncStates => "Change",
             Row::Bios if page.bios.refused => "Pair",
             Row::Bios => "Download",
             Row::FreeArt => "Delete",
@@ -2515,10 +2569,13 @@ impl App {
         // Every row and the status panel stay above the footer: a short page in Large text with every row offered (Delete art,
         // Download BIOS files) and a footer of two lines closes its rows up, down to three quarters, rather than push the
         // panel into the footer's lines.
+        // Where even the closed-up rows leave the panel no room above a footer of two lines (Large German at 720 lines, every
+        // row offered and Delete art asking), the panel gives way and the lines under it take what room there is.
         let full = pocket_ui::type_scale::row(54, font);
         let (_, _, _, panel_h) = self.romm_status_head(c, page);
-        let room = (foot_top - top - panel_h - 10) / rows.len().max(1) as i32;
-        let row = full.min(room).max(full * 3 / 4);
+        let room = |panel: i32| (foot_top - top - panel - 10) / rows.len().max(1) as i32;
+        let panel = room(panel_h) >= full * 3 / 4;
+        let row = full.min(room(if panel { panel_h } else { 0 })).max(full * 3 / 4);
         for (i, r) in rows.iter().enumerate() {
             let y = top + i as i32 * row;
             self.hits.row(Area::new(pad, y, right - pad, row), i);
@@ -2534,7 +2591,7 @@ impl App {
             pocket_ui::kit::row_value(c, &mut self.text, font, right - NU_BTN_PAD, base, &value, selected);
         }
         self.hits.list(page.sel, rows.len(), 0.0, row as f32);
-        self.paint_romm_status(c, page, top + rows.len() as i32 * row + 14, foot_top);
+        self.paint_romm_status(c, page, top + rows.len() as i32 * row + 14, foot_top, panel);
     }
 
     /// Under the rows: what the Pocket is paired with and how the list looks, or what went wrong, or what this is.
@@ -2563,16 +2620,23 @@ impl App {
         (status, colour, step, panel_h)
     }
 
-    fn paint_romm_status(&mut self, c: &mut Canvas, page: &RommPage, y0: i32, limit: i32) {
+    /// `panel`: the "Status" panel has room above `limit` (else only the lines, as far as they fit).
+    fn paint_romm_status(&mut self, c: &mut Canvas, page: &RommPage, y0: i32, limit: i32, panel: bool) {
         let left = NU_PAD + NU_BTN_PAD;
         let width = c.w - NU_PAD - NU_BTN_PAD - left;
         let short = pocket_ui::kit::short_screen(c.h);
+        let mut y = y0 + 20;
         let (status, colour, step, panel_h) = self.romm_status_head(c, page);
-        pocket_ui::kit::panel(c, NU_PAD, y0 - 10, c.w - 2 * NU_PAD, panel_h);
-        self.text.draw(c, Face::Body, 24, left, y0 + 20, pal().dust, "Status");
-        self.text.draw(c, Face::Title, 44, left, y0 + 20 + step, colour, &status);
-        let mut y = y0 - 10 + panel_h + if short { 30 } else { 44 };
         let mut lines: Vec<(String, u32)> = Vec::new();
+        if panel {
+            pocket_ui::kit::panel(c, NU_PAD, y0 - 10, c.w - 2 * NU_PAD, panel_h);
+            self.text.draw(c, Face::Body, 24, left, y0 + 20, pal().dust, "Status");
+            self.text.draw(c, Face::Title, 44, left, y0 + 20 + step, colour, &status);
+            y = y0 - 10 + panel_h + if short { 30 } else { 44 };
+        } else {
+            // No room for the panel: the state is the first line, never left out.
+            lines.push((status, colour));
+        }
         // While Delete art asks (the question with its size is the footer, `RommPage::footer`): what goes, first.
         if let Some((_, what)) = page.free_question() {
             lines.push((what, pal().chalk));
@@ -2749,9 +2813,45 @@ pub(crate) fn rom_file_hint(entry: &Entry, files: &[romm_saves::GameFile]) -> ro
     }
 }
 
+/// Whether `actual` is at the same RomM location as `expected` inside its system folder, allowing filename (and for
+/// multi-file games, folder + start file) letter-case differences on FAT32/exFAT cards while rejecting subfolders.
+fn same_rom_path(expected: &Path, actual: &Path, multi_file: bool) -> bool {
+    if expected == actual {
+        return true;
+    }
+    let eq_name = |a: &Path, b: &Path| {
+        a.file_name()
+            .and_then(|n| n.to_str())
+            .zip(b.file_name().and_then(|n| n.to_str()))
+            .is_some_and(|(x, y)| x.eq_ignore_ascii_case(y))
+    };
+    if !eq_name(expected, actual) {
+        return false;
+    }
+    let (Some(ep), Some(ap)) = (expected.parent(), actual.parent()) else {
+        return false;
+    };
+    if multi_file {
+        eq_name(ep, ap) && ep.parent() == ap.parent()
+    } else {
+        ep == ap
+    }
+}
+
 pub(crate) fn game_files(cat: &Catalog, entry: &Entry, path: &Path) -> Vec<romm_saves::GameFile> {
     let md5s = cat.md5s.get(&entry.id).cloned().unwrap_or_default();
-    let md5_of = |name: &str| md5s.iter().find(|(n, _)| n == name).map(|(_, h)| h.clone()).or_else(|| (entry.launch.is_none() && md5s.len() == 1).then(|| md5s[0].1.clone()));
+    // The exact name first; a name differing only in letter case counts only when one file has it.
+    let md5_of = |name: &str| {
+        md5s.iter()
+            .find(|(n, _)| n == name)
+            .or_else(|| {
+                let mut ci = md5s.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name));
+                let one = ci.next()?;
+                ci.next().is_none().then_some(one)
+            })
+            .map(|(_, h)| h.clone())
+            .or_else(|| (entry.launch.is_none() && md5s.len() == 1).then(|| md5s[0].1.clone()))
+    };
     let mut files = vec![romm_saves::GameFile { path: path.to_path_buf(), size: None, md5: None }];
     match &entry.launch {
         None => {
@@ -2787,7 +2887,8 @@ const WARNING_FOR: Duration = Duration::from_secs(12);
 
 /// A line that only says all went well ("Save sent to RomM · …").
 fn plain_line(l: &str) -> bool {
-    l.starts_with("Save sent to RomM") || l.starts_with("Save from RomM") || l.starts_with("Your saves now sync") || l.starts_with("Save and Continue sent to RomM") || l.starts_with("Continue sent to RomM")
+    !l.contains("Continue couldn't sync")
+        && (l.starts_with("Save sent to RomM") || l.starts_with("Save from RomM") || l.starts_with("Your saves now sync") || l.starts_with("Save and Continue sent to RomM") || l.starts_with("Continue sent to RomM"))
 }
 
 /// A DraStic `.dsv` or an older `.srm` of this DS game beside where its `.sav` goes, in any case of letters (a card can

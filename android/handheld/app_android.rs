@@ -41,6 +41,10 @@ static APP_HANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 static APP_LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Why a game of a folder read through Android didn't start (`watch_document_start`), for `game_exited`'s notice, once.
 static DOCUMENT_START_FAILED: Mutex<Option<String>> = Mutex::new(None);
+/// The start (`LAUNCH_TURN`) whose route `HandheldActivity.startGame` confirmed, and which hand-over to Android it was
+/// (`HandheldActivity.HAND_OFFS`): only a view in front said after it is that start's way back (`way_back_in_front`).
+/// A failed route leaves it unset, so its notice (`android_launch_route`) is never taken for a way back.
+static ROUTED: Mutex<Option<(u64, u64)>> = Mutex::new(None);
 /// Tracks the active secondary-display game session (`Play on: Lower screen`) by its concrete `launch_id` reported by
 /// `HandheldActivity.startGame`: keeps the top display dark only while a confirmed secondary launch is running, and
 /// rejects duplicate, stale, or foreign `PlayerEnded` notifications.
@@ -639,7 +643,7 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     let stem = run.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
     let title = pocket_ui::android_handheld::player_title(&run.name, &run.path);
     // The player's settings: the Mobile view's file (Gambatte, sounds ...) with this view's own choices over it: its language
-    // and look, the game's picture rows, the cheats beside the game, whether the shelf showed its case open.
+    // and look, the game's picture rows, its cheats, whether the shelf showed its case open.
     forget_keys();
     let files = pocket_ui::platform::android::data_dir();
     let data = PathBuf::from(std::env::var_os("POCKETUI_DATA").unwrap_or_default());
@@ -657,7 +661,10 @@ pub(crate) fn spawn_game(proxy: EventLoopProxy<UserEvent>, run: &Run, env: &[(&s
     // The chosen core's own moments (DSperate's and armGBA's are apart, `frozen_phone::namespace`): another core's Continue
     // is no moment this start shows.
     let moment = !fresh && pocket_ui::slots::auto_candidates(&pocket_ui::slots::auto_path(&pocket_ui::frozen_phone::namespace(&files.join("states").join(&key).join(stem), core)), false).iter().any(|f| f.exists());
-    let mut settings = pocket_ui::android_handheld::launch_settings(&launcher, &view, Some(picture), &pocket_ui::android_handheld::sidecar_cheats(&run.path), moment);
+    // The game's cheats: the player's own file first, then the downloaded database's; none in Hardcore.
+    let hardcore = pocket_ui::achievements::hardcore::at_start(&data, &run.system, &run.path);
+    let cheats = pocket_ui::android_handheld::launch_cheats(&data, &run.system, &run.path, hardcore);
+    let mut settings = pocket_ui::android_handheld::launch_settings(&launcher, &view, Some(picture), &cheats, moment);
     // The start's note (a swap, a save that didn't come from RomM, …) goes to the player, which says it over the game's
     // first seconds as pocket-core does on Linux.
     if let Some((_, note)) = env.iter().find(|(k, _)| *k == pocket_ui::swap_note::ENV) {
@@ -1181,6 +1188,16 @@ pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativePlayerEnded(
     }
 }
 
+/// Android put the view in front again (`HandheldActivity.onResume`/`onNewIntent`): the loop looks whether a game still out
+/// never took the view over (`App::android_view_in_front`).
+#[no_mangle]
+pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeViewInFront(_: *mut jni::sys::JNIEnv, _: jni::sys::jobject, hand_offs: jni::sys::jlong) {
+    let hand_offs = u64::try_from(hand_offs).unwrap_or(0);
+    if let Some(proxy) = PROXY.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        let _ = proxy.send_event(UserEvent::ViewInFront(hand_offs));
+    }
+}
+
 /// Actual display/task launch result reported by `HandheldActivity.startGame` (including pre-check fallbacks,
 /// runtime `startActivity` fallbacks to display 0, and double-failure start errors).
 #[no_mangle]
@@ -1189,6 +1206,7 @@ pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeLaunchRoute<
     _: jni::objects::JObject<'local>,
     secondary: jni::sys::jboolean,
     launch_id: jni::sys::jlong,
+    hand_off: jni::sys::jlong,
     failed: jni::sys::jboolean,
     error: jni::objects::JString<'local>,
 ) {
@@ -1198,7 +1216,8 @@ pub extern "system" fn Java_xyz_pocketui_app_HandheldActivity_nativeLaunchRoute<
         .resolve::<jni::errors::LogErrorAndDefault>();
     SECONDARY_SESSION.record_route(secondary, id, failed);
     if let Some(proxy) = PROXY.lock().unwrap_or_else(|p| p.into_inner()).clone() {
-        let _ = proxy.send_event(UserEvent::LaunchRoute { secondary, launch_id: id, failed, error: err });
+        let hand_off = u64::try_from(hand_off).unwrap_or(0);
+        let _ = proxy.send_event(UserEvent::LaunchRoute { secondary, launch_id: id, hand_off, failed, error: err });
     }
 }
 
@@ -1312,6 +1331,12 @@ impl App {
             // so a change made here a moment ago (Kids Mode turned on) is what the tile shows. Painted once.
             WindowEvent::Focused(false) => {
                 APP_LEFT.store(true, std::sync::atomic::Ordering::SeqCst);
+                self.held = None;
+                self.box_key.disarm();
+                self.select_key.disarm();
+                self.start_tap.disarm();
+                self.touch_pointer.reset();
+                self.touch_rec.reset();
                 self.continue_feed_write();
                 false
             }
@@ -1347,6 +1372,8 @@ impl App {
                     winit::event::TouchPhase::Moved => Phase::Move,
                     _ => Phase::Up,
                 };
+                // Follow only the first pressed finger so a second touch never offsets a drag or cancels it on lift.
+                let Some(phase) = self.touch_pointer.filter(t.id, phase) else { return true };
                 // A TV's page stands in its safe area's middle (`tv_mode::safe_size`): a touch is read in the page.
                 let (pw, ph) = pocket_ui::tv_mode::safe_size(size.width, size.height);
                 let (ox, oy) = ((size.width - pw) as f64 / 2.0, (size.height - ph) as f64 / 2.0);
@@ -1374,6 +1401,11 @@ impl App {
         // A button held as the view went (a start, Home): its repeat ends, the next press is a press.
         self.held = None;
         self.back_as_mode = false;
+        self.box_key.disarm();
+        self.select_key.disarm();
+        self.start_tap.disarm();
+        self.touch_pointer.reset();
+        self.touch_rec.reset();
         // Home or the screen off during the start's scene: no game comes up behind the player's back, and no play time
         // counts while away. The shelf is there again on the way back.
         // Also a start the scene let go that the Activity hasn't handed to Android yet (its runnable still queued): it would
@@ -1561,9 +1593,42 @@ impl App {
         }
     }
 
+    /// `UserEvent::ViewInFront`: Android put the view in front again. The usual way back runs with the new window
+    /// (`resumed`); when the window was never taken (Home pressed while our player was still opening, a player that ended
+    /// before its first frame), no `resumed` comes, and the shelf would keep the game out and give every button and touch
+    /// to it. The view in front is the way back then (`android_handheld::way_back_in_front`).
+    pub(crate) fn android_view_in_front(&mut self, hand_offs: u64) {
+        use std::sync::atomic::Ordering;
+        let playing = PLAYING.lock().unwrap_or_else(|p| p.into_inner()).is_some();
+        let released = RELEASED.load(Ordering::SeqCst);
+        // Asked of the Activity only when it can matter (a game out and let go, the window kept).
+        let ask = self.window.is_some() && playing && released;
+        let state = pocket_ui::android_handheld::InFront {
+            window_kept: self.window.is_some(),
+            playing,
+            released,
+            on_its_way: ask && bridge("launchOnItsWay", &[]) == "true",
+            other_app: APP_PACKAGE.lock().unwrap_or_else(|p| p.into_inner()).is_some(),
+            lower_screen: SECONDARY_SESSION.is_secondary_active(),
+            // This start's confirmed hand-over (an earlier start's, or a failed route's, counts as none).
+            routed: ROUTED
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .filter(|(turn, _)| *turn == LAUNCH_TURN.load(Ordering::SeqCst))
+                .map(|(_, hand_off)| hand_off),
+            said_after: hand_offs,
+        };
+        if pocket_ui::android_handheld::way_back_in_front(state) {
+            log::info!("in front again with the window kept: the player never took the view over, back to the shelf");
+            self.android_resumed();
+        }
+    }
+
     /// `UserEvent::LaunchRoute`: actual display/task launch outcome reported by `HandheldActivity.startGame`.
     /// Keeps top-display dark state in sync on fallback and routes double-start failures into clean session completion.
-    pub(crate) fn android_launch_route(&mut self, secondary: bool, launch_id: u64, failed: bool, error: String) {
+    pub(crate) fn android_launch_route(&mut self, secondary: bool, launch_id: u64, hand_off: u64, failed: bool, error: String) {
+        let turn = LAUNCH_TURN.load(std::sync::atomic::Ordering::SeqCst);
+        *ROUTED.lock().unwrap_or_else(|p| p.into_inner()) = (!failed && hand_off != 0).then_some((turn, hand_off));
         if failed {
             SECONDARY_SESSION.clear();
             let Some((_, path, _)) = PLAYING.lock().unwrap_or_else(|p| p.into_inner()).take() else {

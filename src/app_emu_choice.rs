@@ -315,9 +315,16 @@ fn compare_routes(
 }
 
 impl App {
+    pub(crate) fn runner_for_path(&self, system: &str, path: &Path) -> (String, String) {
+        self.systems
+            .iter()
+            .find(|s| pocket_ui::region_pairs::same_shelf(&s.name, system))
+            .map(|s| self.route(s, Some(path), Path::new(host_bin()).exists()))
+            .unwrap_or_default()
+    }
+
     pub(crate) fn core_for_path(&self, system: &str, path: &Path) -> String {
-        self.systems.iter().find(|s| pocket_ui::region_pairs::same_shelf(&s.name, system))
-            .map(|s| self.route(s, Some(path), Path::new(host_bin()).exists()).1).unwrap_or_default()
+        self.runner_for_path(system, path).1
     }
     /// `inputs_for` with the phone's own ways first (Android's handheld view, `app_runs_on_android`) and this game's
     /// failed start (`fallback.json`).

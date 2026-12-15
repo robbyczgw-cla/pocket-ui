@@ -100,7 +100,7 @@ pub fn files(base: &Path) -> Vec<PathBuf> {
     slots::auto_candidates(&auto, false)
 }
 
-fn mark_path(base: &Path) -> PathBuf {
+pub(crate) fn mark_path(base: &Path) -> PathBuf {
     let mut p = slots::auto_path(base).into_os_string();
     p.push(".mark");
     p.into()

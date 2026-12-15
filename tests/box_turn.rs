@@ -45,6 +45,7 @@ fn frame(tmp: &Path, lib: &Path, stub: Option<&Path>, state: &str, size: &str, m
         .env("POCKETUI_SNAPSHOT_SIZE", size)
         .env("POCKETUI_ES_SYSTEMS", lib.join("es_systems.cfg"))
         .env("POCKETUI_DATA", lib.join("data"))
+        .env("POCKETUI_SNAPSHOT_PNG", "1")
         .env("POCKETUI_SNAPSHOT_FLIP_MS", ms.to_string())
         .output()
         .expect("run pocket-ui");

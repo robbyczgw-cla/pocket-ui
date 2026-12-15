@@ -397,23 +397,233 @@ fn the_newest_good_file_wins_and_one_file_counts_once() {
     assert!(matches!(look_here(&places, "9.3.0"), Look::NotNewer { .. }));
 }
 
-/// Where a computer puts the file: the RG28XX's GAMES drive and the R36S's games card are mounted at
-/// /storage/games-external (deploy/image/games-mount.sh, games_card::MOUNT), the first part at /flash; on the Brick the
-/// card's root; on dArkOS the EASYROMS part over ports/pocket-ui.
+/// Where a computer puts the file: `<roms>/pocket-ui/updates` and `<roms>/pocket-ui` first (plus Linux SSH
+/// `/storage/pocket-ui/{updates,}`), then legacy locations (the RG28XX's GAMES drive and the R36S's games card at
+/// `/storage/games-external`, `/flash`, `/storage/roms`; on the Brick the card's root and `pocket-ui`; on dArkOS the
+/// EASYROMS part over `ports/pocket-ui` and the port folder), without duplicate entries.
 #[test]
 fn the_places_are_the_parts_of_the_card_a_computer_shows() {
+    let assert_unique = |list: &[PathBuf]| {
+        let unique: std::collections::HashSet<&PathBuf> = list.iter().collect();
+        assert_eq!(unique.len(), list.len(), "duplicate places in {list:?}");
+    };
     let rocknix = places_for(Target::Rocknix, None);
-    for p in ["/flash", crate::games_card::MOUNT, "/storage/roms"] {
-        assert!(rocknix.contains(&PathBuf::from(p)), "{p}");
+    assert_unique(&rocknix);
+    assert_eq!(rocknix[0], PathBuf::from("/storage/roms/pocket-ui/updates"));
+    assert_eq!(rocknix[1], PathBuf::from("/storage/roms/pocket-ui"));
+    for p in [
+        "/storage/roms/pocket-ui/updates",
+        "/storage/roms/pocket-ui",
+        "/storage/games-external/pocket-ui/updates",
+        "/storage/games-external/pocket-ui",
+        "/storage/pocket-ui/updates",
+        "/storage/pocket-ui",
+        "/flash",
+        crate::games_card::MOUNT,
+        "/storage/roms",
+    ] {
+        assert!(rocknix.contains(&PathBuf::from(p)), "{p} missing from {rocknix:?}");
     }
-    assert_eq!(places_for(Target::Brick, Some(Path::new("/mnt/SDCARD/pocket-ui"))), [PathBuf::from("/mnt/SDCARD"), PathBuf::from("/mnt/SDCARD/pocket-ui")]);
-    assert_eq!(places_for(Target::Darkos, Some(Path::new("/roms/ports/pocket-ui"))), [PathBuf::from("/roms"), PathBuf::from("/roms/ports/pocket-ui")]);
+    let idx = |list: &[PathBuf], p: &str| list.iter().position(|x| x == Path::new(p)).unwrap();
+    assert!(idx(&rocknix, "/storage/roms/pocket-ui/updates") < idx(&rocknix, "/storage/roms"));
+    assert!(idx(&rocknix, "/storage/pocket-ui/updates") < idx(&rocknix, "/storage/roms"));
+
+    let brick = places_for(Target::Brick, Some(Path::new("/mnt/SDCARD/pocket-ui")));
+    assert_unique(&brick);
+    assert_eq!(
+        brick,
+        [
+            PathBuf::from("/mnt/SDCARD/Roms/pocket-ui/updates"),
+            PathBuf::from("/mnt/SDCARD/Roms/pocket-ui"),
+            PathBuf::from("/mnt/SDCARD/pocket-ui/updates"),
+            PathBuf::from("/storage/pocket-ui/updates"),
+            PathBuf::from("/storage/pocket-ui"),
+            PathBuf::from("/mnt/SDCARD"),
+            PathBuf::from("/mnt/SDCARD/pocket-ui"),
+        ]
+    );
+
+    let darkos = places_for(Target::Darkos, Some(Path::new("/roms/ports/pocket-ui")));
+    assert_unique(&darkos);
+    assert_eq!(
+        darkos,
+        [
+            PathBuf::from("/roms/ports/pocket-ui/updates"),
+            PathBuf::from("/roms/pocket-ui/updates"),
+            PathBuf::from("/roms/pocket-ui"),
+            PathBuf::from("/storage/pocket-ui/updates"),
+            PathBuf::from("/storage/pocket-ui"),
+            PathBuf::from("/roms/ports/pocket-ui"),
+            PathBuf::from("/roms"),
+        ]
+    );
+
+    let darkos2 = places_for(Target::Darkos, Some(Path::new("/roms2/ports/pocket-ui")));
+    assert_unique(&darkos2);
+    assert_eq!(darkos2[0], PathBuf::from("/roms2/ports/pocket-ui/updates"));
+    assert!(darkos2.contains(&PathBuf::from("/roms2/ports/pocket-ui")));
+
     // The R36S: no Wi-Fi, a second slot for the games card, and the Updates page says what to do instead.
     let r36s = crate::device::from_override("r36s");
     assert!(!r36s.has_wifi() && r36s.has_second_card_slot());
     assert!(super::super::NO_WIFI_HERE.contains("pocketui.xyz/install"));
     assert_eq!(Target::here(), Target::Rocknix);
     assert_eq!([Target::Rocknix, Target::Brick, Target::Darkos].map(Target::file_part), ["rocknix", "trimui", "darkos"]);
+}
+
+/// Offline update zips are found in `roms/pocket-ui/updates/`, directly in `roms/pocket-ui/`, in the Linux SSH
+/// `/storage/pocket-ui/` folder, and still in the legacy `roms/` root, with primary priority and no duplicate matches.
+#[test]
+fn offline_update_finder_supports_roms_pocket_ui_updates_direct_and_legacy_without_duplicates() {
+    let dir = TestDir::new("card-update-roms-pocket-ui");
+    let storage = dir.join("storage");
+    let flash = dir.join("flash");
+    let places = rocknix_places(&storage, &flash);
+    let unique: std::collections::HashSet<&PathBuf> = places.iter().collect();
+    assert_eq!(unique.len(), places.len(), "no duplicate search dirs");
+
+    let updates_dir = storage.join("roms/pocket-ui/updates");
+    let direct_dir = storage.join("roms/pocket-ui");
+    let ssh_updates = storage.join("pocket-ui/updates");
+    let legacy_roms = storage.join("roms");
+    for d in [&updates_dir, &direct_dir, &ssh_updates, &legacy_roms, &flash] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    let (zip_91, _) = update_file(&dir, "9.1.0", Target::Rocknix);
+
+    // 1. Primary folder: roms/pocket-ui/updates/
+    let in_updates = updates_dir.join("pocket-ui-update-9.1.0-rocknix.zip");
+    std::fs::write(&in_updates, &zip_91).unwrap();
+    let Look::Offer(found) = look_here(&places, "9.0.0") else { panic!("primary updates dir not offered") };
+    assert_eq!(found.file, in_updates);
+    assert_eq!(found.version(), "9.1.0");
+
+    // Same version also placed in legacy roms/ root: primary wins and no error/duplicate occurs.
+    let in_legacy = legacy_roms.join("pocket-ui-update-9.1.0-rocknix.zip");
+    std::fs::write(&in_legacy, &zip_91).unwrap();
+    let Look::Offer(found) = look_here(&places, "9.0.0") else { panic!("primary should win over same-version legacy") };
+    assert_eq!(found.file, in_updates);
+
+    // 2. Direct folder: roms/pocket-ui/
+    std::fs::remove_file(&in_updates).unwrap();
+    std::fs::remove_file(&in_legacy).unwrap();
+    let in_direct = direct_dir.join("pocket-ui-update-9.1.0-rocknix.zip");
+    std::fs::write(&in_direct, &zip_91).unwrap();
+    let Look::Offer(found) = look_here(&places, "9.0.0") else { panic!("direct roms/pocket-ui dir not offered") };
+    assert_eq!(found.file, in_direct);
+
+    // 3. SSH folder: /storage/pocket-ui/updates/
+    std::fs::remove_file(&in_direct).unwrap();
+    let in_ssh = ssh_updates.join("pocket-ui-update-9.1.0-rocknix.zip");
+    std::fs::write(&in_ssh, &zip_91).unwrap();
+    let Look::Offer(found) = look_here(&places, "9.0.0") else { panic!("SSH pocket-ui/updates dir not offered") };
+    assert_eq!(found.file, in_ssh);
+
+    // 4. Legacy fallback: roms/ root still works silently.
+    std::fs::remove_file(&in_ssh).unwrap();
+    std::fs::write(&in_legacy, &zip_91).unwrap();
+    let Look::Offer(found) = look_here(&places, "9.0.0") else { panic!("legacy roms root not offered") };
+    assert_eq!(found.file, in_legacy);
+
+    // 5. Same physical file reached via bind/symlinked games-external counts once.
+    std::os::unix::fs::symlink(&legacy_roms, storage.join("games-external")).unwrap();
+    assert!(matches!(look_here(&places, "9.1.0"), Look::NotNewer { version } if version == "9.1.0"));
+}
+
+/// Offline update scanning, opening and post-install cleanup must never follow symlinks in managed directories
+/// (`pocket-ui`, `updates`) or on candidate update files/folders.
+#[cfg(unix)]
+#[test]
+fn symlinked_managed_update_dirs_and_zip_files_are_ignored_and_never_deleted_outside() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TestDir::new("card-update-symlinks");
+    let outside = dir.join("outside");
+    let outside_updates = outside.join("updates");
+    std::fs::create_dir_all(&outside_updates).unwrap();
+    let (zip_bytes, _) = update_file(&dir, "9.2.0", Target::Rocknix);
+    let outside_zip = outside_updates.join("pocket-ui-update-9.2.0-rocknix.zip");
+    std::fs::write(&outside_zip, &zip_bytes).unwrap();
+
+    // (a) Symlinked `pocket-ui/updates -> <outside>/updates`: ignored by look_in, refused by Bundle::open,
+    // and never deleted outside by remove_after_use.
+    let roms_a = dir.join("roms-a");
+    std::fs::create_dir_all(roms_a.join(POCKET_UI_DIR)).unwrap();
+    let linked_updates = roms_a.join(POCKET_UI_DIR).join(UPDATES_SUBDIR);
+    symlink(&outside_updates, &linked_updates).unwrap();
+    assert!(
+        matches!(look_here(&[linked_updates.clone()], "9.0.0"), Look::Nothing),
+        "symlinked pocket-ui/updates must be ignored when scanning"
+    );
+    let via_linked_dir = linked_updates.join("pocket-ui-update-9.2.0-rocknix.zip");
+    assert!(Bundle::open(&via_linked_dir).is_err(), "Bundle::open must refuse files inside symlinked updates/");
+    assert!(!remove_after_use(&via_linked_dir), "cleanup must refuse deleting through symlinked updates/");
+    assert!(outside_zip.is_file(), "outside zip must survive cleanup attempt via symlinked updates/");
+
+    // (a2) Symlinked `pocket-ui -> <outside>`: ignored by look_in, refused by Bundle::open,
+    // and never deleted outside by remove_after_use.
+    let roms_a2 = dir.join("roms-a2");
+    std::fs::create_dir_all(&roms_a2).unwrap();
+    symlink(&outside, roms_a2.join(POCKET_UI_DIR)).unwrap();
+    let via_linked_parent_dir = roms_a2.join(POCKET_UI_DIR).join(UPDATES_SUBDIR);
+    assert!(
+        matches!(look_here(&[via_linked_parent_dir.clone()], "9.0.0"), Look::Nothing),
+        "symlinked pocket-ui parent must be ignored when scanning"
+    );
+    let via_linked_parent_zip = via_linked_parent_dir.join("pocket-ui-update-9.2.0-rocknix.zip");
+    assert!(Bundle::open(&via_linked_parent_zip).is_err(), "Bundle::open must refuse files inside symlinked pocket-ui/");
+    assert!(!remove_after_use(&via_linked_parent_zip), "cleanup must refuse deleting through symlinked pocket-ui/");
+    assert!(outside_zip.is_file(), "outside zip must survive cleanup attempt via symlinked pocket-ui/");
+
+    // (b) Symlinked `<roms>/pocket-ui/updates/pocket-ui-update-9.2.0-rocknix.zip -> <outside>/updates/real.zip`:
+    // ignored by look_in, refused by Bundle::open, and neither the symlink nor the outside target is deleted.
+    let roms_b = dir.join("roms-b");
+    let real_updates = roms_b.join(POCKET_UI_DIR).join(UPDATES_SUBDIR);
+    std::fs::create_dir_all(&real_updates).unwrap();
+    let evil_zip = real_updates.join("pocket-ui-update-9.2.0-rocknix.zip");
+    symlink(&outside_zip, &evil_zip).unwrap();
+    assert!(
+        matches!(look_here(&[real_updates.clone()], "9.0.0"), Look::Nothing),
+        "symlinked update zip must be ignored when scanning"
+    );
+    assert!(Bundle::open(&evil_zip).is_err(), "Bundle::open must refuse symlinked update zip");
+    assert!(!remove_after_use(&evil_zip), "cleanup must refuse symlinked update zip");
+    assert!(outside_zip.is_file(), "outside target zip must never be deleted");
+    assert!(
+        std::fs::symlink_metadata(&evil_zip).is_ok_and(|m| m.file_type().is_symlink()),
+        "symlinked zip itself stays untouched when refused"
+    );
+
+    // (c) Symlinked unpacked update folder inside `pocket-ui/updates` is also ignored and never cleaned outside.
+    let outside_folder = outside.join("pocket-ui-update-9.2.0-rocknix");
+    std::fs::create_dir_all(&outside_folder).unwrap();
+    let app = tarball(&dir, "9.2.0");
+    let json = list("9.2.0", &app, Target::Rocknix);
+    std::fs::write(outside_folder.join("update.json"), &json).unwrap();
+    std::fs::write(outside_folder.join("update.json.sig"), sign(&json, &key())).unwrap();
+    std::fs::write(outside_folder.join("pocket-ui-9.2.0-aarch64.tar.gz"), &app).unwrap();
+    let evil_folder = real_updates.join("pocket-ui-update-9.2.0-rocknix");
+    symlink(&outside_folder, &evil_folder).unwrap();
+    assert!(
+        matches!(look_here(&[real_updates], "9.0.0"), Look::Nothing),
+        "symlinked unpacked update folder must be ignored when scanning"
+    );
+    assert!(Bundle::open(&evil_folder).is_err(), "Bundle::open must refuse symlinked unpacked folder");
+    assert!(!remove_after_use(&evil_folder), "cleanup must refuse symlinked unpacked folder");
+    assert!(outside_folder.join("update.json").is_file(), "outside folder contents must stay intact");
+
+    // (d) Symlinked search anchor directory itself (for example `roms -> <outside>`) is refused for scan and cleanup.
+    let linked_anchor = dir.join("linked-roms");
+    symlink(&outside, &linked_anchor).unwrap();
+    let via_linked_anchor = linked_anchor.join("pocket-ui-update-9.1.0-rocknix.zip");
+    assert!(
+        matches!(look_here(&[linked_anchor], "9.0.0"), Look::Nothing),
+        "symlinked anchor dir must be ignored when scanning"
+    );
+    assert!(Bundle::open(&via_linked_anchor).is_err(), "Bundle::open must refuse symlinked anchor dir");
+    assert!(!remove_after_use(&via_linked_anchor), "cleanup must refuse symlinked anchor dir");
+    assert!(outside_zip.is_file(), "outside zip behind symlinked anchor must never be deleted");
 }
 
 /// xorshift64*: the same numbers on every run.

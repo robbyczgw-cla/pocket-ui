@@ -88,6 +88,7 @@ impl App {
         let (items, sample_systems) = match series_home { Some(home) => (home, self.systems.clone()), None => (items, sample.systems.clone()) };
         let series_at = items.iter().position(|i| matches!(i, Item::Series(_))).unwrap_or(0);
         let systems = std::mem::replace(&mut self.systems, sample_systems);
+        let shelf_space = (!by_series).then(|| std::mem::take(&mut self.shelf_space));
         let shown_recents = if by_series { self.recents.list.clone() } else if matches!(first, Item::Recent(_)) { vec![sample.game.clone()] } else { Vec::new() };
         let recents = std::mem::replace(&mut self.recents.list, shown_recents);
         let items = std::mem::replace(&mut self.items, items);
@@ -154,6 +155,9 @@ impl App {
         }
 
         self.systems = systems;
+        if let Some(shelf_space) = shelf_space {
+            self.shelf_space = shelf_space;
+        }
         self.recents.list = recents;
         self.items = items;
         self.big = big;

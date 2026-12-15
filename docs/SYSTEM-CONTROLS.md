@@ -377,7 +377,9 @@ setting). The day is kept inside its month, leap years included; the years are 2
   `clock_check::earliest` is not set ("That date is before this version was made."): it would be called wrong at once.
 - **How it is set** (`Hw::set_clock`, on the worker, `set-clock`): `RealHw` calls `clock_settime(CLOCK_REALTIME)`
   (pocket-ui runs as root on ROCKNIX, so it has CAP_SYS_TIME) and then writes the RTC with the `RTC_SET_TIME` ioctl on
-  `/dev/rtc0`, in UTC (`manual_time::set_system_clock`, `write_rtc`). Why not `timedatectl set-time`: timedated
+  the RTC's device, in UTC (`manual_time::set_system_clock`, `write_rtc`): `rtc::time_device` picks the RTC the kernel
+  read the clock from at boot (`hctosys` 1), else the lowest numbered one, so `/dev/rtc0` on most handhelds and
+  `/dev/rtc1` on the H700 ones, which have no `rtc0`. The shelf's clock notice asks the same (`clock_check`). Why not `timedatectl set-time`: timedated
   refuses while NTP is on ("Automatic time synchronization is enabled"), and switching NTP off would stop network
   time from correcting the clock later. Why not `date -s` + `hwclock -w`: two processes, and BusyBox's `hwclock`
   takes the RTC as local time without `-u` (ROCKNIX has no `/etc/adjtime`); the syscall and the ioctl say exactly

@@ -55,8 +55,6 @@ Several systems take this cover: more than one has a game with that name.	Vário
 The time zone could not be kept on the card: {s}	Não foi possível guardar o fuso horário no cartão SD: {s}
 The system didn't take the new time zone: {s}	O sistema não aceitou o novo fuso horário: {s}
 PC Engine CD needs a BIOS file in Roms/bios: syscard3.pce	O PC Engine CD precisa de um arquivo BIOS em Roms/bios: syscard3.pce
-Switched off after {n} min asleep to save the battery.	Desligado após {n} min suspenso para economizar bateria.
-Switched off after {n} min with the screen off to save the battery.	Desligado após {n} min com a tela apagada para economizar bateria.
 
 # Update 5: own colour, speed, colour cycle
 Hue	Matiz

@@ -24,7 +24,7 @@ length, or what's new to you" / "Just Play: one press, the game you'd like now";
 added or edited.)*
 
 **Curator** is geared toward big libraries and starts enabled in the Enthusiast profile (fresh defaults keep Lens,
-Echoes and Versions off while leaving **Just Play** ready for one-tap picks; upgraded Pockets keep their previous
+Similar games and Versions off while leaving **Just Play** ready for one-tap picks; upgraded Pockets keep their previous
 choices). Turn on **Lens & smart shelves** under Settings → Games → Curator and Curator sits at the top of Home above
 recent games (or as its own shelf in Cabinet; see [Playing](playing.md#looks)). Press A to open **Lens**, your smart
 shelves, **History** and **Year in review** (once you've logged play time).
@@ -113,9 +113,9 @@ there to overwrite), change **Order**, rename, toggle Home visibility or delete.
 subtitle ("Smart shelf, on Home. It updates itself · most played first"). Stored in
 `/storage/.config/pocket-ui/curator.json`.
 
-### Echoes
+### Similar games
 
-Every game card's **Echoes** row previews the three closest matches in your library ("More like this: …"). Press A to open the full top-12
+Every game card's **Similar games** row previews the three closest matches in your library ("More like this: …"). Press A to open the full top-12
 list with box art and a crisp reason for each:
 
 - "Same series · crash takedowns"
@@ -128,7 +128,7 @@ finished, heavily played and starred games pull similar games upward, dropped ga
 gentle boost, and any single series caps at three slots to keep variety fresh.
 
 When your taste influenced the ranking, the subtitle says why ("Why these? You finished Burnout 3 - Takedown"). Press A
-to launch, X for the card, B to go back. Enable Settings → Games → Curator → **Games not on this device in Echoes** to
+to launch, X for the card, B to go back. Enable Settings → Games → Curator → **Games not on this device in Similar games** to
 also see a few matching series/developer picks you don't own yet (names only, no store).
 
 ### Versions
@@ -137,13 +137,13 @@ Own the same game on multiple systems (like Chrono Trigger on SNES, PS1 and DS)?
 comparing every copy: console, region/language (flagging fan translations), emulator and performance setting, save
 states, last played and play time.
 
-Press **Y** to set your **preferred** version, or **A** to play any copy. Mixed lists (Favourites, smart shelves, Echoes)
+Press **Y** to set your **preferred** version, or **A** to play any copy. Mixed lists (Favourites, smart shelves, Similar games)
 collapse duplicates into one entry that launches your preferred version (defaulting to your most-played copy). Turn off
 merging anytime under Settings → Games → Curator → **Merge versions in mixed lists**.
 
 Remakes count as separate games rather than versions (like Ocarina of Time vs Ocarina of Time 3D): when you own both,
 each appears at the bottom of the other's Versions page tagged **Related: remake** (playable with A, never merged or
-duplicated in Echoes).
+duplicated in Similar games).
 
 ### Rediscover
 

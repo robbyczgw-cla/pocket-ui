@@ -232,7 +232,7 @@ pub fn own_core_here(system:&str,gambatte:bool,game:Option<&str>,console:Option<
     usual
 }
 
-/// The emulator profile of a system, as `installedApps` asks for it ("psp", "dolphin", "retroarch:mupen64plus_next").
+/// The emulator profile of a system, as `installedApps` asks for it ("psp", "dolphin", "n64", "retroarch:gearsystem").
 /// `system` is the library's id (the Mobile view's) or ROCKNIX's name.
 pub fn profile_of(system: &str) -> Option<&'static str> {
     crate::document_library::system(system).map(|s| s.2)
@@ -384,8 +384,21 @@ impl Phone {
     }
 }
 
+/// Friendly label for known Android emulator packages when Android provides no app label (or the raw package name).
+pub fn known_package_label(package: &str) -> Option<&'static str> {
+    Some(match package {
+        "me.magnum.melondualds" | "me.magnum.melondualds.nightly" | "me.magnum.melondualds.playstore" => "WatermelonDS",
+        "io.github.gopher64.gopher64" => "Gopher64",
+        "com.joeysretro.joey64" => "Joey64",
+        "org.mupen64plusae.v3.fzurita.pro" => "M64Plus FZ Pro",
+        "org.mupen64plusae.v3.fzurita" | "org.mupen64plusae.v3.alpha" => "M64Plus FZ",
+        "com.retroarch" | "com.retroarch.aarch64" | "com.retroarch.ra32" => "RetroArch",
+        _ => return None,
+    })
+}
+
 /// The name of an app in a row: the phone's label without a "(...)" tail, in words that fit beside a system's name on a
-/// narrow screen (the package when the phone gave none).
+/// narrow screen (the friendly name or package when the phone gave none).
 pub fn short(label: &str, package: &str) -> String {
     let label = label.split('(').next().unwrap_or_default().trim();
     let mut out = String::new();
@@ -399,12 +412,7 @@ pub fn short(label: &str, package: &str) -> String {
         out.push_str(word);
     }
     if out.is_empty() || out == package {
-        match package {
-            "me.magnum.melondualds" | "me.magnum.melondualds.nightly" | "me.magnum.melondualds.playstore" => {
-                "WatermelonDS".into()
-            }
-            _ => package.into(),
-        }
+        known_package_label(package).unwrap_or(package).into()
     } else {
         out
     }
@@ -615,6 +623,41 @@ mod tests {
             // Even when Android gives an empty label in JSON, set_installed_apps produces "WatermelonDS".
             phone.set_installed_apps(&format!(r#"{{"nds": [{{"p": "{pkg}", "l": ""}}]}}"#));
             assert_eq!(phone.apps_for("nds")[0].label, "WatermelonDS", "{pkg}");
+        }
+    }
+
+    #[test]
+    fn n64_external_launchers_are_recognised_with_friendly_labels_and_keep_built_in_core_as_default() {
+        use super::*;
+        assert_eq!(profile_of("n64"), Some("n64"));
+        assert!(all_profiles().split(',').any(|p| p == "n64"));
+        assert!(!all_profiles().split(',').any(|p| p == "retroarch:mupen64plus_next"));
+        let launchers = [
+            ("io.github.gopher64.gopher64", "Gopher64", "Gopher64 (Android)"),
+            ("com.joeysretro.joey64", "Joey64", "Joey64 (Android)"),
+            ("org.mupen64plusae.v3.fzurita.pro", "M64Plus FZ Pro", "M64Plus FZ Pro Emulator"),
+            ("org.mupen64plusae.v3.fzurita", "M64Plus FZ", "M64Plus FZ Emulator"),
+            ("org.mupen64plusae.v3.alpha", "M64Plus FZ", "M64Plus FZ (Alpha)"),
+            ("com.retroarch.aarch64", "RetroArch", "RetroArch (AArch64)"),
+        ];
+        for (pkg, expected, noisy_label) in launchers {
+            assert_eq!(short("", pkg), expected, "{pkg}: empty label falls back to friendly name");
+            assert_eq!(short(pkg, pkg), expected, "{pkg}: raw package label falls back to friendly name");
+            assert_eq!(short(noisy_label, pkg), expected, "{pkg}: noisy label trims cleanly");
+            assert_eq!(crate::consoles::emulator_name(pkg), expected, "{pkg}");
+            assert_eq!(crate::emu_choice::emulator_label(pkg), expected, "{pkg}");
+            let mut phone = Phone::from_json(&format!(
+                r#"{{"apps": {{"n64": [{{"p": "{pkg}", "l": "{expected}"}}]}}, "cores": ["mupen64plus_next"]}}"#
+            ));
+            assert_eq!(phone.apps_for("n64"), &[PhoneApp { package: pkg.into(), label: expected.into() }]);
+            // Built-in Mupen64Plus-Next stays default; chosen N64 launcher wins per console or game; OWN restores built-in.
+            assert_eq!(phone.way("n64", None, None), Way::Own { core: "mupen64plus_next".into() }, "{pkg}");
+            assert_eq!(phone.way("n64", None, Some(pkg)), Way::App(PhoneApp { package: pkg.into(), label: expected.into() }), "{pkg}");
+            assert_eq!(phone.way("n64", Some(pkg), None), Way::App(PhoneApp { package: pkg.into(), label: expected.into() }), "{pkg}");
+            assert_eq!(phone.way("n64", Some(OWN), Some(pkg)), Way::Own { core: "mupen64plus_next".into() }, "{pkg}");
+            // Even when Android gives an empty label in JSON, set_installed_apps resolves the friendly name.
+            phone.set_installed_apps(&format!(r#"{{"n64": [{{"p": "{pkg}", "l": ""}}]}}"#));
+            assert_eq!(phone.apps_for("n64")[0].label, expected, "{pkg}");
         }
     }
 

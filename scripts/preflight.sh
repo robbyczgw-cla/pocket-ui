@@ -99,6 +99,22 @@ if [ -f scripts/check-changelog.py ]; then
     out=$(python3 -I scripts/check-changelog.py 2>&1) || fail "CHANGELOG guard (scripts/check-changelog.py)" "$out" \
         "new lines go under ## [Unreleased]; a published section stays as its tag (--restore X.Y.Z); no line twice"
 fi
+# The systems tables guard: src/systems.rs and docs/user/systems.md match assets/data/systems.toml byte-for-byte.
+if [ -f scripts/systems-gen.py ]; then
+    out=$(python3 -I scripts/systems-gen.py --check 2>&1) || fail "systems tables (scripts/systems-gen.py --check)" "$out" \
+        "edit assets/data/systems.toml and run scripts/systems-gen.py"
+fi
+# The device tables guard: src/devices.rs and the usage list of scripts/usage-check-assets.py match assets/data/devices.toml
+# byte-for-byte, and docs/DEVICES.md's H700 table and scripts/release-routes.json name the same devices.
+if [ -f scripts/devices-gen.py ]; then
+    out=$(python3 -I scripts/devices-gen.py --check 2>&1) || fail "device tables (scripts/devices-gen.py --check)" "$out" \
+        "edit assets/data/devices.toml and run scripts/devices-gen.py"
+fi
+# The game profiles guard: src/game_profiles_data.rs matches assets/data/game-profiles/*.toml byte-for-byte.
+if [ -f scripts/game-profiles-gen.py ]; then
+    out=$(python3 -I scripts/game-profiles-gen.py --check 2>&1) || fail "game profiles (scripts/game-profiles-gen.py --check)" "$out" \
+        "edit assets/data/game-profiles/*.toml and run scripts/game-profiles-gen.py"
+fi
 total=0
 for filter in doc_checks:: document_check:: manual:: i18n::; do
     part=$(mktemp "${TMPDIR:-/tmp}/preflight-test.XXXXXX") || exit 1

@@ -945,7 +945,7 @@ pub(crate) const PIXEL_FRAMES: &[(&str, (&[u8], &[u8], &[u8], Option<&[u8]>))] =
     ("gba-sp", (bytes!("gba-sp", "pixel_closed.png"), bytes!("gba-sp", "pixel_half.png"), bytes!("gba-sp", "pixel_open.png"), None)),
     ("saturn", (bytes!("saturn", "pixel_closed.png"), bytes!("saturn", "pixel_half.png"), bytes!("saturn", "pixel_open.png"), None)),
     ("dreamcast", (bytes!("dreamcast", "pixel_closed.png"), bytes!("dreamcast", "pixel_half.png"), bytes!("dreamcast", "pixel_open.png"), None)),
-    ("ps2", (bytes!("ps2", "pixel_closed.png"), bytes!("ps2", "pixel_half.png"), bytes!("ps2", "pixel_open.png"), None)),
+    ("ps2", (bytes!("ps2", "pixel_closed.png"), bytes!("ps2", "pixel_half.png"), bytes!("ps2", "pixel_open.png"), Some(bytes!("ps2", "pixel_led.png")))),
     ("nds", (bytes!("nds", "pixel_closed.png"), bytes!("nds", "pixel_half.png"), bytes!("nds", "pixel_open.png"), None)),
     ("3ds", (bytes!("3ds", "pixel_closed.png"), bytes!("3ds", "pixel_half.png"), bytes!("3ds", "pixel_open.png"), None)),
     ("psp", (bytes!("psp", "pixel_closed.png"), bytes!("psp", "pixel_half.png"), bytes!("psp", "pixel_open.png"), None)),
@@ -1148,7 +1148,7 @@ pub fn files_of(id: &str, coloured: Option<(&'static [u8], crate::system_art::Ri
     let front = layers.front.or_else(|| FRONTS.iter().find(|f| f.0 == r.0[0]).map(|f| f.1)).map(Cow::Borrowed);
     // A colour of a pixel-art rig brings its own frames; a colour of a photo rig keeps that rig's layers.
     let pixel_frames = match layers.pixel {
-        Some([c, h, o]) => Some(PixelFrames { closed: Cow::Borrowed(c), half: Cow::Borrowed(h), open: Cow::Borrowed(o), led: None }),
+        Some([c, h, o]) => Some(PixelFrames { closed: Cow::Borrowed(c), half: Cow::Borrowed(h), open: Cow::Borrowed(o), led: layers.pixel_led.map(Cow::Borrowed) }),
         None if has_colour => None,
         None => PIXEL_FRAMES.iter().find(|f| f.0 == r.0[0]).map(|(_, (c, h, o, l))| PixelFrames {
             closed: Cow::Borrowed(c),
@@ -1493,7 +1493,7 @@ mod tests {
                 "dreamcast" => x < 97 || y >= 118,
                 "saturn" => x < 99 || y >= 128,
                 "psx" => y >= 112,
-                "ps2" => x < 87 || x > 203 || y < 72,
+                "ps2" => x < 106 || x > 239 || y < 77,
                 "xbox" => x < 48 || x > 128 || y < 62,
                 "ps3" => x < 108 || y < 68,
                 "wiiu" => x < 95 || y < 50,
@@ -2203,7 +2203,7 @@ mod tests {
             ("gba-sp", Game::Gba, PixelMode::Clamshell, false, true),
             ("saturn", Game::Disc, PixelMode::Lid, false, true),
             ("dreamcast", Game::Disc, PixelMode::Lid, false, true),
-            ("ps2", Game::Disc, PixelMode::Lid, false, true),
+            ("ps2", Game::Disc, PixelMode::Lid, true, true),
             ("nds", Game::Card, PixelMode::Clamshell, false, true),
             ("3ds", Game::Card3ds, PixelMode::Clamshell, false, true),
             ("psp", Game::Umd, PixelMode::UmdFlip, false, true),

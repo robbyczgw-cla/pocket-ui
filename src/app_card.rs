@@ -159,6 +159,88 @@ impl App {
         self.show_card(item, system, name, path);
     }
 
+    /// The 3D box of the game on the shelf straight away (X held, R3: `box_key`), with its opening sound; its details are
+    /// behind it for SELECT, and B puts it back on the shelf. A game without a box opens on its details.
+    pub(crate) fn open_card_boxed(&mut self) {
+        let tip = self.shelf_tip();
+        let Some(item) = self.items.get(self.sel).copied() else { return };
+        let Some((system, name, path)) = self.card_game(item) else { return };
+        self.show_card(item, system, name, path);
+        if tip == Some(pocket_ui::shelf::FirstGameTip::Details) && self.card.is_some() {
+            self.set_game_tip(Some(pocket_ui::shelf::FirstGameTip::Status));
+        }
+        if self.card.as_mut().is_some_and(|open| open.card.show_box()) {
+            self.play_sound(pocket_ui::ui_sound::opening(self.medium(item)));
+            pocket_ui::ui_sound::played();
+        }
+    }
+
+    /// Identity of the game currently selected on an unobstructed shelf; None when a launch or overlay is active or the
+    /// selection is not a game with a card (e.g. a console, series or shelf).
+    fn box_game_target(&self) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        if self.running.is_some() || self.pending_launch.is_some() || self.launch_at.is_some() || !self.shelf_alone() {
+            return None;
+        }
+        let item = self.items.get(self.sel).copied()?;
+        let (system, _, path) = self.card_game(item)?;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.screen, self.sel, system, path).hash(&mut h);
+        Some(h.finish())
+    }
+
+    /// A press on the shelf for `box_key`: true when it was X on a game (its release or hold decides) or R3 on a game (the
+    /// box is open).
+    pub(crate) fn box_key_pressed(&mut self, b: Button) -> bool {
+        use pocket_ui::box_key::{Open, Press};
+        match self.box_key.pressed(b, self.box_game_target(), Instant::now()) {
+            Press::Pass => false,
+            Press::Wait => true,
+            Press::Now(Open::Box) => {
+                self.open_card_boxed();
+                true
+            }
+            Press::Now(Open::Details) => {
+                self.open_details();
+                true
+            }
+        }
+    }
+
+    /// A button let go on the shelf: X on a game opens its details (before `box_key::HOLD`) or its box (after it).
+    pub(crate) fn box_key_released(&mut self, b: Button) {
+        let target = self.box_game_target();
+        match self.box_key.released(b, target, Instant::now()) {
+            Some(pocket_ui::box_key::Open::Details) => self.open_details(),
+            Some(pocket_ui::box_key::Open::Box) => self.open_card_boxed(),
+            None => {}
+        }
+    }
+
+    /// X still held on a game for `box_key::HOLD`: its box opens while X is down. Only on the page and game X went down on.
+    pub(crate) fn box_hold_tick(&mut self) {
+        if self.box_key.wake().is_none() {
+            return;
+        }
+        let target = self.box_game_target();
+        if target.is_none() || !self.on_press_page(Button::North) {
+            self.box_key.disarm();
+            return;
+        }
+        if self.box_key.due(target, Instant::now()).is_some() {
+            let before = self.feedback_view();
+            self.open_card_boxed();
+            self.sound_after(pocket_ui::ui_sound::Input::Release(Button::North), before);
+            self.request_redraw();
+        }
+    }
+
+    /// A key of a snapshot's walk on the shelf: its press and its release, as a quick press of the pad.
+    pub(crate) fn press_tap(&mut self, b: Button) {
+        self.press(b);
+        self.box_key_released(b);
+    }
+
     /// The system, name and file of a game on the shelf; None for anything that is not a game.
     pub(crate) fn card_game(&self, item: Item) -> Option<(String, String, PathBuf)> {
         match item {
@@ -585,8 +667,18 @@ impl App {
         }
         // Any button ends a sticker landing on the box's case or lifting off it: it sits (or is gone) at once.
         self.end_sticker_press();
+        let tip = self.card_tip();
+        let action_tip = self.card_tip_for_action();
         let Some(open) = self.card.as_mut() else { return };
-        match open.card.press(b) {
+        let out = open.card.press(b);
+        if tip.is_some() && b == Button::South {
+            self.skip_tips();
+        } else if action_tip == Some(pocket_ui::shelf::FirstGameTip::Status)
+            && matches!(open.card.mode, game_card::Mode::Status { .. }) {
+            self.set_game_tip(Some(pocket_ui::shelf::FirstGameTip::Options));
+        }
+        let open = self.card.as_mut().unwrap();
+        match out {
             Out::None => {
                 self.flush_pending_sticker_press();
             }
@@ -629,7 +721,13 @@ impl App {
             Out::SetPatch(choice) => self.apply_patch_choice(choice),
             // A port has one emulator: START is its Performance & fan instead (`app_port_perf`).
             Out::Emulator if open.system == pocket_ui::port_perf::SYSTEM => self.open_port_perf_for_card(),
-            Out::Emulator => self.this_game_for_card(),
+            Out::Emulator => {
+                self.this_game_for_card();
+                if action_tip == Some(pocket_ui::shelf::FirstGameTip::Options) && self.this_game.is_some() {
+                    self.set_game_tip(None);
+                    self.tip_check_until = Some(Instant::now() + Duration::from_millis(1600));
+                }
+            }
             Out::Details { boxed: true } => {
                 let item = open.item;
                 self.play_sound(pocket_ui::ui_sound::opening(self.medium(item)));
@@ -842,7 +940,17 @@ impl App {
         // The card's hint pills can be tapped like every other bar's (before 0.9: a wider bar showed more of them, and none
         // of the card's answered a finger): what its painter returned is kept here (`kit::record_painted_hints`).
         pocket_ui::kit::record_painted_hints();
-        self.paint_card_view(c);
+        if let Some(tip) = self.card_tip() {
+            {
+                let _hidden = pocket_ui::kit::HintsHidden::new(true);
+                self.paint_card_view(c);
+            }
+            let card = &self.card.as_ref().unwrap().card;
+            let action = card.hints().into_iter().find(|h| h.0 == "A").map_or("Play", |h| h.1);
+            pocket_ui::kit::first_game_hints(c, &mut self.text, tip, card.boxed.is_some(), action);
+        } else {
+            self.paint_card_view(c);
+        }
         for (area, button) in pocket_ui::kit::take_painted_hints() {
             self.hits.button(area, button);
         }

@@ -232,6 +232,59 @@ fn the_pause_shows_the_game_in_its_console_and_the_quit_takes_it_out() {
 /// Retroid Pocket Duo 4.5" 1280x960, AYN Thor 3.92" 1240x1080, and a 4:3 960x720 panel of about 3.5".
 const ANDROID_LOWER: [(&str, &str); 3] = [("1280x960", "355.6,355.6,360"), ("1240x1080", "418.8,418.8,420"), ("960x720", "342.9,342.9,320")];
 
+/// While its game is played, the companion on our player's lower display (`LowerManualView`, its upper 72 % over the
+/// tiles) shows the playing desk the shelf's view writes into the deck's file: the warm wooden table at rest reaching
+/// the picture's foot, the console large on it, no info card and no "Not played yet" while the game runs. Before, it
+/// showed the paused deck's calm picture: a small console at the top over 70 % empty black, and "Not played yet".
+/// At the Duo's lower panel, a square one and a 16:9 one, in Retro and Barlow.
+#[test]
+fn the_playing_companion_desk_is_the_wooden_table_with_its_console_large() {
+    let tmp = library();
+    let stub = wayland(tmp.path());
+    for (size, dpi) in [ANDROID_LOWER[0], ("720x720", "323.0,323.0,320"), ("1920x1080", "398.0,398.0,400")] {
+        let (w, h): (usize, usize) = (size.split_once('x').unwrap().0.parse().unwrap(), size.split_once('x').unwrap().1.parse().unwrap());
+        for style in ["retro", "barlow"] {
+            let at = format!("{size} {style}");
+            let look = if style == "retro" { ("POCKETUI_RETRO", "cocoa") } else { ("POCKETUI_FONT", "barlow") };
+            let envs = [("POCKETUI_ANDROID_PROFILE", "1"), ("POCKETUI_ANDROID_SECOND_DISPLAY", dpi), ("POCKETUI_SHARES", "1"), look];
+            let (seen, problems, desk) = shot_with(tmp.path(), stub.as_ref(), "second:lower:snes:chrono:desk", "en", size, &envs);
+            assert!(problems.trim().is_empty(), "{at}: {problems}");
+            assert_eq!((desk.w, desk.h), (w, h), "{at}: the panel's picture");
+            assert!(!seen.contains("Not played yet") && !seen.contains("Last played"), "{at}: no play line on the playing desk\n{seen}");
+            assert!(mark("deck-card").is_none(), "{at}: no info card on the playing desk");
+            let dh = (h as f32 * 0.72).round() as usize;
+            // The wooden table: warm brown pixels (red over green over blue) across its front, from 70 % of the desk down.
+            let rows = dh * 70 / 100..dh * 97 / 100;
+            let warm = |p: [u8; 3]| p[0] as i32 >= 28 && p[0] as i32 - p[2] as i32 >= 10 && p[0] >= p[1] && p[1] >= p[2];
+            let cells: Vec<[u8; 3]> = rows.clone().step_by(3).flat_map(|y| (w / 20..w * 19 / 20).step_by(5).map(move |x| (x, y))).map(|(x, y)| desk.at(x, y)).collect();
+            let wood = cells.iter().filter(|&&p| warm(p)).count();
+            assert!(wood * 100 >= cells.len() * 40, "{at}: the table's wood in front ({wood} of {} warm)", cells.len());
+            // No large empty black: the lower half of the desk is table, nothing of it black; of the whole picture at
+            // most the wall's dark corners (the calm deck left 70 % black under a small console).
+            let black = |rows: std::ops::Range<usize>| {
+                let all: Vec<[u8; 3]> = rows.step_by(4).flat_map(|y| (0..w).step_by(4).map(move |x| (x, y))).map(|(x, y)| desk.at(x, y)).collect();
+                (all.iter().filter(|p| p.iter().all(|&v| v < 10)).count() * 100) / all.len().max(1)
+            };
+            assert!(black(dh / 2..dh) <= 3, "{at}: {} % of the desk's lower half black", black(dh / 2..dh));
+            assert!(black(0..dh) <= 40, "{at}: {} % of the desk black", black(0..dh));
+            // The console large on the table, standing in the desk's lower half.
+            let (cw, ch) = canvas().map_or((w as i32, dh as i32), |(cw, _)| (cw, (dh as i32 * cw) / w as i32));
+            let console = mark("deck-console").unwrap_or_else(|| panic!("{at}: no console on the desk"));
+            assert!(console[3] * 100 >= ch * 30 && console[2] * 100 >= cw * 15, "{at}: the console {console:?} small in a {cw}x{ch} desk");
+            assert!(console[1] + console[3] > ch / 2 && console[1] + console[3] <= ch, "{at}: the console stands on the table {console:?}");
+            assert!(desk.colours((0.30, 0.80), (0.20, 0.60)) > 24, "{at}: the console with the game in it in sight");
+        }
+        // Under the pause of a game's first session (no time kept yet) the deck names its console, never "Not played
+        // yet" for the game being played; a game with time kept keeps its play line.
+        let envs = [("POCKETUI_ANDROID_PROFILE", "1"), ("POCKETUI_ANDROID_SECOND_DISPLAY", dpi)];
+        let (seen, problems, _) = shot_with(tmp.path(), stub.as_ref(), "second:lower:snes:chrono:continue", "en", size, &envs);
+        assert!(problems.trim().is_empty(), "{size} first session pause: {problems}");
+        assert!(!seen.contains("Not played yet") && seen.contains("Super Nintendo"), "{size}: first session pause line\n{seen}");
+        let (seen, _, _) = shot_with(tmp.path(), stub.as_ref(), "second:lower:nds:chrono", "en", size, &envs);
+        assert!(seen.contains("Last played"), "{size}: a game with time kept keeps its play line\n{seen}");
+    }
+}
+
 /// Android's dual-screen handhelds: at the Duo's, the Thor's and a 960x720 lower panel, in English and German, the deck
 /// shows the game's console and medium and a readable strip with its name and its play line, nothing cut or overlapping.
 #[test]
@@ -1019,19 +1072,39 @@ fn the_upper_shelf_never_shows_the_deck_s_console_a_second_time() {
     assert_eq!(changed, 0, "a game's case front changed with the deck below ({changed} pixels)");
 }
 
+/// The desk below shows the hardware, so the board above never shows it twice: a home console's game keeps its TV for
+/// the picture, the console only below; a handheld game's handheld stands below with the picture in its own display, so
+/// the board above shows neither it nor a TV (tests/dual_screen_handheld_board.rs walks every handheld system).
 #[test]
-fn cabinet_game_rows_leave_the_console_to_the_desk_but_keep_the_tv() {
+fn cabinet_game_rows_leave_the_hardware_to_the_desk_and_the_tv_to_home_consoles() {
     let tmp = library();
     let stub = wayland(tmp.path());
-    for system in ["gba", "nds", "snes", "psx"] {
+    // By day: after dark the TV extra dims the whole room a little (`App::tv_dark`), the frame without it is lighter.
+    let day = ("POCKETUI_ROOM_TIME", "12:00");
+    let settings_path = tmp.path().join("data/settings.json");
+    let settings = std::fs::read_to_string(&settings_path).unwrap_or_else(|_| "{}".into());
+    for (system, tv) in [("gba", false), ("nds", false), ("snes", true), ("psx", true)] {
         let state = format!("shelf:{system}:cabinet:games:0");
         let shot = |envs: &[(&str, &str)]| shot_with(tmp.path(), stub.as_ref(), &state, "en", "1920x1080", envs).2;
-        let alone = shot(&[]);
-        let desk = shot(&[("POCKETUI_SECOND_OUTPUT", "DSI-2")]);
-        let changed = (125..610).flat_map(|y| (900..1880).map(move |x| (x, y)))
-            .filter(|&(x, y)| alone.at(x, y) != desk.at(x, y)).count();
+        let alone = shot(&[day]);
+        let desk = shot(&[day, ("POCKETUI_SECOND_OUTPUT", "DSI-2")]);
+        let board = || (125..610).flat_map(|y| (900..1880).map(move |x| (x, y)));
+        let changed = board().filter(|&(x, y)| alone.at(x, y) != desk.at(x, y)).count();
         assert!(changed > 1500, "{system}: duplicate hardware still on the board ({changed} pixels changed)");
-        assert!(desk.colours((0.76, 0.96), (0.13, 0.54)) > 12, "{system}: the TV disappeared");
+        if tv {
+            let colours = desk.colours((0.76, 0.96), (0.13, 0.54));
+            assert!(colours > 12, "{system}: the TV disappeared ({colours} colours)");
+        } else {
+            // The board as with Settings › Look › Cozy extras › TV on the cabinet off: nothing stands there.
+            let mut off: serde_json::Value = serde_json::from_str(&settings).unwrap_or_else(|_| serde_json::json!({}));
+            off["extras"] = serde_json::json!({"cabinet_tv": false});
+            std::fs::write(&settings_path, off.to_string()).unwrap();
+            let bare = shot(&[day, ("POCKETUI_SECOND_OUTPUT", "DSI-2")]);
+            std::fs::write(&settings_path, &settings).unwrap();
+            let place = || (125..610).flat_map(|y| (1459..1880).map(move |x| (x, y)));
+            let left = place().filter(|&(x, y)| desk.at(x, y) != bare.at(x, y)).count();
+            assert_eq!(left, 0, "{system}: a TV or a second handheld on the board ({left} pixels)");
+        }
     }
 }
 

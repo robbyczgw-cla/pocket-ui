@@ -41,11 +41,11 @@ games, saves and settings stay safe just like an online update:
    - `pocket-ui-update-<version>-trimui.zip` for TrimUI Brick / Smart Pro cards
    - `pocket-ui-update-<version>-darkos.zip` for pocket-ui beta for dArkOS
    Keep it zipped; don't unpack it.
-2. Power off, plug the SD card into your computer and drop the zip straight onto the visible partition:
-   - **RG28XX and RG35XX 2024:** the **GAMES** drive ([The GAMES drive](games-drive.md))
-   - **Other pocket-ui OS cards:** the small first partition, or your TF2 games card (like on R36S)
-   - **TrimUI Brick:** the root of the card, right beside the `pocket-ui` folder
-   - **dArkOS:** the **EASYROMS** partition
+2. Power off, plug the SD card into your computer and copy the zip into the tidy `pocket-ui/updates` folder inside your games partition (dropping it straight into `pocket-ui/` or the previous root locations still works):
+   - **RG28XX and RG35XX 2024:** `roms/pocket-ui/updates` on the **GAMES** drive ([The GAMES drive](games-drive.md)) (or the root of **GAMES**)
+   - **Other pocket-ui OS cards:** `roms/pocket-ui/updates` on the games share or TF2 games card (like on R36S), `/storage/pocket-ui/updates` over SSH, or the small first partition
+   - **TrimUI Brick:** `Roms/pocket-ui/updates` or `pocket-ui/updates` on the card (the card root beside `pocket-ui` still works)
+   - **dArkOS:** `ports/pocket-ui/updates` inside the port folder on your **EASYROMS** partition (works on both single-card `/roms` and second-card `/roms2` setups; `ports/pocket-ui`, plus `pocket-ui/updates` or the **EASYROMS** root on single-card `/roms`, also work)
 3. Slide the card back in and boot up. A banner on the shelf announces "Update to pocket-ui … found on the card. Your
    games and settings stay." Press **A** to install (plug in a charger first if battery is below 20%) or **B** to skip.
    It restarts automatically ("Installed. Restarting…") and cleans up the zip afterwards.
@@ -109,7 +109,13 @@ any newer release ("0.8.0 available"), followed by:
 | **Check again** | Manually queries the update server |
 | **Check for updates automatically** | On by default; Off stops background update checks and shelf notices |
 | **Send anonymous device model and version** | On by default; sends only your device model (chip class and memory size on Android) and pocket-ui version at most once a day (no ID, no game data). Off makes no extra request |
+| **Update channel** | **Stable** by default (finished releases only). Switch to **Beta** to opt into signed test builds; Beta still checks Stable and upgrades automatically once the final release arrives |
 | **Look on the card** | Scans your SD card for an offline update zip ([No Wi-Fi? Update from the card](#no-wi-fi-update-from-the-card)) |
+
+**Update channel** stays on **Stable** unless you switch it to **Beta** yourself. Normal Stable users never see beta
+builds. If you opt into **Beta**, pocket-ui checks both the signed Stable and Beta feeds with the exact same Ed25519
+signature check, SHA-256 verification and automatic boot rollback, and always offers whichever version is newer. Once
+the final Stable release ships, you move onto it automatically. You can switch back to **Stable** at any time.
 
 A progress bar tracks downloads live, with **A** to cancel ("Download cancelled."). Stalled mirrors fail over after 30
 seconds, while slow steady Wi-Fi keeps going. Release notes for the new version appear at the bottom, or "Everything is

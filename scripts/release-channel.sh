@@ -5,7 +5,7 @@
 #                              [--key FILE] [--notes TEXT | --notes-file FILE] [--previous FILE]
 #                              [--os-tar FILE --os-version V] [--base-url URL] [--github-primary] [--allow-foreign-key]
 #     --repo        the public GitHub repository whose release v<version> will hold the files
-#     --version     plain X.Y.Z; brick alone also accepts X.Y.Z.W hotfixes (default: from --in)
+#     --version     plain X.Y.Z; brick also accepts X.Y.Z.W; beta/test channels also accept X.Y.Z-beta.N, X.Y.Z-rc.N, X.Y.Z.W (default: from --in)
 #     --ds-core     pinned portable DSperate build folder (binary, licences, full source and recipe)
 #     --hakux       pinned hakuX build folder (Xbox core, licences and source information)
 #     --gba-core    pinned ARM64 gpSP build folder (licence and corresponding source included)
@@ -148,16 +148,52 @@ if [ -z "$VERSION" ]; then
     break
   done
 fi
-# Plain X.Y.Z: every pocket-ui compares versions by their numbers only (update::newer, the same up to 0.2.x), so 0.3.0-rc1
-# would count as newer than 0.3.0 (which would then never be offered to it) and 0.3 as older than 0.3.0.
+# Stable and Brick channels stay strict for legacy clients (0.1.x through 0.11.0 compare numeric groups only,
+# where 0.3.0-rc1 would count as newer than 0.3.0 and 0.3 as older than 0.3.0): stable requires plain X.Y.Z,
+# brick also accepts 4-part X.Y.Z.W hotfixes. Beta and test channels (beta, *-beta, beta-*, *-test, test-*)
+# also accept SemVer pre-releases X.Y.Z-beta.N / X.Y.Z-rc.N and 4-part numeric test versions X.Y.Z.W.
+IS_PRERELEASE_CHANNEL=0
+case $CHANNEL in
+  beta|*-beta|beta-*|*-test|test-*) IS_PRERELEASE_CHANNEL=1 ;;
+esac
 VERSION_BAD=
 case $VERSION in
-  ''|*[!0-9.]*|.*|*.|*..*|*.*.*.*.*) VERSION_BAD=1 ;;
-  *.*.*.*) [ "$CHANNEL" = brick ] || VERSION_BAD=1 ;;
-  *.*.*) ;;
+  ''|*[!0-9.a-z-]*|.*|*.|*..*|-*|*-) VERSION_BAD=1 ;;
+  *-beta.*|*-rc.*)
+    if [ "$IS_PRERELEASE_CHANNEL" != 1 ]; then
+      VERSION_BAD=1
+    else
+      V_CORE=${VERSION%%-*}
+      V_PRE=${VERSION#*-}
+      V_NUM=${V_PRE#*.}
+      case $V_CORE in
+        ''|*[!0-9.]*|.*|*.|*..*|*.*.*.*) VERSION_BAD=1 ;;
+        *.*.*) ;;
+        *) VERSION_BAD=1 ;;
+      esac
+      case $V_PRE in
+        beta.*|rc.*) ;;
+        *) VERSION_BAD=1 ;;
+      esac
+      case $V_NUM in
+        ''|0*|*[!0-9]*) VERSION_BAD=1 ;;
+      esac
+    fi
+    ;;
+  *-*) VERSION_BAD=1 ;;
+  *.*.*.*.*) VERSION_BAD=1 ;;
+  *.*.*.*)
+    case $VERSION in *[!0-9.]*) VERSION_BAD=1 ;; esac
+    if [ "$CHANNEL" != brick ] && [ "$IS_PRERELEASE_CHANNEL" != 1 ]; then
+      VERSION_BAD=1
+    fi
+    ;;
+  *.*.*)
+    case $VERSION in *[!0-9.]*) VERSION_BAD=1 ;; esac
+    ;;
   *) VERSION_BAD=1 ;;
 esac
-[ -z "$VERSION_BAD" ] || { echo "bad or no version: '$VERSION' (give --version, plain X.Y.Z; brick also accepts X.Y.Z.W)" >&2; exit 2; }
+[ -z "$VERSION_BAD" ] || { echo "bad or no version: '$VERSION' (give --version, plain X.Y.Z; brick also accepts X.Y.Z.W; beta/test channels also accept X.Y.Z-beta.N, X.Y.Z-rc.N, X.Y.Z.W)" >&2; exit 2; }
 [ -z "$OS_TAR" ] || case $OS_VERSION in '' | *[!0-9]*) echo "--os-tar needs --os-version YYYYMMDD" >&2; exit 2 ;; esac
 [ -f "$KEY" ] || die "no signing key at $KEY (docs/UPDATE-CHANNEL.md, 'The signing key')"
 # The app on the website first, unless the files go somewhere of their own (--base-url) or a test channel wants GitHub only.

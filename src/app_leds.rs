@@ -55,6 +55,21 @@ impl App {
         Some(SettingsPage::Leds(0))
     }
 
+    /// Whether a held Left/Right may step row `sel` again and again: a colour or a level, and Lights where it has three
+    /// modes or more (Off and Colour alone would flicker). The Brick's page has rows of its own.
+    pub(crate) fn leds_repeats_sideways(&self, sel: usize) -> bool {
+        #[cfg(feature = "brick")]
+        if pocket_ui::device::brick() {
+            return self.brick_lights_repeats_sideways(sel);
+        }
+        let rows = rows(&self.leds);
+        match rows.get(sel.min(rows.len() - 1)) {
+            Some(Row::Mode) => Leds::system().kind().modes().len() >= 3,
+            Some(Row::Colour | Row::Brightness) => true,
+            None => false,
+        }
+    }
+
     /// A key on the page. The choice is saved at once and handed to ROCKNIX's scripts on a thread of its own.
     pub(crate) fn leds_input(&mut self, sel: usize, b: Button) -> Option<SettingsPage> {
         #[cfg(feature = "brick")]

@@ -23,7 +23,7 @@ use super::{App, UpdateEvent, UserEvent};
 enum HintPhase {
     Stopped { reason: StopReason, pending: Option<String> },
     Waiting { at: Instant, pending: Option<String> },
-    Checking { resume: Option<Instant> },
+    Checking { generation: u64, resume: Option<Instant> },
 }
 
 #[derive(Clone, Copy)]
@@ -45,13 +45,30 @@ impl HintPhase {
         };
         (phase, reason)
     }
-    fn when(&self) -> Option<Instant> { match self { Self::Stopped { .. } => None, Self::Waiting { at, .. } => Some(*at), Self::Checking { resume } => *resume } }
+    fn when(&self) -> Option<Instant> { match self { Self::Stopped { .. } => None, Self::Waiting { at, .. } => Some(*at), Self::Checking { resume, .. } => *resume } }
     fn checking(&self) -> bool { matches!(self, Self::Checking { .. }) }
     fn pending(&self) -> Option<&str> { match self { Self::Stopped { pending, .. } | Self::Waiting { pending, .. } => pending.as_deref(), Self::Checking { .. } => None } }
     fn reschedule(&mut self, due: Option<Instant>, reason: StopReason) {
-        *self = if self.checking() { Self::Checking { resume: due } }
-            else if let Some(at) = due { Self::Waiting { at, pending: None } }
-            else { Self::Stopped { reason, pending: None } };
+        *self = match *self {
+            Self::Checking { generation, .. } => Self::Checking { generation, resume: due },
+            _ => match due {
+                Some(at) => Self::Waiting { at, pending: None },
+                None => Self::Stopped { reason, pending: None },
+            },
+        };
+    }
+    /// Exits `Checking` when the worker for `finished_gen` returns after being superseded (for example by a channel
+    /// change or turning automatic checks Off), so the schedule never stays stuck in `Checking`.
+    /// Even older out-of-order workers leave a newer in-flight `Checking` worker untouched.
+    fn finish_stale(&mut self, finished_gen: u64, due: Option<Instant>, reason: StopReason) {
+        if let Self::Checking { generation, resume } = *self {
+            if generation == finished_gen {
+                *self = match due {
+                    Some(fallback) => Self::Waiting { at: resume.unwrap_or(fallback), pending: None },
+                    None => Self::Stopped { reason, pending: None },
+                };
+            }
+        }
     }
 }
 
@@ -80,6 +97,9 @@ pub(crate) struct UpdateHintUi {
     looked_at: Option<SystemTime>,
     /// Live consent flag shared with any dispatched anonymous usage ping thread; flipped immediately on toggle.
     usage_allowed: Arc<AtomicBool>,
+    /// Incremented on every Stable <-> Beta switch so stale in-flight looks (even after a quick round-trip
+    /// Stable -> Beta -> Stable) never trigger a shelf notice or leave the phase stuck in `Checking`.
+    generation: u64,
 }
 
 fn ineligible(state: &State) -> StopReason {
@@ -98,11 +118,67 @@ impl UpdateHintUi {
         let usage_allowed = Arc::new(AtomicBool::new(!state.usage_off));
         if let Some(version) = found.filter(|_| !state.off) {
             let pending = update::newer(&version, update::shown_version()).then_some(version).filter(|v| state.said.as_deref() != Some(v));
-            return UpdateHintUi { phase: HintPhase::Waiting { at: now, pending }, state, failures: 0, installing: false, shown: None, looked_at: None, usage_allowed };
+            return UpdateHintUi { phase: HintPhase::Waiting { at: now, pending }, state, failures: 0, installing: false, shown: None, looked_at: None, usage_allowed, generation: 0 };
         }
         let phase = if silent { HintPhase::Stopped { reason: ineligible(&state), pending: None } }
             else { HintPhase::Waiting { at: now + update_hint::first_look(ANDROID_APK), pending: None } };
-        UpdateHintUi { phase, state, failures: 0, installing: false, shown: None, looked_at: None, usage_allowed }
+        UpdateHintUi { phase, state, failures: 0, installing: false, shown: None, looked_at: None, usage_allowed, generation: 0 }
+    }
+
+    fn begin_look(&mut self, due: Instant) -> u64 {
+        let generation = self.generation;
+        self.phase = HintPhase::Checking { generation, resume: Some(due) };
+        generation
+    }
+
+    fn channel_changed(&mut self, now: Instant, may_look: bool) {
+        self.generation = self.generation.wrapping_add(1);
+        self.failures = 0;
+        let due = (!self.state.off && may_look).then_some(now + update_hint::AGAIN);
+        let reason = ineligible(&self.state);
+        self.phase.reschedule(due, reason);
+    }
+
+    fn finish_look(
+        &mut self,
+        look_gen: u64,
+        look_channel: update::UpdateChannel,
+        current_channel: update::UpdateChannel,
+        result: Result<Manifest, String>,
+        current_version: &str,
+        now: Instant,
+        may_look: bool,
+    ) -> Option<Manifest> {
+        // Switched Off while the request was out: its answer is not used, and nothing more is asked.
+        if self.state.off {
+            self.phase.finish_stale(look_gen, None, StopReason::Off);
+            return None;
+        }
+        // Switched Stable <-> Beta (including a quick round-trip Stable -> Beta -> Stable) while this background
+        // look was in flight: drop the stale response and always leave Checking cleanly.
+        if look_gen != self.generation || look_channel != current_channel {
+            let due = may_look.then_some(now + update_hint::AGAIN);
+            let reason = ineligible(&self.state);
+            self.phase.finish_stale(look_gen, due, reason);
+            return None;
+        }
+        self.looked_at = Some(SystemTime::now());
+        match result {
+            Ok(manifest) => {
+                let pending = update_hint::due(&manifest, current_version, &self.state);
+                self.failures = 0;
+                let at = if pending.is_some() { now } else { now + update_hint::EVERY };
+                self.phase = HintPhase::Waiting { at, pending };
+                Some(manifest)
+            }
+            Err(why) => {
+                println!("update hint: {why}");
+                self.failures += 1;
+                let pending = self.phase.pending().map(String::from);
+                self.phase = HintPhase::Waiting { at: now + update_hint::retry_after(self.failures), pending };
+                None
+            }
+        }
     }
 }
 
@@ -130,7 +206,7 @@ mod characterisation {
     #[test]
     fn suppression_never_hides_a_request_that_is_still_in_flight() {
         let now = Instant::now();
-        let phase = HintPhase::Checking { resume: None };
+        let phase = HintPhase::Checking { generation: 0, resume: None };
         assert_eq!(phase.status(true, false), ("checking", Some("off")));
         assert_eq!(phase.status(false, false), ("checking", Some("request")));
         let phase = HintPhase::Waiting { at: now, pending: Some("99.0.0".into()) };
@@ -143,7 +219,7 @@ mod characterisation {
     #[test]
     fn changing_the_schedule_during_a_request_keeps_one_worker_in_flight() {
         let now = Instant::now();
-        let mut phase = HintPhase::Checking { resume: Some(now) };
+        let mut phase = HintPhase::Checking { generation: 0, resume: Some(now) };
         phase.reschedule(None, StopReason::Off);
         assert!(phase.checking() && phase.when().is_none());
         phase.reschedule(Some(now + update_hint::AGAIN), StopReason::Development);
@@ -169,6 +245,86 @@ mod characterisation {
         assert!(hint.state.off);
         assert!(hint.phase.when().is_none() && hint.phase.pending().is_none() && !hint.phase.checking());
         assert_eq!(hint.failures, 0);
+    }
+
+    fn manifest_with(version: &str) -> Manifest {
+        Manifest {
+            format: 1,
+            app: Some(update::Release {
+                version: version.into(),
+                url: format!("pocket-ui-{version}.tar.gz"),
+                preferred_sources: Vec::new(),
+                mirrors: Vec::new(),
+                sha256: "a".repeat(64),
+                size: 123,
+                notes: String::new(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn channel_switch_late_response_never_sticks_in_checking_or_triggers_stale_notice() {
+        use update::UpdateChannel::{Beta, Stable};
+
+        let t0 = Instant::now();
+        let mut hint = UpdateHintUi::new(State::default(), t0);
+
+        // 1. Single switch Stable -> Beta while a Stable look is in flight.
+        let gen0 = hint.begin_look(t0);
+        assert!(hint.phase.checking());
+        let t1 = t0 + Duration::from_secs(2);
+        hint.channel_changed(t1, true);
+        assert!(hint.phase.checking(), "still waits for the single in-flight worker before spawning another");
+        let t2 = t1 + Duration::from_secs(3);
+        let accepted = hint.finish_look(gen0, Stable, Beta, Ok(manifest_with("99.0.0")), "0.11.1", t2, true);
+        assert!(accepted.is_none(), "old Stable response must be dropped after switching to Beta");
+        assert!(!hint.phase.checking(), "late old-channel response must leave Checking cleanly");
+        assert_eq!(hint.schedule_code(), "waiting");
+        assert!(hint.phase.pending().is_none(), "dropped response must not queue a shelf notice");
+        assert_eq!(hint.phase.when(), Some(t1 + update_hint::AGAIN));
+
+        // 2. Rapid double toggle Stable -> Beta -> Stable while a Stable look is in flight:
+        //    the returning response matches current_channel (Stable == Stable) yet has an older generation.
+        let gen1 = hint.begin_look(t2);
+        assert!(hint.phase.checking());
+        let t3 = t2 + Duration::from_secs(1);
+        hint.channel_changed(t3, true); // Stable -> Beta
+        let t4 = t3 + Duration::from_secs(1);
+        hint.channel_changed(t4, true); // Beta -> Stable
+        let t5 = t4 + Duration::from_secs(1);
+        let accepted = hint.finish_look(gen1, Stable, Stable, Ok(manifest_with("99.0.0-beta.1")), "0.11.1", t5, true);
+        assert!(accepted.is_none(), "round-trip Stable -> Beta -> Stable must drop the pre-toggle response");
+        assert!(!hint.phase.checking(), "round-trip stale response must still leave Checking cleanly");
+        assert_eq!(hint.schedule_code(), "waiting");
+        assert!(hint.phase.pending().is_none(), "round-trip stale response must never set a pending notice");
+
+        // 3. A stale error from an old channel neither sticks in Checking nor causes 1 h backoff on the new channel.
+        let gen2 = hint.begin_look(t5);
+        hint.channel_changed(t5 + Duration::from_secs(1), true);
+        let accepted = hint.finish_look(gen2, Stable, Beta, Err("404".into()), "0.11.1", t5 + Duration::from_secs(2), true);
+        assert!(accepted.is_none());
+        assert!(!hint.phase.checking());
+        assert_eq!(hint.failures, 0, "old-channel failure must not put the new channel into backoff");
+
+        // 4. An ineligible build (may_look = false) settles into Stopped, never stuck in Checking.
+        let gen3 = hint.begin_look(t5 + Duration::from_secs(3));
+        hint.channel_changed(t5 + Duration::from_secs(4), false);
+        let accepted = hint.finish_look(gen3, Beta, Stable, Ok(manifest_with("99.0.0")), "0.11.1", t5 + Duration::from_secs(5), false);
+        assert!(accepted.is_none());
+        assert!(!hint.phase.checking());
+        assert_eq!(hint.schedule_code(), "stopped");
+
+        // 5. Out-of-order response from an even older generation never disturbs a newer active Checking worker,
+        //    and the fresh response for the active generation succeeds normally.
+        let gen4 = hint.begin_look(t5 + Duration::from_secs(6));
+        assert!(hint.phase.checking());
+        assert!(hint.finish_look(gen0, Stable, Stable, Ok(manifest_with("99.0.0")), "0.11.1", t5 + Duration::from_secs(7), true).is_none());
+        assert!(hint.phase.checking(), "out-of-order older worker must not clear the active Checking phase");
+        let fresh = hint.finish_look(gen4, Stable, Stable, Ok(manifest_with("99.0.0")), "0.11.1", t5 + Duration::from_secs(8), true);
+        assert!(fresh.is_some(), "matching generation & channel must be accepted");
+        assert!(!hint.phase.checking());
+        assert_eq!(hint.phase.pending(), Some("99.0.0"));
     }
 }
 
@@ -229,47 +385,61 @@ impl App {
                 self.update_hint.phase.when()
             }
             update_hint::Step::Look => {
-                self.update_hint.phase = HintPhase::Checking { resume: Some(due) };
-                let (url, proxy, job_at_start) = (self.hint_url(), self.proxy.clone(), self.updates.next_job);
-                look(url, fetch, move |result| {
-                    let hakux_repair = result.as_ref().is_ok_and(crate::check_hakux_repair);
-                    let _ = proxy.send_event(UserEvent::Update(UpdateEvent::Looked { job_at_start, result, hakux_repair }));
-                });
+                let generation = self.update_hint.begin_look(due);
+                let (url, channel, proxy, job_at_start) = (self.hint_url(), self.update_channel, self.proxy.clone(), self.updates.next_job);
+                look(
+                    url,
+                    move |stable_url| {
+                        pocket_ui::update_channel::fetch_channel(
+                            channel,
+                            stable_url,
+                            pocket_ui::update_channel::beta_url_for(stable_url),
+                            fetch,
+                        )
+                    },
+                    move |fetched| {
+                        let (result, source_url) = match fetched {
+                            Ok((manifest, source)) => (Ok(manifest), Some(source)),
+                            Err(e) => (Err(e), None),
+                        };
+                        let hakux_repair = result.as_ref().is_ok_and(crate::check_hakux_repair);
+                        let _ = proxy.send_event(UserEvent::Update(UpdateEvent::Looked { job_at_start, generation, channel, result, source_url, hakux_repair }));
+                    },
+                );
                 None
             }
         }
     }
 
     /// The list came back: remember it for the Updates page, and find out whether a version is new to the player.
-    pub(crate) fn update_hint_looked(&mut self, result: Result<Manifest, String>, hakux_repair: bool, now: Instant, job_at_start: u64) {
-        self.update_hint.looked_at = Some(SystemTime::now());
-        // Switched Off while the request was out: its answer is not used, and nothing more is asked.
-        if self.update_hint.state.off {
-            let pending = self.update_hint.phase.pending().map(String::from);
-            self.update_hint.phase = HintPhase::Stopped { reason: StopReason::Off, pending };
-            return;
-        }
-        match result {
-            Ok(manifest) => {
-                let pending = update_hint::due(&manifest, update::shown_version(), &self.update_hint.state);
-                // The Updates page opened later shows what was just read; it never replaces a look it is making itself.
-                // A foreground job that started meanwhile takes priority, even if it already finished.
-                // An update offered from the card stays what the page offers (`app_card_update`).
-                if !self.updates.is_busy() && self.updates.card.is_none() && self.updates.next_job == job_at_start {
-                    self.updates.remember_manifest(manifest, SystemTime::now(), hakux_repair);
-                }
-                self.update_hint.failures = 0;
-                let at = if pending.is_some() { now } else { now + update_hint::EVERY };
-                self.update_hint.phase = HintPhase::Waiting { at, pending };
-                let channel = self.hint_url();
-                self.maybe_dispatch_usage_ping(&channel);
+    pub(crate) fn update_hint_looked(
+        &mut self,
+        generation: u64,
+        channel: update::UpdateChannel,
+        result: Result<Manifest, String>,
+        source_url: Option<String>,
+        hakux_repair: bool,
+        now: Instant,
+        job_at_start: u64,
+    ) {
+        let may_look = self.update_hint_may_look();
+        if let Some(manifest) = self.update_hint.finish_look(
+            generation,
+            channel,
+            self.update_channel,
+            result,
+            update::shown_version(),
+            now,
+            may_look,
+        ) {
+            let source = source_url.unwrap_or_else(|| self.hint_url());
+            // The Updates page opened later shows what was just read; it never replaces a look it is making itself.
+            // A foreground job that started meanwhile takes priority, even if it already finished.
+            // An update offered from the card stays what the page offers (`app_card_update`).
+            if !self.updates.is_busy() && self.updates.card.is_none() && self.updates.next_job == job_at_start {
+                self.updates.remember_manifest(manifest, Some(source.clone()), SystemTime::now(), hakux_repair);
             }
-            Err(why) => {
-                println!("update hint: {why}");
-                self.update_hint.failures += 1;
-                let pending = self.update_hint.phase.pending().map(String::from);
-                self.update_hint.phase = HintPhase::Waiting { at: now + update_hint::retry_after(self.update_hint.failures), pending };
-            }
+            self.maybe_dispatch_usage_ping(&source);
         }
     }
 
@@ -341,6 +511,12 @@ impl App {
         let due = on.then_some(now + update_hint::AGAIN).filter(|_| self.update_hint_may_look());
         let reason = ineligible(&self.update_hint.state);
         self.update_hint.phase.reschedule(due, reason);
+    }
+
+    /// Drops any pending shelf notice from the previous channel when the player toggles Stable <-> Beta.
+    pub(crate) fn update_hint_channel_changed(&mut self, now: Instant) {
+        let may_look = self.update_hint_may_look();
+        self.update_hint.channel_changed(now, may_look);
     }
 
     /// Whether this build and device ever look (not a development build or a mock run).
@@ -439,7 +615,7 @@ impl App {
     /// Android: the APK the list offers goes to `UpdateInstaller.start` (it downloads over Wi-Fi only, checks size, SHA-256,
     /// version and signing key, and Android asks before it installs). The card then shows its progress.
     pub(crate) fn android_install(&mut self, now: Instant) {
-        let url = self.hint_url();
+        let url = self.updates.manifest_url.clone().unwrap_or_else(|| self.hint_url());
         let Some(app) = self.updates.manifest.as_ref().and_then(|m| m.app.as_ref()) else {
             self.notice = Some(Notice::new("Couldn't reach the update server. Check Wi-Fi."));
             self.request_redraw();

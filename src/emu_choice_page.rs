@@ -1520,6 +1520,60 @@ mod tests {
     }
 
     #[test]
+    fn phone_n64_keeps_built_in_default_and_offers_external_launchers_by_friendly_name() {
+        let phone = crate::play_route::Phone::from_json(
+            r#"{"apps": {"n64": [
+                {"p": "io.github.gopher64.gopher64", "l": "Gopher64"},
+                {"p": "com.joeysretro.joey64", "l": "Joey64"},
+                {"p": "org.mupen64plusae.v3.fzurita.pro", "l": "M64Plus FZ Pro"},
+                {"p": "org.mupen64plusae.v3.fzurita", "l": "M64Plus FZ"},
+                {"p": "com.retroarch.aarch64", "l": "RetroArch"}
+            ]}, "cores": ["mupen64plus_next"]}"#,
+        );
+        let subject = Subject {
+            system: "n64".into(),
+            system_name: "Nintendo 64".into(),
+            game: Some(("Super Mario 64".into(), "Super Mario 64.z64".into())),
+            emulators: phone.apps_for("n64").iter().map(|a| app(&a.package)).collect(),
+            pocket_core: phone.own_core("n64").map(str::to_string),
+            pocket_cores: &[],
+            default_override: None,
+            file_ok: true,
+            fell_back: false,
+            phone: Some(PhoneSubject {
+                labels: phone.apps_for("n64").iter().map(|a| (a.package.clone(), a.label.clone())).collect(),
+                own: Some(OwnCore { core: "mupen64plus_next".into(), name: "Nintendo 64".into(), size: 0, present: true, channel_open: false }),
+                app_first: false,
+                play_on: None,
+            }),
+        };
+        let mut p = EmuChoicePage::new(subject, Cfg::default(), Cfg::default(), |_| true);
+        assert_eq!(p.value(Row::RunsOn), "Default (pocket-ui player)");
+        for (expected_label, expected_pkg) in [
+            ("Gopher64", "io.github.gopher64.gopher64"),
+            ("Joey64", "com.joeysretro.joey64"),
+            ("M64Plus FZ Pro", "org.mupen64plusae.v3.fzurita.pro"),
+            ("M64Plus FZ", "org.mupen64plusae.v3.fzurita"),
+            ("RetroArch", "com.retroarch.aarch64"),
+        ] {
+            press(&mut p, Button::Right);
+            assert_eq!(p.value(Row::RunsOn), expected_label);
+            assert_eq!(p.runner, Runner::new(expected_pkg, ""));
+        }
+        // Even if phone.labels omits the package, runner_label still resolves to the friendly name.
+        assert_eq!(p.runner_label(&Runner::new("org.mupen64plusae.v3.alpha", "")), "M64Plus FZ");
+        // Move back to Joey64 and verify Save for this game and Save for this console edits.
+        press(&mut p, Button::Left);
+        press(&mut p, Button::Left);
+        press(&mut p, Button::Left);
+        assert_eq!(p.runner, Runner::new("com.joeysretro.joey64", ""));
+        let (edits, _, _) = p.edits(SaveChoice::Game);
+        assert!(edits.contains(&("n64[\"Super Mario 64.z64\"].emulator".into(), Some("com.joeysretro.joey64".into()))), "{edits:?}");
+        let (edits, _, _) = p.edits(SaveChoice::Console);
+        assert!(edits.contains(&("n64.emulator".into(), Some("com.joeysretro.joey64".into()))), "{edits:?}");
+    }
+
+    #[test]
     fn phone_gba_offers_gba_ds_with_its_label_and_note_while_keeping_default() {
         let subject = Subject {
             system: "gba".into(),

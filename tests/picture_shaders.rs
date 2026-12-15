@@ -265,6 +265,72 @@ fn simpletex_matches_reference_keeps_brightness_avoids_moire_and_combines_with_g
     let _ = (plain, grid);
 }
 
+/// SimpleTex's paper grain is one lookup into a baked tile (`fx::simpletex_grain_tile`) per display pixel, not a hash
+/// per pixel (32-bit integer multiplies stall small mobile GPUs): every pixel across two tile seams matches the CPU
+/// reference, the picture repeats with the tile, and the grain's texture unit leaves the game's texture alone.
+#[test]
+fn simpletex_reads_its_grain_from_one_seamless_tile_and_leaves_the_game_texture_alone() {
+    let Some((mut r, _h)) = renderer() else { return };
+    // GBA 240×160 at 1240×1080 Integer: 5×, picture at (20, 140), 1200×800.
+    let src = [0xb0 as f32 / 255.0, 0xa8 as f32 / 255.0, 0x90 as f32 / 255.0];
+    let f = frame(240, 160, |_, _| 0xb0a890);
+    let crisp = settings(&[("sharpness", "crisp")]);
+    let simpletex = settings(&[("sharpness", "crisp"), ("effect", "simpletex")]);
+    let clean_before = draw(&mut r, "gba", &f, 1.5, &crisp);
+    let st = draw(&mut r, "gba", &f, 1.5, &simpletex);
+    let (x0, y0, n) = (20u32, 140u32, fx::SIMPLETEX_GRAIN_SIZE as u32);
+    let lin_src = src.map(fx::lin);
+    for py in n - 10..2 * n + 10 {
+        let cy = fx::lcd_gap_cover((py as f32 + 0.5) / 5.0, 5.0, fx::SIMPLETEX_GAP);
+        for px in 0..2 * n + 10 {
+            let cx = fx::lcd_gap_cover((px as f32 + 0.5) / 5.0, 5.0, fx::SIMPLETEX_GAP);
+            let want = fx::simpletex_apply(lin_src, cx, cy, 5.0, [px as f32 + 0.5, py as f32 + 0.5]).map(fx::enc);
+            let got = st.at(x0 + px, y0 + py);
+            for ch in 0..3 {
+                assert!((got[ch] - want[ch]).abs() <= 2.0 / 255.0, "pixel ({px},{py}) ch {ch}: GPU {} vs tile reference {}", got[ch], want[ch]);
+            }
+        }
+    }
+    // The grid repeats every 5 pixels, the grain every tile: the whole look repeats every 5 tiles (640 pixels), up to
+    // one step of the grid's rounding.
+    let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|ch| (a[ch] - b[ch]).abs() <= 1.5 / 255.0);
+    for py in 0..160 {
+        for px in 0..560 {
+            let here = st.at(x0 + px, y0 + py);
+            assert!(near(here, st.at(x0 + px + 5 * n, y0 + py)), "({px},{py}) vs one period right");
+            assert!(near(here, st.at(x0 + px, y0 + py + 5 * n)), "({px},{py}) vs one period down");
+        }
+    }
+    // Switching Looks back and forth keeps the game's texture on unit 0 and the grain on its own.
+    let clean_after = draw(&mut r, "gba", &f, 1.5, &crisp);
+    assert!(clean_before.0 == clean_after.0, "Clean changed after a SimpleTex frame");
+    let other = frame(240, 160, |x, _| if x < 120 { 0x203040 } else { 0xf0e0d0 });
+    let st_other = draw(&mut r, "gba", &other, 1.5, &simpletex);
+    let clean_other = draw(&mut r, "gba", &other, 1.5, &crisp);
+    assert!(st_other.at(x0 + 50, y0 + 300)[2] < 0.4 && st_other.at(x0 + 900, y0 + 300)[0] > 0.8, "SimpleTex must show the new frame");
+    assert_eq!(clean_other.at(x0 + 52, y0 + 302), [0x20, 0x30, 0x40].map(|c| c as f32 / 255.0));
+    assert!(draw(&mut r, "gba", &f, 1.5, &simpletex).0 == st.0, "SimpleTex drew differently the second time");
+}
+
+/// Trinitron's aperture grille picks each display column's colour by its position mod 3: exact R, G, B triads across
+/// the whole width of the picture, far from the left edge too.
+#[test]
+fn trinitron_grille_columns_cycle_red_green_blue_across_the_whole_picture() {
+    let Some((mut r, _h)) = renderer() else { return };
+    // SNES 256×224 at Integer: 4×, picture at (108, 92), 1024×896.
+    let f = frame(256, 224, |_, _| 0xc0c0c0);
+    let shot = draw(&mut r, "snes", &f, 256.0 / 224.0, &settings(&[("sharpness", "crisp"), ("effect", "trinitron")]));
+    let (x0, y0) = (108u32, 92u32);
+    for y in [2u32, 402, 890] {
+        for col in 0..1024u32 {
+            let c = shot.at(x0 + col, y0 + y);
+            let lead = (0..3).max_by(|a, b| c[*a].total_cmp(&c[*b])).unwrap();
+            let rest = (0..3).filter(|ch| *ch != lead).map(|ch| c[ch]).fold(0.0f32, f32::max);
+            assert!(lead == (col % 3) as usize && c[lead] > rest + 0.02, "column {col} row {y}: {c:?} should lead with channel {}", col % 3);
+        }
+    }
+}
+
 #[test]
 fn the_crt_mask_alternates_by_column_and_stays_neutral() {
     let Some((mut r, _h)) = renderer() else { return };

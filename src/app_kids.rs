@@ -328,6 +328,38 @@ impl App {
         self.kids.ledger.is_up(self.kids.cfg.minutes)
     }
 
+    /// Whether holding `b` repeats in the active Kids Mode view (shelf scrolling, grown-up list, or setup flow).
+    pub(crate) fn kids_repeat_allowed(&self, b: Button) -> bool {
+        let dpad = matches!(b, Button::Up | Button::Down | Button::Left | Button::Right);
+        if self.kids.flow.is_some() {
+            return dpad;
+        }
+        if !self.kids.entered {
+            return false;
+        }
+        match self.kids.page {
+            Page::Shelf if self.running.is_none() => dpad && !self.kids.stuck && !self.kids_time_up() && !self.kids.trouble,
+            Page::Adult(_) => matches!(b, Button::Up | Button::Down),
+            _ => false,
+        }
+    }
+
+    /// One repeat step of a held direction inside Kids Mode.
+    pub(crate) fn kids_repeat_step(&mut self, b: Button) {
+        if self.kids.flow.is_some() {
+            self.kids_flow_press(b);
+            return;
+        }
+        if !self.kids.entered {
+            return;
+        }
+        match self.kids.page {
+            Page::Shelf if self.running.is_none() => self.kids_shelf_press(b),
+            Page::Adult(_) => self.kids_page_press(b),
+            _ => {}
+        }
+    }
+
     fn kids_flow_press(&mut self, b: Button) {
         let Some(flow) = self.kids.flow.as_mut() else { return };
         let out = flow.press(b);

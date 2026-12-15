@@ -22,11 +22,11 @@ the same Wi-Fi network.
 
 ## What it does and doesn't do
 
-- **Supported files:** cartridges (Game Boy through N64, including `.zip`), DS, arcade sets, disc images (`.iso`,
-  `.chd`, `.cue`/`.bin`, `.gdi`, `.m3u` …) and 3DS. DOOM, Daphne, PICO-8, ports, DOS and computer games are excluded
-  because their files can tell a launcher what to run, so copy those via File sharing or the SD card. Saves and BIOS files
-  aren't accepted here either; copy BIOS files to `roms/bios` on your computer or via the
-  [web companion](web-companion.md).
+- **Supported files:** cartridges (Game Boy through N64, including `.zip`), PICO-8 carts (`.p8`, `.p8.png`), DS,
+  arcade sets, disc images (`.iso`, `.chd`, `.cue`/`.bin`, `.gdi`, `.m3u` …) and 3DS. DOOM, Daphne, ports, DOS and
+  computer games are excluded because their files can tell a launcher what to run, so copy those via File sharing or
+  the SD card. Plain `.png` images, PICO-8 runtime binaries, saves and BIOS files aren't accepted here either; copy
+  BIOS files to `roms/bios` on your computer or via the [web companion](web-companion.md).
 - **The right folder:** a game goes into its console's folder by its file type. A console with several folders
   (Mega Drive and Genesis, SNES and Super Famicom) is one choice: the main folder, or the other one when only that is
   on your card ([One console, several folders](systems.md#one-console-several-folders)).

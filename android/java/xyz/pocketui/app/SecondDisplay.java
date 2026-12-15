@@ -103,6 +103,10 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
     /** Our player's lower display for the next game (-1: none), its mode and the paused deck's file (`player`). */
     private volatile int playerDisplay = -1;
     private volatile String playerMode = "", playerPicture = "";
+    /** What the next game of ours hands its lower display for While playing (`playerReading`, PlayerSecond.READING). */
+    private volatile String[] playerReading = new String[PlayerSecond.READING.length];
+    private volatile int[] playerColours = new int[PlayerSecond.COLOURS.length];
+    private volatile String playerLabels = "";
     /** Our player is taking the display over: the deck (faded to black by now) stays until the view stops, so nothing of
      *  Android's shows there between the two. */
     private final DisplayGuard.DeckHandoff handoff = new DisplayGuard.DeckHandoff();
@@ -345,6 +349,18 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
         return "";
     }
 
+    /** The next game's reading for While playing (src/lower_reading.rs): its texts and paths in PlayerSecond.READING
+     *  order, the theme's colours and the translated words. Set just before `player`, from the same native loop. */
+    void playerReading(String[] values, int[] colours, String labels) {
+        String[] v = new String[PlayerSecond.READING.length];
+        for (int i = 0; i < v.length; i++) v[i] = values != null && i < values.length && values[i] != null ? values[i] : "";
+        int[] c = new int[PlayerSecond.COLOURS.length];
+        for (int i = 0; i < c.length; i++) c[i] = colours != null && i < colours.length ? colours[i] : 0xff000000;
+        playerReading = v;
+        playerColours = c;
+        playerLabels = labels == null ? "" : labels;
+    }
+
     /** Our player's lower display for the next game of ours (-1: none), its mode and the paused deck's file. */
     String player(int id, String mode, String picture) {
         playerPicture = picture == null ? "" : picture;
@@ -459,6 +475,11 @@ final class SecondDisplay implements DisplayManager.DisplayListener {
         int lower = playerDisplay;
         if (ours && DisplayGuard.canPresentOn(own, lower) && displays != null && displays.getDisplay(lower) != null) {
             topIntent.putExtra(PlayerSecond.DISPLAY, lower).putExtra(PlayerSecond.MODE, playerMode).putExtra(PlayerSecond.PICTURE, playerPicture);
+            String[] reading = playerReading;
+            for (int i = 0; i < PlayerSecond.READING.length; i++) topIntent.putExtra(PlayerSecond.READING[i], reading[i]);
+            int[] colours = playerColours;
+            for (int i = 0; i < PlayerSecond.COLOURS.length; i++) topIntent.putExtra(PlayerSecond.COLOURS[i], colours[i]);
+            topIntent.putExtra(PlayerSecond.LABELS, playerLabels);
             long ticket = handoff.reserve(lower);
             ui.postDelayed(() -> {
                 if (handoff.expire(ticket) && wanted < 0) dismiss("the player didn't take the display over");

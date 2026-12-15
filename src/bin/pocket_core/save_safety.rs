@@ -64,7 +64,6 @@ pub(super) fn app(root: &Path) -> App {
         rotate_override: None,
         inject_release: Vec::new(),
         resume_in: None,
-        ra_options: Vec::new(),
         cheevos: None,
         hardcore: false,
         pause_wait: false,

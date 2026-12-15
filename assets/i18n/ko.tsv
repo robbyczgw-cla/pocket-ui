@@ -183,7 +183,7 @@ Could not save: is this device full?	저장하지 못했어요: 이 기기가 �
 # pocket-ui's own names keep their word (docs/i18n-glossary.md); as lines, so a list of them is translated whole.
 Curator	Curator
 Lens	Lens
-Echoes	Echoes
+Similar games	비슷한 게임
 More like this:	비슷한 게임:
 Pixel Path	Pixel Path
 Deleted “{s}”	“{s}” 삭제됨
@@ -227,16 +227,16 @@ Lens & smart shelves	Lens 및 스마트 선반
 The Curator row on Home: combine filters, and keep a filter as a smart shelf that updates itself.	홈의 Curator 행이에요. 필터를 조합하고, 자동 업데이트되는 스마트 선반으로 저장할 수 있어요.
 Just Play on Home	홈의 바로 플레이
 A row on Home: A starts a game that suits you now, X shows it first, with a line why, and Right on that card brings another.	홈의 행이에요. A로 지금 어울리는 게임을 바로 시작하고, X로 추천 이유와 함께 먼저 볼 수 있어요. 카드에서 오른쪽을 누르면 다른 게임을 제안해요.
-Echoes on the game card	게임 카드의 Echoes
+Similar games on the game card	게임 카드의 비슷한 게임
 More like this: games you own that play alike, each with a short reason.	비슷한 게임: 보유한 게임 중 플레이 느낌이 비슷한 게임을 짧은 이유와 함께 보여 줘요.
 Up next after a game	게임 후 다음 게임 추천
 When you quit a game you played for a while, one line on the shelf suggests a game of yours like it. X plays it; any other button puts it away. Nothing starts by itself.	한동안 플레이한 게임을 종료하면 선반 한 줄에 비슷한 보유 게임을 제안해요. X로 실행하고, 다른 버튼을 누르면 닫혀요. 자동으로 시작되지는 않아요.
 Merge versions in mixed lists	통합 목록에서 버전 합치기
-A game you own on several systems shows once in Favourites, smart shelves and Echoes, and starts the version you prefer.	여러 기종으로 보유한 게임이 즐겨찾기, 스마트 선반, Echoes에 한 번만 표시되고, 기본 버전으로 실행돼요.
+A game you own on several systems shows once in Favourites, smart shelves and Similar games, and starts the version you prefer.	여러 기종으로 보유한 게임이 즐겨찾기, 스마트 선반, 비슷한 게임에 한 번만 표시되고, 기본 버전으로 실행돼요.
 Labels	라벨
 Your own labels for games, such as Couch co-op. Put them on from the game card; pin one to see it on Home.	로컬 협동처럼 게임에 붙이는 나만의 라벨이에요. 게임 카드에서 추가하고, 고정하면 홈에 표시돼요.
-Games not on this device in Echoes	Echoes에 미보유 게임 표시
-Echoes also names a few games you don't have, from the offline game list. Names only.	오프라인 게임 목록에서 보유하지 않은 게임 몇 가지도 이름만 함께 알려 줘요.
+Games not on this device in Similar games	비슷한 게임에 미보유 게임 표시
+Similar games also lists a few games you don't have, from the offline game list. Names only.	오프라인 게임 목록에서 보유하지 않은 게임 몇 가지도 이름만 함께 알려 줘요.
 Everything Curator knows comes with pocket-ui and stays on the Pocket: it works without a network.	Curator의 모든 정보는 pocket-ui에 포함되어 Pocket 안에만 저장되며, 네트워크 없이 작동해요.
 Pixel Path in the pause menu	일시정지 메뉴의 Pixel Path
 How a game's picture and sound reach you, stage by stage, graded in colour, in the pause menu of every game. The line beside the picture is under Settings › System › Advanced › Over the game.	게임 화면과 소리가 출력되는 과정을 단계별 색상 등급으로 모든 게임의 일시정지 메뉴에 보여 줘요. 화면 옆 표시는 설정 › 시스템 › 고급 › 오버레이에 있어요.
@@ -1305,7 +1305,7 @@ Pick each feature with a preview: on, off, or later.	기능마다 미리보기 �
 Combine mood, genre and length filters, then pin any mix as an auto-updating shelf.	분위기, 장르, 길이 필터를 조합하고, 원하는 조합을 자동으로 갱신되는 선반으로 고정하세요.
 On every game card: similar games you already own, with a short reason why.	모든 게임 카드의 '비슷한 게임'이에요. 보유 게임 중 플레이 감각이 비슷한 게임을 이유와 함께 보여 줘요.
 When you quit a game, one line on the shelf suggests a game of yours like it. X plays it; nothing starts by itself.	게임을 종료하면 선반의 한 줄에 비슷한 보유 게임을 추천해요. X로 실행하며 자동으로 시작되지 않아요.
-Echoes beyond this device	이 기기 너머의 Echoes
+Similar games beyond this device	이 기기 너머의 비슷한 게임
 Multi-system games show once in mixed lists and launch your favourite version.	여러 시스템에 보유한 게임은 통합 목록에 한 번만 표시되고, 기본 버전으로 실행돼요.
 Your own labels for games, such as Couch co-op. Pin one to see it on Home.	로컬 협동처럼 게임에 나만의 라벨을 붙이세요. 고정하면 홈에서도 볼 수 있어요.
 In the pause menu: how a game's picture and sound reach you, stage by stage, graded in colour.	일시정지 메뉴에서 게임의 화면과 소리가 전달되는 과정을 단계별 색상 등급으로 보여 줘요.
@@ -1543,6 +1543,8 @@ Switch off after sleeping	절전 후 전원 끄기
 After this long asleep on battery, the Pocket saves the game and switches off. Sleeping uses a few percent of the battery an hour.	배터리 상태에서 이 시간 동안 절전하면 게임을 저장하고 Pocket 전원을 꺼요. 절전 중에는 시간당 배터리가 몇 퍼센트 줄어들어요.
 The Pocket stays asleep until you wake it. Sleeping uses a few percent of the battery an hour.	깨우기 전까지 Pocket이 절전 상태를 유지해요. 절전 중에는 시간당 배터리가 몇 퍼센트 줄어들어요.
 Switched off after {n} h asleep to save the battery.	배터리 절약을 위해 {n}시간 절전 후 전원을 껐어요.
+Switched off after {n} min asleep to save the battery.	배터리를 아끼기 위해 절전 {n}분 후 전원이 꺼졌어요.
+Switched off after {n} min with the screen off to save the battery.	배터리를 아끼기 위해 화면 꺼짐 {n}분 후 전원이 꺼졌어요.
 Sleep & power	절전 및 전원
 When the screen goes off and the device sleeps, and the power button.	화면 꺼짐, 절전 시간, 전원 버튼 설정이에요.
 Time, sleep & power, updates, storage, backup & reset, Tour, manual, about.	시간, 절전 및 전원, 업데이트, 저장 공간, 백업 및 초기화, 둘러보기, 설명서, 정보.
@@ -1659,6 +1661,11 @@ Sends only your device model and pocket-ui version once a day. No ID, no game da
 Send anonymous chip class, memory and version	칩 등급, 메모리 용량과 버전을 익명으로 전송
 Chip, memory & version	칩, 메모리 및 버전
 Sends only your chip class, memory size and pocket-ui version once a day. No ID, no game data.	칩 등급, 메모리 용량과 pocket-ui 버전만 하루에 한 번 보내요. ID나 게임 데이터는 보내지 않아요.
+Update channel	업데이트 채널
+Channel	채널
+Stable	안정
+Beta	베타
+Stable gets finished releases only. Beta adds signed test builds and upgrades to Stable.	안정 채널은 정식 버전만 받아요. 베타는 서명된 테스트 빌드를 추가하고 정식 출시 시 안정 버전으로 전환해요.
 The battery is at {n}%. Plug in the charger first, so it cannot run out during the update.	배터리가 {n}%예요. 업데이트 중 꺼지지 않도록 먼저 충전기를 연결하세요.
 Install pocket-ui {s}	pocket-ui {s} 설치
 pocket-ui {s} is ready. Your games and settings stay.	pocket-ui {s} 업데이트가 준비됐어요. 게임과 설정은 유지돼요.
@@ -2392,7 +2399,7 @@ Back to the short list	짧은 목록으로 돌아가기
 {n} in all	총 {n}개
 Files	파일
 no games yet	아직 게임 없음
-Not needed	필요 없음
+Not needed	불필요
 In place ({s})	있음 ({s})
 Unlisted system. If its emulator needs a BIOS, drop it in roms/bios.	pocket-ui에 정보가 없어요. 에뮬레이터에 필요하다면 roms/bios에 넣으세요.
 Press A to collapse back to popular systems and ones with games.	A를 누르면 목록이 닫혀요. 인기 시스템과 게임이 있는 시스템은 남아요.
@@ -4011,8 +4018,8 @@ Left out: addresses, passwords, tokens, folder names. Games show as a short code
 Share the report	보고서 공유
 Copy the report	보고서 복사
 Report not saved	보고서 저장 안 됨
-In the reports folder of the games share (roms/reports on the SD card).	게임 공유 폴더의 reports 폴더(SD 카드의 roms/reports)에 있어요.
-On the games card in the second slot, in its reports folder: put that card in a computer to copy it. A copy stays in roms/reports.	두 번째 슬롯 게임 카드의 reports 폴더에 있어요. 카드를 컴퓨터에 꽂아 복사하세요. 사본은 roms/reports에도 남아요.
+In the pocket-ui/reports folder of the games share (roms/pocket-ui/reports on the SD card).	게임 공유 폴더의 pocket-ui/reports 폴더(SD 카드의 roms/pocket-ui/reports)에 있어요.
+On the games card in the second slot, in its pocket-ui/reports folder: put that card in a computer to copy it. A copy stays in roms/pocket-ui/reports.	두 번째 슬롯 게임 카드의 pocket-ui/reports 폴더에 있어요. 카드를 컴퓨터에 꽂아 복사하세요. 사본은 roms/pocket-ui/reports에도 남아요.
 In the reports folder on the ROCKNIX drive. Power off and plug the system card into your computer.	ROCKNIX 드라이브의 reports 폴더에 있어요. Pocket을 끈 뒤 시스템 카드를 컴퓨터에 꽂으세요.
 Attach this file to a GitHub issue or mail it to robby@robbyczesany.com.	이 파일을 GitHub 이슈에 첨부하거나 메일(robby@robbyczesany.com)로 보내 주세요.
 Left out: Wi-Fi names and passwords, network addresses, Tailscale, RetroAchievements and sync details, passwords and tokens. Game names are replaced by a short code, so name the game in your report if it matters.	제외됨: Wi-Fi 이름과 비밀번호, 네트워크 주소, Tailscale·RetroAchievements·동기화 정보, 비밀번호와 토큰. 게임 이름은 짧은 코드로 바뀌니 필요하면 보고서에 게임 이름을 적어 주세요.
@@ -4273,6 +4280,20 @@ Deep indigo with lilac, like a little cube of a console.	작은 큐브 콘솔 �
 Grey handheld plastic with its dark green.	회색 휴대용 기기 플라스틱과 짙은 녹색이에요.
 Bright green on black.	검정 배경에 밝은 녹색이에요.
 Grey plastic with a deep blue.	회색 플라스틱과 짙은 파란색이에요.
+Berry	베리
+Lagoon	라군
+Honey	허니
+Dusty pink and cream, like a rosewood shelf.	차분한 분홍과 크림색, 로즈우드 선반 같아요.
+Deep berry red on warm blush paper.	따뜻한 연분홍 종이 위의 짙은 베리 레드예요.
+Sea turquoise over cool mint paper.	시원한 민트색 종이 위의 바다 청록색이에요.
+Golden honey on warm, buttery paper.	따뜻한 버터빛 종이 위의 황금빛 꿀색이에요.
+Clock	시계
+How the time at the top reads: 24-hour (13:28) or 12-hour (1:28 PM).	위쪽 시간 표시 방식: 24시간(13:28) 또는 12시간(1:28 PM).
+24-hour	24시간
+12-hour	12시간
+Shelf props	선반 소품
+Your own little figures on the shelves: put PNG pictures with a clear background in pocket-ui/shelf-props.	나만의 작은 피규어를 선반에: 배경이 투명한 PNG 그림을 pocket-ui/shelf-props에 넣으세요.
+No props found yet. Put PNG pictures in pocket-ui/shelf-props inside your games folder, then switch this off and on.	아직 소품이 없어요. 게임 폴더 안의 pocket-ui/shelf-props에 PNG 그림을 넣고 이 설정을 껐다 켜세요.
 Your screenshot	내 스크린샷
 From your save	세이브에서
 Font	글꼴
@@ -5196,7 +5217,7 @@ Curator tab	Curator 탭
 Put it on a game from its card: X, then Stickers.	게임 카드에서 X를 누른 뒤 스티커에서 붙일 수 있어요.
 Toggle each tactile detail: real cases, stickers, printed discs and more.	실제 케이스, 스티커, 인쇄 디스크 등 작은 디테일을 각각 설정해요.
 Barlow or Pixel type, or Retro: pixel letters, frames and icons everywhere.	Barlow나 Pixel 글꼴, 또는 픽셀 글자·프레임·아이콘을 쓰는 Retro 스타일.
-Lens, smart shelves, Echoes, versions and play history.	Lens, 스마트 선반, Echoes, 버전, 플레이 기록.
+Lens, smart shelves, similar games, versions and play history.	Lens, 스마트 선반, 비슷한 게임, 버전, 플레이 기록.
 Back to NextUI	NextUI로 돌아가기
 New versions of pocket-ui.	pocket-ui 새 버전.
 Stickers	스티커
@@ -5356,7 +5377,7 @@ Drop your games in this device's ROMs folder, one per system: ROMs/gba, ROMs/sne
 Re-run setup for language, games and look. Your games and saves stay safe.	언어, 게임, 보기를 단계별로 다시 설정해요. 게임과 세이브는 유지돼요.
 Version, games, free space and battery.	버전, 게임, 남은 공간, 배터리.
 Where each system's games and BIOS files go.	시스템별 게임과 BIOS 파일 저장 위치예요.
-Box art and starter pack.	표지와 스타터 팩.
+Box art, cheats and starter pack.	표지, 치트, 스타터 팩이에요.
 Fills the space around the picture. Console draws the console's own frame.	화면 주변 여백을 채워요. 콘솔은 해당 콘솔의 프레임을 그려요.
 CRT TV puts an old tube TV around it.	CRT TV는 옛 브라운관 TV 프레임을 둘러요.
 None leaves just the picture.	없음은 게임 화면만 표시해요.
@@ -6549,6 +6570,10 @@ This pairing can't download BIOS files. Pair again by QR code to allow it.	이 �
 Not enough free space for the BIOS files: {s} more needed.	BIOS 파일을 받을 공간이 부족해요. {s} 더 필요해요.
 Saves of RomM games sync with every Pocket paired with it.	RomM 게임의 세이브는 페어링된 모든 Pocket과 동기화돼요.
 Off: your saves stay on this Pocket.	꺼짐: 세이브가 이 Pocket에만 남아요.
+Sync Continue states	계속하기 동기화
+Works only while Sync saves is on.	세이브 동기화가 켜져 있을 때만 작동해요.
+Off: only in-game saves sync.	꺼짐: 세이브만 동기화돼요.
+In-game saves still sync when this is off.	꺼도 세이브는 동기화돼요.
 Saves sync with RomM after you play. Switch it off above anytime.	플레이 후 세이브가 RomM과 동기화돼요. 위에서 언제든 끌 수 있어요.
 1 save will go to RomM with the next sync.	다음 동기화 때 세이브 1개를 RomM에 보내요.
 {n} saves will go to RomM with the next sync.	다음 동기화 때 세이브 {n}개를 RomM에 보내요.
@@ -7300,3 +7325,51 @@ Settings › Look › Cozy extras › Companion	설정 › 보기 › 여유롭�
 Settings › Look › Cozy extras › Desk charge mode	설정 › 보기 › 여유롭게 부가 기능 › 데스크 충전 모드
 Settings › Help & tools › Organize multi-disc games	설정 › 도움말 및 도구 › 멀티디스크 게임 정리
 Settings › Screen & sound › Lower screen	설정 › 화면 및 소리 › 아래 화면
+Skip tips	도움말 끄기
+See game details	게임 정보 보기
+Set status and stars	상태와 별점 설정
+Options and emulator	옵션과 에뮬레이터
+All set!	준비됐어요!
+Nintendo 64 games play in Gopher64, which isn't installed. Get it from github.com/gopher64/gopher64 (Releases), then start the game again.	Nintendo 64 게임은 Gopher64에서 실행되지만 설치되어 있지 않습니다. github.com/gopher64/gopher64 (Releases)에서 받아 게임을 다시 시작하세요.
+Download on phone	휴대폰으로 받기
+Your phone and the Pocket need to be on the same Wi-Fi. The report stays saved on the SD card.	휴대폰과 Pocket이 같은 Wi-Fi에 있어야 해요. 보고서는 SD 카드에 그대로 저장되어 있어요.
+Scan the code with your phone's camera to download the report.	휴대폰 카메라로 코드를 스캔하면 보고서를 받을 수 있어요.
+Use only on a trusted Wi-Fi network.	믿을 수 있는 Wi-Fi에서만 사용하세요.
+Sending the report…	보고서 보내는 중…
+Downloaded!	다운로드 완료!
+Attach the file from your phone's downloads to a GitHub issue.	휴대폰 다운로드 폴더의 파일을 GitHub 이슈에 첨부하세요.
+Expired	만료됨
+The code is no longer valid. Y makes a new one.	이 코드는 더 이상 유효하지 않아요. Y를 누르면 새 코드를 만들어요.
+Closed: too many wrong requests	닫힘: 잘못된 요청이 너무 많아요
+The download could not start	다운로드를 시작할 수 없어요
+Closes in 1 second	1초 후 닫혀요
+Closes in {n} seconds	{n}초 후 닫혀요
+Or type this address:	또는 이 주소를 입력하세요:
+New code	새 코드
+This only works on a home Wi-Fi network.	집 Wi-Fi에서만 사용할 수 있어요.
+Couldn't get RomM's Continue · playing this Pocket's save	RomM의 계속하기를 받지 못했어요 · 이 Pocket의 세이브로 플레이해요
+Couldn't load RomM's Continue · playing this Pocket's save	RomM의 계속하기를 불러오지 못했어요 · 이 Pocket의 세이브로 플레이해요
+Couldn't reach RomM · Continue of {s} goes up next time	RomM에 연결할 수 없어요 · {s}의 계속하기는 다음에 올려요
+Couldn't sync Continue. Your save here stays as it is.	계속하기를 동기화하지 못했어요. 여기 있는 세이브는 그대로 유지돼요.
+Couldn't send Continue to RomM.	계속하기를 RomM에 보내지 못했어요.
+RomM has a state for another core.	RomM에 다른 코어용 스테이트가 있어요.
+RomM has states Continue can't load.	RomM에 계속하기가 불러올 수 없는 스테이트가 있어요.
+RomM's Continue is for another save.	RomM의 계속하기는 다른 세이브용이에요.
+Continue here is from another core.	여기 계속하기는 다른 코어에서 만든 거예요.
+Continue here is still in use.	여기 계속하기가 아직 사용 중이에요.
+RomM's Continue is too big to sync.	RomM의 계속하기가 너무 커서 동기화할 수 없어요.
+Continue waits for its save to sync.	계속하기가 세이브 동기화를 기다리고 있어요.
+RomM has a newer save from another emulator.	RomM에 다른 에뮬레이터의 더 새로운 세이브가 있어요.
+RomM has saves outside the default slot.	RomM에 기본 슬롯 바깥의 세이브가 있어요.
+Save sent to RomM, but Continue couldn't sync.	세이브를 RomM에 보냈지만 계속하기는 동기화하지 못했어요.
+Save from RomM, but Continue couldn't sync.	RomM에서 세이브를 받았지만 계속하기는 동기화하지 못했어요.
+Continue couldn't sync	계속하기를 동기화하지 못했어요
+Continue couldn't sync.	계속하기를 동기화하지 못했어요.
+Save from RomM. State on RomM is for another core.	RomM에서 세이브를 받았어요. RomM의 스테이트는 다른 코어용이에요.
+Save from RomM, but Continue was skipped.	RomM에서 세이브를 받았지만 계속하기는 건너뛰었어요.
+Kept your save, but Continue couldn't sync.	내 세이브를 유지했지만 계속하기는 동기화하지 못했어요.
+Took RomM's save, but Continue couldn't sync.	RomM의 세이브를 가져왔지만 계속하기는 동기화하지 못했어요.
+Map	지도
+Console desk	콘솔 책상
+While playing	플레이 중
+The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	게임 중 아래 화면: 어둡게, 콘솔 책상, 또는 설명서와 메모. 탭해서 바꿉니다.

@@ -158,7 +158,7 @@ On the shelf, lists, Settings, search and Recent games:
 | Swipe left / right | Step cards in Recent games, or browse along a Cabinet shelf (up/down changes shelves). |
 | Tap a bottom button hint (A, B, X, Y, SELECT, START, HOME) | Acts just like pressing that button. On a hint for a pair of keys ("< >", "L1/R1"), the left half presses the first key and the rest the second. |
 | Tap a keyboard key | Types that letter. |
-| Tap a Curator row on a game card (Echoes, Versions, Stickers) | Select, then tap again to open. |
+| Tap a Curator row on a game card (Similar games, Versions, Stickers) | Select, then tap again to open. |
 
 During gameplay, touch routes straight to the game:
 

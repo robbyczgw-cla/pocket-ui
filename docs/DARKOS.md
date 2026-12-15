@@ -414,5 +414,5 @@ after the coming release (`0.5.0-darkos-test-7`) would count as newer than `0.5.
 
 
 Most R36S clones on dArkOS have no Wi-Fi: each release also has `pocket-ui-update-X.Y.Z-darkos.zip`, the releases' signed list,
-the app tarball and all component packages (about 16 MB), copied onto EASYROMS as it is and installed from the card
+the app tarball and all component packages (about 16 MB), copied into `ports/pocket-ui/updates/` inside the port folder (works on both `/roms` and second-card `/roms2` setups; `ports/pocket-ui/`, and on single-card `/roms` also `EASYROMS/pocket-ui/updates/` or the EASYROMS root) as it is and installed from the card
 ([UPDATE-CHANNEL.md](UPDATE-CHANNEL.md#the-update-file-no-wi-fi)).

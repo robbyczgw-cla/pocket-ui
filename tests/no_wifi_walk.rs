@@ -65,7 +65,7 @@ const GATED: &[&str] = &[
 
 /// States for a simulated radio or a feature that needs one. On a board without an adapter, the Wi-Fi page has
 /// a dedicated test below. Updates is left to its own test (`update::no_wifi_for`, update-from-card).
-const NOT_ON_SUCH_A_HANDHELD: &[&str] = &["setup:wifi", "setup:first-wifi", "sys:quick-wifi-", "setup:phone=", "updates:"];
+const NOT_ON_SUCH_A_HANDHELD: &[&str] = &["setup:wifi", "setup:first-wifi", "sys:quick-wifi-", "setup:phone=", "report:phone", "updates:"];
 
 struct Stub(std::process::Child);
 

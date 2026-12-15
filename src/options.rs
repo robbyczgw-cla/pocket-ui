@@ -273,6 +273,14 @@ impl GameSettings {
         self.step_in(setting, delta, crate::device::android_profile())
     }
 
+    /// Whether a held Left/Right may step `setting` again and again: three values or more offered here (`step_in`'s
+    /// walk). A two-value setting is a switch that would flicker.
+    pub fn repeats_sideways(&self, setting: &Setting) -> bool {
+        let android = crate::device::android_profile();
+        let offered = |v: &str| offered_in(setting, v, &self.system, android) && (setting.key != crate::over_game::KEY || self.pixel_path || v != "pixel");
+        setting.choices.iter().filter(|c| offered(c.value)).count() >= 3
+    }
+
     /// [`step`](Self::step) with Android's profile given.
     pub fn step_in(&mut self, setting: &Setting, delta: i32, android: bool) -> Vec<(&'static str, String)> {
         let n = setting.choices.len() as i32;
@@ -414,6 +422,33 @@ impl Session {
 mod tests {
     use super::*;
     use crate::testutil::TestDir;
+
+    /// A held Left/Right on a pause menu Options group repeats a setting only where three steps pass three values or
+    /// more (`step`'s walk): a two-value setting is a switch and would flicker. Every visible row, for several systems.
+    #[test]
+    fn held_sideways_repeats_settings_with_three_values_never_switches() {
+        let (mut lists, mut switches) = (0, 0);
+        for system in ["gba", "snes", "psx", "n64", "nds"] {
+            let dir = TestDir::new("opt-repeat");
+            let base = GameSettings::load(&dir, system, Path::new("x.rom"));
+            for group in GROUPS.iter() {
+                for setting in group.visible(Some(&base)) {
+                    let mut s = GameSettings::load(&dir, system, Path::new("x.rom"));
+                    let mut seen = vec![s.value_of(setting.key).to_string()];
+                    for _ in 0..3 {
+                        s.step(setting, 1);
+                        let now = s.value_of(setting.key).to_string();
+                        if !seen.contains(&now) {
+                            seen.push(now);
+                        }
+                    }
+                    assert_eq!(base.repeats_sideways(setting), seen.len() >= 3, "{system} {}: {seen:?}", setting.key);
+                    if seen.len() >= 3 { lists += 1 } else { switches += 1 }
+                }
+            }
+        }
+        assert!(lists > 0 && switches > 0, "both kinds are checked: {lists} lists, {switches} switches");
+    }
 
     /// What Android's player draws for these values (`android/player/src/picture.rs`): the scaling it knows, Linux's shader variant,
     /// Linux's frame (Auto the console's own, Ambient none).

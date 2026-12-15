@@ -46,6 +46,26 @@ pub(crate) enum Row {
 }
 
 impl Row {
+    /// Whether a held Left/Right may step the row again and again: rows that walk a list of values (the mode, a colour,
+    /// a level, a key's action, which light). The mute slider's two states would flicker, and Custom LEDs opens a page.
+    pub(crate) fn repeats_sideways(self) -> bool {
+        match self {
+            Row::Mode
+            | Row::Colour
+            | Row::Brightness
+            | Row::F1
+            | Row::F2
+            | Row::Light
+            | Row::LColour
+            | Row::LHue
+            | Row::LSat
+            | Row::LGlow
+            | Row::LSpeed
+            | Row::LBrightness => true,
+            Row::Each | Row::Slider => false,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Row::Mode => "Lights",
@@ -103,6 +123,13 @@ pub(crate) fn rows(mode: Mode, detail: bool, light: &pocket_ui::brick_hw::LightP
 }
 
 impl App {
+    /// Whether a held Left/Right may step row `sel` of the page as it shows now (`Row::repeats_sideways`).
+    pub(crate) fn brick_lights_repeats_sideways(&self, sel: usize) -> bool {
+        let detail = self.brick.detail && self.leds.mode == Mode::Custom;
+        let rows = rows(self.leds.mode, detail, &self.brick.lights.zones[self.brick.light]);
+        rows.get(sel.min(rows.len().saturating_sub(1))).is_some_and(|r| r.repeats_sideways())
+    }
+
     pub(crate) fn brick_lights_input(&mut self, sel: usize, b: Button) -> Option<SettingsPage> {
         let detail = self.brick.detail && self.leds.mode == Mode::Custom;
         let rows = rows(self.leds.mode, detail, &self.brick.lights.zones[self.brick.light]);
@@ -261,6 +288,62 @@ fn rows_of_top_each() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How many different values three steps each way of row `r` pass through, from the defaults (the step
+    /// `brick_lights_input` makes); None for a row that opens a page.
+    fn values_in_three_steps(r: Row) -> Option<usize> {
+        use pocket_ui::brick_hw::{FKey, LightPref, Slider};
+        fn distinct<T: PartialEq + Copy>(start: T, step: impl Fn(T, i32) -> T) -> usize {
+            let mut seen = vec![start];
+            for delta in [1, -1] {
+                let mut v = start;
+                for _ in 0..3 {
+                    v = step(v, delta);
+                    if !seen.contains(&v) {
+                        seen.push(v);
+                    }
+                }
+            }
+            seen.len()
+        }
+        let cfg = leds::Config::default();
+        let zone = LightPref { use_own: true, glow: Glow::Breathe, ..LightPref::default() };
+        let z = |f: fn(&mut LightPref, i32)| distinct(zone, move |mut z, d| { f(&mut z, d); z });
+        Some(match r {
+            Row::Each => return None,
+            Row::Mode => distinct(cfg, |mut c, d| { c.step_brick_mode(d, true); c }),
+            Row::Colour => distinct(cfg, |mut c, d| { c.step_hue(d); c }),
+            Row::Brightness => distinct(cfg, |mut c, d| { c.step_level(d); c }),
+            Row::F1 | Row::F2 => distinct(FKey::Save, FKey::next),
+            Row::Slider => distinct(Slider::Mute, |s, _| s.other()),
+            Row::Light => distinct(0usize, |n, d| (n as i32 + d).rem_euclid(LIGHT_NAMES.len() as i32) as usize),
+            Row::LColour => z(LightPref::step_colour),
+            Row::LHue => z(LightPref::step_own_hue),
+            Row::LSat => z(LightPref::step_own_sat),
+            Row::LGlow => z(LightPref::step_glow),
+            Row::LSpeed => z(LightPref::step_speed),
+            Row::LBrightness => z(LightPref::step_level),
+        })
+    }
+
+    /// A held Left/Right on the Brick's Lights & buttons page repeats a row only when it walks three values or more: the
+    /// mute slider (two states) would flicker, Custom LEDs opens the page under it. Every row of every page variant.
+    #[test]
+    fn held_sideways_repeats_only_rows_with_many_values_never_the_slider_switch() {
+        let own = pocket_ui::brick_hw::LightPref { use_own: true, glow: Glow::Breathe, ..Default::default() };
+        let mut all = Vec::new();
+        for (mode, detail) in [(Mode::Off, false), (Mode::Colour, false), (Mode::Battery, false), (Mode::Custom, false), (Mode::Custom, true)] {
+            all.extend(rows(mode, detail, &own));
+        }
+        assert!(all.contains(&Row::Slider) && all.contains(&Row::Each), "the page shows both rows that must not repeat");
+        for r in all {
+            match values_in_three_steps(r) {
+                None => assert!(!r.repeats_sideways(), "{r:?} opens a page: never repeats"),
+                Some(n) => assert_eq!(r.repeats_sideways(), n >= 3, "{r:?}: {n} values in three steps"),
+            }
+        }
+        assert!(!Row::Slider.repeats_sideways(), "the mute slider row never repeats");
+    }
 
     #[test]
     fn colour_mode_hides_per_led_rows_and_custom_reveals_them() {

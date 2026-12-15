@@ -38,6 +38,9 @@ pub(crate) enum Scene {
     Eject(Duration, bool),
     /// Under the pause menu, with what of its controls it shows.
     Paused(Pause),
+    /// While its game is played, as the companion's desk on our player's lower display (`lower_deck::desk_size`): the
+    /// table at rest with no info card (`console_deck::layout_desk`), never the trophies, nothing to tap.
+    Desk,
 }
 
 /// The paused deck's controls (`console_deck::pause_layout`, docs/ANDROID-DUAL-SCREEN.md): `controls` while the menu's
@@ -219,9 +222,9 @@ impl App {
     }
 
     /// The deck's pictures at `w` x `h`: made on the first frame, again for a new size or a cover that came since.
-    fn deck_pictures(&mut self, deck: &mut Deck, w: i32, h: i32) {
-        let l = self.deck_layout(w, h);
-        let case_h = deck_case_h(h);
+    fn deck_pictures(&mut self, deck: &mut Deck, w: i32, h: i32, desk: bool) {
+        let l = if desk { console_deck::layout_desk(w, h) } else { self.deck_layout(w, h) };
+        let case_h = if desk { console_deck::desk_case_h(&l) } else { deck_case_h(h) };
         if deck.made_at != (w, h) {
             deck.made_at = (w, h);
             deck.rig = None;
@@ -289,7 +292,7 @@ impl App {
         if self.cabinet_take_read() {
             self.request_redraw();
         }
-        self.deck_pictures(deck, w, h);
+        self.deck_pictures(deck, w, h, scene == Scene::Desk);
         if let Scene::Paused(pause) = scene {
             return self.paint_deck_paused(c, deck, pause);
         }
@@ -317,7 +320,8 @@ impl App {
                 }
             }
         }
-        let l = self.deck_layout(w, h);
+        let desk = scene == Scene::Desk;
+        let l = if desk { console_deck::layout_desk(w, h) } else { self.deck_layout(w, h) };
         let px = |n: f32| (n * l.k).round() as i32;
         let shade = self.cabinet.room.lit.case_shade();
         // The wall: the era room's, or the page's colour. The table: its top from the back edge to the screen's foot, the
@@ -383,7 +387,7 @@ impl App {
             pocket_ui::shares::mark("deck-console", st.x, st.y, st.w, st.h);
             let has_front = rig.turns_over();
             let (pose, clamshell_open, fade) = match scene {
-                Scene::Rest | Scene::Paused(_) => {
+                Scene::Rest | Scene::Paused(_) | Scene::Desk => {
                     let (pose, cl) = console_deck::rig_rest_pose(has_front);
                     (pose, cl, 0.0)
                 }
@@ -430,7 +434,7 @@ impl App {
                 pocket_ui::shares::mark("deck-console", st.x, st.y, st.w, st.h);
             }
             let moment = match scene {
-                Scene::Rest | Scene::Paused(_) => None,
+                Scene::Rest | Scene::Paused(_) | Scene::Desk => None,
                 Scene::Start(t, cozy) => Some(console_deck::moment(t, cozy)),
                 Scene::Eject(t, cozy) => Some(console_deck::eject_moment(t, cozy)),
             };
@@ -439,7 +443,9 @@ impl App {
             }
             moment.map_or(0.0, |m| m.fade)
         };
-        self.paint_deck_strip(c, &l, deck);
+        if !desk {
+            self.paint_deck_strip(c, &l, deck);
+        }
         if fade > 0.0 {
             c.fade((fade * 255.0) as u8);
         }
@@ -1082,10 +1088,22 @@ impl App {
             self.text.draw_name(c, Face::Title, ts, (w - tw) / 2, pl.title_base, p.chalk, &title);
         }
         if let Some(path) = deck.path.as_ref() {
-            let played = pocket_ui::recents::played_line(self.recents.list.iter().find(|r| &r.path == path));
-            let played = self.text.fit(Face::Body, ls, &played, w - 2 * side);
-            let lw = self.text.width(Face::Body, ls, &played);
-            self.text.draw(c, Face::Body, ls, (w - lw) / 2, pl.line_base, p.dust, &played);
+            match self.recents.list.iter().find(|r| &r.path == path) {
+                Some(r) => {
+                    let played = pocket_ui::recents::played_line(Some(r));
+                    let played = self.text.fit(Face::Body, ls, &played, w - 2 * side);
+                    let lw = self.text.width(Face::Body, ls, &played);
+                    self.text.draw(c, Face::Body, ls, (w - lw) / 2, pl.line_base, p.dust, &played);
+                }
+                // Under its own pause the game is being played: no time kept yet (its first session) names its
+                // console instead of "Not played yet".
+                None => {
+                    let system = deck.game_system.as_deref().map(|s| pocket_ui::i18n::tr_system(&super::system_label(&self.systems, s))).unwrap_or_default();
+                    let system = self.text.fit_name(Face::Body, ls, &system, w - 2 * side);
+                    let lw = self.text.width_drawable(Face::Body, ls, &system);
+                    self.text.draw_name(c, Face::Body, ls, (w - lw) / 2, pl.line_base, p.dust, &system);
+                }
+            }
         }
         let mut places = Places::default();
         if !pause.controls || deck.path.is_none() {

@@ -1049,17 +1049,33 @@ impl Core {
     /// original). SRAM and RTC files use `softpatch::save_stem(rom, patches)` so patched saves never overwrite the
     /// unmodified game's saves or another patch's saves.
     pub fn load_with_patches(core_path: &Path, rom: &Path, system_dir: &Path, save_dir: &Path, options: &[(&str, &str)], patches: &[PathBuf]) -> Result<Core, String> {
+        let layers = core_options::OptionLayers {
+            saved: options.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
+            ..Default::default()
+        };
+        Self::load_with_layers(core_path, rom, system_dir, save_dir, &layers, patches)
+    }
+
+    /// Loads `core_path`, initialises it and starts `rom` using full layered core options (`underlay` < `curation` <
+    /// `recommended` < `saved`) and `patches`.
+    pub fn load_with_layers(
+        core_path: &Path,
+        rom: &Path,
+        system_dir: &Path,
+        save_dir: &Path,
+        layers: &core_options::OptionLayers,
+        patches: &[PathBuf],
+    ) -> Result<Core, String> {
         crate::hw_render::reset();
         let core_id = core_options::core_id(core_path);
         SHARED.with_borrow_mut(|s| {
             *s = Shared::default();
-            let saved: Vec<(String, String)> = options.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             let id = core_id.as_str();
             s.mic = (id == "dsperate").then(ds_mic::Mic::default);
             #[cfg(target_os = "android")]
             crate::hw_render::core_loading(id);
             let profile = if cfg!(target_os = "android") { core_options::android_curation(id) } else { core_options::curation(id) };
-            s.opts = OptionSet::new(profile, &saved);
+            s.opts = OptionSet::with_layers(profile, layers);
             #[cfg(feature = "brick")]
             crate::brick_gles::core_loading(id);
             // Linux and Android alike (Android's player has the same Resolution row, `pause_options`).
@@ -2075,6 +2091,11 @@ impl Core {
         SHARED.with_borrow(|s| s.opts.snapshot())
     }
 
+    /// RetroArch underlay entries that are active for visible `options` (not overridden by curation or a profile).
+    pub fn options_retroarch_underlay(&self, options: &[core_options::FileOption]) -> std::collections::BTreeMap<String, String> {
+        SHARED.with_borrow(|s| s.opts.active_underlay(options))
+    }
+
     /// True once after options, their visibility or the button names changed: time to rewrite the snapshot file.
     pub fn take_snapshot_dirty(&self) -> bool {
         SHARED.with_borrow_mut(|s| s.opts.take_dirty() | std::mem::take(&mut s.inputs_dirty))
@@ -2520,6 +2541,31 @@ mod tests {
     }
 }
 
+/// The resume tests' stub core (`resume_tests::STUB`), built with `defines` into `dir` as `name` (one copy per test: a core's
+/// globals are per file), for tests elsewhere that need a real core's state load (`romm_states`). Its state holds its
+/// battery save and moves on with every frame; it loads only a state of its own size, as Gambatte does.
+#[cfg(test)]
+pub(crate) fn build_stub_core(dir: &Path, name: &str, defines: &[&str]) -> PathBuf {
+    std::fs::write(dir.join("stub.c"), resume_tests::STUB).unwrap();
+    let core = dir.join(name);
+    let out = std::process::Command::new("cc")
+        .args(["-shared", "-fPIC"])
+        .args(defines)
+        .arg("-o")
+        .arg(&core)
+        .arg(dir.join("stub.c"))
+        .output()
+        .expect("the stub core needs a C compiler (cc)");
+    assert!(out.status.success(), "cc: {}", String::from_utf8_lossy(&out.stderr));
+    core
+}
+
+/// `Core::load` resets `hw_render`'s globals: tests that load a core hold this.
+#[cfg(test)]
+pub(crate) fn core_test_globals() -> std::sync::MutexGuard<'static, ()> {
+    crate::hw_render::TEST_GLOBALS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod resume_tests {
     //! Instant resume against the battery save, with a stub core built from C here: its battery save
@@ -2529,7 +2575,7 @@ mod resume_tests {
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
 
-    const STUB: &str = r#"
+    pub(super) const STUB: &str = r#"
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
@@ -2603,7 +2649,11 @@ size_t retro_get_memory_size(unsigned id) { return id == 0 ? sizeof sram : id ==
 static size_t reported = 3 << 20;
 void stub_smaller_state(void) { reported = 2 << 20; }
 #else
-static size_t reported = sizeof sram + sizeof pos;
+/* -DEXTRA_STATE=n: another build of the same core whose state has n more bytes (a browser build's Game Boy core). */
+#ifndef EXTRA_STATE
+#define EXTRA_STATE 0
+#endif
+static size_t reported = sizeof sram + sizeof pos + EXTRA_STATE;
 #endif
 size_t retro_serialize_size(void) { return reported; }
 bool retro_serialize(void *d, size_t n) {

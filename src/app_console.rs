@@ -53,7 +53,13 @@ impl App {
             Some(Item::System(s)) => self.open_console(s),
             // By series: the series card in place of the console page (`app_series`).
             Some(Item::Series(i)) => self.open_series_card(i),
-            _ => self.open_card(),
+            _ => {
+                let tip = self.shelf_tip();
+                self.open_card();
+                if tip == Some(pocket_ui::shelf::FirstGameTip::Details) && self.card.is_some() {
+                    self.set_game_tip(Some(pocket_ui::shelf::FirstGameTip::Status));
+                }
+            }
         }
     }
 

@@ -427,9 +427,15 @@ fn an_empty_bluetooth_list_says_what_is_missing_and_how_to_find_a_device() {
 fn the_update_notice_views_are_whole_in_every_language_size_and_style() {
     let card = Card::new();
     for lang in ["en", "de", "es"] {
-        for (size, text_size) in [("640x480", "large"), ("1024x768", "normal"), ("1280x720", "large")] {
+        for (size, text_size) in [("640x480", "normal"), ("640x480", "large"), ("720x720", "normal"), ("720x720", "large"), ("1024x768", "normal"), ("1280x720", "large")] {
             for font in ["barlow", "retro"] {
-                for (state, must) in [("updates:ready", &["Updates"][..]), ("updates:confirm", &["Updates"][..]), ("updates:confirm-low", &["Updates"][..]), ("updates:off", &["Updates"][..])] {
+                for (state, must) in [
+                    ("updates:ready", &["Updates"][..]),
+                    ("updates:confirm", &["Updates"][..]),
+                    ("updates:confirm-low", &["Updates"][..]),
+                    ("updates:off", &["Updates"][..]),
+                    ("updates:beta", &["Updates"][..]),
+                ] {
                     let (words, boxes) = card.screen_styled(state, size, lang, text_size, font);
                     let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
                     assert!(boxes.trim().is_empty(), "{state}/{lang}/{size}/{text_size}/{font}: text runs into other text or the hints: {boxes}");
@@ -443,8 +449,12 @@ fn the_update_notice_views_are_whole_in_every_language_size_and_style() {
     // The words themselves, English: the page offers the version with its notes, the question, the charger and the switch.
     let say = |state: &str| card.screen_styled(state, "1024x768", "en", "normal", "barlow").0.split_whitespace().collect::<Vec<_>>().join(" ");
     let ready = say("updates:ready");
-    for want in ["Install pocket-ui 99.0.0", "Check again", "Check for updates automatically", "Send anonymous device model and version", "On", "Update notice:"] {
+    for want in ["Install pocket-ui 99.0.0", "Check again", "Check for updates automatically", "Send anonymous device model and version", "Update channel", "Stable", "On", "Update notice:"] {
         assert!(ready.contains(want), "{want}: {ready}");
+    }
+    let beta = say("updates:beta");
+    for want in ["Update channel", "Beta", "Stable gets finished releases only."] {
+        assert!(beta.contains(want), "{want}: {beta}");
     }
     let confirm = say("updates:confirm");
     assert!(confirm.contains("Install now") && confirm.contains("Later") && !confirm.contains("Check again") && !confirm.contains("battery"), "{confirm}");
@@ -457,8 +467,18 @@ fn the_update_notice_views_are_whole_in_every_language_size_and_style() {
     // German and Spanish: the new lines are translated, not English left behind.
     let de = card.screen_styled("updates:confirm-low", "1024x768", "de", "normal", "barlow").0.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(de.contains("Jetzt installieren") && de.contains("Später") && de.contains("Der Akku ist bei 14 %"), "{de}");
+    let de_beta = card.screen_styled("updates:beta", "1024x768", "de", "normal", "barlow").0.split_whitespace().collect::<Vec<_>>().join(" ");
+    for key in [
+        "Update channel",
+        "Beta",
+        "Stable gets finished releases only. Beta adds signed test builds and upgrades to Stable.",
+    ] {
+        let translated = pocket_ui::i18n::tr_in(pocket_ui::i18n::Lang::De, key);
+        assert!(key == "Beta" || translated != key, "missing German translation for {key:?}");
+        assert!(de_beta.contains(&translated), "expected {translated:?} ({key:?}) in {de_beta}");
+    }
     let es = card.screen_styled("updates:ready", "1024x768", "es", "normal", "barlow").0.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(es.contains("Buscar actualizaciones automáticamente"), "{es}");
+    assert!(es.contains("Buscar actualizaciones automáticamente") && es.contains("Estable"), "{es}");
 }
 
 /// The dot: with a newer pocket-ui known, Settings → System and its Updates row carry a small amber dot; without, none.
@@ -594,4 +614,44 @@ fn settings_emulators_lists_each_folder_of_a_merged_shelf() {
     assert!(list.contains("(megadrive)") && list.contains("(genesis)"), "a row per folder system: {list}");
     let genesis = card.screen("emulators:1:open", "640x480");
     assert!(genesis.contains("Runs on") && genesis.contains("Sega Genesis"), "A on the genesis row: genesis's Runs on: {genesis}");
+}
+
+/// Report a problem › Y on the saved report, "Download on phone": the QR code page says what to do, how long the code
+/// holds and that the Wi-Fi must be trusted; without Wi-Fi it says to connect first instead of showing a code that leads
+/// nowhere; once it ran out it says so and how to get a new one. Whole and clear of the hint bar in English and German,
+/// Normal and Large, Barlow and Retro, on the smallest and the Brick's screen.
+#[test]
+fn the_report_download_on_phone_page_is_whole_and_says_what_to_do_in_every_state() {
+    let card = Card::new();
+    for font in ["barlow", "retro"] {
+        for (lang, saved_hint, title, waiting, closes, trusted, offline, expired) in [
+            ("en", "Download on phone", "Download on phone", "Waiting for your phone", "Closes in 107 seconds", "Use only on a trusted Wi-Fi network.", "Connect to Wi-Fi first.", "The code is no longer valid."),
+            ("de", "Aufs Handy laden", "Aufs Handy laden", "Warte auf dein Handy", "Schließt in 107 Sekunden", "Nur in einem vertrauenswürdigen WLAN verwenden.", "Verbinde dich zuerst mit dem WLAN.", "Der Code gilt nicht mehr."),
+        ] {
+            for (size, text_size) in [("640x480", "normal"), ("640x480", "large"), ("1024x768", "normal"), ("1024x768", "large")] {
+                let at = format!("{lang}/{font}/{size}/{text_size}");
+                let flat = |w: &str| w.split_whitespace().collect::<Vec<_>>().join(" ");
+                let (words, boxes) = card.screen_styled("report:saved", size, lang, text_size, font);
+                assert!(flat(&words).contains(saved_hint), "{at}: the saved report offers the download: {words}");
+                assert!(boxes.trim().is_empty(), "{at}: saved: {boxes}");
+                let (words, boxes) = card.screen_styled("report:phone", size, lang, text_size, font);
+                let words = flat(&words);
+                for expected in [title, waiting, closes, trusted, "203.0.113.9:41234/"] {
+                    assert!(words.contains(expected), "{at}: {expected}: {words}");
+                }
+                assert!(!words.contains("k7m2qx9p") && !words.contains("rvl5ey"), "{at}: the one-time code never lands in the visible-text file: {words}");
+                assert!(boxes.trim().is_empty(), "{at}: phone: {boxes}");
+                let (words, boxes) = card.screen_styled("report:phone-offline", size, lang, text_size, font);
+                let words = flat(&words);
+                assert!(words.contains(offline), "{at}: no Wi-Fi: {words}");
+                assert!(!words.contains("203.0.113."), "{at}: no address without Wi-Fi: {words}");
+                assert!(boxes.trim().is_empty(), "{at}: offline: {boxes}");
+                let (words, boxes) = card.screen_styled("report:phone-expired", size, lang, text_size, font);
+                let words = flat(&words);
+                assert!(words.contains(expired), "{at}: expired: {words}");
+                assert!(!words.contains(closes), "{at}: no countdown once closed: {words}");
+                assert!(boxes.trim().is_empty(), "{at}: expired: {boxes}");
+            }
+        }
+    }
 }

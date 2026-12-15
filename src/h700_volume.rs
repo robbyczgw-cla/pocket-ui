@@ -3,7 +3,7 @@
 //! See docs/H700-VOLUME.md for the dB curve, ownership, handover and hardware-test limits.
 
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -17,11 +17,108 @@ const RAMP_STEP: Duration = Duration::from_millis(20);
 const ACTIVE_POLL: Duration = Duration::from_millis(100);
 static REVISION: AtomicU64 = AtomicU64::new(0);
 static REPAIR: AtomicU64 = AtomicU64::new(0);
+/// A game, app or tool runs or is starting: only then may zero volume keep the speaker route clocked (`game_running`).
+static GAME: AtomicBool = AtomicBool::new(false);
 static WAKE: Mutex<Option<Sender<Message>>> = Mutex::new(None);
+
+/// What the worker last read from the default sink, and when (`last_read_silent`).
+static LAST_READ: Mutex<Option<LastRead>> = Mutex::new(None);
+/// How long the worker's audible read stands in for the UI sound's own: three of its polls. An older one may be of a
+/// sink the player has left since (Bluetooth connected or gone, headphones in) or of a level changed since. A silent
+/// read of the codec stands until the next read (`last_read_silent`): a missed menu sound is the safe side.
+const READ_FRESH: Duration = Duration::from_millis(1500);
+/// Where the worker is (`Status`), for the problem report.
+static STATUS: AtomicU8 = AtomicU8::new(Status::NotStarted as u8);
+/// The last update kept the zero-volume route clocked (`Session::clocked`), for the problem report.
+static CLOCKED: AtomicBool = AtomicBool::new(false);
+
+/// The worker's state as the problem report shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Status {
+    NotStarted,
+    /// The UCM file is not the H616 one this worker knows: it does nothing (`affected_ucm`).
+    OtherUcm,
+    WaitingForControls,
+    Running,
+    Ended,
+}
+
+impl Status {
+    fn from_u8(v: u8) -> Self {
+        [Self::NotStarted, Self::OtherUcm, Self::WaitingForControls, Self::Running, Self::Ended].get(v as usize).copied().unwrap_or(Self::NotStarted)
+    }
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::NotStarted => "not started (not an H700, or before the first frame)",
+            Self::OtherUcm => "off: the codec's UCM file is not the H616 one it knows",
+            Self::WaitingForControls => "waiting for the codec's controls",
+            Self::Running => "running",
+            Self::Ended => "ended",
+        }
+    }
+}
+
+pub fn status() -> Status {
+    Status::from_u8(STATUS.load(Ordering::Relaxed))
+}
+
+/// The zero-volume route was last kept clocked for a game or an open stream.
+pub fn clocked() -> bool {
+    CLOCKED.load(Ordering::Relaxed)
+}
+
+/// One read of the default sink by the worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LastRead {
+    at: Instant,
+    /// The codec's own speaker or headphone sink (`Wish::internal`), not Bluetooth, USB or HDMI.
+    internal: bool,
+    silent: bool,
+}
+
+/// Whether the running worker last read the codec's sink as silent (0 % or muted). The UI sound's mute check falls
+/// back on it when its own `pactl` gets no answer (`ui_sound::audible_or_last_read`): an unknown answer must not open a
+/// stream at 0 %, which would keep the speaker route and its amplifier powered for as long as it is open. A silent read
+/// stands until the worker reads again, also through a longer `pactl` outage (the worker's own reads fail then too):
+/// a menu sound per D-pad press would otherwise open the codec again and again. An audible read counts only within
+/// `READ_FRESH`. `None`, so unknown stays audible as on every other device, when the worker does not run, its audible
+/// read is older than that, or the read was of another sink (a Bluetooth, USB or HDMI level says nothing about the
+/// codec, and the codec's says nothing about them), and after a sleep or a volume change until it has read again.
+pub fn last_read_silent() -> Option<bool> {
+    read_fallback(*LAST_READ.lock().unwrap_or_else(|e| e.into_inner()), POLLING.load(Ordering::Relaxed), Instant::now())
+}
+
+fn read_fallback(read: Option<LastRead>, polling: bool, now: Instant) -> Option<bool> {
+    let read = read.filter(|_| polling)?;
+    (read.internal && (read.silent || now.saturating_duration_since(read.at) <= READ_FRESH)).then_some(read.silent)
+}
+
+/// A successful read of the default sink. A failed one keeps the last: an audible one ages out by `READ_FRESH`.
+fn remember_read(wish: &Wish) {
+    *LAST_READ.lock().unwrap_or_else(|e| e.into_inner()) = Some(LastRead { at: Instant::now(), internal: wish.internal(), silent: wish.silent() });
+}
+
+/// The last read is of no use any more: the device sleeps (`ui_sound`'s `CloseForSleep`), the volume was just changed,
+/// or the worker ends. The next read of the worker decides again.
+pub fn forget_read() {
+    *LAST_READ.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+#[cfg(test)]
+pub(crate) fn remember_read_for_test(internal: bool, silent: bool) {
+    *LAST_READ.lock().unwrap_or_else(|e| e.into_inner()) = Some(LastRead { at: Instant::now(), internal, silent });
+}
+
+#[cfg(test)]
+pub(crate) fn has_read_for_test() -> bool {
+    LAST_READ.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
 
 /// A deliberate volume write. No helper I/O here.
 pub fn key_activity() {
     *BAR.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    forget_read();
     notify();
 }
 
@@ -82,7 +179,25 @@ fn feed_bar_in(slot: &Mutex<Option<Bar>>, fresh: &AtomicBool, feed: &mut BarFeed
 
 pub fn changed() {
     REVISION.fetch_add(1, Ordering::Relaxed);
+    forget_read();
     notify();
+}
+
+/// Whether a game, app or tool runs (or is starting) in front of the shelf. At zero volume the codec's speaker route
+/// stays powered only then: on the H700 it is the PCM clock that a game's blocking audio queue waits on, but it is
+/// also the speaker amplifier, powered for as long as any stream is open. On the shelf and in the menus zero volume
+/// powers the route off, so no stream there can wake the amplifier. Cheap to call every turn: only a change wakes
+/// the worker.
+pub fn game_running(running: bool) {
+    if GAME.swap(running, Ordering::Relaxed) != running {
+        notify();
+    }
+}
+
+/// The worker runs and holds zero volume silent by itself (`Session::update_at`): a wake's restore needs no positive
+/// kick at 0 % then (`sleep::set_volume`), which the worker could read as a wish for sound.
+pub fn guards_zero() -> bool {
+    POLLING.load(Ordering::Relaxed)
 }
 
 /// Recheck after sleep hooks without treating the repair as permission to undo a hardware mute.
@@ -197,8 +312,13 @@ struct Session {
     first_wish: Option<(u8, bool)>,
     first_sink: Option<String>,
     pending: bool,
-    /// The observed Line Out zero-volume mute may arrive after the sink wish.
-    zero_line_muted: bool,
+    /// A game, app or tool runs or is starting (`game_running`): read by the worker before every update.
+    game: bool,
+    /// The codec's playback PCM is open (`pcm_open`): a stream already running must never be stalled.
+    pcm_open: bool,
+    /// The last update kept the zero-volume route clocked for a game. The observed Line Out mute may arrive after
+    /// the sink wish, and a game may start or end without a new wish: either change is noticed on the same wish.
+    clocked: bool,
     owned: [Option<Raw>; 5],
     last: Option<(Wish, bool, u64)>,
     /// An external mixer edit gives up ownership until the next deliberate wish.
@@ -257,6 +377,7 @@ impl Session {
                     return;
                 }
             }
+            self.clocked = false;
             self.last = Some((wish, mixer.jack, revision));
             self.force = false;
             self.pending = false;
@@ -277,12 +398,40 @@ impl Session {
             }
         }
         // Both raw 0 and 1 are hardware mute in the validated Line Out TLV. Use the exact zero-volume
-        // readback here; never power a route on from the sink wish alone, before PipeWire has silenced it.
-        let zero_line_muted = wish.percent == 0 && !wish.muted
-            && mixer.values[Control::Line.index()] == [0; 2]
-            && mixer.values[Control::LineOn.index()] == [1; 2];
+        // readback here; never power a route on from the sink wish alone, before Line Out is silenced.
+        let zero_wish = wish.percent == 0 && !wish.muted && mixer.values[Control::LineOn.index()] == [1; 2];
+        let line_zero = mixer.values[Control::Line.index()] == [0; 2];
+        // The H700 speaker route is both the PCM clock and the amplifier (DAPM: Speaker <- LINEOUT, and the amplifier's
+        // enable follows the Speaker widget). With Speaker Switch off no endpoint is left, DAPM drops DAC Enable and an
+        // open PCM stalls; with it on, any open stream powers the amplifier, whose hiss and the stream's open/close
+        // pops are heard at zero volume. So the clock is kept only while a game needs it, or while a stream is still
+        // open (a UI stream closes within its mute check, PipeWire suspends the sink after it): once nothing plays,
+        // zero volume powers the route off.
+        // An open stream only holds a route that is still on (volume just turned down to 0 %, a game just ended):
+        // it never powers one back on that zero volume has switched off. A stream opened later on the shelf would
+        // otherwise wake the amplifier at 0 % (hiss, and a pop when it closes); a game asks for the clock itself.
+        let route_on = mixer.values[Control::DacOn.index()] == [1; 2]
+            && (mixer.values[Control::Speaker.index()] == [1; 2] || mixer.jack || wish.headphones());
+        // Only a route the worker itself clocked (a game just ended) or one an audible wish left on (volume just turned
+        // down to 0 %) is held, and only at Line Out's own zero. One a UCM device enable switched back on after zero
+        // volume had switched it off is a stray: held for an open stream, it would keep the amplifier powered without
+        // a game for as long as any stream opens.
+        let left_on = self.last.as_ref().map_or(true, |(w, _, _)| w.internal() && !w.silent());
+        let held = self.pcm_open && line_zero && (self.clocked || (route_on && left_on));
+        // A game waits on the clock even when Line Out is not at zero yet: after a wake that reset the codec (sleep
+        // sends no volume kick at 0 % here) or before PipeWire has written the new level. The worker then mutes Line
+        // Out's volume itself first (what PipeWire writes at 0 %; never its switch), and the route stays inaudible.
+        let clocked = zero_wish && (self.game || held);
+        // Silent and not clocked, the route is meant to be off. Something that switches it back on with the wish
+        // unchanged (a UCM device enable on a port or profile change, a PipeWire restart: Speaker Switch on and DAC
+        // 63) is noticed on the next poll, not only at the next wish. Only ever switched off again (below).
+        let stray_on = wish.internal() && wish.silent() && !clocked
+            && [Control::Speaker, Control::DacOn, Control::Dac].iter().any(|c| mixer.values[c.index()] != [0; 2]);
+        // Clocked is checked on the mixer itself, every poll: a UCM device disable or reset under a running game (same
+        // wish) that leaves the route off would otherwise be skipped for good, and the game's audio queue hangs.
+        let clock_lost = clocked && !route_clocked(&mixer, mixer.jack || wish.headphones());
         if self.last.as_ref() == Some(&(wish.clone(), mixer.jack, revision)) && !self.force && !was_pending
-            && self.zero_line_muted == zero_line_muted {
+            && self.clocked == clocked && !stray_on && !clock_lost {
             self.pending = false;
             return;
         }
@@ -306,7 +455,10 @@ impl Session {
         let key = (wish.clone(), mixer.jack, revision);
         // A raw amixer edit is not a request for us to turn anything back on. Route changes alone cannot take it back.
         let external = self.owned.iter().enumerate().any(|(i, v)| v.is_some_and(|v| v != mixer.values[i]));
-        self.yielded |= external && !deliberate;
+        // At silent zero the worker holds the route itself, off on the shelf or clocked for a game: an outside edit
+        // there (a UCM device enable or disable, a PipeWire restart) is corrected below, never taken as the user's.
+        // Given up, a game starting or running at 0 % would lose its clock to the silent branch and hang.
+        self.yielded |= external && !deliberate && !wish.silent();
         if deliberate {
             self.yielded = false;
         }
@@ -322,13 +474,20 @@ impl Session {
             self.put(io, &mut mixer, Control::DacOn, [0; 2]);
             return;
         }
-        if silent && zero_line_muted && !self.yielded {
+        if silent && clocked {
             // Powering down this codec stops its PCM clock: RetroArch's blocking audio queue then hangs N64
-            // after "Init new dynarec". Line Out is already physically muted at zero (read back above), so keep
-            // the selected route clocked with extra DAC attenuation. PipeWire alone still owns Line Out.
-            if !self.put(io, &mut mixer, Control::Dac, [0; 2])
+            // after "Init new dynarec". With Line Out muted at zero, keep the selected route clocked with extra DAC
+            // attenuation while a game runs. On the shelf the branch below powers it off: no game waits on the clock
+            // there.
+            // With headphones the speaker goes off first, so a failed DAC write can't leave it on. Line Out at its zero
+            // before anything is powered: written, not owned (PipeWire's level, never restored or taken as an edit).
+            if (headphones && !self.put(io, &mut mixer, Control::Speaker, [0; 2]))
+                || !mute_line(io, &mut mixer)
+                || !self.put(io, &mut mixer, Control::Dac, [0; 2])
                 || !self.put(io, &mut mixer, Control::DacOn, [1; 2])
-                || !self.put(io, &mut mixer, Control::Speaker, [u8::from(!headphones); 2]) {
+                || (!headphones && !self.put(io, &mut mixer, Control::Speaker, [1; 2])) {
+                // Not clocked yet: the next tick tries again (still pending), and nothing may skip it as done.
+                self.clocked = false;
                 return;
             }
         } else if silent {
@@ -401,7 +560,8 @@ impl Session {
         self.last = Some(key);
         self.force = false;
         self.pending = ramping;
-        self.zero_line_muted = zero_line_muted;
+        // Recorded as clocked only when the mixer really is: a skipped poll must never leave a game without its clock.
+        self.clocked = clocked && route_clocked(&mixer, headphones);
         if self.migration == Migration::Correcting && !ramping {
             self.migration = Migration::Done;
         }
@@ -437,6 +597,46 @@ impl Session {
             if !io.write(c, original.values[i]) {
                 return;
             }
+        }
+    }
+}
+
+/// Line Out's volume at its hardware mute, as PipeWire writes it at 0 %, read back. Not recorded as the worker's own
+/// (`Session::owned`): a later level from PipeWire is no outside edit, and nothing restores it.
+fn mute_line(io: &mut impl Alsa, mixer: &mut Mixer) -> bool {
+    let i = Control::Line.index();
+    if mixer.values[i] == [0; 2] {
+        return true;
+    }
+    if !io.write(Control::Line, [0; 2]) {
+        eprintln!("h700 volume: could not write {}", Control::Line.name());
+        return false;
+    }
+    let Some(actual) = io.read() else { return false };
+    *mixer = actual;
+    mixer.values[i] == [0; 2]
+}
+
+/// The zero-volume route as a game needs it: Line Out at its mute, DAC Playback Switch on with the DAC at its mute, and
+/// the speaker on, or off for headphones (their route clocks the PCM without it).
+fn route_clocked(mixer: &Mixer, headphones: bool) -> bool {
+    mixer.values[Control::Line.index()] == [0; 2]
+        && mixer.values[Control::DacOn.index()] == [1; 2]
+        && mixer.values[Control::Dac.index()] == [0; 2]
+        && mixer.values[Control::Speaker.index()] == if headphones { [0; 2] } else { [1; 2] }
+}
+
+/// Whether the codec's playback PCM is open (any state but "closed"), from procfs by the card's ALSA ID: one small
+/// read, no subprocess. Unknown counts as open, so a stream is never stalled on a guess.
+fn pcm_open() -> bool {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    match std::fs::read_to_string("/proc/asound/Codec/pcm0p/sub0/status") {
+        Ok(s) => s.trim() != "closed",
+        Err(e) => {
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                eprintln!("h700 volume: cannot read the codec's PCM state ({e}); an open stream is assumed");
+            }
+            true
         }
     }
 }
@@ -714,6 +914,138 @@ fn diagnostic_ceiling(value: Option<&str>) -> Option<u8> {
     value?.parse::<u8>().ok().filter(|v| (1..=SPEAKER_MAX_RAW).contains(v))
 }
 
+/// The codec's sound state for the problem report's `[codec_audio]` section (read-only, a few small reads and three
+/// helper runs through `run`, which gets a program name and its arguments): the worker's state, whether the codec's
+/// playback PCM is open, the five controls the worker uses and the jack, the speaker amplifier's enable line
+/// (debugfs, when mounted), the default sink (its kind, never a Bluetooth name or address), the open streams by kind
+/// (`stream_kind`), and how many PipeWire and WirePlumber drop-in files the user has (named only when known,
+/// `KNOWN_AUDIO_FILES`). Empty where there is no `Codec` card.
+pub fn report_lines(root: &std::path::Path, storage: &std::path::Path, run: &dyn Fn(&str, &[&str]) -> Option<String>) -> Vec<String> {
+    let card = root.join("proc/asound/Codec");
+    if !card.exists() {
+        return Vec::new();
+    }
+    let mut lines = vec![format!("keeper = {}", status().text())];
+    if status() == Status::Running {
+        lines.push(format!("zero_route_clocked = {}", if clocked() { "yes" } else { "no" }));
+    }
+    let pcm = std::fs::read_to_string(card.join("pcm0p/sub0/status")).ok().map(|s| {
+        let s = s.trim();
+        if s == "closed" { "closed".to_string() } else { s.lines().find_map(|l| l.trim().strip_prefix("state:")).map_or("open".into(), |v| format!("open, {}", v.trim())) }
+    });
+    lines.push(format!("pcm = {}", pcm.as_deref().unwrap_or("unknown")));
+    match run("amixer", &["-c", "Codec", "contents"]) {
+        Some(text) => {
+            for c in CONTROLS {
+                let (switch, max) = match c {
+                    Control::Dac => (false, 63),
+                    Control::Line => (false, 31),
+                    _ => (true, 1),
+                };
+                let value = values(&text, c.name(), c.channels(), max).map_or_else(
+                    || "unknown".to_string(),
+                    |v| if switch { [v[0], v[1]].map(|b| if b == 1 { "on" } else { "off" }).join(",") } else { v[0].to_string() },
+                );
+                lines.push(format!("{} = {value}", c.name()));
+            }
+            let jack = values(&text, "Headphone Jack", 1, 1).map_or("unknown", |v| if v[0] == 1 { "in" } else { "out" });
+            lines.push(format!("Headphone Jack = {jack}"));
+        }
+        None => lines.push("mixer = amixer did not answer".into()),
+    }
+    let gpio = std::fs::read_to_string(root.join("sys/kernel/debug/gpio")).ok();
+    for (key, label) in [("amp_enable", "allwinner,pa"), ("jack_detect", "hp-det")] {
+        let line = gpio.as_deref().map(|g| g.lines().find(|l| l.contains(label)).map_or("not listed".to_string(), |l| l.split_whitespace().collect::<Vec<_>>().join(" ")));
+        lines.push(format!("{key} = {}", line.as_deref().unwrap_or("not readable (no debugfs)")));
+    }
+    match (run("pactl", &["get-default-sink"]), run("pactl", &["-f", "json", "list", "sinks"])) {
+        (Some(name), Some(json)) => {
+            let name = name.trim();
+            let wish = parse_wish(name, &json);
+            let kind = match &wish {
+                Some(w) if w.internal() && w.headphones() => "codec headphones",
+                Some(w) if w.internal() => "codec speaker",
+                Some(_) => "another output (Bluetooth, USB or HDMI)",
+                None => "not found in the sink list",
+            };
+            lines.push(format!("default_sink = {kind}"));
+            let state = serde_json::from_str::<serde_json::Value>(&json).ok().and_then(|v| {
+                v.as_array()?.iter().find(|s| s["name"].as_str() == Some(name))?["state"].as_str().map(str::to_string)
+            });
+            lines.push(format!("sink_state = {}", state.as_deref().unwrap_or("unknown")));
+            if let Some(w) = wish {
+                lines.push(format!("sink_volume = {} %{}", w.percent, if w.muted { ", muted" } else { "" }));
+            }
+        }
+        _ => lines.push("default_sink = pactl did not answer".into()),
+    }
+    let streams = run("pactl", &["-f", "json", "list", "sink-inputs"]).and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok()).and_then(|v| {
+        Some(v.as_array()?.iter().map(|s| {
+            let p = &s["properties"];
+            stream_kind(p["application.process.binary"].as_str(), p["application.name"].as_str())
+        }).collect::<Vec<_>>())
+    });
+    lines.push(match streams {
+        Some(s) => format!("streams = {}", counted(&s)),
+        None => "streams = pactl did not answer".into(),
+    });
+    for (key, dir) in [("wireplumber_files", ".config/wireplumber/wireplumber.conf.d"), ("pipewire_files", ".config/pipewire/pipewire.conf.d")] {
+        let kinds: Vec<&str> = std::fs::read_dir(storage.join(dir)).into_iter().flatten().flatten().map(|e| {
+            let name = e.file_name();
+            KNOWN_AUDIO_FILES.iter().copied().find(|k| name.to_str() == Some(k)).unwrap_or("other-file")
+        }).collect();
+        lines.push(format!("{key} = {}", counted(&kinds)));
+    }
+    lines
+}
+
+/// Programs that play through PipeWire here, named in the report by one of these kinds only: a stream's name can be
+/// a game's title or anything a program chose, and a short one (a user name, a network, "Ys") would get past every
+/// later filter.
+const STREAM_KINDS: [&str; 5] = ["pocket-ui", "pocket-core", "retroarch", "standalone", "other-stream"];
+
+/// Standalone emulators' program names (lowercase, without a version or `-sdl` suffix) that pocket-ui starts.
+const STANDALONE_PROGRAMS: &[&str] = &[
+    "ppsspp", "dolphin", "duckstation", "flycast", "mupen64plus", "drastic", "pcsx2", "aethersx2", "armsx2", "yabasanshiro",
+    "azahar", "citra", "lime3ds", "melonds", "xemu", "hakux", "scummvm", "dosbox", "openbor", "easyrpg", "amiberry", "gzdoom",
+];
+
+/// The kind of one stream (`STREAM_KINDS`), from its program's binary or, without one, its application name.
+fn stream_kind(binary: Option<&str>, application: Option<&str>) -> &'static str {
+    let name = binary.or(application).unwrap_or("").trim().to_ascii_lowercase();
+    let name = name.rsplit('/').next().unwrap_or("");
+    if name == "pocket-ui" || name.starts_with("pocket-ui-") {
+        "pocket-ui"
+    } else if name == "pocket-core" || name == "pocket_core" || name.starts_with("pocket-core-") {
+        "pocket-core"
+    } else if name == "retroarch" || name.starts_with("retroarch") {
+        "retroarch"
+    } else if STANDALONE_PROGRAMS.iter().any(|p| name.starts_with(p)) {
+        "standalone"
+    } else {
+        "other-stream"
+    }
+}
+
+/// PipeWire and WirePlumber drop-in files known by name: a fix a pocket-ui page or a card ships. Any other file is
+/// counted as `other-file`, never named (a user's own file name can say anything).
+const KNOWN_AUDIO_FILES: &[&str] = &["10-rg556-quantum.conf"];
+
+/// "none", or how many of each kind in a fixed order: "3 (pocket-ui 2, other-stream 1)".
+fn counted(kinds: &[&str]) -> String {
+    if kinds.is_empty() {
+        return "none".into();
+    }
+    let mut order: Vec<&str> = STREAM_KINDS.to_vec();
+    order.extend(KNOWN_AUDIO_FILES);
+    order.push("other-file");
+    let parts: Vec<String> = order.iter().filter_map(|k| {
+        let n = kinds.iter().filter(|x| *x == k).count();
+        (n > 0).then(|| format!("{k} {n}"))
+    }).collect();
+    format!("{} ({})", kinds.len(), parts.join(", "))
+}
+
 enum Message {
     Start,
     Wake,
@@ -746,8 +1078,12 @@ impl Keeper {
                 }
                 let path = "/usr/share/alsa/ucm2/Allwinner/sun4i-h616/HiFi.conf";
                 if !affected_ucm_file(std::path::Path::new(path)) {
+                    // Nothing is held silent at 0 % then: say so, a report about noise at zero starts here.
+                    eprintln!("h700 volume: {path} is not the H616 UCM this worker knows; zero volume is left to PipeWire");
+                    STATUS.store(Status::OtherUcm as u8, Ordering::Relaxed);
                     return;
                 }
+                STATUS.store(Status::WaitingForControls as u8, Ordering::Relaxed);
                 let mut warned = false;
                 let mut io = loop {
                     if let Some(io) = Real::open() {
@@ -768,18 +1104,30 @@ impl Keeper {
                 let mut session = Session::start(max_raw, &marker);
                 let mut migration_warned = false;
                 let mut repaired = REPAIR.load(Ordering::Relaxed);
-                let mut cached = None;
+                let mut cached: Option<Wish> = None;
+                let mut last_silent: Option<bool> = None;
                 let mut next_poll = Instant::now();
                 let mut last_poll = next_poll;
                 let mut active_until = next_poll;
                 let mut stop = false;
                 let mut bar = BarFeed::default();
                 POLLING.store(true, Ordering::Relaxed);
+                STATUS.store(Status::Running as u8, Ordering::Relaxed);
                 while !stop {
                     let now = Instant::now();
                     let revision = REVISION.load(Ordering::Relaxed);
                     if now >= next_poll {
                         cached = wish();
+                        if let Some(w) = cached.as_ref() {
+                            remember_read(w);
+                        }
+                        let silent = cached.as_ref().map(|w| w.silent());
+                        if silent != last_silent {
+                            last_silent = silent;
+                            if silent.is_some() {
+                                crate::ui_sound::recheck_mute();
+                            }
+                        }
                         last_poll = now;
                         next_poll = now + if now < active_until { ACTIVE_POLL } else { POLL };
                         feed_bar(&mut bar, now < active_until, cached.as_ref());
@@ -788,6 +1136,8 @@ impl Keeper {
                     let repair = REPAIR.load(Ordering::Relaxed);
                     session.force |= repaired != repair;
                     repaired = repair;
+                    session.game = GAME.load(Ordering::Relaxed);
+                    session.pcm_open = pcm_open();
                     if let Some(wish) = cached.as_mut() {
                         session.update_at(&mut io, wish.clone(), revision, now);
                         if let Err(error) = session.save_migration(&marker) {
@@ -798,7 +1148,9 @@ impl Keeper {
                         }
                         if std::mem::take(&mut session.lifted) {
                             wish.muted = false;
+                            remember_read(wish);
                         }
+                        CLOCKED.store(session.clocked, Ordering::Relaxed);
                     }
                     let deadline = if session.pending {
                         next_poll.min(Instant::now() + RAMP_STEP)
@@ -826,7 +1178,12 @@ impl Keeper {
                     }
                 }
                 POLLING.store(false, Ordering::Relaxed);
+                STATUS.store(Status::Ended as u8, Ordering::Relaxed);
+                forget_read();
                 feed_bar(&mut bar, false, None);
+                // The UI ends: whatever runs next (ROCKNIX's own frontend and the games it starts) may wait on the
+                // clock, so zero volume is handed over clocked. With no stream open DAPM keeps the amplifier off.
+                session.game = true;
                 if let Some(wish) = wish() {
                     session.update_at(&mut io, wish, REVISION.load(Ordering::Relaxed), Instant::now());
                     session.restore(&mut io);
@@ -1010,7 +1367,7 @@ mod tests {
     /// queue then stops Mario 64 immediately after "Init new dynarec", even with plenty of free RAM.
     #[test]
     fn zero_volume_keeps_n64_audio_clock_running_behind_line_out_mute() {
-        let (mut s, mut f) = (Session::default(), Fake::playing());
+        let (mut s, mut f) = (Session { game: true, ..Session::default() }, Fake::playing());
         f.set(Control::Line, 0); // PipeWire's observed zero-volume hardware mute, before any power-on.
         apply(&mut s, &mut f, volume(0), 0);
         assert!(!f.audible(), "Line Out at zero still silences the serial speaker path");
@@ -1022,27 +1379,379 @@ mod tests {
         assert!(!f.audible(), "exit cannot undo zero volume");
     }
 
+    /// Reported on an RG40XX V: "static noise even when volume is set to zero and moving around the menu with dpad
+    /// produces faint ticks". Measured on the RG35XX Plus: the amplifier's enable (`allwinner,pa`) follows the DAPM
+    /// Speaker widget, so with Speaker Switch on every open stream powers it, also at 0 %. With Speaker Switch off no
+    /// endpoint is left: DAPM drops DAC Enable and the PCM stalls (aplay: write error, hw_ptr stuck). So the clock is
+    /// a game's need only: on the shelf zero volume powers the whole route off, and a game turns it back on.
     #[test]
-    fn zero_volume_waits_for_pipewire_mute_before_enabling_clock() {
+    fn zero_volume_on_the_shelf_powers_the_speaker_route_off_and_a_game_clocks_it() {
         let (mut s, mut f) = (Session::default(), Fake::playing());
-        apply(&mut s, &mut f, volume(0), 0); // The sink wish can arrive before the mixer catches up.
-        assert!(!f.audible());
+        f.set(Control::Line, 0); // PipeWire's zero-volume Line Out mute, read back.
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(f.value(Control::Speaker), [0; 2], "no stream on the shelf may power the amplifier at 0 %");
         assert_eq!(f.value(Control::DacOn), [0; 2]);
+        assert_eq!(f.value(Control::Dac), [0; 2]);
+        assert_eq!(f.value(Control::Line), [0; 2], "never raise PipeWire's mute");
+        // A game starts at 0 %, with no new volume wish: its blocking audio queue needs the clock.
+        s.game = true;
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(f.value(Control::Speaker), [1; 2], "the H700 PCM clock needs the speaker route in a game");
+        assert_eq!(f.value(Control::DacOn), [1; 2]);
+        assert_eq!(f.value(Control::Dac), [0; 2], "with the extra DAC attenuation");
+        assert!(!f.audible());
+        // Back on the shelf, still no new wish: off again.
+        s.game = false;
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(f.value(Control::Speaker), [0; 2], "the shelf powers the route off again");
+        assert_eq!(f.value(Control::DacOn), [0; 2]);
+        // Volume up on the shelf: sound again, at PipeWire's curve.
+        f.set(Control::Line, 19);
+        apply(&mut s, &mut f, volume(50), 1);
+        assert!(f.audible(), "a deliberate volume step brings the speaker back");
+        assert_eq!(f.value(Control::Dac), [SPEAKER_MAX_RAW; 2]);
+        // And down to 0 % again on the shelf: off, not merely attenuated.
         f.set(Control::Line, 0);
-        apply(&mut s, &mut f, volume(0), 0); // Same wish: the observed mute must still be noticed.
+        apply(&mut s, &mut f, volume(0), 2);
+        assert_eq!(f.value(Control::Speaker), [0; 2]);
+        assert_eq!(f.value(Control::DacOn), [0; 2]);
+        s.restore(&mut f);
+        assert_eq!(f.value(Control::Speaker), [0; 2], "exit cannot undo zero volume");
+    }
+
+    /// RG40XX V, static at 0 %: with the route already off on the shelf, any stream opening later (a menu sound on a
+    /// guess, another program) powered Speaker Switch and DAC Playback Switch back on, and with them the amplifier,
+    /// for as long as PipeWire kept the PCM open. An open stream now only holds a route that is still on.
+    #[test]
+    fn a_stream_opening_after_zero_switched_the_route_off_does_not_power_it_back_on() {
+        let (mut s, mut f) = (Session::default(), Fake::playing());
+        f.set(Control::Line, 0);
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(f.value(Control::Speaker), [0; 2]);
+        s.pcm_open = true;
+        for _ in 0..3 {
+            apply(&mut s, &mut f, volume(0), 0);
+        }
+        assert_eq!(f.value(Control::Speaker), [0; 2], "a later stream on the shelf does not wake the amplifier");
+        assert_eq!(f.value(Control::DacOn), [0; 2]);
+        // A game still gets its clock, and the stream it leaves open holds it after it ends until the PCM closes.
+        s.game = true;
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!((f.value(Control::Speaker), f.value(Control::DacOn)), ([1; 2], [1; 2]));
+        s.game = false;
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(f.value(Control::Speaker), [1; 2], "the game's stream is still open: held");
+        s.pcm_open = false;
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!((f.value(Control::Speaker), f.value(Control::DacOn)), ([0; 2], [0; 2]), "closed: off");
+    }
+
+    /// RG40XX V, static at 0 %: with the route off and the wish unchanged, a UCM device enable (port or profile change,
+    /// PipeWire restart) put Speaker Switch on and DAC 63 back, and the worker returned before looking at the mixer,
+    /// every poll, for as long as the wish stayed the same. It is switched off again on the next poll, with no new
+    /// wish; a game's clocked route and a nonzero volume are left as they are.
+    #[test]
+    fn zero_volume_on_the_shelf_switches_a_route_turned_back_on_from_outside_off_again() {
+        let (mut s, mut f) = (Session::default(), Fake::playing());
+        f.set(Control::Line, 0);
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(f.value(Control::Speaker), [0; 2]);
+        for (speaker, dac_on, dac) in [(1, 0, 63), (1, 1, 63), (0, 1, 0), (0, 0, 63)] {
+            // UCM's Speaker EnableSequence: DAC 63, Speaker Switch on (and DAC Playback Switch from the boot sequence).
+            f.set(Control::Speaker, speaker);
+            f.set(Control::DacOn, dac_on);
+            f.set(Control::Dac, dac);
+            apply(&mut s, &mut f, volume(0), 0);
+            assert_eq!(
+                [f.value(Control::Speaker), f.value(Control::DacOn), f.value(Control::Dac)],
+                [[0; 2]; 3],
+                "same wish, route back on from outside ({speaker}, {dac_on}, {dac}): off again on the next poll"
+            );
+        }
+        // Nothing to do once it is off: no write per poll.
+        f.writes.clear();
+        for _ in 0..5 {
+            apply(&mut s, &mut f, volume(0), 0);
+        }
+        assert!(f.writes.is_empty(), "no writes while the route stays off: {:?}", f.writes);
+        // A game's clock is not fought: it needs Speaker and DAC Playback Switch on at 0 %.
+        s.game = true;
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(f.value(Control::Speaker), [1; 2]);
+        f.writes.clear();
+        apply(&mut s, &mut f, volume(0), 0);
+        assert!(f.writes.is_empty(), "the clocked route stays as it is");
+        // And at a nonzero volume an outside edit stays the user's (`external_edits_are_left_alone_until_...`).
+        s.game = false;
+        f.set(Control::Line, 19);
+        apply(&mut s, &mut f, volume(50), 1);
+        f.set(Control::Speaker, 0);
+        f.writes.clear();
+        apply(&mut s, &mut f, volume(50), 1);
+        assert!(f.writes.is_empty());
+    }
+
+    /// The report's streams: a stream's own name can be a game title or a user's word ("Ys", a network name), short
+    /// enough to pass every later filter. Only the kind is reported.
+    #[test]
+    fn report_names_streams_only_by_kind() {
+        for (binary, application, kind) in [
+            (Some("pocket-ui"), None, "pocket-ui"),
+            (None, Some("pocket-ui"), "pocket-ui"),
+            (Some("pocket-core"), Some("Ys"), "pocket-core"),
+            (Some("/usr/bin/retroarch"), None, "retroarch"),
+            (Some("PPSSPPSDL"), None, "standalone"),
+            (Some("dolphin-emu-nogui"), None, "standalone"),
+            (None, Some("Ys"), "other-stream"),
+            (Some("alice-laptop"), None, "other-stream"),
+            (Some("pocket-uix"), None, "other-stream"),
+            (None, None, "other-stream"),
+        ] {
+            assert_eq!(stream_kind(binary, application), kind, "{binary:?} {application:?}");
+        }
+        assert_eq!(counted(&[]), "none");
+        assert_eq!(counted(&["other-stream", "pocket-ui", "pocket-ui"]), "3 (pocket-ui 2, other-stream 1)");
+        assert_eq!(counted(&["other-file", "10-rg556-quantum.conf"]), "2 (10-rg556-quantum.conf 1, other-file 1)");
+    }
+
+    /// The UI sound's fallback for an unanswered `pactl`: only the worker's read of the codec's own sink. A read of a
+    /// Bluetooth sink, or an audible one older than `READ_FRESH` (the player may have switched outputs or levels
+    /// since), left a stream closed at a level that was audible, or opened one at 0 % on the codec.
+    #[test]
+    fn the_mute_fallback_is_a_fresh_read_of_the_codec_sink_only() {
+        let now = Instant::now();
+        let read = |internal, silent, age_ms| Some(LastRead { at: now - Duration::from_millis(age_ms), internal, silent });
+        assert_eq!(read_fallback(read(true, true, 0), true, now), Some(true), "codec at 0 %, just read: silent");
+        assert_eq!(read_fallback(read(true, false, 400), true, now), Some(false), "codec audible, just read");
+        assert_eq!(read_fallback(read(true, true, READ_FRESH.as_millis() as u64), true, now), Some(true));
+        assert_eq!(read_fallback(read(true, false, READ_FRESH.as_millis() as u64 + 1), true, now), None, "stale audible: unknown");
+        assert_eq!(read_fallback(read(false, true, 0), true, now), None, "a Bluetooth sink's level says nothing");
+        assert_eq!(read_fallback(read(false, false, 0), true, now), None);
+        assert_eq!(read_fallback(read(true, true, 0), false, now), None, "no worker running");
+        assert_eq!(read_fallback(None, true, now), None);
+        let at = |sink: &str| Wish { sink: sink.into(), percent: 0, muted: false }.internal();
+        assert!(at(SPEAKER) && at(HEADPHONES) && !at("bluez_output.AC_80_0A_12_34_56.1"));
+    }
+
+    /// RG40XX V at 0 % with `pactl` gone for longer (a PipeWire restart): the worker's own reads failed too, its last
+    /// silent read aged out after 1.5 s, every D-pad press counted as audible again and opened the codec's PCM, and
+    /// each stream powered a route a UCM enable had switched back on (hiss for as long as the presses went on). A
+    /// silent read of the codec stands until the worker reads again or a volume key or sleep forgets it.
+    #[test]
+    fn a_silent_codec_read_stands_through_a_long_pactl_outage() {
+        let now = Instant::now();
+        let read = |internal, silent, age_ms| Some(LastRead { at: now - Duration::from_millis(age_ms), internal, silent });
+        for age_ms in [READ_FRESH.as_millis() as u64 + 1, 10_000, 600_000] {
+            assert_eq!(read_fallback(read(true, true, age_ms), true, now), Some(true), "0 % read {age_ms} ms ago: silent");
+            assert!(!crate::ui_sound::audible_or_last_read(None, read_fallback(read(true, true, age_ms), true, now)), "no stream at 0 %");
+            // Normal sound is untouched: an old audible read stays unknown (audible), a Bluetooth read says nothing.
+            assert_eq!(read_fallback(read(true, false, age_ms), true, now), None);
+            assert!(crate::ui_sound::audible_or_last_read(None, read_fallback(read(true, false, age_ms), true, now)));
+            assert_eq!(read_fallback(read(false, true, age_ms), true, now), None);
+        }
+        assert_eq!(read_fallback(read(true, true, 600_000), false, now), None, "no worker: unknown stays audible");
+        // A real answer always wins over the fallback.
+        assert!(crate::ui_sound::audible_or_last_read(Some((40, false)), Some(true)));
+    }
+
+    /// A UCM device enable (Speaker Switch on, DAC 63) in the same poll as a game starting at 0 %: the outside edit
+    /// was taken as the user's, the silent branch powered the route off and the update still recorded it as clocked,
+    /// so every later poll skipped it and the game's blocking audio queue waited on a stopped clock (N64 hangs). The
+    /// game gets its clock, and clocked is only ever recorded for a mixer that really is.
+    #[test]
+    fn a_ucm_reset_in_the_poll_a_game_starts_at_zero_still_clocks_the_route() {
+        let clock = |f: &Fake| [f.value(Control::Speaker), f.value(Control::DacOn), f.value(Control::Dac)];
+        let (mut s, mut f) = (Session::default(), Fake::playing());
+        f.set(Control::Line, 0);
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(clock(&f), [[0; 2]; 3], "off on the shelf");
+        f.set(Control::Speaker, 1);
+        f.set(Control::DacOn, 1);
+        f.set(Control::Dac, 63);
+        s.game = true;
+        s.pcm_open = true;
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(clock(&f), [[1; 2], [1; 2], [0; 2]], "the game's clock, with the DAC at its mute");
+        assert!(s.clocked && !s.yielded);
+        for _ in 0..5 {
+            apply(&mut s, &mut f, volume(0), 0);
+            assert_eq!(clock(&f), [[1; 2], [1; 2], [0; 2]], "later polls keep it");
+        }
+        // The other way round under a running game, same wish: a UCM disable (or a reset that leaves the route off).
+        for (speaker, dac_on) in [(0, 0), (0, 1), (1, 0)] {
+            f.set(Control::Speaker, speaker);
+            f.set(Control::DacOn, dac_on);
+            apply(&mut s, &mut f, volume(0), 0);
+            assert_eq!(clock(&f), [[1; 2], [1; 2], [0; 2]], "route off under a game ({speaker}, {dac_on}): clocked again");
+        }
+        // A write that does not take: never recorded as clocked, retried on the next tick.
+        f.set(Control::DacOn, 0);
+        f.fail = Some(Control::DacOn);
+        let now = f.now + RAMP_STEP;
+        s.update_at(&mut f, volume(0), 0, now);
+        assert!(!s.clocked && s.pending, "a failed clock write is not clocked");
+        f.fail = None;
+        apply(&mut s, &mut f, volume(0), 0);
+        assert!(s.clocked);
+        assert_eq!(clock(&f), [[1; 2], [1; 2], [0; 2]]);
+        // Headphones in: their route clocks the game without the speaker.
+        f.mixer.jack = true;
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(clock(&f), [[0; 2], [1; 2], [0; 2]]);
+        assert!(s.clocked);
+        f.set(Control::DacOn, 0);
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(f.value(Control::DacOn), [1; 2], "headphone clock lost under the game: back on");
+    }
+
+    /// RG40XX V at 0 % on the shelf, route off: a UCM device enable (Speaker Switch and DAC Playback Switch on, DAC
+    /// 63) while a stream had the PCM open was taken for a route still on and held, and once held it stayed clocked,
+    /// with the amplifier powered and no game, for as long as streams kept opening. Only a route the worker clocked
+    /// itself or one an audible wish left on is held; a stray one is switched off with the stream open.
+    #[test]
+    fn a_ucm_enable_under_an_open_stream_at_zero_is_switched_off_not_held() {
+        let route = |f: &Fake| [f.value(Control::Speaker), f.value(Control::DacOn), f.value(Control::Dac)];
+        let (mut s, mut f) = (Session::default(), Fake::playing());
+        f.set(Control::Line, 0);
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(route(&f), [[0; 2]; 3], "off on the shelf");
+        s.pcm_open = true;
+        for _ in 0..3 {
+            f.set(Control::Speaker, 1);
+            f.set(Control::DacOn, 1);
+            f.set(Control::Dac, 63);
+            apply(&mut s, &mut f, volume(0), 0);
+            assert_eq!(route(&f), [[0; 2]; 3], "stray route under an open stream: off again, not held");
+            assert!(!s.clocked, "nothing holds it");
+        }
+        // The held cases stay: an audible wish that left the route on, turned down to 0 % with a stream open ...
+        let (mut s, mut f) = (Session::default(), Fake::playing());
+        f.set(Control::Line, 19);
+        apply(&mut s, &mut f, volume(50), 0);
+        s.pcm_open = true;
+        f.set(Control::Line, 0);
+        apply(&mut s, &mut f, volume(0), 1);
+        assert_eq!(route(&f), [[1; 2], [1; 2], [0; 2]], "turned down under an open stream: held, inaudibly");
+        s.pcm_open = false;
+        apply(&mut s, &mut f, volume(0), 1);
+        assert_eq!(route(&f), [[0; 2]; 3], "closed: off");
+        // ... and a game's clock with the stream it leaves open (`a_stream_opening_after_zero_...`).
+    }
+
+    /// N64 at 0 %, after a wake: sleep sends no volume kick at 0 % on the H700 (it would read as a wish for sound), and
+    /// the codec reset left Line Out above zero. The worker took that for "PipeWire has not muted yet" and powered the
+    /// route off under the running game: its blocking audio queue lost the clock. Now it mutes Line Out's volume itself
+    /// and keeps the route clocked, inaudibly; the same after a reset under a game already clocked, same wish.
+    #[test]
+    fn a_wake_that_leaves_line_out_up_at_zero_keeps_the_game_clocked_and_mutes_line_out() {
+        let clock = |f: &Fake| [f.value(Control::Line), f.value(Control::Speaker), f.value(Control::DacOn), f.value(Control::Dac)];
+        let (mut s, mut f) = (Session { game: true, ..Session::default() }, Fake::playing());
+        f.set(Control::Line, 0);
+        apply(&mut s, &mut f, volume(0), 0);
+        assert!(s.clocked);
+        // The wake: the codec comes back with its defaults, sleep's repair forces an update with the same wish.
+        f.set(Control::Line, 31);
+        f.set(Control::Speaker, 1);
+        f.set(Control::DacOn, 1);
+        f.set(Control::Dac, 63);
+        s.force = true;
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(clock(&f), [[0; 2], [1; 2], [1; 2], [0; 2]], "clocked, Line Out and DAC at their mute");
+        assert!(s.clocked && !f.audible());
+        let line_at = f.writes.iter().position(|w| *w == (Control::Line, [0; 2])).expect("Line Out muted");
+        assert!(f.writes[line_at + 1..].iter().all(|(c, _)| *c != Control::Line), "Line Out written once: {:?}", f.writes);
+        assert!(s.owned[Control::Line.index()].is_none(), "PipeWire's level, not the worker's");
+        // A reset under the game with no repair at all (same wish, no force): noticed on the next poll.
+        for (line, speaker, dac_on) in [(31, 1, 1), (20, 0, 0), (2, 1, 0)] {
+            f.set(Control::Line, line);
+            f.set(Control::Speaker, speaker);
+            f.set(Control::DacOn, dac_on);
+            apply(&mut s, &mut f, volume(0), 0);
+            assert_eq!(clock(&f), [[0; 2], [1; 2], [1; 2], [0; 2]], "reset ({line}, {speaker}, {dac_on}): clocked again");
+        }
+        // Speaker silent before it is powered: Line Out comes first when the route was off.
+        let (mut s, mut f) = (Session { game: true, ..Session::default() }, Fake::playing());
+        f.set(Control::Line, 31);
+        f.set(Control::Speaker, 0);
+        f.set(Control::DacOn, 0);
+        apply(&mut s, &mut f, volume(0), 0);
+        let first = |c: Control, v: u8| f.writes.iter().position(|w| *w == (c, [v; 2])).unwrap();
+        assert!(first(Control::Line, 0) < first(Control::Speaker, 1) && first(Control::Line, 0) < first(Control::DacOn, 1));
+        // A PipeWire level later (the player turns it up in the game) is a wish, never an edit the worker fights.
+        f.set(Control::Line, 19);
+        apply(&mut s, &mut f, volume(50), 1);
+        assert!(!s.yielded && f.audible() && f.value(Control::Line) == [19; 2]);
+        // On the shelf nothing changes: without a game Line Out is PipeWire's to mute, the route goes off.
+        let (mut s, mut f) = (Session::default(), Fake::playing());
+        f.set(Control::Line, 31);
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(clock(&f), [[31; 2], [0; 2], [0; 2], [0; 2]]);
+    }
+
+    /// Volume down to 0 % on the shelf while a UI stream is still open: powering the route off now would stall it
+    /// (measured: hw_ptr stops). The route stays clocked until the PCM is closed, then goes off.
+    #[test]
+    fn zero_volume_on_the_shelf_waits_for_an_open_stream_to_close_before_powering_off() {
+        let (mut s, mut f) = (Session { pcm_open: true, ..Session::default() }, Fake::playing());
+        f.set(Control::Line, 0);
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(f.value(Control::Speaker), [1; 2], "an open stream keeps its clock");
+        assert_eq!(f.value(Control::DacOn), [1; 2]);
+        assert_eq!(f.value(Control::Dac), [0; 2]);
+        s.pcm_open = false;
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(f.value(Control::Speaker), [0; 2], "nothing plays: off");
+        assert_eq!(f.value(Control::DacOn), [0; 2]);
+    }
+
+    #[test]
+    fn zero_volume_mutes_line_out_before_enabling_clock() {
+        let (mut s, mut f) = (Session { game: true, ..Session::default() }, Fake::playing());
+        // The sink wish can arrive before PipeWire has written Line Out: the game's clock waits on no one, Line Out is
+        // muted first.
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!(f.value(Control::Line), [0; 2]);
         assert_eq!(f.value(Control::DacOn), [1; 2]);
         assert_eq!(f.value(Control::Speaker), [1; 2]);
         assert!(!f.audible());
-        f.set(Control::Speaker, 0); // A subsequent external power-off stays the user's.
+        // A Line Out write that does not take: nothing is powered, retried on the next tick.
+        let (mut s, mut f) = (Session { game: true, ..Session::default() }, Fake::playing());
         f.set(Control::DacOn, 0);
+        f.set(Control::Speaker, 0);
+        f.fail = Some(Control::Line);
+        apply(&mut s, &mut f, volume(0), 0);
+        assert!(!s.clocked && !f.audible());
+        assert_eq!((f.value(Control::Speaker), f.value(Control::DacOn)), ([0; 2], [0; 2]));
+        f.fail = None;
+        apply(&mut s, &mut f, volume(0), 0); // Same wish: retried.
+        assert_eq!((f.value(Control::Line), f.value(Control::Speaker), f.value(Control::DacOn)), ([0; 2], [1; 2], [1; 2]));
+        assert!(s.clocked && !f.audible());
+        // A later power-off from outside under the running game (a UCM device disable, an amixer edit) would stop the
+        // clock its audio queue waits on: at 0 % the route is clocked again, inaudibly (Line Out muted, DAC at 0).
+        f.set(Control::Speaker, 0);
+        f.set(Control::DacOn, 0);
+        apply(&mut s, &mut f, volume(0), 0);
+        assert_eq!((f.value(Control::Speaker), f.value(Control::DacOn), f.value(Control::Dac)), ([1; 2], [1; 2], [0; 2]));
+        assert!(!f.audible());
+        // Once clocked, nothing is written per poll.
         f.writes.clear();
         apply(&mut s, &mut f, volume(0), 0);
-        assert!(f.writes.is_empty(), "no watchdog fighting an external codec edit");
+        assert!(f.writes.is_empty(), "no writes while the clock stands: {:?}", f.writes);
+    }
+
+    #[test]
+    fn zero_volume_clock_turns_the_speaker_off_first_with_headphones_even_when_the_dac_write_fails() {
+        let (mut s, mut f) = (Session { game: true, ..Session::default() }, Fake::playing());
+        f.set(Control::Line, 0);
+        f.mixer.jack = true;
+        f.fail = Some(Control::Dac);
+        apply(&mut s, &mut f, Wish { sink: HEADPHONES.into(), percent: 0, muted: false }, 0);
+        assert_eq!(f.value(Control::Speaker), [0; 2], "the speaker is off before any gain write can fail");
     }
 
     #[test]
     fn zero_volume_keeps_headphones_silent_and_a_sleep_mute_powers_down() {
-        let (mut s, mut f) = (Session::default(), Fake::playing());
+        let (mut s, mut f) = (Session { game: true, ..Session::default() }, Fake::playing());
         f.set(Control::Line, 0);
         f.mixer.jack = true;
         let mut wish = volume(0);

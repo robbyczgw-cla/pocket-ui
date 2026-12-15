@@ -1,0 +1,5 @@
+• Begleiter auf dem zweiten Bildschirm: Anleitung, Karte, Hülle, Guide und Trophäen beim Spielen
+• Die komplette eingebaute Cheat-Datenbank für klassische Systeme
+• Beim Kaltstart das eigene Cover des Spiels, N64 in Gopher64, Joey64 oder M64Plus FZ
+• Vier neue Themen, 12-Stunden-Uhr und eigene Regal-Figuren
+• Viel zuverlässigerer RomM 5.5.2 Abgleich von Spielständen und Continue

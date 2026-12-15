@@ -1042,7 +1042,8 @@ mod tests {
                     assert!(worst <= 3, "{enter:?} at {at} ms: {worst} steps apart where nothing moves");
                 }
                 if !tr.active(now) {
-                    assert_eq!(pair.0, pair.1, "over: the page itself, Departure Mono bit for bit");
+                    // Departure Mono's half step (`text::on_screen_grid`) is averaged per screen pixel: rounding apart.
+                    assert!(worst <= 2, "over: the page itself, Departure Mono within the rounding: {worst} steps apart");
                 }
             }
         }

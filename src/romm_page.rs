@@ -7,7 +7,8 @@
 //! Client API Token's pairing). Paired: the address, **Refresh the games**, **Show games** and **Box art for** (all, or
 //! downloaded games only, `romm_shelf`), **Delete art** of games not on the card (while Box art is for downloaded games
 //! and there is some; asks once more with the size), **Sync saves** (`romm_saves`: on, off, or "Pair again" for a
-//! pairing that may only read), **Download BIOS files** (`romm_bios`: the BIOS files RomM has that this Pocket lacks, or
+//! pairing that may only read), **Sync Continue states** (`romm_states`: on or off on its own, the in-game saves sync
+//! either way), **Download BIOS files** (`romm_bios`: the BIOS files RomM has that this Pocket lacks, or
 //! "Pair again" for a pairing RomM refused them) and **Unpair** (asks once more; downloaded games stay on the card).
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,14 +33,17 @@ pub enum Row {
     FreeArt,
     /// RomM save sync: A switches it (a pairing that may only read pairs again by QR code).
     SyncSaves,
+    /// RomM Continue sync (`romm_states`): A switches it, apart from the in-game saves.
+    SyncStates,
     /// Downloads RomM's BIOS files this Pocket doesn't have (a pairing RomM refused them pairs again by QR code).
     Bios,
     Unpair,
 }
 
 const UNPAIRED: [Row; 3] = [Row::Server, Row::PairQr, Row::PairCode];
-const PAIRED: [Row; 7] = [Row::Server, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::SyncSaves, Row::Bios, Row::Unpair];
-const PAIRED_FREE: [Row; 8] = [Row::Server, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::FreeArt, Row::SyncSaves, Row::Bios, Row::Unpair];
+const PAIRED: [Row; 8] = [Row::Server, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::SyncSaves, Row::SyncStates, Row::Bios, Row::Unpair];
+const PAIRED_FREE: [Row; 9] =
+    [Row::Server, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::FreeArt, Row::SyncSaves, Row::SyncStates, Row::Bios, Row::Unpair];
 
 /// What the RomM games take on the card, counted on a thread when the page opens (`romm_shelf`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,6 +117,8 @@ pub enum Action {
     Refresh,
     /// The Sync saves switch, set to this.
     SetSaves(bool),
+    /// The Sync Continue states switch, set to this (settings.json, `settings::romm_states`).
+    SetStates(bool),
     /// Show games or Box art for changed: keep these.
     SetShelf(crate::romm_shelf::Prefs),
     /// Delete art confirmed.
@@ -173,6 +179,8 @@ pub struct RommPage {
     /// Ends the pairing's questions when set; a new one for each pairing.
     pub cancel: Arc<AtomicBool>,
     pub saves: Saves,
+    /// Sync Continue states (`settings::romm_states`): On unless switched off.
+    pub states_on: bool,
     /// Paired a moment ago on this page: the status names save sync once.
     pub just_paired: bool,
     /// Show games and Box art for (`romm_shelf`).
@@ -201,6 +209,7 @@ impl RommPage {
             confirm_unpair: false,
             cancel: Arc::new(AtomicBool::new(false)),
             saves: Saves { on: true, ..Saves::default() },
+            states_on: true,
             just_paired: false,
             shelf: crate::romm_shelf::Prefs::default(),
             sizes: None,
@@ -248,6 +257,7 @@ impl RommPage {
             Row::FreeArt if self.confirm_free => "Press A again to delete",
             Row::FreeArt => "Delete art of other games",
             Row::SyncSaves => "Sync saves",
+            Row::SyncStates => "Sync Continue states",
             Row::Bios => "Download BIOS files",
             Row::Unpair if self.confirm_unpair => "Press A again to unpair",
             Row::Unpair => "Unpair",
@@ -269,6 +279,7 @@ impl RommPage {
             Row::FreeArt => self.sizes.map(|z| crate::storage::size_localized(z.art_bytes)).unwrap_or_default(),
             Row::SyncSaves if !self.may_sync_saves() => "Pair again".into(),
             Row::SyncSaves => if self.saves.on { "On" } else { "Off" }.into(),
+            Row::SyncStates => if self.states_on { "On" } else { "Off" }.into(),
             Row::Bios if self.bios.refused => "Pair again".into(),
             Row::Bios => self.bios.working.map(|(done, all)| format!("{done} / {all}")).unwrap_or_default(),
             _ => String::new(),
@@ -290,6 +301,10 @@ impl RommPage {
             Row::SyncSaves if !self.may_sync_saves() => "Pair again by QR code to sync saves (RomM 5.0 and newer).",
             Row::SyncSaves if !self.saves.on => "Off: your saves stay on this Pocket.",
             Row::SyncSaves => "Saves of RomM games sync with every Pocket paired with it.",
+            // Continue states go with the in-game save they were played with: nothing of them syncs without Sync saves.
+            Row::SyncStates if !self.may_sync_saves() || !self.saves.on => "Works only while Sync saves is on.",
+            Row::SyncStates if !self.states_on => "Off: only in-game saves sync.",
+            Row::SyncStates => "In-game saves still sync when this is off.",
             Row::Bios if self.bios.refused => "Pair again by QR code to download BIOS files (RomM 5.0 and newer).",
             Row::Bios => "Gets missing BIOS files from RomM. Files already here are never replaced.",
             Row::Unpair => "Unlinks this server. Games already downloaded stay on your SD card.",
@@ -386,6 +401,10 @@ impl RommPage {
                     Action::SetSaves(self.saves.on)
                 }
             },
+            Row::SyncStates => {
+                self.states_on = !self.states_on;
+                Action::SetStates(self.states_on)
+            }
             Row::Bios => match self.server.clone().filter(|_| self.bios.refused) {
                 // RomM refused this pairing its BIOS files: pair again by QR code, which asks for them.
                 Some(server) => self.start_pairing(server),
@@ -647,6 +666,53 @@ pub fn start_note_in(lang: crate::i18n::Lang, o: &crate::romm_saves::Outcome, ga
     saves_line(o, game, When::Start, false, waits, history).map(|l| crate::i18n::tr_in(lang, &l))
 }
 
+/// Start note combining the battery save sync outcome and Continue pull outcome so failed or timed-out Continue pulls
+/// are surfaced honestly instead of disappearing silently.
+pub fn start_note_with_continue_in(
+    lang: crate::i18n::Lang,
+    o: &crate::romm_saves::Outcome,
+    cont_down: Option<&crate::romm_states::Down>,
+    game: &str,
+    waits: bool,
+    history: bool,
+) -> Option<String> {
+    use crate::romm_states::Down;
+    if matches!(cont_down, Some(Down::Came)) {
+        return Some(continue_note_in(lang, game));
+    }
+    let save_note = start_note_in(lang, o, game, waits, history);
+    let cont_failed = match cont_down {
+        Some(Down::Waiting(f)) => Some(f.clone()),
+        Some(Down::Failed(_) | Down::Late) => None,
+        _ => return save_note,
+    };
+    match save_note {
+        // The save's own note already says why (the same reason for both): said once.
+        Some(note) if cont_failed.is_some() && same_failure(o, cont_failed.as_ref()) => Some(note),
+        // Both said: a save's news never hides that its Continue didn't come.
+        Some(note) => Some(format!("{note} · {}", crate::i18n::tr_in(lang, CONTINUE_DIDNT_SYNC))),
+        None => {
+            let line = match cont_down {
+                Some(Down::Waiting(Failure::SignedOut)) => Failure::SignedOut.words(),
+                Some(Down::Waiting(Failure::NoAccess)) => "Can't sync saves · Pair again in Settings › Games › RomM".into(),
+                Some(Down::Waiting(_)) => "Couldn't get RomM's Continue · playing this Pocket's save".into(),
+                Some(Down::Failed(_)) => "Couldn't load RomM's Continue · playing this Pocket's save".into(),
+                _ => "RomM took too long · playing this Pocket's save".into(),
+            };
+            Some(crate::i18n::tr_in(lang, &line))
+        }
+    }
+}
+
+/// The short word added to a save's line when its Continue didn't sync with it.
+const CONTINUE_DIDNT_SYNC: &str = "Continue couldn't sync";
+
+/// Whether the save sync's outcome `o` failed for the very reason `f` the Continue sync did (its line says it already).
+fn same_failure(o: &crate::romm_saves::Outcome, f: Option<&Failure>) -> bool {
+    use crate::romm_saves::Outcome as O;
+    matches!((o, f), (O::Waiting(a) | O::NotFetched(a), Some(b)) if a == b)
+}
+
 /// The one line a game's save sync says, or None when there is nothing to tell. `first`: the first save that ever synced
 /// on this Pocket (said once, so the player knows saves sync now). `waits`: the save here changed and couldn't go up.
 /// `history`: where this Pocket keeps a save RomM's newer one replaced (the game card's Older saves, or a backup folder).
@@ -703,6 +769,38 @@ pub fn continue_line(o: &crate::romm_saves::Outcome, sent: bool, first: bool, ga
     }
 }
 
+/// The shelf's line after a game: what the save sync did ([`saves_line`]) and what became of the Continue that went up
+/// after it (`cont_up`). A save's news never hides that the Continue waits to go up (RomM unreachable, a pairing without
+/// access): both are said, the Continue's after the save's. A Continue that stays here for good (changed since, too big)
+/// is said by the game card's manual sync, not after every game.
+pub fn after_game_line(
+    o: &crate::romm_saves::Outcome,
+    cont_up: &crate::romm_states::Up,
+    first: bool,
+    waits: bool,
+    history: bool,
+    game: &str,
+) -> Option<String> {
+    use crate::romm_states::Up;
+    if let Some(line) = continue_line(o, *cont_up == Up::Sent, first, game) {
+        return Some(line);
+    }
+    let save = saves_line(o, game, When::AfterGame, first, waits, history);
+    let Up::Waiting(f) = cont_up else { return save };
+    match save {
+        Some(line) if same_failure(o, Some(f)) => Some(line),
+        Some(line) => Some(format!("{line} · {CONTINUE_DIDNT_SYNC}")),
+        None => Some(match f {
+            Failure::SignedOut => Failure::SignedOut.words(),
+            Failure::NoAccess => "Can't sync saves · Pair again in Settings › Games › RomM".into(),
+            _ => {
+                let game = crate::i18n::keep_name(game);
+                format!("Couldn't reach RomM · Continue of {game} goes up next time")
+            }
+        }),
+    }
+}
+
 /// Calm one-line result of a manual single-game save sync from a game's card: `(message, is_error)`.
 pub fn manual_sync_line(
     o: &crate::romm_saves::Outcome,
@@ -710,28 +808,122 @@ pub fn manual_sync_line(
     cont_down: Option<&crate::romm_states::Down>,
     history: bool,
 ) -> (String, bool) {
-    use crate::romm_saves::Outcome as O;
-    use crate::romm_states::{Down, Up};
+    let report = cont_down.map(|d| crate::romm_states::DownReport { down: d.clone(), foreign_states: 0 });
+    manual_sync_line_for(o, crate::romm_saves::UnsyncedSaves::None, cont_up, report.as_ref(), history)
+}
+
+/// Full one-line result of a manual single-game save sync, surfacing Continue failures/skips and unsynced saves on
+/// RomM honestly instead of claiming "Up to date".
+pub fn manual_sync_line_for(
+    o: &crate::romm_saves::Outcome,
+    unsynced: crate::romm_saves::UnsyncedSaves,
+    cont_up: &crate::romm_states::Up,
+    cont_down: Option<&crate::romm_states::DownReport>,
+    history: bool,
+) -> (String, bool) {
+    use crate::romm_saves::{Outcome as O, UnsyncedSaves};
+    use crate::romm_states::{Down, Skip, Up};
+
     let sent_cont = *cont_up == Up::Sent;
-    let came_cont = matches!(cont_down, Some(Down::Came));
+    let down = cont_down.map(|r| &r.down);
+    let foreign_states = cont_down.map_or(0, |r| r.foreign_states);
+    let came_cont = matches!(down, Some(Down::Came));
+
+    let cont_err: Option<(String, bool)> = match (down, cont_up) {
+        (Some(Down::Waiting(Failure::NoAccess)), _) | (_, Up::Waiting(Failure::NoAccess)) => {
+            Some(("Can't sync saves · Pair again in Settings › Games › RomM".into(), true))
+        }
+        (Some(Down::Waiting(f)), _) | (_, Up::Waiting(f)) => Some((f.words(), true)),
+        (Some(Down::Failed(_)), _) => Some(("Couldn't sync Continue. Your save here stays as it is.".into(), true)),
+        (_, Up::Dropped(_)) => Some(("Couldn't send Continue to RomM.".into(), true)),
+        (Some(Down::Late), _) => Some(("Can't sync while a game is running.".into(), true)),
+        _ => None,
+    };
+
+    let cont_skip_note: Option<&'static str> = match down {
+        Some(Down::Skipped(Skip::NoneForCore { others })) if !others.is_empty() => Some("RomM has a state for another core."),
+        Some(Down::Skipped(Skip::NoneForCore { .. })) if foreign_states > 0 => Some("RomM has states Continue can't load."),
+        Some(Down::Skipped(Skip::OtherSave)) => Some("RomM's Continue is for another save."),
+        Some(Down::Skipped(Skip::OtherMaker)) => Some("Continue here is from another core."),
+        Some(Down::Skipped(Skip::InUse)) => Some("Continue here is still in use."),
+        Some(Down::Skipped(Skip::TooBig)) => Some("RomM's Continue is too big to sync."),
+        _ if *cont_up == Up::Held => Some("Continue waits for its save to sync."),
+        _ => None,
+    };
+
     match o {
-        O::Same if sent_cont => ("Synced: Continue sent to RomM".into(), false),
-        O::Same if came_cont => ("Synced: Continue from RomM".into(), false),
-        O::Same => ("Up to date".into(), false),
-        O::Sent if sent_cont => ("Synced: save and Continue sent".into(), false),
-        O::Sent => ("Synced: save sent to RomM".into(), false),
-        O::Fetched { .. } if came_cont => ("Synced: save and Continue from RomM".into(), false),
-        O::Fetched { .. } => ("Synced: save from RomM".into(), false),
-        O::KeptOurs if history => ("Synced: kept yours, RomM's is in Older saves".into(), false),
-        O::KeptOurs => ("Synced: kept yours, RomM's is in the backup folder".into(), false),
-        O::KeptTheirs { .. } if history => ("Synced: took RomM's save, yours is in Older saves".into(), false),
-        O::KeptTheirs { .. } => ("Synced: took RomM's save, yours is in the backup folder".into(), false),
-        O::KeptAside if history => ("Your Continue is newer. RomM's save is in Older saves.".into(), false),
-        O::KeptAside => ("Your Continue is newer. RomM's save is in the backup folder.".into(), false),
         O::Waiting(Failure::NoAccess) => ("Can't sync saves · Pair again in Settings › Games › RomM".into(), true),
         O::Waiting(f) | O::NotFetched(f) => (f.words(), true),
         O::Failed(_) => ("Couldn't sync saves. Your save here stays as it is.".into(), true),
         O::Late => ("Can't sync while a game is running.".into(), true),
+        O::KeptAside => {
+            let kept = if history {
+                "Your Continue is newer. RomM's save is in Older saves."
+            } else {
+                "Your Continue is newer. RomM's save is in the backup folder."
+            };
+            match cont_err {
+                Some(_) => (format!("{kept} {CONTINUE_DIDNT_SYNC}."), true),
+                None => (kept.into(), false),
+            }
+        }
+        O::Same => {
+            if let Some(err) = cont_err {
+                err
+            } else if unsynced == UnsyncedSaves::OtherEmulatorOnRomm {
+                ("RomM has a newer save from another emulator.".into(), false)
+            } else if unsynced == UnsyncedSaves::OutsideDefault {
+                ("RomM has saves outside the default slot.".into(), false)
+            } else if sent_cont {
+                ("Synced: Continue sent to RomM".into(), false)
+            } else if came_cont {
+                ("Synced: Continue from RomM".into(), false)
+            } else if let Some(note) = cont_skip_note {
+                (note.into(), false)
+            } else {
+                ("Up to date".into(), false)
+            }
+        }
+        O::Sent => {
+            if cont_err.is_some() {
+                ("Save sent to RomM, but Continue couldn't sync.".into(), true)
+            } else if sent_cont {
+                ("Synced: save and Continue sent".into(), false)
+            } else {
+                ("Synced: save sent to RomM".into(), false)
+            }
+        }
+        O::Fetched { .. } => {
+            if cont_err.is_some() {
+                ("Save from RomM, but Continue couldn't sync.".into(), true)
+            } else if came_cont {
+                ("Synced: save and Continue from RomM".into(), false)
+            } else if matches!(down, Some(Down::Skipped(Skip::NoneForCore { others })) if !others.is_empty()) {
+                ("Save from RomM. State on RomM is for another core.".into(), false)
+            } else if cont_skip_note.is_some() {
+                ("Save from RomM, but Continue was skipped.".into(), false)
+            } else {
+                ("Synced: save from RomM".into(), false)
+            }
+        }
+        O::KeptOurs => {
+            if cont_err.is_some() {
+                ("Kept your save, but Continue couldn't sync.".into(), true)
+            } else if history {
+                ("Synced: kept yours, RomM's is in Older saves".into(), false)
+            } else {
+                ("Synced: kept yours, RomM's is in the backup folder".into(), false)
+            }
+        }
+        O::KeptTheirs { .. } => {
+            if cont_err.is_some() {
+                ("Took RomM's save, but Continue couldn't sync.".into(), true)
+            } else if history {
+                ("Synced: took RomM's save, yours is in Older saves".into(), false)
+            } else {
+                ("Synced: took RomM's save, yours is in the backup folder".into(), false)
+            }
+        }
     }
 }
 
@@ -804,7 +996,7 @@ mod tests {
         assert!(matches!(&p.view, View::Pairing { code: Some(c) } if c.user_code == "M9JXERPY"));
         p.event(Event::Paired(Ok(account())));
         assert!(matches!(p.view, View::List));
-        assert_eq!(p.rows(), &[Row::Server, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::SyncSaves, Row::Bios, Row::Unpair]);
+        assert_eq!(p.rows(), &[Row::Server, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::SyncSaves, Row::SyncStates, Row::Bios, Row::Unpair]);
         assert_eq!(p.busy, Some("Reading the list of games"));
         assert_eq!(p.value(Row::SyncSaves), "On", "saves sync by default after a pairing that allows it");
         assert_eq!(saves_lines(&p, 0), ["Saves sync with RomM after you play. Switch it off above anytime."], "and the page says so once");
@@ -884,7 +1076,7 @@ mod tests {
         assert_eq!(age_line(1000, 1000 + 3 * 3600), "Read 3 h ago");
         assert_eq!(age_line(1000, 1000 + 3 * 86_400), "Read 3 days ago");
         let p = RommPage::new(None, None, None);
-        for r in [Row::Server, Row::PairQr, Row::PairCode, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::FreeArt, Row::SyncSaves, Row::Bios, Row::Unpair] {
+        for r in [Row::Server, Row::PairQr, Row::PairCode, Row::Refresh, Row::ShowGames, Row::ArtFor, Row::FreeArt, Row::SyncSaves, Row::SyncStates, Row::Bios, Row::Unpair] {
             assert!(!p.describe(r).is_empty() && !p.label(r).is_empty());
         }
         assert_eq!(synced_line(1000, 1030), "Saves synced just now");
@@ -942,6 +1134,28 @@ mod tests {
         assert_eq!(continue_line(&O::KeptOurs, true, false, "Golden Sun"), None, "where the other save is matters more");
         assert_eq!(continue_note_in(crate::i18n::Lang::De, "Save Sync Test"), "Fortsetzen von RomM · Save Sync Test", "the start's note in the interface's language");
         assert_eq!(crate::i18n::tr_in(crate::i18n::Lang::De, &continue_line(&O::Sent, true, false, "Save Sync Test").unwrap()), "Spielspeicher und Fortsetzen an RomM gesendet · Save Sync Test");
+    }
+
+    /// Sync Continue states: its own row right under Sync saves, On unless switched off, A switches it alone (Sync saves
+    /// stays as it is), and its line says the in-game saves sync either way.
+    #[test]
+    fn sync_continue_states_is_its_own_switch_under_sync_saves() {
+        let mut p = RommPage::new(Some(account()), None, None);
+        for rows in [&PAIRED[..], &PAIRED_FREE[..]] {
+            let saves = rows.iter().position(|r| *r == Row::SyncSaves).unwrap();
+            assert_eq!(rows[saves + 1], Row::SyncStates, "right under Sync saves");
+        }
+        p.sel = at(&p, Row::SyncStates);
+        assert_eq!((p.label(Row::SyncStates), p.value(Row::SyncStates).as_str()), ("Sync Continue states", "On"));
+        assert!(p.describe(Row::SyncStates).contains("In-game saves still sync when this is off."));
+        assert_eq!(p.press(A, A, B), Action::SetStates(false));
+        assert_eq!(p.value(Row::SyncStates), "Off");
+        assert_eq!(p.value(Row::SyncSaves), "On", "Sync saves stays on");
+        assert_eq!(p.footer(), "Off: only in-game saves sync.");
+        assert_eq!(p.press(A, A, B), Action::SetStates(true));
+        p.saves.on = false;
+        assert_eq!(p.describe(Row::SyncStates), "Works only while Sync saves is on.");
+        assert_eq!(p.value(Row::SyncStates), "On", "its own choice is kept for when saves sync again");
     }
 
     #[test]
@@ -1079,5 +1293,173 @@ mod tests {
         p.event(Event::Bios(Err(Failure::Unreachable)));
         assert_eq!(p.bios.lines, [Failure::Unreachable.words()]);
         assert_eq!(p.value(Row::Bios), "");
+    }
+
+    #[test]
+    fn manual_sync_and_start_notes_surface_continue_errors_skips_and_unsynced_saves() {
+        use crate::romm_saves::{Outcome as O, UnsyncedSaves};
+        use crate::romm_states::{Down, DownReport, Skip, Up};
+
+        let rep = |down: Down, foreign_states: usize| DownReport { down, foreign_states };
+
+        // Clean no-op still says "Up to date".
+        assert_eq!(
+            manual_sync_line_for(&O::Same, UnsyncedSaves::None, &Up::Nothing, Some(&rep(Down::Same, 0)), true),
+            ("Up to date".into(), false),
+        );
+
+        // Every Continue failure is reported as an error, both when battery save is Same AND when battery save synced!
+        for down_err in [
+            Down::Waiting(Failure::Unreachable),
+            Down::Waiting(Failure::NoAccess),
+            Down::Waiting(Failure::SignedOut),
+            Down::Failed("io error".into()),
+            Down::Late,
+        ] {
+            let (msg_same, err_same) = manual_sync_line_for(&O::Same, UnsyncedSaves::None, &Up::Nothing, Some(&rep(down_err.clone(), 0)), true);
+            assert!(err_same && msg_same != "Up to date", "Same + {down_err:?} must report error, got {msg_same:?}");
+            for save_ok in [O::Sent, O::Fetched { from: None }, O::KeptOurs, O::KeptTheirs { from: None }] {
+                let (msg, err) = manual_sync_line_for(&save_ok, UnsyncedSaves::None, &Up::Nothing, Some(&rep(down_err.clone(), 0)), true);
+                assert!(err && msg.contains("Continue"), "{save_ok:?} + {down_err:?} must flag Continue failure, got {msg:?}");
+            }
+        }
+        for up_err in [Up::Waiting(Failure::Unreachable), Up::Waiting(Failure::NoAccess), Up::Dropped("disk".into())] {
+            let (msg, err) = manual_sync_line_for(&O::Same, UnsyncedSaves::None, &up_err, None, true);
+            assert!(err && msg != "Up to date", "Same + {up_err:?} must report error, got {msg:?}");
+        }
+
+        // Every actionable Continue skip or unsynced remote save never claims "Up to date".
+        for (skip, foreign, want) in [
+            (Skip::NoneForCore { others: vec!["mgba".into()] }, 0, "RomM has a state for another core."),
+            (Skip::NoneForCore { others: Vec::new() }, 2, "RomM has states Continue can't load."),
+            (Skip::OtherSave, 0, "RomM's Continue is for another save."),
+            (Skip::OtherMaker, 0, "Continue here is from another core."),
+            (Skip::InUse, 0, "Continue here is still in use."),
+            (Skip::TooBig, 0, "RomM's Continue is too big to sync."),
+        ] {
+            let (msg, err) = manual_sync_line_for(&O::Same, UnsyncedSaves::None, &Up::Nothing, Some(&rep(Down::Skipped(skip), foreign)), true);
+            assert_eq!((msg.as_str(), err), (want, false));
+        }
+        assert_eq!(
+            manual_sync_line_for(&O::Same, UnsyncedSaves::None, &Up::Held, None, true),
+            ("Continue waits for its save to sync.".into(), false),
+        );
+        assert_eq!(
+            manual_sync_line_for(&O::Same, UnsyncedSaves::OtherEmulatorOnRomm, &Up::Nothing, None, true),
+            ("RomM has a newer save from another emulator.".into(), false),
+        );
+        assert_eq!(
+            manual_sync_line_for(&O::Same, UnsyncedSaves::OutsideDefault, &Up::Nothing, None, true),
+            ("RomM has saves outside the default slot.".into(), false),
+        );
+        assert_eq!(
+            manual_sync_line_for(&O::Fetched { from: None }, UnsyncedSaves::None, &Up::Nothing, Some(&rep(Down::Skipped(Skip::NoneForCore { others: vec!["mgba".into()] }), 0)), true),
+            ("Save from RomM. State on RomM is for another core.".into(), false),
+        );
+        assert_eq!(
+            manual_sync_line_for(&O::Fetched { from: None }, UnsyncedSaves::None, &Up::Nothing, Some(&rep(Down::Skipped(Skip::OtherSave), 0)), true),
+            ("Save from RomM, but Continue was skipped.".into(), false),
+        );
+
+        // Start notes surface Continue errors/timeouts instead of returning None silently.
+        let en = crate::i18n::Lang::En;
+        assert_eq!(
+            start_note_with_continue_in(en, &O::Same, Some(&Down::Came), "Golden Sun", false, true).as_deref(),
+            Some("Continue from RomM · Golden Sun"),
+        );
+        assert_eq!(
+            start_note_with_continue_in(en, &O::Same, Some(&Down::Waiting(Failure::Unreachable)), "Golden Sun", false, true).as_deref(),
+            Some("Couldn't get RomM's Continue · playing this Pocket's save"),
+        );
+        assert_eq!(
+            start_note_with_continue_in(en, &O::Same, Some(&Down::Failed("io".into())), "Golden Sun", false, true).as_deref(),
+            Some("Couldn't load RomM's Continue · playing this Pocket's save"),
+        );
+        assert_eq!(
+            start_note_with_continue_in(en, &O::Same, Some(&Down::Late), "Golden Sun", false, true).as_deref(),
+            Some("RomM took too long · playing this Pocket's save"),
+        );
+        assert_eq!(
+            start_note_with_continue_in(en, &O::Same, Some(&Down::Waiting(Failure::NoAccess)), "Golden Sun", false, true).as_deref(),
+            Some("Can't sync saves · Pair again in Settings › Games › RomM"),
+        );
+        assert_eq!(start_note_with_continue_in(en, &O::Same, Some(&Down::Same), "Golden Sun", false, true), None);
+
+        // After-game shelf line surfaces Continue upload failures when battery save was unchanged.
+        assert_eq!(
+            after_game_line(&O::Same, &Up::Waiting(Failure::Unreachable), false, false, true, "Golden Sun").as_deref(),
+            Some("Couldn't reach RomM · Continue of Golden Sun goes up next time"),
+        );
+        assert_eq!(
+            after_game_line(&O::Same, &Up::Waiting(Failure::NoAccess), false, false, true, "Golden Sun").as_deref(),
+            Some("Can't sync saves · Pair again in Settings › Games › RomM"),
+        );
+        assert_eq!(
+            after_game_line(&O::Same, &Up::Waiting(Failure::SignedOut), false, false, true, "Golden Sun").as_deref(),
+            Some(Failure::SignedOut.words().as_str()),
+        );
+        assert_eq!(after_game_line(&O::Same, &Up::Nothing, false, false, true, "Golden Sun"), None);
+    }
+
+    /// A save's news never hides that its Continue didn't sync: before the start (the Continue that should have come)
+    /// and after the game (the Continue that should have gone up), both are said; the same reason is said once.
+    /// Manual sync never hides a Continue error behind "your Continue is newer" either.
+    #[test]
+    fn save_news_never_hides_a_continue_failure() {
+        use crate::romm_saves::Outcome as O;
+        use crate::romm_states::{Down, Up};
+        let en = crate::i18n::Lang::En;
+
+        for (o, save_line) in [
+            (O::Fetched { from: None }, "Save from RomM · Golden Sun"),
+            (O::KeptTheirs { from: None }, "Golden Sun: took RomM's save, yours is in Older saves"),
+            (O::KeptOurs, "Golden Sun: kept yours, RomM's is in Older saves"),
+            (O::KeptAside, "Golden Sun: your Continue is newer, RomM's save is in Older saves"),
+        ] {
+            for down in [Down::Waiting(Failure::Unreachable), Down::Failed("io".into()), Down::Late] {
+                assert_eq!(
+                    start_note_with_continue_in(en, &o, Some(&down), "Golden Sun", false, true).as_deref(),
+                    Some(format!("{save_line} · Continue couldn't sync").as_str()),
+                    "{o:?} + {down:?}",
+                );
+            }
+            assert_eq!(start_note_with_continue_in(en, &o, Some(&Down::Same), "Golden Sun", false, true).as_deref(), Some(save_line));
+        }
+        // The save's own line already says the reason: said once.
+        assert_eq!(
+            start_note_with_continue_in(en, &O::Waiting(Failure::Unreachable), Some(&Down::Waiting(Failure::Unreachable)), "Golden Sun", false, true)
+                .as_deref(),
+            Some("Couldn't reach RomM · playing this Pocket's save"),
+        );
+
+        // After the game.
+        assert_eq!(
+            after_game_line(&O::Sent, &Up::Waiting(Failure::Unreachable), false, false, true, "Golden Sun").as_deref(),
+            Some("Save sent to RomM · Golden Sun · Continue couldn't sync"),
+        );
+        assert_eq!(
+            after_game_line(&O::Fetched { from: None }, &Up::Waiting(Failure::NoAccess), false, false, true, "Golden Sun").as_deref(),
+            Some("Save from RomM · Golden Sun · Continue couldn't sync"),
+        );
+        assert_eq!(
+            after_game_line(&O::Sent, &Up::Sent, false, false, true, "Golden Sun").as_deref(),
+            Some("Save and Continue sent to RomM · Golden Sun"),
+        );
+        assert_eq!(after_game_line(&O::Sent, &Up::Nothing, false, false, true, "Golden Sun").as_deref(), Some("Save sent to RomM · Golden Sun"));
+        assert_eq!(
+            after_game_line(&O::Waiting(Failure::Unreachable), &Up::Waiting(Failure::Unreachable), false, true, true, "Golden Sun").as_deref(),
+            Some("Couldn't reach RomM · Golden Sun goes up with the next sync"),
+        );
+
+        // Both parts reach the player in their language.
+        let de = crate::i18n::tr_in(crate::i18n::Lang::De, "Save sent to RomM · Golden Sun · Continue couldn't sync");
+        assert!(!de.contains("Continue couldn't sync") && !de.contains("Save sent"), "{de}");
+        assert!(de.contains("Golden Sun"), "{de}");
+
+        // Manual sync: a newer Continue here plus a Continue error is an error.
+        let (msg, err) = manual_sync_line_for(&O::KeptAside, crate::romm_saves::UnsyncedSaves::None, &Up::Waiting(Failure::Unreachable), None, true);
+        assert!(err && msg.contains("Continue couldn't sync"), "{msg}");
+        let (msg, err) = manual_sync_line_for(&O::KeptAside, crate::romm_saves::UnsyncedSaves::None, &Up::Nothing, None, true);
+        assert_eq!((msg.as_str(), err), ("Your Continue is newer. RomM's save is in Older saves.", false));
     }
 }

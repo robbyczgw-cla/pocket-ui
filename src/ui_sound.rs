@@ -295,6 +295,8 @@ pub fn sound_for(input: Input, before: View, after: View, refused: bool) -> Opti
         Input::Press(_) => Some(Sound::Confirm),
         // SELECT let go on the shelf opened the search (`select_key`): as A on the Search row does.
         Input::Release(Button::Select) => Some(Sound::Confirm),
+        // X let go on a game opened its details (`box_key`): as the press did before.
+        Input::Release(Button::North) => Some(Sound::Confirm),
         Input::Release(_) | Input::VolumeStep => None,
     }
 }
@@ -332,6 +334,18 @@ pub fn allowed(ctx: &Ctx) -> bool {
 /// not when muted or at 0. Unknown (no pactl) counts as audible.
 pub fn audible(sink: Option<(u32, bool)>) -> bool {
     !matches!(sink, Some((volume, muted)) if muted || volume == 0)
+}
+
+/// `audible`, but an unknown answer (`pactl` timed out or failed) takes the H700 volume worker's read of the codec's
+/// own sink (`h700_volume::last_read_silent`) when it has one: at 0 % a stream opened on a guess keeps the codec's
+/// speaker route, and its amplifier, powered while it is open (hiss and a pop at zero volume). A silent read stands
+/// through a longer `pactl` outage, so menu sounds keep the codec closed. Without such a read (another sink, an old
+/// audible one, after a sleep or a volume change), unknown stays audible as before.
+pub fn audible_or_last_read(sink: Option<(u32, bool)>, last_read_silent: Option<bool>) -> bool {
+    match (sink, last_read_silent) {
+        (None, Some(silent)) => !silent,
+        _ => audible(sink),
+    }
 }
 
 /// Settings > Sounds: on or off, and how loud, separate from the system volume that games use.
@@ -376,6 +390,21 @@ impl Config {
     /// One step quieter (`delta` < 0) or louder, 1 to `MAX_VOLUME`.
     pub fn step(&mut self, delta: i32) {
         self.volume = (self.volume as i32 + delta.signum()).clamp(1, MAX_VOLUME as i32) as u8;
+    }
+
+    /// Left (`delta` < 0) or Right on the Menu sounds row: one step quieter or louder, with Off below the lowest step.
+    /// Left at 10 % switches the sounds off, Right from Off switches them on at 10 % and goes on from there; Left at Off
+    /// stays off.
+    pub fn slide(&mut self, delta: i32) {
+        match (self.on, delta.signum()) {
+            (true, -1) if self.volume <= 1 => self.on = false,
+            (false, 1) => {
+                self.on = true;
+                self.volume = 1;
+            }
+            (false, _) => {}
+            (true, d) => self.step(d),
+        }
     }
 
     /// "Off", or the volume as "30 %".
@@ -715,6 +744,8 @@ enum Msg {
     /// pocket-ui is in front with the screen on and sounds on (`keep_warm`): the output opens now and stays open.
     Warm(bool),
     /// Nothing came in while a mute answer was due for sounds that wait for it (`held`): look at the answer.
+    Poll,
+    /// The system volume or mute state changed: drop any cached mute answer and check fresh right away.
     Recheck,
     /// The handheld is entering sleep/suspend: cut and close the audio stream immediately and reply once closed.
     CloseForSleep(SyncSender<()>),
@@ -986,9 +1017,30 @@ fn watch_quantum(tell: SyncSender<Q>) {
 
 /// The mute check on a thread of its own: its answer comes back on the returned channel.
 fn check_audible() -> Receiver<bool> {
+    check_audible_from(|| {
+        let sink = crate::platform::sink_volume();
+        // Read the H700 worker's fallback only after `sink_volume()` failed, so a slow `pactl` timeout or sink switch
+        // never reuses a value that went stale or switched to Bluetooth/USB/HDMI while `pactl` was running.
+        #[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
+        let last_read = if sink.is_none() { crate::h700_volume::last_read_silent() } else { None };
+        #[cfg(not(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld"))))]
+        let last_read = None;
+        (sink, last_read)
+    })
+}
+
+/// Forgets the H700 worker's last read of the sink (`h700_volume::forget_read`), where there is one.
+fn forget_fallback() {
+    #[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
+    crate::h700_volume::forget_read();
+}
+
+/// `check_audible` over any reader of the sink and of the H700 worker's last read (`audible_or_last_read`).
+fn check_audible_from(read: impl FnOnce() -> (Option<(u32, bool)>, Option<bool>) + Send + 'static) -> Receiver<bool> {
     let (tx, rx) = sync_channel(1);
     let _ = std::thread::Builder::new().name("ui-sound-mute".into()).spawn(move || {
-        let _ = tx.send(audible(crate::platform::sink_volume()));
+        let (sink, last_read) = read();
+        let _ = tx.send(audible_or_last_read(sink, last_read));
     });
     rx
 }
@@ -1130,6 +1182,15 @@ fn close_for_sleep_on(tx: &SyncSender<Msg>, wait: Duration) -> bool {
     }
     let left = deadline.saturating_duration_since(Instant::now());
     ack_rx.recv_timeout(left).is_ok()
+}
+
+/// Drops any cached mute or zero-volume answer and starts a fresh check when the mixer is running.
+/// Called on system volume changes so turning volume to zero closes an open stream right away and
+/// immediate presses do not reuse an earlier audible answer.
+pub fn recheck_mute() {
+    if let Some(tx) = TX.get() {
+        let _ = tx.try_send(Msg::Recheck);
+    }
 }
 
 /// Cuts what is playing and closes the output now (a game or an app is starting and wants the device), and gives
@@ -1366,19 +1427,41 @@ fn mixer_with<O: MixerOutput>(
         }
         // Closed: sleep until there is something to play. Open: take what came in since the last chunk.
         let first = if out.is_none() && replay.is_empty() {
-            match closed_message(&rx, warm, checking.is_some(), !held.is_empty(), mute_fresh) {
-                Ok(m) => Some(m),
-                Err(_) => return,
+            if warm && closing.is_none() && heard_audible(mute) && !open_failed.is_some_and(|t| t.elapsed() < RETRY_OPEN) {
+                match rx.try_recv() {
+                    Ok(m) => Some(m),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => Some(Msg::Warm(true)),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                }
+            } else {
+                match closed_message(&rx, warm, checking.is_some(), !held.is_empty(), mute_fresh) {
+                    Ok(m) => Some(m),
+                    Err(_) => return,
+                }
             }
         } else {
             None
         };
+        let mut recheck = false;
         for msg in first.into_iter().chain(replay).chain(std::iter::from_fn(|| rx.try_recv().ok())) {
             let (sound, gain, in_game, asked, after) = match msg {
-                Msg::Recheck => continue,
+                Msg::Poll => continue,
+                Msg::Recheck => {
+                    mute = None;
+                    checking = None;
+                    recheck = true;
+                    continue;
+                }
                 Msg::CloseForSleep(ack) => {
                     warm = false;
                     closing = None;
+                    // Whatever was heard before the sleep is old after it (the volume or the output may have changed
+                    // meanwhile): the first sound or warm-up after the wake asks again before opening anything.
+                    mute = None;
+                    checking = None;
+                    // The H700 worker's read stands in for an unanswered check (`audible_or_last_read`): one from
+                    // before the sleep may be of another sink or level, so it is forgotten too.
+                    forget_fallback();
                     voices.clear();
                     waiting.clear();
                     held.clear();
@@ -1429,11 +1512,17 @@ fn mixer_with<O: MixerOutput>(
                 Msg::Warm(w) => {
                     warm = w;
                     take_answer(&mut checking, &mut mute);
-                    // A stale muted answer still waits for its fresh replacement before opening speculatively.
-                    let muted = mute.is_some_and(|(_, muted)| muted);
-                    if w && out.is_none() && closing.is_none() && !muted && !open_failed.is_some_and(|t| t.elapsed() < RETRY_OPEN) {
-                        // Opened ahead of the first sound, with the mute check beside it as for a sound.
-                        if checking.is_none() {
+                    // Opened ahead of a sound only for a sink last heard audible. Never for one not heard yet (the
+                    // first warm-up after the start) or last heard muted or at 0: an opened stream wakes the sink, and
+                    // a speaker amplifier with it, whose hiss and open/close pops are heard even at zero volume. The
+                    // closed warm stream asks at the top of the loop, and opens once the answer says audible
+                    // (`closed_message` brings this message back).
+                    if w && out.is_none() && closing.is_none() && !heard_audible(mute) {
+                        continue;
+                    }
+                    if w && out.is_none() && closing.is_none() && !open_failed.is_some_and(|t| t.elapsed() < RETRY_OPEN) {
+                        // Opened ahead of the first sound, with the mute check beside it if the last answer is stale.
+                        if checking.is_none() && !matches!(mute, Some((at, _)) if at.elapsed() < mute_fresh) {
                             checking = Some(check_audible());
                         }
                         let t = Instant::now();
@@ -1468,9 +1557,10 @@ fn mixer_with<O: MixerOutput>(
                 if muted_before || open_failed.is_some_and(|t| t.elapsed() < RETRY_OPEN) {
                     continue;
                 }
-                // Last known muted, the answer old: ask again and open only if it is audible now. Opening beside the
-                // check (below) is for a sink last heard audible, where the stream is wanted nearly every time.
-                if matches!(mute, Some((_, true))) {
+                // Last known muted, the answer old, or no answer yet: ask and open only if it is audible now. Opening
+                // beside the check (below) is for a sink last heard audible, where the stream is wanted nearly every
+                // time; a sink at 0 would only be woken by it (an H700's amplifier with it: ticks at zero volume).
+                if !heard_audible(mute) {
                     if checking.is_none() {
                         checking = Some(check_audible());
                     }
@@ -1538,13 +1628,22 @@ fn mixer_with<O: MixerOutput>(
                 }
             }
         }
-        // The mute check came back: muted, so the output closes again.
+        if recheck && checking.is_none() {
+            checking = Some(check_audible());
+        }
+        // The mute check came back: muted, so the output closes again and gives PipeWire's quantum back.
         take_answer(&mut checking, &mut mute);
-        if mute.is_some_and(|(_, m)| m) && out.is_some() {
-            note("close: muted");
-            voices.clear();
-            waiting.clear();
-            close(&mut out);
+        if mute.is_some_and(|(_, m)| m) {
+            if out.is_some() {
+                note("close: muted");
+                voices.clear();
+                waiting.clear();
+                close(&mut out);
+            }
+            if on_shelf && closing.is_none() {
+                ask(Q::Leave(true));
+                on_shelf = false;
+            }
         }
         VOICES.store(!voices.is_empty(), Ordering::Relaxed);
         // Sounds that waited for a quantum change: on when it is done, or after `CHANGE_WAIT` whatever happens.
@@ -1601,7 +1700,7 @@ fn mixer_with<O: MixerOutput>(
         if voices.is_empty() && last_sound.elapsed() > KEEP_OPEN && !warm {
             note("close: quiet");
             close(&mut out);
-            mute = None;
+            // The answer stays, stale: the next sound opens beside a fresh check, as for a sink last heard audible.
         }
     }
 }
@@ -1614,9 +1713,15 @@ fn closed_message(rx: &Receiver<Msg>, warm: bool, checking: bool, held: bool, re
     }
     match rx.recv_timeout(if held && checking { HELD_POLL } else if checking { MUTE_PENDING.min(retry) } else { retry }) {
         Ok(msg) => Ok(msg),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(if warm { Msg::Warm(true) } else { Msg::Recheck }),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(if warm { Msg::Warm(true) } else { Msg::Poll }),
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(std::sync::mpsc::RecvError),
     }
+}
+
+/// The sink was last heard audible (an old answer counts too: the opening checks again beside it). Not before any
+/// answer, and not when it was last heard muted or at 0.
+fn heard_audible(mute: Option<(Instant, bool)>) -> bool {
+    matches!(mute, Some((_, false)))
 }
 
 /// Takes the mute check's answer if it has come, into `mute`. True when it did.
@@ -1630,6 +1735,11 @@ fn take_answer(checking: &mut Option<Receiver<bool>>, mute: &mut Option<(Instant
         }
         Err(std::sync::mpsc::TryRecvError::Empty) => false,
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            // The check could not run: unknown counts as audible, as `audible` takes a missing pactl. Sounds waiting
+            // for this answer play instead of asking again forever.
+            if mute.is_none() {
+                *mute = Some((Instant::now(), false));
+            }
             *checking = None;
             false
         }
@@ -1976,9 +2086,10 @@ mod tests {
             }
             assert!(predicate());
         };
-        // Start already muted: the initial speculative stream closes once its mute answer arrives.
+        // Start already muted: warm-up asks first and opens nothing while the answer says muted.
         tx.send(Msg::Warm(true)).unwrap();
-        wait_for(&|| state.opens.load(Ordering::SeqCst) > 0 && state.active.load(Ordering::SeqCst) == 0);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(state.opens.load(Ordering::SeqCst), 0, "no stream for a sink not heard audible");
         state.audible.store(true, Ordering::SeqCst);
         wait_for(&|| state.active.load(Ordering::SeqCst) == 1);
         // Now mute an existing warm stream, with no further Warm or Play messages.
@@ -2091,6 +2202,131 @@ mod tests {
         assert!(rig.opens() <= 1, "a muted sink learned at the first press: {} streams opened for ten presses", rig.opens());
         assert_eq!(rig.active.load(Ordering::SeqCst), 0, "nothing is left open");
         assert_eq!(rig.loud_writes.load(Ordering::SeqCst), 0, "and nothing was played");
+        rig.finish();
+    }
+
+    /// Reported on an RG40XX V (H700): "static noise even when volume is set to zero and moving around the menu with
+    /// dpad produces faint ticks". On the H700 every open stream powers the speaker amplifier (DAPM), so a stream opened
+    /// at 0 % is heard as hiss and open/close pops. The mixer opened one beside the mute check whenever it had no answer
+    /// yet: at warm-up after the start, and for the first press. A sink at 0 now opens nothing, not even once.
+    #[test]
+    fn a_sink_at_zero_opens_no_stream_for_warm_up_or_presses_not_even_the_first() {
+        let rig = Rig::start(false);
+        rig.tx.send(Msg::Warm(true)).unwrap();
+        for _ in 0..10 {
+            rig.press();
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        rig.tx.send(Msg::Warm(false)).unwrap();
+        rig.tx.send(Msg::Warm(true)).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(rig.checks.load(Ordering::SeqCst) > 0, "the sink was asked");
+        assert_eq!(rig.opens(), 0, "warm-up and ten presses at 0 % opened {} streams", rig.opens());
+        assert_eq!(rig.loud_writes.load(Ordering::SeqCst), 0);
+        rig.finish();
+    }
+
+    /// Warm-up and ten presses with the mute check reading `read`, through the real check thread: streams opened.
+    fn opens_with_check(read: fn() -> (Option<(u32, bool)>, Option<bool>)) -> usize {
+        use std::sync::atomic::AtomicUsize;
+        struct Quiet;
+        impl MixerOutput for Quiet {
+            fn ring(&self) -> Option<crate::audio::Ring> { None }
+            fn name(&self) -> &'static str { "quiet test stream" }
+            fn latency_us(&mut self) -> u64 { 0 }
+            fn write(&mut self, _: &[i16]) -> bool { std::thread::sleep(Duration::from_millis(1)); true }
+        }
+        let opens = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = sync_channel(16);
+        let (quantum, _quantum_rx) = sync_channel(32);
+        let o = opens.clone();
+        let mixer = std::thread::spawn(move || {
+            mixer_with(rx, move |_| { o.fetch_add(1, Ordering::SeqCst); Some(Quiet) }, move || check_audible_from(read), quantum, Some(0), Duration::from_millis(20), || true);
+        });
+        tx.send(Msg::Warm(true)).unwrap();
+        for _ in 0..10 {
+            tx.send(Msg::Play(Sound::Nav, 1.0, false, Instant::now(), Duration::ZERO)).unwrap();
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        tx.send(Msg::Warm(false)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        drop(tx);
+        mixer.join().unwrap();
+        opens.load(Ordering::SeqCst)
+    }
+
+    /// RG40XX V, still static and ticks at 0 %: when `pactl` gives no answer (a busy H700 times it out), the
+    /// mute check said audible and the mixer opened a stream at 0 %; the H700 worker then keeps the speaker route, and
+    /// its amplifier, powered for the open stream. With the worker's own read of the sink at 0 % nothing opens; with
+    /// no such read (any other device) an unknown sink still decides by playing.
+    #[test]
+    fn an_unanswered_mute_check_at_zero_on_h700_opens_no_stream() {
+        assert_eq!(opens_with_check(|| (None, Some(true))), 0, "the H700 worker read 0 %: no stream on a guess");
+        assert!(opens_with_check(|| (None, None)) > 0, "no worker read: unknown stays audible");
+        assert!(opens_with_check(|| (None, Some(false))) > 0, "the worker read it audible");
+        assert_eq!(opens_with_check(|| (Some((0, false)), Some(false))), 0, "a real answer wins over the worker's older read");
+    }
+
+    /// A sink heard audible before a sleep and at 0 % after it: the old answer opened the warm stream at once on the
+    /// wake, before a new check could say silent (on an H700 that powers the amplifier). After the sleep the mixer asks
+    /// first.
+    #[test]
+    fn an_answer_from_before_a_sleep_opens_nothing_after_it() {
+        let rig = Rig::start(true);
+        rig.tx.send(Msg::Warm(true)).unwrap();
+        let t = Instant::now();
+        while rig.opens() == 0 && t.elapsed() < crate::testutil::timeout(Duration::from_secs(2)) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(rig.opens(), 1, "warm and audible before the sleep");
+        let (ack, acked) = sync_channel(1);
+        rig.tx.send(Msg::CloseForSleep(ack)).unwrap();
+        acked.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).expect("closed for the sleep");
+        rig.audible.store(false, Ordering::SeqCst);
+        rig.tx.send(Msg::Warm(true)).unwrap();
+        rig.press();
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(rig.opens(), 1, "nothing opened after the wake on the answer from before it");
+        rig.tx.send(Msg::Warm(false)).unwrap();
+        rig.finish();
+    }
+
+    /// The H700 worker's read of the sink from before a sleep stood in for an unanswered check after it, although the
+    /// output or its level may have changed meanwhile (Bluetooth gone, the codec at 0 %). CloseForSleep forgets it.
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "emscripten", all(target_os = "android", feature = "handheld")))]
+    fn close_for_sleep_forgets_the_h700_workers_read() {
+        crate::h700_volume::remember_read_for_test(true, false);
+        let rig = Rig::start(true);
+        let (ack, acked) = sync_channel(1);
+        rig.tx.send(Msg::CloseForSleep(ack)).unwrap();
+        acked.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).expect("closed for the sleep");
+        assert!(!crate::h700_volume::has_read_for_test(), "the read from before the sleep is gone");
+        rig.finish();
+    }
+
+    /// The other side of not opening before an answer: an audible sink still opens for warm-up without any press, and
+    /// its very first press is heard without a poll interval's wait.
+    #[test]
+    fn an_audible_sink_opens_for_warm_up_and_its_first_press_is_heard() {
+        let rig = Rig::start(true);
+        rig.tx.send(Msg::Warm(true)).unwrap();
+        let t = Instant::now();
+        while rig.opens() == 0 && t.elapsed() < crate::testutil::timeout(Duration::from_secs(2)) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(rig.opens(), 1, "warm-up opened once the answer said audible");
+        // A warm stream never closes by itself; let go of it so the mixer can end with its sender.
+        rig.tx.send(Msg::Warm(false)).unwrap();
+        rig.finish();
+        let rig = Rig::start(true);
+        let t = Instant::now();
+        rig.press();
+        while rig.loud_writes.load(Ordering::SeqCst) == 0 && t.elapsed() < crate::testutil::timeout(Duration::from_secs(2)) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(rig.loud_writes.load(Ordering::SeqCst) > 0, "the first press is heard");
+        assert!(t.elapsed() < crate::testutil::timeout(Duration::from_millis(200)), "without a poll interval's wait: {:?}", t.elapsed());
         rig.finish();
     }
 
@@ -2269,6 +2505,29 @@ mod tests {
             c.step(1);
         }
         assert_eq!(c.volume, MAX_VOLUME);
+    }
+
+    /// RG40XX V tester: "I cannot set menu sound to off, minimum is 10%". Left went down to 10 % and stopped there;
+    /// only A switched the sounds off. Left at 10 % is Off now, Right from Off is 10 %, and the row says so.
+    #[test]
+    fn left_on_the_lowest_step_turns_menu_sounds_off_and_right_brings_them_back() {
+        let mut c = Config { on: true, volume: 2 };
+        c.slide(-1);
+        assert_eq!((c.on, c.label()), (true, "10%".to_string()));
+        c.slide(-1);
+        assert_eq!((c.on, c.label()), (false, "Off".to_string()), "Left below 10 % is Off");
+        c.slide(-1);
+        assert!(!c.on, "Left at Off stays off");
+        c.slide(1);
+        assert_eq!((c.on, c.label()), (true, "10%".to_string()), "Right from Off is the lowest step");
+        for _ in 0..20 {
+            c.slide(1);
+        }
+        assert_eq!((c.on, c.volume), (true, MAX_VOLUME));
+        // Off by A at any level, then Right: on at 10 %, never a jump to the old level plus one.
+        let mut c = Config { on: false, volume: 7 };
+        c.slide(1);
+        assert_eq!((c.on, c.volume), (true, 1));
     }
 
     #[test]
@@ -2621,6 +2880,104 @@ mod tests {
         assert!(close_for_sleep_on(&tx, Duration::from_millis(250)), "close_for_sleep must acknowledge");
         assert_eq!(active.load(Ordering::SeqCst), 0, "ALSA/PipeWire stream must already be closed when close_for_sleep returns");
         assert_eq!(closed.load(Ordering::SeqCst), 1);
+        drop(tx);
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn recheck_invalidates_audible_cache_immediately_and_releases_shelf_quantum_on_mute() {
+        use std::sync::atomic::AtomicUsize;
+        struct TrackedSink(Arc<AtomicUsize>);
+        impl MixerOutput for TrackedSink {
+            fn ring(&self) -> Option<crate::audio::Ring> { None }
+            fn write(&mut self, _: &[i16]) -> bool {
+                std::thread::sleep(Duration::from_millis(1));
+                true
+            }
+            fn name(&self) -> &'static str { "tracked" }
+            fn latency_us(&mut self) -> u64 { 0 }
+        }
+        impl Drop for TrackedSink {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        struct ResetChanging;
+        impl Drop for ResetChanging {
+            fn drop(&mut self) {
+                CHANGING.store(false, Ordering::Relaxed);
+            }
+        }
+        let wait_for = |pred: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + crate::testutil::timeout(Duration::from_secs(2));
+            while !pred() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(pred());
+        };
+        // Part 1: open warm stream on the shelf with a long mute_fresh (60 s). Dropping to zero volume and sending
+        // Msg::Recheck closes the stream immediately and returns PipeWire's quantum with Q::Leave(true).
+        let audible = Arc::new(AtomicBool::new(true));
+        let active = Arc::new(AtomicUsize::new(0));
+        let opens = Arc::new(AtomicUsize::new(0));
+        let (a2, o2, ask) = (active.clone(), opens.clone(), audible.clone());
+        let (tx, rx) = sync_channel(16);
+        let (q_tx, q_rx) = sync_channel(16);
+        let h = std::thread::spawn(move || {
+            let _reset = ResetChanging;
+            mixer_with(
+                rx,
+                move |_| {
+                    a2.fetch_add(1, Ordering::SeqCst);
+                    o2.fetch_add(1, Ordering::SeqCst);
+                    Some(TrackedSink(a2.clone()))
+                },
+                move || {
+                    let (atx, arx) = sync_channel(1);
+                    let _ = atx.send(ask.load(Ordering::SeqCst));
+                    arx
+                },
+                q_tx,
+                Some(256),
+                Duration::from_secs(60),
+                || true,
+            );
+        });
+        assert_eq!(q_rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))), Ok(Q::Shelf(256)));
+        CHANGING.store(false, Ordering::Relaxed);
+        tx.send(Msg::Warm(true)).unwrap();
+        wait_for(&|| active.load(Ordering::SeqCst) == 1);
+        audible.store(false, Ordering::SeqCst);
+        tx.send(Msg::Recheck).unwrap();
+        wait_for(&|| active.load(Ordering::SeqCst) == 0);
+        assert_eq!(
+            q_rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))),
+            Ok(Q::Leave(true)),
+            "closing on mute must release PipeWire's shelf quantum"
+        );
+        CHANGING.store(false, Ordering::Relaxed);
+        // Unmuting again reopens the warm stream and reclaims the shelf quantum.
+        audible.store(true, Ordering::SeqCst);
+        tx.send(Msg::Recheck).unwrap();
+        wait_for(&|| active.load(Ordering::SeqCst) == 1);
+        assert_eq!(
+            q_rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))),
+            Ok(Q::Shelf(256)),
+            "unmuting must reclaim the shelf quantum"
+        );
+        CHANGING.store(false, Ordering::Relaxed);
+        // Part 2: closed stream with a fresh audible cache (60 s). After Msg::Recheck at zero volume, an immediate
+        // D-pad press must not reuse the stale audible cache to open a stream.
+        tx.send(Msg::Warm(false)).unwrap();
+        tx.send(Msg::Stop(true)).unwrap();
+        wait_for(&|| active.load(Ordering::SeqCst) == 0);
+        let opens_before = opens.load(Ordering::SeqCst);
+        audible.store(false, Ordering::SeqCst);
+        tx.send(Msg::Recheck).unwrap();
+        tx.send(Msg::Play(Sound::Nav, 1.0, false, Instant::now(), Duration::ZERO)).unwrap();
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(opens.load(Ordering::SeqCst), opens_before, "recheck must invalidate the audible cache before Play");
+        assert_eq!(active.load(Ordering::SeqCst), 0);
         drop(tx);
         h.join().unwrap();
     }

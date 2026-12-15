@@ -180,6 +180,8 @@ impl App {
         pocket_ui::type_scale::set_second_ppi(pair.as_ref().and_then(|p| p.other.ppi()));
         let on = pair.as_ref().is_some_and(|p| sd::wanted(p, self.second_screen_on, self.second_screen_external));
         sd::set_play_on_available(sd::offers_play_on_for(pair.as_ref(), on));
+        // Settings › Screen & sound › While playing: only for a built-in panel with Lower screen on.
+        sd::set_lower_play_available(sd::lower_play_for(pair.as_ref(), on));
         let plan = sd::plan(pair.as_ref(), on);
         let mut line = sd::log_line(&panels, &device, pair.as_ref(), plan);
         if own_display >= 0 && own_display != sd::DEFAULT {
@@ -250,10 +252,11 @@ impl App {
     /// while DS, 3DS and GBA DS always keep split-screen behaviour). A game of our player running on the top display
     /// gets the lower display (`PlayerSecond`); one launched on the lower display leaves `PlayerSecond` off so the game
     /// owns that panel natively while the shelf keeps the top display dark.
-    pub(crate) fn android_second_game(&mut self, system: &str, core: &str, path: &std::path::Path, hosted: bool) {
+    pub(crate) fn android_second_game(&mut self, system: &str, core: &str, path: &std::path::Path, name: &str, hosted: bool) {
         let on = self.android_second_chosen();
         let play_on = sd::read_play_on(&self.data_dir, system, Some(path));
-        let targets = STATE.with(|s| sd::launch_targets(s.borrow().pair.as_ref(), on, system, core, hosted, play_on));
+        let play = self.lower_play;
+        let targets = STATE.with(|s| sd::launch_targets(s.borrow().pair.as_ref(), on, system, core, hosted, play_on, play));
         let game = targets.game;
         let changed = STATE.with(|s| {
             let mut s = s.borrow_mut();
@@ -271,9 +274,26 @@ impl App {
         let lower = targets.player_lower.or(targets.fallback_player_lower);
         let dual = pocket_ui::ds_dual::supports(system, core);
         let picture = match lower {
-            Some((id, pocket_ui::lower_deck::Mode::PauseDeck)) => self.android_second_pause_picture(id, path, dual),
+            Some((id, mode)) if mode.has_deck() => self.android_second_pause_picture(id, path, dual),
             _ => String::new(),
         };
+        // While playing shows the desk or the game's reading: what it has on the card, handed over with the start (empty
+        // for black while playing, so a game never carries an earlier one's). A map ScreenScraper lists is fetched
+        // meanwhile on a thread of its own, for the next start.
+        let reading = match lower {
+            Some((_, pocket_ui::lower_deck::Mode::PlayDeck | pocket_ui::lower_deck::Mode::PlayManual)) => {
+                self.lower_map_fetch(system, path);
+                self.lower_reading(system, path, name)
+            }
+            _ => pocket_ui::lower_reading::Reading::default(),
+        };
+        let mut args: Vec<String> = reading.strings().iter().map(|(_, v)| v.to_string()).collect();
+        args.extend(reading.colours().iter().map(|c| c.to_string()));
+        args.push(pocket_ui::lower_reading::labels().join("\n"));
+        let said = bridge("secondPlayerReading", &args.iter().map(String::as_str).collect::<Vec<_>>());
+        if !said.is_empty() {
+            log::warn!("second display: the lower screen's reading wasn't handed over: {said}");
+        }
         let (id, mode) = lower.map_or((-1, ""), |(id, m)| (id, m.name()));
         bridge("secondPlayer", &[&id.to_string(), mode, &picture]);
     }

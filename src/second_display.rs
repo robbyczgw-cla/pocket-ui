@@ -348,25 +348,69 @@ pub fn game_display_for(plan: Plan, system: &str, core: &str) -> Option<i32> {
 }
 
 /// What our player (pocket-core's Android Activity) does with the second display during one of its games, and which
-/// display that is (`lower_deck`): a built-in panel below or above the shelf, black while playing and the paused deck
-/// under the pause menu (`on`: Settings › Screen & sound › Lower screen), or black the whole game when switched off. A
-/// DS or 3DS game split over both panels draws its other screen there; without the split the panel is still ready.
+/// display that is (`lower_deck`): a built-in panel below or above the shelf, the paused deck under the pause menu and
+/// while playing what Settings › Screen & sound › While playing says (`play`: black, the console desk, or the game's
+/// manual and notes), with `on` (Lower screen); black the whole game when Lower screen is switched off, whatever While
+/// playing says. A DS or 3DS game split over both panels draws its other screen there (`launch_targets` hands it
+/// While playing Off: the split owns that panel while playing); without the split the panel is still ready.
 /// A TV or an add-on (`Place::Beside`, an external panel above) stays as Android has it.
 /// Games in other emulator apps get no say from here: they draw on both displays themselves.
-pub fn player_lower(pair: Option<&Pair>, on: bool) -> Option<(i32, crate::lower_deck::Mode)> {
+pub fn player_lower(pair: Option<&Pair>, on: bool, play: crate::lower_deck::LowerPlayMode) -> Option<(i32, crate::lower_deck::Mode)> {
     let pair = pair.filter(|p| p.built_in && matches!(p.place, Place::Below | Place::Above))?;
-    Some((pair.other.id, other_panel_mode(on)))
+    Some((pair.other.id, other_panel_mode(on, play)))
 }
 
-/// What our player shows on the built-in panel its one-screen game is not on, wherever that panel is: black while
-/// playing and the paused deck under the pause menu (Lower screen on), or black the whole game (Lower screen Off). One
-/// rule for every layout, so the second panel never has a look of its own per device (`launch_targets`).
-pub fn other_panel_mode(on: bool) -> crate::lower_deck::Mode {
+/// What our player shows on the built-in panel its one-screen game is not on, wherever that panel is: the paused deck
+/// under the pause menu and While playing's choice while playing (Lower screen on), or black the whole game (Lower
+/// screen Off overrides While playing). One rule for every layout, so the second panel never has a look of its own per
+/// device (`launch_targets`).
+pub fn other_panel_mode(on: bool, play: crate::lower_deck::LowerPlayMode) -> crate::lower_deck::Mode {
     if on {
-        crate::lower_deck::Mode::PauseDeck
+        play.mode()
     } else {
         crate::lower_deck::Mode::Dark
     }
+}
+
+/// Settings › Screen & sound › While playing is offered: Android has a built-in second panel below or above the shelf
+/// (our player's lower display) and Lower screen is on for it (`lower_play_for`). Set by the handheld view whenever the
+/// displays or Lower screen change (`app_android_second`); read by the Settings list (`device::hides_in`).
+static LOWER_PLAY_AVAILABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_LOWER_PLAY_AVAILABLE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn lower_play_available() -> bool {
+    #[cfg(test)]
+    if let Some(v) = TEST_LOWER_PLAY_AVAILABLE.with(|c| c.get()) {
+        return v;
+    }
+    LOWER_PLAY_AVAILABLE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_lower_play_available(available: bool) {
+    LOWER_PLAY_AVAILABLE.store(available, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Runs `f` with a thread-local `lower_play_available()` override so parallel tests never race on the process atomic.
+#[cfg(test)]
+pub fn with_lower_play_available<T>(available: bool, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<bool>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_LOWER_PLAY_AVAILABLE.with(|c| c.set(self.0));
+        }
+    }
+    let prev = TEST_LOWER_PLAY_AVAILABLE.with(|c| c.replace(Some(available)));
+    let _reset = Reset(prev);
+    f()
+}
+
+/// Whether While playing applies to `pair` with Lower screen `on`: a built-in panel below or above, Lower screen on.
+pub fn lower_play_for(pair: Option<&Pair>, on: bool) -> bool {
+    on && pair.is_some_and(|p| p.built_in && matches!(p.place, Place::Below | Place::Above))
 }
 
 /// The deck Presentation's surface as the handheld view paints into it (`app_android_second`): the window, its size,
@@ -543,7 +587,8 @@ pub struct LaunchTargets {
 }
 
 /// Resolves both the launch display and `PlayerSecond` mode for a game start.
-/// Split systems (`nds`, `ndsiware`, `3ds`, `gba-ds`, `gba` on `gba_ds`) always ignore `play_on` and keep split mode.
+/// Split systems (`nds`, `ndsiware`, `3ds`, `gba-ds`, `gba` on `gba_ds`) always ignore `play_on` and `play` (While playing)
+/// and keep split mode.
 /// If the secondary display is missing or off (`pair == None`), falls back cleanly to the default display.
 pub fn launch_targets(
     pair: Option<&Pair>,
@@ -552,12 +597,15 @@ pub fn launch_targets(
     core: &str,
     hosted: bool,
     play_on: PlayOn,
+    play: crate::lower_deck::LowerPlayMode,
 ) -> LaunchTargets {
     let core_opt = (!core.is_empty()).then_some(core);
     if is_split_system(system, core_opt) {
+        // The split's other screen owns the panel while playing: While playing never covers it (Off: the paused deck
+        // under the pause only, as before).
         return LaunchTargets {
             game: None,
-            player_lower: if hosted { player_lower(pair, on) } else { None },
+            player_lower: if hosted { player_lower(pair, on, crate::lower_deck::LowerPlayMode::Off) } else { None },
             fallback_player_lower: None,
         };
     }
@@ -570,12 +618,12 @@ pub fn launch_targets(
                 LaunchTargets {
                     game: Some(pair.other.id),
                     player_lower: None,
-                    fallback_player_lower: if hosted { player_lower(Some(pair), on) } else { None },
+                    fallback_player_lower: if hosted { player_lower(Some(pair), on, play) } else { None },
                 }
             } else {
                 LaunchTargets {
                     game: None,
-                    player_lower: if hosted { player_lower(Some(pair), on) } else { None },
+                    player_lower: if hosted { player_lower(Some(pair), on, play) } else { None },
                     fallback_player_lower: None,
                 }
             }
@@ -586,7 +634,7 @@ pub fn launch_targets(
             // lighting up over the game. An add-on (not built in) stays as Android has it.
             PlayOn::Lower => LaunchTargets {
                 game: None,
-                player_lower: if hosted && pair.built_in { Some((pair.other.id, other_panel_mode(on))) } else { None },
+                player_lower: if hosted && pair.built_in { Some((pair.other.id, other_panel_mode(on, play))) } else { None },
                 fallback_player_lower: None,
             },
             // The game goes to the panel above; should Android refuse it there, it opens on the main display below and
@@ -594,7 +642,7 @@ pub fn launch_targets(
             PlayOn::Top => LaunchTargets {
                 game: (pair.built_in || on).then_some(pair.other.id),
                 player_lower: None,
-                fallback_player_lower: if hosted && pair.built_in { Some((pair.other.id, other_panel_mode(on))) } else { None },
+                fallback_player_lower: if hosted && pair.built_in { Some((pair.other.id, other_panel_mode(on, play))) } else { None },
             },
         },
         Place::Beside => LaunchTargets::default(),
@@ -773,16 +821,16 @@ mod tests {
         // Thor and Duo: the panel below is the player's while a game of ours runs.
         for (make, model, w, h) in [("AYN", "Thor", 1240, 1080), ("Retroid", "Retroid Pocket Duo", 1280, 960)] {
             let pair = pick(&[panel(0, 1920, 1080, Kind::Internal), panel(1, w, h, Kind::Internal)], &device(make, model)).unwrap();
-            assert_eq!(player_lower(Some(&pair), true), Some((1, Mode::PauseDeck)), "{model}");
-            assert_eq!(player_lower(Some(&pair), false), Some((1, Mode::Dark)), "{model}: Lower screen Off keeps it black");
+            assert_eq!(player_lower(Some(&pair), true, crate::lower_deck::LowerPlayMode::Off), Some((1, Mode::PauseDeck)), "{model}");
+            assert_eq!(player_lower(Some(&pair), false, crate::lower_deck::LowerPlayMode::Off), Some((1, Mode::Dark)), "{model}: Lower screen Off keeps it black");
         }
         // A TV on USB-C, the add-on above, one display: untouched.
         let tv = pick(&[panel(0, 1920, 1080, Kind::Internal), panel(1, 1920, 1080, Kind::External)], &device("Google", "Pixel 8")).unwrap();
         assert_eq!(tv.place, Place::Beside);
-        assert_eq!(player_lower(Some(&tv), true), None);
+        assert_eq!(player_lower(Some(&tv), true, crate::lower_deck::LowerPlayMode::Off), None);
         let add_on = pick(&[panel(0, 1240, 1080, Kind::Internal), panel(1, 1920, 1080, Kind::External)], &device("Retroid", "Retroid Pocket Mini V2")).unwrap();
-        assert_eq!(player_lower(Some(&add_on), true), None);
-        assert_eq!(player_lower(None, true), None);
+        assert_eq!(player_lower(Some(&add_on), true, crate::lower_deck::LowerPlayMode::Off), None);
+        assert_eq!(player_lower(None, true, crate::lower_deck::LowerPlayMode::Off), None);
     }
 
     #[test]
@@ -1019,7 +1067,7 @@ mod tests {
                 assert_eq!(pair.other.id, 2);
                 assert_eq!(pair.other.ppi(), Some(320.0));
                 assert_eq!(plan(Some(&pair), wanted(&pair, true, false)), Plan { deck: Some(2), game: None });
-                assert_eq!(player_lower(Some(&pair), true), Some((2, crate::lower_deck::Mode::PauseDeck)));
+                assert_eq!(player_lower(Some(&pair), true, crate::lower_deck::LowerPlayMode::Off), Some((2, crate::lower_deck::Mode::PauseDeck)));
                 // Activity launched or kept on display 2: NEVER pick display 2 (nor primary display 0).
                 assert_eq!(pick_for(&panels, &dev, 2), None, "must never pick the Activity's own display");
                 // Unknown negative own_display_id falls back to DEFAULT (0).
@@ -1088,9 +1136,9 @@ mod tests {
         for pair in [&thor, &duo, &above] {
             for on in [true, false] {
                 let want = if on { Mode::PauseDeck } else { Mode::Dark };
-                assert_eq!(other_panel_mode(on), want);
+                assert_eq!(other_panel_mode(on, crate::lower_deck::LowerPlayMode::Off), want);
                 for play_on in [PlayOn::Top, PlayOn::Lower] {
-                    let t = launch_targets(Some(pair), on, "snes", "snes9x", true, play_on);
+                    let t = launch_targets(Some(pair), on, "snes", "snes9x", true, play_on, crate::lower_deck::LowerPlayMode::Off);
                     let at = format!("{:?} on={on} {play_on:?}", pair.place);
                     match t.game {
                         // The game on the main display: the other panel is the player's, in the one mode.
@@ -1110,8 +1158,48 @@ mod tests {
         }
         // An add-on above (not built in) and a TV stay as Android has them; another emulator app gets no Presentation.
         let add_on = Pair { built_in: false, ..above.clone() };
-        assert_eq!(launch_targets(Some(&add_on), true, "snes", "snes9x", true, PlayOn::Lower), LaunchTargets::default());
-        assert_eq!(launch_targets(Some(&above), true, "gamecube", "", false, PlayOn::Lower), LaunchTargets::default());
+        assert_eq!(launch_targets(Some(&add_on), true, "snes", "snes9x", true, PlayOn::Lower, crate::lower_deck::LowerPlayMode::Off), LaunchTargets::default());
+        assert_eq!(launch_targets(Some(&above), true, "gamecube", "", false, PlayOn::Lower, crate::lower_deck::LowerPlayMode::Off), LaunchTargets::default());
+    }
+
+    /// Settings › Screen & sound › While playing reaches our player's one-screen games on every built-in layout, Lower
+    /// screen Off overrides it (black the whole game), a split DS / 3DS / GBA DS game keeps its split (its other screen
+    /// owns the panel while playing), and an add-on or another emulator app gets nothing, whatever it says.
+    #[test]
+    fn while_playing_reaches_one_screen_games_and_lower_screen_off_always_wins() {
+        use crate::lower_deck::{LowerPlayMode, Mode};
+        let duo = pick(&[panel(0, 1920, 1080, Kind::Internal), panel(2, 1280, 960, Kind::Internal)], &device("Retroid", "Retroid Pocket Duo")).unwrap();
+        let above = Pair { main: panel(0, 1240, 1080, Kind::Internal), other: panel(2, 1920, 1080, Kind::Internal), built_in: true, place: Place::Above };
+        for play in LowerPlayMode::ALL {
+            assert_eq!(other_panel_mode(false, play), Mode::Dark, "{play:?}: Lower screen Off wins");
+            assert_eq!(player_lower(Some(&duo), false, play), Some((2, Mode::Dark)), "{play:?}");
+            assert_eq!(other_panel_mode(true, play), play.mode());
+            for pair in [&duo, &above] {
+                let t = launch_targets(Some(pair), true, "snes", "snes9x", true, PlayOn::Top, play);
+                let lower = t.player_lower.or(t.fallback_player_lower);
+                assert_eq!(lower, Some((2, play.mode())), "{:?} {play:?}", pair.place);
+                let off = launch_targets(Some(pair), false, "snes", "snes9x", true, PlayOn::Top, play);
+                assert_eq!(off.player_lower.or(off.fallback_player_lower), Some((2, Mode::Dark)), "{:?} {play:?}: Off", pair.place);
+            }
+            for (system, core) in [("nds", "melondsds"), ("3ds", "azahar"), ("gba", "gba_ds")] {
+                let t = launch_targets(Some(&duo), true, system, core, true, PlayOn::Top, play);
+                assert_eq!(t.player_lower, Some((2, Mode::PauseDeck)), "{system} {play:?}: the split stays as it was");
+                let off = launch_targets(Some(&duo), false, system, core, true, PlayOn::Top, play);
+                assert_eq!(off.player_lower, Some((2, Mode::Dark)), "{system} {play:?}");
+            }
+            let add_on = Pair { built_in: false, ..above.clone() };
+            assert_eq!(launch_targets(Some(&add_on), true, "snes", "snes9x", true, PlayOn::Top, play).player_lower, None);
+            assert_eq!(launch_targets(Some(&duo), true, "gamecube", "", false, PlayOn::Top, play).player_lower, None, "another app");
+        }
+        assert_eq!(LowerPlayMode::Off.mode(), Mode::PauseDeck, "Off: black while playing as before");
+        assert_eq!(LowerPlayMode::ConsoleDesk.mode(), Mode::PlayDeck);
+        assert_eq!(LowerPlayMode::ManualNotes.mode(), Mode::PlayManual);
+        // The row: only a built-in panel with Lower screen on.
+        assert!(lower_play_for(Some(&duo), true) && lower_play_for(Some(&above), true));
+        assert!(!lower_play_for(Some(&duo), false), "Lower screen Off: no While playing row");
+        assert!(!lower_play_for(Some(&Pair { built_in: false, ..above.clone() }), true), "an add-on");
+        assert!(!lower_play_for(None, true));
+        assert!(with_lower_play_available(true, lower_play_available) && !with_lower_play_available(false, lower_play_available));
     }
 
     #[test]
@@ -1122,58 +1210,58 @@ mod tests {
 
         // Top screen (default): launches on display 0, PlayerSecond owns display 2 for hosted player.
         assert_eq!(
-            launch_targets(Some(&duo), true, "snes", "snes9x", true, PlayOn::Top),
+            launch_targets(Some(&duo), true, "snes", "snes9x", true, PlayOn::Top, crate::lower_deck::LowerPlayMode::Off),
             LaunchTargets { game: None, player_lower: Some((2, Mode::PauseDeck)), fallback_player_lower: None }
         );
         assert_eq!(
-            launch_targets(Some(&duo), false, "snes", "snes9x", true, PlayOn::Top),
+            launch_targets(Some(&duo), false, "snes", "snes9x", true, PlayOn::Top, crate::lower_deck::LowerPlayMode::Off),
             LaunchTargets { game: None, player_lower: Some((2, Mode::Dark)), fallback_player_lower: None }
         );
         // Lower screen: launches directly on display 2, PlayerSecond disabled for lower launch, while preparing
         // fallback_player_lower so a rejected secondary launch falls back to Top with full PlayerSecond support.
         assert_eq!(
-            launch_targets(Some(&duo), true, "snes", "snes9x", true, PlayOn::Lower),
+            launch_targets(Some(&duo), true, "snes", "snes9x", true, PlayOn::Lower, crate::lower_deck::LowerPlayMode::Off),
             LaunchTargets { game: Some(2), player_lower: None, fallback_player_lower: Some((2, Mode::PauseDeck)) }
         );
         // External emulator app (GameCube / Dolphin) also receives display 2 when Play on = Lower screen.
         assert_eq!(
-            launch_targets(Some(&duo), true, "gamecube", "", false, PlayOn::Lower),
+            launch_targets(Some(&duo), true, "gamecube", "", false, PlayOn::Lower, crate::lower_deck::LowerPlayMode::Off),
             LaunchTargets { game: Some(2), player_lower: None, fallback_player_lower: None }
         );
         assert_eq!(
-            launch_targets(Some(&duo), true, "gamecube", "", false, PlayOn::Top),
+            launch_targets(Some(&duo), true, "gamecube", "", false, PlayOn::Top, crate::lower_deck::LowerPlayMode::Off),
             LaunchTargets { game: None, player_lower: None, fallback_player_lower: None }
         );
         // Split systems ALWAYS ignore a stale PlayOn::Lower and preserve dual-screen split.
         assert_eq!(
-            launch_targets(Some(&duo), true, "nds", "melondsds", true, PlayOn::Lower),
+            launch_targets(Some(&duo), true, "nds", "melondsds", true, PlayOn::Lower, crate::lower_deck::LowerPlayMode::Off),
             LaunchTargets { game: None, player_lower: Some((2, Mode::PauseDeck)), fallback_player_lower: None }
         );
         assert_eq!(
-            launch_targets(Some(&duo), true, "gba", "gba_ds", true, PlayOn::Lower),
+            launch_targets(Some(&duo), true, "gba", "gba_ds", true, PlayOn::Lower, crate::lower_deck::LowerPlayMode::Off),
             LaunchTargets { game: None, player_lower: Some((2, Mode::PauseDeck)), fallback_player_lower: None }
         );
         assert_eq!(
-            launch_targets(Some(&duo), true, "3ds", "", false, PlayOn::Lower),
+            launch_targets(Some(&duo), true, "3ds", "", false, PlayOn::Lower, crate::lower_deck::LowerPlayMode::Off),
             LaunchTargets { game: None, player_lower: None, fallback_player_lower: None }
         );
         // Missing / disconnected / powered-off second display: safe fallback to display 0!
         assert_eq!(
-            launch_targets(None, true, "snes", "snes9x", true, PlayOn::Lower),
+            launch_targets(None, true, "snes", "snes9x", true, PlayOn::Lower, crate::lower_deck::LowerPlayMode::Off),
             LaunchTargets { game: None, player_lower: None, fallback_player_lower: None }
         );
         assert_eq!(
-            launch_targets(None, true, "gamecube", "", false, PlayOn::Lower),
+            launch_targets(None, true, "gamecube", "", false, PlayOn::Lower, crate::lower_deck::LowerPlayMode::Off),
             LaunchTargets { game: None, player_lower: None, fallback_player_lower: None }
         );
         // Retroid Add-on (Place::Above): Top launches on upper display 1; Lower stays on handheld display 0.
         let add_on = pick(&[panel(0, 1240, 1080, Kind::Internal), panel(1, 1920, 1080, Kind::External)], &device("Retroid", "Retroid Pocket Mini V2")).unwrap();
         assert_eq!(
-            launch_targets(Some(&add_on), true, "snes", "snes9x", true, PlayOn::Top),
+            launch_targets(Some(&add_on), true, "snes", "snes9x", true, PlayOn::Top, crate::lower_deck::LowerPlayMode::Off),
             LaunchTargets { game: Some(1), player_lower: None, fallback_player_lower: None }
         );
         assert_eq!(
-            launch_targets(Some(&add_on), true, "snes", "snes9x", true, PlayOn::Lower),
+            launch_targets(Some(&add_on), true, "snes", "snes9x", true, PlayOn::Lower, crate::lower_deck::LowerPlayMode::Off),
             LaunchTargets { game: None, player_lower: None, fallback_player_lower: None }
         );
     }
@@ -1247,7 +1335,7 @@ mod tests {
         let pair = pick(&[panel(0, 1920, 1080, Kind::Internal), tv], &rp5).unwrap();
         assert_eq!((pair.built_in, pair.place), (false, Place::Beside), "a TV is at no known place");
         assert!(!offers_play_on_for(Some(&pair), true), "no Top/Lower choice for a TV");
-        assert_eq!(launch_targets(Some(&pair), true, "snes", "", true, PlayOn::Top), LaunchTargets::default(), "games stay where Android puts them");
+        assert_eq!(launch_targets(Some(&pair), true, "snes", "", true, PlayOn::Top, crate::lower_deck::LowerPlayMode::Off), LaunchTargets::default(), "games stay where Android puts them");
         // A 24" monitor, portrait as it may come.
         let monitor = measured(panel(3, 1080, 1920, Kind::External), 92.0);
         assert_eq!(pick(&[panel(0, 1920, 1080, Kind::Internal), monitor], &rp5).unwrap().place, Place::Beside);
@@ -1269,20 +1357,20 @@ mod tests {
         // A DS, 3DS or GBA DS game: our player gets the panel above, ready with its black or the paused deck whether
         // the split runs or not.
         for (system, core) in [("nds", "melonds"), ("3ds", "azahar"), ("gba", "gba_ds")] {
-            let t = launch_targets(Some(&pair), true, system, core, true, PlayOn::Top);
+            let t = launch_targets(Some(&pair), true, system, core, true, PlayOn::Top, crate::lower_deck::LowerPlayMode::Off);
             assert_eq!((t.game, t.player_lower), (None, Some((1, Mode::PauseDeck))), "{system}");
-            let off = launch_targets(Some(&pair), false, system, core, true, PlayOn::Top);
+            let off = launch_targets(Some(&pair), false, system, core, true, PlayOn::Top, crate::lower_deck::LowerPlayMode::Off);
             assert_eq!(off.player_lower, Some((1, Mode::Dark)), "{system}: Lower screen Off keeps it black");
-            assert_eq!(launch_targets(Some(&pair), true, system, core, false, PlayOn::Top).player_lower, None, "{system}: another app's game");
+            assert_eq!(launch_targets(Some(&pair), true, system, core, false, PlayOn::Top, crate::lower_deck::LowerPlayMode::Off).player_lower, None, "{system}: another app's game");
         }
         // A one-screen game on Top opens above; Android refusing it there falls back below with the panel above ready.
-        let top = launch_targets(Some(&pair), true, "snes", "", true, PlayOn::Top);
+        let top = launch_targets(Some(&pair), true, "snes", "", true, PlayOn::Top, crate::lower_deck::LowerPlayMode::Off);
         assert_eq!((top.game, top.player_lower, top.fallback_player_lower), (Some(1), None, Some((1, Mode::PauseDeck))));
         // Another emulator app gets no player panel; the add-on (external) stays as Android has it.
-        assert_eq!(launch_targets(Some(&pair), true, "snes", "", false, PlayOn::Top).fallback_player_lower, None);
+        assert_eq!(launch_targets(Some(&pair), true, "snes", "", false, PlayOn::Top, crate::lower_deck::LowerPlayMode::Off).fallback_player_lower, None);
         let add_on = pick(&[panel(0, 1240, 1080, Kind::Internal), panel(1, 1920, 1080, Kind::External)], &device("Retroid", "Retroid Pocket Mini V2")).unwrap();
-        assert_eq!(launch_targets(Some(&add_on), true, "snes", "", true, PlayOn::Top).fallback_player_lower, None);
-        assert_eq!(launch_targets(Some(&add_on), true, "nds", "melonds", true, PlayOn::Top).player_lower, None);
+        assert_eq!(launch_targets(Some(&add_on), true, "snes", "", true, PlayOn::Top, crate::lower_deck::LowerPlayMode::Off).fallback_player_lower, None);
+        assert_eq!(launch_targets(Some(&add_on), true, "nds", "melonds", true, PlayOn::Top, crate::lower_deck::LowerPlayMode::Off).player_lower, None);
     }
 
     #[test]

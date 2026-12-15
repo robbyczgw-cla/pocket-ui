@@ -284,8 +284,6 @@ struct Player {
     quit: bool,
     picture: picture::Settings,
     options: Vec<FileOption>,
-    saved_options: std::collections::BTreeMap<String, String>,
-    options_path: PathBuf,
     buttons: u16,
     pulses: u16,
     /// Player 1's held keys and the joypad bit each went down as: its release lets go of that bit, also when the pad's
@@ -516,6 +514,8 @@ impl Player {
             let source = unsafe { std::fs::File::from_raw_fd(fd) };
             Some(pocket_ui::platform::android_content::DirectGame::new(source, &data.join("direct-content").join(&key), Path::new(rom).file_name().and_then(|n| n.to_str()).unwrap_or_default()).map_err(|e| e.to_string())?)
         };
+        // The game as the shelf named it, for its cover (a game opened through a document plays from a copy's path).
+        let shelf_rom = PathBuf::from(rom);
         let rom = document.as_ref().map_or(Path::new(rom), |d| d.path());
         let rom = rom.to_str().ok_or("Invalid ROM path")?;
         // DSperate, armGBA and GBA DS keep their moments apart from the other cores' (`frozen_phone::namespace`).
@@ -523,63 +523,69 @@ impl Player {
         // A crashed session's Before load is gone at the next start, as in Linux's resume_moment.
         let undo = pocket_ui::slots::undo::Undo::new(&base);
         undo.clear();
-        let core_file = Path::new(core_path).file_name().and_then(|n| n.to_str());
-        // Gambatte, armGBA, GBA DS and SwanStation keep their options in files of their own so the default cores stay untouched.
-        let options_name = match core_file {
-            Some("libgambatte_libretro.so") => format!("{system}-gambatte.json"),
-            Some("libarmgba_libretro.so") => format!("{system}-armgba.json"),
-            Some("libgba_ds_libretro.so") => format!("{system}-gba_ds.json"),
-            Some("libswanstation_libretro.so") => format!("{system}-swanstation.json"),
-            _ => format!("{system}.json"),
-        };
-        let options_path = data.join("core-options").join(options_name);
-        let saved_options: std::collections::BTreeMap<String, String> = pocket_ui::fsutil::read_json_or_backup(&options_path).unwrap_or_default();
-        let mut selected: Vec<_> = saved_options.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        // Options → Picture → Resolution (N64, PSP, Dreamcast, PlayStation on a handheld measured for it): the row's choice
-        // over a saved Emulator value, this handheld's default where nothing chose one; the very rule pocket-core follows on
-        // Linux (`render_scale::for_start`, `StartOption::place`).
-        // The Picture rows and the other per-game rows as Linux keeps them (`game_settings`): a game from the Handheld view
-        // reads and writes the view's files (its This game page shows the same), handed its effective values; a Mobile game the
-        // player's own, keyed by the game's stable key, its old `picture/*.json` taken over once.
+        // The Picture, Controls (`ctl.*`) and Core Options (`opt.*`) as Linux keeps them (`game_settings`): a game from
+        // the Handheld view reads and writes the view's files (its This game page shows the same), handed its effective
+        // values; a Mobile game uses the player's own `game-settings`, keyed by the game's stable key.
         let launch: serde_json::Value = serde_json::from_str(&pocket_ui::platform::android::string("playerSettings")).unwrap_or_default();
         let handed: std::collections::BTreeMap<String, String> = launch["picture"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()).unwrap_or_default();
-        let picture = match (launch["settings_dir"].as_str(), launch["settings_rom"].as_str()) {
-            (Some(dir), Some(game)) => picture::Settings::load(Path::new(dir), &system, Path::new(game), handed),
+        let (settings_dir, settings_rom, handed) = match (launch["settings_dir"].as_str(), launch["settings_rom"].as_str()) {
+            (Some(dir), Some(game)) => (PathBuf::from(dir), PathBuf::from(game), handed),
             _ => {
                 picture::migrate_old(&data, &system, &key);
-                picture::Settings::load(&data, &system, Path::new(&key), picture::mobile_start())
+                (data.clone(), PathBuf::from(&key), picture::mobile_start())
             }
         };
-        let scale_core = pocket_ui::core_options::core_id(Path::new(core_path));
-        let scale = picture.start_resolution(pocket_ui::render_scale::here_for_core(&system, &scale_core), Path::new(core_path));
-        log::info!("resolution: class={:?} system={system} {}", pocket_ui::render_scale::here_class(),
+        // One-time atomic migration from legacy per-system `core-options/<system>[-core].json` into `game-settings`.
+        let legacy_options = data.join("core-options").join(picture::legacy_core_options_name(&system, Path::new(core_path)));
+        if picture::migrate_core_options(&settings_dir, &system, &legacy_options) {
+            log::info!("player options: migrated legacy {} into game-settings", legacy_options.display());
+        }
+        let picture = picture::Settings::load(&settings_dir, &system, &settings_rom, handed).with_legacy_options(legacy_options);
+        let core_name = pocket_ui::core_options::core_id(Path::new(core_path));
+        let saved_opt_pairs = picture.core_options();
+        let mut selected: Vec<(&str, &str)> = saved_opt_pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        // Layers 3 & 4: device-tier defaults + matched per-game compatibility profile (`game_profiles`).
+        let tier = pocket_ui::device_tier::here();
+        let caps = pocket_ui::game_profiles::Capabilities::here();
+        let rom_id = pocket_ui::game_profiles::RomIdentity::from_rom_and_name(&system, Path::new(rom), &settings_rom, Some(&data));
+        let resolved_profile = pocket_ui::game_profiles::resolve(&system, &core_name, &rom_id, tier, caps);
+        if let Some(line) = resolved_profile.log_line(&core_name, &rom_id) {
+            log::info!("{line}");
+        }
+        let mut recommended = resolved_profile.tier_owned_pairs();
+        let game_profile = resolved_profile.game_owned_pairs();
+        // Options → Picture → Resolution (N64, PSP, Dreamcast, PlayStation on a handheld measured for it): an explicit
+        // choice wins over every other source; the handheld's default goes into `recommended` below saved `opt.*`.
+        let scale = picture.start_resolution(pocket_ui::render_scale::here_for_core(&system, &core_name), Path::new(core_path));
+        log::info!("resolution: class={:?} tier={:?} system={system} {}", pocket_ui::render_scale::here_class(), tier,
             scale.as_ref().map_or("untouched".to_string(), |s| format!("{} = {}{}", s.key, s.value, if s.first { " (chosen)" } else { " (this handheld's default)" })));
         if let Some(s) = &scale {
-            s.place(&mut selected);
+            if s.first {
+                s.place(&mut selected);
+            } else {
+                s.place_recommended(&mut recommended);
+            }
         }
         // Options → Picture → Mode 7 (Super Nintendo, `mode7_hd`): bsnes's HD Mode 7 at this handheld's factor, the row's
         // choice over a saved Emulator value; the rule pocket-core follows on Linux.
         let mode7_offer = pocket_ui::mode7_hd::here_for(&system);
         let mode7 = pocket_ui::mode7_hd::mode(mode7_offer, picture.values().get(pocket_ui::mode7_hd::KEY).map(String::as_str));
-        let mode7_options = mode7_offer.map_or_else(Vec::new, |o| pocket_ui::mode7_hd::core_options(&pocket_ui::core_options::core_id(Path::new(core_path)), mode7, o.scale));
+        let mode7_options = mode7_offer.map_or_else(Vec::new, |o| pocket_ui::mode7_hd::core_options(&core_name, mode7, o.scale));
         log::info!("mode 7: {mode7} ({} core options)", mode7_options.len());
         pocket_ui::mode7_hd::place(&mode7_options, &mut selected);
         // Options → Picture → Widescreen (Dreamcast, `dc_widescreen`): Flycast's patches or hack, the row's choice over a
         // saved Emulator value; the rule pocket-core follows on Linux.
-        let (dc_ws_mode, dc_ws) = pocket_ui::dc_widescreen::for_start(&system, &pocket_ui::core_options::core_id(Path::new(core_path)), picture.values().get(pocket_ui::dc_widescreen::KEY).map(String::as_str));
+        let (dc_ws_mode, dc_ws) = pocket_ui::dc_widescreen::for_start(&system, &core_name, picture.values().get(pocket_ui::dc_widescreen::KEY).map(String::as_str));
         log::info!("widescreen: {dc_ws_mode} ({} core options)", dc_ws.len());
         pocket_ui::dc_widescreen::place(&dc_ws, &mut selected);
-        // Same missing-key defaults as Linux, below the player's saved options and resolution choice.
-        pocket_ui::core_options::add_game_defaults(&mut selected, &pocket_ui::core_options::core_id(Path::new(core_path)), Path::new(rom));
         // A dual-screen game (DS, 3DS or GBA DS) that starts with a second display there: its screens stacked with no gap
         // from the first frame, over the saved layout, which stays saved for one screen (`ds_dual::place`).
-        let dual_core = pocket_ui::core_options::core_id(Path::new(core_path));
-        let split_at_start = pocket_ui::ds_dual::supports(&system, &dual_core) && player_dual::chosen().is_some();
+        let split_at_start = pocket_ui::ds_dual::supports(&system, &core_name) && player_dual::chosen().is_some();
         if split_at_start {
-            pocket_ui::ds_dual::place(&dual_core, &mut selected);
-            log::info!("player ds split: {dual_core} starts with its screens stacked");
+            pocket_ui::ds_dual::place(&core_name, &mut selected);
+            log::info!("player ds split: {core_name} starts with its screens stacked");
         }
-        let dual = player_dual::Dual { core: dual_core, options: pocket_ui::ds_dual::Override::started(split_at_start), ..Default::default() };
+        let dual = player_dual::Dual { core: core_name.clone(), options: pocket_ui::ds_dual::Override::started(split_at_start), ..Default::default() };
         // Settings → Playing → Console boot screen, as the handheld view hands it (`android_handheld::launch_settings`): a start
         // that loads no moment runs the console's own boot screen when the player's BIOS is in the private BIOS folder (Game check
         // copies it there), and names the file it needs when it isn't; pocket-core's rule on Linux (`boot_screen::for_start`).
@@ -591,20 +597,18 @@ impl Player {
         // Every start settles the 0.9 hack beside the game first, the Original's too (`softpatch::legacy_stack`).
         let legacy_patches = pocket_ui::softpatch::legacy_stack(patch_rom);
         if !legacy_patches.is_empty() {
-            let migrate_core = pocket_ui::core_options::core_id(Path::new(core_path));
             let hack_base = pocket_ui::slots::apply_patch_key(legacy_base.clone(), &legacy_patches);
-            let migrated = pocket_ui::softpatch::migrate_legacy(patch_data, patch_rom, &migrate_core, &legacy_patches, Some(&saves), Some((&legacy_base, &hack_base)), None);
+            let migrated = pocket_ui::softpatch::migrate_legacy(patch_data, patch_rom, &core_name, &legacy_patches, Some(&saves), Some((&legacy_base, &hack_base)), None);
             if migrated.saves_copied > 0 || migrated.states_copied > 0 {
                 log::info!("softpatch: migrated {} saves and {} state files from pre-0.10 layout", migrated.saves_copied, migrated.states_copied);
             }
         }
-        let boot_core = pocket_ui::core_options::core_id(Path::new(core_path));
         let boot_missing = match pocket_ui::boot_screen::for_start(&pocket_ui::boot_screen::Start {
             on: launch["boot_screen"].as_bool().unwrap_or(false),
             auto: &pocket_ui::slots::auto_path(&base),
             skip_resume: false,
             handed_over: false,
-            core: &boot_core,
+            core: &core_name,
             system: &system,
             rom: Path::new(rom),
             bios_dir: &bios,
@@ -617,14 +621,20 @@ impl Player {
             pocket_ui::boot_screen::Boot::Missing(file) => Some(file),
             pocket_ui::boot_screen::Boot::NotHere => None,
         };
+        let option_layers = pocket_ui::core_options::OptionLayers {
+            underlay: Vec::new(),
+            recommended,
+            game_profile,
+            saved: selected.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
+        };
         // GLES PPSSPP can start its EmuThread during bootstrap or a state restore.
         // It inherits this thread's affinity at creation, so apply it before either.
         let mut placement = pocket_ui::core_pacing::Placement::of_this_device();
-        if boot_core == "ppsspp" && placement.fast().is_some_and(|cpus| cpus.len() == 1) {
+        if core_name == "ppsspp" && placement.fast().is_some_and(|cpus| cpus.len() == 1) {
             placement = pocket_ui::core_pacing::Placement::new(&[]);
         }
-        let mut core = CoreSession::start(|| Core::load_with_patches(Path::new(core_path), Path::new(rom), &bios, &saves, &selected, &active_patches))?;
-        if boot_core == "ppsspp" && placement.fast().is_some_and(|cpus| cpus.len() > 1) {
+        let mut core = CoreSession::start(|| Core::load_with_layers(Path::new(core_path), Path::new(rom), &bios, &saves, &option_layers, &active_patches))?;
+        if core_name == "ppsspp" && placement.fast().is_some_and(|cpus| cpus.len() > 1) {
             placement.keep(Instant::now());
         }
         log::info!("player placement: fast_cpus={}", placement.label());
@@ -744,6 +754,15 @@ impl Player {
         // RetroAchievements, when an account is signed in: everything slow runs on the session's own threads.
         let ra = player_achievements::Achievements::start(&data, &system, Path::new(rom), &key, &core, hardcore);
         let no_states = pocket_ui::state_policy::core_no_states(&core_id).filter(|_| core.states_off());
+        // A fresh boot shows the start view with the cover the shelf shows: the Handheld view keeps covers in its own
+        // folder, keyed by its path of the game.
+        let opening = matches!(resume, pocket_ui::libretro::Resume::NoState).then(|| {
+            let mut places = vec![(data.clone(), shelf_rom.clone()), (data.clone(), PathBuf::from(rom))];
+            if let (Some(dir), Some(game)) = (launch["settings_dir"].as_str(), launch["settings_rom"].as_str()) {
+                places.insert(0, (PathBuf::from(dir), PathBuf::from(game)));
+            }
+            player_video::Opening::with_cover(player_video::launch_cover(&places, &system, 1200))
+        });
         Ok(Self {
             ra,
             ra_lines: Vec::new(),
@@ -788,7 +807,7 @@ impl Player {
             card_area: Area::new(0, 0, 0, 0),
             card_label: String::new(),
             first_frame: false,
-            opening: matches!(resume, pocket_ui::libretro::Resume::NoState).then(player_video::Opening::default),
+            opening,
             paused: false,
             resumed: matches!(resume, pocket_ui::libretro::Resume::Resumed | pocket_ui::libretro::Resume::ResumedAgain),
             suspended: false,
@@ -822,8 +841,6 @@ impl Player {
             quit: false,
             picture,
             options,
-            saved_options,
-            options_path,
             buttons: 0,
             pulses: 0,
             pressed_as: std::collections::HashMap::new(),
@@ -2672,19 +2689,22 @@ impl Player {
             None => (),
         }
     }
-    /// Restore defaults (Linux's): the picture's, Earlier's and Over the game's choices for the console and the game go,
-    /// every emulator option is back on its default (at once, as a change on the Emulator page is) and its saved file is
-    /// emptied, Hold to toggle is off. Resolution's default comes with the next start.
+    /// Restore defaults (Linux's): the picture's, Earlier's, Over the game's and `opt.*` choices for the console and
+    /// the game go, and every emulator option reloads back to its recommended default (device tier + game profile +
+    /// curation + core default). Resolution's default comes with the next start.
     fn restore_defaults(&mut self) {
-        let mut failed = self.picture.restore_defaults().err();
+        let failed = self.picture.restore_defaults().err();
         pocket_ui::rumble::set_strength(pocket_ui::rumble::Strength::Medium);
-        for option in &mut self.options {
-            if option.current != option.default && self.core.set_option(&option.key, &option.default) {
-                option.current = option.default.clone();
-            }
+        let mut reset_saved: Vec<(String, String)> = Vec::new();
+        let (_, ws) = pocket_ui::dc_widescreen::for_start(&self.system, &self.dual.core, None);
+        reset_saved.extend(ws.into_iter().map(|(k, v)| (k.to_string(), v)));
+        if self.dual.split.is_some() {
+            let mut forced: Vec<(&str, &str)> = Vec::new();
+            pocket_ui::ds_dual::place(&self.dual.core, &mut forced);
+            reset_saved.extend(forced.into_iter().map(|(k, v)| (k.to_string(), v.to_string())));
         }
-        self.saved_options.clear();
-        pocket_ui::fsutil::write_json_soon(&self.options_path, &self.saved_options);
+        self.core.reload_options(&reset_saved);
+        (self.option_categories, self.options) = self.core.options_snapshot();
         self.hold_button = None;
         self.held = Default::default();
         // Controls back to the console's own (their `ctl.*` went with the game's settings), as Linux's
@@ -2852,10 +2872,17 @@ impl Player {
         let at = option.values.iter().position(|v| v.value == option.current).unwrap_or(0);
         let i = (at as i32 + delta).rem_euclid(option.values.len() as i32) as usize;
         let value = option.values[i].value.clone();
-        if self.core.set_option(&option.key, &value) {
-            option.current = value.clone();
-            self.saved_options.insert(option.key.clone(), value);
-            pocket_ui::fsutil::write_json_soon(&self.options_path, &self.saved_options);
+        let key = option.key.clone();
+        if self.core.set_option(&key, &value) {
+            let prev = std::mem::replace(&mut option.current, value.clone());
+            let kept = self.picture.keep_core_option(option, &value);
+            if let Err(e) = kept {
+                self.core.set_option(&key, &prev);
+                if let Some(opt) = self.options.get_mut(self.row - picture::ROWS - 1) {
+                    opt.current = prev;
+                }
+                self.message = said(e, pocket_ui::save_trouble::SETTING_FAILED);
+            }
         }
     }
     fn activate(&mut self) {
@@ -3834,10 +3861,10 @@ impl Player {
         }
         let chosen = player_dual::chosen();
         let set = {
-            let (core, saved, options, id) = (&self.core, &self.saved_options, &self.options, &self.dual.core);
-            // The player's own value: the saved one, else the option's default, else the one pocket-ui starts the core with.
+            let (core, picture, options, id) = (&self.core, &self.picture, &self.options, &self.dual.core);
+            // The player's own value: the saved `opt.<key>`, else the option's recommended default, else curation.
             let own = |k: &str| {
-                saved.get(k).cloned()
+                picture.core_option(k)
                     .or_else(|| options.iter().find(|o| o.key == k).map(|o| o.default.clone()))
                     .or_else(|| pocket_ui::core_options::curation(id).defaults.iter().find(|(c, _)| *c == k).map(|(_, v)| v.to_string()))
             };
@@ -3904,7 +3931,7 @@ impl Player {
                 || self.touch_visible || !self.note.is_empty() || self.level_bar.is_some();
             if opening.waiting(Instant::now(), self.cpu_frame.as_ref(), bypass) {
                 let size = (self.view.2.max(1) as u32, self.view.3.max(1) as u32);
-                let changed = opening.paint(&mut self.pixels, &mut self.text, size, &self.system, &self.title);
+                let changed = opening.paint(&mut self.pixels, &mut self.text, size, &self.title);
                 let upload = if changed { player_graphics::Upload::All } else { player_graphics::Upload::None };
                 let panel = (size.0 as i32, size.1 as i32);
                 self.core.frontend_current();

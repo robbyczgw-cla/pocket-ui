@@ -260,6 +260,9 @@ impl BackPixels {
     }
 }
 
+/// How far the finger goes sideways, as a share of the screen's width, for a half turn of the box (`BoxView::drag`).
+pub const DRAG_HALF_TURN: f32 = 0.45;
+
 /// The box's state on an open card.
 #[derive(Default)]
 pub struct BoxView {
@@ -563,6 +566,14 @@ impl BoxView {
         self.opened_at = None;
     }
 
+    /// The finger moved `px` sideways over the box on a screen `screen_w` wide: the box turns with it, without steps, a half
+    /// turn for `DRAG_HALF_TURN` of the width, as a box held in the hand.
+    pub fn drag(&mut self, px: f32, screen_w: f32) {
+        if px != 0.0 {
+            self.rotate(-px / (DRAG_HALF_TURN * screen_w.max(1.0)));
+        }
+    }
+
     pub fn settle_rotation(&mut self) {
         if self.angle.take().is_some() { self.turn_face = None; }
     }
@@ -640,6 +651,28 @@ impl BoxView {
 
     pub fn scrollable(&self) -> bool {
         self.back && self.max_scroll > 0
+    }
+
+    /// Touch scroll state for the box back as `(selected, total)` steps of `step` pixels, matching `Manual::touch_rows`.
+    pub fn touch_rows(&self, step: i32, links: usize) -> Option<(usize, usize)> {
+        if !self.back || self.album.is_some() || self.zoomed() || step <= 0 {
+            return None;
+        }
+        if !self.scrollable() && links == 0 {
+            return None;
+        }
+        let max = self.max_scroll.max(0).min(1_000_000);
+        let scroll_steps = ((max + step - 1) / step) as usize;
+        let scroll_sel = if self.scroll <= 0 {
+            0
+        } else if self.scroll >= max {
+            scroll_steps
+        } else {
+            let s = ((self.scroll + step - 1) / step) as usize;
+            if scroll_steps >= 2 { s.min(scroll_steps - 1).max(1) } else { s }
+        };
+        let link_pos = if links > 0 { self.link.map_or(0, |l| l + 1) } else { 0 };
+        Some((scroll_sel + link_pos, scroll_steps + links + 1))
     }
 
     /// Where fact `i` of the back's links is on the canvas the back was painted on, (x, y, w, h), while it is in view:
@@ -1306,8 +1339,14 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
     facts.extend(d.players.clone().map(|p| ("Players", p)));
     facts.extend(d.scores.clone().map(|s| ("Reviews", s)));
     // The label column holds the widest label: a face wider than Barlow (Settings → Look → Style) or a longer German word.
-    let gap = text.width(Face::Body, 28, "  ");
+    let gap = text.width(Face::Body, 28, "  ").max(24);
     let key_w = facts.iter().map(|(k, _)| text.width(Face::Body, 28, k) + gap).fold(key_w, i32::max).min(col_w / 2);
+    // A key wider than the capped column (e.g. long German labels in Large Pixelify on narrow boxes) steps down
+    // before it can touch its value, matching `game_info`.
+    let draw_key = |c: &mut Canvas, text: &mut Text, x: i32, y: i32, max_w: i32, k: &str| {
+        let (px, k) = text.fit_sizes(Face::Body, &[28, 24], k, max_w.max(1));
+        text.draw(c, Face::Body, px, x, y, soft, &k);
+    };
     if facts.is_empty() {
         for l in text.wrap(Face::Body, 28, "Not in the offline game list, so there are no facts to show.", col_w) {
             text.draw(c, Face::Body, 28, inner_x, ly, soft, &l);
@@ -1315,7 +1354,7 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
         }
     }
     for (i, (k, v)) in facts.into_iter().enumerate() {
-        text.draw(c, Face::Body, 28, inner_x, ly, soft, k);
+        draw_key(c, text, inner_x, ly, key_w - gap, k);
         // A developer, series or genre the player has other games of: one line, its arrow, a pill when selected.
         if let Some(l) = i.checked_sub(first_fact).and_then(|f| d.links.iter().position(|(x, _)| *x == f)) {
             crate::kit::link_value(c, text, (inner_x + key_w, ly, col_w - key_w), &v, link == Some(l), (ink, soft, ink, paper));
@@ -1345,7 +1384,7 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
     ry += row;
     let rkey = key_w;
     let rw = col_w - rkey;
-    text.draw(c, Face::Body, 28, rx, ry, soft, "Status");
+    draw_key(c, text, rx, ry, rkey - gap, "Status");
     let mut sx = rx + rkey;
     if d.status != Status::NotStarted {
         paint_mark(c, sx + 10, ry - 10, d.status, ink);
@@ -1354,12 +1393,12 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
     let fitted = text.fit(Face::Body, 28, d.status.label(), rx + rkey + rw - sx);
     text.draw(c, Face::Body, 28, sx, ry, ink, &fitted);
     ry += row;
-    text.draw(c, Face::Body, 28, rx, ry, soft, "Played");
+    draw_key(c, text, rx, ry, rkey - gap, "Played");
     let played = d.played.map_or(d.not_played().to_string(), |(_, secs)| crate::play_time::duration(secs));
     let fitted = text.fit(Face::Body, 28, &played, rw);
     text.draw(c, Face::Body, 28, rx + rkey, ry, ink, &fitted);
     ry += row;
-    text.draw(c, Face::Body, 28, rx, ry, soft, "Rating");
+    draw_key(c, text, rx, ry, rkey - gap, "Rating");
     if d.rating > 0 {
         paint_stars(c, rx + rkey + 12, ry - 10, 11, d.rating, ink, mix(paper, ink, 60));
     } else {
@@ -1368,13 +1407,13 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
     }
     ry += row;
     if let Some(p) = &d.patch {
-        text.draw(c, Face::Body, 28, rx, ry, soft, "Patch");
+        draw_key(c, text, rx, ry, rkey - gap, "Patch");
         let fitted = text.fit(Face::Body, 28, p, rw);
         text.draw_name(c, Face::Body, 28, rx + rkey, ry, ink, &fitted);
         ry += row;
     }
     if let Some(a) = d.achievements.as_ref().filter(|_| !d.progress_achievements) {
-        text.draw(c, Face::Body, 28, rx, ry, soft, "Unlocked");
+        draw_key(c, text, rx, ry, rkey - gap, "Unlocked");
         let fitted = text.fit(Face::Body, 28, a, rw);
         text.draw(c, Face::Body, 28, rx + rkey, ry, ink, &fitted);
         ry += row;
@@ -1383,7 +1422,7 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
     // a cartridge's label (the slots stay plain: at this size a thumbnail of the cover is only noise).
     if let Some(saves) = &d.saves {
         let n = saves.filled.iter().filter(|f| **f).count();
-        text.draw(c, Face::Body, 28, rx, ry, soft, "Save slots");
+        draw_key(c, text, rx, ry, rkey - gap, "Save slots");
         let (value, color) = if n > 0 { (format!("{n} of {}", saves.filled.len()), ink) } else { ("All empty".to_string(), soft) };
         let fitted = text.fit(Face::Body, 28, &value, rw);
         text.draw(c, Face::Body, 28, rx + rkey, ry, color, &fitted);
@@ -1403,7 +1442,7 @@ fn paint_back_body(c: &mut Canvas, text: &mut Text, d: &CardData, pictures: &[Ca
     }
     // A PortMaster port: its performance and fan, the busy-core offer and the note of a newer version, as on the flat card.
     if let Some((speed, hint)) = &d.port {
-        text.draw(c, Face::Body, 28, rx, ry, soft, "Speed");
+        draw_key(c, text, rx, ry, rkey - gap, "Speed");
         let fitted = text.fit(Face::Body, 28, speed, rw);
         text.draw(c, Face::Body, 28, rx + rkey, ry, ink, &fitted);
         ry += row;
@@ -1870,6 +1909,83 @@ mod tests {
         // The old rule (frames only while it moves) leaves the slow screen on an in-between frame: what the tester saw.
         let (_, view, _) = turn_on_a_screen(Medium::SegaDisc, Duration::from_millis(150), &[0], &|_, moving| moving);
         assert!(view.flip_at.is_some(), "frames only while it moves: the last one shows the box half turned");
+    }
+
+    /// The finger on the box (`app_touch`): past the tap's slop every small move turns the box a little, never in 30°
+    /// jumps after a long way (120 px of finger before anything moved); a half turn is `DRAG_HALF_TURN` of the screen.
+    #[test]
+    fn a_finger_turns_the_box_smoothly_with_every_small_move() {
+        use crate::game_card::Card;
+        use crate::touch::{box_pitch, Gesture, Phase, Recognizer};
+        let (w, h) = (1280usize, 960usize);
+        let mut text = Text::builtin();
+        let mut card = Card::new(CardData { title: "Lunar".into(), ..Default::default() });
+        card.show_details();
+        card.boxed = Some(BoxView::new());
+        let medium = Medium::Gb;
+        let front = Pic::new(340, 360, 0xffff00ff);
+        let inp = Inputs { medium, kind: medium.game(), look: Look { color: 0x304050, band: 0x8090a0, plastic: 0x202020, tape: false },
+            front: Some(&front), game: None, cover: None, console: None, back: None, back_zoom: None, moving: &[] };
+        let mut paint = |card: &mut Card| {
+            let mut px = vec![pal().void; w * h];
+            card.paint_box(&mut Canvas::new(&mut px, w as u32, h as u32), &mut text, &inp, None);
+            px
+        };
+        let mut finger = Recognizer::default();
+        let t0 = std::time::Instant::now();
+        // The box page has no rows sideways: its hits' pitch is (0, 0).
+        let mut feed = |card: &mut Card, phase: Phase, x: f32| {
+            if let Some(Gesture::Scroll { steps, vertical: false }) = finger.feed(phase, x, 480.0, t0, box_pitch((0.0, 0.0))) {
+                card.boxed.as_mut().unwrap().drag(steps as f32, w as f32);
+            }
+        };
+        // Held still at the front, past its opening animation, so only the finger changes the picture.
+        card.boxed.as_mut().unwrap().rotate(0.0);
+        let rest = paint(&mut card);
+        assert!(paint(&mut card) == rest, "the box at rest stays put");
+        feed(&mut card, Phase::Down, 400.0);
+        feed(&mut card, Phase::Move, 412.0);
+        assert!(paint(&mut card) == rest, "a tap's wobble turns nothing");
+        feed(&mut card, Phase::Move, 450.0);
+        let mut last = paint(&mut card);
+        assert!(last != rest, "past the slop the box follows the finger");
+        let mut x = 450.0;
+        for i in 0..8 {
+            x += 12.0;
+            feed(&mut card, Phase::Move, x);
+            let now = paint(&mut card);
+            assert!(now != last, "12 px more turned the box (move {i})");
+            last = now;
+        }
+        // On to a half turn: the back is in front, after about `DRAG_HALF_TURN` of the width in all.
+        while x < 400.0 + DRAG_HALF_TURN * w as f32 + 2.0 {
+            x += 12.0;
+            feed(&mut card, Phase::Move, x);
+        }
+        feed(&mut card, Phase::Up, x);
+        assert!(card.boxed.as_ref().unwrap().back, "a half turn shows the back");
+    }
+
+    #[test]
+    fn box_touch_drag_across_slop_does_not_jump_angle() {
+        use crate::touch::{box_pitch, Gesture, Phase, Recognizer, BOX_PITCH_PX, SLOP_PX};
+        let screen_w = 720.0;
+        let mut bx = BoxView::new();
+        bx.rotate(0.0);
+        let mut finger = Recognizer::default();
+        let t0 = std::time::Instant::now();
+        let pitch = box_pitch((0.0, 80.0));
+        finger.feed(Phase::Down, 360.0, 360.0, t0, pitch);
+        assert_eq!(finger.feed(Phase::Move, 360.0 + SLOP_PX, 360.0, t0, pitch), None);
+        let g = finger.feed(Phase::Move, 360.0 + SLOP_PX + 1.0, 360.0, t0, pitch);
+        let Some(Gesture::Scroll { steps, vertical: false }) = g else {
+            panic!("expected smooth horizontal scroll right after slop, got {g:?}");
+        };
+        bx.drag(steps as f32 * BOX_PITCH_PX, screen_w);
+        let angle = bx.angle.unwrap();
+        let delta_half_turns = angle.min(2.0 - angle);
+        let delta_deg = delta_half_turns * 180.0;
+        assert!(delta_deg > 0.0 && delta_deg < 2.0, "1 px past slop must turn smoothly (~0.56 deg), not jump {delta_deg:.1} deg");
     }
 
     #[test]

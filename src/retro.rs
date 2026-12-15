@@ -2,10 +2,10 @@
 //! (docs/RETRO-STYLE.md). It is the fourth value of the Style row (`font_style::FontStyle::Retro`, settings.json
 //! `"font": "retro"`); the looks (Shelf, Cabinet, Easy, Kids, …), the box art and Continue stay as they are. What it
 //! changes, all from here:
-//! - the colours: the same eleven unified themes as Barlow (`palette::Colours`: Cocoa, Pea, OLED Black, Indigo Cube,
-//!   Grey Brick, Green X, Blue Station and the four rooms 80s, 90s, 2000s, Firefly), each dark and light with a Retro
-//!   selection bar (`scheme`); switching Style keeps the active theme. A room paints its wall in Retro's chunkier
-//!   pixels (`wall_block`);
+//! - the colours: the same fifteen unified themes as Barlow (`palette::Colours`: Cocoa, Pea, OLED Black, Indigo Cube,
+//!   Grey Brick, Green X, Blue Station, the soft colour themes Rose, Berry, Lagoon, Honey and the four rooms 80s, 90s,
+//!   2000s, Firefly), each dark and light with a Retro selection bar (`scheme`); switching Style keeps the active theme.
+//!   A room paints its wall in Retro's chunkier pixels (`wall_block`);
 //! - the type: Departure Mono or Pixelify Sans for titles and body text (`font_style`);
 //! - the chrome: panels, sheets, pills and the hint bar as chunky pixel windows with notched corners and an inner line
 //!   (`frame`), the selection as a bevelled bar with a pixel cursor (`bar`), key caps as notched blocks (`cap`);
@@ -26,11 +26,11 @@ pub fn on() -> bool {
     crate::font_style::get() == crate::font_style::FontStyle::Retro
 }
 
-/// Retro and Barlow share the exact same 11 themes (`palette::Colours`); switching Style keeps the active theme,
+/// Retro and Barlow share the exact same 15 themes (`palette::Colours`); switching Style keeps the active theme,
 /// while Retro paints each with its pixel chrome and its own selection bar (`scheme`).
 pub type Colours = crate::palette::Colours;
 
-/// The Retro style's `Scheme` for each of the eleven unified themes.
+/// The Retro style's `Scheme` for each of the fifteen unified themes.
 pub fn scheme(c: Colours) -> &'static Scheme {
     match c {
         Colours::Cocoa => &COCOA,
@@ -40,6 +40,10 @@ pub fn scheme(c: Colours) -> &'static Scheme {
         Colours::GreyBrick => &GREY_BRICK,
         Colours::GreenX => &GREEN_X,
         Colours::BlueStation => &BLUE_STATION,
+        Colours::Rose => &ROSE,
+        Colours::Berry => &BERRY,
+        Colours::Lagoon => &LAGOON,
+        Colours::Honey => &HONEY,
         Colours::Eighties => &EIGHTIES,
         Colours::Nineties => &NINETIES,
         Colours::TwoThousands => &TWO_THOUSANDS,
@@ -465,6 +469,34 @@ pub const TWO_THOUSANDS: Scheme = Scheme {
     ..crate::palette::TWO_THOUSANDS
 };
 
+/// The soft colour themes in Retro: Barlow's colours, wood, plates and lamp (`palette::ROSE` and on), with Retro's flat
+/// selection bar in the theme's own hue instead of the near-white paper Barlow selects with: a light bar with dark ink
+/// on the dark page, and on the light page a deep bar with pale ink, as the console themes have it, so the bar stands
+/// out from the page and the window's lines alike.
+pub const ROSE: Scheme = Scheme {
+    dark: Palette { select: 0xe88aab, label_dust: 0x4c2836, ..crate::palette::ROSE.dark },
+    light: Palette { label: 0x9c3a5e, select: 0x9c3a5e, ink: 0xfff7fa, label_dust: 0xf6d8e3, ..crate::palette::ROSE.light },
+    ..crate::palette::ROSE
+};
+
+pub const BERRY: Scheme = Scheme {
+    dark: Palette { select: 0xec7f72, label_dust: 0x46201d, ..crate::palette::BERRY.dark },
+    light: Palette { label: 0x8e2433, select: 0x8e2433, ink: 0xfff6f4, label_dust: 0xf6d6d2, ..crate::palette::BERRY.light },
+    ..crate::palette::BERRY
+};
+
+pub const LAGOON: Scheme = Scheme {
+    dark: Palette { select: 0x55cdb8, label_dust: 0x183d36, ..crate::palette::LAGOON.dark },
+    light: Palette { label: 0x13695e, select: 0x13695e, ink: 0xf4fffc, label_dust: 0xcdeee6, ..crate::palette::LAGOON.light },
+    ..crate::palette::LAGOON
+};
+
+pub const HONEY: Scheme = Scheme {
+    dark: Palette { select: 0xe8b84a, label_dust: 0x463612, ..crate::palette::HONEY.dark },
+    light: Palette { label: 0x7a5a0c, select: 0x7a5a0c, ink: 0xfffaeb, label_dust: 0xf4e6bf, ..crate::palette::HONEY.light },
+    ..crate::palette::HONEY
+};
+
 /// Cocoa: dark chocolate and cream, a tangerine selection, and warm walnut or honey oak.
 pub const COCOA: Scheme = Scheme {
     dark: Palette {
@@ -662,7 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn retro_and_barlow_share_the_same_eleven_themes() {
+    fn retro_and_barlow_share_the_same_fifteen_themes() {
         let mut seen = vec![Colours::Cocoa];
         let mut c = Colours::Cocoa;
         for _ in 1..Colours::ALL.len() {
@@ -670,19 +702,19 @@ mod tests {
             seen.push(c);
         }
         assert_eq!(seen, Colours::ALL.to_vec());
-        assert_eq!(Colours::ALL.len(), 11);
+        assert_eq!(Colours::ALL.len(), 15);
         assert_eq!(c.step(true), Colours::Cocoa);
         assert_eq!(Colours::Cocoa.step(false), Colours::Firefly);
         let labels: Vec<&str> = Colours::ALL.iter().map(|c| c.label()).collect();
         assert_eq!(
             labels,
-            ["Cocoa", "Pea", "OLED Black", "Indigo Cube", "Grey Brick", "Green X", "Blue Station", "80s", "90s", "2000s", "Firefly"]
+            ["Cocoa", "Pea", "OLED Black", "Indigo Cube", "Grey Brick", "Green X", "Blue Station", "Rose", "Berry", "Lagoon", "Honey", "80s", "90s", "2000s", "Firefly"]
         );
         use crate::era_room::Era;
         let eras: Vec<_> = Colours::ALL.iter().map(|c| c.era()).collect();
         assert_eq!(
             eras,
-            [None, None, None, None, None, None, None, Some(Era::Eighties), Some(Era::Nineties), Some(Era::TwoThousands), Some(Era::Firefly)]
+            [None, None, None, None, None, None, None, None, None, None, None, Some(Era::Eighties), Some(Era::Nineties), Some(Era::TwoThousands), Some(Era::Firefly)]
         );
         for c in Colours::ALL {
             assert!(!c.label().is_empty() && !c.blurb().is_empty(), "{c:?}");
@@ -698,7 +730,8 @@ mod tests {
         }
         // The Mobile view paints no room: it leaves the four rooms out, also when one was chosen in the handheld view.
         assert_eq!(Colours::Pea.step_on(true, true), Colours::OledBlack);
-        assert_eq!(Colours::BlueStation.step_on(true, true), Colours::Cocoa);
+        assert_eq!(Colours::BlueStation.step_on(true, true), Colours::Rose);
+        assert_eq!(Colours::Honey.step_on(true, true), Colours::Cocoa);
         assert_eq!(Colours::Nineties.step_on(true, true), Colours::Cocoa);
         // Saved values round-trip and legacy "warm" maps to Cocoa.
         assert_eq!(serde_json::to_string(&Colours::TwoThousands).unwrap(), r#""two-thousands""#);

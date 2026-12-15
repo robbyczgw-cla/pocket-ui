@@ -148,7 +148,7 @@ From EmulationStation lives under Settings → System → [Advanced](settings-sy
 | **Import saves** | Copies in-game saves from separate `saves/<system>/` or `PSP/SAVEDATA` folders on your games card beside their matching games, without overwriting existing saves or touching the originals. See [Bringing your games](bring-your-games.md#moving-your-saves) |
 | **Systems on the shelf** | Show or hide individual consoles on Home (displays "1 hidden" etc. when any console is unchecked) and optionally put **Favourites first** on each console's shelf. See [Systems on the shelf](#systems-on-the-shelf) |
 | **Hidden games** | pocket-ui for Android only: lists every game you hid from your shelf so you can restore it with **A**. On pocket-ui OS and TrimUI Brick, Hidden games lives inside Settings → System → [Storage](storage.md) |
-| **Curator** | Individual switches for Lens, smart shelves, Just Play, Echoes, Versions, Pixel Path and Play history. See [Curator](#curator) |
+| **Curator** | Individual switches for Lens, smart shelves, Just Play, Similar games, Versions, Pixel Path and Play history. See [Curator](#curator) |
 | **Screenshots** | Browse screenshots taken with HOME + A grouped by day (A views full screen, X deletes). Top row **My shelf as a picture** renders a shareable 1440×1440 square portrait of up to 20 games (favourites, stickered and boxed titles first) with trophy, plant and a small pocket-ui mark. See [Looking at your screenshots](playing.md#looking-at-your-screenshots) |
 | **Ports & apps** | pocket-ui for Android only: game apps (ports, recompilations, store games) stand on their own shelf beside your consoles; choose which apps stand there |
 
@@ -221,9 +221,9 @@ changes apply live):
 |---|---|---|
 | **Lens & smart shelves** | Off | Adds Curator (with Lens and pinned smart shelves) to Home. Starts On in Enthusiast or on upgraded pre-switch setups |
 | **Just Play on Home** | On | Puts Just Play on Home: A launches a smart pick immediately, X previews it with a reason ([Just Play](curator.md#just-play)). Stays Off after upgrading only if Lens was previously Off |
-| **Echoes on the game card** | Off | Shows "More like this" recommendations on every game card |
-| **Merge versions in mixed lists** | Off | Combines multi-console copies of the same game into one entry in Favourites, smart shelves and Echoes, launching your preferred version |
-| **Games not on this device in Echoes** | Off | Lets Echoes suggest a few matching titles you don't own yet (names only, no store) |
+| **Similar games on the game card** | Off | Shows "More like this" recommendations on every game card |
+| **Merge versions in mixed lists** | Off | Combines multi-console copies of the same game into one entry in Favourites, smart shelves and Similar games, launching your preferred version |
+| **Games not on this device in Similar games** | Off | Lets Similar games suggest a few matching titles you don't own yet (names only, no store) |
 | **Pixel Path in the pause menu** | Off | Adds [Pixel Path](pause-menu.md#pixel-path) to the pause menu and unlocks the Pixel Path overlay under [Over the game](#over-the-game) (falling back to FPS when Off) |
 | **Play history** | On | Powers Curator → History and Year in review on-device ([Play history](curator.md#play-history)). Turning it Off pauses recording without deleting past history |
 

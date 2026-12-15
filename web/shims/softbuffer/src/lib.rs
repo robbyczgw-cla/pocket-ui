@@ -1,5 +1,6 @@
 //! The browser demo's softbuffer (docs/WEB-DEMO.md): `Surface::buffer_mut` hands the App a 0RGB buffer, `present`
-//! turns it into RGBA for the page's `putImageData` and keeps it until the page takes it (`web::take_frame`).
+//! turns it into RGBA for the page's `putImageData` and keeps it until the page takes it (`web::take_frame`). The lower
+//! canvas's window (two screens, winit's `Window::is_lower`) has a frame of its own.
 
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
@@ -27,12 +28,18 @@ pub struct Surface<D, W> {
     _display: PhantomData<D>,
     size: (u32, u32),
     pixels: Vec<u32>,
+    /// Which of the page's frames: 0 the upper (or only) canvas, 1 the lower.
+    slot: usize,
+}
+
+impl<D, W: std::borrow::Borrow<winit::window::Window>> Surface<D, W> {
+    pub fn new(_context: &Context<D>, window: W) -> Result<Self, SoftBufferError> {
+        let slot = usize::from(window.borrow().is_lower());
+        Ok(Surface { _window: window, _display: PhantomData, size: (0, 0), pixels: Vec::new(), slot })
+    }
 }
 
 impl<D, W> Surface<D, W> {
-    pub fn new(_context: &Context<D>, window: W) -> Result<Self, SoftBufferError> {
-        Ok(Surface { _window: window, _display: PhantomData, size: (0, 0), pixels: Vec::new() })
-    }
     pub fn resize(&mut self, w: NonZeroU32, h: NonZeroU32) -> Result<(), SoftBufferError> {
         self.size = (w.get(), h.get());
         self.pixels.resize((w.get() * h.get()) as usize, 0);
@@ -60,7 +67,7 @@ pub struct Buffer<'a, D, W> {
 }
 impl<D, W> Buffer<'_, D, W> {
     pub fn present(self) -> Result<(), SoftBufferError> {
-        web::publish(&self.surface.pixels, self.surface.size);
+        web::publish(self.surface.slot, &self.surface.pixels, self.surface.size);
         Ok(())
     }
     /// The page has no partial update: the damage rows (pocket-fb's on a device) are a whole frame here.
@@ -92,10 +99,14 @@ pub mod web {
         pub seq: u64,
     }
 
-    static FRAME: Mutex<Frame> = Mutex::new(Frame { rgba: Vec::new(), size: (0, 0), seq: 0 });
+    /// The upper (or only) canvas's frame and the lower canvas's.
+    static FRAME: [Mutex<Frame>; 2] = [
+        Mutex::new(Frame { rgba: Vec::new(), size: (0, 0), seq: 0 }),
+        Mutex::new(Frame { rgba: Vec::new(), size: (0, 0), seq: 0 }),
+    ];
 
-    pub(crate) fn publish(pixels: &[u32], size: (u32, u32)) {
-        let mut f = FRAME.lock().unwrap_or_else(|p| p.into_inner());
+    pub(crate) fn publish(slot: usize, pixels: &[u32], size: (u32, u32)) {
+        let mut f = FRAME[slot.min(1)].lock().unwrap_or_else(|p| p.into_inner());
         f.rgba.resize(pixels.len() * 4, 0);
         for (out, &p) in f.rgba.chunks_exact_mut(4).zip(pixels) {
             out.copy_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]);
@@ -104,9 +115,10 @@ pub mod web {
         f.seq += 1;
     }
 
-    /// The newest frame when it is newer than `seen`: copied into `out` (resized to fit), with its size and number.
-    pub fn take_frame(seen: u64, out: &mut Vec<u8>) -> Option<(u32, u32, u64)> {
-        let f = FRAME.lock().unwrap_or_else(|p| p.into_inner());
+    /// Canvas `slot`'s newest frame (0 upper, 1 lower) when it is newer than `seen`: copied into `out` (resized to
+    /// fit), with its size and number.
+    pub fn take_frame(slot: usize, seen: u64, out: &mut Vec<u8>) -> Option<(u32, u32, u64)> {
+        let f = FRAME[slot.min(1)].lock().unwrap_or_else(|p| p.into_inner());
         if f.seq == seen || f.rgba.is_empty() {
             return None;
         }

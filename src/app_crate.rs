@@ -230,6 +230,25 @@ impl App {
         }
     }
 
+    /// Shelf space is off: no game waits to be swapped and none is on its way, and the crate, no screen any more, goes
+    /// back to Home with nothing of the Cabinet's or the shelf's scroll left over. True when the crate was in front.
+    /// Called by every `rebuild`, so each way Shelf space goes off (Settings over the crate, a setting read again)
+    /// ends here.
+    pub(crate) fn crate_without_shelf_space(&mut self) -> bool {
+        if self.shelf_space_on() {
+            return false;
+        }
+        self.crate_ui.pick = None;
+        self.crate_ui.swap = None;
+        if self.screen != Screen::Crate {
+            return false;
+        }
+        self.screen = Screen::Home;
+        self.home_item = None;
+        self.cabinet.clear_scroll();
+        true
+    }
+
     /// Something in the crate still moves.
     pub(crate) fn crate_animating(&self, now: Instant) -> bool {
         self.screen == Screen::Crate && (self.crate_ui.swap.is_some() || self.crate_ui.pick.as_ref().is_some_and(|p| now < p.moved_at + Duration::from_millis(400)))
@@ -301,6 +320,11 @@ impl App {
     /// The swap is done: the shelf as it is now, saved, the crate's list again, the game that went in selected.
     pub(crate) fn crate_finish(&mut self) {
         let Some(swap) = self.crate_ui.swap.take() else { return };
+        // Shelf space went off on the way: the remembered shelf stays as it was (`crate_without_shelf_space`).
+        if !self.shelf_space_on() {
+            self.rebuild();
+            return;
+        }
         match &swap.out {
             Some(out) => {
                 self.shelf_space.swap(out, &swap.inn);
@@ -312,6 +336,7 @@ impl App {
         self.shelf_space.save(&self.data_dir);
         let went = swap.out.clone();
         self.rebuild();
+        self.cabinet.clear_scroll();
         if let Some(i) = went.and_then(|p| self.item_of_path(&p)).and_then(|it| self.items.iter().position(|x| *x == it)) {
             self.sel = i;
             self.prev_sel = i;
@@ -812,6 +837,12 @@ impl App {
                 self.hits.row(Area::new(x, board_y - pic.h - rise, pic.w, pic.h), j);
             }
         }
+        // Picking the game that makes room, the shelf's row is the list on screen: a tap on a case picks it (on the
+        // picked one, swaps), a swipe along the row moves the pick (`touch::HitMap::tap`, `clamp_steps`).
+        if let (false, Some(sel)) = (swapping, pick_sel) {
+            let pitch = shelf_pics.iter().map(|p| p.w).sum::<i32>() as f32 / shelf_pics.len().max(1) as f32;
+            self.hits.list(sel.min(shelf_items.len().saturating_sub(1)), shelf_items.len(), pitch.max(1.0), 0.0);
+        }
         if let (false, Some(((x, y), pic))) = (out_in_box, out_way.as_ref()) {
             self.blit_between(c, pic, *x as i32, *y as i32 - pic.h, 256, (0, c.h), left, right);
             scene_check::put("the game going in", *x as i32, *y as i32 - pic.h, pic.w, pic.h, Rests::Held("in the hand, from the shelf to the crate"), true);
@@ -855,17 +886,25 @@ impl App {
         self.shelf_space.forget_missing(|p| on_card.contains(&p.to_path_buf()));
         self.shelf_space.switch_on(n, order);
         self.shelf_space.save(&self.data_dir);
-        self.shelf_space_changed();
+        self.shelf_space_changed(true);
     }
 
     /// Home's rows, the systems' rows and the crate after the shelf changed.
-    fn shelf_space_changed(&mut self) {
+    fn shelf_space_changed(&mut self, reset_to_start: bool) {
         let at = self.items.get(self.sel).copied();
         self.rebuild();
         if let Some(i) = at.and_then(|at| self.items.iter().position(|x| *x == at)) {
             self.sel = i;
             self.prev_sel = i;
+        } else if reset_to_start {
+            if self.screen == Screen::Home && !self.kids_live() && !self.big_live() {
+                self.sel = Item::first_row(&self.items);
+            } else {
+                self.sel = 0;
+            }
+            self.prev_sel = self.sel;
         }
+        self.cabinet.clear_scroll();
         self.request_redraw();
     }
 
@@ -885,7 +924,7 @@ impl App {
             (_, None) => {
                 self.shelf_space.switch_off();
                 self.shelf_space.save(&self.data_dir);
-                self.shelf_space_changed();
+                self.shelf_space_changed(true);
             }
             (None, Some(n)) => {
                 self.leave = Some(pocket_ui::rescue::Dialog { sel: 1, ..pocket_ui::rescue::Dialog::new(pocket_ui::rescue::DialogKind::ShelfSpace(n)) });
@@ -914,7 +953,7 @@ impl App {
         self.shelf_space.save(&self.data_dir);
         let name = self.item_of_path(&path).map(|i| self.crate_title(i)).unwrap_or_default();
         self.card = None;
-        self.shelf_space_changed();
+        self.shelf_space_changed(false);
         self.toast = Some((format!("{name} is in the crate now"), Instant::now()));
     }
 

@@ -168,6 +168,9 @@ Failed to pair: org.bluez.Error.AlreadyExists
 
 # src/cheats.rs
 , the
+# the .cht text a start hands Android's player (launch_text), never painted
+cheat{s}_{s} = "{s}"
+cheats = {s}\n{s}
 Nintendo - Game Boy
 Nintendo - Game Boy Color
 Nintendo - Game Boy Advance
@@ -580,11 +583,16 @@ clock unknown
 cpu{s} at {s} of {s} MHz
 
 # src/sleep.rs
+the power key
+the lid opened
+the lid is open
 back from deep sleep
 @DEFAULT_SINK@
 a stick
 boolean true
 boolean false
+someone came during the switch-off after sleeping
+PowerOff (Slept): {s} during the switch-off; not switched off
 
 # src/standalone.rs
 Pad1
@@ -1124,6 +1132,7 @@ cannot write to {s}: {s}
 frame buffer {s}x{s} with {s} bytes a row
 
 # src/auto_off.rs (log lines and the names of /proc/driver/rtc's fields, never painted)
+{s} wakealarm={s} since_epoch={s} wakeup={s} alarm_IRQ={s}
 alarm_IRQ
 start: {s}
 
@@ -2595,6 +2604,8 @@ RomM keeps another version of this save on top
 no place for its moments
 the Continue changed since
 {s} bytes, more than a Continue that syncs
+a moment of {s} bytes, more than a Continue that syncs
+the Continue didn't pack as it came
 the Continue doesn't read back
 RomM takes no states here ({s})
 RomM keeps no labels on states ({s})
@@ -2602,8 +2613,11 @@ stateFile
 the game's file can't be read
 pocket-ui state
 pocket-ui save
+pocket-ui file
 the Continue couldn't be written to the card
 the Continue didn't read back as written
+the Continue here couldn't be kept as Previous quit: {s}
+copied {s} of {s} bytes
 Final Quest.cue
 Pocket CD Demo.cue
 {s}: {s} differs from what was written
@@ -2751,6 +2765,29 @@ off (switched off)
 # src/report.rs: system.txt's Bluetooth audio section
 no pactl here
 no Bluetooth headphones or speaker connected
+# src/h700_volume.rs: system.txt's codec audio section
+not found in the sink list
+default_sink = {s}
+sink_state = {s}
+sink_volume = {s} %{s}
+, muted
+streams = {s}
+not started (not an H700, or before the first frame)
+off: the codec's UCM file is not the H616 one it knows
+waiting for the codec's controls
+keeper = {s}
+zero_route_clocked = {s}
+open, {s}
+pcm = {s}
+Headphone Jack = {s}
+not listed
+not readable (no debugfs)
+codec headphones
+codec speaker
+another output (Bluetooth, USB or HDMI)
+# src/report_redact.rs: how pocket-ui's own version lines start (system.txt, log)
+pocket_ui =
+pocket_core = pocket-core
 # src/spieltisch.rs, src/web/table.rs: internal I/O errors, JSON field names and HTTP cache headers.
 # src/game_table.rs, src/web/table.rs: internal I/O errors, JSON field names and HTTP cache headers.
 guide is too large
@@ -2897,3 +2934,25 @@ Sega - Naomi
 Sega - Naomi 2
 changed {s}\n{s}
 refused {s}\n{s}
+Method not allowed
+GET, HEAD
+Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r
+HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {s}\r\nContent-Disposition: attachment; filename="{s}"\r\nAccept-Ranges: none\r\n{s}\r
+
+# src/report_redact.rs (the marker a saf:// address becomes in a report, never painted)
+{s}[path]
+
+# src/video_program.rs (a shader variant that cannot be built, logged and replaced by the plain one, never painted)
+SimpleTex without its grain tile
+# While playing's launch extras (`lower_reading::EXTRAS`, `COLOUR_EXTRAS`): Intent keys, never painted.
+lowerManual
+lowerBoxBack
+lowerNote
+lowerTitle
+lowerInfo
+lowerControls
+lowerAchievements
+lowerMap
+lowerBg
+lowerFg
+lowerAccent

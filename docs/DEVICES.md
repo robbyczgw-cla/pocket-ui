@@ -615,7 +615,8 @@ buttons (F is `BTN_MODE`, the HOME key), sleep on the RK3568, the charge current
 
 ROCKNIX's **H700 image** (Allwinner H700, 4× Cortex-A53, Mali-G31, 1 GB, no swap). Computer tests only; research and
 sources are in `RESEARCH-H700-2026-10-27.md` (outside the repo). One generic profile (`Model::H700`, no fan, no touch,
-1 GB, Nintendo labels) plus one row per model in `device::H700_BOARDS`; this table is that list. Device tree strings
+1 GB, Nintendo labels) plus one row per model in `device::H700_BOARDS` (the h700 rows of `assets/data/devices.toml`); this
+table is that list, and `scripts/devices-gen.py --check` fails when the two disagree. Device tree strings
 are ROCKNIX's (`sun50i-h700-anbernic-*.dts`), sizes are what sway gives pocket-ui (landscape; the RG28XX's panel is
 480×640, turned by sway) from the panel files ROCKNIX loads. Every model stays experimental until checked on a handheld.
 X and Y: the built-in "H700 Gamepad" sends the printed X as `BTN_WEST` and Y as `BTN_NORTH` (seen on an RG28XX; ROCKNIX corrects it in its own configs), so `pad.rs` crosses the two for that device name only.

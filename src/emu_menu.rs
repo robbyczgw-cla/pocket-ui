@@ -46,19 +46,24 @@ impl EmuMenu {
     pub fn load(data_dir: &Path, system: &str, rom: &Path, settings: &mut GameSettings) -> Option<EmuMenu> {
         let file = CoreOptionsFile::read(&core_options::file_path(data_dir, system), rom)?;
         let mut values = HashMap::new();
+        let console_scope = settings.level == crate::game_settings::Level::Console;
         for o in &file.options {
             values.insert(o.key.clone(), o.current.clone());
             let key = format!("{KEY_PREFIX}{}", o.key);
-            if let Some(ra) = file.retroarch_underlay.get(&o.key) {
-                // Keep any explicit saved choice matching RetroArch, and persist values differing from
-                // RetroArch (including the core default), without freezing untouched RetroArch values.
-                if o.current != *ra {
+            let is_scope_default = file.is_scope_default(o, &o.current, console_scope);
+            if o.current != file.effective_default(o) {
+                if is_scope_default {
+                    settings.values.remove(&key);
+                } else {
                     settings.values.insert(key, o.current.clone());
                 }
-            } else if o.current != o.default {
-                settings.values.insert(key, o.current.clone());
-            } else {
+            } else if is_scope_default {
                 settings.values.remove(&key);
+            } else if settings.values.contains_key(&key) {
+                // Keep any explicit saved choice matching RetroArch's underlay or this game's profile
+                // (for example a console-wide choice matching Pokemon Snap's Sync), without freezing
+                // untouched underlay or per-game profile defaults into saved settings.
+                settings.values.insert(key, o.current.clone());
             }
         }
         let mapping = Mapping::from_file(&file.controls);
@@ -125,6 +130,12 @@ impl EmuMenu {
         self.file.categories.get(cat).map(|c| c.label.clone())
     }
 
+    /// Whether a held Left/Right may step line `sel` again and again: an option with three values or more. A category
+    /// opens a page and a two-value option is a switch that would flicker.
+    pub fn repeats_sideways(&self, cat: Option<usize>, sel: usize) -> bool {
+        matches!(self.entries(cat).get(sel), Some(Entry::Option(i)) if self.file.options[*i].values.len() >= 3)
+    }
+
     /// A/Right (`delta` 1) or Left (-1) on a line. Returns the category to open when a category was chosen.
     pub fn step(&mut self, cat: Option<usize>, sel: usize, delta: i32, settings: &mut GameSettings) -> Option<usize> {
         match self.entries(cat).get(sel).copied()? {
@@ -135,8 +146,8 @@ impl EmuMenu {
                 let now = self.values.get(&o.key).and_then(|v| o.values.iter().position(|x| x.value == *v)).unwrap_or(0) as i32;
                 let next = o.values[(now + delta).rem_euclid(n) as usize].value.clone();
                 let key = o.key.clone();
-                let has_underlay = self.file.retroarch_underlay.contains_key(&key);
-                let is_default = !has_underlay && next == o.default;
+                let console_scope = settings.level == crate::game_settings::Level::Console;
+                let is_default = self.file.is_scope_default(o, &next, console_scope);
                 self.values.insert(key.clone(), next.clone());
                 let setting = format!("{KEY_PREFIX}{key}");
                 if is_default {
@@ -161,6 +172,11 @@ impl EmuMenu {
     /// "Reset controls" (`controls::ControlsPage::rows`).
     pub fn control_rows(&self) -> Vec<Row> {
         self.controls_page().rows().into_iter().map(|(name, value, desc)| Row { name, value, desc }).collect()
+    }
+
+    /// Whether a held Left/Right may step Controls row `sel` again (`controls::ControlsPage::repeats_sideways`).
+    pub fn control_repeats_sideways(&self, sel: usize) -> bool {
+        self.controls_page().repeats_sideways(sel)
     }
 
     pub fn control_count(&self) -> usize {
@@ -235,6 +251,7 @@ mod tests {
             values: values.iter().map(|v| FileValue { value: v.to_string(), label: v.to_uppercase() }).collect(),
             default: default.into(),
             current: current.into(),
+            ..Default::default()
         }
     }
 
@@ -298,6 +315,27 @@ mod tests {
             controls: controls::ControlsFile::default(),
             retroarch_underlay: Default::default(),
         }
+    }
+
+    /// A held Left/Right on the Emulator page repeats an option with three values or more only: never a category (it
+    /// opens a page) nor a two-value option (a switch). The Controls page's rows follow `ControlsPage::repeats_sideways`:
+    /// never Reset controls nor the stick switches.
+    #[test]
+    fn held_sideways_repeats_lists_never_categories_switches_or_reset() {
+        let (m, _) = menu_with(sample(), &[]);
+        assert!(!m.repeats_sideways(None, 0), "the Video category opens a page");
+        assert!(!m.repeats_sideways(None, 1), "loose: off/on is a switch");
+        assert!(!m.repeats_sideways(None, 2), "boot: two values");
+        assert!(!m.repeats_sideways(None, 3), "past the last line");
+        assert!(m.repeats_sideways(Some(0), 0), "pal: three palettes");
+        let (n64, _) = menu_for("n64", with_controls(), &[]);
+        let last = n64.control_count() - 1;
+        assert_eq!(n64.control_rows()[last].name, "Reset controls");
+        assert!(!n64.control_repeats_sideways(last), "Reset controls never repeats");
+        assert!(!n64.control_repeats_sideways(0), "Left stick as D-pad never repeats");
+        assert!(!n64.control_repeats_sideways(1), "D-pad as left stick never repeats");
+        assert!(n64.control_repeats_sideways(2), "a button's action walks a list");
+        assert!(n64.control_repeats_sideways(last - 1), "Hold to toggle walks a list");
     }
 
     #[test]
@@ -569,5 +607,148 @@ mod tests {
             assert_eq!(m3.rows(None)[0].value, ra_value.to_uppercase());
             assert_eq!(m3.rows(None)[2].value, "OFF");
         }
+    }
+
+    #[test]
+    fn console_scope_keeps_explicit_choice_matching_game_profile_while_game_scope_clears_it() {
+        use crate::core_options::{OptionDef, OptionLayers, OptionSet};
+
+        let dir = crate::testutil::TestDir::new("emumenu-console-scope-profile");
+        let snap_rom = PathBuf::from("/roms/n64/Pokemon Snap (USA).z64");
+        let mario_rom = PathBuf::from("/roms/n64/Super Mario 64 (USA).z64");
+        let copy_color_key = "mupen64plus-EnableCopyColorToRDRAM";
+        let opt_key = format!("{KEY_PREFIX}{copy_color_key}");
+
+        // Resolve Pokemon Snap on Low tier: Layer 3 tier default is "Off", Layer 4 game profile is "Sync".
+        let snap_id = crate::game_profiles::RomIdentity {
+            game_code: Some("NPFE".into()),
+            game_code_base: Some("NPF".into()),
+            internal_name: Some("POKEMON SNAP".into()),
+            file_stem: "Pokemon Snap (USA)".into(),
+            ..Default::default()
+        };
+        let resolved = crate::game_profiles::resolve(
+            "n64",
+            "mupen64plus_next",
+            &snap_id,
+            crate::device_tier::DeviceTier::Low,
+            crate::game_profiles::Capabilities::default(),
+        );
+        let defs = || {
+            vec![
+                OptionDef {
+                    key: copy_color_key.into(),
+                    label: "Copy Color".into(),
+                    values: ["Off", "Sync", "Async"].iter().map(|v| (v.to_string(), v.to_string())).collect(),
+                    default: "Async".into(),
+                    visible: true,
+                    ..Default::default()
+                },
+                OptionDef {
+                    key: "mupen64plus-EnableCopyAuxToRDRAM".into(),
+                    label: "Copy Aux".into(),
+                    values: ["False", "True"].iter().map(|v| (v.to_string(), v.to_string())).collect(),
+                    default: "False".into(),
+                    visible: true,
+                    ..Default::default()
+                },
+            ]
+        };
+
+        let build_snapshot = |saved: Vec<(String, String)>, underlay: Vec<(String, String)>| {
+            let layers = OptionLayers {
+                underlay,
+                recommended: resolved.tier_owned_pairs(),
+                game_profile: resolved.game_owned_pairs(),
+                saved,
+            };
+            let mut set = OptionSet::with_layers(core_options::curation("mupen64plus_next"), &layers);
+            set.declare(vec![], defs());
+            let (categories, options) = set.snapshot();
+            let retroarch_underlay = set.active_underlay(&options);
+            CoreOptionsFile {
+                core: "Mupen64Plus-Next".into(),
+                rom: snap_rom.to_string_lossy().into_owned(),
+                categories,
+                options,
+                controls: controls::ControlsFile::default(),
+                retroarch_underlay,
+            }
+        };
+
+        // Start with console-level picture settings (Keep for = Every N64 game) and no saved opt.*.
+        let mut init_s = GameSettings::load(&dir, "n64", &snap_rom);
+        init_s.values.insert("scaling".into(), "aspect".into());
+        assert!(init_s.save_for_console());
+
+        let snap_file = build_snapshot(vec![], vec![]);
+        let copy_opt = snap_file.options.iter().find(|o| o.key == copy_color_key).unwrap();
+        assert_eq!(copy_opt.default, "Sync", "game default is Pokemon Snap's profile");
+        assert_eq!(copy_opt.system_default(), "Off", "system default is Low tier Off without Pokemon Snap's profile");
+        assert!(snap_file.write(&core_options::file_path(&dir, "n64")));
+
+        // Opening the pause menu in Console scope while Pokemon Snap runs at its automatic profile must NOT freeze Sync into n64.json.
+        let mut s = GameSettings::load(&dir, "n64", &snap_rom);
+        assert_eq!(s.level, crate::game_settings::Level::Console);
+        let mut m = EmuMenu::load(&dir, "n64", &snap_rom, &mut s).expect("snapshot");
+        assert!(!s.values.contains_key(&opt_key), "untouched game profile must not pollute console settings on menu open");
+
+        // Under Console scope, stepping Sync -> Async -> Sync explicitly chooses Sync for EVERY N64 game.
+        assert_eq!(m.step(None, 0, 1, &mut s), None);
+        assert_eq!(s.values.get(&opt_key).map(String::as_str), Some("Async"));
+        assert_eq!(m.step(None, 0, -1, &mut s), None);
+        assert_eq!(
+            s.values.get(&opt_key).map(String::as_str),
+            Some("Sync"),
+            "explicit Sync in Console scope must stay saved because system default is Off, not Sync",
+        );
+        assert!(s.save_for_console());
+
+        // Another N64 game without a CopyColor profile inherits Sync from n64.json!
+        let mario_settings = GameSettings::load(&dir, "n64", &mario_rom);
+        assert_eq!(mario_settings.values.get(&opt_key).map(String::as_str), Some("Sync"));
+
+        // Reopening the pause menu in Pokemon Snap with Sync saved in n64.json must preserve the console override.
+        assert!(build_snapshot(core_options::saved_from(&mario_settings.values), vec![])
+            .write(&core_options::file_path(&dir, "n64")));
+        let mut s2 = GameSettings::load(&dir, "n64", &snap_rom);
+        assert_eq!(s2.level, crate::game_settings::Level::Console);
+        let mut m2 = EmuMenu::load(&dir, "n64", &snap_rom, &mut s2).expect("reopened snapshot");
+        assert_eq!(
+            s2.values.get(&opt_key).map(String::as_str),
+            Some("Sync"),
+            "opening pause menu in Pokemon Snap must not wipe an explicit console-wide Sync override",
+        );
+
+        // Choosing the system default ("Off") in Console scope clears the console override cleanly.
+        assert_eq!(m2.step(None, 0, -1, &mut s2), None);
+        assert_eq!(m2.rows(None)[0].value, "Off");
+        assert!(!s2.values.contains_key(&opt_key), "choosing system default Off in Console scope removes console override");
+
+        // In Game scope (Keep for = This game), stepping Off -> Sync compares against Pokemon Snap's effective default ("Sync") and clears opt.*.
+        assert!(s2.save_for_game());
+        assert_eq!(s2.level, crate::game_settings::Level::Game);
+        assert_eq!(m2.step(None, 0, 1, &mut s2), None);
+        assert_eq!(m2.rows(None)[0].value, "Sync");
+        assert!(!s2.values.contains_key(&opt_key), "Game scope compares against effective_default Sync");
+        assert_eq!(m2.step(None, 0, -1, &mut s2), None);
+        assert_eq!(s2.values.get(&opt_key).map(String::as_str), Some("Off"), "Game scope stores non-profile choice Off");
+
+        // System-level RetroArch underlay on an option covered only by Layer 4 (EnableCopyAuxToRDRAM: core False,
+        // RetroArch True, Pokemon Snap True): picking core default False in Console scope must still persist opt.*.
+        let ra_snap = build_snapshot(vec![], vec![("mupen64plus-EnableCopyAuxToRDRAM".into(), "True".into())]);
+        let aux_opt = ra_snap.options.iter().find(|o| o.key == "mupen64plus-EnableCopyAuxToRDRAM").unwrap();
+        assert!(aux_opt.system_underlay, "system-level RetroArch underlay flagged when Layer 2/3 do not cover key");
+        assert!(ra_snap.write(&core_options::file_path(&dir, "n64")));
+        let mut s_ra = GameSettings::load(&dir, "n64", &snap_rom);
+        assert!(s_ra.save_for_console());
+        let mut m_ra = EmuMenu::load(&dir, "n64", &snap_rom, &mut s_ra).expect("ra snapshot");
+        assert_eq!(m_ra.step(None, 1, 1, &mut s_ra), None);
+        assert_eq!(m_ra.rows(None)[1].value, "False");
+        assert_eq!(
+            s_ra.values.get("opt.mupen64plus-EnableCopyAuxToRDRAM").map(String::as_str),
+            Some("False"),
+            "Console scope preserves explicit core default when RetroArch underlay applies to other games",
+        );
     }
 }

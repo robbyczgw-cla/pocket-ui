@@ -16,7 +16,7 @@ sway; the mock hardware (`POCKETUI_MOCK`, on by itself off Linux) answers for br
 | Part | What it is |
 |---|---|
 | `web/Cargo.toml`, `web/build.rs` | The web crate: `../src/lib.rs` and `../src/main.rs`, the root build script's C parts, and `assets/gamedb.bin` cut to the demo's systems (`POCKETUI_WEB_GAMEDB`) |
-| `web/shims/winit`, `web/shims/softbuffer` | Stand-ins with the parts of winit 0.30 and softbuffer 0.4 the App uses: one window that is the page's canvas, an event loop that turns as winit's does (events, the frame, `about_to_wait`, a sleep as the control flow says), and a buffer that becomes the page's frame |
+| `web/shims/winit`, `web/shims/softbuffer` | Stand-ins with the parts of winit 0.30 and softbuffer 0.4 the App uses: one window that is the page's canvas (with two screens, the second screen's window is the lower canvas), an event loop that turns as winit's does (events, the frame, `about_to_wait`, a sleep as the control flow says), and a buffer that becomes the page's frame |
 | `web/web_audio.rs`, `web/demo/page/sound.js` | Sound: `platform::audio_backend` for the web. pocket-ui's UI mixer writes 48 kHz stereo into a ring in shared memory, an AudioWorklet plays it. So the sounds, Retro's blips and Settings → Screen & sound → Menu sounds (off, how loud) are the device's own. The page starts its AudioContext with the first press or tap (the browsers' autoplay rule); until then the samples are dropped at their own pace, so nothing plays late. The writer stays at most 45 ms ahead |
 | `web/app_web_demo.rs` | Compiled into `pocket-ui` only for the web (`mod` at the end of `src/main.rs`): what the page calls (`pocket_web_button`, `pocket_web_touch`, `pocket_web_resize`, `pocket_web_frame`, …), the web's `spawn_game`, and a stand-in for pocket-core |
 | `web/make-demo-library.py` | The demo library in `web/demo/storage` (not in git): fourteen GBA, SNES, N64 and PlayStation games with their covers, screenshots and title screens from libretro-thumbnails, one line of text where the ROM would be, settings past the first start |
@@ -29,8 +29,19 @@ sway; the mock hardware (`POCKETUI_MOCK`, on by itself off Linux) answers for br
 `present` turns the 0RGB buffer into RGBA; the page takes the newest one on each `requestAnimationFrame` and puts it on
 the canvas. The App paints at the H700 handhelds' 640 × 480 (`POCKETUI_DEVICE=rg35xx-h`); CSS scales the canvas.
 
-**Input.** Keys and the pad's buttons become `UserEvent::Pad` button events in their roles (as the command FIFO's: A
-confirms); a finger or the mouse on the canvas becomes `UserEvent::Touch`, the touch screen's path (`app_touch`).
+**Input.** Keys, the pad's buttons and game controllers (the Gamepad API, read once a frame: the standard layout by the
+names on the buttons, the D-pad and left stick move, the middle button is HOME) become `UserEvent::Pad` button events in
+their roles (as the command FIFO's: A confirms); a finger or the mouse on the canvas becomes `UserEvent::Touch`, the
+touch screen's path (`app_touch`).
+
+**Two screens.** With `?screens=dual` (or the page's `window.pocketDemoDual`) the page sets `POCKETUI_SECOND_OUTPUT`, so
+`second_screen::offered()` holds and, after the first frame, `second_screen_start` makes the console deck's window as on
+a handheld with a second screen (`app_second_screen`). The winit stand-in knows that window by its title and gives it
+the lower canvas's size and redraws; its softbuffer surface publishes into a second frame (`pocket_web_frame_lower`).
+Touches on the lower canvas come as `UserEvent::WebLowerTouch` and go to `App::second_touch` (the pause menu's
+Continue); touches on the upper canvas stay the shelf's. While a game "runs" the page keeps the lower canvas dark, as the
+lower screen is switched off for a one-screen game; the pause menu lights it again. Settings → Screen & sound → Lower
+screen is offered there. Switching between one and two screens starts the demo again (the choice is read at start).
 
 **A start.** pocket-core "is installed" (an empty `/storage/pocket-ui/pocket-core`), so a game starts the way it does on
 a handheld, with the case going into the console; N64 runs on

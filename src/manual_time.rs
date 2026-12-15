@@ -8,8 +8,9 @@
 //!   inside its month, leap years included. It starts at the clock, or at the day this version was built when the
 //!   clock is clearly wrong (`clock_check`), so a Pocket at 1 January 2000 is a few presses from today, not 26 years.
 //! - **Setting it** ([`set_system_clock`], [`write_rtc`]): the system clock with `clock_settime(CLOCK_REALTIME)`
-//!   (pocket-ui runs as root on ROCKNIX), then the hardware clock with the `RTC_SET_TIME` ioctl on `/dev/rtc0`, in UTC
-//!   (the kernel reads rtc0 as UTC at boot, `CONFIG_RTC_HCTOSYS`), so it survives a restart. The Mini V2's RTC (the
+//!   (pocket-ui runs as root on ROCKNIX), then the hardware clock with the `RTC_SET_TIME` ioctl on its device (`/dev/rtc0`,
+//!   `/dev/rtc1` on the H700 handhelds, `rtc::time_device`), in UTC (the kernel reads it as UTC at boot,
+//!   `CONFIG_RTC_HCTOSYS`), so it survives a restart. The Mini V2's RTC (the
 //!   PM8150's) keeps its offset in the PMIC's SDAM since ROCKNIX's 2025-12 device tree, so it can be set; where an
 //!   RTC refuses, the clock is still set until the next start and the page says so. Only `system_ctl::RealHw` calls
 //!   these; everything else goes through `Hw::set_clock`, so no test ever touches the build machine's clock.
@@ -183,7 +184,7 @@ fn rtc_fields(unix: i64) -> RtcTime {
     }
 }
 
-/// Writes `unix` (UTC) into the hardware clock `dev` (`/dev/rtc0`), so the time survives a restart. Only `RealHw`
+/// Writes `unix` (UTC) into the hardware clock `dev` (`rtc::time_device`: `/dev/rtc0`, or `/dev/rtc1` on the H700), so the time survives a restart. Only `RealHw`
 /// calls it.
 pub fn write_rtc(dev: &std::path::Path, unix: i64) -> Result<(), String> {
     use std::os::fd::AsRawFd;

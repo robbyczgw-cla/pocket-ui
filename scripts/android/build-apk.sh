@@ -27,24 +27,49 @@ BT="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS:-35.0.0}"
 JAR="$ANDROID_HOME/platforms/android-35/android.jar"
 OUT="$PWD/android/build"
 # The APK identity follows the shared release: a new Cargo version restarts the build counter at 1 and rewrites the manifest
-# (a bump can't break the build); the same version keeps its counter. versionCode is derived from both.
+# (a bump can't break the build); the same version keeps its counter. versionCode is derived monotonically from version + build:
+#   X.Y.Z         -> base + build                  (build 1..20; e.g. 0.11.0-android.1 = 110001, 0.11.1-android.1 = 110101)
+#   X.Y.Z.W       -> base + 20 + (W-1)*3 + build   (W 1..9, build 1..3; 110021..110047, above 0.11.0 and below 0.11.1-beta.1)
+#   X.Y.Z-beta.N  -> base - 49 + (N-1)*3 + build-1 (N 1..10, build 1..3; 110051..110080, strictly below rc.1 and final X.Y.Z)
+#   X.Y.Z-rc.N    -> base - 19 + (N-1)*3 + build-1 (N 1..6, build 1..3; 110081..110098, strictly below final X.Y.Z)
 python3 - <<'PYVERSION'
 import os,re
 from pathlib import Path
 version=re.search(r'^version = "([^" ]+)"',Path('Cargo.toml').read_text(),re.M).group(1)
 version=os.environ.get('ANDROID_VERSION') or os.environ.get('ANDROID_QA_VERSION') or version   # a public preview: ANDROID_VERSION=X.Y.Z (scripts/android/release-apk.sh)
-assert re.fullmatch(r'\d+\.\d+\.\d+',version),'Invalid Android QA version'
+m=re.fullmatch(r'(\d+)\.(\d+)\.(\d+)(?:\.([1-9])|-(beta|rc)\.([1-9]\d?))?',version)
+assert m,'Invalid Android version: %s (expected X.Y.Z, X.Y.Z.W, X.Y.Z-beta.N or X.Y.Z-rc.N)'%version
+major,minor,patch=int(m.group(1)),int(m.group(2)),int(m.group(3))
+assert 0<=minor<100 and 0<=patch<100,'Android version minor/patch out of range'
+hotfix,stage,pre=m.group(4),m.group(5),m.group(6)
 path=Path('android/AndroidManifest.xml');text=path.read_text()
 name=re.search(r'android:versionName="([^"]*)"',text).group(1)
 build=int(os.environ.get('ANDROID_BUILD') or (name.rsplit('.',1)[1] if name.startswith(version+'-android.') else 1))   # ANDROID_BUILD=N: a second build of the same version
-major,minor,patch=map(int,version.split('.'))
-assert 0<build<100,'APK build counter out of range'
-code=major*1_000_000+minor*10_000+patch*100+build
-new=re.sub(r'android:versionCode="\d+"','android:versionCode="%d"'%code,text,1)
-new=re.sub(r'android:versionName="[^"]*"','android:versionName="%s-android.%d"'%(version,build),new,1)
-if new!=text:
-    path.write_text(new);print('android manifest set to %s-android.%d (%d)'%(version,build,code))
+base=major*1_000_000+minor*10_000+patch*100
+if hotfix is not None:
+    w=int(hotfix)
+    assert 0<build<=3,'APK build counter out of range for 4-part version (1..3)'
+    code=base+20+(w-1)*3+build
+elif stage is not None:
+    n=int(pre)
+    assert (stage=='beta' and 1<=n<=10) or (stage=='rc' and 1<=n<=6),'APK prerelease counter out of range'
+    assert 0<build<=3,'APK build counter out of range for prerelease (1..3)'
+    offset=49-(n-1)*3-(build-1) if stage=='beta' else 19-(n-1)*3-(build-1)
+    assert base>offset,'APK versionCode would not be positive'
+    code=base-offset
+else:
+    assert 0<build<=20,'APK build counter out of range (1..20; higher slots belong to hotfix and prerelease builds)'
+    code=base+build
+version_name='%s-android.%d'%(version,build)
+if os.environ.get('ANDROID_VERSION_DRY_RUN')=='1':
+    print('android manifest dry-run: %s (%d)'%(version_name,code))
+else:
+    new=re.sub(r'android:versionCode="\d+"','android:versionCode="%d"'%code,text,1)
+    new=re.sub(r'android:versionName="[^"]*"','android:versionName="%s"'%version_name,new,1)
+    if new!=text:
+        path.write_text(new);print('android manifest set to %s (%d)'%(version_name,code))
 PYVERSION
+[ "${ANDROID_VERSION_DRY_RUN:-}" != 1 ] || exit 0
 for tool in cargo javac keytool zip; do command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 1; }; done
 for tool in d8 aapt zipalign apksigner; do test -x "$BT/$tool" || { echo "Missing $BT/$tool" >&2; exit 1; }; done
 test -f "$JAR" && test -d "$ANDROID_NDK_HOME" || { echo 'Install Android SDK 35 and NDK 27.2.12479018' >&2; exit 1; }

@@ -1,0 +1,34 @@
+# PlayStation Portable automatic compatibility profiles.
+# Edit this file and run `scripts/game-profiles-gen.py` to regenerate `src/game_profiles_data.rs`.
+
+[meta]
+system = "psp"
+schema = 1
+
+[[profile]]
+id = "wild-arms-xf"
+title = "Wild Arms XF"
+serials = ["ULUS10339", "ULES01085", "UCAS40161"]
+titles = ["wild arms xf", "wildarms xf", "wild arms crossfire"]
+summary = "Prevents hangs when saving or quitting after loading a state."
+why = "After loading a state, PPSSPP's emulation thread can deadlock in a framebuffer readback while retro_serialize_size waits for it to pause."
+source = "Measured on hardware + PPSSPP redump.csv"
+
+[[profile.rule]]
+core = "ppsspp"
+tiers = ["low", "mid", "high", "ultra"]
+options = { "ppsspp_skip_gpu_readbacks" = "enabled" }
+
+[[profile]]
+id = "crisis-core"
+title = "Crisis Core: Final Fantasy VII"
+serials = ["ULUS10336", "ULUS10336GH", "ULES01044", "ULES01045", "ULES01046", "ULES01047", "ULES01048", "UCAS40167", "UCAS40272", "ULJM05275", "ULJM05517"]
+titles = ["crisis core"]
+summary = "Avoids long stalls when saving or quitting after loading a state."
+why = "Quitting after loading a state hits the same PPSSPP framebuffer readback wait as Wild Arms XF unless GPU readbacks are skipped."
+source = "Measured on hardware + PPSSPP redump.csv"
+
+[[profile.rule]]
+core = "ppsspp"
+tiers = ["low", "mid", "high", "ultra"]
+options = { "ppsspp_skip_gpu_readbacks" = "enabled" }

@@ -443,16 +443,27 @@ extern "C" fn on_hand(_: libc::c_int) {
     HAND.store(true, Ordering::Relaxed);
 }
 
-/// The core options pocket-core starts this game with (its `main`): the player's saved ones first, then the system's,
-/// then the game's defaults. The same options, so the state the run hands over fits the game that goes on with it.
-fn options_for(core_so: &Path, system: &str, rom: &Path) -> Vec<(String, String)> {
+/// The layered core options pocket-core starts this game with: user `opt.*` over system options, device-tier defaults,
+/// and matched game profile. The same layers keep handed-over save states compatible with the full session.
+fn options_for(core_so: &Path, system: &str, rom: &Path) -> crate::core_options::OptionLayers {
     let data = PathBuf::from(std::env::var("POCKETUI_DATA").unwrap_or_else(|_| "/storage/.config/pocket-ui".into()));
     let settings = crate::options::GameSettings::load(&data, system, rom);
     let saved = crate::core_options::saved_from(&settings.values);
-    let mut options: Vec<(&str, &str)> = saved.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    options.extend_from_slice(crate::hostsys::find(system).map_or(&[][..], |h| h.options));
-    crate::core_options::add_game_defaults(&mut options, &crate::core_options::core_id(core_so), rom);
-    options.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    let core_id = crate::core_options::core_id(core_so);
+    let mut recommended: Vec<(String, String)> = crate::hostsys::find(system)
+        .map_or(&[][..], |h| h.options)
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect();
+    let rom_id = crate::game_profiles::RomIdentity::from_path(system, rom, Some(&data));
+    let resolved = crate::game_profiles::resolve(system, &core_id, &rom_id, crate::device_tier::here(), crate::game_profiles::Capabilities::here());
+    recommended.extend(resolved.tier_owned_pairs());
+    crate::core_options::OptionLayers {
+        underlay: Vec::new(),
+        recommended,
+        game_profile: resolved.game_owned_pairs(),
+        saved,
+    }
 }
 
 /// `pocket-core --showcase <core.so> <rom> --system S --out FILE --size WxH [--seconds N]`: plays the game without a
@@ -486,11 +497,11 @@ pub fn headless(args: &[String]) -> i32 {
         return 1;
     }
     let bios = crate::hostsys::bios_dir();
-    let owned = options_for(Path::new(&core_so), &system, &rom);
-    let options: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let layers = options_for(Path::new(&core_so), &system, &rom);
     let content = crate::hostsys::content_path(&system, &rom);
+    let patches = if content.as_os_str().is_empty() { Vec::new() } else { crate::softpatch::find(&content) };
     let t0 = Instant::now();
-    let core = match crate::libretro::Core::load(Path::new(&core_so), &content, &bios, &saves, &options) {
+    let core = match crate::libretro::Core::load_with_layers(Path::new(&core_so), &content, &bios, &saves, &layers, &patches) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("showcase: {e}");

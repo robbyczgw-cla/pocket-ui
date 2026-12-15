@@ -63,6 +63,16 @@ impl Drop for StarterUi {
     fn drop(&mut self) { self.cancel.cancel(); }
 }
 
+/// Which of the two pills on the empty Home screen currently holds D-pad focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum HomeButton {
+    /// "Get the starter pack" (or "Connect to Wi-Fi" while offline).
+    #[default]
+    Primary,
+    /// "Add games" (the player's own ROMs).
+    AddGames,
+}
+
 #[derive(Default)]
 pub(crate) struct StarterUi {
     /// The folder of each system the pack has games for and the shelf knows (`es_systems.cfg`).
@@ -85,6 +95,12 @@ pub(crate) struct StarterUi {
     /// B on Home's hint: the player looks around the empty shelf. Only this run; the hint is back on the next start while the
     /// card has no games, and gone for good when games appear (`rebuild`).
     pub(crate) looking_around: bool,
+    /// Active D-pad focus on the empty Home screen's action buttons.
+    pub(crate) home_focus: HomeButton,
+    /// Last painted touch area of the primary pill ("Get the starter pack" / "Connect to Wi-Fi").
+    home_primary_area: Option<Area>,
+    /// Last painted touch area of the secondary pill ("Add games").
+    home_own_area: Option<Area>,
 }
 
 /// A row of the page.
@@ -109,6 +125,16 @@ impl StarterUi {
     /// What changes when the page moves, for the UI sounds.
     pub(crate) fn mark(&self) -> (usize, bool) {
         (self.sel, self.busy.is_some())
+    }
+
+    /// Shifts recorded empty-Home pill touch areas when Home is painted inside a centered wide-screen column.
+    pub(crate) fn shift_home_areas(&mut self, dx: i32) {
+        if let Some(a) = &mut self.home_primary_area {
+            a.x += dx;
+        }
+        if let Some(a) = &mut self.home_own_area {
+            a.x += dx;
+        }
     }
 
     /// The games the page offers: all of them until the folders are known, then those whose system the shelf has.
@@ -177,8 +203,10 @@ impl App {
         }
     }
 
-    /// Whether Home shows the starter pack's hint: the card has no games at all (and the list could be read).
-    pub(crate) fn starter_home(&self) -> bool {
+    /// Single source of truth for whether Home shows the empty-library starter screen ("No games yet" /
+    /// starter pack + Add games). Shared by rendering (`paint_home_page`), input dispatch (`press`, `step`,
+    /// `starter_home_press`), Big-look activation (`big_live`), touch handling (`touch_event`), and Android Back.
+    pub(crate) fn showing_starter_screen(&self) -> bool {
         self.screen == Screen::Home && self.load_error.is_none() && self.systems.is_empty() && !starter::games().is_empty() && !self.starter.looking_around
     }
 
@@ -384,24 +412,27 @@ impl App {
         Some(SettingsPage::Starter)
     }
 
-    /// Buttons on Home's hint (the card has no games): A the starter pack, X Add games, B look around, Y Game check while
-    /// files can't be read. On the empty shelf after B (`empty_home_around`), A brings the hint back, Y as on the hint.
+    /// Buttons on Home's hint (the card has no games): Left/Right (and Up/Down when stacked) move focus between the
+    /// starter pack and Add games, A runs the focused button, X opens Add games directly, B looks around, Y opens Game
+    /// check while files can't be read. On the empty shelf after B (`empty_home_around`), A brings the hint back, Y as
+    /// on the hint.
     pub(crate) fn starter_home_press(&mut self, b: Button) -> bool {
         if self.settings_page.is_some() || self.setup.is_some() {
             return false;
         }
-        if (self.empty_home_around() || self.starter_home()) && self.starter_y_game_check(b) {
+        if (self.empty_home_around() || self.showing_starter_screen()) && self.starter_y_game_check(b) {
             return true;
         }
         if self.empty_home_around() {
             if b == CONFIRM {
                 self.starter.looking_around = false;
+                self.starter.home_focus = HomeButton::Primary;
                 self.rebuild();
                 return true;
             }
             return false;
         }
-        if !self.starter_home() {
+        if !self.showing_starter_screen() {
             return false;
         }
         // The dArkOS port: A is Add games (dArkOS's folders); no starter pack, no looking around (`DARKOS_OWN_GAMES`).
@@ -412,8 +443,23 @@ impl App {
             }
             return false;
         }
+        if !self.kids_live() && self.starter.busy.is_none() {
+            match b {
+                Button::Right | Button::Down => {
+                    self.starter.home_focus = HomeButton::AddGames;
+                    return true;
+                }
+                Button::Left | Button::Up => {
+                    self.starter.home_focus = HomeButton::Primary;
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if b == CONFIRM {
-            if self.starter_home_offline() {
+            if !self.kids_live() && self.starter.busy.is_none() && self.starter.home_focus == HomeButton::AddGames {
+                self.setup = Some(self.new_setup().only(pocket_ui::setup::Only::Games));
+            } else if self.starter_home_offline() {
                 // Not online: the Wi-Fi page first; Home with its pack hint is there when B comes back.
                 self.setup = Some(self.new_setup().only(pocket_ui::setup::Only::Wifi));
             } else {
@@ -437,6 +483,23 @@ impl App {
             return true;
         }
         false
+    }
+
+    /// Resolves a direct tap on one of the two empty-Home action pills so tapping either pill activates that exact
+    /// action regardless of which pill currently has D-pad focus.
+    pub(crate) fn starter_home_tap(&mut self, x: f32, y: f32) -> Option<Button> {
+        if !self.showing_starter_screen() || pocket_ui::device::darkos_port() || self.starter.busy.is_some() {
+            return None;
+        }
+        if self.starter.home_primary_area.is_some_and(|a| a.contains(x, y)) {
+            self.starter.home_focus = HomeButton::Primary;
+            return Some(CONFIRM);
+        }
+        if !self.kids_live() && self.starter.home_own_area.is_some_and(|a| a.contains(x, y)) {
+            self.starter.home_focus = HomeButton::AddGames;
+            return Some(Button::North);
+        }
+        None
     }
 
     /// After B on the empty card: a shelf with something on it all the same (a PC streaming tile) is painted as any
@@ -468,7 +531,7 @@ impl App {
     fn starter_y_game_check(&mut self, b: Button) -> bool {
         // Only where the line with its Y stands: the empty card, or the shelf after B with nothing on it (a PC streaming
         // tile makes it a shelf whose Y is its own, and the warning a notice: `unread_notice_on_a_full_shelf`).
-        let shown = self.starter_home() || (self.empty_home_around() && self.items.is_empty());
+        let shown = self.showing_starter_screen() || (self.empty_home_around() && self.items.is_empty());
         if b != Button::West || !shown || self.kids_live() || self.starter_unread_line().is_none() {
             return false;
         }
@@ -606,6 +669,8 @@ impl App {
             y = self.paint_unread_line(c, unread, y, true);
         }
         y += 24;
+        self.starter.home_primary_area = None;
+        self.starter.home_own_area = None;
         let busy = self.starter.busy_text();
         if let Some(text) = busy {
             // A job is running (the page was left meanwhile): say so, calmly, instead of offering it again.
@@ -614,24 +679,44 @@ impl App {
             // The dArkOS port: one button, Add games (its folders), A.
             let (label, h) = ("Add games", 72);
             let w = self.text.width(Face::Body, 34, label) + 2 * NU_BTN_PAD;
+            let area = Area::new(MARGIN, y, w, h);
             pocket_ui::retro::select(c, MARGIN, y, w, h, h / 2, pal().select);
-            self.text.draw(c, Face::Body, 34, MARGIN + NU_BTN_PAD, y + h / 2 + 12, pal().ink, label);
-            self.hits.button(Area::new(MARGIN, y, w, h), CONFIRM);
+            pocket_ui::nav_probe::focus(c, (MARGIN, y, w, h));
+            self.text.draw(c, Face::Body, 34, MARGIN + NU_BTN_PAD, y + h / 2 + pocket_ui::type_scale::mid(34), pal().ink, label);
+            self.hits.button(area, CONFIRM);
+            self.starter.home_primary_area = Some(area);
         } else {
             let offline = self.starter_home_offline();
             let label = if offline { "Connect to Wi-Fi" } else { "Get the starter pack" };
             let w = self.text.width(Face::Body, 34, label) + 2 * NU_BTN_PAD;
             let h = 72;
-            pocket_ui::retro::select(c, MARGIN, y, w, h, h / 2, pal().select);
-            self.text.draw(c, Face::Body, 34, MARGIN + NU_BTN_PAD, y + h / 2 + 12, pal().ink, label);
-            self.hits.button(Area::new(MARGIN, y, w, h), CONFIRM);
-            // The player's own games, one press away (X): beside the first button when it fits, else under it.
+            let base_dy = pocket_ui::type_scale::mid(34);
+            let own_focused = !self.kids_live() && self.starter.home_focus == HomeButton::AddGames;
+            let primary_area = Area::new(MARGIN, y, w, h);
+            if own_focused {
+                pocket_ui::retro::pill(c, MARGIN, y, w, h, h / 2, pal().spine);
+            } else {
+                pocket_ui::retro::select(c, MARGIN, y, w, h, h / 2, pal().select);
+                pocket_ui::nav_probe::focus(c, (MARGIN, y, w, h));
+            }
+            self.text.draw(c, Face::Body, 34, MARGIN + NU_BTN_PAD, y + h / 2 + base_dy, if own_focused { pal().chalk } else { pal().ink }, label);
+            self.hits.button(primary_area, CONFIRM);
+            self.starter.home_primary_area = Some(primary_area);
+            // The player's own games: reachable with D-pad Right/Down or directly with X, beside the first button when
+            // it fits, else under it.
             let own_label = "Add games";
             let own_w = self.text.width(Face::Body, 34, own_label) + 2 * NU_BTN_PAD;
             let (ox, oy) = if MARGIN + w + 20 + own_w <= c.w - MARGIN { (MARGIN + w + 20, y) } else { (MARGIN, y + h + 16) };
-            pocket_ui::retro::pill(c, ox, oy, own_w, h, h / 2, pal().spine);
-            self.text.draw(c, Face::Body, 34, ox + NU_BTN_PAD, oy + h / 2 + 12, pal().chalk, own_label);
-            self.hits.button(Area::new(ox, oy, own_w, h), Button::North);
+            let own_area = Area::new(ox, oy, own_w, h);
+            if own_focused {
+                pocket_ui::retro::select(c, ox, oy, own_w, h, h / 2, pal().select);
+                pocket_ui::nav_probe::focus(c, (ox, oy, own_w, h));
+            } else {
+                pocket_ui::retro::pill(c, ox, oy, own_w, h, h / 2, pal().spine);
+            }
+            self.text.draw(c, Face::Body, 34, ox + NU_BTN_PAD, oy + h / 2 + base_dy, if own_focused { pal().ink } else { pal().chalk }, own_label);
+            self.hits.button(own_area, Button::North);
+            self.starter.home_own_area = Some(own_area);
             let h = if oy > y { h * 2 + 16 } else { h };
             // Said before anyone tries: the games come over the internet. Wrapped like the message below: a long note
             // runs off the right edge in German.
@@ -674,6 +759,8 @@ impl App {
             // Not offered again while it is under way.
             let mut hints: Vec<(&str, &str)> = if self.starter.busy.is_some() {
                 vec![("X", "Add games"), ("B", "Look around"), ("START", "Settings")]
+            } else if !self.kids_live() && self.starter.home_focus == HomeButton::AddGames {
+                vec![("A", "Add games"), ("B", "Look around"), ("START", "Settings")]
             } else {
                 vec![("A", first), ("X", "Add games"), ("B", "Look around"), ("START", "Settings")]
             };
@@ -694,16 +781,19 @@ impl App {
         let dy = pocket_ui::ui_art::above_words(c, pocket_ui::ui_art::Art::NoGames, MARGIN, false, EMPTY_ART_TOP, 300, 50);
         self.text.draw(c, Face::Title, 50, MARGIN, 300 + dy, pal().chalk, "No games yet");
         let max_w = c.w - 2 * MARGIN;
-        let mut y = 350 + dy;
-        for line in self.text.wrap_prose(Face::Body, 28, "Press A for the starter pack or to add your own games.", max_w) {
-            self.text.draw(c, Face::Body, 28, MARGIN, y, pal().dust, &line);
-            y += 38;
+        let line28 = pocket_ui::type_scale::line(28, 10);
+        let intro = self.text.wrap_prose(Face::Body, 28, "Press A for the starter pack or to add your own games.", max_w);
+        let clear = intro.first().map_or(0, |l| self.text.lower_under((Face::Title, 50, "No games yet"), (Face::Body, 28, l), 50));
+        let mut y = 350 + dy + clear;
+        for line in &intro {
+            self.text.draw(c, Face::Body, 28, MARGIN, y, pal().dust, line);
+            y += line28;
         }
         // An unreadable system list is the likely cause of an empty shelf: said here too.
         if self.system_list_fallback {
             for line in self.text.wrap_prose(Face::Body, 28, SYSTEM_LIST_LINE, max_w) {
                 self.text.draw(c, Face::Body, 28, MARGIN, y, pal().chalk, &line);
-                y += 38;
+                y += line28;
             }
         }
         // Files that can't be read stay said after B (the warning vanished with the hint), Y as on the hint.
@@ -854,6 +944,7 @@ impl App {
                     // A long error from the card (the system's own words after "Couldn't save the game:").
                     Some("disk-error") => self.starter.message = Some((Failure::Disk("Read-only file system (os error 30) while writing /storage/roms/gb/Tobu Tobu Girl (World).gb.part".into()).message(), true)),
                     Some("wifi-off") => self.starter.demo_offline = Some(true),
+                    Some("add-games") => self.starter.home_focus = HomeButton::AddGames,
                     // B pressed: the empty shelf in the chosen look.
                     Some("around") => {
                         self.starter.looking_around = true;
@@ -972,6 +1063,17 @@ mod tests {
         assert_eq!(ui.busy_text().unwrap(), "Getting Tobu Tobu Girl (2 of 5), 25%");
         ui.busy.as_mut().unwrap().count = 1;
         assert_eq!(ui.busy_text().unwrap(), "Getting Tobu Tobu Girl, 25%");
+    }
+
+    #[test]
+    fn empty_home_areas_shift_with_wide_column_and_default_focus_is_primary() {
+        let mut ui = StarterUi::default();
+        assert_eq!(ui.home_focus, HomeButton::Primary);
+        ui.home_primary_area = Some(Area::new(40, 500, 320, 72));
+        ui.home_own_area = Some(Area::new(380, 500, 220, 72));
+        ui.shift_home_areas(240);
+        assert_eq!(ui.home_primary_area, Some(Area::new(280, 500, 320, 72)));
+        assert_eq!(ui.home_own_area, Some(Area::new(620, 500, 220, 72)));
     }
 }
 

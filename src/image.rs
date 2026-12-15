@@ -32,10 +32,12 @@ pub fn size_ok(w: u32, h: u32) -> bool {
     size_ok_for(w, h, crate::device::small_memory())
 }
 
-/// A PNG reader past the header, with palette, grey and 16-bit expanded to 8-bit channels; None for a broken file or
-/// one larger than [`size_ok`] allows. Every PNG pocket-ui decodes goes through here.
-pub fn png_reader<R: std::io::Read>(r: R) -> Option<png::Reader<R>> {
-    let mut decoder = png::Decoder::new(r);
+/// A PNG reader past the header with custom decoder memory limits, ignoring ancillary text and ICC chunks so a small
+/// crafted file cannot expand a huge iCCP or text payload; None for a broken file or one larger than [`size_ok`] allows.
+pub fn png_reader_with_limits<R: std::io::Read>(r: R, max_bytes: usize) -> Option<png::Reader<R>> {
+    let mut decoder = png::Decoder::new_with_limits(r, png::Limits { bytes: max_bytes });
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let reader = decoder.read_info().ok()?;
     let (w, h) = (reader.info().width, reader.info().height);
@@ -44,6 +46,12 @@ pub fn png_reader<R: std::io::Read>(r: R) -> Option<png::Reader<R>> {
         return None;
     }
     Some(reader)
+}
+
+/// A PNG reader past the header, with palette, grey and 16-bit expanded to 8-bit channels; None for a broken file or
+/// one larger than [`size_ok`] allows. Every PNG pocket-ui decodes goes through here.
+pub fn png_reader<R: std::io::Read>(r: R) -> Option<png::Reader<R>> {
+    png_reader_with_limits(r, png::Limits::default().bytes)
 }
 
 /// Screenshot of the whole output via `grim` (PPM or PNG on stdout). None when grim fails or does not answer in `timeout`.

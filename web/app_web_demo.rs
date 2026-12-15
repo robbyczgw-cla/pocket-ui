@@ -37,6 +37,24 @@ pub extern "C" fn pocket_web_touch(phase: u32, x: f32, y: f32) {
     send(UserEvent::Touch(TouchEvent { phase, x: x.clamp(0.0, 1.0), y: y.clamp(0.0, 1.0) }));
 }
 
+/// A finger (or the mouse) on the lower canvas (two screens): the deck's, as the touch screen below takes it
+/// (`App::second_touch`). As `pocket_web_touch`.
+#[no_mangle]
+pub extern "C" fn pocket_web_touch_lower(phase: u32, x: f32, y: f32) {
+    let phase = match phase {
+        0 => Phase::Down,
+        1 => Phase::Move,
+        _ => Phase::Up,
+    };
+    send(UserEvent::WebLowerTouch(TouchEvent { phase, x: x.clamp(0.0, 1.0), y: y.clamp(0.0, 1.0) }));
+}
+
+/// The lower canvas's size in pixels (two screens): the console deck paints at it.
+#[no_mangle]
+pub extern "C" fn pocket_web_resize_lower(w: u32, h: u32) {
+    winit::web::set_lower_size(w.max(1), h.max(1));
+}
+
 /// The canvas's size in pixels: the App paints at it (a supported layout, `scaled_layout`).
 #[no_mangle]
 pub extern "C" fn pocket_web_resize(w: u32, h: u32) {
@@ -63,11 +81,22 @@ pub extern "C" fn pocket_web_paint_stats(out: *mut u32) {
 /// (u32 each; RGBA bytes, width * height * 4), else 0. Valid until the next call.
 #[no_mangle]
 pub extern "C" fn pocket_web_frame(seen: u32) -> *const u32 {
+    frame_of(0, seen)
+}
+
+/// The lower canvas's newest frame (two screens), as `pocket_web_frame`.
+#[no_mangle]
+pub extern "C" fn pocket_web_frame_lower(seen: u32) -> *const u32 {
+    frame_of(1, seen)
+}
+
+fn frame_of(slot: usize, seen: u32) -> *const u32 {
     use std::sync::Mutex;
-    static FRONT: Mutex<(Vec<u8>, [u32; 4])> = Mutex::new((Vec::new(), [0; 4]));
-    let mut front = FRONT.lock().unwrap_or_else(|p| p.into_inner());
+    const EMPTY: Mutex<(Vec<u8>, [u32; 4])> = Mutex::new((Vec::new(), [0; 4]));
+    static FRONT: [Mutex<(Vec<u8>, [u32; 4])>; 2] = [EMPTY, EMPTY];
+    let mut front = FRONT[slot].lock().unwrap_or_else(|p| p.into_inner());
     let (pixels, header) = &mut *front;
-    match softbuffer::web::take_frame(seen as u64, pixels) {
+    match softbuffer::web::take_frame(slot, seen as u64, pixels) {
         Some((w, h, seq)) => {
             *header = [w, h, seq as u32, pixels.as_ptr() as u32];
             header.as_ptr()

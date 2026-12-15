@@ -367,6 +367,53 @@ pub fn open(net: &dyn Net, data_dir: &Path, system: &str, rom: &Path, lang: &str
     }
 }
 
+/// The extensions a game's map may have on the card: ScreenScraper's (kept as PNG) and a player's own picture.
+pub const MAP_EXTS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+
+/// The game's map on the card, `<data>/maps/<system>/<stem>.{png,jpg,jpeg,webp}` (ScreenScraper's, or a picture the
+/// player put there); None without.
+pub fn map_on_card(data_dir: &Path, system: &str, rom: &Path) -> Option<PathBuf> {
+    let base = crate::screenscraper::path(data_dir, Face::Map, system, rom);
+    MAP_EXTS.iter().map(|e| base.with_extension(e)).find(|p| crate::background_io::exists(p))
+}
+
+/// The map to fetch of a game's pictures (`maps`): the player's language's regions first, then the ROM's, else any.
+pub fn pick_map<'m>(medias: &'m [Media], lang: &str, rom_said: &[String], stem: &str) -> Option<&'m Media> {
+    let maps: Vec<&Media> = medias.iter().filter(|m| m.kind == Face::Map.media()).collect();
+    let mut order: Vec<String> = language_regions(lang).iter().map(|r| r.to_string()).collect();
+    order.extend(region_order(rom_said, stem));
+    order.iter().find_map(|r| maps.iter().find(|m| &m.region == r).copied()).or_else(|| maps.first().copied())
+}
+
+/// What the index says of the game's map: (ScreenScraper's system for it, the game, the map). None: no map listed, or
+/// the game not looked up yet. Reads the system's index file: on a thread.
+pub fn map_available(data_dir: &Path, system: &str, rom: &Path, lang: &str) -> Option<(u32, u64, Media)> {
+    let stem = rom.file_stem().and_then(|s| s.to_str())?;
+    let index = Index::load(data_dir, system);
+    let (_, _, Entry::Found { game, system: game_system, medias, rom_regions, .. }) = index.files.get(stem)? else { return None };
+    let media = pick_map(medias, lang, rom_regions, stem)?.clone();
+    let sys = if *game_system != 0 { *game_system } else { system_id(system)? };
+    Some((sys, *game, media))
+}
+
+/// Fetches the game's map onto the card (`<data>/maps/<system>/<stem>.png`) when it is not there and ScreenScraper
+/// lists one: one picture, the account's day and speed counted as for any picture. Run on a thread of its own, never
+/// waited for: the map shows from the next start of the game. True when a map is on the card afterwards.
+pub fn fetch_map(net: &dyn Net, data_dir: &Path, system: &str, rom: &Path, lang: &str, stop: &(dyn Fn() -> bool + Sync)) -> bool {
+    if map_on_card(data_dir, system, rom).is_some() {
+        return true;
+    }
+    let Some((sys, game, media)) = map_available(data_dir, system, rom, lang) else { return false };
+    let _one = PUBLISH.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(dev) = dev() else { return false };
+    let clock = RealClock::new();
+    let Some(mut client) = Client::new(net, &clock, API, dev, login(data_dir)) else { return false };
+    client.keep_day(data_dir);
+    let dest = crate::screenscraper::path(data_dir, Face::Map, system, rom);
+    let got = client.download(sys, game, Face::Map, &media, &dest, stop);
+    matches!(got, Ok(Some(Got::Saved)))
+}
+
 #[cfg(test)]
 #[path = "screenscraper_manual_tests.rs"]
 mod tests;

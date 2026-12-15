@@ -97,6 +97,8 @@ Settings → System → **Time**:
 - **Time zone:** browse by region and city (showing UTC offset and local time) or search with the on-screen keyboard in
   any supported language ("wien", "viena" and "vienna" all match Vienna, with or without accents).
 - Changing your zone updates every clock immediately, including Home's top-right corner ([Home](playing.md#home)).
+- The corner's clock reads 24-hour by default. For 12-hour time with AM and PM (1:28 PM), use Settings → Screen & sound →
+  **Clock** ([Screen & sound](settings-sound.md#screen--sound)).
 - **Network time:** shows whether Wi-Fi clock sync succeeded; press A to sync again.
 - **Date and time:** lets you set the clock manually on offline handhelds. Press A for five fields (year, month, day,
   hour, minute on a 24-hour clock, with weekday underneath): Left/Right move fields, Up/Down adjust (hold to scroll), A
@@ -218,10 +220,10 @@ live under Settings → System → [Advanced](#advanced).
 | **How you like to play** | One-click presets (The shelf, Easy, Enthusiast or Choose for yourself) for pocket-ui's extras. See [How you like to play](#how-you-like-to-play) |
 | **First-start setup** | Re-run the welcome wizard (language, Wi-Fi on Linux, games, layout) without touching games, saves or settings. See [Getting started](getting-started.md#3-first-start) |
 | **Organize multi-disc games** | Finds disc sets and offers to create a single `.m3u` playlist for each set. Existing playlists and disc files stay in place. On Android, the folder must allow writing. |
-| **Report a problem** | Jumps to About with Report a problem highlighted; press A to save a diagnostic bundle into `reports` on the games share ([Report a problem](troubleshooting.md#report-a-problem)); on Android it is **Share the report** or **Copy the report**. Also available from SELECT + START held |
+| **Report a problem** | Jumps to About with Report a problem highlighted; press A to save a diagnostic bundle into `pocket-ui/reports` on the games share ([Report a problem](troubleshooting.md#report-a-problem)); on Android it is **Share the report** or **Copy the report**. Also available from SELECT + START held |
 | **Last restart** | Only after an unexpected restart, for 30 days: its six-character code (for example `D140AK`). Press A to read what happened, on which version and day. See [Last restart code](safe-mode.md#last-restart-code) |
 | **Licences** | Android only: pocket-ui's licence and each emulator's, with where its source is, its commit and its patches, as a page of this manual (on pocket-ui OS the texts are in `/storage/pocket-ui/licences`, named under About) |
-| **About** | Version, base OS (e.g. "pocket-ui OS 0.11.0 · built on ROCKNIX 20261001 (SM8250)" on SD images, or ROCKNIX version on add-on installs), game count, free space, IP, battery, log paths and open-source licences (`/storage/pocket-ui/licences`). Marks experimental Retroid models ([Other handhelds](other-handhelds.md#other-retroid-devices)). Includes **Report a problem** and **Open EmulationStation…** (with warning, [Safe mode](safe-mode.md#opening-rocknixs-own-menu); omitted on TrimUI Brick and Android) |
+| **About** | Version, base OS (e.g. "pocket-ui OS 0.11.1 · built on ROCKNIX 20261001 (SM8250)" on SD images, or ROCKNIX version on add-on installs), game count, free space, IP, battery, log paths and open-source licences (`/storage/pocket-ui/licences`). Marks experimental Retroid models ([Other handhelds](other-handhelds.md#other-retroid-devices)). Includes **Report a problem** and **Open EmulationStation…** (with warning, [Safe mode](safe-mode.md#opening-rocknixs-own-menu); omitted on TrimUI Brick and Android) |
 
 ### Shortcuts
 
@@ -234,8 +236,8 @@ exist there). Press **B** to return to the exact row you opened it from, or **HO
 Sets all optional extras in one go (first start leaves stock defaults untouched so you can get playing fast). Pick with
 Up/Down, press A to apply, and check the live summary below. See [Features and the Tour](tour.md) for every card.
 
-- **The shelf:** *"Your games on a shelf, as it comes."* Clean defaults: Motion On; Lens & smart shelves, Echoes,
-  Versions, Pixel Path, Echoes beyond this device, Screen frames and On start → Last game all Off (with Just Play ready
+- **The shelf:** *"Your games on a shelf, as it comes."* Clean defaults: Motion On; Lens & smart shelves, Similar games,
+  Versions, Pixel Path, Similar games beyond this device, Screen frames and On start → Last game all Off (with Just Play ready
   on Home). Picking this later restores all defaults.
 - **Easy:** same defaults paired with the [Easy](easy.md) layout.
 - **Enthusiast:** *"Suggestions, play statistics, picture details and frames, all on."* Enables all of Curator, Pixel

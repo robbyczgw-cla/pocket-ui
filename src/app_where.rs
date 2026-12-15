@@ -689,7 +689,7 @@ impl App {
                 // The Big shelf's and Kids Mode's three-row pause (Continue, Stop, More).
                 (self.emu_choice_mark(), self.port_perf_mark(), self.kids.stop_selected, self.big_more_selected()).hash(h);
             }
-            Place::Shelf(screen) => (screen, self.sel).hash(h),
+            Place::Shelf(screen) => (screen, self.sel, self.starter.home_focus, self.starter.looking_around).hash(h),
         }
     }
 }
@@ -697,26 +697,41 @@ impl App {
 impl App {
     /// The page a press belongs to, for its release and its repeat: the page in front and what covers it, as `@where` names
     /// them ("shelf:Home / power", "settings:List Look", "pause:Main / quick"); a tool starting and running is one page.
+    /// Continuous views whose directional navigation updates a sub-selection inside the same view (the 2D Cabinet's shelves,
+    /// Settings category lists and tabs, and the pause shortcut list) keep one stable page identity so held directions repeat
+    /// across them while covers, modals, and real page switches still cancel immediately.
     fn press_page(&self) -> String {
         let mut w = self.where_now();
-        if w.place == Place::AppStarting {
-            w.place = Place::Game;
+        match &mut w.place {
+            Place::AppStarting => w.place = Place::Game,
+            Place::Shelf(_) if self.theme == super::Theme::Cabinet => {
+                w.place = Place::Shelf(super::Screen::Home);
+            }
+            Place::Settings { page: SettingsPage::List(row), .. }
+            | Place::Settings { page: SettingsPage::Tabs(row), .. } => {
+                *row = 0;
+            }
+            Place::Pause(Some(Page::ShortcutList { sel })) => {
+                *sel = 0;
+            }
+            _ => {}
         }
         w.to_string()
     }
 
-    /// The buttons whose release or repeat does something of its own: HOME, START and SELECT (their taps), and the
-    /// directions that repeat on the shelf. A game's buttons are the game's: nothing is kept for them.
+    /// The buttons whose release or repeat does something of its own: HOME, START and SELECT (their taps), X on the shelf
+    /// (its tap opens the details, its hold the box: `box_key`), and navigation directions while a UI screen is in front.
+    /// Raw gameplay inputs while a game runs unpaused stay out of `press_pages`.
     fn press_matters(&self, button: pocket_ui::pad::Button) -> bool {
         use pocket_ui::pad::Button::*;
-        matches!(button, Mode | Start | Select) || (self.running.is_none() && matches!(button, Up | Down | Left | Right | L1 | R1 | L2 | R2))
+        let in_ui = self.running.is_none() || self.menu.is_some() || self.switcher.is_some() || self.settings_page.is_some();
+        matches!(button, Mode | Start | Select) || (in_ui && matches!(button, North | Up | Down | Left | Right | L1 | R1 | L2 | R2))
     }
 
-    /// One rule for releases (audit #4, 2026-11-09): a button's release counts on the page that saw its press. A press
-    /// notes its page; a release on another page (the press opened it, or a page came up by itself meanwhile: the power
-    /// menu, a game that ended) is still delivered, for what holds and modifiers track, but its tap is no tap there:
-    /// HOME's (the quick settings on the shelf, the pause menu in a game, Kids Mode's), START's (Settings) and SELECT's
-    /// (Recent games). Until then each such case had a patch of its own.
+    /// One rule for releases: a button's release counts on the page that saw its press. A press notes its page; a
+    /// release on another page (the press opened it, or a page came up by itself meanwhile: the power menu, a game that
+    /// ended) is still delivered, for what holds and modifiers track, but its tap is no tap there: HOME's (the quick
+    /// settings on the shelf, the pause menu in a game, Kids Mode's), START's (Settings) and SELECT's (Recent games).
     pub(crate) fn note_press_page(&mut self, button: pocket_ui::pad::Button, pressed: bool) {
         if !self.press_matters(button) && !self.press_pages.iter().any(|(b, _)| *b == button) {
             return;
@@ -730,13 +745,10 @@ impl App {
         }
     }
 
-    /// The held direction `button` still on the page its press was on (a direction's repeat goes on only then). Left and
-    /// Right repeat as Up and Down (`repeat_after`).
+    /// Whether `button` is still on the page where it was pressed (a held direction repeats only then).
     pub(crate) fn on_press_page(&self, button: pocket_ui::pad::Button) -> bool {
-        use pocket_ui::pad::Button::*;
         let here = self.press_page();
-        let pressed = |b: pocket_ui::pad::Button| b == button || matches!((button, b), (Up, Left) | (Down, Right));
-        self.press_pages.iter().any(|(b, at)| pressed(*b) && *at == here)
+        self.press_pages.iter().any(|(b, at)| *b == button && *at == here)
     }
 
     /// `button` was let go on another page than its press's: what its release would start there is disarmed.
@@ -750,6 +762,7 @@ impl App {
             }
             Start => self.start_tap.disarm(),
             Select => self.select_key.disarm(),
+            North => self.box_key.disarm(),
             _ => {}
         }
         if self.held.is_some_and(|(b, _)| b == button) {

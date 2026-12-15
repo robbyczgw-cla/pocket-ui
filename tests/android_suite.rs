@@ -101,6 +101,24 @@ mod emulator_apps {
     }
 
     #[test]
+    fn n64_recipes_list_gopher64_joey64_m64plus_and_retroarch_compatibility() {
+        let n64 = recipes("n64");
+        assert_eq!(
+            n64,
+            [
+                "io.github.gopher64.gopher64",
+                "com.joeysretro.joey64",
+                "org.mupen64plusae.v3.fzurita.pro",
+                "org.mupen64plusae.v3.fzurita",
+                "org.mupen64plusae.v3.alpha",
+                "com.retroarch.aarch64",
+                "com.retroarch",
+                "com.retroarch.ra32",
+            ]
+        );
+    }
+
+    #[test]
     fn every_emulator_app_pocket_ui_starts_is_visible_to_it_and_has_the_pause_menu() {
         let packages = all_packages();
         assert!(packages.len() >= 12, "the recipes were not read: {packages:?}");
@@ -260,6 +278,59 @@ mod version_and_packaging {
         let fresh = fresh_dir.path().to_path_buf();
         assert!(run(&fresh, true).status.success(), "ANDROID_ALLOW_NEW_KEY=1 lets a throwaway key be made");
         assert_eq!(std::fs::read_to_string(format!("{root}/android/AndroidManifest.xml")).unwrap(), manifest_before, "the key check comes before the version rewrite");
+    }
+
+    #[test]
+    fn build_apk_derives_monotonic_codes_for_prereleases_and_four_part_versions() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let manifest_before = std::fs::read_to_string(format!("{root}/android/AndroidManifest.xml")).unwrap();
+        let run = |ver: &str, build: Option<&str>| {
+            let mut cmd = std::process::Command::new("bash");
+            cmd.arg(format!("{root}/scripts/android/build-apk.sh"))
+                .env("ANDROID_ALLOW_NEW_KEY", "1")
+                .env("ANDROID_VERSION_DRY_RUN", "1")
+                .env("ANDROID_VERSION", ver)
+                .env_remove("ANDROID_QA_VERSION")
+                .env_remove("ANDROID_BUILD");
+            if let Some(b) = build {
+                cmd.env("ANDROID_BUILD", b);
+            }
+            cmd.output().unwrap()
+        };
+        let mut prev_code = 0u64;
+        for (ver, build, want_name, want_code) in [
+            ("0.11.0", None, "0.11.0-android.1", 110_001u64),
+            ("0.11.0", Some("20"), "0.11.0-android.20", 110_020),
+            ("0.11.0.1", None, "0.11.0.1-android.1", 110_021),
+            ("0.11.0.1", Some("2"), "0.11.0.1-android.2", 110_022),
+            ("0.11.1-beta.1", None, "0.11.1-beta.1-android.1", 110_051),
+            ("0.11.1-beta.1", Some("2"), "0.11.1-beta.1-android.2", 110_052),
+            ("0.11.1-beta.2", None, "0.11.1-beta.2-android.1", 110_054),
+            ("0.11.1-beta.10", None, "0.11.1-beta.10-android.1", 110_078),
+            ("0.11.1-rc.1", None, "0.11.1-rc.1-android.1", 110_081),
+            ("0.11.1-rc.2", None, "0.11.1-rc.2-android.1", 110_084),
+            ("0.11.1", None, "0.11.1-android.1", 110_101),
+            ("0.12.0-beta.1", None, "0.12.0-beta.1-android.1", 119_951),
+            ("0.12.0", None, "0.12.0-android.1", 120_001),
+        ] {
+            let out = run(ver, build);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{ver} ({build:?}) failed:\n{stdout}\n{stderr}");
+            let expected = format!("android manifest dry-run: {want_name} ({want_code})");
+            assert!(stdout.contains(&expected), "expected {expected:?}, got:\n{stdout}");
+            assert!(want_code > prev_code, "{want_name} ({want_code}) must stay strictly above {prev_code}");
+            prev_code = want_code;
+        }
+        for bad in ["0.11", "v0.11.1", "0.11.1-alpha.1", "0.11.1-beta.0", "0.11.1-beta.11", "0.11.1-rc.7", "0.11.1+dev", "0.11.1-rc1", "0.11.0.0", "0.11.0.1.1"] {
+            let out = run(bad, None);
+            assert!(!out.status.success(), "malformed version {bad} must be refused");
+        }
+        for (ver, build) in [("0.11.0", "0"), ("0.11.0", "21"), ("0.11.0", "51"), ("0.11.0.1", "4"), ("0.11.1-beta.1", "4"), ("0.11.1-rc.1", "4")] {
+            let out = run(ver, Some(build));
+            assert!(!out.status.success(), "colliding or out-of-range build {ver}-android.{build} must be refused");
+        }
+        assert_eq!(std::fs::read_to_string(format!("{root}/android/AndroidManifest.xml")).unwrap(), manifest_before, "dry-run must never edit AndroidManifest.xml");
     }
 
     #[test]

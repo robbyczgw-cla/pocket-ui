@@ -445,6 +445,8 @@ struct RomDetailFileJson {
     md5_hash: Option<String>,
     #[serde(default)]
     missing_from_fs: Option<bool>,
+    #[serde(default)]
+    category: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -475,6 +477,8 @@ struct SnapshotJson {
     device: Option<SnapshotDeviceJson>,
     #[serde(default)]
     save: Option<SnapshotSaveJson>,
+    #[serde(default)]
+    states: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -532,6 +536,9 @@ enum SyncTarget {
         user_id: Option<u64>,
         /// Channel UUIDs already listed on this ROM (so a deterministic UUID never collides with a renamed channel).
         existing_channel_ids: Vec<String>,
+        /// A physical game, or a ROM with exactly one active game file: every save this Pocket agreed on for the game
+        /// is of this same file, whatever channel or file ID RomM gave it then (see `Run::apart`).
+        one_game_file: bool,
     },
     /// Proven legacy RomM server (<= 5.4, confirmed HTTP 200 `GET /api/roms/{id}` without `user_channels`).
     Legacy {
@@ -544,6 +551,24 @@ enum SlotProblem {
     UnusableCurrent(String),
 }
 
+/// Extra server-side save state observed during a sync that did not transfer automatically.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnsyncedSaves {
+    #[default]
+    None,
+    /// RomM has saves for this game (unslotted uploads or another slot/channel), but none in the default sync slot/channel.
+    OutsideDefault,
+    /// RomM's default channel head is unchanged, while a newer legacy slot save sits outside the channel current.
+    OtherEmulatorOnRomm,
+}
+
+/// Result of a single-game save sync, carrying both the transfer outcome and any unsynced saves noticed on RomM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncReport {
+    pub outcome: Outcome,
+    pub unsynced: UnsyncedSaves,
+}
+
 struct SlotState {
     save: Option<ServerSave>,
     /// Human device name already provided by RomM 5.5's channel response (fallback if `/api/devices/{id}` is absent).
@@ -552,6 +577,8 @@ struct SlotState {
     skipped_on_top: bool,
     /// Whether more than one own `default` channel exists for the same resolved target file / physical game.
     duplicate_default_channel: bool,
+    /// Unsynced saves seen on RomM outside the active sync head (for honest UI reporting).
+    unsynced: UnsyncedSaves,
     target: SyncTarget,
     problem: Option<SlotProblem>,
 }
@@ -715,30 +742,58 @@ fn select_canonical_default<'a>(matched: &[&'a ChannelJson]) -> Option<&'a Chann
     })
 }
 
+/// Active game files on disk (matching RomM 5.5's `channel_files`: category is missing or `game`).
+/// Non-game attachments such as patches, manuals, soundtracks, or DLC stay out of channel file matching.
+fn active_game_files(detail: &RomDetail) -> Vec<&RomDetailFileJson> {
+    detail.files.iter().filter(|f| f.id > 0 && f.missing_from_fs != Some(true) && is_game_file(f)).collect()
+}
+
+fn is_game_file(f: &RomDetailFileJson) -> bool {
+    f.category.as_deref().is_none_or(|c| c.eq_ignore_ascii_case("game"))
+}
+
+/// Whether file `id` may be the target of a save channel: never a file RomM lists as a non-game attachment, and one of
+/// the active game files whenever RomM lists any (the same filter for the launched file's hint and `channel_file_id`).
+fn may_target_file(detail: &RomDetail, active_files: &[&RomDetailFileJson], id: u64) -> bool {
+    id > 0
+        && !detail.files.iter().any(|f| f.id == id && !is_game_file(f))
+        && (active_files.is_empty() || active_files.iter().any(|f| f.id == id))
+}
+
+/// Whether own channel `c` is about the same game file as `target_file_id` (any channel of a physical game; on a ROM
+/// of several files, only the target file's channels and unlinked ones, never another disc's).
+fn same_target_channel(detail: &RomDetail, c: &ChannelJson, target_file_id: Option<u64>) -> bool {
+    if detail.is_physical {
+        return true;
+    }
+    match (c.rom_file_id, target_file_id) {
+        (None, _) => true,
+        (Some(a), Some(b)) => a == b,
+        (Some(_), None) => active_game_files(detail).len() <= 1,
+    }
+}
+
 /// Resolves the target ROM file ID from the launched file hint first, then RomM's explicit `channel_file_id`,
-/// then a sole active file in the ROM's file list. Returns `Err(Failure::NotRomm)` on ambiguity or mismatch.
+/// then a sole active game file in the ROM's file list. Returns `Err(Failure::NotRomm)` on ambiguity or mismatch.
 fn resolve_target_file_id(detail: &RomDetail, hint: Option<&RomFileHint>) -> Result<Option<u64>, Failure> {
     if detail.is_physical {
         return Ok(None);
     }
-    let active_files: Vec<&RomDetailFileJson> = detail
-        .files
-        .iter()
-        .filter(|f| f.id > 0 && f.missing_from_fs != Some(true))
-        .collect();
+    let active_files = active_game_files(detail);
     if let Some(h) = hint {
         if let Some(fid) = h.file_id.filter(|&id| id > 0) {
-            if active_files.is_empty() || active_files.iter().any(|f| f.id == fid) {
+            if may_target_file(detail, &active_files, fid) {
                 return Ok(Some(fid));
             }
         }
         if !active_files.is_empty() {
             if let Some(name) = h.file_name.as_deref().filter(|n| !n.is_empty()) {
-                let mut by_name: Vec<&RomDetailFileJson> = active_files
-                    .iter()
-                    .copied()
-                    .filter(|f| f.file_name.eq_ignore_ascii_case(name))
-                    .collect();
+                // The exact name first; names differing only in letter case only when no file has it exactly (several
+                // such files stay ambiguous below).
+                let mut by_name: Vec<&RomDetailFileJson> = active_files.iter().copied().filter(|f| f.file_name == name).collect();
+                if by_name.is_empty() {
+                    by_name = active_files.iter().copied().filter(|f| f.file_name.eq_ignore_ascii_case(name)).collect();
+                }
                 if let Some(md5) = h.md5.as_deref() {
                     let by_md5: Vec<&RomDetailFileJson> = by_name
                         .iter()
@@ -771,7 +826,7 @@ fn resolve_target_file_id(detail: &RomDetail, hint: Option<&RomFileHint>) -> Res
             }
         }
     }
-    if let Some(cfid) = detail.channel_file_id {
+    if let Some(cfid) = detail.channel_file_id.filter(|&id| may_target_file(detail, &active_files, id)) {
         return Ok(Some(cfid));
     }
     if active_files.len() == 1 {
@@ -780,12 +835,91 @@ fn resolve_target_file_id(detail: &RomDetail, hint: Option<&RomFileHint>) -> Res
     Ok(None)
 }
 
+/// Resolves the caller's own `default` channel for `target_file_id` (or physical game), preferring exact
+/// `rom_file_id` matches and allowing a sole unlinked (`rom_file_id: None`) `default` channel only on a ROM with exactly
+/// one active game file (after a server rescan or rehash). On a ROM of several game files whose target file is unknown,
+/// no channel is chosen at all (`Failure::NotRomm`): another disc's channel never stands in for the launched one.
+fn select_own_default_channel<'a>(
+    detail: &'a RomDetail,
+    target_file_id: Option<u64>,
+) -> Result<(Option<&'a ChannelJson>, bool), Failure> {
+    let own_defaults: Vec<&ChannelJson> = detail
+        .channels
+        .iter()
+        .filter(|c| c.is_own && c.label.eq_ignore_ascii_case(DEFAULT_SLOT))
+        .collect();
+    if detail.is_physical {
+        return Ok((select_canonical_default(&own_defaults), own_defaults.len() > 1));
+    }
+    if let Some(tfid) = target_file_id {
+        let exact: Vec<&ChannelJson> = own_defaults.iter().copied().filter(|c| c.rom_file_id == Some(tfid)).collect();
+        if !exact.is_empty() {
+            return Ok((select_canonical_default(&exact), exact.len() > 1));
+        }
+        let unlinked: Vec<&ChannelJson> = own_defaults.iter().copied().filter(|c| c.rom_file_id.is_none()).collect();
+        let active = active_game_files(detail);
+        if unlinked.len() == 1 && active.len() == 1 && active[0].id == tfid {
+            return Ok((Some(unlinked[0]), false));
+        }
+        if !unlinked.is_empty() {
+            return Err(Failure::NotRomm);
+        }
+        return Ok((None, false));
+    }
+    let active = active_game_files(detail);
+    if active.len() > 1 || own_defaults.len() > 1 || (active.is_empty() && !own_defaults.is_empty()) {
+        return Err(Failure::NotRomm);
+    }
+    Ok((own_defaults.first().copied(), false))
+}
+
+fn has_usable_save_row(r: &SaveJson) -> bool {
+    r.missing_from_fs != Some(true) && r.file_size_bytes != Some(0)
+}
+
+/// Whether another own channel of the same game file (another label, or an unlinked one; never another disc's) holds a
+/// usable save other than `head_md5`, the save this sync works with: then RomM has a save this sync doesn't reach, and
+/// the sync never says "Up to date", even when its own save matches.
+fn other_own_channel_save(detail: &RomDetail, skip_channel_id: Option<&str>, target_file_id: Option<u64>, head_md5: Option<&str>) -> bool {
+    detail.channels.iter().any(|c| {
+        c.is_own
+            && skip_channel_id.is_none_or(|skip| !c.id.eq_ignore_ascii_case(skip))
+            && same_target_channel(detail, c, target_file_id)
+            && c.current.as_ref().and_then(|s| s.save.as_ref()).is_some_and(|sv| {
+                sv.id > 0
+                    && sv.file_size_bytes != Some(0)
+                    && head_md5.is_none_or(|h| parse_md5(sv.content_hash.clone()).as_deref() != Some(h))
+            })
+    })
+}
+
+/// Saves on RomM this sync can't reach, beside what the chosen head already said (`st.unsynced`): another own channel
+/// of the same file with a different save, or (with no save at the head) any usable save row at all.
+fn note_unreached(st: &mut SlotState, detail: &RomDetail, list: &[SaveJson], chosen_id: Option<&str>, target_file_id: Option<u64>) {
+    if st.problem.is_some() || st.unsynced != UnsyncedSaves::None {
+        return;
+    }
+    let head_md5 = st.save.as_ref().and_then(|s| s.md5.clone());
+    let other_channel = other_own_channel_save(detail, chosen_id, target_file_id, head_md5.as_deref());
+    // A row of another disc's channel is that disc's save, not one this sync misses.
+    let reachable_row = |r: &SaveJson| {
+        has_usable_save_row(r)
+            && r.channel_id.as_deref().is_none_or(|cid| {
+                detail.channels.iter().find(|c| c.id.eq_ignore_ascii_case(cid)).is_none_or(|c| same_target_channel(detail, c, target_file_id))
+            })
+    };
+    if other_channel || (st.save.is_none() && list.iter().any(reachable_row)) {
+        st.unsynced = UnsyncedSaves::OutsideDefault;
+    }
+}
+
 fn validate_channel_current(
     ch: &ChannelJson,
     snap: &SnapshotJson,
     list: &[SaveJson],
     target_file_id: Option<u64>,
     is_physical: bool,
+    one_game_file: bool,
     user_id: Option<u64>,
     duplicate_default_channel: bool,
 ) -> SlotState {
@@ -797,15 +931,24 @@ fn validate_channel_current(
         is_hardcore: ch.is_hardcore || snap.is_hardcore,
         user_id,
         existing_channel_ids: Vec::new(),
+        one_game_file,
     };
+    // A RomM 5.5+ snapshot can legitimately hold states without a battery save yet (e.g. browser play before saving
+    // in-game). Treat it as no battery save while keeping `expected_current_id` so uploads build on it cleanly.
     let Some(cs) = &snap.save else {
+        let held_out = list.iter().any(|s| {
+            is_active_slot(s.slot.as_deref())
+                && has_usable_save_row(s)
+                && s.channel_id.as_deref().is_none_or(|cid| cid.eq_ignore_ascii_case(&ch.id))
+        });
         return SlotState {
             save: None,
             device_name_hint: None,
             skipped_on_top: false,
             duplicate_default_channel,
+            unsynced: if held_out { UnsyncedSaves::OtherEmulatorOnRomm } else { UnsyncedSaves::None },
             target,
-            problem: Some(SlotProblem::UnusableCurrent("RomM's current save snapshot has no battery save".into())),
+            problem: None,
         };
     };
     if cs.id == 0 {
@@ -814,6 +957,7 @@ fn validate_channel_current(
             device_name_hint: None,
             skipped_on_top: false,
             duplicate_default_channel,
+            unsynced: UnsyncedSaves::None,
             target,
             problem: Some(SlotProblem::UnusableCurrent("RomM's current save snapshot has an invalid save id".into())),
         };
@@ -825,6 +969,7 @@ fn validate_channel_current(
             device_name_hint: None,
             skipped_on_top: true,
             duplicate_default_channel,
+            unsynced: UnsyncedSaves::None,
             target,
             problem: Some(SlotProblem::UnusableCurrent("RomM's current save file is missing on the server".into())),
         };
@@ -835,6 +980,7 @@ fn validate_channel_current(
             device_name_hint: None,
             skipped_on_top: true,
             duplicate_default_channel,
+            unsynced: UnsyncedSaves::None,
             target,
             problem: Some(SlotProblem::UnusableCurrent("RomM's current save is empty".into())),
         };
@@ -848,6 +994,7 @@ fn validate_channel_current(
             device_name_hint: None,
             skipped_on_top: false,
             duplicate_default_channel,
+            unsynced: UnsyncedSaves::None,
             target,
             problem: Some(SlotProblem::UnusableCurrent("RomM's current save uses a format this Pocket can't install directly".into())),
         };
@@ -859,6 +1006,7 @@ fn validate_channel_current(
             device_name_hint: None,
             skipped_on_top: false,
             duplicate_default_channel,
+            unsynced: UnsyncedSaves::None,
             target,
             problem: Some(SlotProblem::UnusableCurrent("RomM gives no checksum for this save".into())),
         };
@@ -873,11 +1021,20 @@ fn validate_channel_current(
         .or_else(|| snap.device.as_ref().and_then(|d| d.id.clone()).filter(|d| !d.is_empty()));
     let played = matched.and_then(|r| played_label(&r.labels));
     let device_name_hint = snap.device.as_ref().and_then(|d| d.name.as_deref()).and_then(short_device_name);
+    // A newer save row outside the head, in any slot (another emulator's upload has its own slot or none).
+    let newer_held_out = list.iter().any(|s| {
+        has_usable_save_row(s)
+            && s.id != cs.id
+            && parse_md5(s.content_hash.clone()).as_deref() != md5.as_deref()
+            && s.updated_at.as_deref().and_then(parse_time).unwrap_or(0) > updated
+            && s.channel_id.as_deref().is_none_or(|cid| cid.eq_ignore_ascii_case(&ch.id))
+    });
     SlotState {
         save: Some(ServerSave { id: cs.id, md5, size, updated, device, played }),
         device_name_hint,
         skipped_on_top: false,
         duplicate_default_channel,
+        unsynced: if newer_held_out { UnsyncedSaves::OtherEmulatorOnRomm } else { UnsyncedSaves::None },
         target,
         problem: None,
     }
@@ -887,8 +1044,12 @@ fn select_legacy_rows(rows: &[&SaveJson]) -> SlotState {
     let mut valid: Option<ServerSave> = None;
     let mut skipped: Vec<(u64, u64)> = Vec::new();
     let mut saw_default_slot = false;
+    let mut outside: Vec<&SaveJson> = Vec::new();
     for s in rows {
         if !is_active_slot(s.slot.as_deref()) {
+            if has_usable_save_row(s) {
+                outside.push(s);
+            }
             continue;
         }
         if s.slot.as_deref().is_some_and(|sl| sl.eq_ignore_ascii_case(DEFAULT_SLOT)) {
@@ -914,13 +1075,38 @@ fn select_legacy_rows(rows: &[&SaveJson]) -> SlotState {
     }
     let skipped_on_top = skipped.iter().any(|&(u, id)| valid.as_ref().is_none_or(|v| (u, id) > (v.updated, v.id) || id > v.id));
     let upload_slot = if saw_default_slot { DEFAULT_SLOT } else { SLOT };
+    // Saves in other slots (another emulator's uploads): said when there is none in the sync's slots, or when one of
+    // them is newer than the save the sync works with and differs from it.
+    let unsynced = match &valid {
+        None if !outside.is_empty() => UnsyncedSaves::OutsideDefault,
+        Some(v)
+            if outside.iter().any(|s| {
+                s.updated_at.as_deref().and_then(parse_time).unwrap_or(0) > v.updated && parse_md5(s.content_hash.clone()) != v.md5
+            }) =>
+        {
+            UnsyncedSaves::OtherEmulatorOnRomm
+        }
+        _ => UnsyncedSaves::None,
+    };
     SlotState {
         save: valid,
         device_name_hint: None,
         skipped_on_top,
         duplicate_default_channel: false,
+        unsynced,
         target: SyncTarget::Legacy { upload_slot },
         problem: None,
+    }
+}
+
+/// Whether `base`, agreed on for another channel or file than `target`, is still of the same save line (see `Run::apart`):
+/// the same channel UUID, or any earlier channel or file of a game with one game file.
+fn same_save_line(base: &Base, target: &SyncTarget) -> bool {
+    match target {
+        SyncTarget::Channel { channel_id, one_game_file, .. } => {
+            *one_game_file || base.channel_id.as_deref().zip(channel_id.as_deref()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+        }
+        SyncTarget::Legacy { .. } => false,
     }
 }
 
@@ -1075,6 +1261,7 @@ fn read_slot_state(
     };
 
     let target_file_id = resolve_target_file_id(&detail, rom_file)?;
+    let one_game_file = detail.is_physical || active_game_files(&detail).len() == 1;
 
     // Post-upload verification checks the exact channel UUID that accepted the push, and also checks whether another
     // own `default` channel exists for the same target file / physical game.
@@ -1099,6 +1286,7 @@ fn read_slot_state(
                 &list,
                 target_file_id,
                 detail.is_physical,
+                one_game_file,
                 detail.user_id,
                 duplicate_default_channel,
             ));
@@ -1108,6 +1296,7 @@ fn read_slot_state(
             device_name_hint: None,
             skipped_on_top: false,
             duplicate_default_channel,
+            unsynced: UnsyncedSaves::None,
             target: SyncTarget::Channel {
                 channel_id: Some(ch.id.clone()),
                 rom_file_id: ch_file_id,
@@ -1116,6 +1305,7 @@ fn read_slot_state(
                 is_hardcore: ch.is_hardcore,
                 user_id: detail.user_id,
                 existing_channel_ids: Vec::new(),
+                one_game_file,
             },
             problem: None,
         });
@@ -1127,33 +1317,23 @@ fn read_slot_state(
         .filter(|c| c.is_own && c.label.eq_ignore_ascii_case(DEFAULT_SLOT))
         .collect();
 
-    let (chosen, duplicate_default_channel): (Option<&ChannelJson>, bool) = if detail.is_physical {
-        (select_canonical_default(&own_defaults), own_defaults.len() > 1)
-    } else if let Some(tfid) = target_file_id {
-        if own_defaults.iter().any(|c| c.rom_file_id.is_none()) {
-            return Err(Failure::NotRomm);
-        }
-        let matched: Vec<&ChannelJson> = own_defaults.iter().copied().filter(|c| c.rom_file_id == Some(tfid)).collect();
-        (select_canonical_default(&matched), matched.len() > 1)
-    } else {
-        if own_defaults.len() > 1 {
-            return Err(Failure::NotRomm);
-        }
-        (own_defaults.first().copied(), false)
-    };
+    let (chosen, duplicate_default_channel) = select_own_default_channel(&detail, target_file_id)?;
 
     if let Some(ch) = chosen {
         // Confirmed active channel: exclusively use its validated `current` snapshot; never fall back to legacy/branch rows.
         if let Some(snap) = &ch.current {
-            return Ok(validate_channel_current(
+            let mut st = validate_channel_current(
                 ch,
                 snap,
                 &list,
                 target_file_id,
                 detail.is_physical,
+                one_game_file,
                 detail.user_id,
                 duplicate_default_channel,
-            ));
+            );
+            note_unreached(&mut st, &detail, &list, Some(&ch.id), target_file_id);
+            return Ok(st);
         }
         // Confirmed empty channel on a RomM 5.5+ server: reject contradictory unslotted channel rows. Any pre-upgrade
         // legacy slot row may still be read for download/comparison, but uploads ALWAYS stay on native `POST /api/snapshots`.
@@ -1177,11 +1357,13 @@ fn read_slot_state(
             })
             .collect();
         let legacy = (!legacy_rows.is_empty()).then(|| select_legacy_rows(&legacy_rows));
-        return Ok(SlotState {
-            save: legacy.as_ref().and_then(|l| l.save.clone()),
+        let save = legacy.as_ref().and_then(|l| l.save.clone());
+        let mut st = SlotState {
+            save,
             device_name_hint: None,
             skipped_on_top: legacy.as_ref().is_some_and(|l| l.skipped_on_top),
             duplicate_default_channel,
+            unsynced: UnsyncedSaves::None,
             target: SyncTarget::Channel {
                 channel_id: Some(ch.id.clone()),
                 rom_file_id: file_id,
@@ -1190,9 +1372,12 @@ fn read_slot_state(
                 is_hardcore: ch.is_hardcore,
                 user_id: detail.user_id,
                 existing_channel_ids: Vec::new(),
+                one_game_file,
             },
             problem: None,
-        });
+        };
+        note_unreached(&mut st, &detail, &list, Some(&ch.id), target_file_id);
+        return Ok(st);
     }
 
     // No owned `default` channel yet for this target file. Check that save list channel IDs do not contradict `user_channels`.
@@ -1212,11 +1397,13 @@ fn read_slot_state(
         return Err(Failure::NotRomm);
     }
     let legacy = (!unlinked_legacy.is_empty()).then(|| select_legacy_rows(&unlinked_legacy));
-    Ok(SlotState {
-        save: legacy.as_ref().and_then(|l| l.save.clone()),
+    let save = legacy.as_ref().and_then(|l| l.save.clone());
+    let mut st = SlotState {
+        save,
         device_name_hint: None,
         skipped_on_top: legacy.as_ref().is_some_and(|l| l.skipped_on_top),
         duplicate_default_channel: false,
+        unsynced: UnsyncedSaves::None,
         target: SyncTarget::Channel {
             channel_id: None,
             rom_file_id: target_file_id,
@@ -1225,9 +1412,93 @@ fn read_slot_state(
             is_hardcore: false,
             user_id: detail.user_id,
             existing_channel_ids: detail.channels.iter().map(|c| c.id.clone()).collect(),
+            one_game_file,
         },
         problem: None,
-    })
+    };
+    note_unreached(&mut st, &detail, &list, None, target_file_id);
+    Ok(st)
+}
+
+/// One state entry inside a RomM 5.5+ snapshot's state bank (`states[core][slot]`): another program's state, which the
+/// Continue sync only counts (`romm_states::server_states`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SnapshotBankState {
+    /// The bank's key (`states[core]`).
+    pub(crate) core: String,
+    pub(crate) id: u64,
+    /// The entry's own `core` and `emulator` metadata, when it carries any: they must agree with the bank key.
+    pub(crate) core_meta: Option<String>,
+    pub(crate) emulator_meta: Option<String>,
+}
+
+/// States held by the resolved `default` channel's `current` snapshot on RomM 5.5+, plus the count of states sitting
+/// in other own channels of the same game file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChannelSnapshotStates {
+    pub(crate) states: Vec<SnapshotBankState>,
+    pub(crate) other_channel_states: usize,
+}
+
+fn parse_snapshot_states(raw: Option<&serde_json::Value>) -> Vec<SnapshotBankState> {
+    let Some(cores) = raw.and_then(|v| v.as_object()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (core, slots_val) in cores {
+        let Some(slots) = slots_val.as_object() else { continue };
+        for st_val in slots.values() {
+            let Some(obj) = st_val.as_object() else { continue };
+            if obj.get("missing_from_fs").and_then(|v| v.as_bool()) == Some(true) {
+                continue;
+            }
+            let Some(id) = obj.get("id").and_then(|v| v.as_u64()).filter(|&id| id > 0) else { continue };
+            // A bank entry without a file or a checksum is no state RomM can hand out.
+            if obj.get("file_size_bytes").and_then(|v| v.as_u64()).filter(|&s| s > 0).is_none()
+                || parse_md5(obj.get("content_hash").and_then(|v| v.as_str()).map(str::to_string)).is_none()
+            {
+                continue;
+            }
+            let text = |k: &str| obj.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+            out.push(SnapshotBankState { core: core.clone(), id, core_meta: text("core"), emulator_meta: text("emulator") });
+        }
+    }
+    out
+}
+
+/// Reads the resolved `default` channel's current snapshot state bank on RomM 5.5+ (`GET /api/roms/{rom_id}`),
+/// using the exact same file and channel selection rules as save sync. `Ok(None)`: no bank to use (a legacy server, a
+/// game RomM doesn't list, or a game of several files whose launched file or channel isn't clear). `Err`: RomM couldn't
+/// be asked (unreachable, timed out, a server error, signed out) or didn't answer as RomM: the caller says so instead of
+/// reporting the Continue as up to date without the bank.
+pub(crate) fn channel_snapshot_states(
+    net: &dyn Net,
+    server: &str,
+    token: &str,
+    rom_id: u64,
+    rom_file: Option<&RomFileHint>,
+) -> Result<Option<ChannelSnapshotStates>, Failure> {
+    let detail = match query_rom_detail(net, server, token, rom_id, false) {
+        Ok(RomDetailState::Channels(detail)) => detail,
+        Ok(RomDetailState::Legacy) | Err(Failure::Gone) => return Ok(None),
+        Err(f) => return Err(f),
+    };
+    let Ok(target_file_id) = resolve_target_file_id(&detail, rom_file) else { return Ok(None) };
+    let Ok((chosen, _)) = select_own_default_channel(&detail, target_file_id) else { return Ok(None) };
+    let chosen_id = chosen.map(|c| c.id.as_str());
+    let other_channel_states: usize = detail
+        .channels
+        .iter()
+        .filter(|c| c.is_own && chosen_id.is_none_or(|id| !c.id.eq_ignore_ascii_case(id)))
+        .filter(|c| same_target_channel(&detail, c, target_file_id))
+        .filter_map(|c| c.current.as_ref())
+        .map(|snap| parse_snapshot_states(snap.states.as_ref()).len())
+        .sum();
+    let Some(snap) = chosen.and_then(|c| c.current.as_ref()) else {
+        return Ok((other_channel_states > 0).then_some(ChannelSnapshotStates { states: Vec::new(), other_channel_states }));
+    };
+    let states = parse_snapshot_states(snap.states.as_ref());
+    Ok(Some(ChannelSnapshotStates { states, other_channel_states }))
 }
 
 #[derive(Deserialize)]
@@ -1642,6 +1913,9 @@ fn upload_snapshot(
     manifest.insert("approve_hardcore_downgrade".into(), serde_json::json!(false));
     if !ctx.emulator.is_empty() {
         manifest.insert("emulator".into(), serde_json::json!(ctx.emulator));
+        if !ctx.emulator.eq_ignore_ascii_case("pocket-ui") {
+            manifest.insert("core".into(), serde_json::json!(ctx.emulator));
+        }
     }
     let manifest_json = serde_json::Value::Object(manifest).to_string();
     let mut url = api(ctx.server, "/api/snapshots");
@@ -2052,14 +2326,21 @@ impl Run<'_> {
     /// Played apart: the newer save wins on both sides, the other is kept on this Pocket (see the module's words).
     fn apart(&mut self, s: &ServerSave) -> Outcome {
         let Some((_, time, md5, _)) = self.local.clone() else { return Outcome::Same };
-        // A first meeting (this Pocket never agreed with RomM on this game/channel): RomM's save is the one the other
+        // A first meeting (this Pocket never agreed with RomM on this game at all): RomM's save is the one the other
         // Pockets play on, it comes, and the save here is kept (a save made before pairing, or a core's empty memory
         // card from a first start, never goes over it by its newer file time).
-        let first = self
-            .book
-            .games
-            .get(&self.rom_id)
-            .is_none_or(|b| b.md5.is_empty() || !base_matches_target(b, &self.target));
+        //
+        // Invariant: only a first meeting lets RomM's save win without comparing times, and either way nothing is lost
+        // (the save here is kept by `install`, RomM keeps its versions). A save agreed on before for the very same
+        // save line is no first meeting, even when RomM names that line differently now: the same channel UUID with
+        // a new file ID, or any earlier channel or file of a game with one game file (a rescan or rehash that
+        // unlinked the channel, the sole unlinked `default` channel taken as a fallback). There the newer save wins
+        // and the other is kept, so a newer save here is never replaced by an older one from RomM. A base of another
+        // disc of a game of several files is another save line: that disc's save never goes over this one's channel.
+        let first = match self.book.games.get(&self.rom_id).filter(|b| !b.md5.is_empty()) {
+            None => true,
+            Some(b) => !base_matches_target(b, &self.target) && !same_save_line(b, &self.target),
+        };
         if first || !ours_newer(time, s.time()) {
             let from = self.from(s);
             return match self.fetch(s) {
@@ -2098,12 +2379,19 @@ pub fn sync_game(ctx: &Ctx, rom_id: u64, place: &dyn Place) -> Outcome {
 
 /// One game's sync bound to `rom_file` (when the caller knows which file of a multi-file ROM is launched).
 pub fn sync_game_for(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, place: &dyn Place) -> Outcome {
+    sync_game_report(ctx, rom_id, rom_file, place).outcome
+}
+
+/// Like [`sync_game_for`], also returning any unsynced saves seen on RomM outside the active sync head so manual sync
+/// never claims "Up to date" when RomM holds saves that could not be pulled automatically.
+pub fn sync_game_report(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, place: &dyn Place) -> SyncReport {
+    let plain = |outcome: Outcome| SyncReport { outcome, unsynced: UnsyncedSaves::None };
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     if !(ctx.wanted)() {
-        return Outcome::Same;
+        return plain(Outcome::Same);
     }
     // A game runs (or is starting): nothing now; the save comes or goes with the next sync.
-    let Some(ticket) = ctx.gate.ticket() else { return Outcome::Late };
+    let Some(ticket) = ctx.gate.ticket() else { return plain(Outcome::Late) };
     let local = match place.read() {
         // An empty file, or one all of one byte (a cartridge's blank memory a core wrote at the first start), is no save.
         Ok(Some((b, _))) if is_blank(&b) => None,
@@ -2112,7 +2400,7 @@ pub fn sync_game_for(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, pla
             Some((b, t, m, t))
         }
         Ok(None) => None,
-        Err(e) => return Outcome::Failed(e.to_string()),
+        Err(e) => return plain(Outcome::Failed(e.to_string())),
     };
     let book = Book::load(ctx.data_dir);
     let stored_base = book.games.get(&rom_id).cloned().filter(|b| !b.md5.is_empty());
@@ -2130,21 +2418,28 @@ pub fn sync_game_for(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, pla
     };
     let state = match read_slot_state(ctx.net, ctx.server, ctx.token, rom_id, rom_file, None, base_has_channel) {
         Ok(s) => s,
-        Err(f) => return run.wait(Outcome::Waiting(f)),
+        Err(f) => return plain(run.wait(Outcome::Waiting(f))),
     };
+    let unsynced = state.unsynced;
     run.target = state.target;
     run.device_name_hint = state.device_name_hint;
     if let Some(SlotProblem::UnusableCurrent(why)) = state.problem {
-        return run.settle(Outcome::Failed(why));
+        return plain(run.settle(Outcome::Failed(why)));
     }
     let server = state.save;
     // A save without RomM's MD5 can't be compared or checked whole: left alone, nothing written either way.
     if server.as_ref().is_some_and(|s| s.md5.is_none()) {
-        return run.settle(Outcome::Failed("RomM gives no checksum for this save".into()));
+        return plain(run.settle(Outcome::Failed("RomM gives no checksum for this save".into())));
     }
     // Only adopt the stored base when it belongs to this same channel/file (or was an unbound ROM-wide base).
+    let other_disc_base = stored_base.as_ref().is_some_and(|b| b.rom_file_id.is_some() && !base_matches_target(b, &run.target));
     let base = stored_base.filter(|b| base_matches_target(b, &run.target));
     let local_md5 = run.local.as_ref().map(|(_, _, m, _)| m.clone());
+    // Switching to another disc that has no save on RomM yet must never push the previous disc's local save into the
+    // new disc's empty channel: leave both untouched until the new disc has its own agreed baseline.
+    if other_disc_base && server.is_none() && local_md5.is_some() {
+        return plain(Outcome::Same);
+    }
     let o = match (decide(local_md5.as_deref(), base.as_ref(), server.as_ref()), server) {
         (Step::Nothing, Some(s)) => {
             // RomM's version was being put in place when the last sync stopped (a power cut): it is here now, and said.
@@ -2157,7 +2452,7 @@ pub fn sync_game_for(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, pla
             if let (Some((m, apart)), Some(l)) = (noted, &local_md5) {
                 if *l == m {
                     run.agreed(m, s.id);
-                    return if apart { Outcome::KeptTheirs { from: None } } else { Outcome::Fetched { from: None } };
+                    return plain(if apart { Outcome::KeptTheirs { from: None } } else { Outcome::Fetched { from: None } });
                 }
             }
             match (local_md5, &base) {
@@ -2262,7 +2557,11 @@ pub fn sync_game_for(ctx: &Ctx, rom_id: u64, rom_file: Option<&RomFileHint>, pla
         // `decide` gives no other pairs.
         _ => Outcome::Same,
     };
-    run.settle(o)
+    let outcome = run.settle(o);
+    SyncReport {
+        unsynced: if outcome == Outcome::Same { unsynced } else { UnsyncedSaves::None },
+        outcome,
+    }
 }
 
 impl Run<'_> {

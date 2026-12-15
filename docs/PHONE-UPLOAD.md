@@ -58,10 +58,10 @@ the page); more get `503`.
 
 - **Which systems and types** (`ALLOWED`): only systems whose games are plain data an emulator
   reads, and per system only the game file types that are both there and in es_systems.cfg: cartridges (Game Boy to
-  N64, `.zip` of them), the DS, arcade sets (`.zip`, `.7z`), disc systems (`.iso .chd .cue .bin .gdi .cdi .m3u .rvz`
-  …), the 3DS. Never: DOOM (`.doom` hands its launcher files, folders and options), Daphne (`.singe` is a Lua script),
-  ports, PICO-8 and other interpreters, DOS and home computers, ScummVM, music and video. A system not in the list
-  isn't offered and can't be chosen.
+  N64, `.zip` of them), PICO-8 carts (`.p8`, `.p8.png` only, never plain `.png` or runtime binaries), the DS, arcade
+  sets (`.zip`, `.7z`), disc systems (`.iso .chd .cue .bin .gdi .cdi .m3u .rvz` …), the 3DS. Never: DOOM (`.doom`
+  hands its launcher files, folders and options), Daphne (`.singe` is a Lua script), ports, DOS and home computers,
+  ScummVM, music and video. A system not in the list isn't offered and can't be chosen.
 - **Name**: `files::sanitize_name`: the last part of what was sent, control, invisible and look-alike characters and
   `\ / : * ? " < > |` replaced, no leading dots or spaces, at most 200 bytes. Unicode names stay as they are.
 - **Place**: the system from the query when the phone chose one (it must be one that takes the type), else the one

@@ -212,6 +212,8 @@ fn device_key(opens: Opens) -> Option<&'static str> {
         Opens::Frames => "frames",
         Opens::Romm => "romm",
         Opens::Time => "time",
+        // Android follows its own 12/24-hour setting (`phone_corner`): no row there (`device::ANDROID_HIDES`).
+        Opens::Clock => "clock_format",
         Opens::Kids => "kids",
         // Not on Android (`device::ANDROID_HIDES`).
         Opens::OnStart => "on_start",
@@ -240,6 +242,8 @@ fn device_key(opens: Opens) -> Option<&'static str> {
         Opens::Cartridge => "cartridge",
         // Two screens only (`shown_on`); Android owns both panels there.
         Opens::SecondScreen => "lower_screen",
+        // Android only, with a built-in lower panel and Lower screen on (`device::hides_in`).
+        Opens::LowerPlay => "lower_play",
         Opens::OverGame => "over_game",
         Opens::RememberQuit => "quit_without_saving",
         Opens::Screenshots => "screenshots",
@@ -307,7 +311,7 @@ pub(crate) fn row_line_in(i: usize, android: bool) -> &'static str {
             Opens::FirstStart => return "Re-run setup for language, games and look. Your games and saves stay safe.",
             Opens::About => return "Version, games, free space and battery.",
             Opens::Setup(Only::Games) => return "Where each system's games and BIOS files go.",
-            Opens::Setup(Only::Extras) => return "Box art and starter pack.",
+            Opens::Setup(Only::Extras) => return "Box art, cheats and starter pack.",
             // Android's quick settings have no Rumble row (Quick settings stay small).
             Opens::GameRumble => return "Off: no game rumbles, even if its own Rumble is on.",
             // Android's player has no HOME + A: its Screenshot is in the pause menu's Options (device test 29.11.2026).
@@ -520,7 +524,7 @@ pub(crate) fn changes_in_place(opens: Opens) -> bool {
         opens,
         Opens::Appearance | Opens::Colours | Opens::Font | Opens::TextSize | Opens::Motion | Opens::Animations
             | Opens::Brightness | Opens::Volume | Opens::ScreenColour | Opens::Sounds | Opens::Extra(_)
-            | Opens::Haptics | Opens::GameRumble | Opens::OnStart | Opens::Cartridge | Opens::SecondScreen | Opens::MonoAudio | Opens::RememberQuit | Opens::BootScreen | Opens::MomentPhotos | Opens::RemindWhere
+            | Opens::Haptics | Opens::GameRumble | Opens::OnStart | Opens::Cartridge | Opens::SecondScreen | Opens::LowerPlay | Opens::MonoAudio | Opens::Clock | Opens::RememberQuit | Opens::BootScreen | Opens::MomentPhotos | Opens::RemindWhere
             | Opens::Frames | Opens::OverGame | Opens::ZoomInPause | Opens::Seasons | Opens::ShelfSpace | Opens::Language
     )
 }
@@ -620,7 +624,9 @@ impl App {
             Opens::OnStart => self.on_start.label().to_string(),
             Opens::RememberQuit => values::on_off(self.remember_quit).to_string(),
             Opens::SecondScreen => second_screen_value(self.second_screen_mode()).to_string(),
+            Opens::LowerPlay => self.lower_play.label().to_string(),
             Opens::MonoAudio => values::on_off(self.mono_audio).to_string(),
+            Opens::Clock => pocket_ui::status_corner::clock_format().label().to_string(),
             Opens::RemindWhere => values::on_off(self.remind_where).to_string(),
             Opens::ZoomInPause => values::on_off(self.zoom_in_pause).to_string(),
             Opens::Seasons if i == sel => format!("‹ {} ›", self.seasons.label()),
@@ -1410,7 +1416,7 @@ mod tests {
         let want: [(&str, &[&str]); 8] = [
             ("Connections", &["Wi-Fi", "Bluetooth", "Web companion", "Remote access (SSH)", "Tailscale", "Syncthing", "PC streaming"]),
             ("Look", &["Layout", "Appearance", "Style", "Theme", "Text size", "Motion", "Game start animation", "Cozy extras", "Seasons"]),
-            ("Screen & sound", &["Brightness", "Volume", "Night light", "Lower screen", "Menu sounds", "Case sounds", "Mono audio"]),
+            ("Screen & sound", &["Brightness", "Volume", "Night light", "Lower screen", "While playing", "Menu sounds", "Case sounds", "Mono audio", "Clock"]),
             ("Controls", &["Buttons", "Controller setup", "Test buttons", "Haptics", "Game rumble", "LEDs"]),
             ("Playing", &["Emulators", "On start", "Continue where I quit", "Remind me where I was", "Screen frames", "Photos of big moments", "RetroAchievements"]),
             ("Games", &["Shelf space", "RomM", "Add games", "Box art & downloads", "Game check", "Import saves", "Systems on the shelf", "Hidden games", "Curator", "Screenshots", "Ports & apps"]),
@@ -1510,7 +1516,7 @@ mod tests {
         ("RetroAchievements", "the player scores into the shared tallies"),
         ("Add games", "Android's ROMs folders"),
         ("Game check", "the library"),
-        ("Box art & downloads", "box art and the starter pack"),
+        ("Box art & downloads", "box art, the cheat database (`cheat_data::Source::for_android`, handed to the player at the start) and the starter pack"),
         ("Curator", "the shelf"),
         ("Photos of big moments", "the player's camera (`album::Camera` in android/player/src/player.rs) and the case's album; no Also in play there"),
         ("Emulators", "each console's Runs on: the player or the emulator app a game starts with (`app_runs_on_android`, launcher.json, the Mobile view's Plays with)"),
@@ -1711,7 +1717,7 @@ mod tests {
         }
     }
 
-    /// Style sits right above Theme, both styles share the exact same 11 themes in identical order, switching Style
+    /// Style sits right above Theme, both styles share the exact same 15 themes in identical order, switching Style
     /// preserves the active Theme, and Theme's help line names colours plus all four rooms (including Firefly).
     #[test]
     fn the_theme_row_names_the_rooms_in_every_style() {
@@ -1734,7 +1740,7 @@ mod tests {
             ["colours", "Firefly", "80s", "90s", "2000s"].iter().all(|w| retro.contains(w)) && !retro.contains("Barlow"),
             "{retro}"
         );
-        // Stepping through Theme yields the exact same 11 labels in identical order under both Barlow and Retro.
+        // Stepping through Theme yields the exact same 15 labels in identical order under both Barlow and Retro.
         let walk = |style: FontStyle| {
             let _s = for_this_thread(style, RetroLetters::Departure);
             let mut c = pocket_ui::palette::Colours::Cocoa;
@@ -1745,7 +1751,7 @@ mod tests {
             }
             seen
         };
-        let expected = ["Cocoa", "Pea", "OLED Black", "Indigo Cube", "Grey Brick", "Green X", "Blue Station", "80s", "90s", "2000s", "Firefly"];
+        let expected = ["Cocoa", "Pea", "OLED Black", "Indigo Cube", "Grey Brick", "Green X", "Blue Station", "Rose", "Berry", "Lagoon", "Honey", "80s", "90s", "2000s", "Firefly"];
         assert_eq!(walk(FontStyle::Barlow), expected);
         assert_eq!(walk(FontStyle::Retro), expected);
         // Switching Style between Barlow and Retro preserves the active Theme label (run in a dedicated thread so

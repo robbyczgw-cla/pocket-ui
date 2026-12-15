@@ -86,9 +86,10 @@ pub struct Text {
     grid: [f32; 2],
     /// Whether each face's digits and look-alike capitals come from Retro's LCD set (`font_style::Alt::lcd`).
     lcd: [bool; 2],
-    /// Whether each face's letters stand a font pixel closer and its pixels are whole screen pixels
-    /// (`font_style::Alt::tight`).
+    /// Whether each face's letters stand a font pixel closer (`font_style::Alt::tight`).
     tight: [bool; 2],
+    /// Whether each face's font pixels are sized in the screen's pixels (`font_style::Alt::screen_grid`).
+    screen_grid: [bool; 2],
     /// Canvas pixels per screen pixel the glyphs were drawn for (`scaled_layout::step`), followed as the style is.
     step: u32,
     /// The faces of Barlow, or of the store theme that replaced them (`new`): what a style that leaves a face alone
@@ -178,39 +179,75 @@ pub fn fonts_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var("POCKETUI_DATA").unwrap_or_else(|_| "/storage/.config/pocket-ui".into())).join("fonts")
 }
 
+/// How a pixel face's glyphs are laid on its grid (`font_style::Alt`): its letters' spacing (`tight`) and the size of
+/// its font pixels (`screen_grid`), apart.
+#[derive(Clone, Copy, Default)]
+struct Pixels {
+    tight: bool,
+    screen_grid: bool,
+}
+
 /// A glyph as `Text` paints it. A character the font has no picture for would come out as an empty box ("Ünïcödé ▯
 /// Spiel", first-run test 2026-10-24, finding #9): it is left out (a tick, a star, an emoji, a zero-width mark; and a
 /// letter that `translated` did not write in Latin letters, `latinise`, which used to be painted as "?"). Decided once
 /// per character and size, when the glyph enters the cache: nothing per frame.
 #[allow(clippy::too_many_arguments)]
-fn raster(font: &Font, scale: f32, grid: f32, lcd: bool, tight: Option<u32>, plain: &Font, ch: char, px: u32) -> Glyph {
+fn raster(font: &Font, scale: f32, grid: f32, lcd: bool, pixels: Pixels, step: u32, plain: &Font, ch: char, px: u32) -> Glyph {
     // Retro's digits in Pixelify's letters (`retro::Digits`): Barlow's as they are, or the LCD set on the pixel face's
     // grid; its "B" and "Z" from that set whatever the digits are (`retro::lcd_letter`). Departure Mono's are its own.
     if grid > 0.0 && lcd && ch.is_ascii_digit() {
         match crate::retro::digits() {
-            crate::retro::Digits::Plain => return raster(plain, 1.0, 0.0, false, None, plain, ch, px),
+            crate::retro::Digits::Plain => return raster(plain, 1.0, 0.0, false, Pixels::default(), 1, plain, ch, px),
             crate::retro::Digits::Lcd => {
                 let rows = &crate::retro::LCD[(ch as u8 - b'0') as usize];
-                return lcd_glyph(font, on_grid(px as f32 * scale, grid), grid, ch, rows, if ch == '1' { 3 } else { 5 });
+                return lcd_glyph(font, on_grid(px as f32 * scale, grid), grid, step, ch, rows, if ch == '1' { 3 } else { 5 });
             }
             crate::retro::Digits::Pixelify => {}
         }
     }
     if let Some(rows) = crate::retro::lcd_letter(ch).filter(|_| grid > 0.0 && lcd) {
-        return lcd_glyph(font, on_grid(px as f32 * scale, grid), grid, ch, rows, 5);
+        return lcd_glyph(font, on_grid(px as f32 * scale, grid), grid, step, ch, rows, 5);
     }
     // `scale` fits an alternative face to Barlow's capitals (1.0 for Barlow: the size as it was).
     let px = if scale == 1.0 { px as f32 } else { px as f32 * scale };
-    let px = match tight {
-        Some(step) => on_screen_grid(px, grid, step),
-        None => on_grid(px, grid),
-    };
+    let px = if pixels.screen_grid { on_screen_grid(px, grid, step) } else { on_grid(px, grid) };
     // A letter no face has is left out, never painted as "?" or an empty box: `Text::translated` has written such
     // names in Latin letters long before (`latinise::fold`); this is only for what slipped past it.
     if font.lookup_glyph_index(ch) == 0 && ch != '?' {
         return (Metrics::default(), Vec::new());
     }
-    let (mut metrics, mut bitmap) = font.rasterize(ch, px);
+    let n = if grid > 0.0 { (px * grid).round().max(1.0) as u32 } else { 0 };
+    let (mut metrics, mut bitmap) = if grid > 0.0 && !pixels.screen_grid && step > 1 && n >= step * 2 && n % step == 0 {
+        // Rasterise at the panel's pixel size (`n / step` screen px per font pixel) and expand each crisp pixel to
+        // `step x step` canvas pixels so fractional TTF outline offsets never spill onto odd canvas rows or columns
+        // and turn into half-grey edges when painted at 2:1 (`Canvas::screen`).
+        let (mut m, mut small) = font.rasterize(ch, px / step as f32);
+        for v in &mut small {
+            *v = if *v >= 128 { 255 } else { 0 };
+        }
+        let s = step as usize;
+        let (w, h) = (m.width * s, m.height * s);
+        let mut big = vec![0u8; w * h];
+        for y in 0..m.height {
+            for x in 0..m.width {
+                let v = small[y * m.width + x];
+                if v != 0 {
+                    for dy in 0..s {
+                        let row = (y * s + dy) * w + x * s;
+                        big[row..row + s].fill(v);
+                    }
+                }
+            }
+        }
+        m.xmin *= step as i32;
+        m.ymin *= step as i32;
+        m.width = w;
+        m.height = h;
+        m.advance_width *= step as f32;
+        (m, big)
+    } else {
+        font.rasterize(ch, px)
+    };
     // A pixel face: every screen pixel in or out, as the font's own pixels are (`on_grid`), and each letter a whole
     // number of font pixels on from the last, so the gaps between letters are even ("ha t" in "hat" otherwise).
     if grid > 0.0 {
@@ -220,7 +257,7 @@ fn raster(font: &Font, scale: f32, grid: f32, lcd: bool, tight: Option<u32>, pla
         metrics.advance_width = whole_pixels(metrics.advance_width, px, grid);
         // One font pixel closer where the ink ends a whole font pixel before the next letter (`Alt::tight`).
         let n = (px * grid).round().max(1.0);
-        if tight.is_some() && !font_style::departure_wide() && (metrics.xmin + metrics.width as i32) as f32 <= metrics.advance_width - n {
+        if pixels.tight && !font_style::departure_wide() && (metrics.xmin + metrics.width as i32) as f32 <= metrics.advance_width - n {
             metrics.advance_width -= n;
         }
     }
@@ -230,7 +267,7 @@ fn raster(font: &Font, scale: f32, grid: f32, lcd: bool, tight: Option<u32>, pla
 /// `ch` drawn from `rows` (seven rows, `cols` pixels across from bit 4; `retro::LCD`) for a pixel face painted at `px`
 /// (on its grid of `grid` ems): as wide, as far in and as far apart as the face's own `ch`, its seven rows the face's
 /// capitals' height.
-fn lcd_glyph(font: &Font, px: f32, grid: f32, ch: char, rows: &[u8; 7], cols: usize) -> Glyph {
+fn lcd_glyph(font: &Font, px: f32, grid: f32, step: u32, ch: char, rows: &[u8; 7], cols: usize) -> Glyph {
     let own = font.metrics(ch, px);
     let n = (px * grid).round().max(1.0) as usize;
     let (w, h) = (cols * n, 7 * n);
@@ -244,7 +281,11 @@ fn lcd_glyph(font: &Font, px: f32, grid: f32, ch: char, rows: &[u8; 7], cols: us
             }
         }
     }
-    let xmin = own.bounds.xmin.round() as i32;
+    let mut xmin = own.bounds.xmin.round() as i32;
+    if step > 1 && n >= step as usize * 2 && n % step as usize == 0 {
+        let s = step as i32;
+        xmin = ((xmin as f32 / s as f32).round() as i32) * s;
+    }
     let metrics = Metrics { xmin, ymin: 0, width: w, height: h, advance_width: whole_pixels(own.advance_width, px, grid), ..own };
     (metrics, bitmap)
 }
@@ -265,15 +306,23 @@ fn on_grid(px: f32, grid: f32) -> f32 {
     (px * grid).round().max(2.0) / grid
 }
 
-/// `on_grid` for a face whose pixels must be whole pixels of the screen (`font_style::Alt::tight`): with `step` canvas
-/// pixels to one of the screen's (`scaled_layout::step`), the canvas pixels per font pixel are a multiple of `step`, at
-/// least two, and halfway between two the smaller (Departure Mono's three canvas pixels came out as one and a half on a
-/// 640x480 screen: uneven strokes, grey edges).
-fn on_screen_grid(px: f32, grid: f32, step: u32) -> f32 {
-    let step = step.max(1) as f32;
-    let screen = (px * grid / step - 0.5).ceil().max(1.0);
-    (screen * step).max(2.0) / grid
+/// `on_grid` for a face whose pixels are sized in the screen's pixels (`font_style::Alt::screen_grid`): with `step`
+/// canvas pixels to one of the screen's (`scaled_layout::step`), the canvas pixels per font pixel are a multiple of
+/// `step`, at least two, and halfway between two the smaller. On a 2:1 panel one half step more: one and a half screen
+/// pixels from where `on_grid` rounds to them up to where two begin. One screen pixel left Departure Mono's eight-pixel
+/// capitals too small to read on a 640x480 screen, two are Large's step; one and a half is the size Pixelify takes there,
+/// painted the same way (each screen pixel the mean of its canvas pixels, `gfx::half_mask`).
+pub(crate) fn on_screen_grid(px: f32, grid: f32, step: u32) -> f32 {
+    let s = step.max(1) as f32;
+    let screen = (px * grid / s - 0.5).ceil().max(1.0);
+    if step >= 2 && screen == 1.0 && px * grid >= HALF_STEP * s - 0.5 {
+        return (HALF_STEP * s).round() / grid;
+    }
+    (screen * s).max(2.0) / grid
 }
+
+/// Screen pixels per font pixel of the one half step `on_screen_grid` takes on a 2:1 panel.
+pub(crate) const HALF_STEP: f32 = 1.5;
 
 /// `ch` from the fallback font in `path`, fitted to `face`; opens the font the first time (`text_fallback::open`, the
 /// state in `fallback`). `None` when there is none or it lacks `ch` too: then nothing (`raster`).
@@ -432,6 +481,7 @@ impl Text {
             grid: [0.0; 2],
             lcd: [false; 2],
             tight: [false; 2],
+            screen_grid: [false; 2],
             step: 1,
             themed,
             style: FontStyle::Barlow,
@@ -529,7 +579,7 @@ impl Text {
         // Retro's letters matter only in Retro: another style keeps its faces when they change.
         let letters = if want == FontStyle::Retro { font_style::effective_letters() } else { self.letters };
         // A face sized in screen pixels (Departure Mono) is drawn anew when the canvas is shown at another scale.
-        let step = if self.tight.iter().any(|t| *t) || want == FontStyle::Retro { crate::scaled_layout::step() } else { self.step };
+        let step = if self.screen_grid.iter().any(|t| *t) || want == FontStyle::Retro { crate::scaled_layout::step() } else { self.step };
         if want == self.style && letters == self.letters && step == self.step {
             return;
         }
@@ -538,12 +588,12 @@ impl Text {
         self.step = step;
         let alt = want.fitted();
         let pick = |i: usize, alt: Option<&font_style::Alt>| match alt {
-            Some(a) if !self.themed[i] => (a.font.clone(), a.scale, a.grid, a.lcd, a.tight),
-            _ => (self.base[i].clone(), 1.0, 0.0, false, false),
+            Some(a) if !self.themed[i] => (a.font.clone(), a.scale, a.grid, a.lcd, a.tight, a.screen_grid),
+            _ => (self.base[i].clone(), 1.0, 0.0, false, false, false),
         };
         let (title, body) = (pick(0, alt.and_then(|a| a.title.as_ref())), pick(1, alt.and_then(|a| a.body.as_ref())));
-        (self.title, self.scale[0], self.grid[0], self.lcd[0], self.tight[0]) = title;
-        (self.body, self.scale[1], self.grid[1], self.lcd[1], self.tight[1]) = body;
+        (self.title, self.scale[0], self.grid[0], self.lcd[0], self.tight[0], self.screen_grid[0]) = title;
+        (self.body, self.scale[1], self.grid[1], self.lcd[1], self.tight[1], self.screen_grid[1]) = body;
         // Glyphs, the fallback's fit to the capitals and what the threads were drawing ahead are of the old faces.
         self.cache.clear();
         self.half.clear();
@@ -617,13 +667,13 @@ impl Text {
             self.take_warm();
         }
         // One lookup for a glyph in the cache, as before the fallback font; the fields apart for the one that isn't.
-        let Text { cache, title, body, scale, grid, lcd, tight, step, base, fallback_path, fallback, more, more_bytes, drawn, own_cjk, cjk_ja, .. } = self;
+        let Text { cache, title, body, scale, grid, lcd, tight, screen_grid, step, base, fallback_path, fallback, more, more_bytes, drawn, own_cjk, cjk_ja, .. } = self;
         cache.entry(key).or_insert_with(|| {
             *drawn += 1;
-            let (font, k, g, l, n) = match face {
-                Face::Title => (&**title, scale[0], grid[0], lcd[0], tight[0].then_some(*step)),
-                Face::Body => (&**body, scale[1], grid[1], lcd[1], tight[1].then_some(*step)),
-                Face::Narrow => (&*base[0], 1.0, 0.0, false, None),
+            let (font, k, g, l, t, n) = match face {
+                Face::Title => (&**title, scale[0], grid[0], lcd[0], tight[0], screen_grid[0].then_some(*step)),
+                Face::Body => (&**body, scale[1], grid[1], lcd[1], tight[1], screen_grid[1].then_some(*step)),
+                Face::Narrow => (&*base[0], 1.0, 0.0, false, false, None),
             };
             // The PlayStation-style shapes of the hints (`button_prompts`): drawn, at the face's cap height.
             if let Some(glyph) = crate::button_prompts::raster(ch, px, font.metrics('H', px as f32 * k).height as f32) {
@@ -638,7 +688,7 @@ impl Text {
                     return glyph;
                 }
             }
-            raster(font, k, g, l, n, &base[face.slot()], ch, px)
+            raster(font, k, g, l, Pixels { tight: t, screen_grid: n.is_some() }, *step, &base[face.slot()], ch, px)
         })
     }
 
@@ -757,7 +807,7 @@ impl Text {
             return;
         }
         self.sync();
-        let (title, body, scale, grid, tight, step) = (self.title.clone(), self.body.clone(), self.scale, self.grid, self.tight, self.step);
+        let (title, body, scale, grid, screen_grid, step) = (self.title.clone(), self.body.clone(), self.scale, self.grid, self.screen_grid, self.step);
         // At the sizes they are painted at (`type_scale` is per thread: read here).
         let sizes: Vec<(Face, u32)> = PREWARM_NAMES.iter().flat_map(|(face, sizes)| sizes.iter().map(|px| (*face, crate::type_scale::px(*px)))).collect();
         let (tx, rx) = mpsc::channel();
@@ -775,7 +825,7 @@ impl Text {
                 let (main, i) = if face == Face::Title { (&title, 0) } else { (&body, 1) };
                 for &ch in letters.iter().filter(|&&ch| main.lookup_glyph_index(ch) == 0) {
                     // As `glyph` draws it: Korean and Chinese from the shipped fonts, the rest from the system's.
-                    let korean = shipped_glyph(main, scale[i], grid[i], tight[i].then_some(step), step, &title, &body, scale, i, px, ch, own_cjk, cjk_ja);
+                    let korean = shipped_glyph(main, scale[i], grid[i], screen_grid[i].then_some(step), step, &title, &body, scale, i, px, ch, own_cjk, cjk_ja);
                     if let Some(glyph) = korean.or_else(|| font.as_ref().and_then(|(font, fits)| font.raster(ch, px, fits[i]))) {
                         out.push(((face, px, ch), glyph));
                     }
@@ -803,7 +853,7 @@ impl Text {
             self.tr.is_translated(key);
         }
         let (tx, rx) = mpsc::channel();
-        let (title, body, scale, grid, lcd, tight, step, base) = (self.title.clone(), self.body.clone(), self.scale, self.grid, self.lcd, self.tight, self.step, self.base.clone());
+        let (title, body, scale, grid, lcd, tight, screen_grid, step, base) = (self.title.clone(), self.body.clone(), self.scale, self.grid, self.lcd, self.tight, self.screen_grid, self.step, self.base.clone());
         // At the sizes they are painted at (Settings → Text size, `type_scale`); a change of size draws them anew.
         let sizes: Vec<(Face, u32)> = PREWARM.iter().flat_map(|(face, sizes)| sizes.iter().map(|px| (*face, crate::type_scale::px(*px)))).collect();
         let spawned = std::thread::Builder::new().name("glyph-prewarm".into()).spawn(move || {
@@ -811,7 +861,7 @@ impl Text {
             for (face, px) in sizes {
                 let font = if face == Face::Title { &title } else { &body };
                 for ch in (' '..='~').chain(PREWARM_MORE.chars()) {
-                    out.push(((face, px, ch), raster(font, scale[face as usize], grid[face as usize], lcd[face as usize], tight[face as usize].then_some(step), &base[face.slot()], ch, px)));
+                    out.push(((face, px, ch), raster(font, scale[face as usize], grid[face as usize], lcd[face as usize], Pixels { tight: tight[face as usize], screen_grid: screen_grid[face as usize] }, step, &base[face.slot()], ch, px)));
                 }
             }
             let _ = tx.send(out);
@@ -1107,20 +1157,43 @@ impl Text {
         w
     }
 
+    /// [`Text::draw`] for a secret on the screen (the one-time code of a download address): painted exactly as `shown`,
+    /// but every record of what was painted (`POCKETUI_VISIBLE_TEXT`, the text boxes, the navigation probe, the
+    /// overflow notes) gets `logged` instead, so the secret never lands in a file. Not translated.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_private(&mut self, c: &mut Canvas, face: Face, px: u32, x: i32, baseline: i32, color: u32, shown: &str, logged: &str) -> i32 {
+        let px = crate::type_scale::px(px);
+        boxes::log_as(Some(logged));
+        let w = self.draw_raw(c, face, px, x, baseline, color, shown);
+        boxes::log_as(None);
+        if x < c.w && x + w > c.w {
+            crate::i18n::note_overflow(logged);
+        }
+        w
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_raw(&mut self, c: &mut Canvas, face: Face, px: u32, x: i32, baseline: i32, color: u32, s: &str) -> i32 {
         if !self.broken.is_empty() && self.broken.contains(s) {
             crate::i18n::note_broken(s);
         }
-        // A face of whole screen pixels (Departure Mono) starts on the screen's grid too: on a 640x480 panel's half-size
-        // canvas a letter at an odd x or baseline came out with every font pixel half grey (`font_style::Alt::tight`).
+        // A pixel face whose font pixel is a whole multiple of `step` (Departure Mono, `Alt::screen_grid`, Pixelify Sans
+        // at even canvas steps such as 2x = 4 canvas px on 640x480) starts on the screen's grid so every font pixel fills
+        // whole screen pixels without half-grey edge halos; Departure Mono's half step (`on_screen_grid`) starts there
+        // too, so its letters' edges fall alike wherever a line is drawn.
         self.sync();
-        let whole = match face {
-            Face::Title => self.tight[0],
-            Face::Body => self.tight[1],
-            Face::Narrow => false,
+        let (scale, grid, screen_grid) = match face {
+            Face::Title => (self.scale[0], self.grid[0], self.screen_grid[0]),
+            Face::Body => (self.scale[1], self.grid[1], self.screen_grid[1]),
+            Face::Narrow => (1.0, 0.0, false),
         };
-        let step = if whole { self.step.max(1) as i32 } else { 1 };
+        let align_screen = self.step > 1
+            && grid > 0.0
+            && (screen_grid || {
+                let n = (on_grid(px as f32 * scale, grid) * grid).round().max(1.0) as u32;
+                n >= self.step * 2 && n % self.step == 0
+            });
+        let step = if align_screen { self.step.max(1) as i32 } else { 1 };
         let (x, baseline) = (x - x.rem_euclid(step), baseline - baseline.rem_euclid(step));
         let mut pen = x as f32;
         let mut ink = boxes::Ink::new(boxes::on());
@@ -1569,6 +1642,16 @@ pub mod boxes {
         (res, captured)
     }
 
+    thread_local! {
+        /// What the string being painted is recorded as ([`super::Text::draw_private`]), when not itself.
+        static LOG_AS: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// From now on on this thread, strings are recorded as `logged` (None: as themselves again).
+    pub(super) fn log_as(logged: Option<&str>) {
+        LOG_AS.with(|l| *l.borrow_mut() = logged.map(str::to_string));
+    }
+
     pub fn on() -> bool {
         #[cfg(test)]
         if TEST_REC.with(|cell| cell.borrow().is_some()) {
@@ -1595,6 +1678,9 @@ pub mod boxes {
 
         pub fn record(self, c: &Canvas, s: &str) {
             let Some((x0, y0, x1, y1)) = self.0 else { return };
+            // A secret painted with `draw_private` is recorded only as its masked form.
+            let logged = LOG_AS.with(|l| l.borrow().clone());
+            let s = logged.as_deref().unwrap_or(s);
             // What the canvas shows of it: a list's band cuts its rows at its edges on purpose, and a row that has
             // scrolled out of it is not on the picture. Cut at the left or right edge, it is.
             let (cx0, cy0, cx1, cy1) = (x0.max(0), y0.max(0), x1.min(c.w), y1.min(c.h));
@@ -2089,6 +2175,25 @@ mod tests {
         }
     }
 
+    /// A one-time download code on the screen: painted pixel for pixel as plain text, recorded only masked, so the
+    /// visible-text file (and every other record of what was painted) never holds it.
+    #[test]
+    fn a_private_string_paints_the_same_pixels_but_is_recorded_only_masked() {
+        let mut t = Text::builtin();
+        t.set_translate(false);
+        let (shown, logged) = ("203.0.113.9:41234/k7m2qx9pa4hdw6", "203.0.113.9:41234/••••••••••••••");
+        let (mut a, mut b) = (vec![0u32; 400 * 60], vec![0u32; 400 * 60]);
+        let (_, plain) = boxes::capture_drawn(|| t.draw(&mut Canvas::new(&mut a, 400, 60), Face::Body, 24, 4, 40, 0xffffff, shown));
+        let (_, private) = boxes::capture_drawn(|| t.draw_private(&mut Canvas::new(&mut b, 400, 60), Face::Body, 24, 4, 40, 0xffffff, shown, logged));
+        assert!(a == b, "the same pixels on the screen");
+        assert_eq!(plain.iter().map(|p| p.2.as_str()).collect::<Vec<_>>(), [shown]);
+        assert_eq!(private.iter().map(|p| p.2.as_str()).collect::<Vec<_>>(), [logged], "only the masked form is recorded");
+        assert_eq!(private[0].0, plain[0].0, "in the same place");
+        // Strings after it are recorded as themselves again.
+        let (_, after) = boxes::capture_drawn(|| t.draw(&mut Canvas::new(&mut a, 400, 60), Face::Body, 24, 4, 40, 0xffffff, "after"));
+        assert_eq!(after[0].2, "after");
+    }
+
     #[test]
     fn text_inside_and_at_the_edges_of_the_picture_comes_out_pixel_for_pixel_as_blending_each_pixel() {
         let mut t = Text::builtin();
@@ -2479,19 +2584,20 @@ mod tests {
             }
         }
         // A 640x480 screen shows the 1280x960 canvas at half (`scaled_layout::step`): every font pixel an even number of
-        // canvas pixels, whole pixels of the screen, never one and a half; the Text in use draws its glyphs anew.
+        // canvas pixels, whole pixels of the screen, or the one half step between one and two (three canvas pixels,
+        // `on_screen_grid`); the Text in use draws its glyphs anew.
         crate::scaled_layout::set_step((1280, 960), (640, 480));
         for face in [Face::Body, Face::Title] {
             for px in LOOK_ALIKE_SIZES {
                 let (m, g) = t.glyph(face, px, 'H').clone();
                 let n = m.height / 8;
-                assert_eq!((m.height % 8, n % 2), (0, 0), "{face:?} {px} px on 640x480: a font pixel of {n} canvas pixels");
+                assert!(m.height % 8 == 0 && (n % 2 == 0 || n == 3), "{face:?} {px} px on 640x480: a font pixel of {n} canvas pixels");
                 assert!(g.iter().all(|&v| v == 0 || v == 255), "{face:?} {px} px on 640x480: grey edges");
             }
         }
-        // And where they land: drawn at an odd place, every font pixel still fills a whole 2x2 block of the canvas, one
-        // pixel of the screen (the 640x480 picture showed half-grey letters before).
-        for (face, px) in [(Face::Body, 28), (Face::Title, 37), (Face::Body, 46)] {
+        // And where they land: drawn at an odd place, every font pixel of a whole step still fills a whole 2x2 block of
+        // the canvas, one pixel of the screen (the 640x480 picture showed half-grey letters before).
+        for (face, px) in [(Face::Body, 28), (Face::Title, 50), (Face::Body, 46)] {
             let mut buf = vec![0u32; 320 * 90];
             t.draw(&mut Canvas::new(&mut buf, 320, 90), face, px, 11, 61, 0xffffff, "Systems 8 Shelf");
             let at = |x: usize, y: usize| buf[y * 320 + x];
@@ -2536,11 +2642,18 @@ mod tests {
         for (x, baseline) in [(10, 60), (11, 61), (-7, 45)] {
             let pair = old_and_new(220, 70, 0x1b1712, |c| {
                 t.draw(c, Face::Body, 28, x, baseline, 0xece9e1, "Systems 8 Shelf · Größe");
-                t.draw(c, Face::Title, 37, x + 3, baseline + 50, 0xffcc00, "Link's Awakening DX 12");
+                t.draw(c, Face::Title, 50, x + 3, baseline + 50, 0xffcc00, "Link's Awakening DX 12");
                 t.draw_right(c, Face::Body, 21, 430, 20, 0x88ff88, "B Back");
             });
             assert_eq!(worst(&pair), 0, "Departure Mono at {x},{baseline} differs from the old picture");
             assert!(pair.1.iter().any(|p| *p == 0xece9e1) && pair.1.iter().any(|p| *p == 0xffcc00), "the letters are there");
+            // Its half step (three canvas pixels to a font pixel, `on_screen_grid`) is averaged per screen pixel as
+            // Pixelify's and Barlow's edges are: the old picture within the same rounding.
+            let half = old_and_new(220, 70, 0x1b1712, |c| {
+                t.draw(c, Face::Title, 37, x + 3, baseline, 0xffcc00, "Link's Awakening DX 12");
+                t.draw(c, Face::Body, 36, x, baseline + 50, 0xece9e1, "Systems 8 Shelf · Größe");
+            });
+            assert!(worst(&half) <= 2, "Departure Mono's half step at {x},{baseline}: {} steps apart", worst(&half));
         }
         crate::scaled_layout::set_step((1240, 1080), (1240, 1080));
     }
@@ -2665,7 +2778,10 @@ mod tests {
                         let ko = ink(&mut t, face, px, "한");
                         let (ch, kh) = (cap.3 - cap.1, ko.3 - ko.1);
                         let at = format!("{style:?} {letters:?} {face:?} {px} px on {panel:?}: 한 {ko:?} next to H {cap:?}");
-                        assert!(kh >= ch && kh * 5 <= ch * 8, "{at}: as high as the capitals and up to 60 % more");
+                        // Departure Mono's half step on 640x480 (`on_screen_grid`): Galmuri the step smaller, crisp,
+                        // its 11 pixels next to capitals of 8 x 1.5.
+                        let half = style == FontStyle::Retro && step == 2 && ch == 24 && letters == RetroLetters::Departure;
+                        assert!((kh >= ch || half && kh * 12 >= ch * 11) && kh * 5 <= ch * 8, "{at}: as high as the capitals and up to 60 % more");
                         assert!(ko.3 >= cap.3 && (ko.3 - cap.3) * 6 <= ch.max(6), "{at}: on the baseline");
                         if style == FontStyle::Retro {
                             let (m, bitmap) = t.glyph(face, px, '한').clone();
@@ -2742,7 +2858,8 @@ mod tests {
                         let zh = ink(&mut t, face, px, "国");
                         let (ch, zh_h) = (cap.3 - cap.1, zh.3 - zh.1);
                         let at = format!("{style:?} {letters:?} {face:?} {px} px on {panel:?}: 国 {zh:?} next to H {cap:?}");
-                        assert!(zh_h >= ch && zh_h * 5 <= ch * 8, "{at}: as high as the capitals and up to 60 % more");
+                        let half = style == FontStyle::Retro && step == 2 && ch == 24 && letters == RetroLetters::Departure;
+                        assert!((zh_h >= ch || half && zh_h * 12 >= ch * 11) && zh_h * 5 <= ch * 8, "{at}: as high as the capitals and up to 60 % more");
                         assert!(zh.3 >= cap.3 && (zh.3 - cap.3) * 6 <= ch.max(6), "{at}: on the baseline");
                         if style == FontStyle::Retro {
                             let ko = ink(&mut t, face, px, "한");
@@ -2880,47 +2997,108 @@ mod tests {
         assert_eq!((ahead.0.width, ahead.0.height, ahead.0.xmin, ahead.0.ymin, &ahead.1), (now.0.width, now.0.height, now.0.xmin, now.0.ymin, &now.1));
     }
 
-    /// On a 640x480 2:1 panel (`step = 2`), Retro Departure Mono body text (`Face::Body, 28`, e.g. the Home subline)
-    /// must visibly grow from Normal to Large while staying 100% crisp on whole screen pixels (no blurred grey edges).
-    #[test]
-    fn retro_departure_body_28_grows_crisp_from_normal_to_large_at_640x480() {
-        let _style = crate::font_style::for_this_thread(FontStyle::Retro, RetroLetters::Departure);
-        crate::scaled_layout::set_step((1280, 960), (640, 480));
-        let bg = 0x101010u32;
-        let fg = 0xf0f0f0u32;
-        let sample = "Game Boy Advance, 1 min ago, 7 min played";
+    /// The capitals' height in screen pixels and how many of its pixels are blended (neither the colour nor the
+    /// background) for `sample` drawn with `letters` at `size` on the 2:1 panel `step_for` sets (`Canvas::screen`).
+    fn screen_cap(letters: RetroLetters, size: crate::type_scale::TextSize, face: Face, design: u32, sample: &str) -> (i32, usize) {
+        let (bg, fg) = (0x101010u32, 0xf0f0f0u32);
+        let _style = crate::font_style::for_this_thread(FontStyle::Retro, letters);
+        crate::type_scale::set(size);
+        let mut text = Text::new();
+        let (w, h) = (720usize, 120usize);
+        let mut buf = vec![0xff00_0000 | bg; w * h];
+        let mut c = Canvas::screen(&mut buf, (w as u32, h as u32), 2);
+        text.draw(&mut c, face, design, 21, 181, fg, sample);
+        let (mut top, mut bottom, mut blended) = (h as i32, -1i32, 0usize);
+        for (i, p) in buf.iter().enumerate() {
+            let p = p & 0x00ff_ffff;
+            if p != bg {
+                top = top.min((i / w) as i32);
+                bottom = bottom.max((i / w) as i32);
+                blended += (p != fg) as usize;
+            }
+        }
+        crate::type_scale::set(crate::type_scale::TextSize::Normal);
+        (bottom - top + 1, blended)
+    }
 
-        let measure = |size: crate::type_scale::TextSize| -> (i32, usize) {
-            crate::type_scale::set(size);
-            let mut text = Text::new();
-            let mut buf = vec![0xff00_0000 | bg; 640 * 120];
-            let mut c = Canvas::screen(&mut buf, (640, 120), 2);
-            text.draw(&mut c, Face::Body, 28, 20, 120, fg, sample);
-            let (mut min_y, mut max_y, mut blurred) = (120i32, -1i32, 0usize);
-            for y in 0..120 {
-                for x in 0..640 {
-                    let p = buf[y * 640 + x] & 0x00ff_ffff;
-                    if p != bg {
-                        min_y = min_y.min(y as i32);
-                        max_y = max_y.max(y as i32);
-                        if p != fg {
-                            blurred += 1;
-                        }
-                    }
+    /// Retro's Departure Mono in Normal on the 2:1 small panels (640x480 at 4" and without a known size, the 720x720
+    /// square's pages): its rows and headings one step under Large's, never Large's own size, and its descriptions,
+    /// hint bar and Home lines one and a half screen pixels per font pixel (12 px capitals), never the one screen
+    /// pixel (8 px) that was too small to read on a 4" 640x480 panel; within a font pixel of Pixelify's Normal at
+    /// each size. The RG40XX V showed rows as large as Large's and notes at 8 px (a tester's photos of 0.11.1).
+    #[test]
+    fn retro_departure_normal_on_2_to_1_panels_reads_like_pixelify_and_stays_under_large() {
+        use crate::type_scale::TextSize::{Large, Normal};
+        let panels = [
+            ("640x480 4in", (1280, 960), (640, 480), crate::type_scale::density_for(Some(4.0), (640, 480), (1280, 960), (640, 480)), 1.0),
+            ("640x480", (1280, 960), (640, 480), None, 1.0),
+            ("720x720", (1440, 1440), (720, 720), crate::type_scale::density_for(Some(3.92), (720, 720), (1440, 1440), (720, 720)), crate::type_scale::SQUARE_PAGE),
+        ];
+        // Rows (36), headings (37), the hint bar (`kit::SMALL`), descriptions and Home's lines (28), a footer
+        // explanation a step smaller (`title_block::smaller`), small notes (24).
+        let rows = [(Face::Body, 36u32), (Face::Title, 37)];
+        let notes = [(Face::Body, crate::kit::SMALL), (Face::Body, 28), (Face::Body, crate::title_block::smaller(crate::kit::SMALL)), (Face::Body, 24)];
+        for (name, canvas, screen, density, factor) in panels {
+            crate::scaled_layout::set_step(canvas, screen);
+            crate::type_scale::set_density(density);
+            let _page = crate::type_scale::panel(factor);
+            for (face, design) in rows.into_iter().chain(notes) {
+                let at = format!("{name} {face:?} {design}");
+                let (dep, dep_blend) = screen_cap(RetroLetters::Departure, Normal, face, design, "H");
+                let (dep_large, _) = screen_cap(RetroLetters::Departure, Large, face, design, "H");
+                let (pix, _) = screen_cap(RetroLetters::Pixelify, Normal, face, design, "H");
+                assert!(dep >= 12, "{at}: Departure Normal capitals {dep} px, one screen pixel per font pixel is too small");
+                assert!(dep <= dep_large, "{at}: Departure Normal {dep} px over Large {dep_large} px");
+                // Never notably smaller than Pixelify's; at the sizes pages use most, within a font pixel of it (a small
+                // note stands a half step over Pixelify's on 640x480, whose own half step begins a little higher).
+                assert!(dep + 2 >= pix && (design < 28 || dep <= pix + 2), "{at}: Departure Normal {dep} px, Pixelify Normal {pix} px");
+                if dep == 12 {
+                    // The half step is painted as Pixelify's: each screen pixel the mean of its canvas pixels.
+                    assert!(dep_blend > 0, "{at}: the half step is averaged per screen pixel");
+                }
+                // Rows, headings, body text and the hint bar a step under Large's; small notes (under 28) may share
+                // Large's half step, as Pixelify's do.
+                if screen == (640, 480) && design >= 28 {
+                    assert!(dep < dep_large, "{at}: Departure Normal {dep} px as large as Large {dep_large} px");
                 }
             }
-            (max_y - min_y + 1, blurred)
-        };
-
-        let (normal_h, normal_blur) = measure(crate::type_scale::TextSize::Normal);
-        let (large_h, large_blur) = measure(crate::type_scale::TextSize::Large);
-        crate::type_scale::set(crate::type_scale::TextSize::Normal);
+            // A whole line as the hint bar and Home's line paint it: as high as its capitals' step, nothing cut.
+            for (face, design, line) in [(Face::Body, crate::kit::SMALL, "B Back  < > Change  X Shortcuts"), (Face::Body, 28, "Game Boy Advance · 28 min ago · 3 h 53 min played")] {
+                let (h, _) = screen_cap(RetroLetters::Departure, Normal, face, design, line);
+                let (cap, _) = screen_cap(RetroLetters::Departure, Normal, face, design, "H");
+                assert!(h >= cap && h <= cap * 3 / 2 + 2, "{name}: \"{line}\" {h} px high next to capitals of {cap} px");
+            }
+        }
+        crate::type_scale::set_density(None);
         crate::scaled_layout::set_step((1240, 1080), (1240, 1080));
+    }
 
-        assert_eq!(normal_blur, 0, "Normal Departure Mono at 640x480 must stay crisp (0 blended pixels)");
-        assert_eq!(large_blur, 0, "Large Departure Mono at 640x480 must stay crisp (0 blended pixels)");
-        assert!(large_h > normal_h, "Large ({large_h} screen px) must grow over Normal ({normal_h} screen px) at 640x480");
-        assert!(large_h >= normal_h + 6, "Large ({large_h} px) should step cleanly above Normal ({normal_h} px)");
+    /// On 640x480 (`step = 2`), whole screen pixels where Retro paints a whole step: Large's rows and body text at two
+    /// screen pixels (16 px Departure Mono, 14 px Pixelify Sans), Pixelify's Normal rows at two as well, all without a
+    /// blended pixel, even at odd places.
+    #[test]
+    fn retro_whole_steps_stay_crisp_on_640x480() {
+        use crate::type_scale::TextSize::{Large, Normal};
+        crate::scaled_layout::set_step((1280, 960), (640, 480));
+        crate::type_scale::set_density(crate::type_scale::density_for(Some(4.0), (640, 480), (1280, 960), (640, 480)));
+        for (letters, size, face, design, cap) in [
+            (RetroLetters::Departure, Large, Face::Body, 28, 16),
+            (RetroLetters::Departure, Large, Face::Body, 36, 16),
+            (RetroLetters::Departure, Large, Face::Title, 37, 16),
+            (RetroLetters::Departure, Normal, Face::Body, 21, 8),
+            (RetroLetters::Departure, Normal, Face::Title, 48, 16),
+            (RetroLetters::Pixelify, Normal, Face::Body, 36, 14),
+            (RetroLetters::Pixelify, Normal, Face::Title, 37, 14),
+            (RetroLetters::Pixelify, Large, Face::Body, 28, 14),
+        ] {
+            assert_eq!(screen_cap(letters, size, face, design, "H"), (cap, 0), "{letters:?} {size:?} {face:?} {design}");
+        }
+        let (_, word) = screen_cap(RetroLetters::Departure, Large, Face::Body, 36, "Settings 8B");
+        assert_eq!(word, 0, "Departure Large row: a word stays crisp");
+        let (_, word) = screen_cap(RetroLetters::Pixelify, Normal, Face::Body, 36, "Settings 8B");
+        assert_eq!(word, 0, "Pixelify Normal row: a word with descenders and digits stays crisp");
+        crate::type_scale::set_density(None);
+        crate::scaled_layout::set_step((1240, 1080), (1240, 1080));
     }
 
     #[test]

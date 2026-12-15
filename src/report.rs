@@ -1,9 +1,11 @@
 //! Settings → System → About → Report a problem: one zip on the SD card with what a bug report needs, made with one
 //! press and attached by the player to an issue on GitHub (docs/user/troubleshooting.md, "Report a problem").
 //!
-//! - **Where**: `/storage/roms/reports/report-<date>-<time>.zip` (`POCKETUI_REPORTS` moves it), next to the
-//!   screenshots in the games share, so it is reachable over the file sharing, USB or the card in a computer.
+//! - **Where**: `/storage/roms/pocket-ui/reports/report-<date>-<time>.zip` (`POCKETUI_REPORTS` moves it), in the
+//!   `pocket-ui/reports` folder of the games share, so it is reachable over file sharing, USB or the card in a computer.
 //!   On a single ROCKNIX card with the games on STORAGE, a copy also goes in `/flash/reports` on the FAT drive.
+//!   On dArkOS, `/storage` is the port's private `ports/pocket-ui/storage/` folder, so reports land in
+//!   `ports/pocket-ui/storage/roms/pocket-ui/reports/`.
 //! - **What**: `README.txt` (what is inside, what was left out, where to attach it), `system.txt` (pocket-ui and
 //!   pocket-core version and commit, ROCKNIX version, device, kernel, uptime, memory, battery and temperatures, free
 //!   space per partition, the last crash), `emulators.txt` (pocket-core's systems, the libretro cores with their
@@ -29,12 +31,13 @@ use std::time::Duration;
 pub use crate::screenshot::Stamp;
 pub use crate::report_redact::{game_code, GameName, Redactor};
 
-/// Where reports go when `POCKETUI_REPORTS` doesn't say: in the games share, beside `screenshots`.
-pub const DEFAULT_DIR: &str = "/storage/roms/reports";
-/// The folder as the player finds it in the games share.
-pub const SHARE_FOLDER: &str = "reports";
-/// Where ROCKNIX (and `games-card.sh`) mounts the games card in the second slot. A report also goes in its `reports`
-/// folder: with an ArkOS card read in place `/storage/roms` is the internal storage, which a computer can't read.
+/// Where reports go when `POCKETUI_REPORTS` doesn't say: in `pocket-ui/reports` of the games share.
+pub const DEFAULT_DIR: &str = "/storage/roms/pocket-ui/reports";
+/// The folder as the player finds it in the games share (and on a second games card).
+pub const SHARE_FOLDER: &str = "pocket-ui/reports";
+/// Where ROCKNIX (and `games-card.sh`) mounts the games card in the second slot. A report also goes in its
+/// `pocket-ui/reports` folder: with an ArkOS card read in place `/storage/roms` is the internal storage, which a
+/// computer can't read.
 pub const GAMES_CARD: &str = "/storage/games-external";
 
 /// pocket-ui's settings files that go in as they are (after cleaning). Not the library, recents, history,
@@ -81,9 +84,9 @@ pub const WRITING: &str = "Writing the report\u{2026}";
 pub const SAVED_TITLE: &str = "Report saved";
 pub const FAILED_TITLE: &str = "Report not saved";
 /// Where the file is, under its name.
-pub const WHERE: &str = "In the reports folder of the games share (roms/reports on the SD card).";
+pub const WHERE: &str = "In the pocket-ui/reports folder of the games share (roms/pocket-ui/reports on the SD card).";
 /// The same with a copy on the games card in the second slot ([`Saved::on_card`]): the place a computer can read.
-pub const WHERE_CARD: &str = "On the games card in the second slot, in its reports folder: put that card in a computer to copy it. A copy stays in roms/reports.";
+pub const WHERE_CARD: &str = "On the games card in the second slot, in its pocket-ui/reports folder: put that card in a computer to copy it. A copy stays in roms/pocket-ui/reports.";
 /// Where to find a copy on the PC-readable partition of the system card.
 pub const WHERE_FLASH: &str = "In the reports folder on the ROCKNIX drive. Power off and plug the system card into your computer.";
 pub const ATTACH: &str = concat!("Attach this file to a GitHub issue or mail it to ", contact_address!(), ".");
@@ -198,7 +201,7 @@ impl Sources {
     }
 
     fn flash_reports(&self) -> Option<PathBuf> {
-        if !cfg!(target_os = "linux") || self.card_dir.is_some() || self.out_dir != self.storage.join("roms/reports") {
+        if !cfg!(target_os = "linux") || self.card_dir.is_some() || self.out_dir != self.storage.join("roms").join(SHARE_FOLDER) {
             return None;
         }
         let os = std::fs::read_to_string(self.sys("/etc/os-release")).ok()?;
@@ -246,6 +249,12 @@ pub fn file_name(local: &Stamp) -> String {
 /// card leaves no half zip behind). `now` is the Unix time (UTC in system.txt, as the logs), `local` the same moment
 /// on the Pocket's clock ([`Stamp::at`]).
 pub fn write(src: &Sources, games: &[GameName], now: u64, local: &Stamp) -> Result<Saved, Failure> {
+    write_kept(src, games, now, local).map(|(saved, _)| saved)
+}
+
+/// [`write`], and the zip's bytes as they were saved: kept in memory for "Download on phone" (`report_share`), which
+/// offers exactly them and never reads the card.
+pub fn write_kept(src: &Sources, games: &[GameName], now: u64, local: &Stamp) -> Result<(Saved, Vec<u8>), Failure> {
     let entries = entries(src, games, now, local);
     let bytes = zip(&entries, local);
     let name = file_name(local);
@@ -269,15 +278,139 @@ pub fn write(src: &Sources, games: &[GameName], now: u64, local: &Stamp) -> Resu
             }
         }
     });
-    Ok(Saved { path, name, bytes: bytes.len() as u64, on_card, on_flash })
+    Ok((Saved { path, name, bytes: bytes.len() as u64, on_card, on_flash }, bytes))
 }
 
-/// Writes `bytes` as `dir/name` through a temporary file, so a full card leaves no half zip behind.
+/// Writes `bytes` as `dir/name` through a temporary file inside a symlink-pinned directory descriptor, so a full
+/// card leaves no half zip behind and a symlink at `<roms>`, `pocket-ui` or `reports` can never redirect the write
+/// outside the target root.
 fn save_into(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join(name);
-    crate::fsutil::write_atomic(&path, bytes)?;
-    Ok(path)
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    #[cfg(unix)]
+    {
+        save_into_unix(dir, name, bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+        }
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join(name);
+        crate::fsutil::write_atomic(&path, bytes)?;
+        Ok(path)
+    }
+}
+
+#[cfg(unix)]
+fn save_into_unix(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::ffi::{CString, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+
+    // Pin the parent root and walk/create the managed tail components with O_NOFOLLOW so neither `pocket-ui` nor
+    // `reports` (nor the anchor itself) can escape through a symlink.
+    let (anchor, segments): (&Path, Vec<&OsStr>) = match (dir.parent(), dir.file_name()) {
+        (Some(parent), Some(leaf))
+            if leaf == OsStr::new("reports") && parent.file_name() == Some(OsStr::new("pocket-ui")) =>
+        {
+            match parent.parent() {
+                Some(root) if !root.as_os_str().is_empty() => (root, vec![OsStr::new("pocket-ui"), leaf]),
+                _ => (parent, vec![leaf]),
+            }
+        }
+        (Some(parent), Some(leaf)) if !parent.as_os_str().is_empty() => (parent, vec![leaf]),
+        _ => (dir, Vec::new()),
+    };
+
+    if matches!(std::fs::symlink_metadata(anchor), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        std::fs::create_dir_all(anchor)?;
+    }
+
+    let mut dir_fd = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(anchor)?;
+
+    for seg in segments {
+        let c_seg = CString::new(seg.as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        // SAFETY: dir_fd is an open directory FD and c_seg is a NUL-terminated component name.
+        if unsafe { libc::mkdirat(dir_fd.as_raw_fd(), c_seg.as_ptr(), 0o755) } != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::AlreadyExists {
+                return Err(err);
+            }
+        }
+        // SAFETY: dir_fd is an open directory FD; O_DIRECTORY | O_NOFOLLOW rejects symlinks and non-directories without TOCTOU.
+        let next = unsafe {
+            libc::openat(
+                dir_fd.as_raw_fd(),
+                c_seg.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if next < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: next is a newly opened owned FD.
+        dir_fd = unsafe { std::fs::File::from_raw_fd(next) };
+    }
+
+    static REPORT_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let c_final = CString::new(name.as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let mut tmp_name = None;
+    let mut tmp_file = None;
+    let mut last_err = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+    for _ in 0..16 {
+        let seq = REPORT_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let candidate = format!("{name}.{}-{seq}.tmp", std::process::id());
+        let c_tmp = CString::new(candidate.as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        // SAFETY: dir_fd is an open directory FD; O_CREAT | O_EXCL | O_NOFOLLOW creates a fresh file inside dir_fd only.
+        let fd = unsafe {
+            libc::openat(
+                dir_fd.as_raw_fd(),
+                c_tmp.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o644,
+            )
+        };
+        if fd >= 0 {
+            // SAFETY: fd is a newly opened owned FD.
+            tmp_file = Some(unsafe { std::fs::File::from_raw_fd(fd) });
+            tmp_name = Some(c_tmp);
+            break;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(err);
+        }
+        last_err = err;
+    }
+    let (mut file, c_tmp) = match (tmp_file, tmp_name) {
+        (Some(f), Some(n)) => (f, n),
+        _ => return Err(last_err),
+    };
+
+    let write_res = (|| -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        // SAFETY: dir_fd is an open directory FD; both names are single components inside it.
+        if unsafe { libc::renameat(dir_fd.as_raw_fd(), c_tmp.as_ptr(), dir_fd.as_raw_fd(), c_final.as_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        // SAFETY: best-effort cleanup of our own temporary file inside dir_fd.
+        unsafe { libc::unlinkat(dir_fd.as_raw_fd(), c_tmp.as_ptr(), 0) };
+        return Err(e);
+    }
+    let _ = dir_fd.sync_all();
+    Ok(dir.join(name))
 }
 
 /// The zip's files, cleaned, in order: README.txt first.
@@ -558,6 +691,14 @@ fn system_txt(src: &Sources, now: u64) -> String {
         s.push_str(&l);
         s.push('\n');
     }
+    let codec = codec_audio_lines(src);
+    if !codec.is_empty() {
+        s.push_str("\n[codec_audio]\n");
+        for l in codec {
+            s.push_str(&l);
+            s.push('\n');
+        }
+    }
     s.push_str("\n[free_space]\n");
     for l in free_space_lines(src) {
         s.push_str(&l);
@@ -591,6 +732,22 @@ fn bluetooth_audio_lines(src: &Sources) -> Vec<String> {
     let choices = crate::bt_latency::Choices::load(&src.data_dir);
     let lines = crate::bt_latency::report_lines(&sinks, &cards, default.as_deref().map(str::trim), &choices);
     if lines.is_empty() { vec!["no Bluetooth headphones or speaker connected".into()] } else { lines }
+}
+
+/// The H700 codec's sound state (`h700_volume::report_lines`): a report about noise at zero volume shows at once
+/// whether the speaker route, its amplifier and a stream were on. Nothing where there is no `Codec` card.
+fn codec_audio_lines(src: &Sources) -> Vec<String> {
+    let amixer = src.sys("usr/bin/amixer");
+    let run = |program: &str, args: &[&str]| -> Option<String> {
+        let path = match program {
+            "amixer" => amixer.exists().then(|| amixer.clone())?,
+            "pactl" => src.pactl.clone()?,
+            _ => return None,
+        };
+        let out = crate::proc::run_with_timeout(std::process::Command::new(path).args(args).env("LC_ALL", "C"), crate::proc::HELPER).ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    crate::h700_volume::report_lines(&src.root, &src.storage, &run)
 }
 
 /// `display_version` of a libretro `.info` file.
@@ -1001,6 +1158,15 @@ mod tests {
             "launching EasyRPG-0.8.1.1 for rpg2k",
             "player 0.8.1.1-rc2 built 2026",
             "mupen64plus v2.6.0.1 starts",
+            "pocket_ui = 0.11.0.1 (commit 13a8fc1cd5b2)",
+            "pocket_ui = 0.11.0 (commit 13a8fc1cd5b2)",
+            "pocket_ui = 0.12.0-beta.1 (commit 13a8fc1cd5b2)",
+            "pocket_ui = 0.11.0.1-rc.1 (commit 13a8fc1cd5b2)",
+            "pocket_ui = 0.12.0-dev (commit 13a8fc1cd5b2)",
+            "pocket_ui = 0.1.14-brick.6 (commit 13a8fc1cd5b2)\r\nnext = 1",
+            "[pocket]\npocket_ui = 0.11.0.1 (commit 13a8fc1cd5b2)\npocket_core = pocket-core 0.11.0.1\n",
+            "pocket-ui 0.11.0.1",
+            "pocket_core = pocket-core 0.11.0.1",
             "[    1.234] Serial: 8250/16550 driver, 4 ports, IRQ sharing disabled",
         ] {
             assert_eq!(r.clean(line), line);
@@ -1011,6 +1177,33 @@ mod tests {
             ("ping -c1 -203.0.113.2", "ping -c1 -[ip]"),
             ("sync: peer 203.0.113.5-wlan0", "sync: peer [ip]-wlan0"),
             ("serverversion 198.51.100.5", "serverversion [ip]"),
+            ("pocket-ui-host 198.51.100.6", "pocket-ui-host [ip]"),
+            ("peer pocket-ui 198.51.100.7 joined", "peer pocket-ui [ip] joined"),
+            ("wlan0 00005e00537f up", "wlan0 [mac] up"),
+            ("commit 00:00:5e:00:53:7f", "commit [mac]"),
+            // pocket-ui's own version and commit stay only in their exact lines, never for an address after the name.
+            ("pocket-ui 198.51.100.50", "pocket-ui [ip]"),
+            ("pocket_ui = 198.51.100.50", "pocket_ui = [ip]"),
+            ("pocket_core = pocket-core 203.0.113.7", "pocket_core = pocket-core [ip]"),
+            ("pocket-ui 1.2.3.4", "pocket-ui [ip]"),
+            ("log\npocket-ui 198.51.100.50\nend", "log\npocket-ui [ip]\nend"),
+            ("commit 00005e00537f", "commit [mac]"),
+            ("merged commit 00005e00537f today", "merged commit [mac] today"),
+            ("peer (commit 00005e00537f)", "peer (commit [mac])"),
+            ("pocket_ui = my box (commit 00005e00537f)", "pocket_ui = my box (commit [mac])"),
+            ("pocket_ui = 0.11.0 (commit 00005e00537f) x", "pocket_ui = 0.11.0 (commit [mac]) x"),
+            ("pocket_ui = 0.11.0.1 (commit 00005e00537f)x", "pocket_ui = 0.11.0.1 (commit [mac])x"),
+            ("pocket_ui = version (commit 00005e00537f)", "pocket_ui = version (commit [mac])"),
+            ("pocket_ui = 0.11 (commit 00005e00537f)", "pocket_ui = 0.11 (commit [mac])"),
+            ("pocket_ui = 0.1.2.3.4 (commit 00005e00537f)", "pocket_ui = 0.1.2.3.4 (commit [mac])"),
+            ("pocket_ui = 1.2.3 (commit 00005e00537f)", "pocket_ui = 1.2.3 (commit [mac])"),
+            ("pocket_ui = 0.11.0- (commit 00005e00537f)", "pocket_ui = 0.11.0- (commit [mac])"),
+            ("pocket_ui = 0.11.0-rc..1 (commit 00005e00537f)", "pocket_ui = 0.11.0-rc..1 (commit [mac])"),
+            ("pocket_ui = 0.11.0-1 (commit 00005e00537f)", "pocket_ui = 0.11.0-1 (commit [mac])"),
+            ("pocket_ui = 0.11.0 x (commit 00005e00537f)", "pocket_ui = 0.11.0 x (commit [mac])"),
+            ("x pocket_ui = 0.11.0 (commit 00005e00537f)", "x pocket_ui = 0.11.0 (commit [mac])"),
+            ("pocket-ui 198.51.100.50-rc1", "pocket-ui [ip]-rc1"),
+            ("pocket_ui = 198.51.100.50-rc.1 (commit 00005e00537f)", "pocket_ui = [ip]-rc.1 (commit [mac])"),
             ("serial=R5CT1234ABC", "serial=[removed]"),
             ("Serial: R5CT1234ABC", "Serial: [removed]"),
         ] {
@@ -1110,6 +1303,18 @@ mod tests {
         assert_eq!(dos_time(&Stamp { year: 1970, month: 1, day: 1, hour: 0, min: 0, sec: 0 }).1, (1 << 5) | 1, "a clock never set: 1980");
     }
 
+    /// "Download on phone" offers the bytes kept from the write: exactly the file saved on the card, which stays where
+    /// it always was.
+    #[test]
+    fn the_kept_bytes_are_exactly_the_saved_zip() {
+        let d = tmp("kept");
+        let src = pocket(&d);
+        let (saved, kept) = write_kept(&src, &games(), NOW, &LOCAL).unwrap();
+        assert_eq!(std::fs::read(&saved.path).unwrap(), kept);
+        assert_eq!(saved.bytes, kept.len() as u64);
+        assert!(saved.path.starts_with(&src.out_dir));
+    }
+
     /// The device check: a report made at 16:39 was called "…-153939.zip" (UTC). The name, the README and the zip's
     /// file times are the Pocket's clock, as the screenshots'; system.txt and the README keep UTC for the logs.
     #[test]
@@ -1179,7 +1384,7 @@ mod tests {
             storage: d.join("storage"),
             battery: d.join("battery"),
             pocket_core: d.join("no-pocket-core"),
-            out_dir: d.join("roms/reports"),
+            out_dir: d.join("roms/pocket-ui/reports"),
             card_dir: None,
             pactl: None,
         }
@@ -1239,21 +1444,21 @@ mod tests {
     fn a_report_also_goes_onto_the_games_card_in_the_second_slot() {
         let d = tmp("games-card");
         let mut src = pocket(&d);
-        src.card_dir = Some(d.join("card/reports"));
+        src.card_dir = Some(d.join("card/pocket-ui/reports"));
         let saved = write(&src, &games(), NOW, &LOCAL).unwrap();
-        let copy = d.join("card/reports").join(&saved.name);
+        let copy = d.join("card/pocket-ui/reports").join(&saved.name);
         assert!(saved.on_card, "no copy on the card");
         assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&saved.path).unwrap());
         assert_eq!(saved.where_text(), WHERE_CARD);
         assert!(WHERE_CARD.contains("second slot") && WHERE_CARD.contains("computer"), "{WHERE_CARD}");
-        assert!(!std::fs::read_dir(d.join("card/reports")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".part")));
+        assert!(!std::fs::read_dir(d.join("card/pocket-ui/reports")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".part")));
 
-        // A card that can't take it (a file where its folder should be): the report is saved, the sheet says roms/reports.
+        // A card that can't take it (a file where its folder should be): the report is saved, the sheet says roms/pocket-ui/reports.
         let e = tmp("games-card-blocked");
         let mut src = pocket(&e);
-        std::fs::create_dir_all(e.join("card")).unwrap();
-        std::fs::write(e.join("card/reports"), "in the way").unwrap();
-        src.card_dir = Some(e.join("card/reports"));
+        std::fs::create_dir_all(e.join("card/pocket-ui")).unwrap();
+        std::fs::write(e.join("card/pocket-ui/reports"), "in the way").unwrap();
+        src.card_dir = Some(e.join("card/pocket-ui/reports"));
         let saved = write(&src, &games(), NOW, &LOCAL).unwrap();
         assert!(!saved.on_card && saved.path.exists());
         assert_eq!(saved.where_text(), WHERE);
@@ -1269,7 +1474,7 @@ mod tests {
     fn r36s_test7_a_one_card_rocknix_report_is_available_on_flash() {
         let d = tmp("one-card");
         let mut src = pocket(&d);
-        src.out_dir = src.storage.join("roms/reports");
+        src.out_dir = src.storage.join("roms/pocket-ui/reports");
         let mounts = src.root.join("proc/mounts");
         let one_card = "/dev/mmcblk0p1 /flash vfat rw 0 0\n/dev/mmcblk0p2 /storage ext4 rw 0 0\n";
         std::fs::write(&mounts, one_card).unwrap();
@@ -1296,7 +1501,7 @@ mod tests {
     #[test]
     fn the_games_card_counts_only_when_mounted_apart_from_the_reports_folder() {
         let d = tmp("games-card-mounts");
-        let out = d.join("roms/reports");
+        let out = d.join("roms/pocket-ui/reports");
         let card = d.join("card");
         std::fs::create_dir_all(&card).unwrap();
         let line = |mp: &Path| format!("/dev/mmcblk1p1 {} exfat rw 0 0\n", mp.display());
@@ -1346,6 +1551,74 @@ mod tests {
         assert!(!String::from_utf8_lossy(&files[0].1).contains("shutdown.log (no"), "no 'missing' line for it");
     }
 
+    /// RG40XX V, static and ticks at 0 %: a problem report had no word on the codec. system.txt now says
+    /// whether the worker ran, the PCM was open, which switches were on, the amplifier's enable line, the sink and the
+    /// streams, read from the device's own amixer capture; a Bluetooth sink is named only by its kind.
+    #[test]
+    fn report_shows_the_h700_codec_state_for_noise_at_zero() {
+        let d = tmp("codec");
+        let mut src = pocket(&d);
+        let put = |rel: &str, text: &str| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        put("root/proc/asound/Codec/pcm0p/sub0/status", "state: RUNNING\nowner_pid   : 812\n");
+        put("root/sys/kernel/debug/gpio", "gpiochip1: GPIOs 256-287, parent: platform/7022000.pinctrl, 7022000.pinctrl:\n gpio-259 (                    |hp-det              ) in  lo IRQ\n gpio-261 (                    |allwinner,pa        ) out hi\n");
+        put("storage/.config/wireplumber/wireplumber.conf.d/51-no-suspend.conf", "x");
+        put("storage/.config/wireplumber/wireplumber.conf.d/alice-home-Ys.conf", "x");
+        put("storage/.config/pipewire/pipewire.conf.d/10-rg556-quantum.conf", "x");
+        let capture = crate::testutil::manifest_dir().join("testdata/audio/h616-muted-amixer.txt");
+        let sinks = d.join("sinks.json");
+        std::fs::write(&sinks, r#"[{"name":"alsa_output._sys_devices_platform_soc_5096000.codec_sound_card0.HiFi__Speaker__sink","state":"RUNNING","mute":false,"volume":{"front-left":{"value_percent":"0%"},"front-right":{"value_percent":"0%"}}},{"name":"bluez_output.AC_80_0A_12_34_56.1","state":"SUSPENDED","mute":false,"volume":{"front-left":{"value_percent":"40%"}}}]"#).unwrap();
+        let inputs = d.join("inputs.json");
+        std::fs::write(&inputs, r#"[{"index":7,"properties":{"application.name":"pocket-ui","application.process.binary":"pocket-ui"}},{"index":8,"properties":{"application.name":"Ys","media.name":"Ys"}},{"index":9,"properties":{"application.process.binary":"alice-laptop"}},{"index":10,"properties":{"application.process.binary":"retroarch","application.name":"Ys"}}]"#).unwrap();
+        crate::testutil::write_executable(&d.join("root/usr/bin/amixer"), format!("#!/bin/sh\n[ \"$*\" = \"-c Codec contents\" ] && cat {}\n", capture.display()));
+        let pactl = d.join("pactl");
+        src.pactl = Some(pactl.clone());
+        let system = |sink: &str| {
+            crate::testutil::write_executable(&pactl, format!(
+                "#!/bin/sh\ncase \"$*\" in\n  \"-f json list sinks\") cat {} ;;\n  \"-f json list sink-inputs\") cat {} ;;\n  get-default-sink) echo {sink} ;;\n  *) exit 1 ;;\nesac\n",
+                sinks.display(), inputs.display()
+            ));
+            system_txt(&src, NOW)
+        };
+        let text = system("alsa_output._sys_devices_platform_soc_5096000.codec_sound_card0.HiFi__Speaker__sink");
+        let section = text.split("[codec_audio]\n").nth(1).unwrap_or_else(|| panic!("no codec section:\n{text}"));
+        let section = section.split("\n\n").next().unwrap();
+        for want in [
+            "keeper = ",
+            "pcm = open, RUNNING",
+            "Speaker Switch = off",
+            "DAC Playback Switch = ",
+            "DAC Playback Volume = ",
+            "Line Out Playback Volume = ",
+            "Headphone Jack = out",
+            "amp_enable = gpio-261 ( |allwinner,pa ) out hi",
+            "jack_detect = gpio-259 ( |hp-det ) in lo IRQ",
+            "default_sink = codec speaker",
+            "sink_state = RUNNING",
+            "sink_volume = 0 %",
+            "streams = 4 (pocket-ui 1, retroarch 1, other-stream 2)",
+            "wireplumber_files = 2 (other-file 2)",
+            "pipewire_files = 1 (10-rg556-quantum.conf 1)",
+        ] {
+            assert!(section.contains(want), "{want:?} not in:\n{section}");
+        }
+        assert!(!section.contains("unknown"), "every control of the capture is read:\n{section}");
+        // Stream and file names are the user's: a game title, a user name. Never in the report, by kind only.
+        for private in ["Ys", "alice", "51-no-suspend", "laptop"] {
+            assert!(!section.contains(private), "{private:?} in:\n{section}");
+        }
+        let bt = system("bluez_output.AC_80_0A_12_34_56.1");
+        let bt = bt.split("[codec_audio]\n").nth(1).unwrap().split("\n\n").next().unwrap().to_string();
+        assert!(bt.contains("default_sink = another output (Bluetooth, USB or HDMI)") && bt.contains("sink_volume = 40 %"), "{bt}");
+        assert!(!bt.contains("AC_80") && !bt.contains("AC:80"), "no address: {bt}");
+        // No Codec card (every other handheld): no section at all.
+        std::fs::remove_dir_all(d.join("root/proc/asound")).unwrap();
+        assert!(!system_txt(&src, NOW).contains("[codec_audio]"));
+    }
+
     #[test]
     fn report_on_a_bare_pocket_still_says_what_is_missing() {
         let d = &tmp("bare");
@@ -1370,6 +1643,70 @@ mod tests {
         let mut src = pocket(&d);
         src.out_dir = d.join("reports");
         assert!(write(&src, &[], NOW, &LOCAL).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn report_defaults_to_roms_pocket_ui_reports_and_refuses_symlink_escapes() {
+        use std::os::unix::fs::symlink;
+
+        assert_eq!(DEFAULT_DIR, "/storage/roms/pocket-ui/reports");
+        assert_eq!(SHARE_FOLDER, "pocket-ui/reports");
+        assert!(WHERE.contains("roms/pocket-ui/reports"), "{WHERE}");
+        assert!(WHERE_CARD.contains("roms/pocket-ui/reports"), "{WHERE_CARD}");
+
+        // Creates roms/pocket-ui/reports cleanly when missing.
+        let d = tmp("pocket-ui-default");
+        let src = pocket(&d);
+        assert!(!src.out_dir.exists());
+        let saved = write(&src, &games(), NOW, &LOCAL).unwrap();
+        assert_eq!(saved.path, d.join("roms/pocket-ui/reports").join(&saved.name));
+        assert!(saved.path.is_file());
+
+        // 1. Symlink at roms/pocket-ui -> outside must be refused; nothing written outside.
+        let d1 = tmp("symlink-pocket-ui");
+        let mut src1 = pocket(&d1);
+        let outside1 = d1.join("outside");
+        std::fs::create_dir_all(&outside1).unwrap();
+        std::fs::create_dir_all(d1.join("roms")).unwrap();
+        symlink(&outside1, d1.join("roms/pocket-ui")).unwrap();
+        src1.out_dir = d1.join("roms/pocket-ui/reports");
+        assert!(write(&src1, &games(), NOW, &LOCAL).is_err(), "symlinked pocket-ui dir must be refused");
+        assert_eq!(std::fs::read_dir(&outside1).unwrap().count(), 0, "nothing escapes outside <roms>");
+
+        // 2. Symlink at roms/pocket-ui/reports -> outside must be refused; nothing written outside.
+        let d2 = tmp("symlink-reports");
+        let mut src2 = pocket(&d2);
+        let outside2 = d2.join("outside");
+        std::fs::create_dir_all(&outside2).unwrap();
+        std::fs::create_dir_all(d2.join("roms/pocket-ui")).unwrap();
+        symlink(&outside2, d2.join("roms/pocket-ui/reports")).unwrap();
+        src2.out_dir = d2.join("roms/pocket-ui/reports");
+        assert!(write(&src2, &games(), NOW, &LOCAL).is_err(), "symlinked reports dir must be refused");
+        assert_eq!(std::fs::read_dir(&outside2).unwrap().count(), 0, "nothing escapes outside <roms>");
+
+        // 3. Symlink at roms itself -> outside must be refused; nothing written outside.
+        let d3 = tmp("symlink-roms");
+        let mut src3 = pocket(&d3);
+        let outside3 = d3.join("outside");
+        std::fs::create_dir_all(&outside3).unwrap();
+        symlink(&outside3, d3.join("roms")).unwrap();
+        src3.out_dir = d3.join("roms/pocket-ui/reports");
+        assert!(write(&src3, &games(), NOW, &LOCAL).is_err(), "symlinked roms anchor must be refused");
+        assert_eq!(std::fs::read_dir(&outside3).unwrap().count(), 0, "nothing escapes outside <roms>");
+
+        // 4. Symlink on second-slot games card copy must be refused without blocking the primary report.
+        let d4 = tmp("symlink-card");
+        let mut src4 = pocket(&d4);
+        let outside4 = d4.join("outside");
+        std::fs::create_dir_all(&outside4).unwrap();
+        std::fs::create_dir_all(d4.join("card")).unwrap();
+        symlink(&outside4, d4.join("card/pocket-ui")).unwrap();
+        src4.card_dir = Some(d4.join("card/pocket-ui/reports"));
+        let saved4 = write(&src4, &games(), NOW, &LOCAL).unwrap();
+        assert!(!saved4.on_card, "symlinked card/pocket-ui copy must be refused");
+        assert!(saved4.path.is_file(), "primary report still succeeds");
+        assert_eq!(std::fs::read_dir(&outside4).unwrap().count(), 0, "nothing escapes on card copy");
     }
 
     /// A player without a GitHub account must find the address wherever we say "report a problem": the device texts (all

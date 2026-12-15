@@ -283,6 +283,7 @@ impl App {
         if !port || self.kids_live() || pocket_ui::device::android_profile() { return; }
         self.exit_since = None;
         self.select_key.disarm();
+        self.box_key.disarm();
         self.start_tap.disarm();
         self.power_paused_game = false;
         self.leave = None;
@@ -305,6 +306,7 @@ impl App {
             return;
         }
         self.select_key.disarm();
+        self.box_key.disarm();
         self.start_tap.disarm();
         // Android's handheld view has its own (`DialogKind::AndroidLeave`: Restart pocket-ui, Report a problem): the Linux
         // ways out (EmulationStation) are none there, Android has Home. Until 03.12.2026 SELECT +

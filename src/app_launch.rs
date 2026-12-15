@@ -40,6 +40,7 @@ impl App {
     }
 
     pub(crate) fn queue_launch(&mut self, system: String, name: String, path: PathBuf) {
+        self.box_key.disarm();
         if self.pending_launch.is_some() { return; }
         // Android: while a save import is on its way (read, asked, put in place), no game starts from anywhere (the shelf, the home screen's
         // Continue, a shortcut): what it saved meanwhile would be taken for a folder the import replaces (`app_save_backup`).
@@ -141,12 +142,18 @@ impl App {
         let animation = if port { None } else if grow { Some(super::app_cabinet_tv::HAND_HOLD) } else { self.launch_animation_held(&path, hosted, hosted || app_game) };
         // Android with a second display: the display a one-screen game opens on (`app_android_second`).
         #[cfg(all(target_os = "android", feature = "handheld"))]
-        self.android_second_game(&system, &run.core, &path, hosted);
+        self.android_second_game(&system, &run.core, &path, &run.name, hosted);
         // A sealed game is unwrapped for good now, in every look (the Cozy launch tore its film off already).
         self.unseal(&path);
         self.launch_at = Some(Instant::now());
         self.warm_launch_cover(&system, &path);
         self.launch_picture = None;
+        // The player's start view of this game, its cover read now while the insert plays (`launch_start::Bridge`).
+        #[cfg(all(target_os = "android", feature = "handheld"))]
+        {
+            self.launch_start.clear();
+            self.launch_start.prepare(&self.data_dir, &system, &path);
+        }
         self.loading_start();
         self.held = None;
         self.start_tap.disarm();

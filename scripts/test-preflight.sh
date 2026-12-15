@@ -41,6 +41,12 @@ if os.path.exists(os.environ["FIXTURE"] + "/red-audit"):
 if os.path.exists(os.environ["FIXTURE"] + "/es-gap"):
     print("i18n: WARNING es.tsv lacks 1 lines de.tsv has")
 S
+cat >"$W/scripts/devices-gen.py" <<'S'
+import os, sys
+open(os.environ["TRACE"], "a").write("devices %s\n" % " ".join(sys.argv[1:]))
+if os.path.exists(os.environ["FIXTURE"] + "/red-devices"):
+    print("src/devices.rs differs from assets/data/devices.toml: run scripts/devices-gen.py", file=sys.stderr); sys.exit(1)
+S
 chmod +x "$H/.cargo/bin/cargo" "$W/scripts/check-leaks.sh" "$W/scripts/check-compile.sh"
 export FIXTURE=$T/flags; mkdir -p "$FIXTURE"
 git -C "$W" init -q -b main
@@ -64,9 +70,9 @@ run
 want_rc 0 'clean run'; has 'PREFLIGHT: ok' 'clean run'
 git -C "$W" merge-base --is-ancestor main HEAD || bad 'the branch was not rebased onto main'
 [ -f "$W/main-file" ] || bad 'main file missing after rebase'
-# order: leaks, compile, audit, then the four cheap test filters
-order=$(sed -e 's/^cargo test .* \(doc_checks\|document_check\|manual\|i18n\)::.*/cheap-\1/' -e 's/^audit.*/audit/' "$TRACE" | tr '\n' ' ')
-[ "$order" = 'leaks compile audit cheap-doc_checks cheap-document_check cheap-manual cheap-i18n ' ] || bad "order was: $order"
+# order: leaks, compile, audit, the device tables guard, then the four cheap test filters
+order=$(sed -e 's/^cargo test .* \(doc_checks\|document_check\|manual\|i18n\)::.*/cheap-\1/' -e 's/^audit.*/audit/' -e 's/^devices.*/devices/' "$TRACE" | tr '\n' ' ')
+[ "$order" = 'leaks compile audit devices cheap-doc_checks cheap-document_check cheap-manual cheap-i18n ' ] || bad "order was: $order"
 traced 'audit --check' 'audit uses --check'; traced 'cargo test --profile gate --lib --bins' 'gate profile, lib and bins'
 ok 'rebase, order and profile'
 
@@ -97,6 +103,12 @@ ok 'a compile error stops before the tests'
 
 touch "$FIXTURE/red-audit"; run; want_rc 1 'audit'; has 'translation audit' 'audit'; has 'de.tsv; es.tsv, pt.tsv, fr.tsv and it.tsv are filled before a release' 'audit hint'; untraced 'cargo test' 'audit red stops before the tests'; rm "$FIXTURE/red-audit"
 ok 'a missing translation stops with a hint'
+
+run; want_rc 0 'device tables clean'; traced 'devices --check' 'the device tables guard runs with --check'
+touch "$FIXTURE/red-devices"; run; want_rc 1 'device tables'; has 'device tables (scripts/devices-gen.py --check) FAILED' 'device tables'
+has 'src/devices.rs differs' 'the guard names the stale file'; has 'edit assets/data/devices.toml and run scripts/devices-gen.py' 'device tables hint'
+untraced 'cargo test' 'a stale device table stops before the tests'; rm "$FIXTURE/red-devices"
+ok 'a stale device table stops before the tests, with its file and the fix'
 
 touch "$FIXTURE/es-gap"; run; want_rc 0 'es gap'; has 'WARNING es.tsv lacks' 'es gap warning shown'; rm "$FIXTURE/es-gap"
 ok 'a missing Spanish line only warns'

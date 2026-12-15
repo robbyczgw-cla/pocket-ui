@@ -95,7 +95,8 @@ nine. The Mini V2 is slower; measure there before relying on these numbers.
 
 Barlow, Departure Mono and Pixelify have no hangul. `src/text_fallback.rs` ships two Korean fonts, compiled in and read with
 ttf-parser one glyph at a time (never loaded whole through fontdue): **Galmuri11** for the Retro style (both letter sets:
-whole screen pixels per Galmuri pixel, the syllable on the baseline, one pixel down next to Departure Mono's capitals) and
+whole screen pixels per Galmuri pixel, the syllable on the baseline, one pixel down next to Departure Mono's capitals; at
+Departure Mono's half step on 640x480 and 720x720 one screen pixel, 11 px next to its 12 px capitals) and
 **Noto Sans KR** for Barlow and store themes (fitted to the capitals like the system's CJK font). Both are cut to the 2,350
 syllables of KS X 1001, the jamo and a few marks by `scripts/korean-fonts.py` (474 + 265 KB). A Korean letter goes to them
 before the system's CJK font, so it looks the same on every handheld; a syllable outside the set falls back to the system

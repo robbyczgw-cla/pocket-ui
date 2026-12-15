@@ -371,13 +371,25 @@ Pixel-registered shell recolours of the existing public-domain/CC0 shelf picture
 | 3ds-black | Cosmo Black | `3ds.png`, `3ds/base.png` | blue shell plastic (displays preserved) | #2C3038, #747C8A |
 | nds-black | Jet Black | `nds.png`, `nds/base.png` | royal blue shell (displays and buttons preserved) | #262A32, #727884 |
 | psp-white | Ceramic White | `psp.png`, `psp/{front,base,top,under}.png` | black shell plastic (LCD, DC jack, chrome ring preserved) | #E2E5EC, #FAFBFD |
-| ps2-silver | Satin Silver | `ps2.png`, `ps2/{base,over,tray}.png` | charcoal chassis and tray (blue USB panel and face buttons preserved) | #C0C6CF, #F0F3F8 |
+| ps2-silver | Satin Silver | its own master beside `ps2.png` (see "PlayStation 2 Fat pixel art" below) | the same outline as the black frames | #BFC5CE, #EEF1F6 |
 
 Licences are those of the existing files they derive from (Public domain, Evan-Amos; `3ds/base.png` CC0, Xviila).
 
 ## PlayStation 3 and Wii U console refresh and white variants (ps3, ps3-white, wiiu, wiiu-white)
 
 `ps3.png` (256x140), `colours/ps3-white.png` (Ceramic White), `wiiu.png` (256x163) and `colours/wiiu-white.png` (Basic White) replace the earlier dark silhouette versions with studio cutouts matching the front slot-in rigs in `assets/media/rig/ps3/` and `assets/media/rig/wiiu/`. Both derive exclusively from Evan-Amos's public-domain Wikimedia Commons photographs (`Sony-PlayStation-3-CECHA01-Console-FL.jpg` and `Nintendo-Wii-U-Console-FL.jpg`), with all brand lettering and emblems painted out using adjacent surface shading, white studio backdrop fringe cleared, and tones sculpted so the dark consoles read crisply on dark shelves without an artificial outline rim. The Ceramic White and Basic White colour variants map the glossy outer shells of the same cleaned public-domain photographs to white while keeping chrome trim, vents, disc slots and the red Sync button intact.
+
+## PlayStation 2 Fat pixel art (ps2, ps2-silver)
+
+`ps2.png`, `colours/ps2-silver.png` and their rig frames (`../media/rig/ps2/pixel_{closed,half,open,led}.png`,
+`../media/rig/ps2-silver/pixel_*.png`) come from four generated pixel-art masters (black and Satin Silver, each with
+the tray shut and open) made with Google's Gemini image model in the style of the Dreamcast and GameCube pictures,
+on a flat magenta backdrop. Each master was sampled on its own pixel grid (300 x 200), the backdrop keyed to binary
+alpha and unmixed from the outline, and the colours reduced to one palette per colour. The tray badge was replaced
+with a plain blue accent bar, so no logo or lettering is kept. The power light is red while the console stands by
+(`pixel_led` lights it green with a blue eject light). The open frame is the shut frame with only the tray area taken
+from the open master; the half frame moves that tray halfway in behind the drive opening's upper lip. Satin Silver
+has exactly the black frames' outline, so both colours share one `rig.json` and the disc seats the same in either.
 
 ## Pixel-art console refresh (60 systems + C64 drive scene, 0.11)
 

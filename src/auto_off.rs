@@ -1,19 +1,20 @@
 //! Switch off after sleeping (docs/SLEEP.md "L3 auto-off"): deep sleep costs about 4.8 % an hour on a Mini V2
 //! (s2idle with a PS1 game open, 27 % in 5.63 h, measured 2026-10-25), so a full battery is empty after some 20 hours
 //! asleep: a weekend in a bag. After the time chosen in Settings → System → Sleep & power ("Switch off after sleeping": Off,
-//! 1 h, 3 h, 8 h; Off by default since 2026-10-26, 3 h costs about 14 %) the Pocket saves, leaves the resume note and powers off, and the next
+//! 15 min, 30 min, 1 h, 3 h, 8 h; Off by default, 3 h costs about 14 %) the Pocket saves, leaves the resume note and powers off, and the next
 //! start goes straight back into the game.
 //!
 //! How (`sleep.rs` `deep_sequence` runs it on the deep sleep's worker thread):
 //!
 //! - The time counts from the first suspend of a dark spell on CLOCK_BOOTTIME, which runs on in suspend (`Plan`).
-//!   Before each suspend the RTC alarm is set for what is left of it (`Rtc`, the `wakealarm` file
-//!   `scripts/latency.sh --wake` uses too).
+//!   Before each suspend the RTC alarm is set for what is left of it (`Rtc`, the `wakealarm` file of the RTC that can
+//!   wake the system, `rtc::for_alarm`: `rtc0` on most handhelds, `rtc1` on the H700 ones).
 //! - Back from a suspend, the clock alone says whether it can be the alarm (`Plan::due`): a wake before that (the power
 //!   key, the harness's own alarm) is a normal wake and nothing more is done on its way; the alarm is cleared after
 //!   the screen and the game are on.
 //! - The alarm's wake turns nothing on. After ROCKNIX's wake hooks (the charger's state settles meanwhile) `decide`
-//!   says: the power key pressed meanwhile → a normal wake (someone is there); on the charger, or the battery can't be
+//!   says: the power key pressed meanwhile, or a clamshell's lid opened (`sleep.rs` `Watch`) → a normal wake (someone
+//!   is there); on the charger, or the battery can't be
 //!   read → asleep again, the alarm a full period on (so a Pocket unplugged later still switches off); on battery →
 //!   switch off, through the power menu's Power off (the game saves and quits, `resume.json`, `systemctl poweroff`),
 //!   with the screen dark and a note for the next start (`Note`, "Switched off after 3 h asleep to save the
@@ -29,12 +30,9 @@ use std::path::{Path, PathBuf};
 
 use crate::low_battery::Level;
 
-/// The choices in minutes (None = never). 15 and 30 min since 2026-11-03: the TrimUI Brick only turns the screen off, which costs
-/// more than a real sleep, so a Brick that is forgotten needs a shorter way to switch off.
-#[cfg(not(feature = "brick"))]
-pub const CHOICES: [Option<u32>; 4] = [None, Some(1), Some(3), Some(8)];
-
-#[cfg(feature = "brick")]
+/// The choices in minutes (None = never). 15 and 30 min first on the TrimUI Brick (it only turns the screen off, which
+/// costs more than a real sleep), then on every handheld: a player who closes a clamshell for a short break asked for a
+/// time under an hour. `sleep.json` of a version that counted hours is read as minutes (`sleep_settings::Stored`).
 pub const CHOICES: [Option<u32>; 6] = [None, Some(15), Some(30), Some(60), Some(180), Some(480)];
 /// Off (owner's decision, 2026-10-26): a Pocket put to sleep stays asleep, as on ROCKNIX and NextUI, and no wake alarm
 /// is ever armed. The owner found one he had expected asleep hard off after 3 h. Switching off after sleeping is a
@@ -45,16 +43,9 @@ pub const DEFAULT: Option<u32> = None;
 /// A wake this long before the alarm still counts as the alarm's: the RTC counts whole seconds, and the kernel's
 /// resume and the hooks take their moment.
 const EARLY_SECS: f64 = 5.0;
-const RTC_ALARM: &str = "/sys/class/rtc/rtc0/wakealarm";
 const NOTE_FILE: &str = "switched-off.json";
 
 /// "Off", "15 min", "30 min", "1 h", "3 h", "8 h".
-#[cfg(not(feature = "brick"))]
-pub fn label(hours: Option<u32>) -> String {
-    hours.map_or("Off".into(), |h| format!("{h} h"))
-}
-
-#[cfg(feature = "brick")]
 pub fn label(minutes: Option<u32>) -> String {
     match minutes {
         None => "Off".into(),
@@ -64,15 +55,6 @@ pub fn label(minutes: Option<u32>) -> String {
 }
 
 /// The line under the setting on Settings → System → Sleep & power (`sleep_settings`, which steps through `CHOICES`).
-#[cfg(not(feature = "brick"))]
-pub fn explain(hours: Option<u32>) -> &'static str {
-    match hours {
-        Some(_) => "After this long asleep on battery, the Pocket saves the game and switches off. Sleeping uses a few percent of the battery an hour.",
-        None => "The Pocket stays asleep until you wake it. Sleeping uses a few percent of the battery an hour.",
-    }
-}
-
-#[cfg(feature = "brick")]
 pub fn explain(minutes: Option<u32>) -> &'static str {
     match minutes {
         Some(_) => "After this long asleep on battery, the Pocket saves the game and switches off. Sleeping uses a few percent of the battery an hour.",
@@ -98,34 +80,16 @@ pub fn clock() -> f64 {
 }
 
 /// When this dark spell switches off, on `clock()`.
-#[cfg(not(feature = "brick"))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plan {
     pub at: f64,
-    /// The chosen time in seconds (an hour is shorter with `POCKETUI_SLEEP_MINUTE_SECS`).
-    pub every: f64,
-    /// The chosen hours, for the note.
-    pub hours: u32,
-}
-
-#[cfg(feature = "brick")]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Plan {
-    pub at: f64,
-    /// The chosen time in seconds (an hour is shorter with `POCKETUI_SLEEP_MINUTE_SECS`).
+    /// The chosen time in seconds (a minute is shorter with `POCKETUI_SLEEP_MINUTE_SECS`).
     pub every: f64,
     /// The chosen minutes, for the note.
     pub minutes: u32,
 }
 
 impl Plan {
-    #[cfg(not(feature = "brick"))]
-    pub fn new(now: f64, hours: u32, hour_secs: f64) -> Plan {
-        let every = hours as f64 * hour_secs;
-        Plan { at: now + every, every, hours }
-    }
-
-    #[cfg(feature = "brick")]
     pub fn new(now: f64, minutes: u32, minute_secs: f64) -> Plan {
         let every = minutes as f64 * minute_secs;
         Plan { at: now + every, every, minutes }
@@ -150,7 +114,7 @@ impl Plan {
 /// What the alarm's wake leads to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Verdict {
-    /// The power key was pressed meanwhile: someone is there, it wakes as always.
+    /// The power key was pressed meanwhile, or a clamshell's lid opened: someone is there, it wakes as always.
     Wake,
     /// On the charger, or the battery can't be read: asleep again, the screen never on.
     SleepOn,
@@ -158,10 +122,11 @@ pub enum Verdict {
     SwitchOff,
 }
 
-/// The alarm's wake (`Plan::due`), after ROCKNIX's wake hooks. `key_pressed`: the power key went down since the suspend
-/// was asked for; `power`: the battery read now (`low_battery::read`).
-pub fn decide(key_pressed: bool, power: Option<Level>) -> Verdict {
-    if key_pressed {
+/// The alarm's wake (`Plan::due`), after ROCKNIX's wake hooks. `someone_there`: the power key went down since the
+/// suspend was asked for, or a clamshell's lid was opened (`sleep.rs` `Watch`); `power`: the battery read now
+/// (`low_battery::read`).
+pub fn decide(someone_there: bool, power: Option<Level>) -> Verdict {
+    if someone_there {
         return Verdict::Wake;
     }
     match power {
@@ -170,8 +135,9 @@ pub fn decide(key_pressed: bool, power: Option<Level>) -> Verdict {
     }
 }
 
-/// The RTC's wake alarm (`POCKETUI_RTC_ALARM` replaces the file for tests and the virtual device,
-/// `POCKETUI_RTC_PROC` the `/proc/driver/rtc` read back after a power off's disarm).
+/// The RTC's wake alarm: the `wakealarm` file of the RTC that can wake the system (`rtc::for_alarm`; `rtc1` on the H700
+/// handhelds, which have no `rtc0`). `POCKETUI_RTC_ALARM` replaces the file for tests and the virtual device,
+/// `POCKETUI_RTC_PROC` the `/proc/driver/rtc` read back after a power off's disarm.
 ///
 /// Every clone shares one gate: once `disarm_for_shutdown` has run, no alarm can be set again (a suspend worker that
 /// was about to arm one finds the gate shut), until `reopen` (the power off failed and the Pocket goes on).
@@ -179,6 +145,9 @@ pub fn decide(key_pressed: bool, power: Option<Level>) -> Verdict {
 pub struct Rtc {
     path: PathBuf,
     proc_path: Option<PathBuf>,
+    /// An alarm here can wake the system (`rtc::alarm_file`): false for an RTC whose wakeup is switched off, or none at
+    /// all. Then no alarm is ever armed (`set` says false); clearing and the disarm before a power off still go to it.
+    wakes: bool,
     /// true: a power off or restart is under way, nothing may arm the alarm. Held while the alarm is written, so
     /// the disarm and a concurrent `set` never interleave.
     shut: std::sync::Arc<std::sync::Mutex<Gate>>,
@@ -199,6 +168,10 @@ pub struct Disarm {
     pub before: String,
     pub writes_ok: bool,
     pub after: String,
+    /// The RTC's name (`rtc0`, `rtc1`: the folder of the alarm file).
+    pub rtc: String,
+    /// Its device may wake the system (`device/power/wakeup`: "enabled", "disabled"), when the file is there.
+    pub wakeup: Option<String>,
     /// `/proc/driver/rtc` lines, when the file exists.
     pub alarm_irq: Option<String>,
     pub alrm_pending: Option<String>,
@@ -214,7 +187,7 @@ impl std::fmt::Display for Disarm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "RTC alarm disarm {} (before={} write={} after={} alarm_IRQ={} alrm_pending={} rtc_now={} tries={})",
+            "RTC alarm disarm {} (before={} write={} after={} alarm_IRQ={} alrm_pending={} rtc_now={} tries={} rtc={} wakeup={})",
             if self.verified { "verified" } else { "NOT verified" },
             self.before,
             if self.writes_ok { "ok" } else { "failed" },
@@ -222,9 +195,19 @@ impl std::fmt::Display for Disarm {
             self.alarm_irq.as_deref().unwrap_or("n/a"),
             self.alrm_pending.as_deref().unwrap_or("n/a"),
             self.rtc_now.as_deref().unwrap_or("n/a"),
-            self.tries
+            self.tries,
+            self.rtc,
+            self.wakeup.as_deref().unwrap_or("n/a")
         )
     }
+}
+
+/// The disarm holds: the alarm file reads back as no alarm (or there is no RTC), the alarm interrupt is not on, and an
+/// alarm that was armed before was really written over (a failed write is never verified, whatever the readback says:
+/// a read that lies or races is no proof the alarm is gone).
+fn disarm_verified(before: &str, irq_before: Option<&str>, writes_ok: bool, after: &str, alarm_irq: Option<&str>) -> bool {
+    let armed_before = !matches!(before, "none" | "no-rtc") || irq_before == Some("yes");
+    (writes_ok || !armed_before) && matches!(after, "none" | "no-rtc") && alarm_irq != Some("yes")
 }
 
 /// Writes of 0 tried before giving up (the power off goes on regardless).
@@ -253,21 +236,59 @@ impl Rtc {
 
     fn new_from_env() -> Rtc {
         let custom = std::env::var_os("POCKETUI_RTC_ALARM");
+        let found = Rtc::in_sysfs(Path::new(crate::rtc::SYSFS), Path::new(PROC_RTC));
         let proc_path = match std::env::var_os("POCKETUI_RTC_PROC") {
             Some(p) => Some(PathBuf::from(p)),
             None if custom.is_some() => None,
-            None => Some(PathBuf::from(PROC_RTC)),
+            None => found.proc_path.clone(),
         };
-        Rtc {
-            path: custom.map_or_else(|| PathBuf::from(RTC_ALARM), PathBuf::from),
-            proc_path,
-            shut: Default::default(),
-        }
+        // A file named by hand (tests, the virtual device) is taken as one that wakes.
+        let wakes = custom.is_some() || found.wakes;
+        Rtc { path: custom.map_or(found.path, PathBuf::from), proc_path, wakes, shut: Default::default() }
+    }
+
+    /// The RTC that can wake the system under `sys` (`/sys/class/rtc`, `rtc::alarm_file`). `proc_rtc`
+    /// (`/proc/driver/rtc`) is read back only for `rtc0`: the kernel shows its own clock's RTC there, and the H700's
+    /// `rtc1` has none, so another RTC's lines would not be this alarm's.
+    fn in_sysfs(sys: &Path, proc_rtc: &Path) -> Rtc {
+        let (path, wakes) = crate::rtc::alarm_file(sys);
+        let is_rtc0 = path.parent().and_then(Path::file_name).is_some_and(|n| n == crate::rtc::FALLBACK);
+        Rtc { path, proc_path: is_rtc0.then(|| proc_rtc.to_path_buf()), wakes, shut: Default::default() }
+    }
+
+    /// The alarm file in use (for the log).
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The RTC's name: the folder of its alarm file (`rtc0`, `rtc1`).
+    fn name(&self) -> String {
+        self.path.parent().and_then(Path::file_name).map_or_else(|| "?".into(), |n| n.to_string_lossy().into_owned())
+    }
+
+    /// `device/power/wakeup` next to the alarm file: may this RTC wake the system.
+    fn wakeup(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.path.with_file_name("device").join("power/wakeup")).ok()?;
+        Some(text.trim().to_string()).filter(|t| !t.is_empty())
+    }
+
+    /// What the RTC says right after an alarm was set, for the log: which RTC, the alarm (an epoch second), its own
+    /// clock, whether it may wake the system and, for `rtc0`, its alarm interrupt. Read from sysfs only, no clock
+    /// or address of the player's.
+    pub fn readback(&self) -> String {
+        format!(
+            "{} wakealarm={} since_epoch={} wakeup={} alarm_IRQ={}",
+            self.name(),
+            self.read_alarm(),
+            self.rtc_now().as_deref().unwrap_or("n/a"),
+            self.wakeup().as_deref().unwrap_or("n/a"),
+            self.proc_field("alarm_IRQ").as_deref().unwrap_or("n/a")
+        )
     }
 
     #[cfg(test)]
     pub fn at(path: PathBuf) -> Rtc {
-        Rtc { path, proc_path: None, shut: Default::default() }
+        Rtc { path, proc_path: None, wakes: true, shut: Default::default() }
     }
 
     #[cfg(test)]
@@ -281,10 +302,11 @@ impl Rtc {
     }
 
     /// The alarm `secs` from now, or none. The kernel refuses a new alarm while one is set, so it is cleared first.
-    /// Refused (false) once a power off has disarmed the alarm for good.
+    /// Refused (false) once a power off has disarmed the alarm for good, and on an RTC that can't wake the system
+    /// (`wakes`): an alarm there would never come, so none is armed and the log says why (`readback`).
     pub fn set(&self, secs: Option<u64>) -> bool {
         let mut gate = self.gate();
-        if secs.is_some() && gate.shut {
+        if secs.is_some() && (gate.shut || !self.wakes) {
             return false;
         }
         let cleared = std::fs::write(&self.path, "0").is_ok();
@@ -360,25 +382,28 @@ impl Rtc {
             gate.shut = true;
         }
         let before = self.read_alarm();
+        let irq_before = self.proc_field("alarm_IRQ");
         let (mut writes_ok, mut tries) = (true, 0);
         loop {
-            let alarm_irq = self.proc_field("alarm_IRQ");
+            let alarm_irq = if tries == 0 { irq_before.clone() } else { self.proc_field("alarm_IRQ") };
             let armed = !matches!(before.as_str(), "none" | "no-rtc") || alarm_irq.as_deref() == Some("yes");
             // At start: nothing armed, or armed by this very process (a first deep sleep that got there before this
             // check): not stale, left alone.
             if tries == 0 && !shutting_down && (!armed || gate.armed_by_us) {
                 let after = before.clone();
                 let alrm_pending = self.proc_field("alrm_pending");
-                return Disarm { before, writes_ok, after, alarm_irq, alrm_pending, tries, rtc_now: self.rtc_now(), verified: true };
+                let (rtc, wakeup) = (self.name(), self.wakeup());
+                return Disarm { before, writes_ok, after, rtc, wakeup, alarm_irq, alrm_pending, tries, rtc_now: self.rtc_now(), verified: true };
             }
             tries += 1;
             writes_ok &= std::fs::write(&self.path, "0").is_ok();
             let after = self.read_alarm();
             let alarm_irq = self.proc_field("alarm_IRQ");
             let alrm_pending = self.proc_field("alrm_pending");
-            let verified = matches!(after.as_str(), "none" | "no-rtc") && alarm_irq.as_deref() != Some("yes");
+            let verified = disarm_verified(&before, irq_before.as_deref(), writes_ok, &after, alarm_irq.as_deref());
             if verified || tries >= DISARM_TRIES {
-                return Disarm { before, writes_ok, after, alarm_irq, alrm_pending, tries, rtc_now: self.rtc_now(), verified };
+                let (rtc, wakeup) = (self.name(), self.wakeup());
+                return Disarm { before, writes_ok, after, rtc, wakeup, alarm_irq, alrm_pending, tries, rtc_now: self.rtc_now(), verified };
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -439,18 +464,9 @@ pub const CLOCK_STEP_SECS: f64 = EARLY_SECS;
 
 /// Left for the next start by a switch-off after sleeping: what it says once, and the screen's brightness (the
 /// backlight was 0 when the Pocket went down).
-#[cfg(not(feature = "brick"))]
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct Note {
-    pub hours: u32,
-    #[serde(default)]
-    pub brightness: Option<u32>,
-}
-
-#[cfg(feature = "brick")]
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
-pub struct Note {
-    /// How long it was dark. A note of a version before 2026-11-03 has `hours`.
+    /// How long it was dark. A note of a version that counted hours has `hours` instead.
     #[serde(default)]
     pub minutes: u32,
     #[serde(default, skip_serializing)]
@@ -460,16 +476,11 @@ pub struct Note {
 }
 
 impl Note {
-    #[cfg(not(feature = "brick"))]
-    pub fn text(&self) -> String {
-        if crate::device::current().screen_off_only() {
-            format!("Switched off after {} h with the screen off to save the battery.", self.hours)
-        } else {
-            format!("Switched off after {} h asleep to save the battery.", self.hours)
-        }
+    /// A switch-off after `minutes`.
+    pub fn after(minutes: u32, brightness: Option<u32>) -> Note {
+        Note { minutes, hours: 0, brightness }
     }
 
-    #[cfg(feature = "brick")]
     pub fn text(&self) -> String {
         let minutes = if self.minutes == 0 { self.hours * 60 } else { self.minutes };
         match (crate::device::current().screen_off_only(), minutes % 60 == 0) {
@@ -504,15 +515,6 @@ mod tests {
     use super::*;
     use crate::testutil::TestDir;
 
-    #[cfg(not(feature = "brick"))]
-    #[test]
-    fn choices_and_labels() {
-        assert_eq!(label(DEFAULT), "Off", "opt-in");
-        assert_eq!(label(None), "Off");
-        assert_eq!(CHOICES.map(label), ["Off", "1 h", "3 h", "8 h"]);
-    }
-
-    #[cfg(feature = "brick")]
     #[test]
     fn choices_and_labels() {
         assert_eq!(label(DEFAULT), "Off", "opt-in");
@@ -522,7 +524,7 @@ mod tests {
 
     #[test]
     fn the_plan_counts_on_from_the_first_suspend() {
-        let p = Plan::new(100.0, 3, 3600.0);
+        let p = Plan::new(100.0, 180, 60.0);
         assert_eq!(p.at, 100.0 + 3.0 * 3600.0);
         assert_eq!(p.secs_left(100.0), 10_800);
         assert_eq!(p.secs_left(10_850.5), 50, "after a suspend that failed: only what is left");
@@ -725,22 +727,79 @@ mod tests {
         assert!(log.contains("PowerOff: RTC alarm disarm NOT verified"), "{log}");
     }
 
-    #[cfg(not(feature = "brick"))]
+    /// The H700 handhelds have only `rtc1` (no `rtc0`, no `/proc/driver/rtc`): the alarm must be armed there, read back
+    /// and disarmed verified without the proc file. A fixed `rtc0` path armed nothing, and the Pocket slept on past its
+    /// time until someone opened it.
     #[test]
-    fn the_note_is_read_once() {
-        let dir = TestDir::new("autooff-note");
-        assert_eq!(take_note(&dir), None);
-        write_note(&dir, &Note { hours: 3, brightness: Some(120) });
-        let note = take_note(&dir).unwrap();
-        assert_eq!(note.text(), "Switched off after 3 h asleep to save the battery.");
-        assert_eq!(note.brightness, Some(120));
-        assert_eq!(take_note(&dir), None);
-        std::fs::write(dir.join(NOTE_FILE), "garbage").unwrap();
-        assert_eq!(take_note(&dir), None, "a broken note says nothing");
-        assert!(!dir.join(NOTE_FILE).exists(), "and is gone");
+    fn the_alarm_is_armed_on_the_h700s_rtc1_and_disarmed_without_a_proc_file() {
+        let dir = rtc_dir("h700");
+        let sys = dir.join("sys/class/rtc");
+        std::fs::create_dir_all(sys.join("rtc1/device/power")).unwrap();
+        std::fs::write(sys.join("rtc1/wakealarm"), "").unwrap();
+        std::fs::write(sys.join("rtc1/since_epoch"), "1793051500\n").unwrap();
+        std::fs::write(sys.join("rtc1/device/power/wakeup"), "enabled\n").unwrap();
+        let proc_file = dir.join("proc-driver-rtc");
+        std::fs::write(&proc_file, "alarm_IRQ\t: yes\n").unwrap();
+        let rtc = Rtc::in_sysfs(&sys, &proc_file);
+        assert_eq!(rtc.path(), sys.join("rtc1/wakealarm"));
+        assert_eq!(rtc.proc_path, None, "/proc/driver/rtc is rtc0's, never read for rtc1");
+        assert!(rtc.set(Some(900)));
+        assert_eq!(std::fs::read_to_string(sys.join("rtc1/wakealarm")).unwrap(), "+900");
+        let line = rtc.readback();
+        assert!(line.starts_with("rtc1 wakealarm=+900 since_epoch=1793051500 wakeup=enabled"), "{line}");
+        let result = rtc.disarm_for_shutdown();
+        assert!(result.verified && result.tries == 1 && result.alarm_irq.is_none(), "{result}");
+        assert!(result.to_string().contains("rtc=rtc1 wakeup=enabled"), "{result}");
+        // rtc0 there too: it is the one, and its proc file is read.
+        std::fs::create_dir_all(sys.join("rtc0")).unwrap();
+        std::fs::write(sys.join("rtc0/wakealarm"), "").unwrap();
+        let rtc0 = Rtc::in_sysfs(&sys, &proc_file);
+        assert_eq!((rtc0.path(), rtc0.proc_path.as_deref()), (sys.join("rtc0/wakealarm").as_path(), Some(proc_file.as_path())));
+        // No RTC at all: the old path, which doesn't exist; nothing armed, nothing left armed.
+        let none = Rtc::in_sysfs(&dir.join("empty"), &proc_file);
+        assert_eq!(none.path(), dir.join("empty/rtc0/wakealarm"));
+        assert!(!none.set(Some(5)) && !none.present());
     }
 
-    #[cfg(feature = "brick")]
+    /// A failed write over an armed alarm is never "verified", even when the readback says no alarm; with nothing armed
+    /// before, the readback alone decides (the H700's `rtc1` has no `/proc/driver/rtc` to add).
+    #[test]
+    fn a_disarm_is_verified_only_when_an_armed_alarm_was_written_over() {
+        assert!(disarm_verified("1793051031", None, true, "none", None));
+        assert!(!disarm_verified("1793051031", None, false, "none", None), "the write failed: not verified");
+        assert!(!disarm_verified("1793051031", None, false, "none", Some("no")));
+        assert!(!disarm_verified("1793051031", None, true, "1793051031", None), "still armed");
+        assert!(!disarm_verified("1793051031", None, true, "none", Some("yes")), "the interrupt still on");
+        assert!(disarm_verified("none", None, false, "none", None), "nothing armed: nothing to write over");
+        assert!(disarm_verified("no-rtc", None, false, "no-rtc", None));
+        assert!(!disarm_verified("none", None, false, "none", Some("yes")), "an interrupt left on with an empty file");
+        assert!(!disarm_verified("none", Some("yes"), false, "none", Some("no")), "alarm_IRQ was on before a failed write");
+        assert!(disarm_verified("none", Some("yes"), true, "none", Some("no")), "alarm_IRQ cleared after a good write");
+    }
+
+    /// An RTC whose wakeup is switched off (`device/power/wakeup` "disabled") is never armed: its alarm would not wake
+    /// a suspend, and the Pocket would sleep on past its time. It is still cleared before a power off.
+    #[test]
+    fn an_rtc_that_cannot_wake_is_never_armed_but_still_disarmed() {
+        let dir = rtc_dir("nowake");
+        let sys = dir.join("sys/class/rtc");
+        std::fs::create_dir_all(sys.join("rtc0/device/power")).unwrap();
+        std::fs::write(sys.join("rtc0/wakealarm"), "1793040000").unwrap();
+        std::fs::write(sys.join("rtc0/device/power/wakeup"), "disabled\n").unwrap();
+        let rtc = Rtc::in_sysfs(&sys, &dir.join("no-proc"));
+        assert_eq!(rtc.path(), sys.join("rtc0/wakealarm"));
+        assert!(!rtc.set(Some(900)), "no alarm on an RTC that can't wake");
+        assert_eq!(std::fs::read_to_string(sys.join("rtc0/wakealarm")).unwrap(), "1793040000", "nothing written");
+        assert!(rtc.readback().contains("wakeup=disabled"), "the log says why");
+        let result = rtc.disarm_for_shutdown();
+        assert!(result.verified && result.tries == 1 && result.before == "1793040000", "{result}");
+        assert_eq!(std::fs::read_to_string(sys.join("rtc0/wakealarm")).unwrap(), "0");
+        // Its wakeup on again: armed as always.
+        std::fs::write(sys.join("rtc0/device/power/wakeup"), "enabled\n").unwrap();
+        let rtc = Rtc::in_sysfs(&sys, &dir.join("no-proc"));
+        assert!(rtc.set(Some(900)));
+    }
+
     #[test]
     fn the_note_is_read_once() {
         let dir = TestDir::new("autooff-note");
@@ -753,7 +812,8 @@ mod tests {
         std::fs::write(dir.join(NOTE_FILE), "garbage").unwrap();
         assert_eq!(take_note(&dir), None, "a broken note says nothing");
         assert!(!dir.join(NOTE_FILE).exists(), "and is gone");
-        // A note of a version before 2026-11-03 counts hours; a short time says minutes.
+        // A note of a version that counted hours (every handheld but the Brick before 15 and 30 min came) still reads;
+        // a short time says minutes.
         std::fs::write(dir.join(NOTE_FILE), r#"{"hours":3,"brightness":90}"#).unwrap();
         assert_eq!(take_note(&dir).unwrap().text(), "Switched off after 3 h asleep to save the battery.");
         write_note(&dir, &Note { minutes: 15, hours: 0, brightness: None });

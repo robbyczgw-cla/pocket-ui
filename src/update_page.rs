@@ -2,7 +2,7 @@
 use crate::update_channel::{self, Manifest, Release};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action { Check, InstallApp, InstallNow, Later, Auto, Usage, Card }
+pub enum Action { Check, InstallApp, InstallNow, Later, Auto, Usage, Channel, Card }
 
 impl Action {
     pub fn label(self, version: Option<&str>) -> String {
@@ -18,6 +18,7 @@ impl Action {
             Self::Auto => "Check for updates automatically".into(),
             Self::Usage if android => "Send anonymous chip class, memory and version".into(),
             Self::Usage => "Send anonymous device model and version".into(),
+            Self::Channel => "Update channel".into(),
             Self::Card => "Look on the card".into(),
         }
     }
@@ -27,10 +28,14 @@ impl Action {
 pub const USAGE_SHORT: &str = "Device model & version";
 /// Short Android fallback label when the full switch wording does not fit beside On/Off.
 pub const ANDROID_USAGE_SHORT: &str = "Chip, memory & version";
+/// Short label when the channel row wording does not fit beside Stable/Beta on narrow screens or Large text.
+pub const CHANNEL_SHORT: &str = "Channel";
 /// One-line explanation at the bottom of the Updates page when the anonymous count switch is selected.
 pub const USAGE_NOTE: &str = "Sends only your device model and pocket-ui version once a day. No ID, no game data.";
 /// One-line explanation on Android's Updates page when the anonymous count switch is selected.
 pub const ANDROID_USAGE_NOTE: &str = "Sends only your chip class, memory size and pocket-ui version once a day. No ID, no game data.";
+/// One-line explanation at the bottom of the Updates page when the Update channel switch is selected.
+pub const CHANNEL_NOTE: &str = "Stable gets finished releases only. Beta adds signed test builds and upgrades to Stable.";
 
 pub fn available<'a>(manifest: Option<&'a Manifest>, current: &str, release_build: bool) -> Option<&'a Release> {
     manifest.and_then(|m| m.app.as_ref()).filter(|a| release_build && update_channel::newer(&a.version, current))
@@ -40,7 +45,7 @@ pub fn actions(available: bool, confirming: bool) -> Vec<Action> {
     if available && confirming { return vec![Action::InstallNow, Action::Later]; }
     let mut rows = Vec::new();
     if available { rows.push(Action::InstallApp); }
-    rows.extend([Action::Check, Action::Auto, Action::Usage]);
+    rows.extend([Action::Check, Action::Auto, Action::Usage, Action::Channel]);
     rows
 }
 
@@ -77,11 +82,11 @@ mod tests {
         assert!(available(Some(&manifest), "0.4.0-android.1", true).is_some());
         assert!(available(Some(&manifest), "0.4.0-android.2", true).is_none());
         assert!(available(Some(&manifest), "0.4.0-android.3", true).is_none());
-        assert_eq!(actions(true, false), vec![Action::InstallApp, Action::Check, Action::Auto, Action::Usage]);
+        assert_eq!(actions(true, false), vec![Action::InstallApp, Action::Check, Action::Auto, Action::Usage, Action::Channel]);
         assert_eq!(actions(true, true), vec![Action::InstallNow, Action::Later]);
-        assert_eq!(actions(false, true), vec![Action::Check, Action::Auto, Action::Usage]);
-        assert_eq!(actions_with_card(true, false, true), vec![Action::InstallApp, Action::Check, Action::Auto, Action::Usage, Action::Card]);
-        assert_eq!(actions_with_card(false, false, true), vec![Action::Check, Action::Auto, Action::Usage, Action::Card]);
+        assert_eq!(actions(false, true), vec![Action::Check, Action::Auto, Action::Usage, Action::Channel]);
+        assert_eq!(actions_with_card(true, false, true), vec![Action::InstallApp, Action::Check, Action::Auto, Action::Usage, Action::Channel, Action::Card]);
+        assert_eq!(actions_with_card(false, false, true), vec![Action::Check, Action::Auto, Action::Usage, Action::Channel, Action::Card]);
         assert_eq!(actions_with_card(true, true, true), vec![Action::InstallNow, Action::Later], "the question stays two rows");
     }
 }

@@ -1,7 +1,7 @@
 [linux/rgdsplus]
 Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Lower screen | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Night light | Lower screen | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | LEDs
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments | RetroAchievements
 Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
@@ -12,7 +12,7 @@ System › Advanced | Screen colour | Console boot screen | Over the game | Zoom
 [linux/rp-classic]
 Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments | RetroAchievements
 Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
@@ -23,7 +23,7 @@ System › Advanced | Screen colour | Console boot screen | Over the game | Zoom
 [linux/rg-arc-d, linux/rg-arc-s, linux/rg-sp, linux/rg34xx, linux/rg35xx-plus, linux/rg35xx-sp]
 Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments | RetroAchievements
 Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
@@ -34,7 +34,7 @@ System › Advanced | Screen colour | Console boot screen | Over the game | Zoom
 [linux/rgrotate]
 Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments | RetroAchievements
 Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
@@ -45,7 +45,7 @@ System › Advanced | Screen colour | Console boot screen | Over the game | Zoom
 [linux/flip2, linux/flip2-visionox, linux/mini, linux/miniv2, linux/nova, linux/odin2, linux/odin2mini, linux/odin2portal, linux/rp5, linux/rp5-visionox, linux/rp6, linux/unknown]
 Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | LEDs
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments | RetroAchievements
 Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
@@ -56,7 +56,7 @@ System › Advanced | Screen colour | Console boot screen | Over the game | Zoom
 [linux/miniloong, linux/rg-vita-pro, linux/rg34xx-sp, linux/rg353m, linux/rg353p, linux/rg353ps, linux/rg353v, linux/rg353vs, linux/rg35xx-h, linux/rg35xx-pro, linux/rg40xx-h, linux/rg40xx-v, linux/rg503, linux/rgb10max3, linux/rgb20-pro, linux/rgb20sx, linux/rgb30, linux/rgcubexx, linux/x55]
 Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | LEDs
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments | RetroAchievements
 Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
@@ -67,7 +67,7 @@ System › Advanced | Screen colour | Console boot screen | Over the game | Zoom
 [linux/rg556]
 Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Screen & sound | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | LEDs
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments | RetroAchievements
 Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
@@ -78,7 +78,7 @@ System › Advanced | Screen colour | Console boot screen | Over the game | Zoom
 [linux/eeclone, linux/g350, linux/r36s, linux/rg28xx, linux/rg35xx-2024, linux/rgb10x, linux/rgb20s]
 Connections | Wi-Fi | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments | RetroAchievements
 Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
@@ -89,7 +89,7 @@ System › Advanced | Screen colour | Console boot screen | Over the game | Zoom
 [linux/rk2023]
 Connections | Wi-Fi | Web companion | Remote access (SSH) | Tailscale | Syncthing | PC streaming
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | LEDs
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments | RetroAchievements
 Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots

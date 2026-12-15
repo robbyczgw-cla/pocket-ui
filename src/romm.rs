@@ -550,6 +550,18 @@ impl Entry {
             Some(start) => name == Some(start.as_str()) && path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some(self.file.as_str()),
         }
     }
+
+    /// Case-insensitive [`Self::is_at`] for FAT32/exFAT cards where a ROM on disk differs only in letter case.
+    fn is_at_ci(&self, path: &Path) -> bool {
+        let name = path.file_name().and_then(|n| n.to_str());
+        match &self.launch {
+            None => name.is_some_and(|n| n.eq_ignore_ascii_case(&self.file)),
+            Some(start) => {
+                name.is_some_and(|n| n.eq_ignore_ascii_case(start))
+                    && path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).is_some_and(|f| f.eq_ignore_ascii_case(&self.file))
+            }
+        }
+    }
 }
 
 /// The server's games this Pocket can play, as the last refresh found them.
@@ -601,20 +613,33 @@ impl std::fmt::Debug for FindIndex {
 
 impl Catalog {
     /// The game of `system` at `path` (the shelf's path of a RomM game, before or after its download): the first one in
-    /// the list, by name through [`FindIndex`].
+    /// the list, by name through [`FindIndex`]. Prefers an exact filename match and falls back to case-insensitive
+    /// matching so FAT32/exFAT cards still sync when a file differs only in letter case; that fallback names a game
+    /// only when exactly one game matches, never one of several whose names differ only in letter case.
     pub fn find(&self, system: &str, path: &Path) -> Option<&Entry> {
         let (len, by_name) = self.index.0.get_or_init(|| {
             let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
             for (i, e) in self.games.iter().enumerate() {
-                by_name.entry(e.shelf_name().to_string()).or_default().push(i);
+                by_name.entry(e.shelf_name().to_ascii_lowercase()).or_default().push(i);
             }
             (self.games.len(), by_name)
         });
         if *len != self.games.len() {
-            return self.games.iter().find(|e| e.system == system && e.is_at(path));
+            return Self::pick(self.games.iter(), system, path);
         }
-        let name = path.file_name()?.to_str()?;
-        by_name.get(name)?.iter().filter_map(|&i| self.games.get(i)).find(|e| e.system == system && e.is_at(path))
+        let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+        let hits = by_name.get(&name)?;
+        Self::pick(hits.iter().filter_map(|&i| self.games.get(i)), system, path)
+    }
+
+    /// The exact match among `games` first; else the one case-insensitive match, None when there are several.
+    fn pick<'a>(games: impl Iterator<Item = &'a Entry> + Clone, system: &str, path: &Path) -> Option<&'a Entry> {
+        if let Some(e) = games.clone().find(|e| e.system == system && e.is_at(path)) {
+            return Some(e);
+        }
+        let mut ci = games.filter(|e| e.system == system && e.is_at_ci(path));
+        let one = ci.next()?;
+        ci.next().is_none().then_some(one)
     }
 
     /// Games per system, for the page ("12 games in 3 systems").

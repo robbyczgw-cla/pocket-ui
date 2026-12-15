@@ -13,7 +13,7 @@ A few things stay in English even when you switch languages:
 
 - **This manual** (Settings → Help & tools → **Manual**): the header and button hints are translated, while the pages
   themselves are still in English.
-- **Proper names**: games, consoles, emulators, cores, creators, and pocket-ui feature names like Curator, Lens, Echoes
+- **Proper names**: games, consoles, emulators, cores, creators, and pocket-ui feature names like Curator, Lens
   and Pixel Path. Game and console names keep their original wording on covers, cards, spines and details, even when
   wrapped or shortened.
 - **External text**: Wikipedia and Wikidata game descriptions, console page facts and notes, PortMaster text,

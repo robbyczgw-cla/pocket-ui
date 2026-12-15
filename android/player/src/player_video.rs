@@ -77,42 +77,45 @@ fn has_picture(frame: &Frame) -> bool {
     false
 }
 
-/// Retain the launch case only through the initial blank software frames.
+/// The game's own box art for the start view (`launch_start::cover`).
+pub(super) fn launch_cover(places: &[(std::path::PathBuf, std::path::PathBuf)], system: &str, max: i32) -> Option<Image> {
+    pocket_ui::launch_start::cover(places, system, max)
+}
+
+/// Retain the start view only through the initial blank software frames.
 /// Never mask a later fade, the pause menu, a resumed game or a shared GPU texture.
 #[derive(Default)]
 pub(super) struct Opening {
     since: Option<std::time::Instant>,
     size: Option<(u32, u32)>,
     finished: bool,
+    /// The game's box art (`launch_cover`), decoded once for every size the view is painted at.
+    cover: Option<Image>,
 }
 
 impl Opening {
+    pub(super) fn with_cover(cover: Option<Image>) -> Self {
+        Self { cover, ..Self::default() }
+    }
+
     pub(super) fn waiting(&mut self, now: std::time::Instant, frame: Option<&Frame>, bypass: bool) -> bool {
         if self.finished { return false; }
         let elapsed = now.saturating_duration_since(*self.since.get_or_insert(now));
         if bypass || elapsed.as_secs() >= 20 || frame.is_some_and(has_picture) {
             self.finished = true;
             #[cfg(target_os = "android")]
-            log::info!("player launch case released after {elapsed:?}, bypass={bypass}");
+            log::info!("player start view released after {elapsed:?}, bypass={bypass}");
         }
         !self.finished
     }
 
-    /// The same title case as on the shelf. Render once per surface size at panel
-    /// resolution. This buffer belongs to the overlay, never to a save or a preview.
-    pub(super) fn paint(&mut self, pixels: &mut Vec<u32>, text: &mut pocket_ui::text::Text,
-        size: (u32, u32), system: &str, title: &str) -> bool {
-        use pocket_ui::{gfx::Canvas, media, scaled_layout};
+    /// The game's cover, large and centred, with its title and "Starting" under it; without a cover the title alone
+    /// (`launch_start`, the same view the Handheld view fades into while this window opens). Render once per surface
+    /// size at panel resolution. This buffer belongs to the overlay, never to a save or a preview.
+    pub(super) fn paint(&mut self, pixels: &mut Vec<u32>, text: &mut pocket_ui::text::Text, size: (u32, u32), title: &str) -> bool {
         if self.size == Some(size) { return false; }
         self.size = Some(size);
-        let (w, h) = size;
-        pixels.clear();
-        pixels.resize(w as usize * h as usize, 0);
-        let n = scaled_layout::native_divisor_for(scaled_layout::Paint::Native, size).unwrap_or(1);
-        let logical = (w * n, h * n);
-        scaled_layout::set_step(logical, size);
-        let mut c = Canvas::screen(pixels, size, n);
-        media::launch_case(&mut c, text, system, title, 256);
+        *pixels = pocket_ui::launch_start::render(text, size, self.cover.as_ref(), title);
         true
     }
 }

@@ -210,9 +210,9 @@ fn feel_source() -> Box<dyn curator::FeelSource + Send> {
 pub(crate) const SETTINGS_ROWS: [(&str, &str); 7] = [
     ("Lens & smart shelves", "The Curator row on Home: combine filters, and keep a filter as a smart shelf that updates itself."),
     ("Just Play on Home", "A row on Home: A starts a game that suits you now, X shows it first, with a line why, and Right on that card brings another."),
-    ("Echoes on the game card", "More like this: games you own that play alike, each with a short reason."),
-    ("Merge versions in mixed lists", "A game you own on several systems shows once in Favourites, smart shelves and Echoes, and starts the version you prefer."),
-    ("Games not on this device in Echoes", "Echoes also names a few games you don't have, from the offline game list. Names only."),
+    ("Similar games on the game card", "More like this: games you own that play alike, each with a short reason."),
+    ("Merge versions in mixed lists", "A game you own on several systems shows once in Favourites, smart shelves and Similar games, and starts the version you prefer."),
+    ("Games not on this device in Similar games", "Similar games also lists a few games you don't have, from the offline game list. Names only."),
     // Its line over the game is Settings > Playing > Over the game since 2026-10-25 (`over_game`).
     ("Pixel Path in the pause menu", "How a game's picture and sound reach you, stage by stage, graded in colour, in the pause menu of every game. The line beside the picture is under Settings › System › Advanced › Over the game."),
     ("Play history", "Curator › History: what you played this week, month and year, and a Year in review. Kept on this Pocket only. Off: nothing new is recorded, and what was recorded stays."),
@@ -1341,7 +1341,7 @@ impl App {
                     let e = ix.echoes(g, INLINE);
                     if !e.is_empty() {
                         let names: Vec<String> = e.iter().map(|x| ix.game(x.game).name.clone()).collect();
-                        rows.push(CuratorRow { kind: RowKind::Echoes, title: "Echoes".into(), line: names.join(" · ") });
+                        rows.push(CuratorRow { kind: RowKind::Echoes, title: "Similar games".into(), line: names.join(" · ") });
                     }
                 }
                 _ => {}
@@ -1760,7 +1760,7 @@ impl App {
 
     fn paint_echoes(&mut self, c: &mut Canvas, p: &EchoesPage) {
         c.clear(pal().void);
-        self.page_top(c, "Echoes");
+        self.page_top(c, "Similar games");
         let title = self.text.fit(Face::Title, 67, &format!("More like {}", p.seed_name), c.w - 2 * MARGIN);
         let sub = match (p.echoes.len(), &p.why) {
             (0, _) => "Nothing in your library is alike enough yet.".to_string(),
@@ -2112,7 +2112,7 @@ impl App {
                 if app.curator.page.is_some() {
                     app.curator_input(b);
                 } else {
-                    app.press(b);
+                    app.press_tap(b);
                 }
             }
         };
@@ -2290,7 +2290,7 @@ impl App {
             // A console page, also one opened from a card's More › Console (`app_console`).
             self.console_input(b);
         } else {
-            self.press(b);
+            self.press_tap(b);
         }
     }
 

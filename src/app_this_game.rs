@@ -70,6 +70,7 @@ impl App {
             return;
         }
         let Some(page) = self.this_game.as_mut() else { return };
+        self.tip_check_until = None;
         match page.press(b, CONFIRM, CANCEL) {
             Action::Nothing => {}
             Action::Close => self.this_game = None,
@@ -114,7 +115,9 @@ impl App {
         let right = c.w - pad;
         let title = self.text.fit(Face::Title, 50, &page.subject.name, c.w - 2 * pad - 2 * NU_BTN_PAD - 330);
         self.text.draw(c, Face::Title, 50, pad + NU_BTN_PAD, pocket_ui::kit::header_title(c.h), pal().chalk, &title);
+        let checked = self.tip_check_until.is_some_and(|end| Instant::now() < end) && matches!(page.mode, Mode::List);
         let sub = match page.mode {
+            Mode::List if checked => "All set!".to_string(),
             Mode::List => format!("Game options · {}", page.subject.system_name),
             Mode::Picture(_) => format!("Picture · {}", page.subject.system_name),
             Mode::Controls(_) => format!("Controls · {}", page.subject.system_name),
@@ -125,7 +128,14 @@ impl App {
         // Japanese, Korean and Chinese).
         let title_base = pocket_ui::kit::header_title(c.h);
         let clear = self.text.lower_under((Face::Title, 50, &title), (Face::Body, 28, &sub), (pad + 104 - title_base).max(0));
-        self.text.draw(c, Face::Body, 28, pad + NU_BTN_PAD, pad + 104 + clear, pal().dust, &sub);
+        let base = pad + 104 + clear;
+        if checked {
+            let size = pocket_ui::type_scale::row(42, 28);
+            pocket_ui::setup::tick(c, pad + NU_BTN_PAD, base - size / 2 - pocket_ui::type_scale::mid(28), size, pal().amber);
+            self.text.draw(c, Face::Body, 28, pad + NU_BTN_PAD + size, base, pal().amber, &sub);
+        } else {
+            self.text.draw(c, Face::Body, 28, pad + NU_BTN_PAD, base, pal().dust, &sub);
+        }
         let top = pocket_ui::kit::header_bottom(c.h) + 46;
 
         // (name, value or ">" for a page, explanation) of every line, and the selected one.

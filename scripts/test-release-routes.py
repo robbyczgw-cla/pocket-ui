@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -324,11 +325,9 @@ with tempfile.TemporaryDirectory(prefix="test-release-routes-") as tmp:
 # the expected table
 with open(os.path.join(HERE, "release-routes.json")) as f:
     table = json.load(f)
-keys = set()
-for src in ("device_model.rs", "darkos.rs"):
-    with open(os.path.join(HERE, "..", "src", src)) as f:
-        keys |= set(re.findall(r'board\("([^"]+)"', f.read()))
-keys |= {"miniv2", "mini", "rp5", "rp-classic", "flip2", "rp6", "nova", "odin2", "odin2mini", "odin2portal", "rgdsplus", "rgrotate", "brick", "smartpro", "brickpro"}
+# Every device pocket-ui has a profile for, from its one source (scripts/devices-gen.py writes the tables from it).
+with open(os.path.join(HERE, "..", "assets", "data", "devices.toml"), "rb") as f:
+    keys = {d["key"] for d in tomllib.load(f)["device"]}
 kinds = {"rocknix-install", "rocknix-card", "rocknix-ota", "rocknix-update", "brick-card", "brick-update", "darkos-zip", "darkos-update"}
 problems = []
 for name, fam in table["families"].items():

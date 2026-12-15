@@ -43,9 +43,39 @@ pub fn bios_dirs() -> Vec<PathBuf> {
     games_bios_dirs().unwrap_or_else(|| vec![bios_dir()])
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_GAMES_ROOTS: std::cell::RefCell<Option<Vec<PathBuf>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` on the current thread with configured games roots, as Android registers via [`set_games_roots`], without
+/// mutating the process-wide `OnceLock` shared by other tests.
+#[cfg(test)]
+pub(crate) fn with_test_games_roots<T>(roots: Vec<PathBuf>, f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_GAMES_ROOTS.with(|c| *c.borrow_mut() = None);
+        }
+    }
+    TEST_GAMES_ROOTS.with(|c| *c.borrow_mut() = Some(roots));
+    let _reset = Reset;
+    f()
+}
+
+/// The configured games folders looked at now (`set_games_roots`), or None where `bios_dir` alone names the games
+/// folder (Linux handhelds, or when `POCKETUI_BIOS` overrides it).
+pub fn games_roots_now() -> Option<Vec<PathBuf>> {
+    #[cfg(test)]
+    if let Some(roots) = TEST_GAMES_ROOTS.with(|c| c.borrow().clone()) {
+        return (!bios_moved()).then_some(roots);
+    }
+    GAMES_ROOTS.get().filter(|_| !bios_moved()).map(|roots| roots())
+}
+
 /// [`games_bios_dirs`] looked at now, not from the 2 s memory: Game check, which a player starts right after copying files.
 pub fn games_bios_dirs_now() -> Option<Vec<PathBuf>> {
-    GAMES_ROOTS.get().filter(|_| !bios_moved()).map(|roots| bios_dirs_in(&roots()))
+    games_roots_now().map(|roots| bios_dirs_in(&roots))
 }
 
 /// [`bios_dirs`] when the games folders say where the BIOS is ([`set_games_roots`]); None where `bios_dir` alone does.

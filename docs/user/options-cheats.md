@@ -12,7 +12,8 @@ shows **Needs Wi-Fi**. Connect and press A again, or copy the cheats file onto y
 [Box art & downloads](extras.md#cheats). Pressing B cancels cleanly, and trying again resumes where it left off. Once
 installed, cheats work completely offline and survive app updates. Cards that already have the database use it right
 away. If the database has no codes for a title, the page says "No cheats found for this game". On ROCKNIX, the cheat
-database is already built in.
+database is already built in. On Android, get it once in Settings → Games → [Box art & downloads](extras.md#cheats); Options
+→ Cheats then lists its codes for Game Boy, Game Boy Color, Game Boy Advance, NES and SNES games.
 
 Press A to flip any cheat On or Off, use L1/R1 to jump five lines at a time, or pick **All off** at the bottom to clear
 everything. Active cheats apply immediately and are saved per game (matched by filename without region tags in brackets).

@@ -29,6 +29,13 @@ untouched ([Button layout](#button-layout)).
 | START (tap) | Open [Settings](controls-settings.md#in-settings) from Home, any console or Favourites (L1/R1 switch categories; B returns where you left off). Holding START with SELECT or Volume triggers a combo instead. |
 | SELECT + START, held for 1 second | Opens recovery dialog: **Cancel**, **Restart pocket-ui**, **Report a problem** or **Open EmulationStation** (ROCKNIX's menu, with warning; see [Safe mode](safe-mode.md#opening-rocknixs-own-menu)). Escape on a keyboard does the same. In pocket-ui for Android it asks **Restart pocket-ui?** with **Cancel**, **Restart pocket-ui** and **Report a problem**. |
 
+On your first game, the button bar offers three quick tips. Press **X** to see the game card. If you open the 3D box, use
+Left or Right to turn it over. Press **Y** on the card to set a status or give the game stars. Close the picker, then
+press **START** for game options. **Runs on** shows which emulator plays the game.
+
+You can start playing at any time. Starting a game or pressing **B** while **Skip tips** is visible turns the tips off
+for good. B still takes you back. Kids Mode skips the tips.
+
 In the **Cabinet** layout, Left/Right move along a shelf and Up/Down switch shelves (landing on the nearest case).
 Both L1/R1 and L2/R2 jump by starting letter. SELECT opens [search](playing.md#finding-a-game) here too, and so does Up from the top shelf; the shelf count there says so, with **Search** after its arrow up (for example **Search 1 / 6**).
 B stays quiet since every shelf is already on screen (except returning from a Curator or Lens list). To choose a console's
@@ -69,8 +76,8 @@ Inside search results:
 | SELECT | Cycle sort order: Name, Last played first, Most played first, Best rated first, Oldest first, Shortest first ([Lens](curator.md#lens)). |
 | B | Go back (Lens remembers your picks and order until pocket-ui restarts). |
 
-On a game card, Down highlights Curator rows (Echoes, Versions, Stickers) and A opens them (touch: tap to select, tap
-again to open). Inside Echoes, A plays and X opens a card; inside Versions, A plays and Y sets your preferred copy.
+On a game card, Down highlights Curator rows (Similar games, Versions, Stickers) and A opens them (touch: tap to select, tap
+again to open). Inside Similar games, A plays and X opens a card; inside Versions, A plays and Y sets your preferred copy.
 See [Your library](library.md#opening-a-card) for other card actions (Y sets status and
 [My rating](library.md#my-rating)). On a card opened with X from [Just Play](curator.md#just-play), D-pad Right rolls
 another pick.

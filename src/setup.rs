@@ -181,10 +181,18 @@ fn default_net(_hw: &SharedHw) -> Arc<NetState> {
 }
 
 fn extras_cheats() -> bool {
+    // Android's app downloads the same database into its own folder (`cheat_data::Source::for_android`).
+    if crate::device::android_profile() { return true; }
     #[cfg(feature = "brick")]
     { ports::trimui_standalone() }
     #[cfg(not(feature = "brick"))]
     { false }
+}
+
+/// The Cheats row's place among the rows without the ScreenScraper row (`extras_logical`): after Box art, Pictures and,
+/// where it is, PortMaster.
+fn extras_cheats_row() -> usize {
+    2 + usize::from(ports::offered())
 }
 
 /// Box art, Pictures, ScreenScraper and the three rows under it (where it is, `screenscraper_row`), supported optional
@@ -1795,7 +1803,7 @@ fn cartridge(c: &mut Canvas, cx: i32, top: i32, color: u32, bg: u32) {
 }
 
 /// A check mark inside the box at (x, y), `s` wide.
-pub(crate) fn tick(c: &mut Canvas, x: i32, y: i32, s: i32, color: u32) {
+pub fn tick(c: &mut Canvas, x: i32, y: i32, s: i32, color: u32) {
     let t = (s / 9).max(3);
     // Short stroke down to the right, then the long one up to the right.
     let (ax, ay) = (x + s * 2 / 9, y + s / 2);
@@ -2401,8 +2409,13 @@ impl Setup {
                 self.step = Step::Extras { sel: 0 };
                 if ports::trimui_standalone() { self.check_portmaster(); }
                 self.ip = wifi::ip();
+                if extras_cheats() && crate::device::android_profile() {
+                    let mut page = crate::cheat_data::Page::new(crate::cheat_data::Source::for_android(&self.data_dir));
+                    page.inspect();
+                    self.cheat_data = Some(page);
+                }
                 #[cfg(feature = "brick")]
-                if extras_cheats() {
+                if extras_cheats() && !crate::device::android_profile() {
                     if let Some(card) = crate::update::brick_card() {
                         let mut page = crate::cheat_data::Page::new(crate::cheat_data::Source::for_card(&card));
                         page.inspect();
@@ -5389,11 +5402,11 @@ impl Setup {
                     self.covers_cancel.cancel();
                     self.open_starter = true;
                 }
-                Button::East if extras_cheats() && l == 3 => {
+                Button::East if extras_cheats() && l == extras_cheats_row() => {
                     let online = self.extras_demo_online.unwrap_or_else(|| self.ip.is_some() || wifi::ip().is_some());
                     if let Some(page) = &mut self.cheat_data { page.activate(online); }
                 }
-                Button::North if extras_cheats() && l == 3 => {
+                Button::North if extras_cheats() && l == extras_cheats_row() => {
                     if let Some(page) = &mut self.cheat_data { page.confirm_remove(); }
                 }
                 Button::East if l == 2 && (ports::trimui_standalone() || self.portmaster.is_some()) => self.enter_ports(),
@@ -6563,7 +6576,7 @@ impl Setup {
         }
         rows.push(crate::emu_menu::Row { name: "Starter pack".into(), value: if online { "Browse" } else { crate::cheat_data::offline_value() }.into(),
             desc: "Free games to jump right in. Grab one or take them all.".into() });
-        let cheat = extras_cheats() && sel == 3;
+        let cheat = extras_cheats() && sel == extras_cheats_row();
         let runtime = ports::trimui_standalone() && sel == 2;
         let action = if cheat { self.cheat_data.as_ref().filter(|p| p.can_activate(online)).map(|p| p.action(online)) }
             else if runtime && (self.portmaster_removing || matches!(self.portmaster, Some(PortMasterState::Downloading(_) | PortMasterState::Checking))) { None }
@@ -6713,7 +6726,7 @@ impl Setup {
     pub fn with_cheats_demo(mut self, state: &str) -> Self {
         self.cheat_data = Some(crate::cheat_data::Page::snapshot(state));
         self.extras_demo_online = Some(!state.ends_with("offline"));
-        self.step = Step::Extras { sel: extras_at(3) };
+        self.step = Step::Extras { sel: extras_at(extras_cheats_row()) };
         self
     }
 
@@ -9954,6 +9967,46 @@ mod tests {
         assert!(s.net_menu.is_none() && s.at() == "wifi", "B closes the menu, the page stays");
     }
 
+
+    /// Android's Box art & downloads has the Cheats row (no PortMaster there, so right under Pictures): it reads the APK's
+    /// description into the app's data folder, offers the download online, and offline A starts nothing (no card to look
+    /// on). A child process with Android's profile: the profile is read once.
+    #[test]
+    fn android_box_art_and_downloads_offers_the_cheat_database() {
+        if !crate::device::android_profile() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "setup::tests::android_box_art_and_downloads_offers_the_cheat_database", "--nocapture"])
+                .env(crate::device::ANDROID_PROFILE_ENV, "1")
+                .output()
+                .unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
+        let data = fresh("android-cheats");
+        let mut s = shelf_setup("android-cheats").only(Only::Extras);
+        assert!(extras_cheats() && !ports::offered());
+        assert_eq!(extras_cheats_row(), 2, "Box art, Pictures, Cheats");
+        assert_eq!(extras_rows(), 4 + screenscraper_rows(), "and Starter pack last");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while s.cheat_data.as_ref().is_some_and(|p| p.busy()) && std::time::Instant::now() < until {
+            if let Some(p) = &mut s.cheat_data { p.poll(); }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let page = s.cheat_data.as_ref().expect("Android's page has the cheat database");
+        assert!(!page.busy());
+        assert_eq!(std::fs::read_to_string(data.join("cheats/download.json")).unwrap(), crate::cheat_data::ANDROID_DESCRIPTOR);
+        assert!(page.row(true).value.starts_with("Get · "), "{}", page.row(true).value);
+        assert_eq!(page.status().0, "available");
+        // Offline: A on the row starts nothing; Down goes on to Starter pack.
+        s.extras_demo_online = Some(false);
+        s.step = Step::Extras { sel: extras_at(extras_cheats_row()) };
+        press(&mut s, &[Button::East]);
+        assert!(!s.cheat_data.as_ref().unwrap().busy(), "no download and no card look offline");
+        assert!(!crate::cheat_data::android_pack(&data).exists());
+        press(&mut s, &[Button::Down]);
+        assert!(matches!(s.step, Step::Extras { sel } if sel == extras_rows() - 1), "Starter pack after Cheats");
+    }
 
     #[test]
     fn pictures_is_one_row_of_three_choices_that_works_without_wifi() {

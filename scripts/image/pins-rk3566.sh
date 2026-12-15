@@ -39,9 +39,9 @@ RK3566_GENERIC_GZ_SHA256=b573c9656d85bca5fa1aba038aac6cfabd92345d28a55cd74725cc9
 RK3566_GENERIC_IMG_SHA256=f1ef6f67d3e07f7983c52f984e18cd6d3ac49ba98b66c748db4cf3c0b21df1df
 RK3566_GENERIC_LOADER_MD5=fce6810f6daf6165383e84bbb73bfe44
 RK3566_GENERIC_EXTLINUX_MD5=8fd8e83bb4c9d9e15caa61be6d2f033c
-# The trees the Generic card's U-Boot starts on the handhelds pocket-ui has a profile for (src/device_model.rs RK3566_BOARDS
-# without the MiniLoong and the X55, whose cards are not this one; the RG353M boots the RG353P's): tree, md5 and `model`
-# (spaces as _), checked on the finished card.
+# The trees the Generic card's U-Boot starts on the handhelds pocket-ui has a profile for (the rk3566 rows of
+# assets/data/devices.toml without the MiniLoong and the X55, whose cards are not this one; the RG353M boots the RG353P's):
+# tree, md5 and `model` (spaces as _), checked on the finished card.
 RK3566_GENERIC_TREES="
 rk3566-anbernic-rg-arc-d 7618bc3c53618368a82223f0b9d746a3 Anbernic_RG_ARC-D
 rk3566-anbernic-rg-arc-s 10b2ae37211aad449b813c4fc979d8bf Anbernic_RG_ARC-S

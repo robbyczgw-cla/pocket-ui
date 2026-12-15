@@ -2593,6 +2593,18 @@ impl Menu {
         self.table.advanced
     }
 
+    /// Whether a held Left/Right may step `row` again and again: a setting with three choices or more that `step`
+    /// changes. Game rumble is a switch, "More…" and "Advanced…" open pages.
+    pub fn repeats_sideways(&self, row: usize) -> bool {
+        if self.in_more {
+            return self.more.as_ref().is_some_and(|m| m.repeats_sideways(row));
+        }
+        if self.rumble_row() == Some(row) || matches!(self.target, Target::None(_)) {
+            return false;
+        }
+        self.table.settings.get(row).is_some_and(|s| self.limit[row].min(s.choices.len()) >= 3)
+    }
+
     /// Left/Right on a row. False when nothing changes (no place to keep it, "More…" or "Advanced…").
     pub fn step(&mut self, row: usize, delta: i32) -> bool {
         if self.in_more {
@@ -2909,6 +2921,52 @@ pub fn open_advanced(adv: Advanced, pgid: Option<i32>) {
 mod tests {
     use super::*;
     use crate::testutil::TestDir;
+
+    /// A held Left/Right on a PS2, GameCube, Wii or 3DS game's options repeats only a row whose step walks three values
+    /// or more: never Game rumble (a switch), More… or Advanced… (they open), nor a two-choice row. On both pages.
+    #[test]
+    fn held_sideways_repeats_only_rows_with_three_values_or_more() {
+        let mut checked = 0;
+        for (emu, system) in [(Emu::Armsx2, "ps2"), (Emu::Dolphin, "gamecube"), (Emu::Dolphin, "wii"), (Emu::Azahar, "3ds")] {
+            for more in [false, true] {
+                let fresh = || {
+                    let mut m = Menu::demo(emu, system);
+                    if more {
+                        m.open_more();
+                    }
+                    m
+                };
+                if more && !fresh().in_more {
+                    continue;
+                }
+                for row in 0..fresh().len() {
+                    let probe = fresh();
+                    let opens = probe.is_more(row) || probe.is_advanced(row) || probe.rumble_row() == Some(row);
+                    let mut m = fresh();
+                    let state = |m: &Menu| (m.values.clone(), m.more.as_ref().map(|x| x.values.clone()), m.game_rumble);
+                    let mut seen = vec![state(&m)];
+                    for _ in 0..3 {
+                        m.step(row, 1);
+                        let now = state(&m);
+                        if !seen.contains(&now) {
+                            seen.push(now);
+                        }
+                    }
+                    if probe.repeats_sideways(row) {
+                        assert!(!opens, "{system} more={more} row {row}: opens a page or is Game rumble");
+                        assert!(seen.len() >= 3, "{system} more={more} row {row}: repeats with {} values", seen.len());
+                        checked += 1;
+                    } else {
+                        assert!(opens || seen.len() < 3, "{system} more={more} row {row}: {} values must repeat", seen.len());
+                    }
+                    if probe.rumble_row() == Some(row) {
+                        assert!(!probe.repeats_sideways(row), "{system}: Game rumble never repeats");
+                    }
+                }
+            }
+        }
+        assert!(checked > 0, "some rows repeat");
+    }
 
     #[test]
     fn ps2_advanced_presses_what_reaches_armsx2_as_face_north() {

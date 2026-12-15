@@ -47,11 +47,15 @@ effect the next time ROCKNIX runs automount, including on reboot.
 `/updates/<channel>/`, with GitHub as the signed fallback (the default since 0.3; `--github-primary` keeps a
 test channel on GitHub only, and so does a `--base-url` of its own unless `--direct-app` is given). pocket-ui
 up to 0.2.x knows no mirrors and downloads only `url`: an app that only GitHub's download host serves would
-reach none of the players whose network blocks it. It refuses an app over 80,000,000 bytes to leave margin
-below the Hobby upload limit, and a version that is not plain `X.Y.Z` (every pocket-ui compares versions by
-their numbers only: `0.3.0-rc1` would count as newer than `0.3.0`). Only `--channel brick` also accepts
+reach none of the players whose network blocks it. It refuses an app over 80,000,000 bytes to leave margin below the Hobby upload limit, and a version on the stable
+channel that is not plain `X.Y.Z` (older pocket-ui clients up to 0.11.0 compared versions by bare number groups only,
+where `0.3.0-rc1` would count as newer than `0.3.0`). From 0.11.1 on, `update::channel::newer` uses SemVer pre-release
+ordering (`0.12.0 > 0.12.0-rc.2 > 0.12.0-rc.1 > 0.12.0-beta.2 > 0.12.0-beta.1 > 0.11.1`) while keeping full
+compatibility with Android build counters (`0.11.0-android.2 > 0.11.0-android.1 > 0.11.0-rc.1`,
+`0.12.0-android.1 > 0.11.0-android.6`), Brick numbered and four-part hotfix builds (`0.3.0.1 > 0.3.0`), dArkOS builds
+(`0.6.0-darkos-1 > 0.6.0`), and OS date versions (`20261101 > 20261001`). Only `--channel brick` also accepts
 four numeric groups, such as `0.3.0.1`: this hotfix updates `0.3.0` and is superseded by `0.3.1`.
-The ROCKNIX stable and beta channels still require three groups. It publishes nothing.
+The ROCKNIX stable channel still requires three groups; beta and test channels (`beta`, `*-beta`, `beta-*`, `*-test`, `test-*`) also accept `X.Y.Z-beta.N`, `X.Y.Z-rc.N`, and four-part `X.Y.Z.W` test versions. It publishes nothing.
 `store-tool mirror KEY update.json app URL [URL] [URL]` signs alternate sources;
 `store-tool prefer KEY update.json app URL [URL] [URL]` signs preferred sources for new clients;
 `store-tool list` and `release-channel.sh --check` check every source, not only the primary.
@@ -188,6 +192,35 @@ No background activity launch, overlay or alarm permission is used.
 The website deployment remains a separate, approved action. Its existing `/updates/(.*)` no-cache
 rule applies to this channel as well; deploy the list/signature together. Nothing in either Android
 script uploads an APK, creates a GitHub release or deploys the website.
+
+## Opt-in Beta channel
+
+Settings → System → Updates has a single opt-in switch, **Update channel**, persisted as `"update_channel": "beta"` in
+`settings.json` (absent or unknown reads as `Stable`, and `Stable` is not written).
+
+- **Stable (default):** behaves identically to previous releases. It queries only the platform's signed stable feed on
+  `pocketui.xyz` and never contacts a beta feed.
+- **Beta (opt-in):** queries both the platform's signed stable feed and its signed beta feed, verifies both with the
+  exact same Ed25519 key (`store::PUBLIC_KEY`), SHA-256 checksum checks, and atomic boot rollback, and selects whichever
+  offer has the newer version (`update::channel::newer`). When a final stable release ships with a newer version than
+  the installed pre-release (for example `0.12.0` over `0.12.0-rc.2`, or `0.12.0-android.1` over `0.12.0-rc.1`), Beta
+  testers receive the final stable release automatically.
+- **Integrity first:** an invalid or missing signature on either feed fails closed with `"The update list isn't signed by us. Nothing was changed."`
+  When no beta feed is published yet (HTTP 404) or one host is unreachable while the other returns a valid signed list,
+  the valid list is used so Beta testers are never blocked from Stable updates.
+- **GitHub Releases hosting:** beta feeds live on GitHub Releases rather than Vercel, so publishing a beta feed never
+  consumes website deployment bandwidth:
+
+| Platform | Signed beta feed (`<platform>-update.json` + `.sig`) | Constant |
+|---|---|---|
+| ROCKNIX / Linux handhelds | `https://github.com/robbyczgw-cla/pocket-ui/releases/download/beta-feeds/stable-update.json` | `update::BETA_URL_STABLE` |
+| TrimUI Brick / Smart Pro | `https://github.com/robbyczgw-cla/pocket-ui/releases/download/beta-feeds/brick-update.json` | `update::BETA_URL_BRICK` |
+| dArkOS port | `https://github.com/robbyczgw-cla/pocket-ui/releases/download/beta-feeds/darkos-update.json` | `update::BETA_URL_DARKOS` |
+| Android APK | `https://github.com/robbyczgw-cla/pocket-ui/releases/download/beta-feeds/android-update.json` | `update::BETA_URL_ANDROID` |
+
+Custom `update_url` overrides (including `file://` fixtures, private development cards, and Android QA launch extras)
+never contact the public GitHub beta feeds. Offline card update zips (`update::card`) remain unchanged and fully
+compatible.
 
 ## Caching
 
@@ -447,12 +480,18 @@ installer read them from `asset-packages.json` (`card::note_named`, no second pa
 hash in their name, our `README.txt`), and the folder only when nothing else is left: a save the player put beside them
 stays, and nothing behind a symbolic link is removed (`card::remove_used`). A folder without `update.json` is no update file. A file that isn't newer is passed over in silence.
 
-Where the device looks (`card::places_for`): ROCKNIX `/flash`, `/storage/games-external` (the RG28XX's GAMES drive or a
-games card in the second slot) and `/storage/roms`; Brick the card's root and `pocket-ui/`; dArkOS the games part over
-`ports/pocket-ui` and the port folder. `POCKETUI_CARD_PLACES` (paths, `:`-separated) replaces them for tests and device
-checks; `POCKETUI_CARD_UPDATE=<version>` under `POCKETUI_MOCK` stands for a good file in journeys. A real file is checked
-against the real key with `POCKETUI_CARD_UPDATE_FILE=<zip> POCKETUI_CARD_UPDATE_FROM=<older version>
-POCKETUI_CARD_UPDATE_TARGET=<rocknix|trimui|darkos> cargo test --lib a_real_update_file -- --ignored`.
+Where the device looks (`card::places_for`), deduplicated in priority order: ROCKNIX `/storage/roms/pocket-ui/updates`,
+`/storage/roms/pocket-ui`, `/storage/games-external/pocket-ui/updates`, `/storage/games-external/pocket-ui`, Linux SSH
+`/storage/pocket-ui/updates` and `/storage/pocket-ui`, then legacy `/flash`, `/storage/games-external` (the RG28XX's GAMES
+drive or a games card in the second slot) and `/storage/roms`; Brick `<card_root>/Roms/pocket-ui/updates`,
+`<card_root>/Roms/pocket-ui`, `<card>/updates`, Linux SSH `/storage/pocket-ui/{updates,}`, then legacy card root and
+`pocket-ui/`; dArkOS `<port>/updates` first (visible inside the chroot on both single-card `/roms` and second-card
+`/roms2`), `<roms>/pocket-ui/updates` and `<roms>/pocket-ui` (visible on single-card `/roms`), `/storage/pocket-ui/{updates,}`
+(`<port>/storage/pocket-ui/{updates,}`), then legacy `<port>` and single-card `<roms>`. `POCKETUI_CARD_PLACES`
+(paths, `:`-separated) replaces them for tests and device checks; `POCKETUI_CARD_UPDATE=<version>` under `POCKETUI_MOCK`
+stands for a good file in journeys. A real file is checked against the real key with `POCKETUI_CARD_UPDATE_FILE=<zip>
+POCKETUI_CARD_UPDATE_FROM=<older version> POCKETUI_CARD_UPDATE_TARGET=<rocknix|trimui|darkos> cargo test --lib
+a_real_update_file -- --ignored`.
 
 Releasing: after step 4 (the list is signed), `scripts/make-card-update.py --channel site-updates/updates/stable --out
 site-updates/github` adds the ROCKNIX file to the release's assets; the Brick's and dArkOS' with their channel folder and

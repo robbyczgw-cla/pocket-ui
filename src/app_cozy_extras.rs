@@ -28,6 +28,8 @@ pub(crate) const PET_NAME: &str = "Companion";
 /// The Companion row's line while it is Off: the rest of the room stays.
 pub(crate) const PET_OFF_LINE: &str = "No pet on your shelves or the desk. Your other decorations stay.";
 pub(crate) const TV_PLAYED_NAME: &str = "Played games on TV";
+/// Shelf props' line while it is on and no picture was found (`shelf_props`): where to put them.
+pub(crate) const SHELF_PROPS_EMPTY: &str = "No props found yet. Put PNG pictures in pocket-ui/shelf-props inside your games folder, then switch this off and on.";
 pub(crate) const TV_PLAYED_LINE: &str = "For games you already played, show where you left off or the same Playing view as unplayed games.";
 
 fn rows() -> Vec<Extra> {
@@ -45,7 +47,15 @@ fn page_len() -> usize {
 }
 
 impl App {
+    fn request_pet_awake_prewarm(&self) {
+        let proxy = self.proxy.clone();
+        pocket_ui::room_props::Pet::request_awake_prewarm(move || {
+            let _ = proxy.send_event(super::UserEvent::PetAwake);
+        });
+    }
+
     pub(crate) fn open_cozy_extras(&mut self) -> Option<SettingsPage> {
+        self.request_pet_awake_prewarm();
         Some(SettingsPage::CozyExtras(0))
     }
 
@@ -95,6 +105,10 @@ impl App {
             } else {
                 "Shows once you sign in: Settings › Playing › RetroAchievements."
             };
+        }
+        // Shelf props on with no picture read: where they go, never an empty shelf without a word.
+        if e == Extra::ShelfProps && cozy_extras::on(e) && pocket_ui::shelf_props::loaded().is_empty() {
+            return SHELF_PROPS_EMPTY;
         }
         match e.needs().filter(|n| cozy_extras::on(e) && !self.cozy_need_met(*n)) {
             Some(n) => n.note(),
@@ -183,6 +197,19 @@ impl App {
         if e == Extra::DeskCharge && !cozy_extras::on(e) {
             self.desk_dock.exit(std::time::Instant::now());
         }
+        // Shelf props switched on: the folders are read again off the UI thread, so pictures copied since the start show.
+        if e == Extra::ShelfProps && cozy_extras::on(e) {
+            self.read_shelf_props();
+        }
+    }
+
+    /// Reads the `shelf-props` folders in the background (`shelf_props::load_for_data_dir`); a frame follows when the
+    /// set changed (`UserEvent::ShelfProps`).
+    pub(crate) fn read_shelf_props(&self) {
+        let proxy = self.proxy.clone();
+        pocket_ui::shelf_props::load_for_data_dir(self.data_dir.clone(), move || {
+            let _ = proxy.send_event(super::UserEvent::ShelfProps);
+        });
     }
 
     /// Where the page's switches stand: a change is what the menu sounds and haptics answer.
@@ -242,13 +269,16 @@ impl App {
             let base = pocket_ui::kit::row_label(c, &mut self.text, (pad, y, right - pad, row), font, &name, i == sel);
             let used = pocket_ui::kit::row_value(c, &mut self.text, font, right - NU_BTN_PAD, base, &shown, i == sel);
             if let Some(pet) = self.companion.animal().filter(|_| i == len - 1) {
-                let pet = pet.awake();
-                let start = pad + NU_BTN_PAD + self.text.width(Face::Body, font, &name) + 12;
-                let end = right - NU_BTN_PAD - used - 12;
-                let step = pocket_ui::scaled_layout::step() as i32;
-                let k = ((row - 6) / pet.h as i32).min((end - start) / pet.w as i32) / step * step;
-                if k > 0 {
-                    pocket_ui::year_shelf::paint_sprite(c, pet, end - pet.w as i32 * k, y + (row - pet.h as i32 * k) / 2, k, false, 0);
+                if let Some(sprite) = pet.awake_cached() {
+                    let start = pad + NU_BTN_PAD + self.text.width_plain(Face::Body, font, &name) + 12;
+                    let end = right - NU_BTN_PAD - used - 12;
+                    let step = pocket_ui::scaled_layout::step() as i32;
+                    let k = ((row - 6) / sprite.h as i32).min((end - start) / sprite.w as i32) / step * step;
+                    if k > 0 {
+                        pocket_ui::year_shelf::paint_sprite(c, sprite, end - sprite.w as i32 * k, y + (row - sprite.h as i32 * k) / 2, k, false, 0);
+                    }
+                } else {
+                    self.request_pet_awake_prewarm();
                 }
             }
         }
@@ -305,6 +335,7 @@ impl App {
             self.shelf_snapshot(&format!("gba:{look}"));
             self.settings_page = None;
         } else {
+            self.companion.prewarm_awake_one();
             self.settings_page = Some(page);
         }
         true

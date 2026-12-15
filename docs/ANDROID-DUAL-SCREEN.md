@@ -74,10 +74,14 @@ no longer hear the pad.
 
 - A on a game plays the start on the deck. On Android the game's Activity waits for it (the same hold as the shelf's own
   start, `App::second_screen_hold`), because the game takes both displays.
-- When the desk shows the console, the Cabinet keeps the TV for game previews and leaves the hardware below.
-  The Shelf keeps the game's cover. Both looks restore the console when the desk goes away.
+- When the desk shows the console, the Cabinet keeps the TV for a home console's game and leaves the hardware below.
+  A handheld game's handheld stands only on the desk, the game's picture in its own display: the board above stays
+  free, with no TV and no second handheld. The Shelf keeps the game's cover. Both looks restore the console (or the
+  handheld on the board) when the desk goes away.
 - The built-in player reserves the lower display before the insert ends. The launcher keeps its Presentation until
-  the player takes over. On a cold start, the case and the calm desk cover the core's first blank pictures.
+  the player takes over. On a cold start, the start view (the game's cover, its title and "Starting…" on black,
+  `launch_start`) and the calm desk cover the core's first blank pictures; the view fades into the same start view while
+  the player's window opens.
   A visible picture, opening the pause menu or a timeout ends the wait. Later fades belong to the game.
 - Right before an external emulator app's Activity starts, the deck is dismissed: a DS or 3DS emulator
   (melonDS, DraStic, Azahar) then has both displays to itself.
@@ -118,14 +122,34 @@ A game in pocket-ui's own player (`PlayerActivity`, the `:player` process) owns 
 | One-screen game (built-in lower panel) | black (OLED pixels off: no light, no wear, no Android launcher) | paused deck: the game in its console, a large Continue card (tap resumes) and the first four save slots with their saved pictures (tap: load a slot that holds a save, save into an empty one) | the calm deck (the game in its console, its name), no controls |
 | DS or GBA DS game (built-in lower panel) | lower screen (DS touch screen at 60 Hz with stylus, or GBA DS map/HUD screen at 60 Hz) | the lower screen dimmed, the deck's controls over it: Continue, the four slots and **Swap screens** (tap swaps the two screens' displays) | the lower screen dimmed, no controls |
 | DS or GBA DS game (panel above, add-on) | upper screen on the add-on; lower screen on handheld (stylus touch on DS only) | upper screen stays on the add-on | upper screen stays on the add-on |
+| One-screen game, While playing Console desk (built-in lower panel) | the playing desk dimmed (the table at rest, the console large, no card) (`Shows::PlayDeck`, a `0x38000000` scrim) with a bar of tiles where the pause's controls go: Manual, Map, Box, Guide, Achievements (each only when the game has it) and Screen off (black; a tap on black brings the desk back) | paused deck as above | the calm deck |
+| One-screen game, While playing Manual & notes (built-in lower panel) | the game's page (`Shows::PlayManual`): its manual, map, box back or note, else the desk; the tiles under it | paused deck as above; Continue goes back to the page that was open | the calm deck |
 | One-screen game, Lower screen Off (built-in lower panel) | black | black | black |
 | DS, 3DS or GBA DS game, Lower screen Off (built-in panel) | the game's second screen as with Lower screen on (Off hides the console deck only) | as with Lower screen on | as with Lower screen on |
 | One-screen game on the main display, built-in panel above (`Place::Above`, Play on Lower screen) | the panel above black, as a panel below is (`second_display::other_panel_mode`) | paused deck on the panel above | the calm deck |
 
+- **While playing** (Settings › Screen & sound › While playing, `lower_deck::LowerPlayMode`, Android with a built-in
+  panel and Lower screen on: `second_display::lower_play_available`): Off keeps the panel black while playing (`deck`);
+  Console desk is `play_deck`, Manual & notes `play_manual` (`lower_deck::Mode`). Lower screen Off overrides it
+  (`dark`), and a DS, 3DS or GBA DS split never gets it (`launch_targets` hands the split While playing Off). Under the
+  pause every mode shows the paused deck alike (`lower_deck::shows`); taps on the desk, its tiles, a page or black are
+  the lower screen's own (`LowerManualView`) and never reach `nativeLowerTap` (no pause, Continue or slot), which acts only under the pause
+  menu's main page anyway. The view hands over the game's reading with the start (`lower_reading::gather`, all from the
+  card, nothing fetched; `HandheldActivity.secondPlayerReading`, then the launch's extras `lowerManual` (a folder of
+  page pictures `001.jpg`… or a PDF), `lowerBoxBack`, `lowerNote`, `lowerTitle`, `lowerInfo`, `lowerControls`,
+  `lowerAchievements`, `lowerMap`, the theme's `lowerBg`/`lowerFg`/`lowerAccent` and the translated `lowerLabels`). A
+  map is `maps/<system>/<stem>.{png,jpg,jpeg,webp}`: the player's own picture, or ScreenScraper's `maps` medium fetched
+  on a thread of its own at the start when the index lists one (`screenscraper::manual::fetch_map`, never waited for:
+  it shows from the next start). While playing, the lower screen is `LowerManualView` (made by `PlayerSecond` once
+  the paused deck's file is read): the calm desk with a tile for each thing to read and Screen off, the manual (page
+  pictures or a PDF through `PdfRenderer`, turned and zoomed by touch), the map, the box back, the Guide and the
+  achievements, in the translated words. It hides under the pause and comes back on Continue with the same tab, page
+  and zoom; the window's end closes its PDF, worker thread and pictures. Its rules run on the JVM in
+  `scripts/android/test/lower-manual-pager.sh`.
 - **Which display:** `second_display::player_lower` gives our player the paused deck (or black when Lower screen is Off)
   for a built-in panel below the shelf (`Place::Below`), and `launch_targets` the same for a built-in panel above when the
   one-screen game stays on the main display below: one rule (`other_panel_mode`) for the panel without the game in every
-  layout. Where the game opens on the other panel, the shelf's own display stays dark while it plays. The view names the display, the mode (`dark` or `deck`) and the
+  layout. Where the game opens on the other panel, the shelf's own display stays dark while it plays. The view names the display, the mode (`dark`, `deck`, `play_deck` or `play_manual`) and the
   picture's file in the launch's extras (`lowerDisplay`, `lowerMode`, `lowerPicture`, set by `SecondDisplay.handOff`).
   For DS games, `PlayerSecond` also listens to `DisplayManager` and asks `ds_dual::second_display` (supporting both
   `Place::Below` and `Place::Above` add-ons, and returning cleanly to one screen on unplug).
@@ -137,9 +161,12 @@ A game in pocket-ui's own player (`PlayerActivity`, the `:player` process) owns 
   "Slot 1" to "Slot 4" under it), and for a DS game Swap screens beside the caption. Retro paints every card as its pixel
   window (`retro::frame`), Continue as its selection bar with its pixel icon. It goes calm, with the controls, and (DS)
   with Swap screens too, into `lower-pause.deck` in the app's files (`App::second_pause_picture`, `lower_deck::Picture`,
-  "PUILOW02": a header with the size and twelve rectangles (Continue, the controls' patch, Swap screens, its patch, the
-  four slots, their pictures' places), the calm picture, then only the pixels the controls change and those Swap
-  screens changes; little endian, 0xAARRGGBB). Java reads the pixels on a thread of its own; Rust reads only the header,
+  "PUILOW04": a header with the size and seventeen rectangles (Continue, the controls' patch, Swap screens, its patch, the
+  four slots, their pictures' places, their filled-slot label patches, the playing desk), the calm picture, then only the
+  pixels the controls change, those Swap screens changes and each filled label's, then the playing desk whole; little
+  endian, 0xAARRGGBB). The playing desk (`Scene::Desk`, `lower_deck::desk_size`: the display's width, 72 % of its
+  height) is what the companion shows over its tiles while the game runs: the warm table at rest with the console large
+  on it (`console_deck::layout_desk`), no info card and no play line. Java reads the pixels on a thread of its own; Rust reads only the header,
   through the one reader that takes exactly the format's header (`LowerDeck::open`, `Picture::read_header`; the
   snapshots read it the same way). A missing or broken file keeps the display black (or keeps the DS surface visible
   under pause).

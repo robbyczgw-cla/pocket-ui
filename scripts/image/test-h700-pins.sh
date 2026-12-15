@@ -143,8 +143,8 @@ is_generic RK3566 rk3566 && ! is_generic RK3566 rg-ds-plus && ! is_generic H700 
 # Every RK3566_BOARDS row with a tree of its own (one compatible), by its tree's model (RK3566_TREE_MODELS where that is not its
 # name), except the X55, whose card is its own (the Generic U-Boot does not detect it).
 trees=$(echo "$RK3566_GENERIC_TREES" | awk 'NF { print $3 }' | tr _ ' ' | sort | tr '\n' '|')
-tm=$(grep '^pub const RK3566_TREE_MODELS' src/device_model.rs | grep -o '("[^"]*", "[^"]*")' | sed 's/^("\([^"]*\)", "\([^"]*\)")$/\1|\2/')
-want=$(sed -n '/^pub const RK3566_BOARDS/,/^];/s/^    board("\([^"]*\)", "\([^"]*\)", &\["[a-z]*,[a-z0-9-]*"\].*/\1|\2/p' src/device_model.rs | grep -v '^x55|' \
+tm=$(grep '^pub const RK3566_TREE_MODELS' src/devices.rs | grep -o '("[^"]*", "[^"]*")' | sed 's/^("\([^"]*\)", "\([^"]*\)")$/\1|\2/')
+want=$(sed -n '/^pub const RK3566_BOARDS/,/^];/s/^    board("\([^"]*\)", "\([^"]*\)", &\["[a-z]*,[a-z0-9-]*"\].*/\1|\2/p' src/devices.rs | grep -v '^x55|' \
   | while IFS='|' read -r k n; do t=$(echo "$tm" | awk -F '|' -v k="$k" '$1 == k { print $2 }'); echo "${t:-$n}"; done | sort | tr '\n' '|')
 [ -n "$want" ] && [ "$trees" = "$want" ] && ok "RK3566_GENERIC_TREES names every RK3566_BOARDS model with a tree of its own" || bad "RK3566_GENERIC_TREES ($trees) vs RK3566_BOARDS ($want)"
 [ "$(grep -c '^#if \(GENERIC\|DEFAULTFDT\|OWNFDT\)$' deploy/image/README-rk3566.txt.in)" = "$(grep -c '^#endif$' deploy/image/README-rk3566.txt.in)" ] && ok "README-rk3566: every #if has its #endif" || bad "README-rk3566 #if/#endif"
@@ -237,7 +237,7 @@ for m in $bmodels; do
   line=$(echo "$RK3326_MODELS" | awk -v m="$m" '$1 == m')
   key=$(early_splash_key RK3326 "$m") && [ -f "deploy/image/early-splash/art/$key.rle" ] && [ "$key" = "$m" ] \
     && [ "$(echo "$line" | awk '{ print NF }')" = 5 ] && [ "$(image_hostname "$m")" = "pocket-$m" ] \
-    && grep -q "^ *board(\"$m\", \"$(echo "$line" | awk '{ print $4 }' | tr _ ' ')\"" src/device_model.rs \
+    && grep -q "^ *board(\"$m\", \"$(echo "$line" | awk '{ print $4 }' | tr _ ' ')\"" src/devices.rs \
     && ok "RK3326 $m: the kit finds its line, tree, early picture and profile row" || bad "RK3326 $m: something the kit needs is missing"
 done
 [ "$(image_hostname r36s)" = pocket-r36s ] && ok "the R36S card's name on the network: pocket-r36s" || bad "R36S hostname"

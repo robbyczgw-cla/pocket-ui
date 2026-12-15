@@ -23,6 +23,7 @@ fn command(program: &Path, root: &Path, count: &Path, output: &Path, state: &str
         .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", "1794139200")
         .env("POCKETUI_DATA", root.join("data")).env("POCKETUI_ES_SYSTEMS", root.join("es_systems.cfg"))
         .env("POCKETUI_LANG", "en").env("POCKETUI_FONT", "barlow")
+        .env("POCKETUI_SNAPSHOT_PNG", "1")
         .env("SNAPSHOT_FIXTURE_CALLS", count);
     for (key, suffix) in [("POCKETUI_TEXT_BOXES", "boxes"), ("POCKETUI_I18N_MISSES", "misses"),
         ("POCKETUI_VISIBLE_TEXT", "visible"), ("POCKETUI_NAV_PROBE", "nav"),
@@ -58,8 +59,12 @@ words = '|'.join([state, settings['label'], (roms/'game.gb').read_text(), cfg.fi
 for name in ['POCKETUI_TEXT_BOXES','POCKETUI_I18N_MISSES','POCKETUI_VISIBLE_TEXT','POCKETUI_NAV_PROBE','POCKETUI_TITLE_BLOCKS','POCKETUI_SPINE_LINES']:
     if name in os.environ: pathlib.Path(os.environ[name]).write_text(words)
 def chunk(kind, data): return struct.pack('>I',len(data))+kind+data+struct.pack('>I',zlib.crc32(kind+data))
-png = b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR', struct.pack('>IIBBBBB',1,1,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(b'\0'+hashlib.sha256(words.encode()).digest()[:3]))+chunk(b'IEND',b'')
-pathlib.Path(output).write_bytes(png)
+if os.environ.get('POCKETUI_SNAPSHOT_PNG', '').strip() == '0':
+    print(f'no png {output}')
+else:
+    png = b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR', struct.pack('>IIBBBBB',1,1,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(b'\0'+hashlib.sha256(words.encode()).digest()[:3]))+chunk(b'IEND',b'')
+    pathlib.Path(output).write_bytes(png)
+    print(f'wrote {output}')
 if state=='mutate': (roms/'game.gb').write_text('unexpected mutation')
 if state=='failed': sys.exit(1)
 "#).unwrap();
@@ -135,6 +140,31 @@ if state=='failed': sys.exit(1)
     let prior = calls(&count);
     assert!(command(&program, &one, &count, &b, "shelf:gb").snapshot_output().unwrap().status.success());
     assert_eq!(calls(&count), prior + 1, "another binary invalidates all previous pixels");
+    let prior = calls(&count);
+    let three = tmp.path().join("three");
+    fixture(&three);
+    let (no_png_a, no_png_b) = (tmp.path().join("no-png-a.png"), tmp.path().join("no-png-b.png"));
+    let mut skip_first = command(&program, &one, &count, &no_png_a, "shelf:no-png-check");
+    skip_first.env("POCKETUI_SNAPSHOT_PNG", "0").env("POCKETUI_TEXT_BOXES", tmp.path().join("skip-a.box"));
+    let out_a = skip_first.snapshot_output().unwrap();
+    assert!(out_a.status.success() && !no_png_a.exists());
+    assert!(String::from_utf8_lossy(&out_a.stdout).lines().any(|l| l == format!("no png {}", no_png_a.display())),
+        "miss must normalize no png line to caller path: {}", String::from_utf8_lossy(&out_a.stdout));
+    let mut skip_second = command(&program, &three, &count, &no_png_b, "shelf:no-png-check");
+    skip_second.env("POCKETUI_SNAPSHOT_PNG", "0").env("POCKETUI_TEXT_BOXES", tmp.path().join("skip-b.box"));
+    let out_b = skip_second.snapshot_output().unwrap();
+    assert!(out_b.status.success() && !no_png_b.exists());
+    assert!(String::from_utf8_lossy(&out_b.stdout).lines().any(|l| l == format!("no png {}", no_png_b.display())),
+        "hit must normalize no png line to caller path: {}", String::from_utf8_lossy(&out_b.stdout));
+    assert_eq!(calls(&count), prior + 1, "no-PNG renders share a cache hit across fixture roots and caller paths");
+    assert_eq!(fs::read(tmp.path().join("skip-a.box")).unwrap(), fs::read(tmp.path().join("skip-b.box")).unwrap());
+    let mut with_png = command(&program, &one, &count, &no_png_a, "shelf:no-png-check");
+    with_png.env("POCKETUI_SNAPSHOT_PNG", "1");
+    let out_png = with_png.snapshot_output().unwrap();
+    assert!(out_png.status.success() && no_png_a.exists());
+    assert!(String::from_utf8_lossy(&out_png.stdout).lines().any(|l| l == format!("wrote {}", no_png_a.display())),
+        "wrote line must normalize to caller path: {}", String::from_utf8_lossy(&out_png.stdout));
+    assert_eq!(calls(&count), prior + 2, "POCKETUI_SNAPSHOT_PNG=1 must not reuse a no-PNG cache entry");
     assert!(command(&program, &one, &count, &b, "mutate").snapshot_output().unwrap_err().to_string().contains("modified a shared fixture"));
     real_renderer_keeps_its_pixels_and_each_probe(tmp.path());
 }
@@ -164,7 +194,7 @@ fn real_renderer_keeps_its_pixels_and_each_probe(tmp: &Path) {
             cmd.args(["--snapshot", state]).arg(root.join("shot.png"))
                 .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", "1794139200")
                 .env("POCKETUI_DATA", root.join("data")).env("POCKETUI_ES_SYSTEMS", root.join("es_systems.cfg"))
-                .env("POCKETUI_SNAPSHOT_SIZE", "640x480").env("POCKETUI_LANG", "de")
+                .env("POCKETUI_SNAPSHOT_SIZE", "640x480").env("POCKETUI_SNAPSHOT_PNG", "1").env("POCKETUI_LANG", "de")
                 .env("POCKETUI_FONT", if n % 2 == 0 { "barlow" } else { "retro" });
             if _stub.is_some() { cmd.env("WAYLAND_DISPLAY", &socket); }
             let records = [("POCKETUI_TEXT_BOXES", "boxes"), ("POCKETUI_I18N_MISSES", "misses"),
@@ -196,6 +226,33 @@ fn real_renderer_keeps_its_pixels_and_each_probe(tmp: &Path) {
             }
             outputs.push(files);
         }
+    }
+    let mut no_png_outputs: Vec<Vec<Option<Vec<u8>>>> = Vec::new();
+    for mode in ["plain", "cached", "hit"] {
+        let root = tmp.join(format!("real-nopng-{mode}"));
+        assert!(Command::new("python3").arg("-I").arg(source.join("scripts/curator-fake-library.py"))
+            .arg(&root).arg("dark").env("POCKETUI_MOCK_NOW", "1794139200").status().unwrap().success());
+        let shot = root.join(format!("shot-{mode}.png"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocket-ui"));
+        cmd.args(["--snapshot", "settings"]).arg(&shot)
+            .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", "1794139200")
+            .env("POCKETUI_DATA", root.join("data")).env("POCKETUI_ES_SYSTEMS", root.join("es_systems.cfg"))
+            .env("POCKETUI_SNAPSHOT_SIZE", "640x480").env("POCKETUI_SNAPSHOT_PNG", "0").env("POCKETUI_LANG", "de")
+            .env("POCKETUI_FONT", "barlow");
+        if _stub.is_some() { cmd.env("WAYLAND_DISPLAY", &socket); }
+        let records = [("POCKETUI_TEXT_BOXES", "boxes"), ("POCKETUI_I18N_MISSES", "misses"), ("POCKETUI_VISIBLE_TEXT", "visible")];
+        for (key, file) in records { cmd.env(key, root.join(file)); }
+        let out = if mode == "plain" { cmd.output() } else { cmd.snapshot_output() }.unwrap();
+        assert!(out.status.success(), "settings no-png {mode}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(!shot.exists(), "settings no-png {mode}: PNG must not be written");
+        let want_marker = format!("no png {}", shot.display());
+        assert!(String::from_utf8_lossy(&out.stdout).lines().any(|l| l == want_marker),
+            "settings no-png {mode}: expected {want_marker:?} in stdout:\n{}", String::from_utf8_lossy(&out.stdout));
+        let files: Vec<_> = records.iter().map(|(_, file)| fs::read(root.join(file)).ok()).collect();
+        if let Some(first) = no_png_outputs.first() {
+            assert_eq!(&files, first, "real no-PNG probes must agree across plain/cached/hit ({mode})");
+        }
+        no_png_outputs.push(files);
     }
 }
 

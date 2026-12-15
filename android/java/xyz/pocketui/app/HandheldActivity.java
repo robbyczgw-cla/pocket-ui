@@ -25,7 +25,14 @@ public class HandheldActivity extends PocketBase {
     /** `PlayerActivity` launched on a secondary display (`Play on: Lower screen`) finished core teardown and acknowledged `launchId`. */
     private native void nativePlayerEnded(long launchId);
     /** Actual display/task launch outcome reported to Rust (`app_android.rs`), keeping fallback and error paths in sync. */
-    private native void nativeLaunchRoute(boolean secondary, long launchId, boolean failed, String error);
+    private native void nativeLaunchRoute(boolean secondary, long launchId, long handOff, boolean failed, String error);
+    /** Android put this view in front again (`onResume`, `onNewIntent`): the native loop looks whether a game still out
+     *  never took the view over (Home pressed while the player was opening), `app_android.rs` `android_view_in_front`.
+     *  `handOffs`: the starts handed to Android so far, so a call made before this start's hand-over never ends it. */
+    private native void nativeViewInFront(long handOffs);
+    /** Every start handed to Android (`startGame`), counted for the process (the native loop outlives a new Activity):
+     *  the route and the view in front carry it, so the loop tells a view in front after this start from one before it. */
+    private static final java.util.concurrent.atomic.AtomicLong HAND_OFFS = new java.util.concurrent.atomic.AtomicLong();
 
     private static final int PICK_COVER = 52;
     /** One-shot guard set when this Activity moved itself from a secondary display to the default display, preventing any loop if Android places it back. */
@@ -149,6 +156,14 @@ public class HandheldActivity extends PocketBase {
         // Never trust an exported Activity intent to terminate a running game session: secondary player teardown is
         // acknowledged exclusively over the app-internal unexported Messenger with per-launch id & token.
         noteContinue(intent);
+        // Home (or the Continue widget) while our player was still opening: Android ends the player above this view in its
+        // task, and the view may never have lost its window, so no native `resumed` follows.
+        viewInFront();
+    }
+    private void viewInFront() {
+        if (!ownsNative) return;
+        try { nativeViewInFront(HAND_OFFS.get()); }
+        catch (Throwable t) { android.util.Log.w("PocketHandheld", "in front", t); }
     }
     private static void noteContinue(Intent intent) {
         if (intent == null) return;
@@ -352,8 +367,8 @@ public class HandheldActivity extends PocketBase {
         }
     }
 
-    private void notifyLaunchRoute(boolean secondary, long launchId, boolean failed, String error) {
-        try { nativeLaunchRoute(secondary, launchId, failed, error == null ? "" : error); }
+    private void notifyLaunchRoute(boolean secondary, long launchId, long handOff, boolean failed, String error) {
+        try { nativeLaunchRoute(secondary, launchId, handOff, failed, error == null ? "" : error); }
         catch (Throwable t) { android.util.Log.w("PocketHandheld", "launch route", t); }
     }
 
@@ -480,6 +495,19 @@ public class HandheldActivity extends PocketBase {
         catch (NumberFormatException e) { return "bad display " + id; }
     }
 
+    /** What the next game hands its lower display for While playing (src/lower_reading.rs, `Reading::strings` then
+     *  `Reading::colours` then the translated `LABELS`, one per line): kept until the next game's. */
+    public String secondPlayerReading(String manual, String boxBack, String note, String title, String info, String controls,
+            String achievements, String map, String bg, String fg, String accent, String labels) {
+        SecondDisplay s = second;
+        if (s == null) return "";
+        try {
+            s.playerReading(new String[] {manual, boxBack, note, title, info, controls, achievements, map},
+                new int[] {Integer.parseInt(bg), Integer.parseInt(fg), Integer.parseInt(accent)}, labels);
+            return "";
+        } catch (NumberFormatException e) { return "bad colours"; }
+    }
+
     /** Our player's lower display for the next game: display `id` (-1: none), `mode` (lower_deck::Mode) and the paused
      *  deck's file (android/handheld/app_android_second.rs). */
     public String secondPlayer(String id, String mode, String picture) {
@@ -492,11 +520,12 @@ public class HandheldActivity extends PocketBase {
      *  any pre-check rejection or runtime `startActivity` error falls back cleanly to a complete normal top-display
      *  launch with `PlayerSecond` prepared and reports the actual display/task result (or double failure) to Rust. */
     @Override protected void startGame(Intent baseIntent) {
+        long handOff = HAND_OFFS.incrementAndGet();
         SecondDisplay.SecondaryLaunch sec = second == null ? null : second.prepareSecondaryLaunch(baseIntent);
         if (sec != null) {
             try {
                 startActivity(sec.intent, sec.options);
-                notifyLaunchRoute(sec.ours, sec.ticket != null ? sec.ticket.launchId : 0L, false, "");
+                notifyLaunchRoute(sec.ours, sec.ticket != null ? sec.ticket.launchId : 0L, handOff, false, "");
                 return;
             } catch (RuntimeException e) {
                 android.util.Log.w("PocketHandheld", "second display: launch on target display failed, preparing complete top-screen fallback", e);
@@ -507,11 +536,11 @@ public class HandheldActivity extends PocketBase {
         if (second != null) second.prepareTopLaunch(topIntent);
         try {
             startActivity(topIntent);
-            notifyLaunchRoute(false, 0L, false, "");
+            notifyLaunchRoute(false, 0L, handOff, false, "");
         } catch (RuntimeException e) {
             android.util.Log.w("PocketHandheld", "second display: top-screen launch failed", e);
             if (second != null) second.launchFailedCleanup();
-            notifyLaunchRoute(false, 0L, true, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            notifyLaunchRoute(false, 0L, handOff, true, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             throw e;
         }
     }
@@ -526,6 +555,7 @@ public class HandheldActivity extends PocketBase {
     @Override protected void onResume() {
         super.onResume();
         if (second != null) second.resumed(true);
+        viewInFront();
         // A game in another emulator app ended (Android extras: our pause menu is only over our games, PadWatch).
         Extras.gameEnded(this);
     }

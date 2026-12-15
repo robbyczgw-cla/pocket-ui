@@ -155,7 +155,7 @@ fn child(disk: &dyn Disk, dir: &Path, name: &str) -> Option<PathBuf> {
 fn never_a_system(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        "bios" | "saves" | "states" | "media" | "images" | "downloaded_media" | "screenshots" | "music" | "movies" | "pictures" | "android" | "dcim" | "documents" | "download" | "ports"
+        "bios" | "saves" | "states" | "media" | "images" | "downloaded_media" | "screenshots" | "music" | "movies" | "pictures" | "android" | "dcim" | "documents" | "download" | "ports" | "pocket-ui" | "reports" | "shelf-props"
     )
 }
 
@@ -756,6 +756,14 @@ mod tests {
         assert_eq!(offer_names(&both), ["RetroArch"], "{both:?}");
         // PSP and PlayStation play in pocket-ui itself: named as "also on this device", never offered over the own player.
         assert_eq!(other_apps(&p), ["RetroArch", "PPSSPP", "DuckStation"]);
+        // Same for N64 external apps: built-in Mupen64Plus-Next stays default, while Gopher64/Joey64/M64Plus FZ show up in other_apps.
+        let n64_phone = phone(
+            r#"{"n64": [{"p": "io.github.gopher64.gopher64", "l": "Gopher64"},
+                        {"p": "com.joeysretro.joey64", "l": "Joey64"},
+                        {"p": "org.mupen64plusae.v3.fzurita.pro", "l": "M64Plus FZ Pro"}]}"#,
+        );
+        assert!(app_offers(&n64_phone, &Map::new(), &["n64"]).is_empty());
+        assert_eq!(other_apps(&n64_phone), ["Gopher64", "Joey64", "M64Plus FZ Pro"]);
         // Taken: Plays with has them, and they are not offered again.
         let mut plays = Map::new();
         assert!(take_offers(&mut plays, &offers));

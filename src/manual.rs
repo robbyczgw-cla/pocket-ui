@@ -2016,8 +2016,8 @@ mod tests {
     }
 
     /// Painted natively (`n` = 2) against the old way (the design canvas and the 2:1 filter): the band shows the page as
-    /// before (Departure Mono bit for bit, the rest within the rounding of a rectangle's edge), and above and below the
-    /// band the screen stays exactly as it was.
+    /// before (Departure Mono within a step or two of rounding: its half step, `text::on_screen_grid`, is averaged per
+    /// screen pixel as Barlow's edges are), and above and below the band the screen stays exactly as it was.
     #[test]
     fn painted_natively_the_band_is_the_old_picture_and_nothing_spills_out() {
         use crate::font_style::{self, FontStyle, RetroLetters};
@@ -2037,7 +2037,8 @@ mod tests {
         paint(&laid, &mut text, &mut Canvas::screen(&mut new, (w, h), 2), 60, top, scroll, view_h);
         let (b0, b1) = ((top / 2) as usize * w as usize, ((top + view_h) / 2) as usize * w as usize);
         assert!(new[..b0].iter().chain(&new[b1..]).all(|p| *p == back), "nothing above or below the band");
-        assert_eq!(old[b0..b1], new[b0..b1], "the band as before");
+        let worst = old[b0..b1].iter().zip(&new[b0..b1]).map(|(a, b)| [0, 8, 16].iter().map(|s| ((a >> s) & 0xff).abs_diff((b >> s) & 0xff)).max().unwrap_or(0)).max().unwrap_or(0);
+        assert!(worst <= 2, "the band as before: {worst} steps apart");
         assert!(new[b0..b1].iter().filter(|p| **p != back).count() > 500, "the page is there");
         crate::scaled_layout::set_step((1240, 1080), (1240, 1080));
     }

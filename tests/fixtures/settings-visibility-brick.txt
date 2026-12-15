@@ -1,7 +1,7 @@
 [card/smartpro]
 Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Photos of big moments | RetroAchievements
 Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
@@ -12,7 +12,7 @@ System › Advanced | Screen colour | Console boot screen | Over the game | Zoom
 [card-gpu/smartpro]
 Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments | RetroAchievements
 Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
@@ -23,7 +23,7 @@ System › Advanced | Screen colour | Console boot screen | Over the game | Zoom
 [card/brick, card/brickpro]
 Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | Lights & buttons
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Photos of big moments | RetroAchievements
 Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
@@ -34,7 +34,7 @@ System › Advanced | Screen colour | Console boot screen | Over the game | Zoom
 [card-gpu/brick, card-gpu/brickpro]
 Connections | Wi-Fi | Bluetooth | Web companion | Remote access (SSH) | Tailscale | Syncthing
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | Lights & buttons
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments | RetroAchievements
 Games | Shelf space | RomM | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
@@ -45,7 +45,7 @@ System › Advanced | Screen colour | Console boot screen | Over the game | Zoom
 [darkos-no-motor/darkos-a10mini, darkos-no-motor/darkos-g350, darkos-no-motor/darkos-generic, darkos-no-motor/darkos-generic-720, darkos-no-motor/darkos-miniloong, darkos-no-motor/darkos-r36max, darkos-no-motor/darkos-r36s, darkos-no-motor/darkos-r36splus, darkos-no-motor/darkos-r36ultra, darkos-no-motor/darkos-rg351mp, darkos-no-motor/darkos-rg353m, darkos-no-motor/darkos-rg353v, darkos-no-motor/darkos-rgb30, darkos-no-motor/darkos-rk2023]
 Connections | Wi-Fi | Web companion | PC streaming
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Photos of big moments | RetroAchievements
 Games | Shelf space | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
@@ -56,7 +56,7 @@ System › Advanced | Screen colour | Console boot screen | Over the game | Zoom
 [darkos/darkos-a10mini, darkos/darkos-g350, darkos/darkos-generic, darkos/darkos-generic-720, darkos/darkos-miniloong, darkos/darkos-r36max, darkos/darkos-r36s, darkos/darkos-r36splus, darkos/darkos-r36ultra, darkos/darkos-rg351mp, darkos/darkos-rg353m, darkos/darkos-rg353v, darkos/darkos-rgb30, darkos/darkos-rk2023]
 Connections | Wi-Fi | Web companion | PC streaming
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Night light | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Photos of big moments | RetroAchievements
 Games | Shelf space | Add games | Box art & downloads | Game check | Import saves | Systems on the shelf | Curator | Screenshots
@@ -66,7 +66,7 @@ System › Advanced | Screen colour | Console boot screen | Over the game | Zoom
 
 [nextui/smartpro]
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Photos of big moments
 Games | Shelf space | RomM | Game check | Import saves | Systems on the shelf | Curator
@@ -76,7 +76,7 @@ System › Advanced | Screen colour | Console boot screen | Zoom in the pause me
 
 [nextui-gpu/smartpro]
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments
 Games | Shelf space | RomM | Game check | Import saves | Systems on the shelf | Curator
@@ -86,7 +86,7 @@ System › Advanced | Screen colour | Console boot screen | Zoom in the pause me
 
 [nextui/brick, nextui/brickpro]
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | Lights & buttons
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Photos of big moments
 Games | Shelf space | RomM | Game check | Import saves | Systems on the shelf | Curator
@@ -96,7 +96,7 @@ System › Advanced | Screen colour | Console boot screen | Zoom in the pause me
 
 [nextui-gpu/brick, nextui-gpu/brickpro]
 Look | Layout | Appearance | Style | Theme | Text size | Motion | Game start animation | Cozy extras | Seasons
-Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio
+Screen & sound | Brightness | Volume | Menu sounds | Case sounds | Mono audio | Clock
 Controls | Buttons | Controller setup | Test buttons | Haptics | Game rumble | Lights & buttons
 Playing | Emulators | On start | Continue where I quit | Remind me where I was | Screen frames | Photos of big moments
 Games | Shelf space | RomM | Game check | Import saves | Systems on the shelf | Curator

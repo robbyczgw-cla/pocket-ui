@@ -56,8 +56,6 @@ Several systems take this cover: more than one has a game with that name.	多个
 The time zone could not be kept on the card: {s}	无法将时区保存到 SD 卡：{s}
 The system didn't take the new time zone: {s}	系统未应用新时区：{s}
 PC Engine CD needs a BIOS file in Roms/bios: syscard3.pce	PC Engine CD 需要在 Roms/bios 中放入 BIOS 文件：syscard3.pce
-Switched off after {n} min asleep to save the battery.	休眠 {n} 分钟后已自动关机以节省电量。
-Switched off after {n} min with the screen off to save the battery.	息屏 {n} 分钟后已自动关机以节省电量。
 Hue	色相
 Saturation	饱和度
 Own colour	独立颜色

@@ -30,17 +30,58 @@ fn glow(c: &mut Canvas, x: i32, y: i32, r: i32, colour: u32, amount: i32) {
     }
 }
 
-fn fir(c: &mut Canvas, x: i32, base: i32, h: i32, shade: u32, rim: u32) {
-    c.rect(x, base - h, 1, h, shade);
-    for i in 1..h * 9 / 10 {
-        let tips = noise(x, i, 3);
-        let half = ((i / 5 + 1) as f32 * (0.72 + 0.28 * tips)) as i32;
-        let y = base - h + i;
-        c.rect(x - half, y, half * 2 + 1, 1, shade);
-        if tips > 0.15 {
-            c.rect(x - half, y, 1 + half / 4, 1, rim);
+/// A value in -1..1 that drifts smoothly along `x`, eased between fixed points `every` columns apart: ridges and
+/// banks without single-column jitter, which reads as torn teeth once the art is scaled up.
+fn smooth(x: i32, every: i32, seed: u32) -> f32 {
+    let f = x.rem_euclid(every) as f32 / every as f32;
+    let f = f * f * (3.0 - 2.0 * f);
+    let i = x.div_euclid(every);
+    noise(i, 0, seed) * (1.0 - f) + noise(i + 1, 0, seed) * f
+}
+
+/// A spruce of stacked tiers, each wider than the one above, so the outline steps out bough by bough from the tip
+/// to the ground and the ends of every tier dip a little. The side towards the light (`lit` 1 right, -1 left)
+/// catches `rim` along each tier's lower edge.
+fn spruce(c: &mut Canvas, x: i32, base: i32, h: i32, (body, rim): (u32, u32), lit: i32) {
+    let tiers = (h / 9).clamp(2, 7);
+    let top = base - h;
+    let widest = h as f32 * 0.27 + 1.0;
+    let step = h as f32 / tiers as f32;
+    for t in 0..tiers {
+        let y0 = top + (t as f32 * step - if t > 0 { step * 0.45 } else { 0.0 }) as i32;
+        let y1 = top + ((t + 1) as f32 * step) as i32;
+        let wide = widest * (t + 1) as f32 / tiers as f32;
+        let from = if t == 0 { 0.0 } else { 0.4 };
+        let rows = (y1 - y0).max(1);
+        for y in y0..=y1 {
+            let f = (y - y0) as f32 / rows as f32;
+            let half = (wide * (from + (1.0 - from) * f)).round() as i32;
+            c.rect(x - half, y, 2 * half + 1, 1, body);
+            if f > 0.35 && half > 1 {
+                let edge = 1 + half / 4;
+                c.rect(if lit > 0 { x + half + 1 - edge } else { x - half }, y, edge, 1, rim);
+            }
+        }
+        let half = wide.round() as i32;
+        if half > 2 {
+            c.rect(x - half, y1 + 1, 2, 1, body);
+            c.rect(x + half - 1, y1 + 1, 2, 1, body);
         }
     }
+}
+
+/// The far shore's spruce tips over the last ridge: small pointed crowns a few columns apart, how far each rises.
+fn crowns(x: i32) -> i32 {
+    let cell = 5;
+    let i = x.div_euclid(cell);
+    (i - 1..=i + 1)
+        .map(|j| {
+            let cx = j * cell + 2 + (noise(j, 3, 9) * 1.5) as i32;
+            2 + (noise(j, 4, 9).abs() * 6.0) as i32 - (x - cx).abs() * 2
+        })
+        .max()
+        .unwrap_or(0)
+        .max(0)
 }
 
 /// A gabled cabin on the headland, with light spilling from two windows.
@@ -81,16 +122,22 @@ fn cabin(c: &mut Canvas, x: i32, y: i32, day: bool) {
     }
 }
 
+/// The landscape's colours: sky, sunset, far ridge, near ridge, far spruce, near spruce, their lit edge, water.
+/// By day the spruce stay a soft sage over the bright lake, not a black cutout.
+fn tones(day: bool) -> [u32; 8] {
+    if day {
+        [0xffe4af, 0xffbd83, 0xc8958c, 0x8ea79a, 0x5f8f80, 0x416d55, 0x9db97f, 0x51a59d]
+    } else {
+        [0xe57580, 0xffb75e, 0x954772, 0x543764, 0x273653, 0x0f2133, 0x275461, 0x193453]
+    }
+}
+
 fn landscape(c: &mut Canvas, spec: &WallSpec, day: bool, desk: bool) {
     let (w, h) = (c.w, c.h);
     let shore = h * 72 / 100;
     let moon = (w * 76 / 100, if desk { 55 } else { 41 });
     let house = w * 86 / 100;
-    let (sky, sunset, far, near, trees, pine, rim, water) = if day {
-        (0xffe4af, 0xffbd83, 0xc8958c, 0x829e97, 0x548782, 0x28555a, 0x77ae85, 0x51a59d)
-    } else {
-        (0xe57580, 0xffb75e, 0x954772, 0x543764, 0x273653, 0x0f2133, 0x275461, 0x193453)
-    };
+    let [sky, sunset, far, near, trees, pine, rim, water] = tones(day);
     for y in 0..shore {
         let t = y * 400 / shore;
         let col = if t < 255 {
@@ -129,12 +176,14 @@ fn landscape(c: &mut Canvas, spec: &WallSpec, day: bool, desk: bool) {
             c.rect(x, y, 1, 1, 0xffefb7);
         }
     }
-    // Two ridges and a serrated line of distant spruce.
+    // Two ridges and a line of distant spruce crowns along the far shore.
     for (layer, col) in [far, near, trees].into_iter().enumerate() {
         for x in 0..w {
             let t = x as f32 * 0.059 + layer as f32 * 2.8;
             let ridge = (t.sin() + (t * 2.7).sin() * 0.36).abs();
-            let rise = [10, 5, 1][layer] + (ridge * [15.0, 10.0, 4.0][layer] + noise(x, 0, layer as u32).abs() * 3.0) as i32;
+            let swell = (smooth(x, 7, layer as u32) + 1.0) * 1.5;
+            let crown = if layer == 2 { crowns(x) } else { 0 };
+            let rise = [10, 5, 1][layer] + (ridge * [15.0, 10.0, 4.0][layer] + swell) as i32 + crown;
             c.rect(x, shore - rise, 1, rise, col);
         }
     }
@@ -149,11 +198,11 @@ fn landscape(c: &mut Canvas, spec: &WallSpec, day: bool, desk: bool) {
     }
     let base = shore + 8;
     for x in house - 26..w {
-        let depth = ((x - house + 26) / 3).min(15) + (noise(x, 0, 2) * 2.0) as i32;
+        let depth = ((x - house + 26) / 3).min(15) + (smooth(x, 6, 2) * 2.0) as i32;
         c.rect(x, base - depth / 2, 1, depth, pine);
     }
     for (dx, ht) in [(-17, 26), (-11, 33), (13, 31), (20, 48)] {
-        fir(c, house + dx, base, ht, pine, rim);
+        spruce(c, house + dx, base, ht, (pine, rim), if house + dx < moon.0 { 1 } else { -1 });
     }
     if !day {
         glow(c, house - 3, base - 10, 23, 0xff7629, 75);
@@ -163,11 +212,12 @@ fn landscape(c: &mut Canvas, spec: &WallSpec, day: bool, desk: bool) {
         let x = house + (noise(2, j, 5) * 6.0) as i32;
         c.blend_span(x - 4, x + 4, base + 6 + 2 * j, 0xffb449, 192 - j as u8 * 20);
     }
-    for i in 0..w / 4 {
-        let x = i * 4;
-        let side = x.min(w - x) as f32 / w as f32;
-        let ht = ((0.29 - side).max(0.0).powi(2) * 820.0 + 13.0 * noise(i, 7, 8).abs()) as i32;
-        fir(c, x, h + 2, ht + 3, pine, rim);
+    // A stand of spruce in each near corner frames the lake; the open water between them reaches the shelf.
+    for (x, ht) in [(-5, 80), (10, 63), (24, 44), (34, 27)] {
+        spruce(c, x, h + 2, ht, (pine, rim), 1);
+    }
+    for (dx, ht) in [(4, 70), (18, 42)] {
+        spruce(c, (w - dx).max(house + 34 - dx), h + 2, ht, (pine, rim), -1);
     }
     if !day {
         for i in 0..w / 10 {
@@ -277,6 +327,35 @@ fn shelf_captions_read_across_the_lake_even_over_the_windows() {
             // The shelf scrolls in separate tiles. They must join the wall without seams.
             for row in wall.px.chunks_exact(640).take(400).skip(256) {
                 assert!(row.iter().all(|&pixel| pixel == row[0]));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_open_lake_reaches_the_shelf_and_spruce_frame_the_corners() {
+    let luma = |c: u32| super::luma(c & 0xff_ffff);
+    for (spec, day) in [(&NIGHT, false), (&DAY, true)] {
+        let [.., pine, _, water] = tones(day);
+        for (w, h) in [(1920, 1080), (1280, 720), (720, 720), (640, 480)] {
+            for k in [2, 4] {
+                // The Cabinet's lake runs down to its board, the Shelf look's down to the rail.
+                for (board, rail) in [(h * 3 / 5, None), (h * 5 / 6, Some(h / 2))] {
+                    let wall = super::wall(spec, w, h, board, rail, rail, k);
+                    let sill = rail.map_or(board, |r| r - spec.rail_h * UNIT / 2);
+                    let rows = || wall.px.chunks_exact(w as usize).take(sill as usize).skip((sill - sill / 7) as usize);
+                    // Open water above the sill: no dark stroke rises out of it (scaled up, thin dark columns there
+                    // read as a torn picture).
+                    for (y, row) in rows().enumerate() {
+                        for (x, &p) in row.iter().enumerate().take(w as usize * 62 / 100).skip(w as usize * 30 / 100) {
+                            assert!(luma(p) + 8.0 >= luma(water), "{w}x{h} k{k} board {board} day {day}: dark {p:08x} at {x},{y} above the sill");
+                        }
+                    }
+                    // The near corner keeps its stand of spruce.
+                    let corner: Vec<u32> = rows().flat_map(|row| row[..(w as usize * 3 / 100).max(4)].to_vec()).collect();
+                    let trees = corner.iter().filter(|&&p| p & 0xff_ffff == pine).count();
+                    assert!(trees * 2 > corner.len(), "{w}x{h} k{k} board {board} day {day}: spruce in the corner {trees}/{}", corner.len());
+                }
             }
         }
     }

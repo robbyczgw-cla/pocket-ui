@@ -39,7 +39,7 @@ pub const SENTENCE: &str = "One choice for all the little touches. Each one stay
 /// The extras that are only seen or heard (Plain leaves them out); the others inform and stay on in every level.
 /// The Window is not among them: it is taken off for 0.6 (`Extra::built`), and a level leaves a choice made for it alone.
 /// Nor are Trophies: off until the player switches them on themselves (0.9: nothing new starts by itself, not even with
-/// "Everything").
+/// "Everything"). Nor are Shelf props: the player's own pictures, which no level puts away.
 const SEEN_OR_HEARD: [Extra; 14] = [
     Extra::CaseSounds,
     Extra::CrtOn,
@@ -339,8 +339,9 @@ mod tests {
                 assert!(!l.apply(x).extras.get(e), "{l:?} leaves {e:?} alone");
             }
         }
-        // Trophies and Desk charge mode too: only the player's own switch turns them on (`SEEN_OR_HEARD`).
-        let informs = [Extra::Connections, Extra::Rediscover, Extra::ProgressFromSaves, Extra::Trophies, Extra::DeskCharge];
+        // Trophies and Desk charge mode too: only the player's own switch turns them on (`SEEN_OR_HEARD`). Shelf props
+        // are the player's own pictures: only their own switch takes them off the shelves.
+        let informs = [Extra::Connections, Extra::Rediscover, Extra::ProgressFromSaves, Extra::Trophies, Extra::DeskCharge, Extra::ShelfProps];
         for e in Extra::ALL.into_iter().filter(|e| e.built() && !informs.contains(e)) {
             assert!(SEEN_OR_HEARD.contains(&e), "{e:?} is seen or heard: the levels set it");
         }

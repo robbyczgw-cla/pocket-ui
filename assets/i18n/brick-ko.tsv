@@ -55,8 +55,6 @@ Several systems take this cover: more than one has a game with that name.	여러
 The time zone could not be kept on the card: {s}	시간대를 SD 카드에 저장할 수 없어요: {s}
 The system didn't take the new time zone: {s}	시스템이 새 시간대를 적용하지 못했어요: {s}
 PC Engine CD needs a BIOS file in Roms/bios: syscard3.pce	PC Engine CD에는 Roms/bios 폴더의 BIOS 파일이 필요해요: syscard3.pce
-Switched off after {n} min asleep to save the battery.	배터리를 아끼기 위해 절전 {n}분 후 전원이 꺼졌어요.
-Switched off after {n} min with the screen off to save the battery.	배터리를 아끼기 위해 화면 꺼짐 {n}분 후 전원이 꺼졌어요.
 
 # Update 5: own colour, speed, colour cycle
 Hue	색조

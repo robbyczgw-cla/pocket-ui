@@ -235,8 +235,8 @@ mod tests {
     const NOW: u64 = 1_800_000_000;
 
     /// Painted natively (`n` = 2) against the old way (the design canvas and the 2:1 filter), over a page with a hard
-    /// edge under the card: Departure Mono and the panel as before bit for bit when it is all there; mixed in half way,
-    /// the screen pixels are mixed instead of the design pixels, a step of rounding apart.
+    /// edge under the card: Departure Mono and the panel as before within a step of rounding when it is all there; mixed
+    /// in half way, the screen pixels are mixed instead of the design pixels, a step of rounding apart.
     #[test]
     fn painted_natively_the_card_is_the_old_picture() {
         use crate::font_style::{self, FontStyle, RetroLetters};
@@ -245,7 +245,8 @@ mod tests {
         let card = card(&facts(23, "Get the sword first"), NOW).unwrap();
         let (w, h) = (640u32, 480u32);
         crate::scaled_layout::set_step((w * 2, h * 2), (w, h));
-        for (alpha, most) in [(255u8, 0u32), (128, 1)] {
+        // Departure Mono's half step (`text::on_screen_grid`) is averaged per screen pixel: a step of rounding.
+        for (alpha, most) in [(255u8, 1u32), (128, 1)] {
             let page = |c: &mut Canvas| {
                 c.rect(0, 0, c.w, c.h, 0x1b1712);
                 c.rect(0, 600, c.w, 360, 0x6a4f2a);

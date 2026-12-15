@@ -87,7 +87,7 @@ pub const SHELF_NOTICE_DARKOS: &str = "The clock looks wrong, so play history an
 /// The shelf's notice on this handheld.
 pub fn shelf_notice() -> Option<&'static str> {
     let no_wifi = crate::device::no_wifi_chip();
-    let keeps_time = !no_wifi || persistent_clock(crate::device::current().model, std::path::Path::new("/sys/class/rtc/rtc0").exists());
+    let keeps_time = !no_wifi || persistent_clock(crate::device::current().model, crate::rtc::for_time(std::path::Path::new(crate::rtc::SYSFS)).is_some());
     shelf_notice_in(crate::device::darkos_port(), no_wifi, keeps_time)
 }
 

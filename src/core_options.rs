@@ -8,8 +8,9 @@
 //! and per-option visibility). The `Raw*` structs mirror libretro.h byte for byte; everything is
 //! copied out of the core's memory at once, because the core may free its tables afterwards.
 //!
-//! A value's origin, lowest to highest: the core's own default, our curated default for the core
-//! (`curation`), what the user saved for the console or the game (`opt.<key>` in the game settings).
+//! A value's origin, lowest to highest: the core's own default (0), RetroArch's underlay on Linux 3D cores (1),
+//! our curated default for the core (2), device-tier defaults (3), matched per-game compatibility profile (4),
+//! explicit pocket-ui comfort rows (5), and what the user saved for the console or the game (`opt.<key>`, 6).
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{c_char, CStr, CString};
@@ -116,8 +117,12 @@ pub struct OptionDef {
     pub category: Option<String>,
     /// (value, label)
     pub values: Vec<(String, String)>,
-    /// Our default: the curated one when the core offers that value, else the core's own.
+    /// Our default for this game: Layer 4 game profile > Layer 3 tier/system > Layer 2 curation > Layer 0 core default.
     pub default: String,
+    /// System/console default (Layers 0..3, without Layer 4 per-game profile) when Layer 4 overrides `default`.
+    pub system_default: Option<String>,
+    /// True when Layer 1 RetroArch underlay differs from `system_default` and neither Layer 2 nor Layer 3 covers it.
+    pub system_underlay: bool,
     /// The core can hide options that don't apply right now (`SET_CORE_OPTIONS_DISPLAY`).
     pub visible: bool,
     /// Left out of the menu by our curation; the default still applies.
@@ -162,6 +167,8 @@ fn finish(
         category,
         values,
         default,
+        system_default: None,
+        system_underlay: false,
         visible: true,
         hidden: false,
     }
@@ -280,63 +287,17 @@ impl Curation {
     }
 }
 
-/// A core option set for single games that are known to need it, with the reason (so the list can grow and be questioned).
-pub struct GameDefault {
-    /// `core_id` of the core.
-    pub core: &'static str,
-    /// Lower case title; compared as words in the ROM file name.
-    pub title: &'static str,
-    pub key: &'static str,
-    pub value: &'static str,
-    pub why: &'static str,
-}
-
-/// Under what the user saved for the game or its console, above the core's own and our curated defaults.
-pub const GAME_DEFAULTS: &[GameDefault] = &[
-    GameDefault {
-        core: "ppsspp",
-        title: "wild arms xf",
-        key: "ppsspp_skip_gpu_readbacks",
-        value: "enabled",
-        why: "Odin 2 Mini 04.11.2026: after Load, every Quit hung (2/2). PPSSPP's emulation thread waits in a framebuffer read-back \
-              for the main thread, which waits in retro_serialize_size for that thread to pause. Without read-backs they never meet.",
-    },
-    GameDefault {
-        core: "ppsspp",
-        title: "crisis core",
-        key: "ppsspp_skip_gpu_readbacks",
-        value: "enabled",
-        why: "Odin 2 Mini 04.11.2026: the Quit after a Load took 36 s (same wait as Wild Arms XF, once it got through). Not yet proven on the device.",
-    },
-];
-
-/// Title IDs from PPSSPP's assets/redump.csv. Match whole IDs, never a numeric prefix.
-const PSP_GAME_IDS: &[(&str, &[&str])] = &[
-    ("wild arms xf", &["ulus10339", "ules01085", "ucas40161"]),
-    ("crisis core", &["ulus10336", "ulus10336gh", "ules01044", "ules01045", "ules01046", "ules01047", "ules01048",
-        "ucas40167", "ucas40272", "uljm05275", "uljm05517"]),
-];
-
-/// File-name matching only: no image I/O on the startup path. Unknown names (including
-/// opaque EBOOT.PBP names) deliberately keep the core's default.
+/// Per-game defaults resolved from `assets/data/game-profiles/*.toml` (`game_profiles`) by filename stem only
+/// (no image I/O on this compatibility path). Callers with a full ROM path and system should call
+/// `crate::game_profiles::resolve` directly to include N64 header identification and device-tier defaults.
 pub fn game_defaults(core: &str, rom: &Path) -> Vec<(&'static str, &'static str)> {
-    let name = rom.file_stem().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let words: Vec<&str> = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()).collect();
-    let title = format!(" {} ", words.join(" "));
-    // Separators inside serials are optional: ULUS-10339 / ULUS_10339 / ULUS10339.
-    let mut serials = words.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    serials.extend(words.windows(2).map(|pair| pair.concat()));
-    GAME_DEFAULTS.iter().filter(|g| g.core == core && (
-        title.contains(&format!(" {} ", g.title)) ||
-        (g.title == "wild arms xf" && (title.contains(" wildarms xf ") || title.contains(" wild arms crossfire "))) ||
-        PSP_GAME_IDS.iter().any(|(t, ids)| *t == g.title && ids.iter().any(|id| {
-            serials.iter().any(|serial| serial.as_str() == *id)
-        }))
-    )).map(|g| (g.key, g.value)).collect()
+    let stem = rom.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let id = crate::game_profiles::RomIdentity::from_stem(&stem);
+    crate::game_profiles::resolve_profile_only("", core, &id, crate::device_tier::here(), crate::game_profiles::Capabilities::here()).options
 }
 
-/// Defaults fill missing keys only. OptionSet collects into a HashMap (last value
-/// wins), so appending a duplicate would override an explicit user choice.
+/// Defaults fill missing keys only. Prefer passing `OptionLayers` into `OptionSet::with_layers` so
+/// recommended profiles sit strictly above RetroArch's underlay and survive `Restore defaults`.
 pub fn add_game_defaults(options: &mut Vec<(&str, &str)>, core: &str, rom: &Path) {
     for (key, value) in game_defaults(core, rom) {
         if !options.iter().any(|(k, _)| *k == key) {
@@ -824,6 +785,23 @@ pub fn core_id(core_path: &Path) -> String {
     }
 }
 
+/// Layered option inputs passed to [`OptionSet::with_layers`].
+///
+/// Precedence from lowest to highest:
+/// 0. Core-declared default (`SET_CORE_OPTIONS*`)
+/// 1. `underlay`: filtered RetroArch underlay (Linux 3D cores only), strictly below curation and profiles
+/// 2. `curation`: core curation (`curation` / `android_curation`)
+/// 3. `recommended`: system/device-tier defaults (console-wide, applies to every game on this console)
+/// 4. `game_profile`: matched per-game compatibility profile (`game_profiles`, applies to this game only)
+/// 5. `saved`: explicit pocket-ui comfort rows and manual user `opt.*` choices (always wins, except `BINDING`)
+#[derive(Clone, Debug, Default)]
+pub struct OptionLayers {
+    pub underlay: Vec<(String, String)>,
+    pub recommended: Vec<(String, String)>,
+    pub game_profile: Vec<(String, String)>,
+    pub saved: Vec<(String, String)>,
+}
+
 /// All options of the running core and their current values.
 #[derive(Default)]
 pub struct OptionSet {
@@ -835,9 +813,16 @@ pub struct OptionSet {
     /// from the pause menu or a repeated `SET_VARIABLES` leaves them alone. One copy per distinct value, so
     /// this stays as small as the core's value lists. A `CString` keeps its bytes in place when the map grows.
     handed_out: HashMap<String, CString>,
+    /// Layer 1: filtered RetroArch underlay (Linux 3D cores), strictly below curation and recommended profiles.
+    underlay: HashMap<String, String>,
+    /// Layer 2: core curation defaults.
     curated: HashMap<String, String>,
+    /// Layer 3: console-wide system/device-tier defaults (without per-game profile).
+    recommended: HashMap<String, String>,
+    /// Layer 4: matched per-game compatibility profile (this game only; overlaid onto `OptionDef.default`).
+    game_profile: HashMap<String, String>,
     curation: Curation,
-    /// User-saved values (`opt.*` of the console/game file), without the prefix.
+    /// Layers 5 & 6: explicit pocket-ui rows and user-saved values (`opt.*` of the console/game file), without the prefix.
     saved: HashMap<String, String>,
     /// A value changed since the core last asked (`GET_VARIABLE_UPDATE`).
     changed: bool,
@@ -860,12 +845,43 @@ fn unbound(curation: &Curation, saved: &[(String, String)]) -> HashMap<String, S
 
 impl OptionSet {
     pub fn new(curation: Curation, saved: &[(String, String)]) -> Self {
+        Self::with_layers(curation, &OptionLayers { saved: saved.to_vec(), ..Default::default() })
+    }
+
+    /// Creates an option set with full precedence layering (underlay < curation < recommended < game_profile < saved).
+    pub fn with_layers(curation: Curation, layers: &OptionLayers) -> Self {
         OptionSet {
+            underlay: unbound(&curation, &layers.underlay),
             curated: curation.defaults.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
-            saved: unbound(&curation, saved),
+            recommended: unbound(&curation, &layers.recommended),
+            game_profile: unbound(&curation, &layers.game_profile),
+            saved: unbound(&curation, &layers.saved),
             curation,
             ..Default::default()
         }
+    }
+
+    /// True when Layer 2 (curation) or Layer 3 (system/device-tier defaults) supplies a valid default for `def`.
+    fn has_system_recommended_or_curated(&self, def: &OptionDef) -> bool {
+        self.recommended.get(&def.key).is_some_and(|v| def.has_value(v))
+            || self.curated.get(&def.key).is_some_and(|v| def.has_value(v))
+    }
+
+    /// True when Layer 2 (curation), Layer 3 (device-tier), or Layer 4 (per-game profile) supplies a valid default.
+    fn has_recommended_or_curated(&self, def: &OptionDef) -> bool {
+        self.game_profile.get(&def.key).is_some_and(|v| def.has_value(v))
+            || self.has_system_recommended_or_curated(def)
+    }
+
+    /// Effective value when no Layer 5/6 user or comfort-row choice is saved for `def`:
+    /// Layer 4/3 (`recommended`) > Layer 2 (`curated`) > Layer 1 (`underlay`) > Layer 0 (core default).
+    fn effective_default<'a>(&'a self, def: &'a OptionDef) -> &'a str {
+        if !self.has_recommended_or_curated(def) {
+            if let Some(u) = self.underlay.get(&def.key).filter(|u| def.has_value(u)) {
+                return u.as_str();
+            }
+        }
+        def.default.as_str()
     }
 
     /// The core declares (or re-declares) its options. Values already chosen stay when still valid.
@@ -880,6 +896,16 @@ impl OptionSet {
             if let Some(c) = self.curated.get(&def.key).filter(|c| def.has_value(c)) {
                 def.default = c.clone();
             }
+            if let Some(r) = self.recommended.get(&def.key).filter(|r| def.has_value(r)) {
+                def.default = r.clone();
+            }
+            let system_default = def.default.clone();
+            def.system_underlay = !self.has_system_recommended_or_curated(&def)
+                && self.underlay.get(&def.key).is_some_and(|u| u != &system_default && def.has_value(u));
+            if let Some(g) = self.game_profile.get(&def.key).filter(|g| def.has_value(g)) {
+                def.default = g.clone();
+            }
+            def.system_default = (system_default != def.default).then_some(system_default);
             def.hidden = !self.curation.shows(&def.key) || self.row_decides.iter().any(|k| *k == def.key);
             def.visible = old_visible.get(&def.key).copied().unwrap_or(true);
             let value = self
@@ -888,7 +914,7 @@ impl OptionSet {
                 .map(String::as_str)
                 .filter(|v| def.has_value(v))
                 .or_else(|| self.saved.get(&def.key).map(String::as_str).filter(|v| def.has_value(v)))
-                .unwrap_or(&def.default)
+                .unwrap_or_else(|| self.effective_default(&def))
                 .to_string();
             self.current.insert(def.key.clone(), value);
             if let Some(slot) = self.options.iter_mut().find(|o| o.key == def.key) {
@@ -900,6 +926,22 @@ impl OptionSet {
         self.current.retain(|k, _| self.options.iter().any(|o| o.key == *k));
         self.changed = true;
         self.dirty = true;
+    }
+
+    /// Visible options where Layer 1 (`underlay`) actually supplies the effective default (not overridden by
+    /// Layer 2 curation or Layer 3/4 recommended profiles) and differs from `option.default`.
+    pub fn active_underlay(&self, visible: &[FileOption]) -> BTreeMap<String, String> {
+        visible
+            .iter()
+            .filter_map(|o| {
+                let def = self.def(&o.key)?;
+                if self.has_recommended_or_curated(def) {
+                    return None;
+                }
+                let u = self.underlay.get(&o.key)?;
+                (u != &o.default && o.values.iter().any(|fv| fv.value == *u)).then(|| (o.key.clone(), u.clone()))
+            })
+            .collect()
     }
 
     pub fn def(&self, key: &str) -> Option<&OptionDef> {
@@ -945,15 +987,23 @@ impl OptionSet {
         }
     }
 
-    /// Back to default + the given saved values (the pause menu's Restore defaults or a reload after saving).
-    /// Returns true when any value changed.
+    /// Back to recommended/curated/underlay defaults + the given saved values (the pause menu's Restore defaults or a
+    /// reload after saving). Returns true when any value changed.
     pub fn reload(&mut self, saved: &[(String, String)]) -> bool {
         self.saved = unbound(&self.curation, saved);
         let mut any = false;
         let wanted: Vec<(String, String)> = self
             .options
             .iter()
-            .map(|o| (o.key.clone(), self.saved.get(&o.key).filter(|v| o.has_value(v)).cloned().unwrap_or_else(|| o.default.clone())))
+            .map(|o| {
+                let v = self
+                    .saved
+                    .get(&o.key)
+                    .filter(|v| o.has_value(v))
+                    .map(String::as_str)
+                    .unwrap_or_else(|| self.effective_default(o));
+                (o.key.clone(), v.to_string())
+            })
             .collect();
         for (k, v) in wanted {
             any |= self.set(&k, &v);
@@ -988,6 +1038,8 @@ impl OptionSet {
                 category: o.category.clone(),
                 values: o.values.iter().map(|(value, label)| FileValue { value: value.clone(), label: label.clone() }).collect(),
                 default: o.default.clone(),
+                system_default: o.system_default.clone(),
+                system_underlay: o.system_underlay,
                 current: self.get(&o.key).unwrap_or(&o.default).to_string(),
             })
             .collect();
@@ -1025,12 +1077,33 @@ pub struct FileOption {
     pub category: Option<String>,
     pub values: Vec<FileValue>,
     pub default: String,
+    /// System/core default (Layers 0..3, without Layer 4 per-game profile) when a per-game profile overrides `default`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_default: Option<String>,
+    /// True when Layer 1 RetroArch underlay applies at system scope (not covered by curation or device-tier defaults).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub system_underlay: bool,
     pub current: String,
 }
 
 impl FileOption {
     pub fn label_of<'a>(&'a self, value: &'a str) -> &'a str {
         self.values.iter().find(|v| v.value == value).map_or(value, |v| v.label.as_str())
+    }
+
+    /// Default for every game of this console (Layers 0..3: core, curation, device tier), excluding any per-game profile.
+    pub fn system_default(&self) -> &str {
+        self.system_default.as_deref().unwrap_or(self.default.as_str())
+    }
+
+    /// True when `value` matches the default for the target scope (`console_scope`: every game of the console,
+    /// otherwise this game only), without RetroArch underlay checks.
+    pub fn is_default_for_scope(&self, value: &str, console_scope: bool) -> bool {
+        if console_scope {
+            value == self.system_default()
+        } else {
+            value == self.default
+        }
     }
 }
 
@@ -1136,10 +1209,27 @@ impl CoreOptionsFile {
     }
 
     /// Value pocket-core reloads for `option` when `opt.<key>` is absent from saved settings:
-    /// RetroArch's underlay value when one applies, else `option.default` (cold start may also apply
-    /// per-title defaults from `GAME_DEFAULTS` beneath RetroArch).
+    /// RetroArch's underlay value when it is not overridden by curation or a game profile, else `option.default`
+    /// (which already holds the recommended device-tier and game-profile default).
     pub fn effective_default<'a>(&'a self, option: &'a FileOption) -> &'a str {
         self.retroarch_underlay.get(&option.key).map_or(option.default.as_str(), String::as_str)
+    }
+
+    /// True when `value` matches the target scope's default and can be omitted from saved `opt.*` settings:
+    /// - In console scope (`console_scope == true`), compares against `option.system_default()` (core + curation +
+    ///   device-tier default, without this game's per-game profile), preserving explicit choices when a RetroArch
+    ///   underlay applies at the system level.
+    /// - In game scope (`console_scope == false`), compares against `option.default` (which includes any matched
+    ///   per-game profile), preserving explicit choices when a RetroArch underlay applies to this game.
+    pub fn is_scope_default(&self, option: &FileOption, value: &str, console_scope: bool) -> bool {
+        if self.retroarch_underlay.contains_key(&option.key) {
+            return false;
+        }
+        if console_scope {
+            !option.system_underlay && value == option.system_default()
+        } else {
+            value == option.default
+        }
     }
 }
 
@@ -1616,7 +1706,7 @@ mod tests {
         assert_eq!(game_defaults("ppsspp", Path::new("/storage/roms/psp/Crisis Core - Final Fantasy VII (USA).chd")).len(), 1);
         assert!(game_defaults("ppsspp", Path::new("/storage/roms/psp/Valkyria Chronicles II (USA).chd")).is_empty());
         assert!(game_defaults("flycast", Path::new("/storage/roms/psp/Wild Arms XF (USA).chd")).is_empty());
-        assert!(GAME_DEFAULTS.iter().all(|g| g.title == g.title.to_lowercase() && !g.why.is_empty()));
+        assert!(crate::game_profiles::PROFILES.iter().all(|p| !p.why.is_empty() && !p.summary.is_empty()));
     }
 
     #[test]
@@ -1779,5 +1869,128 @@ mod tests {
         assert_eq!(pce.get("pce_fast_nospritelimit"), Some("enabled"));
         assert!(android_curation("mednafen_pce_fast").shows("pce_fast_cdbios"));
         assert!(!android_curation("mednafen_pce_fast").shows("pce_fast_ocmultiplier"));
+    }
+
+    /// Full 7-layer precedence test and regression guard for legacy bugs #1 and #2:
+    /// 0: Core default < 1: RetroArch underlay < 2: Core curation < 3: DeviceTier default
+    /// < 4: Game profile (= recommended) < 5: Explicit pocket-ui comfort row < 6: Manual user opt.*
+    /// (with BINDING keys still protected).
+    #[test]
+    fn seven_layer_precedence_beats_retroarch_underlay_and_survives_restore_defaults() {
+        let with = |key: &str, values: &[&str], default: &str| {
+            finish(
+                key.into(),
+                Some(key.into()),
+                None,
+                None,
+                values.iter().map(|v| (v.to_string(), v.to_string())).collect(),
+                Some(default.into()),
+            )
+        };
+        let n64_defs = || {
+            vec![
+                with("mupen64plus-rdp-plugin", &["gliden64", "parallel"], "gliden64"),
+                with("mupen64plus-ThreadedRenderer", &["False", "True"], "False"),
+                with("mupen64plus-EnableFBEmulation", &["False", "True"], "False"),
+                with("mupen64plus-EnableCopyColorToRDRAM", &["Off", "Sync", "Async", "TripleBuffer"], "Async"),
+                with("mupen64plus-EnableCopyAuxToRDRAM", &["False", "True"], "False"),
+                with("mupen64plus-EnableCopyDepthToRDRAM", &["Off", "Software", "FromMem"], "Software"),
+                with("mupen64plus-EnableNativeResFactor", &["0", "1", "2", "3", "4"], "0"),
+                with("mupen64plus-BilinearMode", &["standard", "3point"], "standard"),
+            ]
+        };
+
+        // Resolve Pokemon Snap on Low tier (no Vulkan ParaLLEl-RDP):
+        // Layer 3 (Low tier): CopyColor=Off, CopyDepth=Off, NativeResFactor=1, ThreadedRenderer=True.
+        // Layer 4 (Pokemon Snap): CopyColor=Sync, CopyAux=True, CopyDepth=Software, EnableFBEmulation=True.
+        let snap_id = crate::game_profiles::RomIdentity {
+            game_code: Some("NPFE".into()),
+            game_code_base: Some("NPF".into()),
+            internal_name: Some("POKEMON SNAP".into()),
+            file_stem: "Pokemon Snap (USA)".into(),
+            ..Default::default()
+        };
+        let resolved = crate::game_profiles::resolve(
+            "n64",
+            "mupen64plus_next",
+            &snap_id,
+            crate::device_tier::DeviceTier::Low,
+            crate::game_profiles::Capabilities::default(),
+        );
+        // Layer 1 (RetroArch underlay): tries to force CopyColor=Off (must LOSE to Layer 4 "Sync"!)
+        // and sets BilinearMode=3point (not covered by curation/profile, so Layer 1 WINS over Layer 0!).
+        let underlay = vec![
+            ("mupen64plus-EnableCopyColorToRDRAM".into(), "Off".into()),
+            ("mupen64plus-BilinearMode".into(), "3point".into()),
+        ];
+
+        // Case A: No user overrides -> Layer 4 beats Layer 3, Layer 3 beats Layer 2/1/0, Layer 1 beats Layer 0.
+        let layers = OptionLayers {
+            underlay: underlay.clone(),
+            recommended: resolved.tier_owned_pairs(),
+            game_profile: resolved.game_owned_pairs(),
+            saved: Vec::new(),
+        };
+        let mut o = OptionSet::with_layers(curation("mupen64plus_next"), &layers);
+        o.declare(vec![], n64_defs());
+        assert_eq!(o.get("mupen64plus-EnableCopyColorToRDRAM"), Some("Sync"), "Layer 4 game profile must beat RetroArch underlay Off and Low tier Off");
+        assert_eq!(o.def("mupen64plus-EnableCopyColorToRDRAM").unwrap().default, "Sync", "recommended becomes OptionDef.default");
+        assert_eq!(o.def("mupen64plus-EnableCopyColorToRDRAM").unwrap().system_default.as_deref(), Some("Off"), "Layer 3 Low tier default is preserved as system_default");
+        assert_eq!(o.get("mupen64plus-EnableNativeResFactor"), Some("1"), "Layer 3 Low tier default applies where Layer 4 leaves it unset");
+        assert_eq!(o.get("mupen64plus-BilinearMode"), Some("3point"), "Layer 1 RetroArch underlay still applies when not covered by curation or profile");
+        assert_eq!(o.def("mupen64plus-BilinearMode").unwrap().default, "standard");
+
+        // Active underlay in CoreOptionsFile must NOT include keys owned by Layer 3/4, so emu_menu never
+        // freezes or misreports them, while preserving BilinearMode=3point.
+        let (_, visible) = o.snapshot();
+        let active_ra = o.active_underlay(&visible);
+        assert!(!active_ra.contains_key("mupen64plus-EnableCopyColorToRDRAM"), "profiled key excluded from retroarch_underlay");
+        assert_eq!(active_ra.get("mupen64plus-BilinearMode").map(String::as_str), Some("3point"));
+
+        // Case B: Manual user opt.* (Layer 6) ALWAYS wins over Layer 4, even when set back to raw core default "Async" or "Off".
+        let layers_user = OptionLayers {
+            underlay: underlay.clone(),
+            recommended: resolved.tier_owned_pairs(),
+            game_profile: resolved.game_owned_pairs(),
+            saved: vec![("mupen64plus-EnableCopyColorToRDRAM".into(), "Off".into())],
+        };
+        let mut user_o = OptionSet::with_layers(curation("mupen64plus_next"), &layers_user);
+        user_o.declare(vec![], n64_defs());
+        assert_eq!(user_o.get("mupen64plus-EnableCopyColorToRDRAM"), Some("Off"), "manual user override always wins");
+        assert_eq!(user_o.def("mupen64plus-EnableCopyColorToRDRAM").unwrap().default, "Sync", "recommended default stays Sync");
+
+        // Case C: Restore defaults (`reload(&[])`) restores Layer 4 ("Sync"), Layer 3 ("1"), and Layer 1 ("3point")!
+        assert!(user_o.reload(&[]), "reload after clearing saved opt.* changes back to recommended");
+        assert_eq!(user_o.get("mupen64plus-EnableCopyColorToRDRAM"), Some("Sync"), "Restore defaults returns to game profile, not core default or RetroArch Off");
+        assert_eq!(user_o.get("mupen64plus-EnableNativeResFactor"), Some("1"), "Restore defaults keeps Low tier 1x");
+        assert_eq!(user_o.get("mupen64plus-BilinearMode"), Some("3point"), "Restore defaults keeps uncovered RetroArch underlay");
+    }
+
+    /// Guard that BINDING crash-protection keys (Linux ppsspp_backend=opengl) cannot be overridden by underlay,
+    /// recommended profiles, or saved user options.
+    #[test]
+    fn binding_curation_keys_cannot_be_overridden_by_recommended_or_underlay() {
+        let layers = OptionLayers {
+            underlay: vec![("ppsspp_backend".into(), "vulkan".into())],
+            recommended: vec![("ppsspp_backend".into(), "vulkan".into())],
+            game_profile: vec![
+                ("ppsspp_backend".into(), "vulkan".into()),
+                ("ppsspp_skip_gpu_readbacks".into(), "enabled".into()),
+            ],
+            saved: vec![("ppsspp_backend".into(), "vulkan".into())],
+        };
+        let mut o = OptionSet::with_layers(curation("ppsspp"), &layers);
+        o.declare(
+            vec![],
+            vec![
+                def("ppsspp_backend", &["auto", "opengl", "vulkan"]),
+                def("ppsspp_skip_gpu_readbacks", &["disabled", "enabled"]),
+            ],
+        );
+        assert_eq!(o.get("ppsspp_backend"), Some("opengl"), "Linux PPSSPP backend stays bound to opengl");
+        assert_eq!(o.get("ppsspp_skip_gpu_readbacks"), Some("enabled"), "non-binding recommended profile applies");
+        o.reload(&[]);
+        assert_eq!(o.get("ppsspp_backend"), Some("opengl"));
+        assert_eq!(o.get("ppsspp_skip_gpu_readbacks"), Some("enabled"), "Restore defaults keeps Wild Arms XF / Crisis Core fix");
     }
 }

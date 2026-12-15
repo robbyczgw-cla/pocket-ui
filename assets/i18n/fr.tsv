@@ -181,7 +181,7 @@ Could not save: is this device full?	Impossible d'enregistrer : cet appareil es
 # --- Curator
 Curator	Curator
 Lens	Lens
-Echoes	Echoes
+Similar games	Jeux similaires
 More like this:	Similaires :
 Pixel Path	Pixel Path
 Deleted “{s}”	« {s} » supprimé
@@ -225,16 +225,16 @@ Lens & smart shelves	Lens et étagères smart
 The Curator row on Home: combine filters, and keep a filter as a smart shelf that updates itself.	La rangée Curator sur Home : combine des filtres et garde un filtre comme étagère smart qui se met à jour toute seule.
 Just Play on Home	Jouer direct sur Home
 A row on Home: A starts a game that suits you now, X shows it first, with a line why, and Right on that card brings another.	Une rangée sur Home : A lance un jeu qui te convient maintenant, X l'affiche d'abord avec la raison, et Droite sur cette fiche en propose un autre.
-Echoes on the game card	Echoes sur la fiche du jeu
+Similar games on the game card	Jeux similaires sur la fiche du jeu
 More like this: games you own that play alike, each with a short reason.	Similaires : tes jeux qui se jouent de façon proche, chacun avec une courte raison.
 Up next after a game	Ensuite, après un jeu
 When you quit a game you played for a while, one line on the shelf suggests a game of yours like it. X plays it; any other button puts it away. Nothing starts by itself.	Quand tu quittes un jeu auquel tu as joué un moment, une ligne sur l'étagère propose un de tes jeux du même genre. X le lance ; tout autre bouton la range. Rien ne démarre tout seul.
 Merge versions in mixed lists	Fusionner les versions dans les listes mixtes
-A game you own on several systems shows once in Favourites, smart shelves and Echoes, and starts the version you prefer.	Un jeu que tu as sur plusieurs systèmes apparaît une fois dans Favoris, les étagères smart et Echoes, et lance la version que tu préfères.
+A game you own on several systems shows once in Favourites, smart shelves and Similar games, and starts the version you prefer.	Un jeu que tu as sur plusieurs systèmes apparaît une fois dans Favoris, les étagères smart et Jeux similaires, et lance la version que tu préfères.
 Labels	Étiquettes
 Your own labels for games, such as Couch co-op. Put them on from the game card; pin one to see it on Home.	Tes propres étiquettes pour les jeux, comme Coop sur le canapé. Pose-les depuis la fiche du jeu ; épingle-en une pour la voir sur Home.
-Games not on this device in Echoes	Jeux absents dans Echoes
-Echoes also names a few games you don't have, from the offline game list. Names only.	Echoes cite aussi quelques jeux que tu n'as pas, tirés de la liste hors ligne. Juste les noms.
+Games not on this device in Similar games	Jeux similaires absents de l'appareil
+Similar games also lists a few games you don't have, from the offline game list. Names only.	Jeux similaires cite aussi quelques jeux que tu n'as pas, tirés de la liste hors ligne. Juste les noms.
 Everything Curator knows comes with pocket-ui and stays on the Pocket: it works without a network.	Tout ce que Curator sait vient avec pocket-ui et reste sur le Pocket : ça marche sans réseau.
 Pixel Path in the pause menu	Pixel Path dans le menu pause
 How a game's picture and sound reach you, stage by stage, graded in colour, in the pause menu of every game. The line beside the picture is under Settings › System › Advanced › Over the game.	Comment l'image et le son d'un jeu t'arrivent, étape par étape, notés en couleur, dans le menu pause de chaque jeu. La ligne à côté de l'image se règle dans Paramètres › Système › Avancé › Incrustation.
@@ -1310,7 +1310,7 @@ Pick each feature with a preview: on, off, or later.	Une carte par fonction, ave
 Combine mood, genre and length filters, then pin any mix as an auto-updating shelf.	Une rangée Curator sur Home : combine des filtres et garde-en un comme étagère qui se met à jour seule.
 On every game card: similar games you already own, with a short reason why.	Plus comme ça, sur chaque fiche : des jeux à toi qui se jouent pareil, chacun avec sa raison.
 When you quit a game, one line on the shelf suggests a game of yours like it. X plays it; nothing starts by itself.	Quand tu quittes un jeu, une ligne sur l'étagère propose un jeu à toi qui lui ressemble. X le lance ; rien ne démarre tout seul.
-Echoes beyond this device	Echoes au-delà de cet appareil
+Similar games beyond this device	Jeux similaires au-delà de cet appareil
 Multi-system games show once in mixed lists and launch your favourite version.	Un jeu que tu as sur plusieurs systèmes apparaît une fois dans les listes mixtes et lance ta version préférée.
 Your own labels for games, such as Couch co-op. Pin one to see it on Home.	Tes propres étiquettes pour les jeux, comme Coop sur canapé. Épingle-en une pour la voir sur Home.
 In the pause menu: how a game's picture and sound reach you, stage by stage, graded in colour.	Dans le menu pause : comment l'image et le son d'un jeu t'arrivent, étape par étape, notés en couleur.
@@ -1556,6 +1556,8 @@ Switch off after sleeping	Éteindre après la veille
 After this long asleep on battery, the Pocket saves the game and switches off. Sleeping uses a few percent of the battery an hour.	Après ce temps en veille sur batterie, le Pocket sauvegarde le jeu et s'éteint. La veille consomme quelques pour cent de batterie par heure.
 The Pocket stays asleep until you wake it. Sleeping uses a few percent of the battery an hour.	Le Pocket reste en veille jusqu'à ce que tu le réveilles. La veille consomme quelques pour cent de batterie par heure.
 Switched off after {n} h asleep to save the battery.	Éteint après {n} h de veille pour ménager la batterie.
+Switched off after {n} min asleep to save the battery.	Éteint après {n} min en veille pour économiser la batterie.
+Switched off after {n} min with the screen off to save the battery.	Éteint après {n} min avec l'écran éteint pour économiser la batterie.
 Sleep & power	Veille et alimentation
 When the screen goes off and the device sleeps, and the power button.	Quand l'écran s'éteint et que l'appareil se met en veille, et le bouton d'alimentation.
 Time, sleep & power, updates, storage, backup & reset, Tour, manual, about.	Heure, veille et alimentation, mises à jour, stockage, copie et réinitialisation, Visite, manuel, à propos.
@@ -1672,6 +1674,11 @@ Sends only your device model and pocket-ui version once a day. No ID, no game da
 Send anonymous chip class, memory and version	Envoyer anonymement puce, mémoire et version
 Chip, memory & version	Puce, mémoire et version
 Sends only your chip class, memory size and pocket-ui version once a day. No ID, no game data.	Envoie uniquement ta gamme de puce, la taille de la mémoire et la version de pocket-ui une fois par jour. Aucun identifiant, aucune donnée de jeu.
+Update channel	Canal de mise à jour
+Channel	Canal
+Stable	Stable
+Beta	Bêta
+Stable gets finished releases only. Beta adds signed test builds and upgrades to Stable.	Stable ne reçoit que les versions finales. Bêta ajoute les versions de test signées et passe à Stable.
 The battery is at {n}%. Plug in the charger first, so it cannot run out during the update.	La batterie est à {n} %. Branche d'abord le chargeur, pour qu'elle ne se vide pas pendant la mise à jour.
 Install pocket-ui {s}	Installer pocket-ui {s}
 pocket-ui {s} is ready. Your games and settings stay.	pocket-ui {s} est prêt. Tes jeux et paramètres sont conservés.
@@ -4019,8 +4026,8 @@ Left out: addresses, passwords, tokens, folder names. Games show as a short code
 Share the report	Partager le rapport
 Copy the report	Copier le rapport
 Report not saved	Rapport non enregistré
-In the reports folder of the games share (roms/reports on the SD card).	Dans le dossier des rapports du partage de jeux (roms/reports sur la carte SD).
-On the games card in the second slot, in its reports folder: put that card in a computer to copy it. A copy stays in roms/reports.	Sur la carte de jeux du second emplacement, dans son dossier reports : mets cette carte dans un ordinateur pour le copier. Une copie reste dans roms/reports.
+In the pocket-ui/reports folder of the games share (roms/pocket-ui/reports on the SD card).	Dans le dossier pocket-ui/reports du partage de jeux (roms/pocket-ui/reports sur la carte SD).
+On the games card in the second slot, in its pocket-ui/reports folder: put that card in a computer to copy it. A copy stays in roms/pocket-ui/reports.	Sur la carte de jeux du second emplacement, dans son dossier pocket-ui/reports : mets cette carte dans un ordinateur pour le copier. Une copie reste dans roms/pocket-ui/reports.
 In the reports folder on the ROCKNIX drive. Power off and plug the system card into your computer.	Dans le dossier reports du disque ROCKNIX. Éteins le Pocket et insère la carte système dans ton ordinateur.
 Attach this file to a GitHub issue or mail it to robby@robbyczesany.com.	Joins ce fichier à une issue GitHub ou envoie-le à robby@robbyczesany.com.
 Left out: Wi-Fi names and passwords, network addresses, Tailscale, RetroAchievements and sync details, passwords and tokens. Game names are replaced by a short code, so name the game in your report if it matters.	Exclus : noms et mots de passe Wi-Fi, adresses réseau, infos Tailscale, RetroAchievements et Synchro, mots de passe et jetons. Les noms de jeux sont remplacés par un code court, donc nomme le jeu dans ton signalement si ça compte.
@@ -4270,6 +4277,20 @@ Deep indigo with lilac, like a little cube of a console.	Indigo profond avec du 
 Grey handheld plastic with its dark green.	Plastique gris de portable avec son vert foncé.
 Bright green on black.	Vert vif sur noir.
 Grey plastic with a deep blue.	Plastique gris avec un bleu profond.
+Berry	Framboise
+Lagoon	Lagon
+Honey	Miel
+Dusty pink and cream, like a rosewood shelf.	Vieux rose et crème, comme une étagère en bois de rose.
+Deep berry red on warm blush paper.	Rouge framboise profond sur un papier rosé et chaud.
+Sea turquoise over cool mint paper.	Turquoise marin sur un papier menthe frais.
+Golden honey on warm, buttery paper.	Miel doré sur un papier chaud couleur beurre.
+Clock	Horloge
+How the time at the top reads: 24-hour (13:28) or 12-hour (1:28 PM).	L'heure en haut : 24 heures (13:28) ou 12 heures (1:28 PM).
+24-hour	24 heures
+12-hour	12 heures
+Shelf props	Déco d'étagère
+Your own little figures on the shelves: put PNG pictures with a clear background in pocket-ui/shelf-props.	Tes propres petites figurines sur les étagères : mets des images PNG à fond transparent dans pocket-ui/shelf-props.
+No props found yet. Put PNG pictures in pocket-ui/shelf-props inside your games folder, then switch this off and on.	Aucun objet trouvé pour l'instant. Mets des images PNG dans pocket-ui/shelf-props dans ton dossier de jeux, puis désactive et réactive ceci.
 Your screenshot	Ta capture
 From your save	De ta sauvegarde
 Font	Police
@@ -5146,7 +5167,7 @@ Curator tab	Onglet Curator
 Put it on a game from its card: X, then Stickers.	Colle-le sur un jeu depuis sa fiche : X, puis Stickers.
 Toggle each tactile detail: real cases, stickers, printed discs and more.	Les petits détails, un par un : vrais boîtiers, stickers, disques imprimés et plus.
 Barlow or Pixel type, or Retro: pixel letters, frames and icons everywhere.	Police Barlow ou Pixel, ou Retro : lettres pixel, cadres et icônes partout.
-Lens, smart shelves, Echoes, versions and play history.	Lens, étagères smart, Echoes, versions et historique de jeu.
+Lens, smart shelves, similar games, versions and play history.	Lens, étagères smart, jeux similaires, versions et historique de jeu.
 Back to NextUI	Retour à NextUI
 New versions of pocket-ui.	Nouvelles versions de pocket-ui.
 Stickers	Stickers
@@ -5298,7 +5319,7 @@ Drop your games in this device's ROMs folder, one per system: ROMs/gba, ROMs/sne
 Re-run setup for language, games and look. Your games and saves stay safe.	Langue, tes jeux et l'aspect à nouveau, pas à pas. Tes jeux et sauvegardes restent.
 Version, games, free space and battery.	Version, jeux, place libre et batterie.
 Where each system's games and BIOS files go.	Où vont les jeux et les BIOS de chaque système.
-Box art and starter pack.	Jaquettes et pack de départ.
+Box art, cheats and starter pack.	Jaquettes, cheats et pack de départ.
 Fills the space around the picture. Console draws the console's own frame.	Remplit l'espace autour de l'image. Console dessine le cadre de la console.
 CRT TV puts an old tube TV around it.	TV CRT met une vieille télé à tube autour.
 None leaves just the picture.	Aucun laisse seulement l'image.
@@ -6502,6 +6523,10 @@ This pairing can't download BIOS files. Pair again by QR code to allow it.	Cette
 Not enough free space for the BIOS files: {s} more needed.	Pas assez d'espace libre pour les fichiers BIOS : il manque {s}.
 Saves of RomM games sync with every Pocket paired with it.	Les sauvegardes des jeux RomM se synchronisent avec chaque Pocket associé.
 Off: your saves stay on this Pocket.	Désactivé : tes sauvegardes restent sur ce Pocket.
+Sync Continue states	Synchroniser Reprendre
+Works only while Sync saves is on.	Seulement avec Synchroniser les sauvegardes activé.
+Off: only in-game saves sync.	Désactivé : seules les sauvegardes se synchronisent.
+In-game saves still sync when this is off.	Désactivé, les sauvegardes se synchronisent toujours.
 Saves sync with RomM after you play. Switch it off above anytime.	Les sauvegardes se synchronisent avec RomM après la partie. Désactivable ci-dessus à tout moment.
 1 save will go to RomM with the next sync.	1 sauvegarde partira sur RomM à la prochaine synchro.
 {n} saves will go to RomM with the next sync.	{n} sauvegardes partiront sur RomM à la prochaine synchro.
@@ -7252,3 +7277,51 @@ Settings › Look › Cozy extras › Companion	Paramètres › Visuel › Extra
 Settings › Look › Cozy extras › Desk charge mode	Paramètres › Visuel › Extras cosy › Mode charge de bureau
 Settings › Help & tools › Organize multi-disc games	Paramètres › Aide et outils › Organiser les jeux multidisques
 Settings › Screen & sound › Lower screen	Paramètres › Écran et son › Écran du bas
+Skip tips	Passer les astuces
+See game details	Voir les détails
+Set status and stars	Statut et étoiles
+Options and emulator	Options et émulateur
+All set!	Tout est prêt !
+Nintendo 64 games play in Gopher64, which isn't installed. Get it from github.com/gopher64/gopher64 (Releases), then start the game again.	Les jeux Nintendo 64 tournent dans Gopher64, qui n'est pas installé. Récupère-le sur github.com/gopher64/gopher64 (Releases), puis relance le jeu.
+Download on phone	Télécharger sur le téléphone
+Your phone and the Pocket need to be on the same Wi-Fi. The report stays saved on the SD card.	Le téléphone et le Pocket doivent être sur le même Wi-Fi. Le rapport reste enregistré sur la carte SD.
+Scan the code with your phone's camera to download the report.	Scanne le code avec l'appareil photo du téléphone pour télécharger le rapport.
+Use only on a trusted Wi-Fi network.	À utiliser uniquement sur un Wi-Fi de confiance.
+Sending the report…	Envoi du rapport…
+Downloaded!	Téléchargé !
+Attach the file from your phone's downloads to a GitHub issue.	Joins le fichier des téléchargements du téléphone à une issue GitHub.
+Expired	Expiré
+The code is no longer valid. Y makes a new one.	Le code n'est plus valable. Y en crée un nouveau.
+Closed: too many wrong requests	Fermé : trop de requêtes erronées
+The download could not start	Le téléchargement n'a pas pu démarrer
+Closes in 1 second	Se ferme dans 1 seconde
+Closes in {n} seconds	Se ferme dans {n} secondes
+Or type this address:	Ou tape cette adresse :
+New code	Nouveau code
+This only works on a home Wi-Fi network.	Cela ne marche que sur un Wi-Fi domestique.
+Couldn't get RomM's Continue · playing this Pocket's save	Reprendre de RomM n'est pas arrivé · la sauvegarde de ce Pocket est utilisée
+Couldn't load RomM's Continue · playing this Pocket's save	Impossible de charger Reprendre de RomM · la sauvegarde de ce Pocket est utilisée
+Couldn't reach RomM · Continue of {s} goes up next time	RomM injoignable · Reprendre de {s} partira la prochaine fois
+Couldn't sync Continue. Your save here stays as it is.	Impossible de synchroniser Reprendre. Votre sauvegarde ici reste intacte.
+Couldn't send Continue to RomM.	Impossible d'envoyer Reprendre à RomM.
+RomM has a state for another core.	RomM contient un état pour un autre cœur.
+RomM has states Continue can't load.	RomM contient des états que Reprendre ne peut pas charger.
+RomM's Continue is for another save.	Le Reprendre de RomM correspond à une autre sauvegarde.
+Continue here is from another core.	Le Reprendre ici provient d'un autre cœur.
+Continue here is still in use.	Le Reprendre ici est encore utilisé.
+RomM's Continue is too big to sync.	Le Reprendre de RomM est trop volumineux pour être synchronisé.
+Continue waits for its save to sync.	Reprendre attend la synchronisation de sa sauvegarde.
+RomM has a newer save from another emulator.	RomM contient une sauvegarde plus récente d'un autre émulateur.
+RomM has saves outside the default slot.	RomM contient des sauvegardes hors de l'emplacement par défaut.
+Save sent to RomM, but Continue couldn't sync.	Sauvegarde envoyée à RomM, mais Reprendre n'a pas pu être synchronisé.
+Save from RomM, but Continue couldn't sync.	Sauvegarde reçue depuis RomM, mais Reprendre n'a pas pu être synchronisé.
+Continue couldn't sync	Reprendre n'a pas pu être synchronisé
+Continue couldn't sync.	Reprendre n'a pas pu être synchronisé.
+Save from RomM. State on RomM is for another core.	Sauvegarde reçue depuis RomM. L'état sur RomM est pour un autre cœur.
+Save from RomM, but Continue was skipped.	Sauvegarde reçue depuis RomM, mais Reprendre a été ignoré.
+Kept your save, but Continue couldn't sync.	Votre sauvegarde a été gardée, mais Reprendre n'a pas pu être synchronisé.
+Took RomM's save, but Continue couldn't sync.	La sauvegarde de RomM a été prise, mais Reprendre n'a pas pu être synchronisé.
+Map	Carte
+Console desk	Table de la console
+While playing	En jouant
+The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	L'écran du bas pendant le jeu : sombre, la table de la console, ou la notice et les notes. Touchez-le pour changer.

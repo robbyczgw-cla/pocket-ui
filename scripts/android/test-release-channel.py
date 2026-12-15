@@ -88,13 +88,28 @@ class AndroidChannel(unittest.TestCase):
         self.assertIn("APK", run.stderr)
 
     def test_versions_and_insecure_urls_are_refused(self):
-        for version in ["0.4.0", "0.4.0-android.100", "0.4.0-android.2/escape", "0.4.0-android.0"]:
+        for version in [
+            "0.4.0",
+            "0.4.0-android.100",
+            "0.4.0-android.2/escape",
+            "0.4.0-android.0",
+            "0.11.1-beta.0-android.1",
+            "0.11.1-alpha.1-android.1",
+            "0.11.0.0-android.1",
+        ]:
             with self.subTest(version=version):
                 self.assertNotEqual(self.generate(version=version).returncode, 0)
         for url in ["http://example.invalid/app.apk", "https://", urlunsplit(("https", "user:fixture@example.invalid", "/app.apk", "", "")), "latest.apk"]:
             with self.subTest(url=url):
                 self.assertNotEqual(self.generate(url=url).returncode, 0)
         self.assertFalse(self.out.exists())
+
+    def test_prerelease_and_four_part_versions_are_accepted(self):
+        for version in ["0.11.0.1-android.1", "0.11.1-beta.1-android.1", "0.11.1-rc.2-android.1"]:
+            with self.subTest(version=version):
+                self.version = version
+                self.assertEqual(self.generate().returncode, 0)
+                self.assertEqual(self.check().returncode, 0)
 
     def test_local_channel_keeps_old_offers_and_refuses_changed_version(self):
         self.assertEqual(self.generate(url=self.apk.as_uri()).returncode, 0)

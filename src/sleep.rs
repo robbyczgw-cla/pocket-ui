@@ -55,7 +55,7 @@
 //! low-battery guard, `low_battery`, still saves and powers off at 2 % on battery, 5 % on the RG Rotate). `POCKETUI_BATTERY` points the
 //! guard at a battery directory too.
 //! `POCKETUI_SLEEP_DPMS=1` also switches the panel off through sway (to be tried on the ch13726a).
-//! `POCKETUI_RTC_ALARM` replaces `/sys/class/rtc/rtc0/wakealarm` (switch off after sleeping, and the disarm before
+//! `POCKETUI_RTC_ALARM` replaces the RTC's `wakealarm` (`rtc::for_alarm`: `rtc0`, or `rtc1` on the H700; switch off after sleeping, and the disarm before
 //! every power off and restart: `auto_off::disarm_before_power_off`, logged in `shutdown.log`).
 
 use std::path::{Path, PathBuf};
@@ -106,6 +106,8 @@ const CONFIG_FILE: &str = "sleep.json";
 const SWIVEL_SETTLE: Duration = Duration::from_millis(1000);
 /// A swivel sleep held back by something that must not be interrupted (`Sleep::swivel_held`) looks again this often.
 const SWIVEL_RETRY: Duration = Duration::from_secs(1);
+/// A lid's sleep held back by something that must not be interrupted (`Sleep::lid_held`) looks again this often.
+const LID_RETRY: Duration = Duration::from_secs(1);
 /// Where the kernel lists the USB device controllers: a test card's USB network to a computer (`usbgadget`) is up while one
 /// says `configured`.
 const UDC_DIR: &str = "/sys/class/udc";
@@ -141,9 +143,13 @@ fn default_command(action: PowerAction) -> String {
     format!("systemctl {}", action.argv().join(" "))
 }
 
+/// Who asked for a suspend. The power key and a clamshell's lid closing are a person's own act: they sleep however a
+/// logind sleep inhibitor says, as logind itself does for the lid (`LidSwitchIgnoreInhibited=yes`, its default). A lid
+/// closed into a bag that stayed in light sleep behind an inhibitor ran the battery down with the screen dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SuspendOrigin {
     PowerKey,
+    Lid,
     Other,
 }
 
@@ -691,10 +697,14 @@ enum Msg {
     ExternalWake,
     /// The battery crossed the warning or the critical level (`low_battery`).
     Battery(crate::low_battery::Alert),
-    /// Deep sleep number `seq` lasted the `hours` chosen, on battery (`auto_off`): save, quit and power off, dark.
-    SwitchOff { seq: u64, hours: u32 },
+    /// Deep sleep number `seq` lasted the `minutes` chosen, on battery (`auto_off`): save, quit and power off, dark.
+    /// `watch`: the sleep's own, carried on so someone who comes during the switch-off is still seen.
+    SwitchOff { seq: u64, minutes: u32, watch: Watch },
     /// The power-off after sleeping failed: the Pocket stays dark in light sleep.
     SwitchOffFailed,
+    /// Someone came while the power-off after sleeping went on (the power key, a clamshell opened): it never powers off
+    /// in their hands; awake as from light sleep. `game_quit`: the game had already saved and quit.
+    SwitchOffWoken { game_quit: bool },
     /// Restart pocket-ui: the game is saved and quit, the resume note written; the app may end now.
     Restart,
 }
@@ -720,9 +730,13 @@ enum Msg {
     #[cfg(feature = "brick")]
     Hot(u32),
     /// Deep sleep number `seq` lasted the `minutes` chosen, on battery (`auto_off`): save, quit and power off, dark.
-    SwitchOff { seq: u64, minutes: u32 },
+    /// `watch`: the sleep's own, carried on so someone who comes during the switch-off is still seen.
+    SwitchOff { seq: u64, minutes: u32, watch: Watch },
     /// The power-off after sleeping failed: the Pocket stays dark in light sleep.
     SwitchOffFailed,
+    /// Someone came while the power-off after sleeping went on (the power key, a clamshell opened): it never powers off
+    /// in their hands; awake as from light sleep. `game_quit`: the game had already saved and quit.
+    SwitchOffWoken { game_quit: bool },
     /// Restart pocket-ui: the game is saved and quit, the resume note written; the app may end now.
     Restart,
 }
@@ -782,6 +796,16 @@ fn output_on_first(dpms: bool, dark_game: bool, from_light: bool) -> bool {
 /// nothing more reaches that card anyway; it goes on, said in the log (review of the bounded settle).
 const SYNC_LIMIT: Duration = Duration::from_secs(45);
 
+/// Someone came while the switch-off after sleeping went on (`Sleep::shut_down_for`): no power off. Its note for the next
+/// start goes, no alarm stays armed for a Pocket in someone's hands, and the gate opens again for the next sleep's.
+fn switch_off_woken(data_dir: &Path, rtc: &crate::auto_off::Rtc, who: &str) {
+    println!("sleep: {who} during the switch-off after sleeping; awake, not switched off");
+    crate::shutdown_log::event(data_dir, &format!("PowerOff (Slept): {who} during the switch-off; not switched off"));
+    crate::auto_off::clear_note(data_dir);
+    rtc.set(None);
+    rtc.reopen();
+}
+
 fn sync_filesystems(sys: &System) -> bool {
     let (tx, rx) = std::sync::mpsc::channel();
     #[cfg(test)]
@@ -837,6 +861,9 @@ struct System {
     /// Tests: sync(2) never returns, as on a card that stopped answering.
     #[cfg(test)]
     sync_hangs: bool,
+    /// Tests: what the switch-off's thread reads for the power key and the lid (`SysSigns`).
+    #[cfg(test)]
+    signs: Arc<Mutex<TestSigns>>,
     dpms: bool,
     /// Bumped by every screen-off: a screen-on thread that finds another number leaves the screen dark (it went to
     /// sleep again before the thread got to it).
@@ -885,6 +912,8 @@ impl System {
             sync_limit: SYNC_LIMIT,
             #[cfg(test)]
             sync_hangs: false,
+            #[cfg(test)]
+            signs: Arc::new(Mutex::new(TestSigns::default())),
             dpms,
             screen_gen: Arc::new(AtomicU64::new(0)),
             screen_lock: Arc::new(Mutex::new(())),
@@ -1224,6 +1253,16 @@ static POWER_KEY_US: AtomicU64 = AtomicU64::new(0);
 /// Power key presses the pad thread has read: the alarm of `auto_off` asks whether one came during the suspend.
 static POWER_KEY_PRESSES: AtomicU64 = AtomicU64::new(0);
 
+/// A clamshell's lid opened (`SW_LID` 0), as the pad thread read it: the alarm of `auto_off` asks whether one came
+/// during the suspend, as for the power key (`Watch`).
+static LID_OPENS: AtomicU64 = AtomicU64::new(0);
+
+/// The pad thread read the lid switch go open. Counted on every device; only a real clamshell's count is asked for
+/// (`DeepWorker::lid_opens`), never the RG Rotate's swivel.
+pub fn note_lid_open() {
+    LID_OPENS.fetch_add(1, Ordering::SeqCst);
+}
+
 /// The pad thread read a power key press that the kernel stamped `age` ago.
 pub fn note_power_key(age: Duration) {
     let at = crate::trace::now_us().saturating_sub(age.as_micros() as u64);
@@ -1286,8 +1325,7 @@ fn parse_volume(out: &str) -> Option<u32> {
 /// codec again even when its own idea of the volume didn't change (after a wake).
 pub fn set_volume(percent: u32, muted: bool, kick: bool) {
     let pactl = |args: &[&str]| crate::proc::status_with_timeout(Command::new("pactl").args(args), crate::proc::HELPER).is_ok_and(|s| s.success());
-    if kick {
-        let off = if percent > 0 { percent - 1 } else { 1 };
+    if let Some(off) = kick_to(percent, kick, crate::h700_volume::guards_zero()) {
         pactl(&["set-sink-volume", "@DEFAULT_SINK@", &format!("{off}%")]);
     }
     let rocknix = Path::new("/usr/bin/volume");
@@ -1298,6 +1336,19 @@ pub fn set_volume(percent: u32, muted: bool, kick: bool) {
     }
     pactl(&["set-sink-mute", "@DEFAULT_SINK@", if muted { "1" } else { "0" }]);
     crate::h700_volume::repair();
+}
+
+/// The volume a wake's kick steps to first (`set_volume`), if any: one point off. At 0 % that is 1 %, a short positive
+/// wish; where the H700 worker holds zero silent itself (`h700_volume::guards_zero`) it would only read as a wish for
+/// sound and power the speaker route, so there is no kick at 0 % there. Elsewhere the kick stays: a codec that lost its
+/// level in the suspend must be written again, also at 0 %.
+fn kick_to(percent: u32, kick: bool, zero_guarded: bool) -> Option<u32> {
+    match (kick, percent) {
+        (false, _) => None,
+        (true, 0) if zero_guarded => None,
+        (true, 0) => Some(1),
+        (true, p) => Some(p - 1),
+    }
 }
 
 /// Mutes the default sink; Some(whether it was muted before), None when `pactl` couldn't say.
@@ -1550,6 +1601,8 @@ trait DeepSteps {
     fn set_volume(&mut self, volume: (u32, bool), kick: bool);
     /// Closes any open UI sound stream before the kernel enters suspend.
     fn close_ui_audio(&mut self) {}
+    /// Flushes filesystems before suspending (may take up to 45 s; a wake during this cancels the suspend).
+    fn sync_fs(&mut self) {}
     /// Asks for the suspend; true once the system has slept and is back.
     fn suspend(&mut self, origin: SuspendOrigin) -> bool;
     /// The system is back: the UI turns the screen on and the game continues, now.
@@ -1564,6 +1617,11 @@ trait DeepSteps {
     fn alarm(&mut self, secs: Option<u64>);
     /// Power key presses read so far.
     fn power_presses(&mut self) -> u64;
+    /// A real clamshell's lid openings read so far (`note_lid_open`); 0 on every other device.
+    fn lid_opens(&mut self) -> u64;
+    /// A real clamshell's lid now (`SW_LID`, read on its own fd): Some(true) closed, Some(false) open; None on every
+    /// other device (the RG Rotate's swivel included) or when it can't be read.
+    fn lid_closed(&mut self) -> Option<bool>;
     /// The alarm's wake, the screen still dark: ROCKNIX's wake hooks done, and a moment for a key pressed then to arrive.
     fn settle(&mut self);
     /// The battery now.
@@ -1575,7 +1633,127 @@ trait DeepSteps {
     /// Waits (the screen stays dark): between the readings that confirm a switch-off.
     fn pause(&mut self, d: Duration);
     /// The time is up on battery: the UI saves, quits the game and powers off, the screen dark. The end of this sleep.
-    fn switch_off(&mut self, plan: crate::auto_off::Plan);
+    /// `watch`: this sleep's, so someone who comes while the switch-off goes on still wakes it (`Sleep::shut_down_for`).
+    fn switch_off(&mut self, plan: crate::auto_off::Plan, watch: Watch);
+}
+
+/// What says a person is there, from before a suspend to its wake (`deep_sequence`): the power key pressed, or on a
+/// real clamshell the lid opened. A clamshell put away closed and opened later wakes from the lid's own wakeup
+/// interrupt; past the switch-off time that wake must never power off in the player's hands. The lid is looked at two
+/// ways, as an event can be lost across the suspend: an opening read by the pad thread, and the lid's level now, which
+/// counts only when it was closed at the suspend (a Pocket put to sleep open, by the power key or the timers, and
+/// woken by its alarm with the lid still open is nobody there).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Watch {
+    presses: u64,
+    lid_opens: u64,
+    lid_was_closed: bool,
+}
+
+/// What `Watch` reads: the deep sleep's steps, and the switch-off's own thread after it (`SysSigns`).
+trait Signs {
+    fn presses(&mut self) -> u64;
+    fn openings(&mut self) -> u64;
+    fn lid_now(&mut self) -> Option<bool>;
+}
+
+impl<T: DeepSteps> Signs for T {
+    fn presses(&mut self) -> u64 {
+        self.power_presses()
+    }
+    fn openings(&mut self) -> u64 {
+        self.lid_opens()
+    }
+    fn lid_now(&mut self) -> Option<bool> {
+        self.lid_closed()
+    }
+}
+
+/// The pad thread's power key presses so far.
+fn live_power_presses() -> u64 {
+    POWER_KEY_PRESSES.load(Ordering::SeqCst)
+}
+
+/// The pad thread's lid openings so far, on a real clamshell only (`on_clamshell`); 0 elsewhere.
+fn live_lid_opens() -> u64 {
+    on_clamshell(crate::device::current(), || LID_OPENS.load(Ordering::SeqCst)).unwrap_or(0)
+}
+
+/// A real clamshell's lid now (`DeepSteps::lid_closed`). One sysfs search and one open of the lid's event node: on a
+/// worker thread, never the UI's.
+fn live_lid_closed() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    return on_clamshell(crate::device::current(), crate::pad::linux::lid_level_now).flatten();
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// The readings of `Signs` from the switch-off's thread (`Sleep::shut_down_for`); tests read their own (`System::signs`).
+struct SysSigns<'a>(#[cfg_attr(not(test), allow(dead_code))] &'a System);
+
+impl Signs for SysSigns<'_> {
+    fn presses(&mut self) -> u64 {
+        #[cfg(test)]
+        let n = self.0.signs.lock().map(|s| s.presses).unwrap_or(0);
+        #[cfg(not(test))]
+        let n = live_power_presses();
+        n
+    }
+    fn openings(&mut self) -> u64 {
+        #[cfg(test)]
+        let n = self.0.signs.lock().map(|s| s.lid_opens).unwrap_or(0);
+        #[cfg(not(test))]
+        let n = live_lid_opens();
+        n
+    }
+    fn lid_now(&mut self) -> Option<bool> {
+        #[cfg(test)]
+        let lid = self.0.signs.lock().map(|s| s.lid).unwrap_or(None);
+        #[cfg(not(test))]
+        let lid = live_lid_closed();
+        lid
+    }
+}
+
+/// Tests: what `SysSigns` reads instead of the pad thread's counts and the lid.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+struct TestSigns {
+    presses: u64,
+    lid_opens: u64,
+    lid: Option<bool>,
+}
+
+impl Watch {
+    fn start(s: &mut impl Signs) -> Watch {
+        Watch { presses: s.presses(), lid_opens: s.openings(), lid_was_closed: s.lid_now() == Some(true) }
+    }
+
+    /// Asleep again in the same deep sleep (a charger, a clock set, a save that failed), nobody there so far: the counts
+    /// stay those of the first suspend, and a lid closed at any suspend of it stays closed for the look after the wake,
+    /// so a lid opened between two suspends is never taken as the open lid of a Pocket put to sleep open.
+    fn again(self, s: &mut impl Signs) -> Watch {
+        Watch { lid_was_closed: self.lid_was_closed || s.lid_now() == Some(true), ..self }
+    }
+
+    /// Someone is there since `start`, and what says so; None: nobody.
+    fn someone(&self, s: &mut impl Signs) -> Option<&'static str> {
+        if s.presses() != self.presses {
+            Some("the power key")
+        } else if s.openings() != self.lid_opens {
+            Some("the lid opened")
+        } else if self.lid_was_closed && s.lid_now() == Some(false) {
+            Some("the lid is open")
+        } else {
+            None
+        }
+    }
+}
+
+/// A lid reading for `Watch`, only on a real clamshell (`Device::clamshell_lid`): never the RG Rotate's swivel, which is
+/// played turned and says nothing about someone being there.
+fn on_clamshell<T>(device: &crate::device::Device, read: impl FnOnce() -> T) -> Option<T> {
+    device.clamshell_lid().then(read)
 }
 
 /// Readings that must all say battery, after the first one, before a switch-off after sleeping (`deep_sequence`).
@@ -1591,12 +1769,16 @@ const SWITCH_OFF_GAP: Duration = Duration::from_secs(2);
 /// one clock read on its way to the screen, and the alarm is cleared only after the screen and the game are on.
 fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>, mut origin: SuspendOrigin) {
     use crate::auto_off::Verdict;
+    // Watched from before the first save: that save takes its moment, and a lid opened or the power key pressed
+    // meanwhile is someone there, never suspended on in their hands.
+    let mut watch = Watch::start(s);
     s.save();
     // The volume PipeWire has now, also as ROCKNIX's `audio.volume`, which its wake hook reads.
     let volume = s.volume();
     if let Some(v) = volume {
         s.set_volume(v, false);
     }
+    let mut first = true;
     let slept = loop {
         // A power off began while this sequence went round again (asleep again on the charger, a clock set): it ends
         // here, without arming or suspending. No `done`: the state is the power off's now.
@@ -1604,13 +1786,25 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
             println!("sleep: a power off is under way; this deep sleep ends without a suspend");
             return;
         }
+        // Someone who came meanwhile (the power key, the lid opened while the game saved, the charger was read or the
+        // switch-off's save ran) is woken for, never suspended on in their hands.
+        if let Some(who) = watch.someone(s) {
+            println!("sleep: {who} {}; awake as always", if first { "while the game saved" } else { "before asleep again" });
+            break true;
+        }
+        first = false;
+        watch = watch.again(s);
         if let Some(p) = plan {
             let now = s.clock();
             s.alarm(Some(p.secs_left(now)));
         }
-        let presses = s.power_presses();
         let offset = s.wall_offset();
         s.close_ui_audio();
+        s.sync_fs();
+        if let Some(who) = watch.someone(s) {
+            println!("sleep: {who} during sync; awake as always");
+            break true;
+        }
         let slept = s.suspend(origin);
         // The press authorises this first suspend only, never an unattended RTC/clock-step re-suspend.
         origin = SuspendOrigin::Other;
@@ -1621,7 +1815,7 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
             // for a key press, and asleep again for what is left (the plan is unchanged), the screen never on.
             if (s.wall_offset() - offset).abs() > crate::auto_off::CLOCK_STEP_SECS {
                 s.settle();
-                if s.power_presses() == presses {
+                if watch.someone(s).is_none() {
                     println!("sleep: the clock was set during the suspend; not a wake, asleep again for what is left");
                     continue;
                 }
@@ -1630,7 +1824,8 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
         }
         // The alarm (or a wake right at its time): nothing comes on until it is clear that someone is there.
         s.settle();
-        let mut verdict = crate::auto_off::decide(s.power_presses() != presses, s.power());
+        let mut someone = watch.someone(s);
+        let mut verdict = crate::auto_off::decide(someone.is_some(), s.power());
         // A switch-off cannot be taken back: the reading that says battery is made twice more, a moment apart. The
         // wake hooks can outlast their cap, and a charger's state arrives seconds after the wake.
         for _ in 0..SWITCH_OFF_CONFIRMS {
@@ -1638,11 +1833,12 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
                 break;
             }
             s.pause(SWITCH_OFF_GAP);
-            verdict = crate::auto_off::decide(s.power_presses() != presses, s.power());
+            someone = watch.someone(s);
+            verdict = crate::auto_off::decide(someone.is_some(), s.power());
         }
         match verdict {
             Verdict::Wake => {
-                println!("sleep: the power key at the switch-off time; awake as always");
+                println!("sleep: {} at the switch-off time; awake as always", someone.unwrap_or("someone"));
                 break true;
             }
             Verdict::SleepOn => {
@@ -1659,9 +1855,15 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
                 s.alarm(None);
                 plan = None;
             }
+            // The save takes its moment: a lid opened or the power key pressed meanwhile is someone there, and the
+            // Pocket wakes as always instead of powering off in their hands.
             Verdict::SwitchOff => {
+                if let Some(who) = watch.someone(s) {
+                    println!("sleep: {who} while the game saved for the switch-off; awake as always");
+                    break true;
+                }
                 s.alarm(None);
-                s.switch_off(p);
+                s.switch_off(p, watch);
                 return;
             }
         }
@@ -1687,17 +1889,6 @@ fn deep_sequence(s: &mut impl DeepSteps, mut plan: Option<crate::auto_off::Plan>
 
 /// The switch-off plan for a deep sleep that starts `now`: the dark spell's own when it has one (kept across failed
 /// suspends), a full period on when its time passed while nothing could act, a new one at the spell's first suspend.
-#[cfg(not(feature = "brick"))]
-fn plan_for_deep(hours: Option<u32>, before: Option<crate::auto_off::Plan>, now: f64, hour_secs: f64) -> Option<crate::auto_off::Plan> {
-    match (hours, before) {
-        (None, _) => None,
-        (Some(h), Some(plan)) if plan.hours == h && plan.at > now => Some(plan),
-        (Some(h), Some(plan)) if plan.hours == h => Some(plan.again(now)),
-        (Some(h), _) => Some(crate::auto_off::Plan::new(now, h, hour_secs)),
-    }
-}
-
-#[cfg(feature = "brick")]
 fn plan_for_deep(minutes: Option<u32>, before: Option<crate::auto_off::Plan>, now: f64, minute_secs: f64) -> Option<crate::auto_off::Plan> {
     match (minutes, before) {
         (None, _) => None,
@@ -1763,8 +1954,11 @@ impl DeepSteps for DeepWorker {
         crate::ui_sound::close_for_sleep();
     }
 
-    fn suspend(&mut self, origin: SuspendOrigin) -> bool {
+    fn sync_fs(&mut self) {
         sync_filesystems(&self.sys);
+    }
+
+    fn suspend(&mut self, origin: SuspendOrigin) -> bool {
         let before = SuspendProbe::now();
         let command = suspend_command(&self.sys.suspend_cmd, origin);
         println!("sleep: suspending ({command}, {origin:?}) after {:?}", self.t0.elapsed());
@@ -1836,15 +2030,29 @@ impl DeepSteps for DeepWorker {
                 // A clear that fails on a device with an RTC leaves an alarm to go off later: said every time.
                 eprintln!("sleep: couldn't clear the RTC alarm; it may go off later");
             } else if !SAID.swap(true, Ordering::SeqCst) {
-                eprintln!("sleep: couldn't set the RTC alarm ({secs:?}); switching off after sleeping needs it");
+                eprintln!(
+                    "sleep: couldn't set the RTC alarm ({secs:?}) at {}; switching off after sleeping needs it ({})",
+                    self.rtc.path().display(),
+                    self.rtc.readback()
+                );
             }
         } else if let Some(s) = secs {
-            println!("sleep: RTC alarm in {s} s (switch off after sleeping)");
+            // Read back at once: which RTC, the alarm it holds, its clock and whether it may wake the system. A Pocket
+            // that slept on past its time shows here whether the alarm was ever there.
+            println!("sleep: RTC alarm in {s} s (switch off after sleeping; {})", self.rtc.readback());
         }
     }
 
     fn power_presses(&mut self) -> u64 {
-        POWER_KEY_PRESSES.load(Ordering::SeqCst)
+        live_power_presses()
+    }
+
+    fn lid_opens(&mut self) -> u64 {
+        live_lid_opens()
+    }
+
+    fn lid_closed(&mut self) -> Option<bool> {
+        live_lid_closed()
     }
 
     fn settle(&mut self) {
@@ -1870,17 +2078,9 @@ impl DeepSteps for DeepWorker {
         std::thread::sleep(d);
     }
 
-    #[cfg(not(feature = "brick"))]
-    fn switch_off(&mut self, plan: crate::auto_off::Plan) {
+    fn switch_off(&mut self, plan: crate::auto_off::Plan, watch: Watch) {
         self.own.store(false, Ordering::SeqCst);
-        let _ = self.tx.send(Msg::SwitchOff { seq: self.seq, hours: plan.hours });
-        (self.notify)();
-    }
-
-    #[cfg(feature = "brick")]
-    fn switch_off(&mut self, plan: crate::auto_off::Plan) {
-        self.own.store(false, Ordering::SeqCst);
-        let _ = self.tx.send(Msg::SwitchOff { seq: self.seq, minutes: plan.minutes });
+        let _ = self.tx.send(Msg::SwitchOff { seq: self.seq, minutes: plan.minutes, watch });
         (self.notify)();
     }
 }
@@ -1913,6 +2113,10 @@ pub struct Sleep {
     swivel_source: Option<usize>,
     /// The waiting swivel sleep's hold was logged already (once per hold).
     swivel_hold_said: bool,
+    /// A clamshell's lid closed while something must not be interrupted (`Ctx::busy`: an update, install, download or
+    /// backup, a game starting or quitting): dark in light sleep, and the lid's suspend comes once that is over and the
+    /// Pocket is still dark (`lid_tick`). Never an idle timer's suspend meanwhile.
+    lid_held: bool,
     /// When the current game was started (`SWIVEL_LAUNCH_HOLD`).
     game_since: Option<Instant>,
     retroarch_load_until: Option<Instant>,
@@ -1971,6 +2175,8 @@ pub struct Sleep {
     /// The number of the last deep sleep: news of an earlier one (its wake hooks still running when the power key
     /// put the device to sleep again) is not this one's.
     deep_seq: u64,
+    /// The `Watch` of the deep sleep whose switch-off is about to start (`Msg::SwitchOff`), for `shut_down_for`.
+    slept_watch: Option<Watch>,
     /// Held by a deep sleep's worker for its whole run: a second one (asleep again while the first one's wake hooks
     /// still run) waits for it, so two suspends never overlap.
     suspend_turn: Arc<Mutex<()>>,
@@ -1984,6 +2190,8 @@ pub struct Sleep {
     screen_job: Option<std::thread::JoinHandle<()>>,
     /// When this dark spell switches off (`auto_off`): set at its first suspend, gone when the Pocket wakes.
     auto_off: Option<crate::auto_off::Plan>,
+    /// Who asked for the last deep sleep (`SuspendOrigin`: whether a sleep inhibitor may hold it in light sleep).
+    deep_origin: Option<SuspendOrigin>,
     rtc: crate::auto_off::Rtc,
     /// Where the battery is read (`battery::dir`): by the light-sleep switch-off, fresh at the moment of deciding.
     battery_dir: PathBuf,
@@ -2127,6 +2335,7 @@ impl Sleep {
             udc_dir: PathBuf::from(UDC_DIR),
             swivel_source: None,
             swivel_hold_said: false,
+            lid_held: false,
             game_since: None,
             retroarch_load_until: None,
             stopped_game: false,
@@ -2161,12 +2370,14 @@ impl Sleep {
             last_volume: Arc::new(AtomicU32::new(u32::MAX)),
             overlay: Arc::new(std::sync::Mutex::new(None)),
             deep_seq: 0,
+            slept_watch: None,
             suspend_turn: Arc::new(Mutex::new(())),
             woke_news: false,
             resumed_us: 0,
             game_on_us: None,
             screen_job: None,
             auto_off: None,
+            deep_origin: None,
             rtc: crate::auto_off::Rtc::from_env(),
             battery_dir: crate::battery::dir(),
             switched_off: None,
@@ -2469,7 +2680,7 @@ impl Sleep {
                 println!("sleep: lid closed");
                 self.power_key.cancel();
                 match self.config.short_press {
-                    ShortPress::Sleep => self.sleep_now(ctx),
+                    ShortPress::Sleep => self.lid_sleep(ctx),
                     ShortPress::ScreenOff => self.screen_off_now(ctx),
                 }
             }
@@ -2477,13 +2688,49 @@ impl Sleep {
             // Dark already (a while without input, or Screen off with the game on): Sleep goes on into deep sleep.
             (State::Light, true) if self.config.short_press == ShortPress::Sleep => {
                 println!("sleep: lid closed");
-                self.sleep_now(ctx);
+                self.lid_sleep(ctx);
             }
             (State::Light, true) => {}
             (State::Light, false) => self.wake_light("the lid"),
             (State::Deep | State::PoweringOff, _) => {}
         }
         true
+    }
+
+    /// A clamshell closed with Short press: Sleep. Deep sleep at once (`SuspendOrigin::Lid`, no logind inhibitor holds
+    /// it), unless something must not be interrupted (`Ctx::busy`): then dark in light sleep now, and the suspend once
+    /// that is over (`lid_tick`).
+    fn lid_sleep(&mut self, ctx: Ctx) {
+        let suspends = !self.screen_only || self.power_sleeps();
+        if ctx.busy && suspends {
+            println!("sleep: lid closed while something must not be interrupted; dark now, the suspend waits for it");
+            if self.state == State::Awake {
+                self.light(ctx);
+            }
+            self.lid_held = self.state == State::Light;
+            return;
+        }
+        self.lid_held = false;
+        self.sleep_for(ctx, SuspendOrigin::Lid);
+    }
+
+    /// A lid's sleep held back by `Ctx::busy` (`lid_held`): the suspend once nothing is busy and it is still dark (a
+    /// button or the lid opened woke it, which ends the hold). When to look again.
+    fn lid_tick(&mut self, ctx: Ctx) -> Option<Instant> {
+        if !self.lid_held {
+            return None;
+        }
+        if self.state != State::Light {
+            self.lid_held = false;
+            return None;
+        }
+        if ctx.busy {
+            return Some(Instant::now() + LID_RETRY);
+        }
+        println!("sleep: nothing busy any more with the lid closed; asleep");
+        self.lid_held = false;
+        self.sleep_for(ctx, SuspendOrigin::Lid);
+        None
     }
 
     /// The RG Rotate's swivel. Swivel closed: Rotate picture (the behaviour before the setting): it neither sleeps nor
@@ -2724,8 +2971,9 @@ impl Sleep {
             self.power_step(step, false, ctx);
         }
         let swivel = self.swivel_tick(ctx);
+        let lid = self.lid_tick(ctx);
         let timers = self.tick_timers(ctx);
-        [timers, self.power_key.deadline(), swivel].into_iter().flatten().min()
+        [timers, self.power_key.deadline(), swivel, lid].into_iter().flatten().min()
     }
 
     #[cfg(not(feature = "brick"))]
@@ -2765,9 +3013,10 @@ impl Sleep {
                     self.battery_empty = true;
                     self.forced_while_powering_off |= self.state == State::PoweringOff;
                 }
-                Msg::SwitchOff { seq, hours } if seq == self.deep_seq && self.state == State::Deep => {
-                    println!("sleep: {hours} h asleep on battery; saving the game and switching off, the screen dark");
-                    self.shut_down_for(PowerAction::PowerOff, Why::Slept(hours));
+                Msg::SwitchOff { seq, minutes, watch } if seq == self.deep_seq && self.state == State::Deep => {
+                    println!("sleep: {minutes} min asleep on battery; saving the game and switching off, the screen dark");
+                    self.slept_watch = Some(watch);
+                    self.shut_down_for(PowerAction::PowerOff, Why::Slept(minutes));
                 }
                 Msg::SwitchOff { .. } => {}
                 Msg::Restart => self.restart = true,
@@ -2782,6 +3031,13 @@ impl Sleep {
                     self.timers.light_since = Some(Instant::now());
                     self.auto_off = None;
                 }
+                Msg::SwitchOffWoken { game_quit } if self.state == State::PoweringOff => {
+                    if game_quit {
+                        self.game_ended();
+                    }
+                    self.wake_light("someone came during the switch-off after sleeping");
+                }
+                Msg::SwitchOffWoken { .. } => {}
             }
         }
         // Not in the middle of a suspend (it comes back to Light, then this runs) or a power-off already under way.
@@ -2804,8 +3060,8 @@ impl Sleep {
                 // Read now, not the battery guard's reading of up to 30 s ago: a charger plugged in just before the
                 // deadline must keep the Pocket on (the deep verdict reads fresh too, `DeepWorker::power`).
                 if plan.due(now) && crate::auto_off::decide(false, crate::low_battery::read(&self.battery_dir)) == crate::auto_off::Verdict::SwitchOff {
-                    println!("sleep: {} h dark on battery (suspends failed); saving the game and switching off", plan.hours);
-                    self.shut_down_for(PowerAction::PowerOff, Why::Slept(plan.hours));
+                    println!("sleep: {} min dark on battery (suspends failed); saving the game and switching off", plan.minutes);
+                    self.shut_down_for(PowerAction::PowerOff, Why::Slept(plan.minutes));
                     return None;
                 }
                 // Looked at again then (or a minute on, on the charger, should it be unplugged).
@@ -2822,7 +3078,9 @@ impl Sleep {
         // A game left running behind the dark screen (`screen_off_now`) is never put to sleep by the timers.
         // One read of the marker for both the suspend decision and the look again (it may stop counting in between).
         let held = self.marker_holds();
-        let auto_suspend = self.suspends_from_idle() && !held && !self.dark_game;
+        // A lid held back by something busy suspends by `lid_tick` alone, never by the idle timer meanwhile;
+        // `ctx.busy` also holds off idle auto-suspend when ScreenOff darkened the screen with no game running.
+        let auto_suspend = self.suspends_from_idle() && !held && !self.dark_game && !self.lid_held && !ctx.busy;
         let (due, next) = self.timers.due(self.state, Instant::now(), auto_suspend);
         match due {
             Some(Due::Light) => {
@@ -2888,8 +3146,9 @@ impl Sleep {
                     self.battery_empty = true;
                     self.forced_while_powering_off |= self.state == State::PoweringOff;
                 }
-                Msg::SwitchOff { seq, minutes } if seq == self.deep_seq && self.state == State::Deep => {
+                Msg::SwitchOff { seq, minutes, watch } if seq == self.deep_seq && self.state == State::Deep => {
                     println!("sleep: {minutes} min asleep on battery; saving the game and switching off, the screen dark");
+                    self.slept_watch = Some(watch);
                     self.shut_down_for(PowerAction::PowerOff, Why::Slept(minutes));
                 }
                 Msg::SwitchOff { .. } => {}
@@ -2905,6 +3164,13 @@ impl Sleep {
                     self.timers.light_since = Some(Instant::now());
                     self.auto_off = None;
                 }
+                Msg::SwitchOffWoken { game_quit } if self.state == State::PoweringOff => {
+                    if game_quit {
+                        self.game_ended();
+                    }
+                    self.wake_light("someone came during the switch-off after sleeping");
+                }
+                Msg::SwitchOffWoken { .. } => {}
             }
         }
         // Not in the middle of a suspend (it comes back to Light, then this runs) or a power-off already under way.
@@ -2961,7 +3227,9 @@ impl Sleep {
         // A game left running behind the dark screen (`screen_off_now`) is never put to sleep by the timers.
         // One read of the marker for both the suspend decision and the look again (it may stop counting in between).
         let held = self.marker_holds();
-        let auto_suspend = self.suspends_from_idle() && !held && !self.dark_game;
+        // A lid held back by something busy suspends by `lid_tick` alone, never by the idle timer meanwhile;
+        // `ctx.busy` also holds off idle auto-suspend when ScreenOff darkened the screen with no game running.
+        let auto_suspend = self.suspends_from_idle() && !held && !self.dark_game && !self.lid_held && !ctx.busy;
         let (due, next) = self.timers.due(self.state, Instant::now(), auto_suspend);
         match due {
             Some(Due::Light) => {
@@ -3025,6 +3293,7 @@ impl Sleep {
     fn light(&mut self, ctx: Ctx) {
         // Send from your phone closes before the screen goes dark.
         crate::phone_upload::sleeping();
+        crate::report_share::sleeping();
         crate::ui_sound::close_for_sleep();
         self.power_key.cancel();
         crate::trace::step("sleep: light");
@@ -3041,7 +3310,7 @@ impl Sleep {
         self.timers.light_since = Some(Instant::now());
         self.timers.failures = 0;
         if self.screen_only {
-            self.auto_off = plan_for_deep(self.config.off_after, self.auto_off, crate::auto_off::clock(), minute().as_secs_f64() * 60.0);
+            self.auto_off = plan_for_deep(self.config.off_after, self.auto_off, crate::auto_off::clock(), minute().as_secs_f64());
         }
 
         // The battery per game doesn't count minutes with the game paused in the dark (`battery_games`).
@@ -3055,6 +3324,7 @@ impl Sleep {
     fn light(&mut self, ctx: Ctx) {
         // Send from your phone closes before the screen goes dark.
         crate::phone_upload::sleeping();
+        crate::report_share::sleeping();
         crate::ui_sound::close_for_sleep();
         self.power_key.cancel();
         crate::trace::step("sleep: light");
@@ -3174,6 +3444,7 @@ impl Sleep {
             return;
         }
         crate::phone_upload::sleeping();
+        crate::report_share::sleeping();
         self.power_key.cancel();
         crate::trace::step("sleep: screen off, the game on");
         self.brightness = self.sys.screen_off().filter(|l| *l > 0).or(self.brightness);
@@ -3193,7 +3464,7 @@ impl Sleep {
         self.timers.light_since = Some(Instant::now());
         self.timers.failures = 0;
         if self.screen_only {
-            self.auto_off = plan_for_deep(self.config.off_after, self.auto_off, crate::auto_off::clock(), minute().as_secs_f64() * 60.0);
+            self.auto_off = plan_for_deep(self.config.off_after, self.auto_off, crate::auto_off::clock(), minute().as_secs_f64());
         }
 
         // The battery per game doesn't count dark minutes: the screen is most of what a game costs. Play history goes
@@ -3220,6 +3491,7 @@ impl Sleep {
             return;
         }
         crate::phone_upload::sleeping();
+        crate::report_share::sleeping();
         self.power_key.cancel();
         crate::trace::step("sleep: screen off, the game on");
         self.brightness = self.sys.screen_off().filter(|l| *l > 0).or(self.brightness);
@@ -3267,6 +3539,7 @@ impl Sleep {
     fn deep(&mut self, _ctx: Ctx, origin: SuspendOrigin) {
         // Closed in `light` already; again here in case a path ever reaches the suspend without it.
         crate::phone_upload::sleeping();
+        crate::report_share::sleeping();
         // Final barrier: no worker, suspend command or RTC alarm on this platform.
         if self.screen_only {
             return;
@@ -3274,9 +3547,10 @@ impl Sleep {
         self.pause_dark_game();
         self.state = State::Deep;
         self.deep_seq += 1;
+        self.deep_origin = Some(origin);
         // Switch off after sleeping: counted from the dark spell's first suspend; a time that passed while nothing
         // could act (on the charger in light sleep) starts over.
-        self.auto_off = plan_for_deep(self.config.off_after, self.auto_off, crate::auto_off::clock(), minute().as_secs_f64() * 60.0);
+        self.auto_off = plan_for_deep(self.config.off_after, self.auto_off, crate::auto_off::clock(), minute().as_secs_f64());
         let plan = self.auto_off;
         let worker = DeepWorker {
             seq: self.deep_seq,
@@ -3323,6 +3597,7 @@ impl Sleep {
     fn deep(&mut self, _ctx: Ctx, origin: SuspendOrigin) {
         // Closed in `light` already; again here in case a path ever reaches the suspend without it.
         crate::phone_upload::sleeping();
+        crate::report_share::sleeping();
         // Final barrier: no worker, suspend command or RTC alarm on this platform, unless it is the Brick's card set to sleep.
         if self.screen_only && !self.power_sleeps() {
             return;
@@ -3330,6 +3605,7 @@ impl Sleep {
         self.pause_dark_game();
         self.state = State::Deep;
         self.deep_seq += 1;
+        self.deep_origin = Some(origin);
         // Switch off after sleeping: counted from the dark spell's first suspend; a time that passed while nothing
         // could act (on the charger in light sleep) starts over.
         self.auto_off = plan_for_deep(self.config.off_after, self.auto_off, crate::auto_off::clock(), minute().as_secs_f64());
@@ -3494,6 +3770,8 @@ impl Sleep {
     #[cfg(not(feature = "brick"))]
     fn shut_down_for(&mut self, action: PowerAction, why: Why) {
         let dark = matches!(why, Why::Slept(_));
+        // The deep sleep's watch, for its switch-off only; never one left over for a later power off.
+        let carried = self.slept_watch.take();
         // Switched off from dark light sleep: on the SM8550 its output is off too (below).
         let from_light = dark && self.state == State::Light;
         match self.state {
@@ -3509,6 +3787,8 @@ impl Sleep {
             State::Awake => {}
         }
         self.state = State::PoweringOff;
+        // Report a problem's download on the phone ends with the power, before the game is saved or anything waits.
+        crate::report_share::sleeping();
         // From this moment no alarm may be armed and no deep sleep starts; the disarm itself waits until the game is
         // saved and quit, just before the command (a failed command opens the gate again).
         if action != PowerAction::RestartUi {
@@ -3528,7 +3808,7 @@ impl Sleep {
         // The pause menu stopped this game's processes: a refused power off stops them again.
         let menu_stopped = self.menu_froze;
         let note = match why {
-            Why::Slept(hours) => Some(crate::auto_off::Note { hours, brightness: self.brightness.filter(|b| *b > 0) }),
+            Why::Slept(minutes) => Some(crate::auto_off::Note::after(minutes, self.brightness.filter(|b| *b > 0))),
             Why::Asked | Why::BatteryEmpty => None,
         };
         // Nothing on a dark screen: a frame drawn for nobody, and pocket-ui's window over a game that is quitting.
@@ -3543,6 +3823,11 @@ impl Sleep {
         };
         std::thread::spawn(move || {
             crate::shutdown_log::event(&data_dir, &format!("{action:?} asked ({why:?})"));
+            // Nobody asked for a switch-off after sleeping: someone who comes while it goes on (the power key, a
+            // clamshell opened) wakes it, never powered off in their hands. The deep sleep's own watch when it came from
+            // there (no gap between its last look and this one), else one from now (the dark light sleep).
+            let watch = dark.then(|| carried.unwrap_or_else(|| Watch::start(&mut SysSigns(&sys))));
+            let someone = |sys: &System| watch.and_then(|w| w.someone(&mut SysSigns(sys)));
             // A store package half moved into place would stay half installed: it finishes first.
             let end = Instant::now() + STORE_WAIT;
             if crate::store::changing() {
@@ -3553,6 +3838,8 @@ impl Sleep {
             }
             // What the next start says about the game, when the battery ran out (0.9 #8).
             let mut empty_note = crate::low_battery::EmptyNote::default();
+            // Whether the game is gone by the last look (`SwitchOffWoken`): one kept or still running stays the app's.
+            let mut game_gone = true;
             if let Some(game) = &game {
                 if dark_output {
                     let _turn = sys.screen_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -3568,10 +3855,23 @@ impl Sleep {
                 // (deep sleep checked once already before it sent `SwitchOff`; the dark light sleep of failed suspends
                 // and the SM8550 have only this check). Else the Pocket stays dark, the game paused where it was.
                 if note.is_some() && !game.save_for_sleep(stopped, &sys.autosave_receipt) {
+                    if let Some(who) = someone(&sys) {
+                        switch_off_woken(&data_dir, &rtc, who);
+                        let _ = tx.send(Msg::SwitchOffWoken { game_quit: false });
+                        wake_app();
+                        return;
+                    }
                     eprintln!("sleep: switch-off after sleeping: the game's state couldn't be saved; staying on, dark");
                     crate::shutdown_log::event(&data_dir, "PowerOff (Slept): no confirmed save; not switched off");
                     rtc.reopen();
                     let _ = tx.send(Msg::SwitchOffFailed);
+                    wake_app();
+                    return;
+                }
+                // Saved, the game still there: someone who came during the save plays on from here.
+                if let Some(who) = someone(&sys) {
+                    switch_off_woken(&data_dir, &rtc, who);
+                    let _ = tx.send(Msg::SwitchOffWoken { game_quit: false });
                     wake_app();
                     return;
                 }
@@ -3582,6 +3882,7 @@ impl Sleep {
                 let quit_until = Instant::now() + wait;
                 let confirm = keeps_game_on_failed_quit(why) && !sys.anyway;
                 let PowerOffQuit { end, saved } = game.quit_for_power_off(wait, confirm, sys.anyway, &sys.receipt);
+                game_gone = matches!(end, QuitEnd::Saved | QuitEnd::Ended(_));
                 empty_note = crate::low_battery::EmptyNote { game: saved.then(|| game.name.clone()), ran: true };
                 if let Some(was) = muted {
                     set_mute(was);
@@ -3639,6 +3940,14 @@ impl Sleep {
             // The last thing before the command: no wake alarm left armed (or in the past) for the power off to
             // meet, and none that a suspend worker could arm again (`Rtc` keeps its gate shut).
             crate::shutdown_log::snapshot(&data_dir, &format!("{action:?} ({why:?}): the state before the command"));
+            // The last look right before disarm and the command: the game saved and quit by now, someone who came
+            // meanwhile finds the Pocket on (the shelf, Continue there), the note and any alarm gone.
+            if let Some(who) = someone(&sys) {
+                switch_off_woken(&data_dir, &rtc, who);
+                let _ = tx.send(Msg::SwitchOffWoken { game_quit: game_gone });
+                wake_app();
+                return;
+            }
             crate::auto_off::disarm_before_power_off(&rtc, &data_dir, &format!("{action:?}"));
             crate::shutdown_log::event(&data_dir, &format!("{action:?}: running `{cmd}`"));
             let (ok, how) = crate::shutdown_log::run_and_describe(cmd);
@@ -3668,6 +3977,8 @@ impl Sleep {
     #[cfg(feature = "brick")]
     fn shut_down_for(&mut self, action: PowerAction, why: Why) {
         let dark = matches!(why, Why::Slept(_));
+        // The deep sleep's watch, for its switch-off only; never one left over for a later power off.
+        let carried = self.slept_watch.take();
         // Switched off from dark light sleep: on the SM8550 its output is off too (below).
         let from_light = dark && self.state == State::Light;
         match self.state {
@@ -3683,6 +3994,8 @@ impl Sleep {
             State::Awake => {}
         }
         self.state = State::PoweringOff;
+        // Report a problem's download on the phone ends with the power, before the game is saved or anything waits.
+        crate::report_share::sleeping();
         // From this moment no alarm may be armed and no deep sleep starts; the disarm itself waits until the game is
         // saved and quit, just before the command (a failed command opens the gate again).
         if action != PowerAction::RestartUi {
@@ -3702,7 +4015,7 @@ impl Sleep {
         // The pause menu stopped this game's processes: a refused power off stops them again.
         let menu_stopped = self.menu_froze;
         let note = match why {
-            Why::Slept(minutes) => Some(crate::auto_off::Note { minutes, hours: 0, brightness: self.brightness.filter(|b| *b > 0) }),
+            Why::Slept(minutes) => Some(crate::auto_off::Note::after(minutes, self.brightness.filter(|b| *b > 0))),
             Why::Asked | Why::BatteryEmpty => None,
             #[cfg(feature = "brick")]
             Why::Hot(_) => None,
@@ -3719,6 +4032,11 @@ impl Sleep {
         };
         std::thread::spawn(move || {
             crate::shutdown_log::event(&data_dir, &format!("{action:?} asked ({why:?})"));
+            // Nobody asked for a switch-off after sleeping: someone who comes while it goes on (the power key, a
+            // clamshell opened) wakes it, never powered off in their hands. The deep sleep's own watch when it came from
+            // there (no gap between its last look and this one), else one from now (the dark light sleep).
+            let watch = dark.then(|| carried.unwrap_or_else(|| Watch::start(&mut SysSigns(&sys))));
+            let someone = |sys: &System| watch.and_then(|w| w.someone(&mut SysSigns(sys)));
             // A store package half moved into place would stay half installed: it finishes first.
             let end = Instant::now() + STORE_WAIT;
             if crate::store::changing() {
@@ -3729,6 +4047,8 @@ impl Sleep {
             }
             // What the next start says about the game, when the battery ran out (0.9 #8).
             let mut empty_note = crate::low_battery::EmptyNote::default();
+            // Whether the game is gone by the last look (`SwitchOffWoken`): one kept or still running stays the app's.
+            let mut game_gone = true;
             if let Some(game) = &game {
                 if dark_output {
                     let _turn = sys.screen_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -3747,10 +4067,23 @@ impl Sleep {
                 // (deep sleep checked once already before it sent `SwitchOff`; the dark light sleep of failed suspends
                 // and the SM8550 have only this check). Else the Pocket stays dark, the game paused where it was.
                 if note.is_some() && !game.save_for_sleep(stopped, &sys.autosave_receipt) {
+                    if let Some(who) = someone(&sys) {
+                        switch_off_woken(&data_dir, &rtc, who);
+                        let _ = tx.send(Msg::SwitchOffWoken { game_quit: false });
+                        wake_app();
+                        return;
+                    }
                     eprintln!("sleep: switch-off after sleeping: the game's state couldn't be saved; staying on, dark");
                     crate::shutdown_log::event(&data_dir, "PowerOff (Slept): no confirmed save; not switched off");
                     rtc.reopen();
                     let _ = tx.send(Msg::SwitchOffFailed);
+                    wake_app();
+                    return;
+                }
+                // Saved, the game still there: someone who came during the save plays on from here.
+                if let Some(who) = someone(&sys) {
+                    switch_off_woken(&data_dir, &rtc, who);
+                    let _ = tx.send(Msg::SwitchOffWoken { game_quit: false });
                     wake_app();
                     return;
                 }
@@ -3761,6 +4094,7 @@ impl Sleep {
                 let quit_until = Instant::now() + wait;
                 let confirm = keeps_game_on_failed_quit(why) && !sys.anyway;
                 let PowerOffQuit { end, saved } = game.quit_for_power_off(wait, confirm, sys.anyway, &sys.receipt);
+                game_gone = matches!(end, QuitEnd::Saved | QuitEnd::Ended(_));
                 empty_note = crate::low_battery::EmptyNote { game: saved.then(|| game.name.clone()), ran: true };
                 if let Some(was) = muted {
                     set_mute(was);
@@ -3818,6 +4152,14 @@ impl Sleep {
             // The last thing before the command: no wake alarm left armed (or in the past) for the power off to
             // meet, and none that a suspend worker could arm again (`Rtc` keeps its gate shut).
             crate::shutdown_log::snapshot(&data_dir, &format!("{action:?} ({why:?}): the state before the command"));
+            // The last look right before disarm and the command: the game saved and quit by now, someone who came
+            // meanwhile finds the Pocket on (the shelf, Continue there), the note and any alarm gone.
+            if let Some(who) = someone(&sys) {
+                switch_off_woken(&data_dir, &rtc, who);
+                let _ = tx.send(Msg::SwitchOffWoken { game_quit: game_gone });
+                wake_app();
+                return;
+            }
             crate::auto_off::disarm_before_power_off(&rtc, &data_dir, &format!("{action:?}"));
             crate::shutdown_log::event(&data_dir, &format!("{action:?}: running `{cmd}`"));
             let (ok, how) = crate::shutdown_log::run_and_describe(cmd);
@@ -3901,8 +4243,21 @@ mod sleep_child;
 
 #[cfg(test)]
 mod tests {
+    /// A wake at 0 % on an H700 with its volume worker: no 1 % step first. The worker would read it as a wish for sound
+    /// and power the speaker route (and with an open stream, its amplifier). Elsewhere the kick stays, also at 0 %.
+    #[test]
+    fn a_wake_at_zero_kicks_no_positive_step_where_the_h700_worker_holds_zero() {
+        assert_eq!(kick_to(0, true, true), None, "H700 worker: no positive wake pulse at 0 %");
+        assert_eq!(kick_to(0, true, false), Some(1), "other devices: the codec is written again");
+        assert_eq!(kick_to(40, true, true), Some(39));
+        assert_eq!(kick_to(40, false, false), None);
+    }
+
     use super::*;
     use crate::testutil::TestDir;
+
+    /// A deep sleep's watch that saw nobody, against the tests' signs as they start (`TestSigns::default`).
+    const NOBODY: Watch = Watch { presses: 0, lid_opens: 0, lid_was_closed: false };
 
     /// The Brick's own card guards the battery as every other ROCKNIX-style card does: at 2 % on battery the game is
     /// saved and the Brick switched off. Only NextUI's card leaves it to NextUI.
@@ -4102,6 +4457,7 @@ mod tests {
         let command = default_command(PowerAction::Sleep);
         assert_eq!(suspend_command(&command, SuspendOrigin::Other), "systemctl suspend --check-inhibitors=yes");
         assert_eq!(suspend_command(&command, SuspendOrigin::PowerKey), "systemctl suspend");
+        assert_eq!(suspend_command(&command, SuspendOrigin::Lid), "systemctl suspend", "a clamshell closed sleeps as logind's own lid handling does");
         // Explicit virtual-device commands must remain runnable without systemd.
         assert_eq!(suspend_command("sleep 4", SuspendOrigin::Other), "sleep 4");
     }
@@ -4259,6 +4615,11 @@ mod tests {
         /// The RTC's alarm event this many seconds in, long before its time: the RTC was set past it (a clock set by
         /// hand or by network time; the kernel fires an armed alarm whose time the new RTC time has passed at once).
         RtcJump(f64),
+        /// A clamshell's lid opened this many seconds in (its hall sensor's wakeup interrupt), whatever the RTC: the
+        /// H700's alarm that was never armed (no `rtc0`), or a time long past. The pad thread reads the opening.
+        LidOpens(f64),
+        /// The same, but no opening reaches the pad thread across the thaw: only the lid's level says it is open.
+        LidOpensUnseen(f64),
     }
 
     /// The steps of a deep sleep, recorded instead of done, on a fake clock (CLOCK_BOOTTIME), a fake RTC and a fake
@@ -4289,6 +4650,19 @@ mod tests {
         shutting: bool,
         /// How the saves end, in turn (confirmed when empty).
         saves: std::collections::VecDeque<bool>,
+        /// A real clamshell's lid (Some(true): closed); None on a device without one, the RG Rotate's swivel included
+        /// (`DeepWorker::lid_closed`).
+        lid: Option<bool>,
+        lid_opens: u64,
+        /// The lid opens while the look in the dark (`settle`) runs.
+        lid_open_at_settle: bool,
+        /// The lid opens while this save runs (1: the one before the suspend, 2: the switch-off's).
+        lid_open_at_save: Option<usize>,
+        /// The power key is pressed while this save runs (as `lid_open_at_save`).
+        press_at_save: Option<usize>,
+        /// The lid opens while the battery is read (Some(seen): whether the pad thread reads the opening).
+        lid_open_at_power: Option<bool>,
+        saves_done: usize,
     }
 
     fn fake(volume: Option<(u32, bool)>, slept: bool) -> FakeDeep {
@@ -4310,12 +4684,32 @@ mod tests {
             press_at_pause: false,
             shutting: false,
             saves: Default::default(),
+            lid: None,
+            lid_opens: 0,
+            lid_open_at_settle: false,
+            lid_open_at_save: None,
+            press_at_save: None,
+            lid_open_at_power: None,
+            saves_done: 0,
+        }
+    }
+
+    impl FakeDeep {
+        fn open_lid(&mut self, seen: bool) {
+            assert!(self.lid.is_some(), "a lid opens only on a clamshell");
+            self.lid = Some(false);
+            self.lid_opens += seen as u64;
         }
     }
 
     impl DeepSteps for FakeDeep {
         fn save(&mut self) -> bool {
             self.log.push("save");
+            self.saves_done += 1;
+            if self.lid_open_at_save == Some(self.saves_done) {
+                self.open_lid(true);
+            }
+            self.presses += (self.press_at_save == Some(self.saves_done)) as u64;
             self.saves.pop_front().unwrap_or(true)
         }
         fn volume(&mut self) -> Option<(u32, bool)> {
@@ -4356,6 +4750,10 @@ mod tests {
                     self.rtc = None;
                     self.offset += 3600.0;
                 }
+                Ends::LidOpens(after) | Ends::LidOpensUnseen(after) => {
+                    self.clock += after;
+                    self.open_lid(matches!(ends, Ends::LidOpens(_)));
+                }
             }
             true
         }
@@ -4379,12 +4777,24 @@ mod tests {
         fn power_presses(&mut self) -> u64 {
             self.presses
         }
+        fn lid_opens(&mut self) -> u64 {
+            self.lid_opens
+        }
+        fn lid_closed(&mut self) -> Option<bool> {
+            self.lid
+        }
         fn settle(&mut self) {
             self.log.push("settle in the dark");
             self.clock += 1.0;
             self.presses += self.press_at_settle as u64;
+            if self.lid_open_at_settle {
+                self.open_lid(true);
+            }
         }
         fn power(&mut self) -> Option<crate::low_battery::Level> {
+            if let Some(seen) = self.lid_open_at_power.take() {
+                self.open_lid(seen);
+            }
             let now = if self.power.len() > 1 { self.power.pop_front() } else { self.power.front().copied() };
             now.flatten()
         }
@@ -4400,7 +4810,7 @@ mod tests {
             self.clock += 2.0;
             self.presses += self.press_at_pause as u64;
         }
-        fn switch_off(&mut self, plan: crate::auto_off::Plan) {
+        fn switch_off(&mut self, plan: crate::auto_off::Plan, _: Watch) {
             self.log.push("switch off");
             self.switched_off = Some(plan);
         }
@@ -4413,7 +4823,6 @@ mod tests {
     }
 
     const HOUR: f64 = 3600.0;
-    #[cfg(feature = "brick")]
     const MIN: f64 = 60.0;
 
     fn on_battery() -> Option<crate::low_battery::Level> {
@@ -4425,18 +4834,6 @@ mod tests {
     }
 
     /// A deep sleep with switch-off after 3 h, from the fake clock's start, the suspends ending as `script` says.
-    #[cfg(not(feature = "brick"))]
-    fn run_plan(script: &[Ends], power: &[Option<crate::low_battery::Level>]) -> FakeDeep {
-        let mut f = fake(Some((60, false)), true);
-        f.script = script.iter().copied().collect();
-        f.power = power.iter().copied().collect();
-        let plan = crate::auto_off::Plan::new(f.clock, 3, HOUR);
-        deep_sequence(&mut f, Some(plan), SuspendOrigin::Other);
-        assert!(f.script.is_empty(), "every suspend of the script happened");
-        f
-    }
-
-    #[cfg(feature = "brick")]
     fn run_plan(script: &[Ends], power: &[Option<crate::low_battery::Level>]) -> FakeDeep {
         let mut f = fake(Some((60, false)), true);
         f.script = script.iter().copied().collect();
@@ -4447,27 +4844,6 @@ mod tests {
         f
     }
 
-    #[cfg(not(feature = "brick"))]
-    #[test]
-    fn rtc_and_clock_step_re_suspends_do_not_inherit_a_power_keys_permission() {
-        let mut f = fake(None, true);
-        f.script = [Ends::RtcJump(60.0), Ends::Alarm, Ends::Key(1.0)].into();
-        f.power = [on_charger()].into();
-        let plan = crate::auto_off::Plan::new(f.clock, 3, HOUR);
-        deep_sequence(&mut f, Some(plan), SuspendOrigin::PowerKey);
-        assert!(f.script.is_empty());
-        assert_eq!(f.origins, [SuspendOrigin::PowerKey, SuspendOrigin::Other, SuspendOrigin::Other]);
-
-        let mut blocked = fake(None, false);
-        let plan = crate::auto_off::Plan::new(blocked.clock, 3, HOUR);
-        deep_sequence(&mut blocked, Some(plan), SuspendOrigin::Other);
-        assert_eq!(blocked.origins, [SuspendOrigin::Other]);
-        assert_eq!(blocked.rtc, None, "a refused suspend leaves no alarm armed");
-        assert_eq!(blocked.log.last(), Some(&"failed"));
-        assert!(!blocked.log.contains(&"screen and game on"));
-    }
-
-    #[cfg(feature = "brick")]
     #[test]
     fn rtc_and_clock_step_re_suspends_do_not_inherit_a_power_keys_permission() {
         let mut f = fake(None, true);
@@ -4487,23 +4863,6 @@ mod tests {
         assert!(!blocked.log.contains(&"screen and game on"));
     }
 
-    #[cfg(not(feature = "brick"))]
-    #[test]
-    fn the_alarm_on_battery_switches_off_with_nothing_turned_on() {
-        let f = run_plan(&[Ends::Alarm], &[on_battery()]);
-        assert_eq!(
-            f.log,
-            [
-                "save", "read volume", "store volume", "alarm", "suspend", "settle in the dark",
-                "confirm in the dark", "confirm in the dark", "save", "clear alarm", "switch off"
-            ],
-            "no screen, no game, no volume: the screen stays dark; the battery was read three times, the game saved again"
-        );
-        assert_eq!(f.alarms, [Some(3 * 3600), None]);
-        assert_eq!(f.switched_off.map(|p| p.hours), Some(3));
-    }
-
-    #[cfg(feature = "brick")]
     #[test]
     fn the_alarm_on_battery_switches_off_with_nothing_turned_on() {
         let f = run_plan(&[Ends::Alarm], &[on_battery()]);
@@ -4527,7 +4886,7 @@ mod tests {
         f.script = [Ends::Alarm, Ends::Key(5.0 * HOUR)].into();
         f.power = [on_battery()].into();
         f.saves = [true, false].into();
-        let plan = crate::auto_off::Plan::new(f.clock, 3, HOUR);
+        let plan = crate::auto_off::Plan::new(f.clock, 180, MIN);
         deep_sequence(&mut f, Some(plan), SuspendOrigin::Other);
         assert!(f.script.is_empty());
         assert_eq!(f.switched_off, None, "no power off without the game saved");
@@ -4545,7 +4904,7 @@ mod tests {
         f.script = [Ends::Alarm].into();
         f.power = [on_battery()].into();
         f.saves = [false, true].into();
-        let plan = crate::auto_off::Plan::new(f.clock, 3, HOUR);
+        let plan = crate::auto_off::Plan::new(f.clock, 180, MIN);
         deep_sequence(&mut f, Some(plan), SuspendOrigin::Other);
         assert!(f.switched_off.is_some(), "saved at the switch-off time: switched off");
     }
@@ -4596,47 +4955,6 @@ mod tests {
     /// arming and the suspend) is no wake of a player and no new start of the count: the wall clock against
     /// CLOCK_BOOTTIME moved, so it is asleep again for what is left (2026-10-26; before, the screen came on in the bag
     /// and the next sleep began a full 3 h).
-    #[cfg(not(feature = "brick"))]
-    #[test]
-    fn a_clock_set_by_hand_neither_switches_off_nor_wakes_the_screen_nor_restarts_the_count() {
-        // The plan's clock is not the wall clock: a set of the wall clock doesn't move it.
-        let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
-        assert!((wall - crate::auto_off::clock()).abs() > 1e8, "auto_off counts on CLOCK_BOOTTIME");
-        // A wake by the power key an hour in: no alarm is left armed while the Pocket is awake (and the clock is set).
-        let f = run_plan(&[Ends::Key(HOUR)], &[on_battery()]);
-        assert_eq!((f.rtc, f.switched_off), (None, None));
-        // The clock set, the alarm fired early, on battery, nobody there: the screen stays dark and the game paused;
-        // asleep again for what is left of the period, then the alarm at its real time switches off.
-        let f = run_plan(&[Ends::RtcJump(600.0), Ends::Alarm], &[on_battery()]);
-        assert_eq!(f.switched_off.map(|p| p.hours), Some(3));
-        assert_eq!(
-            f.log,
-            [
-                "save", "read volume", "store volume", "alarm", "suspend", "settle in the dark",
-                "alarm", "suspend", "settle in the dark", "confirm in the dark", "confirm in the dark", "save", "clear alarm", "switch off"
-            ]
-        );
-        // The second alarm is what was left of the first period (600 s asleep and the 1 s look), not a new 3 h.
-        assert_eq!(f.alarms, [Some(3 * 3600), Some(3 * 3600 - 601), None]);
-        // A key pressed at that moment is someone there: a normal wake, as after any wake.
-        let mut g = fake(Some((60, false)), true);
-        g.script = [Ends::RtcJump(600.0)].into_iter().collect();
-        g.press_at_settle = true;
-        let plan = crate::auto_off::Plan::new(g.clock, 3, HOUR);
-        deep_sequence(&mut g, Some(plan), SuspendOrigin::Other);
-        assert_eq!(g.switched_off, None);
-        assert_eq!(
-            g.log,
-            ["save", "read volume", "store volume", "alarm", "suspend", "settle in the dark", "screen and game on", "clear alarm", "volume again", "wake hooks done", "volume again", "done"]
-        );
-        assert_eq!(g.rtc, None);
-        // The next dark spell keeps counting on its own clock: the switch-off is a full period after its first suspend.
-        let next = plan_for_deep(Some(3), None, g.clock, HOUR).unwrap();
-        assert!(!next.due(g.clock + 60.0));
-        assert_eq!(next.secs_left(g.clock), 3 * 3600);
-    }
-
-    #[cfg(feature = "brick")]
     #[test]
     fn a_clock_set_by_hand_neither_switches_off_nor_wakes_the_screen_nor_restarts_the_count() {
         // The plan's clock is not the wall clock: a set of the wall clock doesn't move it.
@@ -4676,20 +4994,224 @@ mod tests {
         assert_eq!(next.secs_left(g.clock), 3 * 3600);
     }
 
-    /// The wake hooks can outlast their 15 s cap and a charger's state arrives seconds after the wake: the first
-    /// reading of "battery" is not enough to switch off (2026-10-26, a review §2.2).
-    #[cfg(not(feature = "brick"))]
+    /// A clamshell (RG35XX SP, RG34XX SP, Flip 2, RG DS Plus) closed and put away, opened long past its switch-off time:
+    /// the lid's own wake is someone there. It wakes as always, the screen and the game on, and never powers off in
+    /// the player's hands. Read either way: the opening the pad thread saw, or only the lid's level now (no event
+    /// across the thaw), as it was closed at the suspend.
     #[test]
-    fn a_deep_sleep_that_finds_a_power_off_under_way_neither_arms_nor_suspends() {
+    fn a_clamshell_opened_past_the_switch_off_time_wakes_and_never_switches_off() {
+        let awake = [
+            "save", "read volume", "store volume", "alarm", "suspend", "settle in the dark",
+            "screen and game on", "clear alarm", "volume again", "wake hooks done", "volume again", "done",
+        ];
+        for ends in [Ends::LidOpens(2.0 * HOUR), Ends::LidOpensUnseen(2.0 * HOUR)] {
+            let mut f = fake(Some((60, false)), true);
+            f.lid = Some(true);
+            f.script = [ends].into();
+            f.power = [on_battery()].into();
+            let plan = crate::auto_off::Plan::new(f.clock, 60, MIN);
+            deep_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
+            assert_eq!(f.switched_off, None, "{ends:?}: switched off in the player's hands");
+            assert_eq!(f.log, awake, "{ends:?}");
+            assert_eq!(f.rtc, None, "no alarm left armed while awake");
+        }
+        // The alarm on time with the lid closed, and the lid opened while it looks in the dark: someone, a normal wake.
         let mut f = fake(Some((60, false)), true);
-        f.shutting = true;
-        let plan = crate::auto_off::Plan::new(f.clock, 3, HOUR);
-        deep_sequence(&mut f, Some(plan), SuspendOrigin::Other);
-        assert!(!f.log.contains(&"alarm") && !f.log.contains(&"suspend") && !f.log.contains(&"done"), "{:?}", f.log);
-        assert!(f.alarms.is_empty());
+        f.lid = Some(true);
+        f.script = [Ends::Alarm].into();
+        f.power = [on_battery()].into();
+        f.lid_open_at_settle = true;
+        let plan = crate::auto_off::Plan::new(f.clock, 60, MIN);
+        deep_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
+        assert_eq!(f.switched_off, None);
+        assert_eq!(f.log, awake);
+        // The lid stays closed (in a bag): the alarm switches it off as chosen.
+        let mut f = fake(Some((60, false)), true);
+        f.lid = Some(true);
+        f.script = [Ends::Alarm].into();
+        f.power = [on_battery()].into();
+        let plan = crate::auto_off::Plan::new(f.clock, 60, MIN);
+        deep_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
+        assert_eq!(f.switched_off.map(|p| p.minutes), Some(60), "closed and nobody there: switched off");
     }
 
-    #[cfg(feature = "brick")]
+    /// The clock set during the suspend fires the alarm early; a lid opened while it looks is someone there, as the
+    /// power key is: awake, not asleep again.
+    #[test]
+    fn a_clamshell_opened_at_a_clock_step_wake_is_someone_there() {
+        let mut g = fake(Some((60, false)), true);
+        g.lid = Some(true);
+        g.script = [Ends::RtcJump(600.0)].into();
+        g.lid_open_at_settle = true;
+        let plan = crate::auto_off::Plan::new(g.clock, 180, MIN);
+        deep_sequence(&mut g, Some(plan), SuspendOrigin::Lid);
+        assert_eq!(g.switched_off, None);
+        assert_eq!(
+            g.log,
+            ["save", "read volume", "store volume", "alarm", "suspend", "settle in the dark", "screen and game on", "clear alarm", "volume again", "wake hooks done", "volume again", "done"]
+        );
+        // Nobody opened it: asleep again for what is left, as before.
+        let f = {
+            let mut f = fake(Some((60, false)), true);
+            f.lid = Some(true);
+            f.script = [Ends::RtcJump(600.0), Ends::Alarm].into();
+            f.power = [on_battery()].into();
+            let plan = crate::auto_off::Plan::new(f.clock, 180, MIN);
+            deep_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
+            f
+        };
+        assert_eq!(f.alarms, [Some(3 * 3600), Some(3 * 3600 - 601), None]);
+        assert_eq!(f.switched_off.map(|p| p.minutes), Some(180));
+    }
+
+    /// A clamshell put to sleep open (the power key, or the timers) and woken by its alarm with the lid still open is
+    /// nobody there: the lid's level counts only when it was closed at the suspend, so it still switches off.
+    #[test]
+    fn a_clamshell_slept_open_still_switches_off_at_its_alarm() {
+        for origin in [SuspendOrigin::PowerKey, SuspendOrigin::Other] {
+            let mut f = fake(Some((60, false)), true);
+            f.lid = Some(false);
+            f.script = [Ends::Alarm].into();
+            f.power = [on_battery()].into();
+            let plan = crate::auto_off::Plan::new(f.clock, 30, MIN);
+            deep_sequence(&mut f, Some(plan), origin);
+            assert_eq!(f.switched_off.map(|p| p.minutes), Some(30), "{origin:?}");
+            assert_eq!(f.log.last(), Some(&"switch off"));
+        }
+    }
+
+    /// Only a real clamshell's lid is read (`on_clamshell`): the RG Rotate's swivel, played turned, and handhelds
+    /// without a lid never count it, so their alarm still switches off whatever the switch says.
+    #[test]
+    fn the_rotates_swivel_and_lidless_handhelds_never_count_as_someone_there() {
+        use crate::device::from_override;
+        for k in ["rg35xx-sp", "rg34xx-sp", "flip2", "rgdsplus"] {
+            assert_eq!(on_clamshell(&from_override(k), || 7), Some(7), "{k}");
+        }
+        for k in ["rgrotate", "miniv2", "rg35xx-plus", "rg556", ""] {
+            assert_eq!(on_clamshell(&from_override(k), || 7), None, "{k}");
+        }
+        // What the worker then reads on them (no lid level, no openings): the alarm on battery switches off.
+        let f = run_plan(&[Ends::Alarm], &[on_battery()]);
+        assert_eq!(f.switched_off.map(|p| p.minutes), Some(180));
+    }
+
+    /// The switch-off's save takes its moment; a clamshell opened meanwhile is someone there: it wakes as always and is
+    /// never powered off in the player's hands.
+    #[test]
+    fn a_clamshell_opened_while_the_game_saves_for_the_switch_off_wakes() {
+        let mut f = fake(Some((60, false)), true);
+        f.lid = Some(true);
+        f.script = [Ends::Alarm].into();
+        f.power = [on_battery()].into();
+        f.lid_open_at_save = Some(2);
+        let plan = crate::auto_off::Plan::new(f.clock, 60, MIN);
+        deep_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
+        assert_eq!(f.switched_off, None);
+        assert_eq!(
+            f.log,
+            [
+                "save", "read volume", "store volume", "alarm", "suspend", "settle in the dark", "confirm in the dark",
+                "confirm in the dark", "save", "screen and game on", "clear alarm", "volume again", "wake hooks done",
+                "volume again", "done"
+            ]
+        );
+    }
+
+    /// The first save, before any suspend, takes its moment too: a clamshell opened or the power key pressed meanwhile
+    /// is someone there. Never suspended in their hands: awake at once, the alarm never armed.
+    #[test]
+    fn someone_who_comes_during_the_first_save_is_never_suspended_on() {
+        for (lid, press) in [(true, false), (false, true)] {
+            for planned in [false, true] {
+                let mut f = fake(Some((60, false)), true);
+                f.lid = Some(true);
+                if lid {
+                    f.lid_open_at_save = Some(1);
+                }
+                if press {
+                    f.press_at_save = Some(1);
+                }
+                f.power = [on_battery()].into();
+                let plan = planned.then(|| crate::auto_off::Plan::new(f.clock, 60, MIN));
+                deep_sequence(&mut f, plan, SuspendOrigin::Lid);
+                let case = format!("lid {lid}, key {press}, planned {planned}");
+                assert!(f.origins.is_empty(), "{case}: no suspend");
+                assert!(f.alarms.iter().all(Option::is_none), "{case}: no alarm armed");
+                assert_eq!(f.switched_off, None, "{case}");
+                let mut want = vec!["save", "read volume", "store volume", "screen and game on"];
+                if planned {
+                    want.push("clear alarm");
+                }
+                want.extend(["volume again", "wake hooks done", "volume again", "done"]);
+                assert_eq!(f.log, want, "{case}");
+            }
+        }
+    }
+
+    /// Asleep again in the same deep sleep (here on the charger): a lid opened between the verdict and the next suspend
+    /// wakes it rather than suspending in the player's hands, also when only its level says so. The lid counted closed
+    /// at the first suspend stays so: re-read now (open) it would look like a Pocket put to sleep open.
+    #[test]
+    fn a_clamshell_opened_before_it_goes_asleep_again_wakes() {
+        for seen in [true, false] {
+            let mut f = fake(Some((60, false)), true);
+            f.lid = Some(true);
+            f.script = [Ends::Alarm].into();
+            f.power = [on_charger()].into();
+            f.lid_open_at_power = Some(seen);
+            let plan = crate::auto_off::Plan::new(f.clock, 60, MIN);
+            deep_sequence(&mut f, Some(plan), SuspendOrigin::Lid);
+            assert_eq!(f.switched_off, None, "seen {seen}");
+            assert_eq!(f.origins.len(), 1, "seen {seen}: no second suspend");
+            assert_eq!(
+                f.log,
+                [
+                    "save", "read volume", "store volume", "alarm", "suspend", "settle in the dark", "screen and game on",
+                    "clear alarm", "volume again", "wake hooks done", "volume again", "done"
+                ],
+                "seen {seen}"
+            );
+        }
+        // Nobody there: asleep again on the charger as before.
+        let f = run_plan(&[Ends::Alarm, Ends::Key(600.0)], &[on_charger()]);
+        assert_eq!((f.switched_off, f.origins.len()), (None, 2));
+    }
+
+    /// A clamshell closed in the middle of an update, install, download or backup (`Ctx::busy`) goes dark at once but
+    /// never suspends while it lasts, not even by the idle timer; the lid's suspend comes once it is over. Opened
+    /// meanwhile, it is awake and nothing waits. Not busy: asleep at once, as always.
+    #[test]
+    fn a_lid_closed_while_something_is_busy_waits_for_it_before_the_suspend() {
+        let busy = Ctx { busy: true, ..Ctx::default() };
+        let (_dir, mut s, file) = test_sleep("lid-busy");
+        s.force_power_key = true;
+        s.game_started(some_game());
+        assert!(s.on_pad(&lid(true), busy));
+        assert_eq!((s.state(), s.lid_held, level(&file).as_str()), (State::Light, true, "0"), "dark at once, no suspend");
+        // Long dark: the idle timer would suspend by now; it doesn't while the lid is held.
+        s.timers.light_since = Some(Instant::now() - Duration::from_secs(3600));
+        let next = s.tick(busy);
+        assert_eq!(s.state(), State::Light, "still busy: no suspend");
+        assert!(next.is_some_and(|t| t <= Instant::now() + LID_RETRY), "it looks again");
+        s.tick(Ctx::default());
+        assert_eq!((s.state(), s.deep_origin, s.lid_held), (State::Deep, Some(SuspendOrigin::Lid), false), "over: asleep");
+
+        let (_dir, mut s, _) = test_sleep("lid-busy-open");
+        s.force_power_key = true;
+        s.on_pad(&lid(true), busy);
+        s.on_pad(&lid(false), busy);
+        s.tick(Ctx::default());
+        assert_eq!((s.state(), s.lid_held), (State::Awake, false), "opened while held: awake, nothing waits");
+
+        let (_dir, mut s, _) = test_sleep("lid-not-busy");
+        s.force_power_key = true;
+        s.game_started(some_game());
+        s.on_pad(&lid(true), Ctx::default());
+        assert_eq!((s.state(), s.deep_origin), (State::Deep, Some(SuspendOrigin::Lid)), "not busy: asleep at once");
+    }
+
+    /// A power off that began while the deep sleep went round again: it neither arms an alarm nor suspends.
     #[test]
     fn a_deep_sleep_that_finds_a_power_off_under_way_neither_arms_nor_suspends() {
         let mut f = fake(Some((60, false)), true);
@@ -4700,34 +5222,8 @@ mod tests {
         assert!(f.alarms.is_empty());
     }
 
-    #[cfg(not(feature = "brick"))]
-    #[test]
-    fn a_charger_that_shows_up_after_the_first_reading_keeps_it_asleep() {
-        // Battery at the alarm, the charger by the second reading: no switch-off; asleep again, a full period on.
-        let f = run_plan(&[Ends::Alarm, Ends::Key(5.0)], &[on_battery(), on_charger()]);
-        assert_eq!(f.switched_off, None);
-        assert_eq!(f.pauses, 1);
-        assert_eq!(&f.log[3..6], ["alarm", "suspend", "settle in the dark"]);
-        assert_eq!(f.log[6], "confirm in the dark");
-        assert_eq!(f.alarms.len(), 3, "armed again, then cleared at the key's wake: {:?}", f.alarms);
-        // Charger only at the third reading.
-        let f = run_plan(&[Ends::Alarm, Ends::Key(5.0)], &[on_battery(), on_battery(), on_charger()]);
-        assert_eq!((f.switched_off, f.pauses), (None, 2));
-        // A battery that cannot be read on the way is no reason either.
-        let f = run_plan(&[Ends::Alarm, Ends::Key(5.0)], &[on_battery(), None]);
-        assert_eq!(f.switched_off, None);
-        // The power key in that window: someone is there.
-        let mut g = fake(Some((60, false)), true);
-        g.script = [Ends::Alarm].into_iter().collect();
-        g.power = [on_battery()].into_iter().collect();
-        g.press_at_pause = true;
-        let plan = crate::auto_off::Plan::new(g.clock, 3, HOUR);
-        deep_sequence(&mut g, Some(plan), SuspendOrigin::Other);
-        assert_eq!(g.switched_off, None);
-        assert!(g.log.contains(&"screen and game on"), "{:?}", g.log);
-    }
-
-    #[cfg(feature = "brick")]
+    /// The wake hooks can outlast their 15 s cap and a charger's state arrives seconds after the wake: the first
+    /// reading of "battery" is not enough to switch off.
     #[test]
     fn a_charger_that_shows_up_after_the_first_reading_keeps_it_asleep() {
         // Battery at the alarm, the charger by the second reading: no switch-off; asleep again, a full period on.
@@ -4764,25 +5260,6 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "brick"))]
-    #[test]
-    fn a_failed_suspend_clears_the_alarm_and_the_next_try_sets_only_what_is_left() {
-        let f = run_plan(&[Ends::Fails], &[on_battery()]);
-        assert_eq!(f.log, ["save", "read volume", "store volume", "alarm", "suspend", "clear alarm", "failed"]);
-        assert_eq!(f.rtc, None);
-        // The next try (2 min later, `Timers::deep_wait`) keeps the dark spell's plan: the alarm for what is left.
-        let plan = plan_for_deep(Some(3), None, 1000.0, HOUR).unwrap();
-        let later = plan_for_deep(Some(3), Some(plan), 1120.0, HOUR).unwrap();
-        assert_eq!(later, plan);
-        assert_eq!(later.secs_left(1120.0), 3 * 3600 - 120);
-        // A time that passed with nothing able to act (on the charger in light sleep): a full period from now.
-        assert_eq!(plan_for_deep(Some(3), Some(plan), plan.at + 50.0, HOUR).unwrap().at, plan.at + 50.0 + 3.0 * HOUR);
-        // Changed in Settings since: the new time, from now. Off: none.
-        assert_eq!(plan_for_deep(Some(1), Some(plan), 2000.0, HOUR).unwrap().at, 2000.0 + HOUR);
-        assert_eq!(plan_for_deep(None, Some(plan), 2000.0, HOUR), None);
-    }
-
-    #[cfg(feature = "brick")]
     #[test]
     fn a_failed_suspend_clears_the_alarm_and_the_next_try_sets_only_what_is_left() {
         let f = run_plan(&[Ends::Fails], &[on_battery()]);
@@ -4935,7 +5412,6 @@ mod tests {
         false
     }
 
-    #[cfg(not(feature = "brick"))]
     #[test]
     fn switching_off_after_sleeping_keeps_the_screen_dark_and_leaves_a_note() {
         let (dir, mut s, file) = test_sleep("switch-off");
@@ -4944,37 +5420,10 @@ mod tests {
         s.state = State::Deep;
         s.deep_seq = 4;
         // An older deep sleep's news is not this one's.
-        s.tx.send(Msg::SwitchOff { seq: 3, hours: 3 }).unwrap();
+        s.tx.send(Msg::SwitchOff { seq: 3, minutes: 180, watch: NOBODY }).unwrap();
         s.tick(Ctx::default());
         assert_eq!(s.state(), State::Deep);
-        s.tx.send(Msg::SwitchOff { seq: 4, hours: 3 }).unwrap();
-        s.tick(Ctx::default());
-        assert_eq!(s.state(), State::PoweringOff);
-        assert!(powered_off(&dir));
-        assert!(shutdown_log_with(&dir, "ended: exit 0").contains("RTC alarm disarm"), "the auto-off switch-off disarms like the others");
-        assert_eq!(level(&file), "0", "the screen never came on");
-        assert!(s.screen_job.is_none() && s.overlay().is_none());
-        // RG353M on dArkOS 0.5.0 (reukiodo): switched off by this rule, every next start said the device had shut down
-        // unexpectedly. No logger runs there to mark the boot's end; the switch-off itself must.
-        assert_eq!(next_start_notice(&dir), None, "a switch-off after sleeping is a clean shutdown");
-        // The next start: the screen at its level again, and the line to say once.
-        let note = crate::auto_off::take_note(&dir).unwrap();
-        assert_eq!(note, crate::auto_off::Note { hours: 3, brightness: Some(120) });
-    }
-
-    #[cfg(feature = "brick")]
-    #[test]
-    fn switching_off_after_sleeping_keeps_the_screen_dark_and_leaves_a_note() {
-        let (dir, mut s, file) = test_sleep("switch-off");
-        this_boot_started(&dir);
-        s.light(Ctx::default());
-        s.state = State::Deep;
-        s.deep_seq = 4;
-        // An older deep sleep's news is not this one's.
-        s.tx.send(Msg::SwitchOff { seq: 3, minutes: 180 }).unwrap();
-        s.tick(Ctx::default());
-        assert_eq!(s.state(), State::Deep);
-        s.tx.send(Msg::SwitchOff { seq: 4, minutes: 180 }).unwrap();
+        s.tx.send(Msg::SwitchOff { seq: 4, minutes: 180, watch: NOBODY }).unwrap();
         s.tick(Ctx::default());
         assert_eq!(s.state(), State::PoweringOff);
         assert!(powered_off(&dir));
@@ -4987,6 +5436,46 @@ mod tests {
         // The next start: the screen at its level again, and the line to say once.
         let note = crate::auto_off::take_note(&dir).unwrap();
         assert_eq!(note, crate::auto_off::Note { minutes: 180, hours: 0, brightness: Some(120) });
+    }
+
+    /// The switch-off after sleeping saves and quits the game before its command, and that takes its moment: the power
+    /// key pressed or a clamshell opened meanwhile (after the deep sleep's last look) is someone there. No power off in
+    /// their hands: awake, no note for a next start, no alarm left armed, the gate open for the next sleep's alarm.
+    #[test]
+    fn someone_who_comes_during_the_switch_off_after_sleeping_finds_it_on() {
+        let lid_closed_at_sleep = Watch { lid_was_closed: true, ..NOBODY };
+        for (name, watch, now) in [
+            ("key", NOBODY, TestSigns { presses: 1, ..TestSigns::default() }),
+            ("lid", lid_closed_at_sleep, TestSigns { lid: Some(false), ..TestSigns::default() }),
+            ("lid-seen", lid_closed_at_sleep, TestSigns { lid_opens: 1, lid: Some(false), ..TestSigns::default() }),
+        ] {
+            let (dir, mut s, file) = test_sleep(&format!("switch-off-woken-{name}"));
+            this_boot_started(&dir);
+            std::fs::write(dir.join("wakealarm"), "1793051031").unwrap();
+            s.light(Ctx::default());
+            s.state = State::Deep;
+            s.deep_seq = 4;
+            *s.sys.signs.lock().unwrap() = now;
+            s.tx.send(Msg::SwitchOff { seq: 4, minutes: 180, watch }).unwrap();
+            s.tick(Ctx::default());
+            assert_eq!(s.state(), State::PoweringOff, "{name}");
+            let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(5));
+            while s.state() == State::PoweringOff && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+                s.tick(Ctx::default());
+            }
+            assert_eq!(s.state(), State::Awake, "{name}: awake");
+            assert!(shutdown_log_with(&dir, "not switched off").contains("not switched off"), "{name}");
+            assert!(!std::fs::read_to_string(dir.join("powered-off")).is_ok_and(|t| !t.trim().is_empty()), "{name}: no power off");
+            assert_eq!(crate::auto_off::take_note(&dir), None, "{name}: no note for a start that never followed");
+            assert_eq!(std::fs::read_to_string(dir.join("wakealarm")).unwrap().trim(), "0", "{name}: no alarm left armed");
+            assert!(!s.rtc.shut(), "{name}: the next sleep may arm its alarm again");
+            let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(5));
+            while level(&file) != "120" && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(level(&file), "120", "{name}: the screen on again");
+        }
     }
 
     /// The shutdown log once it says `what` (the thread writes the end after the command), up to 5 s.
@@ -5117,17 +5606,31 @@ mod tests {
         assert!(s.rtc.set(Some(30)), "the next sleep can arm its alarm");
     }
 
-    /// Going dark (light sleep, the power key's sleep) closes "Send from your phone" first.
+    /// Powering off (and restarting) closes Report a problem's download on the phone at once, on both power-off paths.
+    #[test]
+    fn powering_off_closes_the_report_download() {
+        for action in [PowerAction::PowerOff, PowerAction::RestartUi] {
+            let (dir, mut s, _file) = test_sleep("report-share-off");
+            this_boot_started(&dir);
+            let before = crate::report_share::sleeping_calls();
+            s.shut_down(action);
+            assert!(crate::report_share::sleeping_calls() > before, "{action:?}");
+        }
+    }
+
+    /// Going dark (light sleep, the power key's sleep) closes "Send from your phone" and the report's download first.
     #[test]
     fn going_dark_closes_the_phone_page() {
         let (_dir, mut s, _file) = test_sleep("phone-page");
-        let before = crate::phone_upload::sleeping_calls();
+        let (before, report) = (crate::phone_upload::sleeping_calls(), crate::report_share::sleeping_calls());
         s.light(Ctx::default());
         assert!(crate::phone_upload::sleeping_calls() > before, "light sleep");
+        assert!(crate::report_share::sleeping_calls() > report, "light sleep closes the report's download too");
         let (_dir, mut s, _file) = test_sleep("phone-page-2");
-        let before = crate::phone_upload::sleeping_calls();
+        let (before, report) = (crate::phone_upload::sleeping_calls(), crate::report_share::sleeping_calls());
         s.sleep_now(Ctx::default());
         assert!(crate::phone_upload::sleeping_calls() > before, "the power key");
+        assert!(crate::report_share::sleeping_calls() > report, "the power key closes the report's download too");
     }
 
     #[cfg(not(feature = "brick"))]
@@ -5138,10 +5641,10 @@ mod tests {
         this_boot_started(&dir);
         s.sys.poweroff_cmd = "false".into();
         s.light(Ctx::default());
-        s.auto_off = Some(crate::auto_off::Plan::new(0.0, 3, HOUR));
+        s.auto_off = Some(crate::auto_off::Plan::new(0.0, 180, MIN));
         s.state = State::Deep;
         s.deep_seq = 1;
-        s.tx.send(Msg::SwitchOff { seq: 1, hours: 3 }).unwrap();
+        s.tx.send(Msg::SwitchOff { seq: 1, minutes: 180, watch: NOBODY }).unwrap();
         s.tick(Ctx::default());
         let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(5));
         while s.state() != State::Light && Instant::now() < end {
@@ -5164,7 +5667,7 @@ mod tests {
         s.auto_off = Some(crate::auto_off::Plan::new(0.0, 180, MIN));
         s.state = State::Deep;
         s.deep_seq = 1;
-        s.tx.send(Msg::SwitchOff { seq: 1, minutes: 180 }).unwrap();
+        s.tx.send(Msg::SwitchOff { seq: 1, minutes: 180, watch: NOBODY }).unwrap();
         s.tick(Ctx::default());
         let end = Instant::now() + crate::testutil::timeout(Duration::from_secs(5));
         while s.state() != State::Light && Instant::now() < end {
@@ -5195,7 +5698,7 @@ mod tests {
         let (dir, mut s, file) = test_sleep("unsaved-off");
         s.game_started(Game::new("gba", "Advance Wars", Path::new("/storage/roms/gba/aw.gba"), "retroarch", None));
         s.light(Ctx::default());
-        s.auto_off = Some(crate::auto_off::Plan::new(crate::auto_off::clock() - 4.0 * HOUR, 3, HOUR));
+        s.auto_off = Some(crate::auto_off::Plan::new(crate::auto_off::clock() - 4.0 * HOUR, 180, MIN));
         let battery = dir.join("battery");
         std::fs::create_dir_all(&battery).unwrap();
         std::fs::write(battery.join("capacity"), "60").unwrap();
@@ -5214,48 +5717,6 @@ mod tests {
         assert!(s.game.is_some(), "the game is still open");
     }
 
-    #[cfg(not(feature = "brick"))]
-    #[test]
-    fn sm8550_never_suspends_or_sets_an_alarm_and_can_switch_off_in_the_dark() {
-        let (dir, mut s, file) = test_sleep("sm8550");
-        s.screen_only = true;
-        let forbidden = dir.join("suspended");
-        s.sys.suspend_cmd = format!("touch {}", forbidden.display());
-        s.set_config(Config { screen_off: Some(30), off_after: Some(1), ..Config::default() });
-        assert_eq!(s.config.short_press, ShortPress::ScreenOff);
-        assert_eq!(s.config.sleep_after, None);
-        s.timers.last_input = Instant::now() - Duration::from_secs(60);
-        assert!(s.tick(Ctx::default()).is_some(), "idle screen-off schedules the optional power-off deadline");
-        s.sleep_now(Ctx::default());
-        assert_eq!((s.state(), level(&file).as_str()), (State::Light, "0"));
-        assert!(s.auto_off.is_some(), "power-off counts from screen off, no suspend required");
-        s.deep(Ctx::default(), SuspendOrigin::Other); // final barrier even if a future caller bypasses sleep_now
-        assert_eq!(s.state(), State::Light);
-        s.timers.light_since = Some(Instant::now() - Duration::from_secs(3600));
-        s.tick(Ctx::default());
-        assert_eq!(s.state(), State::Light);
-        assert!(!forbidden.exists() && !dir.join("wakealarm").exists(), "no alarm set before the switch-off");
-        s.auto_off = Some(crate::auto_off::Plan::new(crate::auto_off::clock() - 2.0 * HOUR, 1, HOUR));
-        let battery = dir.join("battery");
-        std::fs::create_dir_all(&battery).unwrap();
-        s.battery_dir = battery.clone();
-        std::fs::write(battery.join("capacity"), "60").unwrap();
-        std::fs::write(battery.join("status"), "Charging").unwrap();
-        s.tick(Ctx::default());
-        assert_eq!(s.state(), State::Light, "never auto-off on the charger");
-        std::fs::write(battery.join("status"), "Discharging").unwrap();
-        s.tick(Ctx::default());
-        assert_eq!(s.state(), State::PoweringOff);
-        assert!(powered_off(&dir));
-        assert!(!forbidden.exists());
-        // The switch-off is a power off like the others: the alarm disarmed and read back first (nothing was ever armed:
-        // the file did not exist before; the disarm made it in this fake folder and it says 0, never "+N").
-        let log = shutdown_log_with(&dir, "ended: exit 0");
-        assert!(log.contains("RTC alarm disarm verified") && log.contains("before=no-rtc"), "nothing was ever armed: {log}");
-        assert_eq!(std::fs::read_to_string(dir.join("wakealarm")).unwrap_or_default(), "0");
-    }
-
-    #[cfg(feature = "brick")]
     #[test]
     fn sm8550_never_suspends_or_sets_an_alarm_and_can_switch_off_in_the_dark() {
         let (dir, mut s, file) = test_sleep("sm8550");
@@ -5296,40 +5757,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("wakealarm")).unwrap_or_default(), "0");
     }
 
-    #[cfg(not(feature = "brick"))]
-    #[test]
-    fn dark_in_light_sleep_after_failed_suspends_it_switches_off_on_battery_only() {
-        let (dir, mut s, file) = test_sleep("light-off");
-        s.light(Ctx::default());
-        // The failed suspend's news: back to light sleep, the plan kept.
-        s.state = State::Deep;
-        s.deep_seq = 2;
-        let plan = crate::auto_off::Plan::new(crate::auto_off::clock() - 4.0 * HOUR, 3, HOUR);
-        s.auto_off = Some(plan);
-        s.tx.send(Msg::Woke { seq: 2, slept: false, hooks_us: None, volume_us: None }).unwrap();
-        s.tick(Ctx::default());
-        assert_eq!(s.state(), State::Light);
-        // On the charger (or not read yet): it stays dark and looks again a minute on.
-        let battery = dir.join("battery");
-        std::fs::create_dir_all(&battery).unwrap();
-        s.battery_dir = battery.clone();
-        std::fs::write(battery.join("capacity"), "60").unwrap();
-        std::fs::write(battery.join("status"), "Charging").unwrap();
-        let next = s.tick(Ctx::default()).expect("a next look");
-        assert!(next <= Instant::now() + Duration::from_secs(61));
-        std::fs::remove_file(battery.join("capacity")).unwrap();
-        s.tick(Ctx::default());
-        assert_eq!(s.state(), State::Light, "a battery that can't be read is no reason");
-        // Unplugged: switched off, dark.
-        std::fs::write(battery.join("capacity"), "60").unwrap();
-        std::fs::write(battery.join("status"), "Discharging").unwrap();
-        s.tick(Ctx::default());
-        assert_eq!(s.state(), State::PoweringOff);
-        assert!(powered_off(&dir));
-        assert_eq!(level(&file), "0");
-    }
-
-    #[cfg(feature = "brick")]
     #[test]
     fn dark_in_light_sleep_after_failed_suspends_it_switches_off_on_battery_only() {
         let (dir, mut s, file) = test_sleep("light-off");
@@ -5362,27 +5789,6 @@ mod tests {
         assert_eq!(level(&file), "0");
     }
 
-    #[cfg(not(feature = "brick"))]
-    #[test]
-    fn a_wake_ends_the_plan_and_a_late_switch_off_does_nothing() {
-        let (dir, mut s, file) = test_sleep("late-alarm");
-        s.light(Ctx::default());
-        s.state = State::Deep;
-        s.deep_seq = 5;
-        s.auto_off = Some(crate::auto_off::Plan::new(0.0, 3, HOUR));
-        s.tx.send(Msg::Resumed { seq: 5, at_us: crate::trace::now_us() }).unwrap();
-        s.tick(Ctx::default());
-        s.screen_job.take().unwrap().join().unwrap();
-        assert_eq!((s.state(), level(&file).as_str()), (State::Awake, "120"));
-        assert_eq!(s.auto_off, None, "the next dark spell counts from its own first suspend");
-        // News of a switch-off arriving now (an alarm after the manual wake) changes nothing.
-        s.tx.send(Msg::SwitchOff { seq: 5, hours: 3 }).unwrap();
-        s.tick(Ctx::default());
-        assert_eq!(s.state(), State::Awake);
-        assert!(!powered_off_now(&dir));
-    }
-
-    #[cfg(feature = "brick")]
     #[test]
     fn a_wake_ends_the_plan_and_a_late_switch_off_does_nothing() {
         let (dir, mut s, file) = test_sleep("late-alarm");
@@ -5396,7 +5802,7 @@ mod tests {
         assert_eq!((s.state(), level(&file).as_str()), (State::Awake, "120"));
         assert_eq!(s.auto_off, None, "the next dark spell counts from its own first suspend");
         // News of a switch-off arriving now (an alarm after the manual wake) changes nothing.
-        s.tx.send(Msg::SwitchOff { seq: 5, minutes: 180 }).unwrap();
+        s.tx.send(Msg::SwitchOff { seq: 5, minutes: 180, watch: NOBODY }).unwrap();
         s.tick(Ctx::default());
         assert_eq!(s.state(), State::Awake);
         assert!(!powered_off_now(&dir));
@@ -5692,6 +6098,7 @@ mod tests {
         assert_eq!(s.state(), State::Awake);
         assert!(s.on_pad(&lid(true), Ctx::default()), "the lid never reaches the UI");
         assert_eq!(s.state(), State::Deep, "Sleep, the default: saved and suspending");
+        assert_eq!(s.deep_origin, Some(SuspendOrigin::Lid), "a person's own act, as the power key: no inhibitor holds it in light sleep");
         assert!(s.on_pad(&lid(false), Ctx::default()), "opened while asleep: the system's own wake brings it back");
 
         let (_dir, mut s, file) = test_sleep("lid-screen-off");
@@ -5728,6 +6135,12 @@ mod tests {
         s.light(Ctx::default());
         s.on_pad(&lid(true), Ctx::default());
         assert_eq!(s.state(), State::Deep, "closed while dark: on into deep sleep");
+        assert_eq!(s.deep_origin, Some(SuspendOrigin::Lid));
+        // The timers' own deep sleep still respects an inhibitor.
+        let (_dir, mut s, _) = test_sleep("lid-light-timer");
+        s.light(Ctx::default());
+        s.deep(Ctx::default(), SuspendOrigin::Other);
+        assert_eq!(s.deep_origin, Some(SuspendOrigin::Other));
     }
 
     /// The RG Rotate's swivel reports `SW_LID` (base618's "Hall Swivel"). Swivel closed: Rotate picture, the behaviour
@@ -6532,36 +6945,6 @@ mod tests {
         assert!(new.contains("if shelf_battery_guard_runs(cfg!(all(target_os = \"android\", feature = \"handheld\")))"), "{new}");
     }
 
-    #[cfg(not(feature = "brick"))]
-    #[test]
-    fn the_low_battery_guard_still_switches_off_with_the_screen_on_and_only_once() {
-        let (dir, mut s, file) = test_sleep("guard");
-        s.light(Ctx::default());
-        s.auto_off = Some(crate::auto_off::Plan::new(0.0, 3, HOUR));
-        // Critical while a suspend is under way: nothing until it comes back.
-        s.state = State::Deep;
-        s.deep_seq = 1;
-        s.tx.send(Msg::Battery(crate::low_battery::Alert::Critical(2))).unwrap();
-        s.tick(Ctx::default());
-        assert_eq!(s.state(), State::Deep);
-        // The suspend failed: back in light sleep, the guard's power-off with the screen on ("Battery empty").
-        s.tx.send(Msg::Woke { seq: 1, slept: false, hooks_us: None, volume_us: None }).unwrap();
-        s.tick(Ctx::default());
-        assert_eq!(s.state(), State::PoweringOff);
-        s.screen_job.take().unwrap().join().unwrap();
-        assert_eq!(level(&file), "120", "the guard shows what it does, as before");
-        assert!(powered_off(&dir));
-        // A switch-off after sleeping on top of it: nothing more.
-        s.tx.send(Msg::SwitchOff { seq: 1, hours: 3 }).unwrap();
-        s.tick(Ctx::default());
-        assert_eq!(std::fs::read_to_string(dir.join("powered-off")).unwrap().lines().count(), 1);
-        assert_eq!(crate::auto_off::take_note(&dir), None, "the guard's power-off leaves no switch-off note");
-        // 0.9 (#8): it leaves its own, so the next start says why the Pocket was off (red before: none).
-        let said = crate::low_battery::take_empty_note(&dir).map(|n| n.text()).unwrap_or_default();
-        assert!(said.starts_with(crate::low_battery::EMPTY_SAID), "{said:?}");
-    }
-
-    #[cfg(feature = "brick")]
     #[test]
     fn the_low_battery_guard_still_switches_off_with_the_screen_on_and_only_once() {
         let (dir, mut s, file) = test_sleep("guard");
@@ -6581,7 +6964,7 @@ mod tests {
         assert_eq!(level(&file), "120", "the guard shows what it does, as before");
         assert!(powered_off(&dir));
         // A switch-off after sleeping on top of it: nothing more.
-        s.tx.send(Msg::SwitchOff { seq: 1, minutes: 180 }).unwrap();
+        s.tx.send(Msg::SwitchOff { seq: 1, minutes: 180, watch: NOBODY }).unwrap();
         s.tick(Ctx::default());
         assert_eq!(std::fs::read_to_string(dir.join("powered-off")).unwrap().lines().count(), 1);
         assert_eq!(crate::auto_off::take_note(&dir), None, "the guard's power-off leaves no switch-off note");
@@ -6840,6 +7223,8 @@ mod tests {
             fn clock(&mut self) -> f64 { self.clock }
             fn alarm(&mut self, _: Option<u64>) {}
             fn power_presses(&mut self) -> u64 { 0 }
+            fn lid_opens(&mut self) -> u64 { 0 }
+            fn lid_closed(&mut self) -> Option<bool> { None }
             fn settle(&mut self) {}
             fn power(&mut self) -> Option<crate::low_battery::Level> {
                 // On charger at the first auto-off alarm -> re-suspends once.
@@ -6848,7 +7233,7 @@ mod tests {
             fn wall_offset(&mut self) -> f64 { 0.0 }
             fn shutting_down(&mut self) -> bool { false }
             fn pause(&mut self, _: Duration) {}
-            fn switch_off(&mut self, _: crate::auto_off::Plan) {}
+            fn switch_off(&mut self, _: crate::auto_off::Plan, _: Watch) {}
         }
 
         let mut steps = AudioOrderSteps { events: Vec::new(), suspends: 0, clock: 100.0 };

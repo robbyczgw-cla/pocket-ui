@@ -224,12 +224,13 @@ pub fn scoped<R>(t: u8, f: impl FnOnce() -> R) -> R {
     out
 }
 
-/// Settings → Look → **Theme** (called Colours until 0.9.1): eleven sets shared across Barlow and Retro (seven colour
+/// Settings → Look → **Theme** (called Colours until 0.9.1): fifteen sets shared across Barlow and Retro (eleven colour
 /// sets and four rooms), each with dark and light palettes and matching Cabinet wood, plates and slot light. Cocoa is
 /// the default (`DARK`/`LIGHT` in Barlow, `retro::COCOA` in Retro; legacy `"warm"` in settings.json migrates to Cocoa);
 /// Pea brings monochrome handheld greens to both styles; OLED Black keeps true `#000000` panels with warm ivory ink;
-/// the four console sets lean on classic handheld/console colours without their names. Every text pair is checked for
-/// WCAG AA in both styles and both appearances (the tests below).
+/// the four console sets lean on classic handheld/console colours without their names; Rose, Berry, Lagoon and Honey
+/// are soft, low-glare pages with one hue carried through. Every text pair is checked for WCAG AA in both styles and
+/// both appearances (the tests below).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Colours {
@@ -249,6 +250,14 @@ pub enum Colours {
     GreenX,
     /// Grey plastic with a deep blue.
     BlueStation,
+    /// Dusty pink and cream, a soft rosewood stain.
+    Rose,
+    /// Deep crimson and warm blush paper.
+    Berry,
+    /// Sea turquoise over cool mint paper.
+    Lagoon,
+    /// Golden ochre on warm buttery paper.
+    Honey,
     /// The 1980s den: umber plaster over honey-teak wainscoting (`era_room`).
     Eighties,
     /// The 1990s late evening: midnight slate, a black-ash hi-fi rack (`era_room`).
@@ -260,7 +269,7 @@ pub enum Colours {
 }
 
 impl Colours {
-    pub const ALL: [Colours; 11] = [
+    pub const ALL: [Colours; 15] = [
         Colours::Cocoa,
         Colours::Pea,
         Colours::OledBlack,
@@ -268,6 +277,10 @@ impl Colours {
         Colours::GreyBrick,
         Colours::GreenX,
         Colours::BlueStation,
+        Colours::Rose,
+        Colours::Berry,
+        Colours::Lagoon,
+        Colours::Honey,
         Colours::Eighties,
         Colours::Nineties,
         Colours::TwoThousands,
@@ -284,6 +297,10 @@ impl Colours {
             Colours::GreyBrick => "Grey Brick",
             Colours::GreenX => "Green X",
             Colours::BlueStation => "Blue Station",
+            Colours::Rose => "Rose",
+            Colours::Berry => "Berry",
+            Colours::Lagoon => "Lagoon",
+            Colours::Honey => "Honey",
             Colours::Eighties => "80s",
             Colours::Nineties => "90s",
             Colours::TwoThousands => "2000s",
@@ -302,6 +319,10 @@ impl Colours {
             Colours::GreyBrick => "Grey handheld plastic with its dark green.",
             Colours::GreenX => "Bright green on black.",
             Colours::BlueStation => "Grey plastic with a deep blue.",
+            Colours::Rose => "Dusty pink and cream, like a rosewood shelf.",
+            Colours::Berry => "Deep berry red on warm blush paper.",
+            Colours::Lagoon => "Sea turquoise over cool mint paper.",
+            Colours::Honey => "Golden honey on warm, buttery paper.",
             Colours::Eighties => "An 80s den: teak panels, a warm lamp, records.",
             Colours::Nineties => "A 90s late evening: slate walls, a desk lamp, a hi-fi.",
             Colours::TwoThousands => "A 2000s studio: sky-pearl walls, brushed aluminium, a lava lamp.",
@@ -356,7 +377,7 @@ impl Colours {
         }
     }
 
-    /// `POCKETUI_COLOURS=cocoa|pea|oled-black|indigo-cube|grey-brick|green-x|blue-station|eighties|nineties|two-thousands|firefly`
+    /// `POCKETUI_COLOURS=cocoa|pea|oled-black|indigo-cube|grey-brick|green-x|blue-station|rose|berry|lagoon|honey|eighties|nineties|two-thousands|firefly`
     /// (`warm` is accepted as an alias for `cocoa`): overrides settings.json for snapshots and tests.
     pub fn from_env() -> Option<Colours> {
         let v = std::env::var("POCKETUI_COLOURS").ok()?;
@@ -373,6 +394,10 @@ impl Colours {
             Colours::GreyBrick => &GREY_BRICK,
             Colours::GreenX => &GREEN_X,
             Colours::BlueStation => &BLUE_STATION,
+            Colours::Rose => &ROSE,
+            Colours::Berry => &BERRY,
+            Colours::Lagoon => &LAGOON,
+            Colours::Honey => &HONEY,
             Colours::Eighties => &EIGHTIES,
             Colours::Nineties => &NINETIES,
             Colours::TwoThousands => &TWO_THOUSANDS,
@@ -1023,6 +1048,252 @@ pub const TWO_THOUSANDS: Scheme = Scheme {
     lamp: 0x80eaf7,
 };
 
+/// The four soft colour themes (Rose, Berry, Lagoon, Honey): each a warm, low-glare page with one hue carried through the
+/// spines, the selection band, the key chips, the favourites' colour and the Cabinet's stain, plate and slot light.
+pub const ROSE: Scheme = Scheme {
+    dark: Palette {
+        void: 0x1e1317,
+        spine: 0x33212a,
+        label: 0xf7e3ea,
+        ink: 0x2a1219,
+        chalk: 0xf1dfe5,
+        dust: 0xc29fab,
+        keycap: 0x47303b,
+        alert: 0xf0786a,
+        on_alert: INK,
+        label_dust: 0x6a4553,
+        off: 0x5e4551,
+        text: 0xffffff,
+        soft: 0xedd8df,
+        quiet: 0xcbabb6,
+        pill: 0x2c1c23,
+        chip: 0xeeaacb,
+        band: 0x95467a,
+        select: 0xf7e3ea,
+        amber: 0xf4a6c8,
+        star: 0xffc9d8,
+        split_bg: 0x24171c,
+        split_dim: 0xcfb2bc,
+        on_wash: 0xffffff,
+        t: 0,
+    },
+    light: Palette {
+        void: 0xfbedf4,
+        spine: 0xf2dce7,
+        label: 0xfffbfc,
+        ink: 0x1f1216,
+        chalk: 0x2e1d23,
+        dust: 0x6e4c58,
+        keycap: 0xe8ced6,
+        alert: 0xa63a28,
+        on_alert: 0xfffdf8,
+        label_dust: 0x6a4955,
+        off: 0xb59ea7,
+        text: 0x24161b,
+        soft: 0x3d2a31,
+        quiet: 0x5e4450,
+        pill: 0xf3dfe9,
+        chip: 0x8c3862,
+        band: 0xedbfd6,
+        select: 0xfffbfc,
+        amber: 0x9a2e58,
+        star: 0xb23c68,
+        split_bg: 0xf6e4ec,
+        split_dim: 0x5e4450,
+        on_wash: 0x24161b,
+        t: 255,
+    },
+    wood: [0x7a4058, 0xdcaabf],
+    stain: 190,
+    holder: 0xb06a8c,
+    card: 0xfbe8ee,
+    card_ink: 0x4a1c2e,
+    lamp: 0xffd6e6,
+};
+
+pub const BERRY: Scheme = Scheme {
+    dark: Palette {
+        void: 0x1d0e11,
+        spine: 0x33191e,
+        label: 0xf6e3e2,
+        ink: 0x241010,
+        chalk: 0xefdcdc,
+        dust: 0xc09699,
+        keycap: 0x4a242a,
+        alert: 0xffa06a,
+        on_alert: INK,
+        label_dust: 0x6b3a40,
+        off: 0x5c3a3f,
+        text: 0xffffff,
+        soft: 0xebd5d6,
+        quiet: 0xcaa4a7,
+        pill: 0x2b1418,
+        chip: 0xee8c80,
+        band: 0x962424,
+        select: 0xf6e3e2,
+        amber: 0xf58a78,
+        star: 0xffc46b,
+        split_bg: 0x231114,
+        split_dim: 0xcbabae,
+        on_wash: 0xffffff,
+        t: 0,
+    },
+    light: Palette {
+        void: 0xf6e5e1,
+        spine: 0xecd1cc,
+        label: 0xfffbfa,
+        ink: 0x1e1010,
+        chalk: 0x2d1b1b,
+        dust: 0x6d4545,
+        keycap: 0xe7cac7,
+        alert: 0x8f4a00,
+        on_alert: 0xfffdf8,
+        label_dust: 0x6a4343,
+        off: 0xb39c9a,
+        text: 0x241514,
+        soft: 0x3e2726,
+        quiet: 0x5e3e3e,
+        pill: 0xeed5d0,
+        chip: 0x8e1f26,
+        band: 0xe6aea8,
+        select: 0xfffbfa,
+        amber: 0x9e1b32,
+        star: 0xb3263c,
+        split_bg: 0xf1ddd9,
+        split_dim: 0x5e3e3e,
+        on_wash: 0x241514,
+        t: 255,
+    },
+    wood: [0x6e2228, 0xd09a94],
+    stain: 200,
+    holder: 0x9a2b30,
+    card: 0xf8e4e4,
+    card_ink: 0x4a1018,
+    lamp: 0xffc8b4,
+};
+
+pub const LAGOON: Scheme = Scheme {
+    dark: Palette {
+        void: 0x0a1918,
+        spine: 0x16302d,
+        label: 0xdff5ef,
+        ink: 0x0c1a18,
+        chalk: 0xd9ece8,
+        dust: 0x8fb3ab,
+        keycap: 0x1f423d,
+        alert: 0xf0786a,
+        on_alert: INK,
+        label_dust: 0x3a5f58,
+        off: 0x3e5a55,
+        text: 0xffffff,
+        soft: 0xd2e6e1,
+        quiet: 0xa6c4bd,
+        pill: 0x12282a,
+        chip: 0x5fd3bd,
+        band: 0x17706a,
+        select: 0xdff5ef,
+        amber: 0x5fe0c8,
+        star: 0xa8f0e0,
+        split_bg: 0x0d1f1e,
+        split_dim: 0xa9c6bf,
+        on_wash: 0xffffff,
+        t: 0,
+    },
+    light: Palette {
+        void: 0xe3f4f0,
+        spine: 0xcfe9e3,
+        label: 0xfafffd,
+        ink: 0x0e1a18,
+        chalk: 0x1d2b29,
+        dust: 0x435a55,
+        keycap: 0xbfe0d8,
+        alert: 0xa63a28,
+        on_alert: 0xfffdf8,
+        label_dust: 0x435a55,
+        off: 0x98ada8,
+        text: 0x152321,
+        soft: 0x2c3d3a,
+        quiet: 0x3f5550,
+        pill: 0xd2ebe5,
+        chip: 0x0b5f58,
+        band: 0xa8dcd2,
+        select: 0xfafffd,
+        amber: 0x0a6a60,
+        star: 0x12807a,
+        split_bg: 0xd8eee9,
+        split_dim: 0x3f5550,
+        on_wash: 0x152321,
+        t: 255,
+    },
+    wood: [0x1e5a52, 0x9fd6c8],
+    stain: 210,
+    holder: 0x1f8a7c,
+    card: 0xe4f6f1,
+    card_ink: 0x093a35,
+    lamp: 0xc4fff0,
+};
+
+pub const HONEY: Scheme = Scheme {
+    dark: Palette {
+        void: 0x1c160b,
+        spine: 0x302719,
+        label: 0xf6ead0,
+        ink: 0x221a0c,
+        chalk: 0xf0e6cf,
+        dust: 0xbfae8a,
+        keycap: 0x463a20,
+        alert: 0xf0786a,
+        on_alert: INK,
+        label_dust: 0x66532c,
+        off: 0x5e5038,
+        text: 0xffffff,
+        soft: 0xece0c6,
+        quiet: 0xcab896,
+        pill: 0x2a2215,
+        chip: 0xe8c060,
+        band: 0x86661a,
+        select: 0xf6ead0,
+        amber: 0xf2c14e,
+        star: 0xffd86b,
+        split_bg: 0x221b10,
+        split_dim: 0xcdbd9c,
+        on_wash: 0xffffff,
+        t: 0,
+    },
+    light: Palette {
+        void: 0xfaf1d8,
+        spine: 0xf0e0b8,
+        label: 0xfffcf1,
+        ink: 0x1d170a,
+        chalk: 0x2c2412,
+        dust: 0x66542c,
+        keycap: 0xe8d5a4,
+        alert: 0xa63a28,
+        on_alert: 0xfffdf8,
+        label_dust: 0x625130,
+        off: 0xb3a582,
+        text: 0x231c0e,
+        soft: 0x3d3220,
+        quiet: 0x5b4a27,
+        pill: 0xf2e3bc,
+        chip: 0x765608,
+        band: 0xecd08a,
+        select: 0xfffcf1,
+        amber: 0x7a5306,
+        star: 0x8f660a,
+        split_bg: 0xf5e9c8,
+        split_dim: 0x5b4a27,
+        on_wash: 0x231c0e,
+        t: 255,
+    },
+    wood: [0x8a6420, 0xdcc07a],
+    stain: 170,
+    holder: 0xb88a24,
+    card: 0xf8ecc8,
+    card_ink: 0x4a3606,
+    lamp: 0xffe6a8,
+};
+
 /// WCAG 2 relative luminance of a 0RGB colour.
 pub fn luminance(c: u32) -> f64 {
     let ch = |s: u32| {
@@ -1113,7 +1384,7 @@ mod tests {
         assert!(low.is_empty(), "below 4.5:1:\n{}", low.join("\n"));
     }
 
-    /// Settings → Look → Style → Retro's palettes (`retro`, all 11 unified themes), dark and light: every pair above at WCAG AA,
+    /// Settings → Look → Style → Retro's palettes (`retro`, all 15 unified themes), dark and light: every pair above at WCAG AA,
     /// plus the text Retro puts in its windows (the hint bar, the pause menu, notices, quick settings), and the frame's
     /// line and the selection bar at 3:1 against the page (WCAG's non-text contrast).
     #[test]
@@ -1189,11 +1460,12 @@ mod tests {
         assert_eq!(Colours::Pea.step_on(true, false), Colours::OledBlack);
         assert_eq!(Colours::Cocoa.step_on(false, false), Colours::Firefly);
         // The Mobile view doesn't offer the era sets (it paints no room); Android's handheld view does, as Linux.
-        assert_eq!(Colours::Cocoa.step_on(false, true), Colours::BlueStation);
-        assert_eq!(Colours::BlueStation.step_on(true, true), Colours::Cocoa);
+        assert_eq!(Colours::Cocoa.step_on(false, true), Colours::Honey);
+        assert_eq!(Colours::BlueStation.step_on(true, true), Colours::Rose);
+        assert_eq!(Colours::Honey.step_on(true, true), Colours::Cocoa);
         // An era set the handheld view chose, stepped in the Mobile view: on to Cocoa (or back to the last offered).
         assert_eq!(Colours::Eighties.step_on(true, true), Colours::Cocoa);
-        assert_eq!(Colours::TwoThousands.step_on(false, true), Colours::BlueStation);
+        assert_eq!(Colours::TwoThousands.step_on(false, true), Colours::Honey);
     }
 
     #[test]
@@ -1233,8 +1505,8 @@ mod tests {
     /// The 90s and 2000s era palettes stay clearly distinct in both appearances (including perceptual CIELAB ΔE on the
     /// light walls exceeding the dark pair's) and keep their focused row pill (`select` on `void`) and focus text
     /// (`ink` on `select`) at 4.5:1 or better.
-    #[test]
-    fn nineties_and_two_thousands_are_distinct_with_high_contrast_focus() {
+    /// CIELAB ΔE (CIE76) of two colours: how far apart they look.
+    fn delta_e(a: u32, b: u32) -> f64 {
         let lab = |c: u32| -> [f64; 3] {
             let lin = |s: u32| {
                 let v = ((c >> s) & 0xff) as f64 / 255.0;
@@ -1247,10 +1519,40 @@ mod tests {
             let fz = f((r * 0.0193339 + g * 0.1191920 + b * 0.9503041) / 1.08883);
             [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
         };
-        let delta_e = |a: u32, b: u32| -> f64 {
-            let (la, lb) = (lab(a), lab(b));
-            ((la[0] - lb[0]).powi(2) + (la[1] - lb[1]).powi(2) + (la[2] - lb[2]).powi(2)).sqrt()
+        let (la, lb) = (lab(a), lab(b));
+        ((la[0] - lb[0]).powi(2) + (la[1] - lb[1]).powi(2) + (la[2] - lb[2]).powi(2)).sqrt()
+    }
+
+    /// Every theme looks like itself: what a player sees change when stepping the Theme row (the selection band, the key
+    /// chips, the favourites' colour in both appearances and the light page) lies on average at least 15 ΔE from every
+    /// other theme's, so no new theme is a near copy of one already there (Rose and Berry, Lagoon and 2000s, Honey and
+    /// 80s are the close neighbours).
+    #[test]
+    fn every_theme_looks_like_itself() {
+        let tell = |s: &Scheme| [s.dark.chip, s.dark.band, s.dark.amber, s.light.void, s.light.chip, s.light.band, s.light.amber];
+        // Two older pairs sit closer and are told apart otherwise: Pea and Grey Brick by the greens
+        // `all_fifteen_themes_are_distinct_and_consistent_across_styles` measures, OLED Black and 80s by the 80s room.
+        // They keep their own floor, so neither comes any closer.
+        let floor = |a: Colours, b: Colours| match (a, b) {
+            (Colours::Pea, Colours::GreyBrick) => 14.0,
+            (Colours::OledBlack, Colours::Eighties) => 12.0,
+            _ => 15.0,
         };
+        let mut close = Vec::new();
+        for (i, a) in Colours::ALL.iter().enumerate() {
+            for b in &Colours::ALL[i + 1..] {
+                let (x, y) = (tell(a.scheme()), tell(b.scheme()));
+                let d = x.iter().zip(&y).map(|(p, q)| delta_e(*p, *q)).sum::<f64>() / x.len() as f64;
+                if d < floor(*a, *b) {
+                    close.push(format!("{} and {}: {d:.1}", a.label(), b.label()));
+                }
+            }
+        }
+        assert!(close.is_empty(), "themes too alike (mean ΔE under their floor):\n{}", close.join("\n"));
+    }
+
+    #[test]
+    fn nineties_and_two_thousands_are_distinct_with_high_contrast_focus() {
         let band_of = |w: &crate::era_room::WallSpec| match w.lower {
             crate::era_room::Lower::Panels { band, .. }
             | crate::era_room::Lower::Lake { band, .. }
@@ -1286,11 +1588,11 @@ mod tests {
         assert_eq!((DARK.chalk, DARK.dust, DARK.keycap, DARK.alert), (CHALK, DUST, KEYCAP, ALERT));
     }
 
-    /// All 11 unified themes stay distinct across both Barlow and Retro (unique `page_key` across all 44
+    /// All 15 unified themes stay distinct across both Barlow and Retro (unique `page_key` across all 60
     /// style/theme/appearance combinations, unique light page colours, dark/light luminance bounds, perceptual
     /// separation of Pea vs Grey Brick and Green X) and preserve the active theme when switching Style.
     #[test]
-    fn all_eleven_themes_are_distinct_and_consistent_across_styles() {
+    fn all_fifteen_themes_are_distinct_and_consistent_across_styles() {
         use crate::font_style::{for_this_thread, FontStyle, RetroLetters};
         let lab = |c: u32| -> [f64; 3] {
             let lin = |s: u32| {
@@ -1342,7 +1644,7 @@ mod tests {
                 assert_eq!(pal(), rs.dark);
             }
         }
-        assert_eq!(all_keys.len(), Colours::ALL.len() * 4, "44 unique style/theme/appearance cache keys");
+        assert_eq!(all_keys.len(), Colours::ALL.len() * 4, "60 unique style/theme/appearance cache keys");
 
         // Pea is perceptually distinct from both Grey Brick and Green X in Barlow.
         assert!(delta_e(PEA.light.void, GREY_BRICK.light.void) >= 8.0);

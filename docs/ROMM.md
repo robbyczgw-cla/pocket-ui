@@ -282,17 +282,59 @@ and RomM's own player in the browser all use the slot `autosave` and MD5.
 
 The Continue state (the moment Quit keeps, `<base>.pstate.auto.z`) of a RomM game goes to RomM after the game, beside its
 in-game save, and comes down before a start on a Pocket that plays the game with the same core (`romm_states`, wired in
-`app_romm::SaveSync`). The same switch as saves (**Sync saves**); nothing to choose.
+`app_romm::SaveSync`). It needs **Sync saves** on, and has a switch of its own right under it: **Sync Continue states**
+(settings.json's `romm_states_off`, On unless switched off; `settings::romm_states`, read by `romm_states` on its worker
+before every request to `/api/states` and before a Continue is put in place). Off: no Continue goes up or comes down, a
+sync under way stops before its next request (an upload under way gets no labels, so no Pocket takes it), a moment that
+waited is dropped from `state-sync.json` (`switched_off` and `forget_pending`: one kept before Off never goes up, even when
+the switch is On again before its turn), and the in-game saves sync as before (`romm_saves` never reads it).
 
-- **RomM's side.** `POST /api/states?rom_id&emulator=<core>` (multipart `stateFile`, scope `assets.write`, which pairing
-  already asks for), then `PUT /api/states/{id}/labels`; `GET /api/states?rom_id` and `GET /api/states/{id}/content`
+- **RomM's side.** `POST /api/states?rom_id&emulator=pocket-core&core=pocket-core` (multipart `stateFile`, scope
+  `assets.write`, which pairing already asks for), then `PUT /api/states/{id}/labels`; `GET /api/states?rom_id` and `GET /api/states/{id}/content`
   (`assets.read`). RomM 5.4 keeps one state per file name and game and updates it in place, so the file name carries the
-  core too (`pocket-ui-continue-<core>.pstate.auto.z`): one Continue per game and core on RomM, another core's never
-  replaced. RomM's `core` field is set only by its streaming player and is left alone. Its state rows have no MD5, so the
+  core too (`pocket-ui-continue-<core>.state`): one Continue per game and core on RomM, another core's never
+  replaced. The file name is where a Pocket reads the core from (`romm_states::core_of`); `emulator` and `core` both
+  say `pocket-core` (`romm_states::ROMM_RUNNER`), see "Not for the browser" below. Its state rows have no MD5, so the
   labels carry what a download is checked against: `pocket-ui played <time>`, `pocket-ui state <md5>`,
   `pocket-ui save <md5|none>` (the player's own labels stay). A row without all three (RomM's player in the browser,
   another app) is never taken; a row whose bytes went up but whose labels didn't fails the MD5 check and isn't taken
   either until the next upload puts them on.
+- **The file.** What goes up is the moment as the core serialized it: the Continue on the card unpacked
+  (`state_file::unpack` of the bytes checked by their own header and checksum), a plain libretro state.
+  `pocket-ui state` is the MD5 of those bytes. 0.10 and 0.11 sent the card's
+  compressed file instead (`pocket-ui-continue-<core>.pstate.auto.z`, `state_file`'s `PCKSTZ` header, its MD5 that of
+  the file); such a row is still taken (`ServerState::packed`) and lands as it came, once it unpacked whole on this
+  Pocket (both its checksums, a moment of at most `romm_states::MAX_STATE`, its header's size checked before anything is
+  unpacked, so a small file that claims a huge moment costs nothing). A plain one is checked (RomM's
+  size, the MD5 label, at most `state_file::MAX_STATE`), packed as the card keeps a Continue (`state_file::pack`) and
+  unpacked once more to the very bytes RomM had before it is staged. The Continue here counts as RomM's when either MD5
+  matches (the file's or the moment's), so a Pocket that took or sent a Continue on 0.11 doesn't take it again. A Pocket
+  on 0.10 or 0.11 looks only for the old name and never sees a plain one; an old row it does see still needs the save it
+  was played with (below), so it never lands over newer play.
+- **Not for the browser.** A libretro state only loads in the very build of the core that wrote it. RomM's player in
+  the browser (EmulatorJS) runs its own builds under the same core names: its Gambatte takes 35029 bytes where
+  pocket-core's writes 35074 (measured with Tobu Tobu Girl), refuses the other size without a word, and RomM shows
+  "State loaded from server" whatever the core answered, so the game stays at its title screen. RomM 5.4 offers its
+  player every state whose `emulator` is empty or the player's core; RomM 5.5.2 every state whose `core` (else
+  `emulator`) is empty or names it, and boots the newest such state by itself when it is newer than the save. So a
+  Continue goes up with `emulator` and `core` both `pocket-core`: RomM lists it as another emulator's state and never
+  loads it in the browser. An upload under the same file name sets both fields anew (RomM 5.4 and 5.5.2), so a Continue
+  an earlier version sent under its core's name is named this way at the game's next upload. A Pocket still takes such
+  an earlier row (its file name names the core, its fields name no other core). Continues of 0.10 and 0.11
+  (`.pstate.auto.z`) keep their old names on RomM until they are replaced.
+- **Other programs' states stay on RomM.** RomM 5.5+ keeps the states of its save channels' snapshots in a state bank
+  (`user_channels[].current.states[core][slot]`): RomM's player in the browser and other apps put them there, a Pocket
+  never does (its Continue goes up through `/api/states` with its labels). They are states of other builds of a core,
+  often in RetroArch's container (`RASTATE`), which pocket-core's core refuses: taking one would say "Continue from
+  RomM" and then start fresh, with the Continue here pushed to Previous quit. So none is ever taken, whatever its slot,
+  time or save. They are counted with the other states Continue can't load (`DownReport::foreign_states`: "RomM has
+  states Continue can't load."), another core's by its name ("RomM has a state for another core."). A bank that can't be
+  read still makes the sync wait, as before.
+- **Both names, by play.** Rows of the core under either name are ordered by their `played` label (then RomM's time,
+  then the id), not by when RomM got them: a 0.11 Pocket that comes back online sends its older Continue after a newer
+  plain one went up, and that late upload must not put the older play on top. The first row decides when it is the one
+  here, one this Pocket had already, or older than the play here. When it goes with another in-game save, is too big or
+  arrives damaged, the next row may still come.
 - **The core.** A start takes only the row of the core it resolved (`frozen::Game::core`, the runner `app_launch`
   starts), and only for pocket-core (Android's player writes the same files). The Continue here must be that core's
   too, by its marks: the one beside it (`frozen_phone::read_mark`: Android, DS, Game Boy Advance) and the recent games'
@@ -309,17 +351,21 @@ in-game save, and comes down before a start on a Pocket that plays the game with
   Continue in use is never replaced: taken by a start that didn't end, a crash's retry, an older player's raw one, or a
   moment whose save didn't reach the card (`.battery-unsaved`).
 - **Writing.** The download goes into `<data>/romm/state-work/down-<id>-<md5>.part` (a cut one goes on from there at
-  the next start), is checked (RomM's size, the MD5 label, `state_file`'s own checksums), written beside the Continue
+  the next start), is checked (RomM's size, the MD5 label, `state_file`'s own checksums for an old one) and packed (a
+  plain one, above), written beside the Continue
   under a hidden name, synced and read back, with the played time as its file time. Then, under `romm_saves::Gate`
-  (no game started since the sync began, still wanted, the Continue still the one decided on): the Continue here and
-  its picture become Previous quit (`slots::prev_path`, as a Quit does), the mark is written, one rename puts RomM's in
-  place. Only renames under the gate, so a start never waits for a card write.
+  (no game started since the sync began, still wanted, the Continue still the one decided on): the mark is written and
+  one rename puts RomM's over the Continue here, so there is never a moment without one. The Continue here was set
+  aside under a second name before the gate (`slots::prepare_prev_kept`: a hard link, a copy on a card without links)
+  and becomes Previous quit with its picture only after that rename (`slots::commit_prev`, as a Quit does). Should the
+  rename fail, the mark goes back and what was set aside goes: the Continue and Previous quit stay as they were. Only
+  renames under the gate, so a start never waits for a card write.
 - **When.** Before a start, after the save's sync (`SAVES_BEFORE_START`), at most `CONTINUE_BEFORE_START` (8 s) more;
   then the download stops and the start goes on with the Continue here. After a game (`main.rs` passes the session's
   core and start time): a Continue the session wrote (`note_session`: the file's time after the start) waits in
   `<data>/romm/state-sync.json` and goes up after the save's sync; offline it goes with the next sync of that game
   (the retry after each read of the list).
-- **Size.** Up to `romm_states::MAX_STATE` (48 MB, the compressed file). Measured raw sizes (docs/HOST.md): 2D consoles
+- **Size.** Up to `romm_states::MAX_STATE` (48 MB: the compressed file on the card, and the moment that goes up). Measured raw sizes (docs/HOST.md): 2D consoles
   well under 1 MB (gpSP 416 KB, armGBA 788 KB, PC Engine 78 to 167 KB), PS1 about 4.5 MB, Saturn 8.8 MB, N64 16 MB,
   PSP up to 40 MB; the `.z` file is smaller. A bigger one stays on the Pocket. RomM's own limit is 512 MB.
 - **Older RomM.** A server that answers 404 or 405 to `POST /api/states` or to the labels has no states (or no labels
@@ -366,7 +412,9 @@ certificate store). Binary answers (covers) go through `fetch` into a file, neve
   games), another core's left alone on both sides, a Continue another core made here never replaced, Previous quit
   with its picture, newer play here kept, the save that goes with it, a cut, wrong or offline download changing nothing
   and going on later, a game starting meanwhile, a Continue in use, another app's states, labels that didn't go on,
-  waiting offline, the size guard, a sync no longer wanted.
+  waiting offline, the size guard, a sync no longer wanted; the upload a plain state (no `PCKSTZ` header, a `.state`
+  name, the MD5 of the moment) that lands packed and reads back byte for byte, a 0.11 Pocket's packed Continue still
+  taken, and Sync Continue states off (nothing up or down, the in-game save syncing on).
 
 ## Not yet
 

@@ -68,7 +68,11 @@ pub const BUSY_BLOCKS_SLEEP_FOR: Duration = Duration::from_secs(30 * 60);
 /// Releases. settings.json `update_url` overrides it (`file://` for tests and the device test).
 pub const DEFAULT_URL: &str = "https://pocketui.xyz/updates/stable/update.json";
 
-pub use crate::update_channel::{Release, Manifest, newer, resolve, parse_manifest};
+pub use crate::update_channel::{
+    Release, Manifest, UpdateChannel,
+    BETA_FEED_BASE, BETA_URL_STABLE, BETA_URL_BRICK, BETA_URL_DARKOS, BETA_URL_ANDROID,
+    beta_url_for, fetch_channel, select_newer, newer, resolve, parse_manifest,
+};
 
 /// Cargo.toml's version, or POCKETUI_VERSION at build time (scripts/release-app.sh sets it).
 pub fn app_version() -> &'static str {
@@ -346,7 +350,9 @@ fn send_usage_ping_with(tools: &Tools, url: &str, protocols: &str, redirects: &s
 
 fn fetch_manifest_with(tools: &Tools, url: &str, key: &[u8; 32]) -> Result<Manifest, String> {
     let json = fetch(tools, url)?;
-    let sig = fetch(tools, &format!("{url}.sig"))?;
+    let sig = fetch(tools, &format!("{url}.sig")).map_err(|e| {
+        if e.starts_with("No updates published yet.") { crate::update_channel::NOT_SIGNED.to_string() } else { e }
+    })?;
     let manifest = parse_manifest(&json, &String::from_utf8_lossy(&sig), key)?;
     #[cfg(feature = "brick")]
     if crate::darkos::host() { return darkos_manifest(&json, manifest); }
@@ -1510,9 +1516,8 @@ mod tests {
         assert!(newer("0.2.10", "0.2.9") && !newer("0.2.9", "0.2.10"), "numbers, not text");
         assert!(newer("1.0.0", "0.99.99"));
         assert!(!newer("", "0.2.0") && !newer("0.2.0", "0.2.0\n"));
-        // Every pocket-ui compares like this, 0.1.x and 0.2.x too, so a channel only ever names plain X.Y.Z
-        // (scripts/release-channel.sh refuses the rest): a suffix's number counts, and a missing group is lower.
-        assert!(newer("0.3.0-rc1", "0.3.0") && !newer("0.3.0", "0.3.0-rc1"), "0.3.0 would never be offered to an rc");
+        // SemVer pre-releases sort below the final release (`0.3.0 > 0.3.0-rc1`); build metadata (`+dev`) has no precedence.
+        assert!(newer("0.3.0", "0.3.0-rc1") && !newer("0.3.0-rc1", "0.3.0"), "final release is newer than an rc");
         assert!(!newer("0.3.0", "0.3.0+dev") && !newer("0.3.0+dev", "0.3.0"));
         assert!(newer("0.3.0", "0.3"));
     }
@@ -3033,6 +3038,141 @@ cp "${SYSTEM_ROOT}/boot/new.cfg" "$BOOT_ROOT/boot/new.cfg"
         let tools = Tools { curl: &down, unsquashfs: "unsquashfs", ..TOOLS };
         assert!(fetch_manifest_with(&tools, url, &key.verifying_key().to_bytes()).unwrap_err().contains("Couldn't reach"));
         assert!(fetch(&tools, url).is_err());
+    }
+
+    #[test]
+    fn beta_channel_verifies_ed25519_signatures_and_chooses_newer_offer_across_feeds() {
+        let tmp = TempDir::new("beta-channel-feeds");
+        let our_key = SigningKey::from_bytes(&[7u8; 32]);
+        let wrong_key = SigningKey::from_bytes(&[8u8; 32]);
+        let pub_key = our_key.verifying_key().to_bytes();
+
+        let write_feed = |dir: &Path, version: &str, signer: Option<&SigningKey>| -> String {
+            std::fs::create_dir_all(dir).unwrap();
+            let json = format!(
+                r#"{{"format":1,"app":{{"version":"{version}","url":"pocket-ui-{version}.tar.gz","sha256":"{}","size":42}}}}"#,
+                "a".repeat(64)
+            );
+            std::fs::write(dir.join("update.json"), &json).unwrap();
+            let sig_path = dir.join("update.json.sig");
+            if let Some(k) = signer {
+                let sig = base64::engine::general_purpose::STANDARD.encode(k.sign(json.as_bytes()).to_bytes());
+                std::fs::write(&sig_path, sig).unwrap();
+            } else {
+                let _ = std::fs::remove_file(&sig_path);
+            }
+            format!("file://{}/update.json", dir.display())
+        };
+
+        let stable_dir = tmp.path().join("stable");
+        let beta_dir = tmp.path().join("beta");
+        let stable_url = write_feed(&stable_dir, "0.11.0", Some(&our_key));
+        let beta_url = write_feed(&beta_dir, "0.12.0-beta.1", Some(&our_key));
+
+        // 1. Stable ignores Beta completely (never even asks beta_url).
+        let mut seen = Vec::new();
+        let (m, src) = fetch_channel(UpdateChannel::Stable, &stable_url, Some(&beta_url), |u| {
+            seen.push(u.to_string());
+            fetch_manifest_with(&TOOLS, u, &pub_key)
+        })
+        .unwrap();
+        assert_eq!(seen, vec![stable_url.clone()]);
+        assert_eq!(m.app.unwrap().version, "0.11.0");
+        assert_eq!(src, stable_url);
+
+        // 2. Beta picks the signed newer pre-release and remembers beta_url as its source for relative downloads.
+        let (m, src) = fetch_channel(UpdateChannel::Beta, &stable_url, Some(&beta_url), |u| {
+            fetch_manifest_with(&TOOLS, u, &pub_key)
+        })
+        .unwrap();
+        let app = m.app.unwrap();
+        assert_eq!(app.version, "0.12.0-beta.1");
+        assert_eq!(src, beta_url);
+        assert_eq!(app.download_urls(&src), vec![format!("file://{}/pocket-ui-0.12.0-beta.1.tar.gz", beta_dir.display())]);
+
+        // 3. Beta upgrades from beta.1 to rc.2.
+        write_feed(&beta_dir, "0.12.0-rc.2", Some(&our_key));
+        let (m, src) = fetch_channel(UpdateChannel::Beta, &stable_url, Some(&beta_url), |u| {
+            fetch_manifest_with(&TOOLS, u, &pub_key)
+        })
+        .unwrap();
+        assert_eq!(m.app.unwrap().version, "0.12.0-rc.2");
+        assert_eq!(src, beta_url);
+
+        // 4. Once final Stable 0.12.0 ships, Beta automatically returns to Stable over 0.12.0-rc.2.
+        write_feed(&stable_dir, "0.12.0", Some(&our_key));
+        let (m, src) = fetch_channel(UpdateChannel::Beta, &stable_url, Some(&beta_url), |u| {
+            fetch_manifest_with(&TOOLS, u, &pub_key)
+        })
+        .unwrap();
+        assert_eq!(m.app.unwrap().version, "0.12.0");
+        assert_eq!(src, stable_url);
+
+        // 5. Invalid signature on Beta is rejected (fail closed) even when Beta claims a huge version.
+        write_feed(&beta_dir, "99.0.0-beta.1", Some(&wrong_key));
+        let err = fetch_channel(UpdateChannel::Beta, &stable_url, Some(&beta_url), |u| {
+            fetch_manifest_with(&TOOLS, u, &pub_key)
+        })
+        .unwrap_err();
+        assert!(err.contains("isn't signed by us"), "{err}");
+
+        // 6. Stable is still unaffected even while Beta has an invalid signature.
+        let (m, src) = fetch_channel(UpdateChannel::Stable, &stable_url, Some(&beta_url), |u| {
+            fetch_manifest_with(&TOOLS, u, &pub_key)
+        })
+        .unwrap();
+        assert_eq!(m.app.unwrap().version, "0.12.0");
+        assert_eq!(src, stable_url);
+
+        // 7. Missing Beta feed (HTTP 404 / not published yet) falls back cleanly to signed Stable.
+        let missing_beta = format!("file://{}/missing/update.json", tmp.path().display());
+        let (m, src) = fetch_channel(UpdateChannel::Beta, &stable_url, Some(&missing_beta), |u| {
+            fetch_manifest_with(&TOOLS, u, &pub_key)
+        })
+        .unwrap();
+        assert_eq!(m.app.unwrap().version, "0.12.0");
+        assert_eq!(src, stable_url);
+
+        // 8. Present Beta update.json with HTTP 404 on update.json.sig fails closed as unsigned.
+        let unsigned_curl = script(
+            tmp.path(),
+            "curl-unsigned",
+            &format!(
+                "for last; do :; done\ncase \"$last\" in \
+                 https://h/stable/update.json) cat {s}/update.json ;; \
+                 https://h/stable/update.json.sig) cat {s}/update.json.sig ;; \
+                 https://h/beta/update.json) cat {b}/update.json ;; \
+                 https://h/beta/update.json.sig) exit 22 ;; \
+                 *) exit 22 ;; esac",
+                s = stable_dir.display(),
+                b = beta_dir.display(),
+            ),
+        );
+        let unsigned_tools = Tools { curl: &unsigned_curl, unsquashfs: "unsquashfs", ..TOOLS };
+        let err = fetch_channel(UpdateChannel::Beta, "https://h/stable/update.json", Some("https://h/beta/update.json"), |u| {
+            fetch_manifest_with(&unsigned_tools, u, &pub_key)
+        })
+        .unwrap_err();
+        assert!(err.contains("isn't signed by us"), "missing .sig must fail closed: {err}");
+
+        // 9. Signed manifest with unknown format (e.g. format: 99) is refused on ROCKNIX & Brick and fails closed in Beta.
+        let bad_fmt_dir = tmp.path().join("bad-format");
+        std::fs::create_dir_all(&bad_fmt_dir).unwrap();
+        let bad_json = format!(
+            r#"{{"format":99,"app":{{"version":"99.0.0-beta.1","url":"pocket-ui-99.0.0-beta.1.tar.gz","sha256":"{}","size":42}}}}"#,
+            "a".repeat(64)
+        );
+        std::fs::write(bad_fmt_dir.join("beta-update.json"), &bad_json).unwrap();
+        let bad_sig = base64::engine::general_purpose::STANDARD.encode(our_key.sign(bad_json.as_bytes()).to_bytes());
+        std::fs::write(bad_fmt_dir.join("beta-update.json.sig"), bad_sig).unwrap();
+        let bad_url = format!("file://{}/beta-update.json", bad_fmt_dir.display());
+        let err = fetch_manifest_with(&TOOLS, &bad_url, &pub_key).unwrap_err();
+        assert!(err.contains("unsupported format 99"), "unknown format must be rejected: {err}");
+        let err = fetch_channel(UpdateChannel::Beta, &stable_url, Some(&bad_url), |u| {
+            fetch_manifest_with(&TOOLS, u, &pub_key)
+        })
+        .unwrap_err();
+        assert!(err.contains("unsupported format 99"), "beta unknown format must fail closed: {err}");
     }
 
     #[test]

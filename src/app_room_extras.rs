@@ -48,6 +48,8 @@ pub(crate) struct Room {
     /// painted for them (`app_seasons`), per layout.
     pub(crate) seasons: Option<(Instant, Option<(pocket_ui::seasons::Season, pocket_ui::seasons::Mode)>)>,
     pub(crate) season_art: Option<(u64, Rc<super::app_seasons::SeasonArt>)>,
+    /// The player's shelf props as drawn, per (prop, largest width, largest height, read generation).
+    user_pics: HashMap<(usize, i32, i32, u64), Rc<Pic>>,
 }
 
 impl Room {
@@ -72,9 +74,14 @@ impl Room {
         self.earned.as_ref().is_some_and(|(_, gen, e)| gen >> 63 == 1 && e.cups.is_empty())
     }
 
-    /// Light, milestones and the seasons (with the lamp's light, `app_seasons::key`) together, for the caches.
+    /// Light, milestones, the seasons (with the lamp's light, `app_seasons::key`) and the player's shelf props (switched
+    /// on, and which set was read) together, for the caches.
     pub(crate) fn key(light: Light, earned: &Earned, seasons: u64) -> u64 {
-        light.key().wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ earned.key() ^ seasons.wrapping_mul(0xc4ce_b9fe_1a85_ec53)
+        let props = if cozy_extras::on(Extra::ShelfProps) { pocket_ui::shelf_props::generation() + 1 } else { 0 };
+        light.key().wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ earned.key()
+            ^ seasons.wrapping_mul(0xc4ce_b9fe_1a85_ec53)
+            ^ props.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
 }
 
@@ -240,6 +247,41 @@ impl App {
 }
 
 pub(crate) use pocket_ui::room_props::deco_for;
+
+impl App {
+    /// The player's shelf props for the shelf with the number `seed` (`shelf_props::for_shelf`), each as large as fits
+    /// `max_w` x `max_h` at a whole scale (`shelf_props::pic`); none with the extra off or no picture read. Made once.
+    pub(crate) fn shelf_user_props(&mut self, seed: u32, max_w: i32, max_h: i32) -> Vec<Rc<Pic>> {
+        if !cozy_extras::on(Extra::ShelfProps) {
+            return Vec::new();
+        }
+        let (props, gen) = (pocket_ui::shelf_props::loaded(), pocket_ui::shelf_props::generation());
+        let pics = &mut self.cabinet.room.user_pics;
+        pocket_ui::shelf_props::for_shelf(seed, props.len())
+            .into_iter()
+            .filter_map(|i| {
+                let key = (i, max_w, max_h, gen);
+                if let Some(p) = pics.get(&key) {
+                    return Some(p.clone());
+                }
+                let pic = Rc::new(pocket_ui::shelf_props::pic(&props[i], max_w, max_h)?);
+                if pics.len() > 32 {
+                    pics.clear();
+                }
+                pics.insert(key, pic.clone());
+                Some(pic)
+            })
+            .collect()
+    }
+
+    /// The largest a shelf prop stands at a shelf scale `f` in `room` lines: about a built-in figurine's height (a
+    /// quarter more), never over two thirds of the room, at most twice as wide as high.
+    pub(crate) fn shelf_user_prop_box(&mut self, earned: &Earned, f: f32, room: i32) -> (i32, i32) {
+        let figure = self.room_prop_pic(Prop::Figure(pocket_ui::room_deco::Figure::Robot), earned, f).h;
+        let h = (figure * 5 / 4).min(room * 2 / 3).max(1);
+        (h * 2, h)
+    }
+}
 
 /// The lamp's glow behind it: a soft warm light round its shade, `strength` 0-255 (`Light::lamp`), inside `clip`
 /// (x0, y0, x1, y1: the shelf's compartment, so it never spills onto the board above). The light's shape is made once

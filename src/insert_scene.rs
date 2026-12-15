@@ -3675,7 +3675,7 @@ mod tests {
     fn insert_rig_discs_stay_inside_the_open_wells_until_the_frame_changes() {
         // Spindles and inner rim radii measured on the open artwork, in source pixels.
         for (id, x, y, rx, ry) in [
-            ("ps2", 139.5, 102.5, 28.0, 17.0),
+            ("ps2", 180.0, 106.0, 33.0, 18.0),
             ("xbox", 80.0, 88.0, 22.0, 14.5),
             ("dreamcast", 162.0, 79.0, 43.0, 25.0),
             ("saturn", 158.0, 80.0, 40.0, 24.0),

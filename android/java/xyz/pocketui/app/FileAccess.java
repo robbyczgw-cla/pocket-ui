@@ -90,6 +90,12 @@ final class FileAccess {
             String lower = label.toLowerCase(java.util.Locale.ROOT);
             if (lower.startsWith("melonds") || lower.startsWith("melondualds")) return "WatermelonDS";
         }
+        if (label == null || label.isEmpty() || label.equals(pkg)) {
+            if ("io.github.gopher64.gopher64".equals(pkg)) return "Gopher64";
+            if ("com.joeysretro.joey64".equals(pkg)) return "Joey64";
+            if ("org.mupen64plusae.v3.fzurita.pro".equals(pkg)) return "M64Plus FZ Pro";
+            if ("org.mupen64plusae.v3.fzurita".equals(pkg) || "org.mupen64plusae.v3.alpha".equals(pkg)) return "M64Plus FZ";
+        }
         return label;
     }
 }

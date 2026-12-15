@@ -10,7 +10,7 @@ use super::{App, SettingsPage, UserEvent, CANCEL, CONFIRM, NU_PAD};
 #[derive(Default)]
 pub(crate) struct Setup {
     key: String,
-    capture: Option<Capture>,
+    pub(crate) capture: Option<Capture>,
     pub(crate) note: String,
     saving: bool,
     /// Return to the game's Controls page instead of Settings.

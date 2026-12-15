@@ -26,25 +26,25 @@ Most consoles also have a [console page](console-pages.md) (press X on the syste
 | NES / Famicom | `nes`, `famicom`, `nesh` | Nestopia |
 | Famicom Disk System | `fds` | Nestopia (needs a BIOS, see below) |
 | SNES / Super Famicom | `snes`, `sfc`, `snesh` | Snes9x |
-| Mega Drive / Genesis | `megadrive`, `megadrive-japan`, `genesis`, `genh`, `megadriveh` | Genesis Plus GX; PicoDrive on TrimUI Brick/Smart Pro |
 | Master System | `mastersystem` | Gearsystem; PicoDrive on TrimUI Brick/Smart Pro |
 | Game Gear | `gamegear`, `ggh` | Gearsystem; PicoDrive on TrimUI Brick/Smart Pro |
 | SG-1000 | `sg-1000` | Gearsystem |
+| Mega Drive / Genesis | `megadrive`, `megadrive-japan`, `genesis`, `genh`, `megadriveh` | Genesis Plus GX; PicoDrive on TrimUI Brick/Smart Pro |
+| Nintendo 64 | `n64` | Mupen64Plus-Next; [RetroArch on H700, RK3566 and RK3326](#on-standalone-emulators) |
+| Nintendo DS | `nds` | **DSperate** on Snapdragon 865 and 8 Gen 2, H700, RK3566, RK3326, TrimUI Brick/Smart Pro and dArkOS; melonDS DS elsewhere |
+| PSP | `psp` | PPSSPP; [standalone PPSSPP on RK3326](#on-standalone-emulators) |
+| PlayStation | `psx` | PCSX ReARMed |
+| Virtual Boy | `virtualboy` | Beetle VB |
+| Sega Saturn | `saturn` | YabaSanshiro (needs a Saturn BIOS, see below); Yabause on TrimUI Brick/Smart Pro |
+| Dreamcast | `dreamcast` | Flycast; [RetroArch Flycast 2021 on H700, RK3566 and RK3326](#on-standalone-emulators) |
 | PC Engine / TurboGrafx-16 | `pcengine`, `tg16` | Beetle PCE Fast |
 | PC Engine SuperGrafx | `supergrafx` (HuCards, see below) | Beetle SuperGrafx |
 | WonderSwan, WonderSwan Color | `wonderswan`, `wonderswancolor` | Beetle WonderSwan |
 | Atari 2600 | `atari2600` | Stella |
-| Virtual Boy | `virtualboy` | Beetle VB |
-| PlayStation | `psx` | PCSX ReARMed |
-| Nintendo 64 | `n64` | Mupen64Plus-Next; [RetroArch on H700, RK3566 and RK3326](#on-standalone-emulators) |
-| PSP | `psp` | PPSSPP; [standalone PPSSPP on RK3326](#on-standalone-emulators) |
-| Dreamcast | `dreamcast` | Flycast; [RetroArch Flycast 2021 on H700, RK3566 and RK3326](#on-standalone-emulators) |
-| Nintendo DS | `nds` | **DSperate** on Snapdragon 865 and 8 Gen 2, H700, RK3566, RK3326, TrimUI Brick/Smart Pro and dArkOS; melonDS DS elsewhere |
-| Sega Saturn | `saturn` | YabaSanshiro (needs a Saturn BIOS, see below); Yabause on TrimUI Brick/Smart Pro |
-| DOS | `pc` | DOSBox Pure |
-| ScummVM | `scummvm` (see below) | ScummVM |
 | PICO-8 | `pico-8` | FAKE-08 (unless official PICO-8 is installed, see below) |
 | TIC-80 | `tic-80` | TIC-80 |
+| DOS | `pc` | DOSBox Pure |
+| ScummVM | `scummvm` (see below) | ScummVM |
 
 Only these folder names launch in pocket-core; other folders use ROCKNIX's default emulator. Both `.zip` and `.7z`
 archives play directly in pocket-core when they contain one game file (see
@@ -376,13 +376,15 @@ The name on the shelf is yours to pick under **Settings › Look › Cozy extras
 It starts as Genesis, SNES with the US console, TurboGrafx-16, NES and Sega CD in English with an American time zone,
 and as Mega Drive, SNES, PC Engine, NES and Mega-CD everywhere else. Famicom and Super Famicom show only when you pick
 them. The console pictures stay the same; the SNES (US console) puts every SNES game into the US console when it starts.
+With **SNES** or **Super Famicom** picked, a game with `(USA)` or `(Canada)` in its file name still comes on the
+square US cartridge and goes into the US console.
 
 Uploads over the [web companion](web-companion.md) and [from your phone](phone-upload.md) go into the main folder
 (`megadrive`, `snes`, `nes`, `pcengine`), or into the other one when only that is on your card.
 
 ## All recognized systems
 
-Beyond the rated highlights above, pocket-ui recognizes over 60 systems with dedicated shelf artwork and folder mapping. Which ones are available depends on your handheld and platform (for example, pocket-ui OS shows every system with games in its `roms/` folder, TrimUI Brick includes 40 built-in systems, and Android combines the built-in player with installed standalone emulators).
+Beyond the rated highlights above, pocket-ui recognizes over 70 systems with dedicated shelf artwork and folder mapping. Which ones are available depends on your handheld and platform (for example, pocket-ui OS shows every system with games in its `roms/` folder, TrimUI Brick includes 40 built-in systems, and Android combines the built-in player with installed standalone emulators).
 
 | Family | Systems and folders |
 |---|---|

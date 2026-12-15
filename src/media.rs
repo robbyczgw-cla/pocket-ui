@@ -1044,16 +1044,6 @@ pub fn front_size(m: Medium, k: f32) -> (i32, i32) {
     ((t.front.0 as f32 * f).round() as i32, (t.front.1 as f32 * f).round() as i32)
 }
 
-/// The same case bridges the end of the insert and the first player frame.
-pub fn launch_case(c: &mut crate::gfx::Canvas, text: &mut Text, system: &str, title: &str, shade: u32) {
-    let medium = Medium::of(system);
-    let look = case_look(system, 0x805038, medium, None);
-    let (cw, ch) = front_size(medium, 1.0);
-    let scale = (c.h as f32 * 0.36 / ch as f32).min(c.w as f32 * 0.6 / cw as f32);
-    let pic = front(text, medium, scale, look, title, None, None, system);
-    art::blit(c, &pic, (c.w - pic.w) / 2, (c.h - pic.h) / 2, shade, (0, c.h));
-}
-
 /// Where the cover sits on the front made at `k` times the shelf size: (x, y, width, height).
 pub fn label_rect(m: Medium, k: f32) -> (i32, i32, i32, i32) {
     m.template().at(m.template().front_label, shelf_scale() * k)

@@ -122,9 +122,15 @@ pub struct Settings {
     /// First-start setup has been completed or skipped.
     #[serde(default, deserialize_with = "lenient")]
     pub onboarded: bool,
+    /// Missing on existing installations and once the tips have ended.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub first_game_tip: Option<crate::shelf::FirstGameTip>,
     /// Update channel (update.json); the built-in one when unset.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub update_url: Option<String>,
+    /// Settings › System › Updates › Update channel: Stable when unset (and not written then); Beta also checks signed preview builds.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "crate::update_channel::UpdateChannel::is_stable")]
+    pub update_channel: crate::update_channel::UpdateChannel,
     /// Store catalog (catalog.json, `file://` works too); the built-in one when unset.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub store_url: Option<String>,
@@ -195,10 +201,24 @@ pub struct Settings {
     /// (falling back to the 3D console desk when a game has no achievements). False/unset keeps the 3D console desk.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
     pub second_screen_achievements: bool,
+    /// Settings > Screen & sound > While playing (`lower_deck::LowerPlayMode`, Android with a built-in lower panel and
+    /// Lower screen on): what that panel shows while a one-screen game runs. Off (black) unless chosen; only Console desk
+    /// ("desk") and Manual & notes ("manual") are written, so older settings.json files read the same.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "crate::lower_deck::LowerPlayMode::is_off")]
+    pub lower_play: crate::lower_deck::LowerPlayMode,
     /// Settings > Screen & sound > Mono audio (`audio::set_mono`): mix left and right channels into one mono signal in
     /// pocket-core and the app's own sounds. Off unless switched on; only On is written.
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
     pub mono_audio: bool,
+    /// Settings > Games > RomM > Sync Continue states (`romm_states`), kept as its opposite so that unset (a new device, a
+    /// settings.json from before it) is On: the Continue of a RomM game goes to RomM and comes back with its in-game save.
+    /// Off: Continue states stay on this Pocket, in-game saves still sync. Only Off is written.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::ops::Not::not")]
+    pub romm_states_off: bool,
+    /// Settings > Screen & sound > Clock (`status_corner::ClockFormat`): the corner's time on 24 hours ("13:28") or 12 ("1:28 PM").
+    /// 24 hours when unset or wrong; only "12h" is written. Linux only: Android follows its own system setting.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "crate::status_corner::ClockFormat::is_24")]
+    pub clock: crate::status_corner::ClockFormat,
     /// Read, never written: Easy began as a switch of this name. `load` turns it into the look.
     #[serde(default, deserialize_with = "lenient", skip_serializing)]
     pub big_shelf: bool,
@@ -424,6 +444,17 @@ pub fn frames(data_dir: &Path) -> Frames {
     std::fs::read(data_dir.join(FILE)).ok().and_then(|b| serde_json::from_slice::<Only>(&b).ok()).unwrap_or_default().frames
 }
 
+/// Settings → Games → RomM → Sync Continue states as saved, for the Continue sync on its worker (`romm_states`): only the
+/// one field is read. A missing or damaged file is On, as a new device is (its last good copy first, as `load` does).
+pub fn romm_states(data_dir: &Path) -> bool {
+    #[derive(serde::Deserialize, Default)]
+    struct Only {
+        #[serde(default, deserialize_with = "lenient")]
+        romm_states_off: bool,
+    }
+    !fsutil::read_json_or_backup::<Only>(&data_dir.join(FILE)).unwrap_or_default().romm_states_off
+}
+
 /// Settings → Playing → Over the game as saved, for the Options of a game (`options::GameSettings::load`, in pocket-ui
 /// and in pocket-core). Only the one field is read; a missing or damaged file is Off.
 pub fn over_game(data_dir: &Path) -> crate::over_game::Level {
@@ -535,6 +566,17 @@ pub fn mono_audio(data_dir: &Path) -> bool {
     std::fs::read(data_dir.join(FILE)).ok().and_then(|b| serde_json::from_slice::<Only>(&b).ok()).unwrap_or_default().mono_audio
 }
 
+/// Settings → Screen & sound → Clock alone (pocket-core reads it on start for the time in its pause menu's pill): 24 hours when
+/// the file or the field is missing or unreadable.
+pub fn clock_format(data_dir: &Path) -> crate::status_corner::ClockFormat {
+    #[derive(serde::Deserialize, Default)]
+    struct Only {
+        #[serde(default, deserialize_with = "lenient")]
+        clock: crate::status_corner::ClockFormat,
+    }
+    std::fs::read(data_dir.join(FILE)).ok().and_then(|b| serde_json::from_slice::<Only>(&b).ok()).unwrap_or_default().clock
+}
+
 /// Settings → Playing → Console boot screen alone (pocket-core reads it once at a game's start, `boot_screen`): Off when the
 /// file or the field is missing or unreadable.
 pub fn boot_screen(data_dir: &Path) -> bool {
@@ -591,7 +633,9 @@ mod tests {
             theme: Theme::Cabinet,
             shelf_order: ShelfOrder::Series,
             onboarded: true,
+            first_game_tip: Some(crate::shelf::FirstGameTip::Status),
             update_url: Some("https://example.test/update.json".into()),
+            update_channel: crate::update_channel::UpdateChannel::Beta,
             store_url: Some("file:///store/catalog.json".into()),
             hidden_systems: vec!["ports".into(), "pico-8".into()],
             streaming_on_home: true,
@@ -609,7 +653,10 @@ mod tests {
             second_screen_off: true,
             second_screen_external: true,
             second_screen_achievements: true,
+            lower_play: crate::lower_deck::LowerPlayMode::ManualNotes,
             mono_audio: true,
+            romm_states_off: true,
+            clock: crate::status_corner::ClockFormat::H12,
             big_shelf: false,
             button_layout: crate::button_layout::ButtonLayout::Xbox,
             prompts: crate::button_prompts::PromptStyle::PlayStation,
@@ -691,6 +738,26 @@ mod tests {
         chosen().save(&d);
         assert_eq!(Settings::load(&d).prompts, PromptStyle::PlayStation);
         assert!(std::fs::read_to_string(d.join(FILE)).unwrap().contains(r#""prompts": "playstation""#));
+    }
+
+    /// Settings → Games → RomM → Sync Continue states: On for a new device and every settings.json from before it, Off kept
+    /// through a save and a load, and the Continue sync's own read (`romm_states`, on its worker) says the same.
+    #[test]
+    fn sync_continue_states_is_on_unless_switched_off_and_survives_a_save() {
+        let d = dir("romm-states");
+        assert!(romm_states(&d), "no settings.json: On");
+        std::fs::write(d.join(FILE), br#"{"theme": "cabinet", "onboarded": true}"#).unwrap();
+        assert!(!Settings::load(&d).romm_states_off);
+        assert!(romm_states(&d), "a settings.json from before the switch: On");
+        std::fs::write(d.join(FILE), br#"{"onboarded": true, "romm_states_off": "yes"}"#).unwrap();
+        assert!(romm_states(&d) && Settings::load(&d).onboarded, "a wrong value is On and costs nothing else");
+        chosen().save(&d);
+        assert!(Settings::load(&d).romm_states_off);
+        assert!(!romm_states(&d), "Off after a save and a load");
+        assert!(std::fs::read_to_string(d.join(FILE)).unwrap().contains(r#""romm_states_off": true"#));
+        Settings { romm_states_off: false, ..chosen() }.save(&d);
+        assert!(romm_states(&d), "On again");
+        assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("romm_states_off"), "only Off is written");
     }
 
     #[test]
@@ -1265,6 +1332,22 @@ mod tests {
     }
 
     #[test]
+    fn the_clock_is_24_hours_until_switched_and_pocket_core_reads_it_alone() {
+        use crate::status_corner::ClockFormat;
+        let d = dir("clock-format");
+        assert_eq!((Settings::load(&d).clock, clock_format(&d)), (ClockFormat::H24, ClockFormat::H24), "a new device: 24 hours");
+        std::fs::write(d.join(FILE), br#"{"theme": "split", "onboarded": true, "clock": "13h"}"#).unwrap();
+        let s = Settings::load(&d);
+        assert_eq!((s.clock, clock_format(&d), s.onboarded), (ClockFormat::H24, ClockFormat::H24, true), "a wrong value costs only the clock");
+        Settings { clock: ClockFormat::H12, ..chosen() }.save(&d);
+        assert!(std::fs::read_to_string(d.join(FILE)).unwrap().contains(r#""clock": "12h""#));
+        assert_eq!((Settings::load(&d).clock, clock_format(&d)), (ClockFormat::H12, ClockFormat::H12), "12 hours is written and kept");
+        Settings { clock: ClockFormat::H24, ..chosen() }.save(&d);
+        assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains(r#""clock""#), "24 hours is not written");
+        assert_eq!(clock_format(&d), ClockFormat::H24);
+    }
+
+    #[test]
     fn mono_audio_is_off_until_switched_on_and_pocket_core_reads_it_alone() {
         let d = dir("mono-audio");
         assert!(!Settings::load(&d).mono_audio && !mono_audio(&d), "a new device: Off");
@@ -1298,6 +1381,28 @@ mod tests {
         assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("second_screen_achievements"));
         Settings { second_screen_achievements: true, ..chosen() }.save(&d);
         assert!(Settings::load(&d).second_screen_achievements);
+    }
+
+    /// Settings > Screen & sound > While playing: Off unless chosen and Off never written (settings.json from before reads
+    /// as before); Console desk and Manual & notes are kept by name; a value this version doesn't know reads as Off.
+    #[test]
+    fn while_playing_is_off_until_chosen_and_only_the_others_are_written() {
+        use crate::lower_deck::LowerPlayMode;
+        let d = dir("lower-play");
+        assert_eq!(Settings::load(&d).lower_play, LowerPlayMode::Off, "a new device: Off");
+        Settings { lower_play: LowerPlayMode::Off, ..chosen() }.save(&d);
+        assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("lower_play"), "Off is not written");
+        assert_eq!(Settings::load(&d).lower_play, LowerPlayMode::Off);
+        for (mode, name) in [(LowerPlayMode::ConsoleDesk, "\"desk\""), (LowerPlayMode::ManualNotes, "\"manual\"")] {
+            Settings { lower_play: mode, ..chosen() }.save(&d);
+            let text = std::fs::read_to_string(d.join(FILE)).unwrap();
+            assert!(text.contains("\"lower_play\"") && text.contains(name), "{mode:?} kept as {name}: {text}");
+            assert_eq!(Settings::load(&d).lower_play, mode);
+        }
+        std::fs::write(d.join(FILE), br#"{"theme": "split", "onboarded": true, "lower_play": "hologram"}"#).unwrap();
+        assert_eq!(Settings::load(&d).lower_play, LowerPlayMode::Off, "a value this version doesn't read");
+        std::fs::write(d.join(FILE), br#"{"theme": "split", "onboarded": true, "second_screen_off": true}"#).unwrap();
+        assert_eq!(Settings::load(&d).lower_play, LowerPlayMode::Off, "a settings.json from before");
     }
 
     #[test]
@@ -1466,6 +1571,29 @@ mod tests {
             let s = Settings::load(&d);
             assert_eq!((s.theme, s.retired_look), (theme, false), "{now}");
         }
+    }
+
+    #[test]
+    fn update_channel_defaults_to_stable_omits_default_and_round_trips_beta() {
+        use crate::update_channel::UpdateChannel;
+        let d = dir("update-channel");
+        // Missing field in an older settings.json reads as Stable.
+        std::fs::write(d.join(FILE), r#"{"onboarded":true}"#).unwrap();
+        let mut s = Settings::load(&d);
+        assert_eq!(s.update_channel, UpdateChannel::Stable);
+        // Default Stable is omitted when saving.
+        s.save(&d);
+        assert!(!std::fs::read_to_string(d.join(FILE)).unwrap().contains("update_channel"));
+        // Beta persists across restarts.
+        s.update_channel = UpdateChannel::Beta;
+        s.save(&d);
+        assert!(std::fs::read_to_string(d.join(FILE)).unwrap().contains(r#""update_channel": "beta""#));
+        assert_eq!(Settings::load(&d).update_channel, UpdateChannel::Beta);
+        // Unknown or invalid value falls back to Stable without losing other settings.
+        std::fs::write(d.join(FILE), r#"{"update_channel":"nightly","onboarded":true}"#).unwrap();
+        let s = Settings::load(&d);
+        assert_eq!(s.update_channel, UpdateChannel::Stable);
+        assert!(s.onboarded);
     }
 }
 

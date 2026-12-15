@@ -52,6 +52,8 @@ pub struct Colour {
     /// A colour of a pixel-art rig: its own closed, half-open and open frames, the original's palette recoloured pixel for
     /// pixel (`rig_base` is its closed frame). The shelf, the deck and the colour's picture then share one drawing.
     rig_pixel: Option<[&'static [u8]; 3]>,
+    /// That rig's own powered-on frame in this colour, when the original has one (`pixel_led.png`).
+    rig_pixel_led: Option<&'static [u8]>,
     decoded: std::sync::OnceLock<Option<Sprite>>,
 }
 
@@ -64,10 +66,18 @@ pub struct RigLayers {
     pub under: Option<&'static [u8]>,
     /// A pixel-art rig's own frames in this colour: closed, half-open, open.
     pub pixel: Option<[&'static [u8]; 3]>,
+    /// Its powered-on frame in this colour (`pixel_led.png`), for a rig whose original has one.
+    pub pixel_led: Option<&'static [u8]>,
 }
 
 macro_rules! colour {
+    ($id:literal, $name:literal, $system:literal, pixel, led) => {
+        colour!(@pixel $id, $name, $system, Some(include_bytes!(concat!("../assets/media/rig/", $system, "-", $id, "/pixel_led.png")).as_slice()))
+    };
     ($id:literal, $name:literal, $system:literal, pixel) => {
+        colour!(@pixel $id, $name, $system, None)
+    };
+    (@pixel $id:literal, $name:literal, $system:literal, $led:expr) => {
         Colour {
             id: $id,
             name: $name,
@@ -82,6 +92,7 @@ macro_rules! colour {
                 include_bytes!(concat!("../assets/media/rig/", $system, "-", $id, "/pixel_half.png")),
                 include_bytes!(concat!("../assets/media/rig/", $system, "-", $id, "/pixel_open.png")),
             ]),
+            rig_pixel_led: $led,
             decoded: std::sync::OnceLock::new(),
         }
     };
@@ -96,6 +107,7 @@ macro_rules! colour {
             rig_top: colour!(@layer top, $system, $id $(, $layer)*),
             rig_under: colour!(@layer under, $system, $id $(, $layer)*),
             rig_pixel: None,
+            rig_pixel_led: None,
             decoded: std::sync::OnceLock::new(),
         }
     };
@@ -134,7 +146,7 @@ static DREAMCAST_COLOURS: [Colour; 1] = [colour!("black", "Sega Sports Black", "
 static NDS_COLOURS: [Colour; 2] = [colour!("red", "Red", "nds"), colour!("black", "Jet Black", "nds")];
 static N3DS_COLOURS: [Colour; 2] = [colour!("aqua", "Aqua Blue", "3ds"), colour!("black", "Cosmo Black", "3ds")];
 static PSP_COLOURS: [Colour; 1] = [colour!("white", "Ceramic White", "psp", front, top, under)];
-static PS2_COLOURS: [Colour; 1] = [colour!("silver", "Satin Silver", "ps2", over, tray)];
+static PS2_COLOURS: [Colour; 1] = [colour!("silver", "Satin Silver", "ps2", pixel, led)];
 static PS3_COLOURS: [Colour; 1] = [colour!("white", "Ceramic White", "ps3", over)];
 static WIIU_COLOURS: [Colour; 1] = [colour!("white", "Basic White", "wiiu", over)];
 static COLOURS: &[(&str, &[Colour])] = &[
@@ -401,13 +413,12 @@ pub fn colour_rig(system: &str) -> Option<(&'static [u8], RigLayers)> {
 impl Colour {
     /// Its insert scene's base picture and the layers of its own plastic.
     pub fn rig(&self) -> (&'static [u8], RigLayers) {
-        (self.rig_base, RigLayers { front: self.rig_front, over: self.rig_over, top: self.rig_top, under: self.rig_under, pixel: self.rig_pixel })
+        (self.rig_base, RigLayers { front: self.rig_front, over: self.rig_over, top: self.rig_top, under: self.rig_under, pixel: self.rig_pixel, pixel_led: self.rig_pixel_led })
     }
 }
 
-/// PNG (palette with tRNS, RGB or RGBA) to a sprite; partial alpha counts as solid from half on.
-pub fn decode(data: &[u8]) -> Option<Sprite> {
-    let mut reader = crate::image::png_reader(std::io::Cursor::new(data))?;
+/// Decodes an already-opened PNG reader into a binary-alpha sprite; partial alpha counts as solid from half on.
+pub(crate) fn decode_reader<R: std::io::Read>(mut reader: png::Reader<R>) -> Option<Sprite> {
     let mut buf = vec![0; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).ok()?;
     let data = &buf[..info.buffer_size()];
@@ -430,6 +441,11 @@ pub fn decode(data: &[u8]) -> Option<Sprite> {
         h: info.height,
         px,
     })
+}
+
+/// PNG (palette with tRNS, RGB or RGBA) to a sprite; partial alpha counts as solid from half on.
+pub fn decode(data: &[u8]) -> Option<Sprite> {
+    decode_reader(crate::image::png_reader(std::io::Cursor::new(data))?)
 }
 
 impl Sprite {
@@ -867,9 +883,11 @@ mod tests {
                 assert!(art.px.iter().filter(|p| **p >> 24 == 255).count() > (art.w * art.h) as usize / 3, "{system}/{}: a console, not a speck", c.id);
                 if let Some(frames) = c.rig_pixel {
                     // A pixel-art rig's colour: the original's drawing, frame for frame, in its own plastic.
-                    let (_, (closed, half, open, _)) = crate::insert_rig::PIXEL_FRAMES.iter().find(|f| f.0 == *system).expect("original's pixel frames");
+                    let (_, (closed, half, open, led)) = crate::insert_rig::PIXEL_FRAMES.iter().find(|f| f.0 == *system).expect("original's pixel frames");
                     assert_eq!(c.rig_base, frames[0], "{system}/{}: the base is the closed frame", c.id);
-                    for (own, original) in frames.iter().zip([closed, half, open]) {
+                    // A powered-on frame goes with the colour too, or the console would light up in the original's plastic.
+                    assert_eq!(c.rig_pixel_led.is_some(), led.is_some(), "{system}/{}: its own powered-on frame", c.id);
+                    for (own, original) in frames.iter().chain(c.rig_pixel_led.as_ref()).zip([closed, half, open].into_iter().chain(led.as_ref())) {
                         let (own, original) = (decode(own).unwrap(), decode(original).unwrap());
                         assert_eq!((own.w, own.h), (original.w, original.h), "{system}/{}: a frame's canvas", c.id);
                         let same_alpha = own.px.iter().zip(&original.px).all(|(a, b)| (a >> 24 == 255) == (b >> 24 == 255));

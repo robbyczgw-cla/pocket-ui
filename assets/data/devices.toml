@@ -1,0 +1,1111 @@
+# Every handheld pocket-ui has a profile for, from one file. scripts/devices-gen.py writes src/devices.rs (the board tables,
+# their screens, sizes and quirks, the usage counter's slugs) and the generated block of scripts/usage-check-assets.py from it,
+# and checks that docs/DEVICES.md's H700 table and scripts/release-routes.json's families name these devices.
+# Change a device here, run scripts/devices-gen.py, commit the TOML and the generated files together.
+#
+# [[family]]: a usage family and its title (the generated lists' group comments).
+# [[table]]: a generated board table (`const` in src/devices.rs) and its documentation.
+# [[device]]: one handheld. key: POCKETUI_DEVICE's short name and the usage slug. name: the name people know it by.
+#   family, chip, ram: the usage counter's columns. screen: what pocket-ui lays out (landscape). inches: the panel's
+#   diagonal where it is known for sure. table: the generated board table the row belongs to (none: a model of its own in
+#   src/device_model.rs, checked against this file by src/devices_tests.rs). compatible, sticks, wifi, lid: the board
+#   row's fields. tree_model, second_card_slot, home: RK3566 quirks. played_on, beta: what the first start says.
+#   usage = false: not a usage slug of its own (it counts as its family's fallback). usage_after: the counted device of
+#   the same family the slug follows in the usage list (else the file's order). note: the comment above the row.
+# [[counter]]: a usage slug that is no device (per-family fallbacks). [[android_soc]], [[android_ram]]: the Android
+#   counter's chip classes and memory buckets, every pair a slug.
+
+[[family]]
+id = "sm8250"
+title = "Snapdragon 865 (ROCKNIX SM8250)"
+
+[[family]]
+id = "sm4450"
+title = "Snapdragon 4 Gen 2 (ROCKNIX SM4450)"
+
+[[family]]
+id = "sm8550"
+title = "Snapdragon 8 Gen 2 (ROCKNIX SM8550)"
+
+[[family]]
+id = "h700"
+title = "Allwinner H700 (ROCKNIX)"
+
+[[family]]
+id = "rk3566"
+title = "Rockchip RK3566 / RK3568 (ROCKNIX)"
+
+[[family]]
+id = "rk3326"
+title = "Rockchip RK3326 (ROCKNIX)"
+
+[[family]]
+id = "rk3576"
+title = "Rockchip RK3576 (ROCKNIX)"
+
+[[family]]
+id = "rg556"
+title = "Unisoc T820 (pocket-ui OS for RG556)"
+
+[[family]]
+id = "rgrotate"
+title = "Unisoc T618 (RG Rotate)"
+
+[[family]]
+id = "brick"
+title = "TrimUI A133P (the TrimUI card)"
+
+[[family]]
+id = "darkos"
+title = "dArkOS port boards"
+
+[[family]]
+id = "rocknix"
+title = "Any other ROCKNIX handheld"
+
+[[family]]
+id = "android"
+title = "Android"
+
+[[table]]
+id = "h700"
+const = "H700_BOARDS"
+doc = """
+Every H700 model in ROCKNIX's image (`projects/ROCKNIX/config.xml`, H700). The two panel revisions of a model share a
+row. Experimental, all of them; the RG28XX has no Wi-Fi (owner), the RG35XX 2024 none either (maker). Sticks as
+ROCKNIX's device trees have them: the RG34XX's has none (`amux-count` 0 from the Plus tree).
+"""
+
+[[table]]
+id = "rk3566"
+const = "RK3566_BOARDS"
+doc = """
+The one-screen handhelds of ROCKNIX's RK3566 image that its Generic U-Boot tells apart (`doc/board/anbernic/rgxx3.rst`
+in U-Boot plus ROCKNIX's `u-boot-Generic/patches/004-rgb20pro.patch`; ROCKNIX 20261101's `device_trees/`), and the
+Powkiddy X55, the Specific image's own tree; in the same shape as `H700_BOARDS` (docs/DEVICES.md, "RK3566"). Sizes are
+the panels' (rocknix.org's device pages; for the newer rows the panel driver's mode and the tree's `rotation`). The
+RG353M has no tree of its own: U-Boot gives it the RG353P's and only changes `model`, so it is found by `model` first.
+Wi-Fi: the RK2023's chip is optional (a chip that answers wins either way). The RG353M/P/V and the RG ARC-D start a
+ROCKNIX card only with Android wiped from their eMMC (ROCKCHIP-NATIVE.md, rocknix.org's RG ARC page); the profile is
+the same. A second card slot (`second_card_slot`, TF2): the Anbernics with the RG ARC-D/S, the Powkiddy RGB30, RGB20SX,
+RGB20 Pro and RGB10 Max 3, the MiniLoong Pocket 1 (`sdmmc2` in its tree) and the Powkiddy X55 (`sdmmc0` and `sdmmc2`);
+the RK2023 has one slot. HOME (`home`): the Powkiddys have no F key in their trees (`01-powkiddy.yaml`,
+`01-powkiddy_x55.yaml`, `01-anbernic-gen1.yaml` for the RGB20 Pro without `adc-keys-home`), so the right stick's click
+is HOME there; the RG ARC's F key is `adc-keys-home`'s BTN_BACK (`anbernic_arc.yaml`).
+"""
+
+[[table]]
+id = "rk3326"
+const = "RK3326_BOARDS"
+doc = """
+The handhelds of ROCKNIX's RK3326 images pocket-ui has a profile for (docs/DEVICES.md, "RK3326"), read from ROCKNIX
+20261101's trees (the cards' FAT, decompiled). The R36S: `rk3326-gameconsole-r36s.dts` (model "Game Console R36S",
+compatible `gameconsole,r35s`, `gameconsole,r36s`, pad `r36s_Gamepad` with two sticks, L2/R2 as keys and FN as
+BTN_MODE), 640x480 on every panel revision (the 2024 panels only need another overlay, the screen size stays); the
+R35S shares the tree. The others boot from ROCKNIX's image b (untested on hardware): every one has ROCKNIX's ADC pad
+(`rocknix-singleadc-joypad`, the R36S's) with FN as BTN_MODE (the RGB10X's "-" key), and two card slots. The EE
+clones' screens differ (rocknix.org: 3.5" 640x480, 4" 720x720 and others; ROCKNIX takes the panel from the stock
+tree): 640x480 is the common one, and a 720x720 one is laid out by the size sway gives
+(`scaled_layout::logical_size`). No Wi-Fi chip in any of these trees; a chip that answers (some later boards, a USB
+dongle) still wins (`system_ctl::AutoHw`). Not here: the RG351V and RG351M, whose 20261101 trees have no pad node
+(only the volume keys).
+"""
+
+[[table]]
+id = "darkos"
+const = "DARKOS_BOARDS"
+doc = """
+Every handheld of dArkOS's build (its Makefile's targets, v08272026), after `darkos-` in `POCKETUI_DEVICE`; the
+screens are the device trees' panel timings. `darkos::not_yet()`: a screen the test version has no layout check for.
+Wi-Fi stays dArkOS's (its own NetworkManager): pocket-ui offers no Wi-Fi page there. No `compatible`: the boards are
+found by start.sh (several Powkiddy trees say "anbernic,rg353m"), never by `device::identify`.
+"""
+
+# Snapdragon 865: ROCKNIX SM8250 image
+
+[[device]]
+key = "miniv2"
+name = "Retroid Pocket Mini V2"
+family = "sm8250"
+chip = "SM8250"
+ram = "6 GB"
+screen = [1240, 1080]
+inches = 3.92
+played_on = true
+
+[[device]]
+key = "mini"
+name = "Retroid Pocket Mini V1"
+family = "sm8250"
+chip = "SM8250"
+ram = "6 GB"
+screen = [1280, 960]
+inches = 3.7
+
+[[device]]
+key = "rp5"
+name = "Retroid Pocket 5"
+family = "sm8250"
+chip = "SM8250"
+ram = "8 GB"
+screen = [1920, 1080]
+inches = 5.5
+
+[[device]]
+key = "flip2"
+name = "Retroid Pocket Flip 2"
+family = "sm8250"
+chip = "SM8250"
+ram = "8 GB"
+screen = [1920, 1080]
+inches = 5.5
+
+# Snapdragon 4 Gen 2 (SM4450): ROCKNIX SM4450 image
+
+[[device]]
+key = "rp-classic"
+name = "Retroid Pocket Classic"
+family = "sm4450"
+chip = "SM4450"
+ram = "4-6 GB"
+screen = [1240, 1080]
+inches = 3.92
+
+# Snapdragon 8 Gen 2: ROCKNIX SM8550 image
+
+[[device]]
+key = "rp6"
+name = "Retroid Pocket 6"
+family = "sm8550"
+chip = "SM8550"
+ram = "8-12 GB"
+screen = [1920, 1080]
+inches = 5.5
+
+[[device]]
+key = "nova"
+name = "Retroid Pocket Nova"
+family = "sm8550"
+chip = "SM8550"
+ram = "8-12 GB"
+screen = [1280, 960]
+inches = 4.5
+
+[[device]]
+key = "odin2"
+name = "AYN Odin 2"
+family = "sm8550"
+chip = "SM8550"
+ram = "8-16 GB"
+screen = [1920, 1080]
+inches = 6.0
+
+[[device]]
+key = "odin2mini"
+name = "AYN Odin 2 Mini"
+family = "sm8550"
+chip = "SM8550"
+ram = "8-12 GB"
+screen = [1920, 1080]
+inches = 5.0
+played_on = true
+
+[[device]]
+key = "odin2portal"
+name = "AYN Odin 2 Portal"
+family = "sm8550"
+chip = "SM8550"
+ram = "8-16 GB"
+screen = [1920, 1080]
+inches = 7.0
+
+# Allwinner H700: ROCKNIX H700 image
+
+[[device]]
+key = "rg28xx"
+name = "Anbernic RG28XX"
+family = "h700"
+chip = "H700"
+ram = "1 GB"
+screen = [640, 480]
+inches = 2.83
+table = "h700"
+compatible = ["anbernic,rg28xx"]
+sticks = false
+wifi = false
+lid = false
+
+[[device]]
+key = "rg35xx-2024"
+name = "Anbernic RG35XX 2024"
+family = "h700"
+chip = "H700"
+ram = "1 GB"
+screen = [640, 480]
+inches = 3.5
+table = "h700"
+compatible = ["anbernic,rg35xx-2024"]
+sticks = false
+wifi = false
+lid = false
+
+[[device]]
+key = "rg35xx-plus"
+name = "Anbernic RG35XX Plus"
+family = "h700"
+chip = "H700"
+ram = "1 GB"
+screen = [640, 480]
+inches = 3.5
+table = "h700"
+compatible = ["anbernic,rg35xx-plus"]
+sticks = false
+wifi = true
+lid = false
+played_on = true
+
+[[device]]
+key = "rg35xx-h"
+name = "Anbernic RG35XX H"
+family = "h700"
+chip = "H700"
+ram = "1 GB"
+screen = [640, 480]
+inches = 3.5
+table = "h700"
+compatible = ["anbernic,rg35xx-h"]
+sticks = true
+wifi = true
+lid = false
+
+[[device]]
+key = "rg35xx-pro"
+name = "Anbernic RG35XX Pro"
+family = "h700"
+chip = "H700"
+ram = "1 GB"
+screen = [640, 480]
+inches = 3.5
+table = "h700"
+compatible = ["anbernic,rg35xx-pro"]
+sticks = true
+wifi = true
+lid = false
+
+[[device]]
+key = "rg35xx-sp"
+name = "Anbernic RG35XX SP"
+family = "h700"
+chip = "H700"
+ram = "1 GB"
+screen = [640, 480]
+inches = 3.5
+table = "h700"
+compatible = ["anbernic,rg35xx-sp", "anbernic,rg35xx-sp-v2", "anbernic,rg35xx-sp-v2-panel"]
+sticks = false
+wifi = true
+lid = true
+played_on = true
+note = """
+The second panel revision's device tree (`...-rg35xx-sp-v2-panel.dtb`) names the same board.
+"""
+
+[[device]]
+key = "rg40xx-h"
+name = "Anbernic RG40XX H"
+family = "h700"
+chip = "H700"
+ram = "1 GB"
+screen = [640, 480]
+inches = 4.0
+table = "h700"
+compatible = ["anbernic,rg40xx-h"]
+sticks = true
+wifi = true
+lid = false
+
+[[device]]
+key = "rg40xx-v"
+name = "Anbernic RG40XX V"
+family = "h700"
+chip = "H700"
+ram = "1 GB"
+screen = [640, 480]
+inches = 4.0
+table = "h700"
+compatible = ["anbernic,rg40xx-v"]
+sticks = true
+wifi = true
+lid = false
+
+[[device]]
+key = "rg34xx"
+name = "Anbernic RG34XX"
+family = "h700"
+chip = "H700"
+ram = "1 GB"
+screen = [720, 480]
+inches = 3.4
+table = "h700"
+compatible = ["anbernic,rg34xx"]
+sticks = false
+wifi = true
+lid = false
+
+[[device]]
+key = "rg34xx-sp"
+name = "Anbernic RG34XX-SP"
+family = "h700"
+chip = "H700"
+ram = "2 GB"
+screen = [720, 480]
+inches = 3.4
+table = "h700"
+compatible = ["anbernic,rg34xx-sp"]
+sticks = true
+wifi = true
+lid = true
+
+[[device]]
+key = "rg-sp"
+name = "Anbernic RG-SP"
+family = "h700"
+chip = "H700"
+ram = "1 GB"
+screen = [720, 480]
+table = "h700"
+compatible = ["anbernic,rg-sp"]
+sticks = false
+wifi = true
+lid = true
+
+[[device]]
+key = "rgcubexx"
+name = "Anbernic RG CubeXX"
+family = "h700"
+chip = "H700"
+ram = "1 GB"
+screen = [720, 720]
+inches = 3.95
+table = "h700"
+compatible = ["anbernic,rgcubexx"]
+sticks = true
+wifi = true
+lid = false
+note = """
+Square: laid out on 1440x1440 and halved like the others (`scaled_layout::logical_size`).
+"""
+
+# Rockchip RK3566 and RK3568: ROCKNIX RK3566 image
+
+[[device]]
+key = "rg353m"
+name = "Anbernic RG353M"
+family = "rk3566"
+chip = "RK3566"
+ram = "2 GB"
+screen = [640, 480]
+inches = 3.5
+table = "rk3566"
+compatible = []
+sticks = true
+wifi = true
+lid = false
+second_card_slot = true
+home = "f-key"
+
+[[device]]
+key = "rg353p"
+name = "Anbernic RG353P"
+family = "rk3566"
+chip = "RK3566"
+ram = "2 GB"
+screen = [640, 480]
+inches = 3.5
+table = "rk3566"
+compatible = ["anbernic,rg353p"]
+sticks = true
+wifi = true
+lid = false
+second_card_slot = true
+home = "f-key"
+
+[[device]]
+key = "rg353ps"
+name = "Anbernic RG353PS"
+family = "rk3566"
+chip = "RK3566"
+ram = "1 GB"
+screen = [640, 480]
+inches = 3.5
+table = "rk3566"
+compatible = ["anbernic,rg353ps"]
+sticks = true
+wifi = true
+lid = false
+second_card_slot = true
+home = "f-key"
+
+[[device]]
+key = "rg353v"
+name = "Anbernic RG353V"
+family = "rk3566"
+chip = "RK3566"
+ram = "2 GB"
+screen = [640, 480]
+inches = 3.5
+table = "rk3566"
+compatible = ["anbernic,rg353v"]
+sticks = true
+wifi = true
+lid = false
+second_card_slot = true
+home = "f-key"
+
+[[device]]
+key = "rg353vs"
+name = "Anbernic RG353VS"
+family = "rk3566"
+chip = "RK3566"
+ram = "1 GB"
+screen = [640, 480]
+inches = 3.5
+table = "rk3566"
+compatible = ["anbernic,rg353vs"]
+sticks = true
+wifi = true
+lid = false
+second_card_slot = true
+home = "f-key"
+
+[[device]]
+key = "rg503"
+name = "Anbernic RG503"
+family = "rk3566"
+chip = "RK3566"
+ram = "1 GB"
+screen = [960, 544]
+inches = 4.95
+table = "rk3566"
+compatible = ["anbernic,rg503"]
+sticks = true
+wifi = true
+lid = false
+second_card_slot = true
+home = "f-key"
+note = """
+5", 960x544 (OLED): no layout of its own, the canvas is scaled down from 1694x960 (`scaled_layout::logical_size`).
+"""
+
+[[device]]
+key = "rgb30"
+name = "Powkiddy RGB30"
+family = "rk3566"
+chip = "RK3566"
+ram = "1 GB"
+screen = [720, 720]
+inches = 4.0
+table = "rk3566"
+compatible = ["powkiddy,rgb30"]
+sticks = true
+wifi = true
+lid = false
+second_card_slot = true
+home = "right-stick-click"
+note = """
+Square like the CubeXX: laid out on 1440x1440 and halved. ROCKNIX's quirk boots a second RGB30 revision (another Wi-Fi
+chip) on the RGB20SX's tree, so that row is here too.
+"""
+
+[[device]]
+key = "rgb20sx"
+name = "Powkiddy RGB20SX"
+family = "rk3566"
+chip = "RK3566"
+ram = "1 GB"
+screen = [720, 720]
+inches = 4.0
+table = "rk3566"
+compatible = ["powkiddy,rgb20sx"]
+sticks = true
+wifi = true
+lid = false
+second_card_slot = true
+home = "right-stick-click"
+
+[[device]]
+key = "rk2023"
+name = "Powkiddy RK2023"
+family = "rk3566"
+chip = "RK3566"
+ram = "1 GB"
+screen = [640, 480]
+inches = 3.5
+table = "rk3566"
+compatible = ["powkiddy,rk2023"]
+sticks = true
+wifi = false
+lid = false
+second_card_slot = false
+home = "right-stick-click"
+
+[[device]]
+key = "rg-arc-d"
+name = "Anbernic RG ARC-D"
+family = "rk3566"
+chip = "RK3566"
+ram = "2 GB"
+screen = [640, 480]
+inches = 4.13
+table = "rk3566"
+compatible = ["anbernic,rg-arc-d"]
+sticks = false
+wifi = true
+lid = false
+second_card_slot = true
+home = "f-key"
+note = """
+The RG ARC (`rk3566-anbernic-rg-arc-d.dts`, `-rg-arc-s.dts`, 20261101): the st7701 panel's 480x640 mode with `rotation
+= <90>` (`panel-sitronix-st7701.c` `rg_arc_mode`, ROCKNIX's 0014 timing patch), no analog sticks (no `adc-joystick`;
+six face buttons, C and Z are InputPlumber's stick clicks, `anbernic_arc.yaml`), Wi-Fi on SDIO, two TF slots. The D
+adds touch and an eMMC with Android (the profile is the same); the S has no eMMC.
+"""
+
+[[device]]
+key = "rg-arc-s"
+name = "Anbernic RG ARC-S"
+family = "rk3566"
+chip = "RK3566"
+ram = "1 GB"
+screen = [640, 480]
+inches = 4.13
+table = "rk3566"
+compatible = ["anbernic,rg-arc-s"]
+sticks = false
+wifi = true
+lid = false
+second_card_slot = true
+home = "f-key"
+
+[[device]]
+key = "rgb10max3"
+name = "Powkiddy RGB10 Max 3"
+family = "rk3566"
+chip = "RK3566"
+ram = "1 GB"
+screen = [1280, 720]
+inches = 5.0
+table = "rk3566"
+compatible = ["powkiddy,rgb10max3"]
+sticks = true
+wifi = true
+lid = false
+tree_model = "Powkiddy RGB10MAX3"
+second_card_slot = true
+home = "right-stick-click"
+note = """
+`rk3566-powkiddy-rgb10max3.dts`: `powkiddy,rgb10max3-panel` is 720x1280 (`panel-sitronix-st7703.c`) with `rotation =
+<270>`, so 1280x720 landscape, painted natively as the Smart Pro (`scaled_layout::logical_size`). Two sticks, Wi-Fi
+(RTL8723DS), two TF slots, no menu key (InputPlumber's `01-powkiddy.yaml`). Its tree's `model` is "Powkiddy RGB10MAX3"
+(`RK3566_TREE_MODELS`).
+"""
+
+[[device]]
+key = "rgb20-pro"
+name = "Powkiddy RGB20 Pro"
+family = "rk3566"
+chip = "RK3566"
+ram = "1 GB"
+screen = [1024, 768]
+inches = 3.2
+table = "rk3566"
+compatible = ["powkiddy,rgb20-pro"]
+sticks = true
+wifi = true
+lid = false
+second_card_slot = true
+home = "right-stick-click"
+note = """
+ROCKNIX's own tree (`0018-...-add-device-tree-for-powkiddy-rgb2...patch`): `rocknix,generic-dsi` with a 1024x768 mode,
+no rotation; painted natively as the Brick. Two sticks, Wi-Fi, two TF slots (TF-OS and a games slot), no menu key (no
+`adc-keys-home` in the tree, although InputPlumber gives it the `anbernic_gen1` map).
+"""
+
+[[device]]
+key = "miniloong"
+name = "MiniLoong Pocket 1"
+family = "rk3566"
+chip = "RK3566"
+ram = "2 GB"
+screen = [960, 720]
+table = "rk3566"
+compatible = []
+sticks = true
+wifi = true
+lid = false
+tree_model = "MINILOONG Pocket1"
+second_card_slot = true
+home = "f-key"
+note = """
+Not in ROCKNIX's image: AURKNIX's (a ROCKNIX fork, `rk3566-miniloong.dts`, release 20261125). Its tree says `model =
+"MINILOONG Pocket1"` (`RK3566_TREE_MODELS`) and keeps the Powkiddy X55's `compatible`, so only `model` tells it. The
+720x960 panel is turned by sway (`rotation = <270>`, fbcon 3, `transform 270`): pocket-ui sees 960x720, laid out on
+1280x960 and reduced by 3:4 as on the dArkOS port. One stick (L3, no R3), F is BTN_MODE (rocknix-joypad), two TF
+slots.
+"""
+
+[[device]]
+key = "x55"
+name = "Powkiddy X55"
+family = "rk3566"
+chip = "RK3566"
+ram = "2 GB"
+screen = [1280, 720]
+inches = 5.5
+table = "rk3566"
+compatible = ["powkiddy,x55"]
+sticks = true
+wifi = true
+lid = false
+tree_model = "Powkiddy x55"
+second_card_slot = true
+home = "right-stick-click"
+note = """
+The Specific image's default tree (`RK3566_DEFAULT_FDT` in scripts/image/pins-rk3566.sh; the Generic U-Boot does not
+detect it, so it has a card of its own). `model = "Powkiddy x55"`, lower-case x (`RK3566_TREE_MODELS`). The
+`powkiddy,x55-panel` (`panel-himax-hx8394.c`) is 720x1280 with `rotation = <270>`: 1280x720 landscape. Two sticks,
+Wi-Fi (RTL8821CS on `sdmmc1`), two TF slots (`sdmmc0`, `sdmmc2`), no menu key (`01-powkiddy_x55.yaml`). The
+MiniLoong's tree borrows this `compatible`: `rk3566_board` looks at `model` first, so each keeps its own row.
+"""
+
+[[device]]
+key = "rgdsplus"
+name = "Anbernic RG DS Plus"
+family = "rk3566"
+chip = "RK3568"
+ram = "1 GB"
+screen = [1024, 768]
+inches = 4.3
+
+# Rockchip RK3326: ROCKNIX RK3326 images
+
+[[device]]
+key = "r36s"
+name = "Game Console R36S"
+family = "rk3326"
+chip = "RK3326"
+ram = "1 GB"
+screen = [640, 480]
+inches = 3.5
+table = "rk3326"
+compatible = ["gameconsole,r36s"]
+sticks = true
+wifi = false
+lid = false
+beta = true
+
+[[device]]
+key = "g350"
+name = "BatleXP G350"
+family = "rk3326"
+chip = "RK3326"
+ram = "1 GB"
+screen = [640, 480]
+inches = 3.5
+table = "rk3326"
+compatible = ["batlexp,g350"]
+sticks = true
+wifi = false
+lid = false
+note = """
+`rk3326-batlexp-g350.dts`: 640x480 (generic-dsi), two sticks (`retrogame_joypad`).
+"""
+
+[[device]]
+key = "eeclone"
+name = "Generic EE clone"
+family = "rk3326"
+chip = "RK3326"
+ram = "1 GB"
+screen = [640, 480]
+table = "rk3326"
+compatible = ["gameconsole,eeclone"]
+sticks = true
+wifi = false
+lid = false
+note = """
+`rk3326-gameconsole-eeclone.dts`: two sticks (`r36s_Gamepad`); the K36 and other R36S look-alikes.
+"""
+
+[[device]]
+key = "rgb20s"
+name = "Powkiddy RGB20S"
+family = "rk3326"
+chip = "RK3326"
+ram = "1 GB"
+screen = [640, 480]
+inches = 3.5
+table = "rk3326"
+compatible = ["powkiddy,rgb20s"]
+sticks = true
+wifi = false
+lid = false
+note = """
+`rk3326-powkiddy-rgb20s.dts`: 640x480 (generic-dsi), two sticks (`r36s_Gamepad`).
+"""
+
+[[device]]
+key = "rgb10x"
+name = "Powkiddy RGB10X"
+family = "rk3326"
+chip = "RK3326"
+ram = "1 GB"
+screen = [640, 480]
+table = "rk3326"
+compatible = ["powkiddy,rk3326-rgb10x"]
+sticks = true
+wifi = false
+lid = false
+note = """
+`rk3326-powkiddy-rgb10x.dts`: 640x480 (the RK2023's NV3051D panel), one stick (`retrogame_joypad_s1_f2`).
+"""
+
+# Rockchip RK3576: ROCKNIX RK3576 image
+
+[[device]]
+key = "rg-vita-pro"
+name = "Anbernic RG Vita Pro"
+family = "rk3576"
+chip = "RK3576"
+ram = "4 GB"
+screen = [1920, 1080]
+inches = 5.46
+
+# Unisoc T820: pocket-ui OS for RG556
+
+[[device]]
+key = "rg556"
+name = "Anbernic RG556"
+family = "rg556"
+chip = "T820"
+ram = "8 GB"
+screen = [1920, 1080]
+inches = 5.48
+
+# Unisoc T618: Anbernic RG Rotate
+
+[[device]]
+key = "rgrotate"
+name = "Anbernic RG Rotate"
+family = "rgrotate"
+chip = "T618"
+ram = "3 GB"
+screen = [720, 720]
+inches = 3.5
+
+# TrimUI A133P: the TrimUI card
+
+[[device]]
+key = "brick"
+name = "TrimUI Brick"
+family = "brick"
+chip = "A133P"
+ram = "1 GB"
+screen = [1024, 768]
+inches = 3.2
+played_on = true
+
+[[device]]
+key = "smartpro"
+name = "TrimUI Smart Pro"
+family = "brick"
+chip = "A133P"
+ram = "1 GB"
+screen = [1280, 720]
+inches = 4.96
+
+[[device]]
+key = "brickpro"
+name = "TrimUI Brick Pro"
+family = "brick"
+chip = "A133P"
+ram = "1 GB"
+screen = [1024, 768]
+inches = 3.95
+
+# The dArkOS port
+
+[[device]]
+key = "darkos-rg353m"
+name = "Anbernic RG353M"
+family = "darkos"
+chip = "RK3566"
+ram = "2 GB"
+screen = [640, 480]
+inches = 3.5
+table = "darkos"
+sticks = true
+note = """
+RK3566, kernel 5.10, pad `retrogame_joypad`.
+"""
+
+[[device]]
+key = "darkos-rg353v"
+name = "Anbernic RG353V/VS"
+family = "darkos"
+chip = "RK3566"
+ram = "1-2 GB"
+screen = [640, 480]
+inches = 3.5
+table = "darkos"
+sticks = true
+
+[[device]]
+key = "darkos-rk2023"
+name = "Powkiddy RK2023"
+family = "darkos"
+chip = "RK3566"
+ram = "1 GB"
+screen = [640, 480]
+inches = 3.5
+table = "darkos"
+sticks = true
+
+[[device]]
+key = "darkos-rg503"
+name = "Anbernic RG503"
+family = "darkos"
+chip = "RK3566"
+ram = "1 GB"
+screen = [960, 544]
+inches = 4.95
+table = "darkos"
+sticks = true
+
+[[device]]
+key = "darkos-rgb30"
+name = "Powkiddy RGB30"
+family = "darkos"
+chip = "RK3566"
+ram = "1 GB"
+screen = [720, 720]
+inches = 4.0
+table = "darkos"
+sticks = true
+note = """
+The RK2023's controls on a square panel (the mainline tree includes the RK2023's): no F key, so R3 is HOME, as
+dArkOS's own hotkey (`pad::linux::home_for`).
+"""
+
+[[device]]
+key = "darkos-rgb20pro"
+name = "Powkiddy RGB20 Pro"
+family = "darkos"
+chip = "RK3566"
+ram = "1 GB"
+screen = [1024, 768]
+inches = 3.2
+table = "darkos"
+sticks = true
+
+[[device]]
+key = "darkos-miniloong"
+name = "MiniLoong Pocket 1"
+family = "darkos"
+chip = "RK3566"
+ram = "2 GB"
+screen = [960, 720]
+table = "darkos"
+sticks = true
+note = """
+The tree's panel is 720x960 portrait; pocket-fb turns it (`TURNED`), so pocket-ui's screen is 960x720. One stick (L3,
+no R3), the hotkey is F (BTN_MODE), as on the RG353M; a motor on pwm2.
+"""
+
+[[device]]
+key = "darkos-rg351mp"
+name = "Anbernic RG351MP"
+family = "darkos"
+chip = "RK3326"
+ram = "1 GB"
+screen = [640, 480]
+inches = 3.5
+table = "darkos"
+sticks = true
+note = """
+RK3326, kernel 4.4, pad `GO-Super Gamepad` (`pad_button`). Their trees call themselves "Hardkernel ODROID-GO3".
+"""
+
+[[device]]
+key = "darkos-g350"
+name = "BatleXP G350"
+family = "darkos"
+chip = "RK3326"
+ram = "1 GB"
+screen = [640, 480]
+inches = 3.5
+table = "darkos"
+sticks = true
+
+[[device]]
+key = "darkos-a10mini"
+name = "A10 Mini"
+family = "darkos"
+chip = "RK3326"
+ram = "1 GB"
+screen = [640, 480]
+table = "darkos"
+sticks = true
+
+[[device]]
+key = "darkos-r36s"
+name = "R36S"
+family = "darkos"
+chip = "RK3326"
+ram = "1 GB"
+screen = [640, 480]
+inches = 3.5
+table = "darkos"
+sticks = true
+note = """
+The R36S family (R36S, R36XX, R36H, clones) on a community build of dArkOS (southoz's dArkOSRE-R36): the same RK3326,
+the same `GO-Super Gamepad`. start.sh finds it by the device tree's `model`, which these builds set per board and
+panel.
+"""
+
+[[device]]
+key = "darkos-r36splus"
+name = "R36S Plus"
+family = "darkos"
+chip = "RK3326"
+ram = "1 GB"
+screen = [720, 720]
+table = "darkos"
+sticks = true
+note = """
+The square R36 models on the same builds, the same pad, a 720x720 panel. start.sh finds them by the end of the tree's
+`model` ("R36S Plus-V20 2025-03-18 2551", "R36S-V12 2023-08-18 R36 MAX", "GR36S-MB V1.4-2025-07-30 R36 Ultra") or by
+`.DEVICE`, and checks the screen: a square R36 whose name says neither runs as `darkos-generic-720`.
+"""
+
+[[device]]
+key = "darkos-r36max"
+name = "R36 Max"
+family = "darkos"
+chip = "RK3326"
+ram = "1 GB"
+screen = [720, 720]
+table = "darkos"
+sticks = true
+
+[[device]]
+key = "darkos-r36ultra"
+name = "R36 Ultra"
+family = "darkos"
+chip = "RK3326"
+ram = "1 GB"
+screen = [720, 720]
+table = "darkos"
+sticks = true
+
+[[device]]
+key = "darkos-rgb10"
+name = "Powkiddy RGB10"
+family = "darkos"
+chip = "RK3326"
+ram = "1 GB"
+usage_after = "darkos-r36s"
+screen = [320, 480]
+table = "darkos"
+sticks = false
+note = """
+The ODROID-GO Advance's 320x480 panel, turned by fbcon.
+"""
+
+[[device]]
+key = "darkos-generic"
+name = "dArkOS handheld"
+family = "darkos"
+usage = false
+screen = [640, 480]
+table = "darkos"
+sticks = true
+note = """
+Any other dArkOS handheld with a 640x480 screen (start.sh checks the size): a clone, a board not listed yet.
+"""
+
+[[device]]
+key = "darkos-generic-720"
+name = "dArkOS handheld"
+family = "darkos"
+usage = false
+screen = [720, 720]
+table = "darkos"
+sticks = true
+note = """
+The same with a 720x720 screen.
+"""
+
+# Usage slugs that are no device: an unknown model of each family.
+
+[[counter]]
+slug = "rocknix-other"
+family = "rocknix"
+chip = "unknown"
+ram = "unknown"
+
+[[counter]]
+slug = "brick-other"
+family = "brick"
+chip = "A133P"
+ram = "unknown"
+
+[[counter]]
+slug = "darkos-other"
+family = "darkos"
+chip = "unknown"
+ram = "unknown"
+
+[[counter]]
+slug = "android-other"
+family = "android"
+chip = "unknown"
+ram = "unknown"
+
+# The Android counter: android-<soc>-<ram> for every pair, in this order.
+
+[[android_soc]]
+slug = "sm8250"
+chip = "SM8250"
+
+[[android_soc]]
+slug = "sm8550"
+chip = "SM8550"
+
+[[android_soc]]
+slug = "snapdragon"
+chip = "Snapdragon"
+
+[[android_soc]]
+slug = "t820"
+chip = "T820"
+
+[[android_soc]]
+slug = "mediatek"
+chip = "MediaTek"
+
+[[android_soc]]
+slug = "other"
+chip = "other"
+
+[[android_ram]]
+slug = "4gb"
+ram = "<=4 GB"
+
+[[android_ram]]
+slug = "8gb"
+ram = "6-8 GB"
+
+[[android_ram]]
+slug = "12gb"
+ram = "12+ GB"

@@ -87,10 +87,13 @@ pub enum Extra {
     Trophies,
     /// Quiet OLED-dark desk clock with battery segments, dimmed 90s CRT and sleeping pet while charging idle on the shelf (`desk_dock`).
     DeskCharge,
+    /// The player's own PNG props from a `shelf-props` folder standing on the shelves (`shelf_props`). On, but nothing
+    /// shows until the player puts a picture there: pocket-ui brings none.
+    ShelfProps,
 }
 
 impl Extra {
-    pub const ALL: [Extra; 19] = [
+    pub const ALL: [Extra; 20] = [
         Extra::CaseSounds,
         Extra::CrtOn,
         Extra::CabinetTv,
@@ -110,11 +113,12 @@ impl Extra {
         Extra::HandheldOn,
         Extra::Trophies,
         Extra::DeskCharge,
+        Extra::ShelfProps,
     ];
 
     /// The page's rows, in its order: the things you see on the shelf, the cabinet, the case, the disc, a game
     /// starting and the game card. (`ALL`'s order is the bits' and stays.)
-    pub const PAGE_ROWS: [Extra; 18] = [
+    pub const PAGE_ROWS: [Extra; 19] = [
         Extra::CabinetTv,
         Extra::TvPlaysGame,
         Extra::Stickers,
@@ -128,6 +132,7 @@ impl Extra {
         Extra::TimeOfDayLight,
         Extra::EveningGlow,
         Extra::Decorations,
+        Extra::ShelfProps,
         Extra::Trophies,
         Extra::ProgressFromSaves,
         Extra::Connections,
@@ -166,6 +171,7 @@ impl Extra {
             Extra::HandheldOn => "handheld_switch_on",
             Extra::Trophies => "trophies",
             Extra::DeskCharge => "desk_charge_mode",
+            Extra::ShelfProps => "shelf_props",
         }
     }
 
@@ -191,6 +197,7 @@ impl Extra {
             Extra::HandheldOn => "Handheld switch-on",
             Extra::Trophies => "Trophies",
             Extra::DeskCharge => "Desk charge mode",
+            Extra::ShelfProps => "Shelf props",
         }
     }
 
@@ -216,13 +223,14 @@ impl Extra {
             Extra::HandheldOn => "A handheld's screen comes on and goes off like the real one: a Game Boy's green glow, a PSP's soft fade.",
             Extra::Trophies => "Your RetroAchievements stand as cups: bronze for the first achievement, silver for half, gold for all of a game's set.",
             Extra::DeskCharge => "While charging idle on the shelf, shows a dark desk clock with battery and your last game.",
+            Extra::ShelfProps => "Your own little figures on the shelves: put PNG pictures with a clear background in pocket-ui/shelf-props.",
         }
     }
 
     /// The looks it is seen in, when that is not every look.
     pub fn only(self) -> Option<&'static str> {
         match self {
-            Extra::CaseSounds | Extra::CrtOn | Extra::CrtOff | Extra::HandheldOn | Extra::Stickers | Extra::PrintedDiscs | Extra::TimeOfDayLight | Extra::Decorations | Extra::Playful | Extra::Trophies => {
+            Extra::CaseSounds | Extra::CrtOn | Extra::CrtOff | Extra::HandheldOn | Extra::Stickers | Extra::PrintedDiscs | Extra::TimeOfDayLight | Extra::Decorations | Extra::Playful | Extra::Trophies | Extra::ShelfProps => {
                 Some("Shelf and Cabinet looks only.")
             }
             Extra::CabinetTv | Extra::TvPlaysGame | Extra::EveningGlow => Some("Cabinet look only."),
@@ -380,6 +388,9 @@ pub struct Extras {
     /// Off until the player switches it on (`desk_dock`).
     #[serde(default, deserialize_with = "lenient_off", skip_serializing_if = "is_off")]
     pub desk_charge_mode: bool,
+    /// On: nothing shows until the player puts a picture into a `shelf-props` folder.
+    #[serde(default = "yes", deserialize_with = "lenient_on", skip_serializing_if = "is_on")]
+    pub shelf_props: bool,
     /// None until the player switches it: then on with Cozy, off with Quick (`Extra::default_on`); written once chosen.
     #[serde(default, deserialize_with = "lenient_choice", skip_serializing_if = "Option::is_none")]
     pub playful_animations: Option<bool>,
@@ -413,6 +424,7 @@ impl Extras {
             Extra::HandheldOn => &mut self.handheld_switch_on,
             Extra::Trophies => &mut self.trophies,
             Extra::DeskCharge => &mut self.desk_charge_mode,
+            Extra::ShelfProps => &mut self.shelf_props,
             Extra::Playful => return None,
         })
     }
@@ -466,6 +478,7 @@ impl Extras {
             handheld_switch_on: false,
             trophies: false,
             desk_charge_mode: false,
+            shelf_props: false,
             playful_animations: None,
         };
         for e in Extra::ALL.into_iter().filter(|e| *e != Extra::Playful) {

@@ -22,8 +22,8 @@
 //!   colours (Pokefan531's public-domain GBA profile, darkened less than the original).
 //! - **SimpleTex**: bright handheld LCD look combining Crisp sharp-bilinear scaling, a fine non-darkening pixel grid
 //!   whose average linear transmission stays 1.0 at every integer and fractional scale, and a subtle procedural
-//!   matte-paper micro-texture in display-pixel coordinates modulated by luminance (pure black stays black). Also
-//!   combines with the Game Boy Advance screen's colours.
+//!   matte-paper micro-texture (a seamless tile baked once, one lookup per display pixel) modulated by luminance
+//!   (pure black stays black). Also combines with the Game Boy Advance screen's colours.
 //! - **Trinitron**: bright, flat high-end CRT monitor look inspired by a Sony Trinitron. Computes brightness-adaptive
 //!   trapezoid scanlines in linear light (deeper dark gaps in shadows, wider blooming beams in highlights, exact
 //!   pixel-averaged energy conservation for zero fractional-scale Moiré), luminance-aware brightness compensation so
@@ -115,7 +115,7 @@ pub fn defines() -> String {
         "#define GAMMA {}\n#define BEAM_DARK {}\n#define BEAM_BRIGHT {}\n#define SCAN_FADE_LO {}\n#define SCAN_FADE_HI {}\n\
          #define BEAM_EDGE {}\n#define MASK {}\n#define HALO {}\n#define HALO_LINES {}\n\
          #define LCD_GAP {}\n#define LCD_DARK {}\n#define LCD_GAIN {}\n#define LCD_FADE_LO {}\n#define LCD_FADE_HI {}\n\
-         #define SIMPLETEX_GAP {}\n#define SIMPLETEX_DARK {}\n#define SIMPLETEX_PAPER {}\n#define SIMPLETEX_COARSE {}\n#define SIMPLETEX_SHADOW {}\n\
+         #define SIMPLETEX_GAP {}\n#define SIMPLETEX_DARK {}\n#define SIMPLETEX_PAPER {}\n#define SIMPLETEX_SHADOW {}\n#define SIMPLETEX_GRAIN_SIZE {}\n#define SIMPLETEX_GRAIN_MID {}\n\
          #define TRINITRON_BEAM_DARK {}\n#define TRINITRON_BEAM_BRIGHT {}\n#define TRINITRON_BEAM_EDGE {}\n\
          #define TRINITRON_H_SHARP {}\n#define TRINITRON_HALO {}\n#define TRINITRON_HALO_DX {}\n\
          #define TRINITRON_MASK {}\n#define TRINITRON_MASK_FADE_LO {}\n#define TRINITRON_MASK_FADE_HI {}\n\
@@ -139,8 +139,9 @@ pub fn defines() -> String {
         f(SIMPLETEX_GAP),
         f(SIMPLETEX_DARK),
         f(SIMPLETEX_PAPER),
-        f(SIMPLETEX_COARSE),
         f(SIMPLETEX_SHADOW),
+        f(SIMPLETEX_GRAIN_SIZE as f32),
+        f(SIMPLETEX_GRAIN_MID as f32 / 255.0),
         f(TRINITRON_BEAM_DARK),
         f(TRINITRON_BEAM_BRIGHT),
         f(TRINITRON_BEAM_EDGE),
@@ -301,7 +302,9 @@ pub fn simpletex_grid(cx: f32, cy: f32, scale: f32) -> f32 {
     1.0 + fade * (gain * (1.0 - SIMPLETEX_DARK * cover) - 1.0)
 }
 
-/// Bit-exact 2D PCG integer hash matching `paper_hash` in `src/shaders/video.frag`, returning `0.0..=1.0`.
+/// 2D PCG integer hash behind the SimpleTex paper grain, returning `0.0..=1.0`. Only `simpletex_grain_tile` calls it,
+/// once: the GPU reads the baked tile instead of hashing every pixel (32-bit integer multiplies are slow on small
+/// mobile GPUs such as the Mali-G31 and PowerVR GE8300).
 pub fn simpletex_hash(x: u32, y: u32) -> f32 {
     let mut vx = x.wrapping_mul(1664525).wrapping_add(1013904223);
     let mut vy = y.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -314,22 +317,75 @@ pub fn simpletex_hash(x: u32, y: u32) -> f32 {
     (vx >> 8) as f32 * (1.0 / 16777215.0)
 }
 
-/// Procedural matte-paper / LCD diffuser micro-texture at output-pixel coordinates `(px, py)`, zero-mean in `[-0.5, 0.5]`.
-pub fn simpletex_grain(px: f32, py: f32) -> f32 {
-    let (hx, hy) = (px * 0.5, py * 0.5);
+/// Side of the baked SimpleTex grain tile in display pixels; it repeats in both directions.
+pub const SIMPLETEX_GRAIN_SIZE: usize = 128;
+/// The tile's zero level: a byte of 128 is no grain, one step is 1/255 of the grain's full range.
+pub const SIMPLETEX_GRAIN_MID: u8 = 128;
+
+/// The paper grain at display pixel `(x, y)` of a seamless tile: 2-pixel soft fibre (value noise on a lattice that
+/// repeats every `SIZE / 2` cells, smoothstep blended) mixed with 1-pixel fine grain (repeating every `SIZE`).
+fn grain_at(x: u32, y: u32) -> f32 {
+    let n = SIMPLETEX_GRAIN_SIZE as u32;
+    let cells = n / 2;
+    let (hx, hy) = ((x as f32 + 0.5) * 0.5, (y as f32 + 0.5) * 0.5);
     let (flx, fly) = (hx.floor(), hy.floor());
     let (fx, fy) = (hx - flx, hy - fly);
     let (ux, uy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
-    let (cx, cy) = (flx.max(0.0) as u32, fly.max(0.0) as u32);
+    let (cx, cy) = (flx as u32 % cells, fly as u32 % cells);
+    let (cx1, cy1) = ((cx + 1) % cells, (cy + 1) % cells);
     let n00 = simpletex_hash(cx, cy);
-    let n10 = simpletex_hash(cx.wrapping_add(1), cy);
-    let n01 = simpletex_hash(cx, cy.wrapping_add(1));
-    let n11 = simpletex_hash(cx.wrapping_add(1), cy.wrapping_add(1));
+    let n10 = simpletex_hash(cx1, cy);
+    let n01 = simpletex_hash(cx, cy1);
+    let n11 = simpletex_hash(cx1, cy1);
     let top = n00 + (n10 - n00) * ux;
     let bot = n01 + (n11 - n01) * ux;
     let coarse = top + (bot - top) * uy - 0.5;
-    let fine = simpletex_hash(px.floor().max(0.0) as u32, py.floor().max(0.0) as u32) - 0.5;
+    let fine = simpletex_hash(x % n, y % n) - 0.5;
     SIMPLETEX_COARSE * coarse + (1.0 - SIMPLETEX_COARSE) * fine
+}
+
+/// The SimpleTex matte-paper grain baked once into a seamless `SIZE`×`SIZE` single-channel tile (rows top to bottom),
+/// which the shader reads with one nearest, repeating lookup per display pixel. Bytes average exactly
+/// `SIMPLETEX_GRAIN_MID`, so the grain never changes the picture's brightness.
+pub fn simpletex_grain_tile() -> &'static [u8] {
+    static TILE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    TILE.get_or_init(bake_grain_tile)
+}
+
+fn bake_grain_tile() -> Vec<u8> {
+    let n = SIMPLETEX_GRAIN_SIZE;
+    let raw: Vec<f32> = (0..n * n).map(|i| grain_at((i % n) as u32, (i / n) as u32)).collect();
+    let mean = raw.iter().map(|g| *g as f64).sum::<f64>() / raw.len() as f64;
+    let mid = SIMPLETEX_GRAIN_MID as f32;
+    let exact: Vec<f32> = raw.iter().map(|g| (mid + (g - mean as f32) * 255.0).clamp(0.0, 255.0)).collect();
+    let mut tile: Vec<u8> = exact.iter().map(|e| e.round() as u8).collect();
+    // Rounding leaves the sum a few steps off: move the bytes rounded furthest from their exact value by one step
+    // until the mean is exactly the zero level.
+    let mut excess = tile.iter().map(|b| *b as i64).sum::<i64>() - mid as i64 * (n * n) as i64;
+    let mut order: Vec<usize> = (0..n * n).collect();
+    let err = |i: usize| tile[i] as f32 - exact[i];
+    order.sort_by(|a, b| if excess > 0 { err(*b).total_cmp(&err(*a)) } else { err(*a).total_cmp(&err(*b)) }.then(a.cmp(b)));
+    for i in order {
+        if excess == 0 {
+            break;
+        }
+        if excess > 0 && tile[i] > 0 {
+            tile[i] -= 1;
+            excess -= 1;
+        } else if excess < 0 && tile[i] < 255 {
+            tile[i] += 1;
+            excess += 1;
+        }
+    }
+    tile
+}
+
+/// Matte-paper / LCD diffuser micro-texture at display-pixel coordinates `(px, py)` as the shader reads it from the
+/// tile, zero-mean in `[-0.5, 0.5]`.
+pub fn simpletex_grain(px: f32, py: f32) -> f32 {
+    let n = SIMPLETEX_GRAIN_SIZE as i64;
+    let (x, y) = ((px.floor() as i64).rem_euclid(n), (py.floor() as i64).rem_euclid(n));
+    (simpletex_grain_tile()[(y * n + x) as usize] as f32 - SIMPLETEX_GRAIN_MID as f32) / 255.0
 }
 
 /// SimpleTex applied to linear RGB `c` at gap coverages `cx`, `cy`, minimum axis scale `scale`, and output pixel
@@ -678,6 +734,50 @@ mod tests {
         assert!(std > 0.08 && std < 0.25, "paper grain spread must be subtle and organic (got {std})");
         // Pure OLED black stays strictly black.
         assert_eq!(simpletex_apply([0.0, 0.0, 0.0], 0.0, 0.0, 6.75, [42.5, 99.5]), [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn simpletex_grain_tile_is_baked_once_zero_mean_seamless_and_keeps_the_paper_look() {
+        let n = SIMPLETEX_GRAIN_SIZE;
+        let tile = simpletex_grain_tile();
+        assert_eq!(tile.len(), n * n);
+        assert_eq!(bake_grain_tile(), tile, "the tile is deterministic");
+        // Exactly zero-mean: the grain never brightens or darkens the picture.
+        assert_eq!(tile.iter().map(|b| *b as u64).sum::<u64>(), SIMPLETEX_GRAIN_MID as u64 * (n * n) as u64);
+        // The paper look of the per-pixel version kept: 2-pixel fibre plus 1-pixel grain, one byte step at most.
+        let mean = (0..n * n).map(|i| grain_at((i % n) as u32, (i / n) as u32) as f64).sum::<f64>() / (n * n) as f64;
+        for i in 0..n * n {
+            let want = SIMPLETEX_GRAIN_MID as f64 + (grain_at((i % n) as u32, (i / n) as u32) as f64 - mean) * 255.0;
+            assert!((tile[i] as f64 - want).abs() <= 1.5, "texel {i}: {} vs {want}", tile[i]);
+        }
+        let g = |x: usize, y: usize| tile[(y % n) * n + x % n] as f64;
+        let var = (0..n * n).map(|i| (g(i % n, i / n) - 128.0).powi(2)).sum::<f64>() / (n * n) as f64;
+        assert!(var.sqrt() > 0.08 * 255.0 && var.sqrt() < 0.25 * 255.0, "spread {}", var.sqrt());
+        let mut levels = tile.to_vec();
+        levels.sort();
+        levels.dedup();
+        assert!(levels.len() > 60, "a smooth grain, not a few flat levels: {}", levels.len());
+        // Neighbours correlate (the soft fibre), pixels 8 apart do not (no stripes or blobs).
+        let corr = |dx: usize, dy: usize| (0..n * n).map(|i| (g(i % n, i / n) - 128.0) * (g(i % n + dx, i / n + dy) - 128.0)).sum::<f64>() / (n * n) as f64 / var;
+        for (dx, dy) in [(1, 0), (0, 1)] {
+            assert!(corr(dx, dy) > 0.2 && corr(dx, dy) < 0.8, "lag ({dx},{dy}): {}", corr(dx, dy));
+        }
+        for (dx, dy) in [(8, 0), (0, 8), (64, 0), (0, 64)] {
+            assert!(corr(dx, dy).abs() < 0.1, "lag ({dx},{dy}): {}", corr(dx, dy));
+        }
+        // No bands: every row and column averages close to the zero level.
+        for k in 0..n {
+            let row = (0..n).map(|x| g(x, k)).sum::<f64>() / n as f64;
+            let col = (0..n).map(|y| g(k, y)).sum::<f64>() / n as f64;
+            assert!((row - 128.0).abs() < 16.0 && (col - 128.0).abs() < 16.0, "band at {k}: row {row}, column {col}");
+        }
+        // Seamless: across the tile's edge neighbours differ as much as anywhere inside it (the fibre runs on).
+        let step = |x0: usize, y0: usize, dx: usize, dy: usize| (0..n).map(|k| (g(x0 + k * dy, y0 + k * dx) - g(x0 + k * dy + dx, y0 + k * dx + dy)).abs()).sum::<f64>() / n as f64;
+        let inside = (1..n - 1).map(|c| step(c, 0, 1, 0) + step(0, c, 0, 1)).sum::<f64>() / (2 * (n - 2)) as f64;
+        let edge = (step(n - 1, 0, 1, 0) + step(0, n - 1, 0, 1)) / 2.0;
+        assert!(edge > inside * 0.75 && edge < inside * 1.33, "seam {edge} vs inside {inside}");
+        // The shader's reading: display pixels repeat every SIZE in both directions.
+        assert_eq!(simpletex_grain(3.5, 7.5), simpletex_grain(3.5 + n as f32, 7.5 + 2.0 * n as f32));
     }
 
     #[test]

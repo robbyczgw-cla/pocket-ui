@@ -38,6 +38,7 @@ sha2 = "0.10"
 base64 = "0.22"
 libloading = "0.8"
 miniz_oxide = "0.8"
+lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "optimization"] }
 crc32fast = "1"
 glow = "0.14"
 raw-window-handle = "0.6"

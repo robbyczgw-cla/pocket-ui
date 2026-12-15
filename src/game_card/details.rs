@@ -88,7 +88,7 @@ pub(super) struct Overview {
     // Preserve the column through the full-width last card.
     right: bool,
     opened: Instant,
-    report: bool,
+    pub(super) report: bool,
     return_section: Option<(Section, usize)>,
     areas: Vec<(Section, Area)>,
 }
@@ -123,10 +123,25 @@ impl Card {
         self.info = None;
         self.info_look = false;
         self.boxed = None;
+        self.box_from_shelf = false;
         self.focus = None;
         self.overview = Some(Overview {
             selected: Play, short_system: None, right: false, opened: crate::frame_clock::now(), report: false, return_section: None, areas: Vec::new(),
         });
+    }
+
+    /// The game's 3D box straight from the shelf (X held, R3; `box_key`), its details behind it for SELECT; B goes back to
+    /// the shelf. False when the game has no box (`plain`): the details stay in front.
+    pub fn show_box(&mut self) -> bool {
+        if self.overview.is_none() {
+            self.show_details();
+        }
+        if self.data.plain {
+            return false;
+        }
+        self.boxed = Some(crate::game_box::BoxView::new());
+        self.box_from_shelf = true;
+        true
     }
 
     pub fn short_system(&mut self, name: String) {
@@ -321,6 +336,7 @@ impl Card {
                 self.mode = Mode::View;
                 self.remember_section(section, sel);
                 self.boxed = Some(crate::game_box::BoxView::new());
+                self.box_from_shelf = false;
                 self.focus = None;
                 Out::Details { boxed: true }
             }
@@ -591,6 +607,32 @@ mod tests {
         card.paint_details(&mut c, &mut text, &front, 0x226644, &[], None, &mut hits);
         assert_ne!(hits.tap(1070.0, 255.0), TapAction::Press(Button::Select));
         assert!(buf.iter().filter(|p| **p == 0xff00ff).count() == 0, "sheet dims the case");
+    }
+
+    /// A 1920x1080 Android handheld (the Retroid Pocket Duo's top screen): a finger on the case in Game details and SELECT
+    /// both open the game's box, and neither starts the game nor opens the search.
+    #[test]
+    fn on_a_1920x1080_android_screen_a_tap_on_the_case_and_select_open_the_box() {
+        let (w, h) = crate::scaled_layout::logical_size_for((1920, 1080), true);
+        let mut text = Text::builtin();
+        let mut buf = vec![0; (w * h) as usize];
+        let mut c = Canvas::new(&mut buf, w, h);
+        let front = crate::cabinet_art::Pic::new(220, 260, 0xffff00ff);
+        // The case's place as the page paints it: right of the heading, under the label's top.
+        let (x, y) = ((w as i32 - MARGIN - (front.w + 56) / 2) as f32, (LABEL_TOP + header_height(h as i32) / 2) as f32);
+        let finger = crate::touch::to_px((x / w as f32, y / h as f32), w, h);
+
+        let mut tapped = card();
+        let mut hits = HitMap::default();
+        tapped.paint_details(&mut c, &mut text, &front, 0x226644, &[], None, &mut hits);
+        let TapAction::Press(b) = hits.tap(finger.0, finger.1) else { panic!("{w}x{h}: the case is no button") };
+        assert_eq!(b, Button::Select, "{w}x{h}: the case is SELECT's button");
+        assert_eq!(tapped.press(b), Out::Details { boxed: true });
+        assert!(tapped.boxed.is_some(), "the tap opened the box");
+
+        let mut pressed = card();
+        assert_eq!(pressed.press(Button::Select), Out::Details { boxed: true }, "SELECT on the pad opens the same box");
+        assert!(pressed.boxed.is_some());
     }
 
     #[test]

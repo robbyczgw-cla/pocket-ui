@@ -33,7 +33,7 @@ name, a one-line summary, a preview image and where to find it in Settings.
 
 Here is every feature card in order, alongside what each first-start profile sets. **The shelf matches pocket-ui's
 out-of-the-box defaults** (the same result as pressing START to skip during first start). Running it again later resets
-those switches, including On start and Screen frames. By default, Lens & smart shelves, Echoes, Versions, Echoes beyond this
+those switches, including On start and Screen frames. By default, Lens & smart shelves, Similar games, Versions, Similar games beyond this
 device, Pixel Path, Screen frames and "Continue your last game" start Off.
 
 | Card | The shelf | Enthusiast | Changed in |
@@ -51,10 +51,10 @@ device, Pixel Path, Screen frames and "Continue your last game" start Off.
 | **Haptics** | As it is | As it is | Settings → Controls → Haptics |
 | **Stick lights** | As it is | As it is | Settings → Controls → [LEDs](settings-sound.md#leds) (On sets Colour unless Battery was chosen) |
 | **Screen frames on every console** | Off | On | Settings → Playing → [Screen frames](settings-playing.md#screen-frames) |
-| **Echoes** | Off | On | Settings → Games → Curator |
+| **Similar games** | Off | On | Settings → Games → Curator |
 | **Versions** | Off | On | Settings → Games → Curator ("Merge versions in mixed lists") |
 | **Play history** | As it is | On | Settings → Games → Curator ([Play history](curator.md#play-history)); on by default |
-| **Echoes beyond this device** | Off | On | Settings → Games → Curator ("Games not on this device in Echoes") |
+| **Similar games beyond this device** | Off | On | Settings → Games → Curator ("Games not on this device in Similar games") |
 | **Pixel Path** | Off | On | Settings → Games → Curator ("Pixel Path in the pause menu") |
 | **Pixel Path over every game** | As it is | As it is | Settings → System → Advanced → [Over the game](settings-playing.md#over-the-game) set to Pixel Path ([Pixel Path over the game](pause-menu.md#pixel-path-over-the-game)), enabling Pixel Path in the pause menu too; Off clears only the overlay |
 | **Lens & smart shelves** | Off | On | Settings → Games → Curator |
@@ -98,15 +98,13 @@ It has at most three pages, and leaves out a page with nothing on it:
 
 1. **The new choice, large**: its picture (where the screen has room for it), its values as pills and one line on what
    the chosen value does. Where the picture shows the feature switched on while it is still off, it says **Preview: On**,
-   so you see what you would get. The **Lower screen** picture shows the console and game. If you choose Off or
-   Achievements, its badge says **Preview: Game info**. In 0.10.0 the first choice is **Lower screen** on dual-screen handhelds, or
-   **Played games on TV** (Where you left off or Playing) on single-screen handhelds.
-2. **More choices**: up to two more as rows, each with a small picture (Up/Down picks the row). On dual-screen handhelds
-   in 0.10.0, **Played games on TV** appears here under **Lower screen**; on single-screen handhelds this page is skipped.
+   so you see what you would get. In 0.11.0 the first choice is **Room companion**.
+2. **More choices**: up to two more as rows, each with a small picture (Up/Down picks the row). In 0.11.0 these are
+   **Firefly theme** and **Desk charge mode**.
 3. **Also new**: up to six entries for what has nothing to switch, each the new thing's name with one short line on what
-   it does (in 0.10.0: **Game Table**, **ROM hacks & patches**, **RomM shelf downloads & save sync**, **Ten new console
-   colours**, **Import saves from your card** and **Sharper small screens & polished frames** on pocket-ui OS, or the
-   four entries that apply on Android). Where Large text leaves too little room, it shows the names alone.
+   it does (in 0.11.0: **Game Details & 3D Box**, **60 pixel-art consoles & 9 new colours**, **RomM 5.5.2 save sync**,
+   **Dual-screen console table**, **Achievements on the game card** and **Organize multi-disc games & DS mic**). Where
+   Large text leaves too little room, it shows the names alone.
 
 When you upgrade from 0.10.0, the 0.11.0 tour has three pages. Every choice starts on what you have set, and A only
 goes on.

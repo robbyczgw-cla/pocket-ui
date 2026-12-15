@@ -498,6 +498,19 @@ impl Held {
         let axes = std::mem::take(&mut self.axes).into_iter().map(|(axis, _)| PadEvent::Axis { source, axis, value: 0.0 });
         buttons.chain(axes).collect()
     }
+
+    /// Events emitted when a controller disconnects: releases for held inputs except buttons whose release triggers a
+    /// tap or hold action (`Power`, `North`), followed by `Disconnected` so downstream handlers disarm before `Mux`
+    /// clears the pulled device's held state.
+    pub fn disconnect(&mut self, source: usize) -> Vec<PadEvent> {
+        let mut out: Vec<PadEvent> = self
+            .release(source)
+            .into_iter()
+            .filter(|e| !matches!(e, PadEvent::Button { button: Button::Power | Button::North, .. }))
+            .collect();
+        out.push(PadEvent::Disconnected { source });
+        out
+    }
 }
 
 /// Input that comes before the UI thread can take it. The pads are opened first thing in `main`, on a thread, before
@@ -1736,6 +1749,60 @@ mod tests {
 
         assert!(held.release(2).is_empty(), "released once is enough");
     }
+
+    #[test]
+    fn disconnect_disarms_box_key_before_synthetic_x_release() {
+        use crate::box_key::{BoxKey, Press, HOLD};
+        use std::time::{Duration, Instant};
+
+        const GAME_A: u64 = 1;
+        let t0 = Instant::now();
+        let mut state = PadState::new(vec![]);
+        let mut held = Held::default();
+        let mut box_key = BoxKey::default();
+
+        state.merge(PadEvent::Connected { source: 2, controller: pad("bt:aa", true) });
+        for ev in [
+            PadEvent::Button { source: 2, button: Button::L2, pressed: true },
+            PadEvent::Button { source: 2, button: Button::North, pressed: true },
+        ] {
+            held.observe(&ev);
+            state.merge(ev);
+        }
+        assert_eq!(box_key.pressed(Button::North, Some(GAME_A), t0), Press::Wait);
+        assert!(state.is_pressed(Button::North) && state.is_pressed(Button::L2));
+
+        let events = held.disconnect(2);
+        assert!(
+            events.iter().any(|e| matches!(e, PadEvent::Button { source: 2, button: Button::L2, pressed: false })),
+            "non-gesture buttons still release before disconnect: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, PadEvent::Button { button: Button::North, .. })),
+            "synthetic North release must not precede Disconnected: {events:?}"
+        );
+        assert!(matches!(events.last(), Some(PadEvent::Disconnected { source: 2 })), "{events:?}");
+
+        // Replay the disconnect stream as `app_players::merge_pad` + `user_event` process it.
+        for ev in events {
+            if matches!(ev, PadEvent::Disconnected { .. }) {
+                box_key.cancel_on_pad(&ev);
+            }
+            for merged in state.merge(ev) {
+                box_key.cancel_on_pad(&merged);
+                if let PadEvent::Button { button, pressed: false, .. } = merged {
+                    assert_eq!(
+                        box_key.released(button, Some(GAME_A), t0 + Duration::from_millis(80)),
+                        None,
+                        "disconnect must never trigger a normal X release for {button:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(box_key.wake(), None, "box_key must be disarmed after disconnect");
+        assert_eq!(box_key.due(Some(GAME_A), t0 + HOLD), None, "box_key must not fire hold after disconnect");
+        assert!(!state.is_pressed(Button::North) && !state.is_pressed(Button::L2), "PadState clears held buttons on disconnect");
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -2132,13 +2199,11 @@ pub mod linux {
             })
         };
         let end = read_loop(source, &mut dev, stop, &tracked, &due, &fire);
-        let undo = held.borrow_mut().release(source);
-        // No made-up release of the power key: sleep forgets a pulled device's press instead (`PowerKey::forget_source`);
-        // a release would end it as a press (sleep, or run a held power menu entry).
-        for e in undo.into_iter().filter(|e| !matches!(e, PadEvent::Button { button: super::Button::Power, .. })) {
+        // No made-up release of buttons whose release triggers tap/hold actions (Power, North/X):
+        // downstream handlers disarm on `Disconnected` before `Mux` clears the pulled device's state.
+        for e in held.borrow_mut().disconnect(source) {
             send(e);
         }
-        send(PadEvent::Disconnected { source });
         end
     }
 
@@ -2208,6 +2273,11 @@ pub mod linux {
                             crate::sleep::note_power_key(age);
                         }
                     }
+                }
+                // A lid opened, counted here as the power key is: the switch-off after sleeping asks whether someone
+                // opened a clamshell during the suspend, even when the UI hasn't read the event yet (`sleep::Watch`).
+                if let EventSummary::Switch(_, SwitchCode::SW_LID, 0) = ev.destructure() {
+                    crate::sleep::note_lid_open();
                 }
                 for out in decoder.event_read_at(source, ev, now) {
                     if !send(out) { return PumpEnd::Closed; }

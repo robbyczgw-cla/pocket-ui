@@ -356,14 +356,23 @@ The report names the [Last restart code](safe-mode.md#last-restart-code) of the 
 
 Sensor readings and logs may contain Unicode (for example °C and µs); these are kept in the report.
 
-**Where it is.** In the `reports` folder of the games share, the same place as `screenshots`: `roms/reports` on the SD
-card. Copy it to your computer over [file sharing](getting-started.md#over-wi-fi-file-sharing).
+**Where it is.** In the `pocket-ui/reports` folder of the games share (`roms/pocket-ui/reports` on the SD card).
+Copy it to your computer over [file sharing](getting-started.md#over-wi-fi-file-sharing), USB or by reading the card on a PC or Mac.
 On a ROCKNIX system card with the games on STORAGE and no second card, look in the `reports` folder of the ROCKNIX drive.
+On dArkOS, the report is saved inside the port's own storage folder (`ports/pocket-ui/storage/roms/pocket-ui/reports` on your card).
 Turn the Pocket off before putting the card in your computer. If the Pocket put a copy on the games card in the second
-slot, the confirmation names that card.
+slot (in its `pocket-ui/reports` folder), the confirmation names that card.
 
 **What to do with it.** Open a bug report on pocket-ui's GitHub page (Issues → New issue → Bug report) or write to
 robby@robbyczesany.com. Say what happened, and attach the zip. Nothing is sent by the Pocket itself.
+
+**Download on phone.** On a handheld with Wi-Fi, press Y while the Pocket shows the saved report. A QR code appears:
+scan it with your phone's camera and the zip downloads straight to your phone, ready to attach. Your phone and the
+Pocket need to be on the same home Wi-Fi. The code is new each time, works for this one file only and for two minutes at
+most; B, leaving the page or putting the Pocket to sleep ends it at once. It is plain HTTP inside your own network, so
+use it only on a trusted Wi-Fi. The file stays saved on the SD card as before, and the Pocket still sends nothing on
+its own: the download starts only when your phone asks for it. Android's app shares the report through Android's share
+sheet instead.
 
 **What is inside.** All plain text, so you can look through it first:
 

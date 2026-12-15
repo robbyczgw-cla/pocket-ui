@@ -126,6 +126,13 @@ pairing says it once: **Saves sync with RomM.** Switch it under Settings → Gam
 - **Your Continue syncs too.** When you quit a RomM game, the moment you quit at goes to RomM along with its save
   ("Save and Continue sent to RomM · Golden Sun"). Start the game on another Pocket that plays it with the same emulator
   core, and you land right at that moment ("Continue from RomM · Golden Sun").
+- **Only your saves, not your Continue?** Switch off Settings → Games → RomM → **Sync Continue states**. Your Continue
+  then stays on this Pocket, and your in-game saves still sync as before. It is on unless you switch it off.
+- **Made for your Pockets.** Your Continue goes to RomM as a standard state file, marked as pocket-core's. A moment only
+  loads in the very version of the core that made it, and RomM's player in the browser runs other versions, so RomM
+  lists your Continue there as another emulator's state instead of opening it. States made in the browser or in other
+  apps stay on RomM too: your Pocket says "RomM has states Continue can't load." and starts from your own Continue.
+  Continues sent by older pocket-ui versions still come down to your Pocket.
 - **Only with the same core.** A moment only works in the core that made it, so a Pocket that plays the game with
   another core (gpSP and armGBA, or melonDS and DSperate) leaves RomM's moment alone and starts from your save as
   usual. Its own Continue stays as it is.

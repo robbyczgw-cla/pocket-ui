@@ -18,6 +18,12 @@ use std::path::{Path, PathBuf};
 /// changes never reached that game again.
 pub const SEPARATE: &[&str] = &["play_on"];
 
+/// True when a saved game settings map overrides the console's settings rather than holding only `SEPARATE` keys
+/// (such as `play_on`). An empty game file explicitly resets every picture option to its default.
+pub fn is_full_override(map: &BTreeMap<String, String>) -> bool {
+    map.is_empty() || map.keys().any(|k| !SEPARATE.contains(&k.as_str()))
+}
+
 /// Where the values in use came from.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Level {
@@ -56,10 +62,8 @@ impl Files {
     pub fn read(&self) -> (BTreeMap<String, String>, Level) {
         let read = |p: PathBuf| crate::fsutil::read_json_or_backup::<BTreeMap<String, String>>(&p);
         let (game, console) = (read(self.game_file()), read(self.console_file()));
-        // An empty game file explicitly resets every picture option to its default.
-        let picture = |m: &BTreeMap<String, String>| m.is_empty() || m.keys().any(|k| !SEPARATE.contains(&k.as_str()));
         let (mut values, level) = match (&game, &console) {
-            (Some(v), _) if picture(v) => (v.clone(), Level::Game),
+            (Some(v), _) if is_full_override(v) => (v.clone(), Level::Game),
             (_, Some(v)) => (v.clone(), Level::Console),
             (_, None) => (BTreeMap::new(), Level::Defaults),
         };
@@ -248,5 +252,13 @@ mod tests {
         assert_eq!(f.read().1, Level::Console);
         f.restore_defaults();
         assert_eq!(f.read().1, Level::Defaults);
+    }
+
+    #[test]
+    fn full_override_distinguishes_separate_only_files_from_real_overrides() {
+        assert!(is_full_override(&BTreeMap::new()), "empty game file resets picture to defaults");
+        assert!(!is_full_override(&BTreeMap::from([("play_on".into(), "lower".into())])), "play_on alone inherits console");
+        assert!(is_full_override(&BTreeMap::from([("play_on".into(), "lower".into()), ("scaling".into(), "native".into())])));
+        assert!(is_full_override(&BTreeMap::from([("opt.mupen64plus-CountPerOp".into(), "1".into())])));
     }
 }

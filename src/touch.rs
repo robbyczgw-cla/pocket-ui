@@ -525,6 +525,15 @@ enum Stage {
     Dragging { vertical: bool, last: (f32, f32), carry: f32 },
 }
 
+/// The pitch on the game's 3D box: the box follows the finger sideways pixel by pixel (`game_box::BoxView::drag`); up and
+/// down its back scrolls by `rows` as every page's rows do. A tap still has `SLOP_PX` of room.
+pub fn box_pitch(rows: (f32, f32)) -> (f32, f32) {
+    (BOX_PITCH_PX, rows.1)
+}
+
+/// One step of the box's turn under the finger, in pixels.
+pub const BOX_PITCH_PX: f32 = 1.0;
+
 /// Taps and swipes from one finger. Positions are pixels; `pitch` is how far a row (or card) is from the
 /// next along x and y (0 = that direction doesn't scroll).
 pub struct Recognizer {
@@ -555,7 +564,17 @@ impl Recognizer {
                     return None;
                 }
                 let vertical = dy.abs() >= dx.abs();
-                self.drag(vertical, (x, y), if vertical { dy } else { dx }, pitch)
+                let delta = if vertical { dy } else { dx };
+                let p = if vertical { pitch.1 } else { pitch.0 };
+                // Continuous pixel-by-pixel drags (the 3D box's turn at `BOX_PITCH_PX`) start smoothly from 0 at the
+                // slop boundary instead of jumping forward by `SLOP_PX`; discrete lists and crates (such as Crate's
+                // 30 px pitch) keep the full swipe distance so a 50 px swipe still moves selection by one item.
+                let initial = if p > 0.0 && p <= BOX_PITCH_PX {
+                    delta.signum() * (delta.abs() - SLOP_PX).max(0.0)
+                } else {
+                    delta
+                };
+                self.drag(vertical, (x, y), initial, pitch)
             }
             (Stage::Dragging { vertical, last, carry }, Phase::Move) => {
                 let moved = if vertical { y - last.1 } else { x - last.0 };
@@ -580,6 +599,36 @@ impl Recognizer {
     /// Drops a gesture in progress (the screen changed hands).
     pub fn reset(&mut self) {
         self.stage = Stage::Idle;
+    }
+}
+
+/// Tracks the first pressed finger from a multi-touch window stream (e.g. Android's `winit::event::Touch`),
+/// ignoring additional fingers until the primary pointer lifts so a second touch never offsets or cancels a drag.
+#[derive(Default, Debug)]
+pub struct PrimaryPointer {
+    active: Option<u64>,
+}
+
+impl PrimaryPointer {
+    pub fn filter(&mut self, id: u64, phase: Phase) -> Option<Phase> {
+        match (self.active, phase) {
+            (None, Phase::Down) => {
+                self.active = Some(id);
+                Some(Phase::Down)
+            }
+            (Some(cur), Phase::Move) if cur == id => Some(Phase::Move),
+            (Some(cur), Phase::Up) if cur == id => {
+                self.active = None;
+                Some(Phase::Up)
+            }
+            (Some(cur), Phase::Down) if cur == id => Some(Phase::Down),
+            _ => None,
+        }
+    }
+
+    /// Clears the active pointer (e.g. window suspended or focus lost).
+    pub fn reset(&mut self) {
+        self.active = None;
     }
 }
 
@@ -1791,6 +1840,124 @@ pub(crate) mod tests {
         run(&mut r, &[(Phase::Down, 10.0, 10.0, 0)], PITCH);
         r.reset();
         assert!(run(&mut r, &[(Phase::Up, 10.0, 10.0, 50)], PITCH).is_empty());
+    }
+
+    #[test]
+    fn box_drag_starts_smoothly_at_slop_threshold_without_jump() {
+        let pitch = box_pitch((0.0, 80.0));
+        // Positive horizontal drag: crossing SLOP_PX by 1 px emits 1 step, not 41.
+        let mut r = Recognizer::default();
+        let out = run(
+            &mut r,
+            &[
+                (Phase::Down, 400.0, 480.0, 0),
+                (Phase::Move, 400.0 + SLOP_PX, 480.0, 16),
+                (Phase::Move, 400.0 + SLOP_PX + 1.0, 480.0, 32),
+                (Phase::Move, 400.0 + SLOP_PX + 2.0, 480.0, 48),
+                (Phase::Up, 400.0 + SLOP_PX + 2.0, 480.0, 64),
+            ],
+            pitch,
+        );
+        assert_eq!(
+            out,
+            [
+                Gesture::Scroll { steps: 1, vertical: false },
+                Gesture::Scroll { steps: 1, vertical: false },
+            ]
+        );
+
+        // Negative horizontal drag: crossing -SLOP_PX by 1 px emits -1 step, not -41.
+        let mut r = Recognizer::default();
+        let out = run(
+            &mut r,
+            &[
+                (Phase::Down, 400.0, 480.0, 0),
+                (Phase::Move, 400.0 - SLOP_PX, 480.0, 16),
+                (Phase::Move, 400.0 - SLOP_PX - 1.0, 480.0, 32),
+                (Phase::Up, 400.0 - SLOP_PX - 1.0, 480.0, 48),
+            ],
+            pitch,
+        );
+        assert_eq!(out, [Gesture::Scroll { steps: -1, vertical: false }]);
+
+        // Diagonal threshold crossing (hypot > SLOP_PX while |dx| <= SLOP_PX) starts from 0 with no jump.
+        let mut r = Recognizer::default();
+        let out = run(
+            &mut r,
+            &[
+                (Phase::Down, 400.0, 480.0, 0),
+                (Phase::Move, 435.0, 505.0, 16), // hypot ~43 > 40, dx = 35 <= 40
+                (Phase::Move, 436.0, 505.0, 32), // +1 px continuous drag
+                (Phase::Up, 436.0, 505.0, 48),
+            ],
+            pitch,
+        );
+        assert_eq!(out, [Gesture::Scroll { steps: 1, vertical: false }]);
+    }
+
+    #[test]
+    fn crate_50px_swipe_still_moves_selection() {
+        // Crate registers a 30 px horizontal pitch (`app_crate.rs`): a 50 px swipe must still step selection by 1.
+        let crate_pitch = (30.0, 0.0);
+
+        let mut r = Recognizer::default();
+        let left = run(
+            &mut r,
+            &[(Phase::Down, 400.0, 480.0, 0), (Phase::Move, 350.0, 480.0, 20), (Phase::Up, 350.0, 480.0, 40)],
+            crate_pitch,
+        );
+        assert_eq!(left, [Gesture::Scroll { steps: -1, vertical: false }], "50 px left swipe on Crate must step by -1");
+
+        let mut r = Recognizer::default();
+        let right = run(
+            &mut r,
+            &[(Phase::Down, 400.0, 480.0, 0), (Phase::Move, 450.0, 480.0, 20), (Phase::Up, 450.0, 480.0, 40)],
+            crate_pitch,
+        );
+        assert_eq!(right, [Gesture::Scroll { steps: 1, vertical: false }], "50 px right swipe on Crate must step by +1");
+
+        // Box vertical scrolling with a compact 30 px row height keeps discrete swipe distance, while horizontal
+        // 1 px box turning still subtracts SLOP_PX.
+        let mut r = Recognizer::default();
+        let back_scroll = run(
+            &mut r,
+            &[(Phase::Down, 400.0, 480.0, 0), (Phase::Move, 400.0, 430.0, 20), (Phase::Up, 400.0, 430.0, 40)],
+            box_pitch((0.0, 30.0)),
+        );
+        assert_eq!(back_scroll, [Gesture::Scroll { steps: -1, vertical: true }]);
+    }
+
+    #[test]
+    fn primary_pointer_ignores_second_finger_during_drag() {
+        let mut ptr = PrimaryPointer::default();
+        let mut rec = Recognizer::default();
+        let pitch = box_pitch((0.0, 80.0));
+        let mut feed = |id: u64, phase: Phase, x: f32, y: f32, ms: u64| {
+            ptr.filter(id, phase).and_then(|p| rec.feed(p, x, y, at(ms), pitch))
+        };
+
+        assert_eq!(feed(1, Phase::Down, 300.0, 400.0, 0), None);
+        assert_eq!(feed(1, Phase::Move, 345.0, 400.0, 16), Some(Gesture::Scroll { steps: 5, vertical: false }));
+        // Second finger lands far away, moves, and lifts: must neither jump nor cancel pointer 1.
+        assert_eq!(feed(2, Phase::Down, 900.0, 100.0, 24), None);
+        assert_eq!(feed(2, Phase::Move, 100.0, 100.0, 32), None);
+        assert_eq!(feed(2, Phase::Up, 100.0, 100.0, 40), None);
+        // Pointer 1 keeps dragging smoothly from x = 345 to x = 355 (+10 px).
+        assert_eq!(feed(1, Phase::Move, 355.0, 400.0, 48), Some(Gesture::Scroll { steps: 10, vertical: false }));
+        assert_eq!(feed(1, Phase::Up, 355.0, 400.0, 56), None);
+
+        // If pointer 1 lifts while pointer 2 is down, stray moves/up from pointer 2 are ignored.
+        assert_eq!(ptr.filter(1, Phase::Down), Some(Phase::Down));
+        assert_eq!(ptr.filter(2, Phase::Down), None);
+        assert_eq!(ptr.filter(1, Phase::Up), Some(Phase::Up));
+        assert_eq!(ptr.filter(2, Phase::Move), None);
+        assert_eq!(ptr.filter(2, Phase::Up), None);
+        // A fresh touch starts cleanly.
+        assert_eq!(ptr.filter(3, Phase::Down), Some(Phase::Down));
+        // Reset clears active pointer (suspend / focus loss).
+        ptr.reset();
+        assert_eq!(ptr.filter(3, Phase::Move), None);
+        assert_eq!(ptr.filter(4, Phase::Down), Some(Phase::Down));
     }
 
     // ---- the hit map -------------------------------------------------------------------------------------

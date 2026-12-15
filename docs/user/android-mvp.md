@@ -1,4 +1,4 @@
-# Android preview
+# pocket-ui for Android in detail
 
 pocket-ui for Android brings the same cozy shelf and built-in game player to Android handhelds. It has one view, made
 for handhelds with a built-in pad or a controller: everything works with the buttons, and the hints at the bottom of each
@@ -78,8 +78,8 @@ under one Continue entry.
 
 - **Options:** **Picture** (the same scaling, looks and screen frames as pocket-ui OS, see [Screen options](options-screen.md);
   **Resolution** on handhelds measured for it), **Controls** (with **Hold to toggle**), **Zoom**, **Screenshot** (saved to
-  Settings → Games → **Screenshots** and the game's card), rumble and **Cheats** (a matching `.cht` file beside the game, for
-  mGBA, Gambatte, bsnes and Nestopia; saved per game and core; no bundled database).
+  Settings → Games → **Screenshots** and the game's card), rumble and **Cheats** (your own `.cht` file for the game first, then the cheat
+  database from Settings → Games → **Box art & downloads**; for mGBA, Gambatte, bsnes and Nestopia; saved per game and core).
 - **Recovery:** if an older moment can't resume, or your in-game save is newer, the game says so and keeps that moment under
   **Load**, also across app updates. A failed load keeps the moment before it intact.
 - **A and B:** in menus they follow your handheld's own Android setting (on the Odin its Controller style). Settings →
@@ -168,7 +168,7 @@ own saves; pocket-ui still tracks your play time.
 
 Every system with a built-in core runs inside pocket-ui by default. Settings → Playing → **Emulators** lists every console
 with games and what plays it now; **A** on a console opens its **Runs on** page with pocket-ui's own player and the
-emulator apps you have installed (RetroArch, PPSSPP, DuckStation, WatermelonDS and more). For one game: X on it, **START** (**This
+emulator apps you have installed (RetroArch, PPSSPP, DuckStation, WatermelonDS, Gopher64, Joey64, M64Plus FZ and more). For one game: X on it, **START** (**This
 game**), then **Runs on**. Uninstalling a chosen app falls back to pocket-ui. External apps use their own pause menus
 (RetroArch needs its matching core installed inside RetroArch), and Continue covers pocket-ui's own player; switch back
 to pocket-ui any time. RetroArch from the Google Play Store opens games only through Android's file picker, not from your
@@ -193,6 +193,13 @@ three choices.
 **HOME** and it shows your game in its console with a **Continue** button: tap it to jump back in. Your pad stays with
 the game the whole time. With Lower screen off it stays dark. DS and 3DS games in pocket-ui's player still use both
 screens, with the touch screen below: Lower screen off only hides the table.
+
+**While you play.** Settings → Screen & sound → **While playing** keeps the lower screen useful during a game. Choose
+**Console desk** to keep your game's console on the table with a row of buttons below it: **Manual**, **Map**, **Box**,
+**Guide** (your note, the controls and what the game is about), **Achievements** and **Screen off**. Choose **Manual &
+notes** to open straight on the game's manual, map, box back or your note. Flip the manual's pages with a tap on its left
+or right half. Taps there never pause the game and your pad stays with it. A map comes from ScreenScraper when it has
+one, or put your own picture in the `maps/<system>/` folder with the game's file name.
 
 **Emulator apps on two screens.** When a game starts in another app, pocket-ui clears the lower screen just before the
 app opens, so the app can use it. When you close the game, your shelf and the lower screen come back. Each app has its
@@ -286,7 +293,7 @@ On Android 13 and newer the switch can be greyed out for an app installed outsid
 
 Some handhelds (for example Retroid's Android 13) have no **⋮** menu there, so **Allow restricted settings** is missing. This line does the same, from a computer as `adb shell appops set xyz.pocketui.app ACCESS_RESTRICTED_SETTINGS allow`, or without `adb shell` in a Shizuku or root shell. Then turn the service on. An update of pocket-ui through its own update can grey the switch out again; the same line helps then too.
 
-Start a game from the shelf in ARMSX2, NetherSX2, Dolphin, Azahar, PPSSPP, DuckStation, WatermelonDS, hakuX or RetroArch, then press **HOME** or **SELECT + START**: pocket-ui's pause menu opens over it with **Continue**, **Back to the shelf** (the game keeps running behind it; in Dolphin, Play on the same game brings it back where you left it) and **Emulator's own menu** (where you save and quit; pocket-ui sends Android's Back a moment after its menu closes, so if another window comes in front in that very moment, Back goes there). Games not started by pocket-ui are left alone. While a game you started in NetherSX2, ARMSX2 or DuckStation is in front, the same service also keeps that app in landscape (either way up; a square screen follows the system's turn), so they never come up turned on a handheld whose screen is upright by nature.
+Start a game from the shelf in ARMSX2, NetherSX2, Dolphin, Azahar, PPSSPP, DuckStation, WatermelonDS, Gopher64, Joey64, M64Plus FZ, hakuX or RetroArch, then press **HOME** or **SELECT + START**: pocket-ui's pause menu opens over it with **Continue**, **Back to the shelf** (the game keeps running behind it; in Dolphin, Play on the same game brings it back where you left it) and **Emulator's own menu** (where you save and quit; pocket-ui sends Android's Back a moment after its menu closes, so if another window comes in front in that very moment, Back goes there). Games not started by pocket-ui are left alone. While a game you started in NetherSX2, ARMSX2 or DuckStation is in front, the same service also keeps that app in landscape (either way up; a square screen follows the system's turn), so they never come up turned on a handheld whose screen is upright by nature.
 
 **Save and load from the menu** (with Shizuku or root, Android 13 and newer): the menu also has **Save state** and **Load
 state**. pocket-ui presses the emulator's save key (**F2**) or load key (**F4**) for you. RetroArch knows these keys from

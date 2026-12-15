@@ -27,6 +27,8 @@ final class EmulatorKeys {
         "com.github.stenzek.duckstation", "org.azahar_emu.azahar", "io.github.lime3ds.android",
         "com.dsemu.drastic", "com.rfandango.haku_x", "info.cemu.cemu", "info.cemu.Cemu",
         "me.magnum.melondualds", "me.magnum.melondualds.nightly", "me.magnum.melondualds.playstore",
+        "io.github.gopher64.gopher64", "com.joeysretro.joey64",
+        "org.mupen64plusae.v3.fzurita.pro", "org.mupen64plusae.v3.fzurita", "org.mupen64plusae.v3.alpha",
     };
 
     final String save, load;

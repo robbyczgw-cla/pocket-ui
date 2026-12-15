@@ -24,6 +24,15 @@ fn main() {
     let read = |p: &str| std::fs::read(p).unwrap_or_else(|e| panic!("{p}: {e}"));
     let shims = fnv(fnv(0xcbf29ce484222325, &read("../src/log_shim.c")), &read("../src/rc_shim.c"));
     println!("cargo:rustc-env=POCKETUI_C_SHIMS={shims:016x}");
+    // The app's version (update.rs app_version: Settings > Updates, About) is the release's, not this crate's own.
+    println!("cargo:rerun-if-changed=../Cargo.toml");
+    let root = std::fs::read_to_string("../Cargo.toml").expect("../Cargo.toml");
+    let version = root.lines().find_map(|l| l.strip_prefix("version = \"")).and_then(|v| v.split('"').next()).expect("version");
+    println!("cargo:rustc-env=POCKETUI_VERSION={version}");
+    // src/screenscraper.rs includes the packed developer id the root build.rs writes; the demo has none (empty file:
+    // the feature is not in the build, no row and no request from the page).
+    let screenscraper_id = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("screenscraper_dev.txt");
+    std::fs::write(&screenscraper_id, "").unwrap();
     cc::Build::new().file("../src/log_shim.c").warnings(true).compile("pocket_log_shim");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") { return; }
 

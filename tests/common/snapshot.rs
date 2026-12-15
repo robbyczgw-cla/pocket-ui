@@ -13,7 +13,35 @@ const RECORDS: &[(&str, &str)] = &[
 ];
 const ROOT_TOKEN: &str = "@snapshot-fixture@";
 const DATA_TOKEN: &str = "@snapshot-data@";
+const OUTPUT_TOKEN: &str = "@output@";
 type Files = BTreeMap<String, Option<Vec<u8>>>;
+
+fn rewrite_png_marker(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let Ok(s) = std::str::from_utf8(bytes) else { return bytes.to_vec(); };
+    let mut out = String::with_capacity(s.len());
+    for line in s.split_inclusive('\n') {
+        let (body, nl) = line.strip_suffix('\n').map_or((line, ""), |b| (b, "\n"));
+        if let Some(rest) = body.strip_prefix("no png ").filter(|r| *r == from) {
+            let _ = rest;
+            out.push_str("no png ");
+            out.push_str(to);
+            out.push_str(nl);
+        } else if let Some(rest) = body.strip_prefix("wrote ").filter(|r| *r == from) {
+            let _ = rest;
+            out.push_str("wrote ");
+            out.push_str(to);
+            out.push_str(nl);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out.into_bytes()
+}
+
+fn has_no_png_marker(bytes: &[u8], marker: &str) -> bool {
+    let want = format!("no png {marker}");
+    std::str::from_utf8(bytes).is_ok_and(|s| s.lines().any(|l| l == want))
+}
 
 pub trait SnapshotCommand {
     fn snapshot_output(&mut self) -> io::Result<Output>;
@@ -166,7 +194,11 @@ impl Plan {
             if RECORDS.iter().any(|(k, _)| key.as_str() == *k)
                 || key.starts_with("POCKETUI_SNAPSHOT_CACHE_") || key.starts_with("NEXTEST_")
                 || key.starts_with("CARGO_") || matches!(key.as_str(), "WAYLAND_DISPLAY" | "DISPLAY" | "XDG_RUNTIME_DIR") { continue; }
-            let path = Path::new(value);
+            let path = if key == "POCKETUI_I18N_TABLE" {
+                value.split_once(':').map_or_else(|| Path::new(value), |(_, p)| Path::new(p))
+            } else {
+                Path::new(value)
+            };
             if key.starts_with("POCKETUI_") && path.exists() && key != "POCKETUI_DATA" && key != "POCKETUI_ES_SYSTEMS" {
                 if path.starts_with(&data_path) { /* already fingerprinted below */ }
                 else if path.starts_with(root) { collect(path, root, &mut fixture, root_s, data_s)?; }
@@ -187,9 +219,9 @@ impl Plan {
         }
         let fixture_key = digest(&serde_json::to_vec(&(&fixture, now)).ok()?);
         let mut key_args: Vec<String> = args.iter().map(|s| String::from_utf8(normalize(s.as_bytes(), root_s, data_s)).ok()).collect::<Option<_>>()?;
-        key_args[at + 2] = "@output@".into();
+        key_args[at + 2] = OUTPUT_TOKEN.into();
         let cwd = original_cwd(cmd)?;
-        let key = digest(&serde_json::to_vec(&(4, cwd, file_hash(Path::new(cmd.get_program()))?, &key_args, &key_env, &fixture_key, &data, records.keys().collect::<Vec<_>>())).ok()?);
+        let key = digest(&serde_json::to_vec(&(5, cwd, file_hash(Path::new(cmd.get_program()))?, &key_args, &key_env, &fixture_key, &data, records.keys().collect::<Vec<_>>())).ok()?);
         Some(Self { cache, key, fixture_key, fixture, data, env, args: key_args, output, records, now })
     }
     #[cfg(unix)]
@@ -215,14 +247,26 @@ impl Plan {
         fs::create_dir_all(&entry)?;
         let _lock = Lock::new(&entry.join("lock"))?;
         let manifest = entry.join("complete.json");
+        let skip_png = self.env.get("POCKETUI_SNAPSHOT_PNG").is_some_and(|v| v.trim() == "0");
+        let cache_png = entry.join("png");
+        let cache_png_s = cache_png.to_string_lossy().into_owned();
+        let target_png_s = self.output.to_string_lossy().into_owned();
+        let is_complete = |saved: &Saved| -> bool {
+            if skip_png {
+                !saved.files.contains_key("png") && has_no_png_marker(&saved.stdout, OUTPUT_TOKEN)
+            } else {
+                saved.files.contains_key("png")
+            }
+        };
         let disabled = self.env.contains_key("POCKETUI_SNAPSHOT_CACHE_DISABLE");
         if !disabled {
             if let Ok(bytes) = fs::read(&manifest) {
                 if let Ok(saved) = serde_json::from_slice::<Saved>(&bytes) {
-                    if saved.files.contains_key("png") && saved.files.iter().all(|(p, hash)| fs::read(entry.join(p)).is_ok_and(|b| digest(&b) == *hash)) {
+                    if is_complete(&saved) && saved.files.iter().all(|(p, hash)| fs::read(entry.join(p)).is_ok_and(|b| digest(&b) == *hash)) {
                         self.restore(&entry, &saved)?;
                         self.note(true)?;
-                        return Ok(Output { status: std::process::ExitStatus::from_raw(0), stdout: saved.stdout, stderr: saved.stderr });
+                        let stdout = rewrite_png_marker(&saved.stdout, OUTPUT_TOKEN, &target_png_s);
+                        return Ok(Output { status: std::process::ExitStatus::from_raw(0), stdout, stderr: saved.stderr });
                     }
                 }
             }
@@ -232,7 +276,7 @@ impl Plan {
         if data.exists() { fs::remove_dir_all(&data)?; }
         write_files(&data, &self.data, &fixture, &data, self.now)?;
         let expand = |s: &str| s.replace(DATA_TOKEN, &data.to_string_lossy()).replace(ROOT_TOKEN, &fixture.to_string_lossy());
-        let args: Vec<String> = self.args.iter().map(|s| if s == "@output@" { entry.join("png").to_string_lossy().into_owned() } else { expand(s) }).collect();
+        let args: Vec<String> = self.args.iter().map(|s| if s == OUTPUT_TOKEN { cache_png_s.clone() } else { expand(s) }).collect();
         let mut cmd = Command::new(original.get_program());
         cmd.args(args).env_clear();
         let old_root = Path::new(self.env.get("POCKETUI_ES_SYSTEMS").unwrap()).parent().unwrap().to_str().unwrap();
@@ -250,7 +294,7 @@ impl Plan {
                 let path = entry.join(name); let _ = fs::remove_file(&path); cmd.env(key, path);
             }
         }
-        let _ = fs::remove_file(entry.join("png"));
+        let _ = fs::remove_file(&cache_png);
         let out = cmd.output()?;
         // A static picture may edit its private data copy, never the shared ROM
         // fixture. Fail visibly if a future snapshot gains such a side effect.
@@ -262,14 +306,16 @@ impl Plan {
         for name in std::iter::once("png").chain(self.records.keys().map(String::as_str)) {
             if let Ok(bytes) = fs::read(entry.join(name)) { files.insert(name.to_string(), digest(&bytes)); }
         }
-        let saved = Saved { files, stdout: out.stdout.clone(), stderr: out.stderr.clone() };
+        let stored_stdout = rewrite_png_marker(&out.stdout, &cache_png_s, OUTPUT_TOKEN);
+        let saved = Saved { files, stdout: stored_stdout, stderr: out.stderr.clone() };
         self.restore(&entry, &saved)?;
-        if out.status.success() && saved.files.contains_key("png") {
+        if out.status.success() && is_complete(&saved) {
             fs::write(entry.join("complete.part"), serde_json::to_vec(&saved)?)?;
             fs::rename(entry.join("complete.part"), manifest)?;
         }
         self.note(false)?;
-        Ok(out)
+        let stdout = rewrite_png_marker(&saved.stdout, OUTPUT_TOKEN, &target_png_s);
+        Ok(Output { status: out.status, stdout, stderr: out.stderr })
     }
     fn restore(&self, entry: &Path, saved: &Saved) -> io::Result<()> {
         for (name, target) in std::iter::once(("png", &self.output)).chain(self.records.iter().map(|(n, p)| (n.as_str(), p))) {
