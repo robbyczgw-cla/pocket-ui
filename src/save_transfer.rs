@@ -104,6 +104,16 @@ pub(crate) fn is_scrap(name: &str) -> bool {
     name.ends_with(".tmp") || name.ends_with(".part") || name.contains(".tmp.")
 }
 
+/// Mirrored external PSP memory stick folders, conflict backups, and the private sync manifest
+/// under `saves/<key>/`: plugins, HD textures, and conflict archives must not be duplicated into
+/// save backups or automatic copies.
+fn is_psp_memstick_aux(parts: &[String], name: &str) -> bool {
+    name.starts_with(".psp-memstick-")
+        || ((matches!(parts, [p] if p == "PSP")
+            || matches!(parts, [k, p] if is_key(k) && p == "PSP"))
+            && matches!(name, "PLUGINS" | "TEXTURES"))
+}
+
 /// Every regular file under `dir`, as path parts below it. Links are not followed.
 pub(crate) fn files_under(dir: &Path, parts: &mut Vec<String>, found: &mut Vec<(Vec<String>, PathBuf)>) {
     if parts.len() >= MAX_DEPTH || found.len() >= MAX_FILES {
@@ -114,6 +124,9 @@ pub(crate) fn files_under(dir: &Path, parts: &mut Vec<String>, found: &mut Vec<(
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+        if is_psp_memstick_aux(parts, &name) {
+            continue;
+        }
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {
             parts.push(name);

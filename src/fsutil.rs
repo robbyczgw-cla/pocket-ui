@@ -1053,6 +1053,1076 @@ pub fn wait_new_version(path: &Path, before: Option<Stamp>, within: std::time::D
     }
 }
 
+/// Handle-relative filesystem operations (`*at` syscalls) bound to verified directory descriptors.
+///
+/// Every traversal resolves one normal component at a time with `O_NOFOLLOW`, so symlinks in any
+/// ancestor cannot redirect reads, directory creation, temporary files, publication, or cleanup
+/// outside an authorized root.
+#[cfg(unix)]
+pub mod dirfd {
+    use std::ffi::{CStr, CString, OsStr, OsString};
+    use std::fs::File;
+    use std::io::{self, Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use std::path::{Component, Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const MSDOS_SUPER_MAGIC: u64 = 0x4d44;
+    const EXFAT_SUPER_MAGIC: u64 = 0x2011_bab0;
+    pub const FAT32_MAX_FILE_BYTES: u64 = u32::MAX as u64;
+
+    #[cfg(test)]
+    thread_local! {
+        static FORCE_HARDLINK_UNLINK_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static FORCE_DIR_FSYNC_UNSUPPORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static FORCE_SYNCFS_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_force_hardlink_unlink_fail(on: bool) {
+        FORCE_HARDLINK_UNLINK_FAIL.set(on);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_force_dir_fsync_unsupported(on: bool) {
+        FORCE_DIR_FSYNC_UNSUPPORTED.set(on);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_force_syncfs_fail(on: bool) {
+        FORCE_SYNCFS_FAIL.set(on);
+    }
+
+    /// Exact metadata identity of an open regular file descriptor.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub struct FileId {
+        pub dev: u64,
+        pub ino: u64,
+        pub size: u64,
+        pub mtime_sec: i64,
+        pub mtime_nsec: i64,
+        pub ctime_sec: i64,
+        pub ctime_nsec: i64,
+    }
+
+    impl FileId {
+        pub fn from_stat(st: &libc::stat) -> Self {
+            Self {
+                dev: st.st_dev as u64,
+                ino: st.st_ino as u64,
+                size: (st.st_size as i64).max(0) as u64,
+                mtime_sec: st.st_mtime as i64,
+                mtime_nsec: st.st_mtime_nsec as i64,
+                ctime_sec: st.st_ctime as i64,
+                ctime_nsec: st.st_ctime_nsec as i64,
+            }
+        }
+
+        pub fn from_file(f: &File) -> io::Result<Self> {
+            let st = fstat_raw(f.as_raw_fd())?;
+            Ok(Self::from_stat(&st))
+        }
+
+        pub fn same_inode(&self, other: &Self) -> bool {
+            self.dev == other.dev && self.ino == other.ino
+        }
+    }
+
+    /// Parsed row from `/proc/self/mountinfo`.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct MountEntry {
+        pub mount_id: u64,
+        pub major_minor: (u32, u32),
+        pub mount_root: PathBuf,
+        pub mount_point: PathBuf,
+        pub fstype: String,
+        pub mount_source: String,
+    }
+
+    fn unescape_mount_field(s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        let bytes = s.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' && i + 3 < bytes.len() {
+                if let Ok(oct) = std::str::from_utf8(&bytes[i + 1..i + 4]) {
+                    if let Ok(val) = u8::from_str_radix(oct, 8) {
+                        out.push(val as char);
+                        i += 4;
+                        continue;
+                    }
+                }
+            }
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+        out
+    }
+
+    pub fn parse_mountinfo_line(line: &str) -> Option<MountEntry> {
+        let (left, right) = line.split_once(" - ")?;
+        let mut l = left.split(' ');
+        let mount_id: u64 = l.next()?.parse().ok()?;
+        let _parent_id = l.next()?;
+        let (maj, min) = l.next()?.split_once(':')?;
+        let major_minor = (maj.parse().ok()?, min.parse().ok()?);
+        let mount_root = PathBuf::from(unescape_mount_field(l.next()?));
+        let mount_point = PathBuf::from(unescape_mount_field(l.next()?));
+        let mut r = right.split(' ');
+        let fstype = unescape_mount_field(r.next()?);
+        let mount_source = unescape_mount_field(r.next()?);
+        Some(MountEntry { mount_id, major_minor, mount_root, mount_point, fstype, mount_source })
+    }
+
+    fn fd_mount_id(fd: libc::c_int) -> Option<u64> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let text = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).ok()?;
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix("mnt_id:") {
+                    return rest.trim().parse().ok();
+                }
+            }
+            None
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = fd;
+            None
+        }
+    }
+
+    fn fd_canonical_path(fd: libc::c_int) -> Option<PathBuf> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = fd;
+            None
+        }
+    }
+
+    fn mountinfo_entry(mnt_id: u64) -> Option<MountEntry> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let text = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+            text.lines().filter_map(parse_mountinfo_line).find(|e| e.mount_id == mnt_id)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = mnt_id;
+            None
+        }
+    }
+
+    /// Identity of an authorized root directory handle, including mount and subtree metadata.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct MountIdentity {
+        pub dev: u64,
+        pub ino: u64,
+        pub mnt_id: Option<u64>,
+        pub major_minor: Option<(u32, u32)>,
+        pub mount_root: Option<PathBuf>,
+        pub mount_point: Option<PathBuf>,
+        pub mount_source: Option<String>,
+        pub fstype: Option<String>,
+        pub canonical_path: Option<PathBuf>,
+        pub fs_rel_path: Option<PathBuf>,
+    }
+
+    impl MountIdentity {
+        pub fn from_dir_fd(dir: &DirFd) -> io::Result<Self> {
+            let st = dir.stat()?;
+            let mnt_id = fd_mount_id(dir.as_raw_fd());
+            let entry = mnt_id.and_then(mountinfo_entry);
+            let canonical_path = fd_canonical_path(dir.as_raw_fd());
+            let (major_minor, mount_root, mount_point, mount_source, fstype) = match entry {
+                Some(e) => (Some(e.major_minor), Some(e.mount_root), Some(e.mount_point), Some(e.mount_source), Some(e.fstype)),
+                None => (None, None, None, None, None),
+            };
+            let fs_rel_path = match (&canonical_path, &mount_point, &mount_root) {
+                (Some(canon), Some(mp), Some(mr)) => canon.strip_prefix(mp).ok().map(|rel| {
+                    if rel.as_os_str().is_empty() {
+                        mr.clone()
+                    } else {
+                        mr.join(rel)
+                    }
+                }),
+                _ => None,
+            };
+            Ok(Self {
+                dev: st.st_dev as u64,
+                ino: st.st_ino as u64,
+                mnt_id,
+                major_minor,
+                mount_root,
+                mount_point,
+                mount_source,
+                fstype,
+                canonical_path,
+                fs_rel_path,
+            })
+        }
+
+        /// Whether two snapshots refer to the exact same mounted directory instance (used to detect
+        /// card swaps, remounts, or symlink replacements between plan and apply).
+        pub fn same_root(&self, other: &Self) -> bool {
+            self.dev == other.dev
+                && self.ino == other.ino
+                && self.mnt_id == other.mnt_id
+                && self.major_minor == other.major_minor
+                && self.mount_root == other.mount_root
+                && self.mount_source == other.mount_source
+        }
+
+        /// Whether two identities refer to the same underlying filesystem backing store.
+        fn same_backing(&self, other: &Self) -> bool {
+            match (self.major_minor, other.major_minor) {
+                (Some(a), Some(b)) if a == b && a.0 != 0 => true,
+                (Some(a), Some(b)) if a == b => {
+                    self.dev == other.dev && self.mount_source == other.mount_source && self.fstype == other.fstype
+                }
+                _ => {
+                    self.mount_source.as_deref().is_some_and(|s| s.starts_with("/dev/"))
+                        && self.mount_source == other.mount_source
+                }
+            }
+        }
+
+        /// Whether two handles point to the exact same directory (including bind mounts and
+        /// canonical symlink aliases).
+        pub fn same_dir(&self, other: &Self) -> bool {
+            if self.ino != 0 && self.dev == other.dev && self.ino == other.ino {
+                return true;
+            }
+            if let (Some(a), Some(b)) = (&self.canonical_path, &other.canonical_path) {
+                if a == b {
+                    return true;
+                }
+            }
+            if self.same_backing(other) {
+                if let (Some(a), Some(b)) = (&self.fs_rel_path, &other.fs_rel_path) {
+                    return a == b;
+                }
+            }
+            false
+        }
+
+        /// Whether `self` is the same directory as `other` or an ancestor of `other` (including
+        /// bind mounts and canonical aliases).
+        pub fn contains(&self, other: &Self) -> bool {
+            if self.same_dir(other) {
+                return true;
+            }
+            if let (Some(a), Some(b)) = (&self.canonical_path, &other.canonical_path) {
+                if b.starts_with(a) {
+                    return true;
+                }
+            }
+            if self.same_backing(other) {
+                if let (Some(a), Some(b)) = (&self.fs_rel_path, &other.fs_rel_path) {
+                    return b.starts_with(a);
+                }
+            }
+            false
+        }
+
+        /// Whether `self` is a strict ancestor of `other` (contains `other`, not the same directory).
+        pub fn strictly_contains(&self, other: &Self) -> bool {
+            !self.same_dir(other) && self.contains(other)
+        }
+
+        /// Whether two roots refer to the same directory or overlapping subtrees (including bind
+        /// mounts, canonical aliases, and the same block partition mounted in two places).
+        pub fn overlaps(&self, other: &Self) -> bool {
+            if self.contains(other) || other.contains(self) {
+                return true;
+            }
+            // Same physical block device with unknown subtree paths: refuse conservatively.
+            if self.same_backing(other)
+                && (self.fs_rel_path.is_none() || other.fs_rel_path.is_none())
+                && self.major_minor.is_some_and(|(maj, _)| maj != 0)
+            {
+                return true;
+            }
+            false
+        }
+    }
+
+    /// Live space and limits of the filesystem holding an open directory handle.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct FsSpace {
+        pub free_bytes: u64,
+        pub total_bytes: u64,
+        pub block_size: u64,
+        pub max_file_size: Option<u64>,
+        pub case_insensitive: bool,
+    }
+
+    impl FsSpace {
+        pub fn round_up(&self, bytes: u64) -> u64 {
+            round_to_cluster(bytes, self.block_size)
+        }
+    }
+
+    pub fn round_to_cluster(bytes: u64, block_size: u64) -> u64 {
+        if bytes == 0 {
+            return 0;
+        }
+        let unit = block_size.max(1);
+        bytes.div_ceil(unit).saturating_mul(unit)
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum EntryKind {
+        File,
+        Dir,
+        Symlink,
+        Other,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct DirEntryInfo {
+        pub name: OsString,
+        pub kind: EntryKind,
+        pub size: u64,
+        pub dev: u64,
+        pub ino: u64,
+    }
+
+    #[derive(Debug)]
+    pub enum PublishNoReplace {
+        Published,
+        AlreadyExists,
+        /// Target is live under its final name (hardlink fallback succeeded), but removing the
+        /// temporary name failed.
+        PublishedTempLeftBehind(io::Error),
+    }
+
+    /// Advisory exclusive lock held on a file descriptor inside a verified directory.
+    pub struct FileLock {
+        _file: File,
+    }
+
+    /// Open directory descriptor used to anchor every descendant operation safely.
+    pub struct DirFd {
+        fd: OwnedFd,
+    }
+
+    impl AsRawFd for DirFd {
+        fn as_raw_fd(&self) -> libc::c_int {
+            self.fd.as_raw_fd()
+        }
+    }
+
+    fn fstat_raw(fd: libc::c_int) -> io::Result<libc::stat> {
+        // SAFETY: zeroed stat struct populated by fstat on a valid descriptor.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd, &mut st) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(st)
+    }
+
+    fn c_single_component(name: &OsStr) -> io::Result<CString> {
+        let bytes = name.as_bytes();
+        if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') || bytes.contains(&0) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid directory entry name"));
+        }
+        CString::new(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid directory entry name"))
+    }
+
+    /// Verifies that `rel` is a non-empty relative path made solely of normal components.
+    pub fn is_plain_relative(rel: &Path) -> bool {
+        let mut any = false;
+        for c in rel.components() {
+            match c {
+                Component::Normal(s) if !s.as_bytes().is_empty() && !s.as_bytes().contains(&0) => any = true,
+                _ => return false,
+            }
+        }
+        any
+    }
+
+    /// Advises the kernel to drop cached pages of `f` before read-back verification.
+    pub fn drop_page_cache(f: &File) {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        unsafe {
+            libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let _ = f;
+    }
+
+    impl DirFd {
+        /// Opens an explicitly configured target root (allowing configured mount points / root aliases).
+        pub fn open_root_allow_mount(path: &Path) -> io::Result<Self> {
+            let c = CString::new(path.as_os_str().as_bytes())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid path"))?;
+            // SAFETY: NUL-terminated path passed to open(2); result is checked for < 0.
+            let raw = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+            if raw < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: raw is a fresh, open descriptor owned exclusively by this DirFd.
+            Ok(Self { fd: unsafe { OwnedFd::from_raw_fd(raw) } })
+        }
+
+        /// Opens a directory root without following a symlink at its final component.
+        pub fn open_root_no_follow(path: &Path) -> io::Result<Self> {
+            let c = CString::new(path.as_os_str().as_bytes())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid path"))?;
+            // SAFETY: NUL-terminated path passed to open(2); result is checked for < 0.
+            let raw = unsafe {
+                libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            };
+            if raw < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: raw is a fresh, open descriptor owned exclusively by this DirFd.
+            Ok(Self { fd: unsafe { OwnedFd::from_raw_fd(raw) } })
+        }
+
+        /// Opens an independent descriptor pointing to the same directory (fresh readdir cursor).
+        pub fn try_clone(&self) -> io::Result<Self> {
+            let dot = c".";
+            // SAFETY: self.fd is an open directory fd; "." opens an independent handle to it.
+            let raw = unsafe {
+                libc::openat(self.as_raw_fd(), dot.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC)
+            };
+            if raw < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: raw is a fresh, open descriptor owned exclusively by this DirFd.
+            Ok(Self { fd: unsafe { OwnedFd::from_raw_fd(raw) } })
+        }
+
+        pub fn stat(&self) -> io::Result<libc::stat> {
+            fstat_raw(self.as_raw_fd())
+        }
+
+        pub fn identity(&self) -> io::Result<MountIdentity> {
+            MountIdentity::from_dir_fd(self)
+        }
+
+        pub fn fs_space(&self) -> io::Result<FsSpace> {
+            // SAFETY: zeroed statvfs populated by fstatvfs on a valid open directory fd.
+            let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstatvfs(self.as_raw_fd(), &mut st) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let frsize = (st.f_frsize as u64).max(1);
+            let free_bytes = (st.f_bavail as u64).saturating_mul(frsize);
+            let total_bytes = (st.f_blocks as u64).saturating_mul(frsize);
+            let mut block_size = (st.f_bsize as u64).max(frsize).max(4096);
+            let mut max_file_size = None;
+            let mut case_insensitive = false;
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                // SAFETY: zeroed statfs populated by fstatfs on a valid open directory fd.
+                let mut sfs: libc::statfs = unsafe { std::mem::zeroed() };
+                if unsafe { libc::fstatfs(self.as_raw_fd(), &mut sfs) } == 0 {
+                    let ftype = sfs.f_type as u64;
+                    block_size = block_size.max(sfs.f_bsize.max(0) as u64);
+                    if ftype == MSDOS_SUPER_MAGIC {
+                        max_file_size = Some(FAT32_MAX_FILE_BYTES);
+                        case_insensitive = true;
+                    } else if ftype == EXFAT_SUPER_MAGIC {
+                        case_insensitive = true;
+                    }
+                }
+            }
+            Ok(FsSpace { free_bytes, total_bytes, block_size, max_file_size, case_insensitive })
+        }
+
+        /// Opens a direct child directory without following symlinks.
+        pub fn open_subdir(&self, name: &OsStr) -> io::Result<Self> {
+            let c = c_single_component(name)?;
+            // SAFETY: self.fd is an open directory fd; c is a validated single component.
+            let raw = unsafe {
+                libc::openat(
+                    self.as_raw_fd(),
+                    c.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if raw < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: raw is a fresh, open descriptor owned exclusively by this DirFd.
+            Ok(Self { fd: unsafe { OwnedFd::from_raw_fd(raw) } })
+        }
+
+        /// Walks `rel` (empty or solely normal components) strictly without following symlinks.
+        pub fn open_rel_dir(&self, rel: &Path) -> io::Result<Self> {
+            let mut cur = self.try_clone()?;
+            for comp in rel.components() {
+                match comp {
+                    Component::Normal(name) => cur = cur.open_subdir(name)?,
+                    _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "non-normal relative path")),
+                }
+            }
+            Ok(cur)
+        }
+
+        /// Ensures `rel` exists beneath `self` using `mkdirat` + `openat(O_NOFOLLOW)` per component.
+        /// Returns `(target_dir, dirs_to_sync)` where `dirs_to_sync` contains every parent where a
+        /// new child was created plus each newly created directory, ordered parent-to-child.
+        pub fn ensure_rel_dir(&self, rel: &Path) -> io::Result<(Self, Vec<Self>)> {
+            let mut cur = self.try_clone()?;
+            let mut created: Vec<Self> = Vec::new();
+            for comp in rel.components() {
+                let Component::Normal(name) = comp else {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "non-normal relative path"));
+                };
+                match cur.open_subdir(name) {
+                    Ok(child) => cur = child,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        let c = c_single_component(name)?;
+                        // SAFETY: cur is an open directory fd; c is a validated single component.
+                        let rc = unsafe { libc::mkdirat(cur.as_raw_fd(), c.as_ptr(), 0o755) };
+                        let made_here = if rc == 0 {
+                            true
+                        } else {
+                            let me = io::Error::last_os_error();
+                            if me.kind() != io::ErrorKind::AlreadyExists {
+                                return Err(me);
+                            }
+                            false
+                        };
+                        let child = cur.open_subdir(name)?;
+                        if made_here {
+                            created.push(cur);
+                            created.push(child.try_clone()?);
+                        }
+                        cur = child;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok((cur, created))
+        }
+
+        /// `fstatat(..., AT_SYMLINK_NOFOLLOW)` for a single normal entry name in `self`.
+        pub fn stat_entry(&self, name: &OsStr) -> io::Result<libc::stat> {
+            let c = c_single_component(name)?;
+            // SAFETY: self.fd is an open directory fd; st is zeroed before fstatat.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstatat(self.as_raw_fd(), c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(st)
+        }
+
+        /// Opens a direct regular file child without following symlinks and validates `S_ISREG` on
+        /// the open descriptor.
+        pub fn open_file_read(&self, name: &OsStr) -> io::Result<(File, FileId)> {
+            let c = c_single_component(name)?;
+            // SAFETY: self.fd is an open directory fd; O_NONBLOCK prevents blocking on a FIFO.
+            let raw = unsafe {
+                libc::openat(
+                    self.as_raw_fd(),
+                    c.as_ptr(),
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+                )
+            };
+            if raw < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: raw is a fresh open descriptor owned by File.
+            let file = unsafe { File::from_raw_fd(raw) };
+            let st = fstat_raw(file.as_raw_fd())?;
+            if (st.st_mode as libc::mode_t & libc::S_IFMT) != libc::S_IFREG {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+            }
+            Ok((file, FileId::from_stat(&st)))
+        }
+
+        /// Walks `rel` without following symlinks and opens the final regular file for reading.
+        pub fn open_rel_file_read(&self, rel: &Path) -> io::Result<(File, FileId)> {
+            if !is_plain_relative(rel) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "non-normal relative path"));
+            }
+            let name = rel.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing file name"))?;
+            let parent = rel.parent().unwrap_or_else(|| Path::new(""));
+            let dir = self.open_rel_dir(parent)?;
+            dir.open_file_read(name)
+        }
+
+        /// Reads a direct regular file child up to `max_bytes`, failing if non-regular or larger.
+        pub fn read_file_bounded(&self, name: &OsStr, max_bytes: u64) -> io::Result<Vec<u8>> {
+            let (file, id) = self.open_file_read(name)?;
+            if id.size > max_bytes {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "file exceeds maximum size"));
+            }
+            let mut out = Vec::with_capacity(id.size as usize);
+            file.take(max_bytes + 1).read_to_end(&mut out)?;
+            if out.len() as u64 > max_bytes {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "file grew past maximum size"));
+            }
+            Ok(out)
+        }
+
+        /// Walks `rel` without following symlinks and reads the final regular file up to `max_bytes`.
+        pub fn read_rel_file_bounded(&self, rel: &Path, max_bytes: u64) -> io::Result<(Vec<u8>, FileId)> {
+            let (file, id) = self.open_rel_file_read(rel)?;
+            if id.size > max_bytes {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "file exceeds maximum size"));
+            }
+            let mut out = Vec::with_capacity(id.size as usize);
+            file.take(max_bytes + 1).read_to_end(&mut out)?;
+            if out.len() as u64 > max_bytes {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "file grew past maximum size"));
+            }
+            Ok((out, id))
+        }
+
+        /// Creates a new exclusive temporary file directly inside `self` without following links.
+        pub fn create_temp_file(&self, prefix: &str, mode: u32) -> io::Result<(String, File, FileId)> {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let mut last = io::Error::from(io::ErrorKind::AlreadyExists);
+            for _ in 0..32 {
+                let n = SEQ.fetch_add(1, Ordering::Relaxed);
+                let name = format!("{prefix}-{}-{n}.tmp", std::process::id());
+                let c = c_single_component(OsStr::new(&name))?;
+                // SAFETY: self.fd is an open directory fd; exclusive creation without following symlinks.
+                let raw = unsafe {
+                    libc::openat(
+                        self.as_raw_fd(),
+                        c.as_ptr(),
+                        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                        mode as libc::c_uint,
+                    )
+                };
+                if raw >= 0 {
+                    // SAFETY: raw is a fresh open descriptor owned by File.
+                    let file = unsafe { File::from_raw_fd(raw) };
+                    let id = FileId::from_file(&file)?;
+                    return Ok((name, file, id));
+                }
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    last = e;
+                    continue;
+                }
+                return Err(e);
+            }
+            Err(last)
+        }
+
+        /// Creates a new exclusive temporary directory directly inside `self` and returns its handle.
+        pub fn create_temp_dir(&self, prefix: &str) -> io::Result<(String, Self)> {
+            static DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+            let mut last = io::Error::from(io::ErrorKind::AlreadyExists);
+            for _ in 0..32 {
+                let n = DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+                let name = format!("{prefix}-{}-{n}.tmp", std::process::id());
+                let c = c_single_component(OsStr::new(&name))?;
+                // SAFETY: self.fd is an open directory fd; c is a validated single name.
+                if unsafe { libc::mkdirat(self.as_raw_fd(), c.as_ptr(), 0o755) } == 0 {
+                    let dir = self.open_subdir(OsStr::new(&name))?;
+                    return Ok((name, dir));
+                }
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    last = e;
+                    continue;
+                }
+                return Err(e);
+            }
+            Err(last)
+        }
+
+        /// Atomically publishes `from` to `to` within `self` without ever replacing an existing entry.
+        pub fn rename_no_replace_within(&self, from: &OsStr, to: &OsStr) -> io::Result<PublishNoReplace> {
+            let cf = c_single_component(from)?;
+            let ct = c_single_component(to)?;
+            #[cfg(test)]
+            let force_fallback = FORCE_HARDLINK_UNLINK_FAIL.with(|f| f.replace(false));
+            #[cfg(not(test))]
+            let force_fallback = false;
+
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if !force_fallback {
+                const RENAME_NOREPLACE: libc::c_uint = 1;
+                // SAFETY: self.fd is an open directory fd; cf and ct are NUL-terminated entry names.
+                if unsafe {
+                    libc::syscall(
+                        libc::SYS_renameat2,
+                        self.as_raw_fd(),
+                        cf.as_ptr(),
+                        self.as_raw_fd(),
+                        ct.as_ptr(),
+                        RENAME_NOREPLACE,
+                    )
+                } == 0
+                {
+                    return Ok(PublishNoReplace::Published);
+                }
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    return Ok(PublishNoReplace::AlreadyExists);
+                }
+                if !matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) {
+                    return Err(e);
+                }
+            }
+
+            // Hardlink fallback applies only to regular files (never directories).
+            let st = self.stat_entry(from)?;
+            if (st.st_mode as libc::mode_t & libc::S_IFMT) != libc::S_IFREG {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, "atomic directory publish unsupported"));
+            }
+            // SAFETY: self.fd is an open directory fd; cf and ct are single names.
+            if unsafe { libc::linkat(self.as_raw_fd(), cf.as_ptr(), self.as_raw_fd(), ct.as_ptr(), 0) } != 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::AlreadyExists {
+                    return Ok(PublishNoReplace::AlreadyExists);
+                }
+                return Err(io::Error::new(io::ErrorKind::Unsupported, e));
+            }
+            #[cfg(test)]
+            if force_fallback {
+                return Ok(PublishNoReplace::PublishedTempLeftBehind(io::Error::from_raw_os_error(libc::EIO)));
+            }
+            match self.unlink_file(from) {
+                Ok(()) => Ok(PublishNoReplace::Published),
+                Err(e) => Ok(PublishNoReplace::PublishedTempLeftBehind(e)),
+            }
+        }
+
+        /// Replaces `to` with `from` within `self` atomically (used for internal receipts/journals).
+        pub fn rename_replace_within(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+            let cf = c_single_component(from)?;
+            let ct = c_single_component(to)?;
+            // SAFETY: self.fd is an open directory fd; cf and ct are single names.
+            if unsafe { libc::renameat(self.as_raw_fd(), cf.as_ptr(), self.as_raw_fd(), ct.as_ptr()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        pub fn unlink_file(&self, name: &OsStr) -> io::Result<()> {
+            let c = c_single_component(name)?;
+            // SAFETY: self.fd is an open directory fd; c is a single entry name.
+            if unsafe { libc::unlinkat(self.as_raw_fd(), c.as_ptr(), 0) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        pub fn unlink_dir(&self, name: &OsStr) -> io::Result<()> {
+            let c = c_single_component(name)?;
+            // SAFETY: self.fd is an open directory fd; c is a single entry name.
+            if unsafe { libc::unlinkat(self.as_raw_fd(), c.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        /// Recursively removes a staging directory entry inside `self` without ever following symlinks.
+        pub fn remove_tree_entry(&self, name: &OsStr) -> io::Result<()> {
+            let st = match self.stat_entry(name) {
+                Ok(st) => st,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(e),
+            };
+            if (st.st_mode as libc::mode_t & libc::S_IFMT) != libc::S_IFDIR {
+                return self.unlink_file(name);
+            }
+            let sub = self.open_subdir(name)?;
+            for entry in sub.read_entries()? {
+                if entry.kind == EntryKind::Dir {
+                    sub.remove_tree_entry(&entry.name)?;
+                } else {
+                    let _ = sub.unlink_file(&entry.name);
+                }
+            }
+            drop(sub);
+            self.unlink_dir(name)
+        }
+
+        /// Writes `bytes` atomically to `name` inside `self` with exact creation mode `mode`,
+        /// optional read-back verification, and checked directory sync.
+        pub fn write_atomic_checked(
+            &self,
+            name: &OsStr,
+            bytes: &[u8],
+            mode: u32,
+            no_replace: bool,
+            verify_readback: bool,
+            created_ancestors: &[DirFd],
+        ) -> io::Result<bool> {
+            let (tmp, mut f, tmp_id) = self.create_temp_file(".pocket-sync", mode)?;
+            let staged = (|| -> io::Result<()> {
+                f.write_all(bytes)?;
+                f.sync_all()?;
+                drop(f);
+                if verify_readback {
+                    let (mut rf, rid) = self.open_file_read(OsStr::new(&tmp))?;
+                    if rid.dev != tmp_id.dev || rid.ino != tmp_id.ino || rid.size != bytes.len() as u64 {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "staged file identity mismatch"));
+                    }
+                    drop_page_cache(&rf);
+                    let mut back = Vec::with_capacity(bytes.len());
+                    rf.read_to_end(&mut back)?;
+                    if back != bytes {
+                        return Err(io::Error::new(io::ErrorKind::InvalidData, "staged file read-back mismatch"));
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(e) = staged {
+                let _ = self.unlink_file(OsStr::new(&tmp));
+                return Err(e);
+            }
+            if no_replace {
+                match self.rename_no_replace_within(OsStr::new(&tmp), name) {
+                    Ok(PublishNoReplace::Published) => {
+                        sync_dirs_checked(self, created_ancestors)?;
+                        Ok(true)
+                    }
+                    Ok(PublishNoReplace::AlreadyExists) => {
+                        let _ = self.unlink_file(OsStr::new(&tmp));
+                        Ok(false)
+                    }
+                    Ok(PublishNoReplace::PublishedTempLeftBehind(e)) => {
+                        let _ = sync_dirs_checked(self, created_ancestors);
+                        Err(e)
+                    }
+                    Err(e) => {
+                        let _ = self.unlink_file(OsStr::new(&tmp));
+                        Err(e)
+                    }
+                }
+            } else {
+                if let Err(e) = self.rename_replace_within(OsStr::new(&tmp), name) {
+                    let _ = self.unlink_file(OsStr::new(&tmp));
+                    return Err(e);
+                }
+                sync_dirs_checked(self, created_ancestors)?;
+                Ok(true)
+            }
+        }
+
+        /// Lists direct entries in `self` with `AT_SYMLINK_NOFOLLOW`, sorted by name.
+        pub fn read_entries(&self) -> io::Result<Vec<DirEntryInfo>> {
+            let dup = self.try_clone()?;
+            let raw = std::os::fd::IntoRawFd::into_raw_fd(dup.fd);
+            // SAFETY: raw is an owned directory fd; fdopendir takes ownership on success.
+            let dirp = unsafe { libc::fdopendir(raw) };
+            if dirp.is_null() {
+                let err = io::Error::last_os_error();
+                // SAFETY: fdopendir failed, so raw is still owned here and must be closed.
+                unsafe { libc::close(raw) };
+                return Err(err);
+            }
+            struct DirGuard(*mut libc::DIR);
+            impl Drop for DirGuard {
+                fn drop(&mut self) {
+                    // SAFETY: self.0 came from a successful fdopendir.
+                    unsafe { libc::closedir(self.0) };
+                }
+            }
+            let _guard = DirGuard(dirp);
+            let mut out = Vec::new();
+            loop {
+                // SAFETY: valid DIR* held by DirGuard; readdir returns next entry or NULL.
+                let ent = unsafe { libc::readdir(dirp) };
+                if ent.is_null() {
+                    break;
+                }
+                // SAFETY: d_name is a NUL-terminated C string inside the returned dirent.
+                let c_name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+                let bytes = c_name.to_bytes();
+                if bytes == b"." || bytes == b".." || bytes.is_empty() {
+                    continue;
+                }
+                let name = OsString::from_vec(bytes.to_vec());
+                let Ok(st) = self.stat_entry(&name) else { continue };
+                let kind = match st.st_mode as libc::mode_t & libc::S_IFMT {
+                    libc::S_IFREG => EntryKind::File,
+                    libc::S_IFDIR => EntryKind::Dir,
+                    libc::S_IFLNK => EntryKind::Symlink,
+                    _ => EntryKind::Other,
+                };
+                out.push(DirEntryInfo {
+                    name,
+                    kind,
+                    size: (st.st_size as i64).max(0) as u64,
+                    dev: st.st_dev as u64,
+                    ino: st.st_ino as u64,
+                });
+            }
+            out.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(out)
+        }
+
+        /// Checks whether an entry matching `name` exists (exact first, then case-insensitive for
+        /// FAT/exFAT collision semantics). Propagates non-ENOENT errors so unclear states are never
+        /// treated as absent.
+        pub fn find_entry_ci(&self, name: &OsStr) -> io::Result<Option<DirEntryInfo>> {
+            match self.stat_entry(name) {
+                Ok(st) => {
+                    let kind = match st.st_mode as libc::mode_t & libc::S_IFMT {
+                        libc::S_IFREG => EntryKind::File,
+                        libc::S_IFDIR => EntryKind::Dir,
+                        libc::S_IFLNK => EntryKind::Symlink,
+                        _ => EntryKind::Other,
+                    };
+                    return Ok(Some(DirEntryInfo {
+                        name: name.to_os_string(),
+                        kind,
+                        size: (st.st_size as i64).max(0) as u64,
+                        dev: st.st_dev as u64,
+                        ino: st.st_ino as u64,
+                    }));
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            let Some(wanted) = name.to_str() else { return Ok(None) };
+            let entries = self.read_entries()?;
+            Ok(entries
+                .into_iter()
+                .find(|e| e.name.to_str().is_some_and(|n| n.eq_ignore_ascii_case(wanted))))
+        }
+
+        /// Acquires a blocking exclusive advisory lock on `lock_name` inside `self`.
+        pub fn flock_exclusive(&self, lock_name: &OsStr) -> io::Result<FileLock> {
+            self.flock_exclusive_inner(lock_name, false)
+        }
+
+        /// Tries to acquire a non-blocking exclusive advisory lock on `lock_name` inside `self`.
+        pub fn try_flock_exclusive(&self, lock_name: &OsStr) -> io::Result<FileLock> {
+            self.flock_exclusive_inner(lock_name, true)
+        }
+
+        fn flock_exclusive_inner(&self, lock_name: &OsStr, nonblocking: bool) -> io::Result<FileLock> {
+            let c = c_single_component(lock_name)?;
+            // SAFETY: self.fd is an open directory fd; lock file opened without following links.
+            let raw = unsafe {
+                libc::openat(
+                    self.as_raw_fd(),
+                    c.as_ptr(),
+                    libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    0o600 as libc::c_uint,
+                )
+            };
+            if raw < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: raw is a fresh open descriptor owned by File.
+            let file = unsafe { File::from_raw_fd(raw) };
+            let flags = if nonblocking { libc::LOCK_EX | libc::LOCK_NB } else { libc::LOCK_EX };
+            loop {
+                // SAFETY: file.as_raw_fd() is an open descriptor.
+                if unsafe { libc::flock(file.as_raw_fd(), flags) } == 0 {
+                    return Ok(FileLock { _file: file });
+                }
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "held by another writer"));
+                }
+                return Err(e);
+            }
+        }
+
+        /// Flushes directory metadata to storage, using checked `syncfs(2)` when the filesystem does
+        /// not support directory `fsync(2)`. Never silently drops I/O errors.
+        pub fn sync_checked(&self) -> io::Result<()> {
+            #[cfg(test)]
+            if super::DIR_SYNC_FAILS.get() {
+                return Err(io::Error::from_raw_os_error(libc::EIO));
+            }
+            #[cfg(test)]
+            let force_unsup = FORCE_DIR_FSYNC_UNSUPPORTED.get();
+            #[cfg(not(test))]
+            let force_unsup = false;
+
+            let fsync_res = if force_unsup {
+                Err(io::Error::from_raw_os_error(libc::EINVAL))
+            } else if unsafe { libc::fsync(self.as_raw_fd()) } == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            };
+            match fsync_res {
+                Ok(()) => Ok(()),
+                Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOTSUP | libc::EBADF | libc::EROFS)) => {
+                    #[cfg(test)]
+                    if FORCE_SYNCFS_FAIL.get() {
+                        return Err(io::Error::from_raw_os_error(libc::EIO));
+                    }
+                    #[cfg(any(target_os = "linux", target_os = "android"))]
+                    {
+                        // SAFETY: self.as_raw_fd() is an open directory fd on this filesystem.
+                        if unsafe { libc::syncfs(self.as_raw_fd()) } != 0 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        Ok(())
+                    }
+                    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                    {
+                        Ok(())
+                    }
+                }
+                Err(e) => Err(e),
+            }
+        }
+    }
+
+    /// Syncs `target_dir` and all newly created ancestor directories (child-to-parent), returning any
+    /// I/O error instead of swallowing it.
+    pub fn sync_dirs_checked(target_dir: &DirFd, created_ancestors: &[DirFd]) -> io::Result<()> {
+        target_dir.sync_checked()?;
+        let mut seen = std::collections::HashSet::new();
+        if let Ok(st) = target_dir.stat() {
+            seen.insert((st.st_dev as u64, st.st_ino as u64));
+        }
+        for dir in created_ancestors.iter().rev() {
+            if let Ok(st) = dir.stat() {
+                if !seen.insert((st.st_dev as u64, st.st_ino as u64)) {
+                    continue;
+                }
+            }
+            dir.sync_checked()?;
+        }
+        Ok(())
+    }
+
+    /// Creates or opens `path` anchored cleanly via `DirFd` without following symlinks below `root`.
+    pub fn open_or_create_root(path: &Path) -> io::Result<(DirFd, Vec<DirFd>)> {
+        if let Ok(fd) = DirFd::open_root_allow_mount(path) {
+            return Ok((fd, Vec::new()));
+        }
+        let mut cur = path;
+        let mut tail: Vec<OsString> = Vec::new();
+        while let Some(parent) = cur.parent() {
+            let Some(name) = cur.file_name() else {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid directory path"));
+            };
+            tail.push(name.to_os_string());
+            if let Ok(fd) = DirFd::open_root_allow_mount(parent) {
+                tail.reverse();
+                let mut rel = PathBuf::new();
+                for part in tail {
+                    rel.push(part);
+                }
+                return fd.ensure_rel_dir(&rel);
+            }
+            cur = parent;
+        }
+        Err(io::Error::new(io::ErrorKind::NotFound, "no existing ancestor directory"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

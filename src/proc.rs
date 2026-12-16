@@ -65,11 +65,28 @@ pub fn status_with_timeout(cmd: &mut Command, timeout: Duration) -> io::Result<E
     wait(&mut child, Instant::now() + timeout, None)
 }
 
+/// Like `status_with_timeout`, and also ends the child (with its group) as soon as `stop` is set; that ends with an
+/// error of kind `Interrupted`.
+pub fn status_until(cmd: &mut Command, timeout: Duration, stop: &AtomicBool) -> io::Result<ExitStatus> {
+    if timeout.is_zero() {
+        return Err(timed_out());
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = spawn(cmd)?;
+    wait(&mut child, Instant::now() + timeout, Some(stop))
+}
+
 /// Like `run_with_timeout`, and also ends the child (with its group) as soon as `stop` is set; that ends with an
 /// error of kind `Interrupted`. For a helper that runs as long as it is wanted (`bluetoothctl --timeout 15 scan on`).
 pub fn run_until(cmd: &mut Command, timeout: Duration, stop: &AtomicBool) -> io::Result<Output> {
     if timeout.is_zero() {
         return Err(timed_out());
+    }
+    if stop.load(Ordering::Relaxed) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn(cmd)?;

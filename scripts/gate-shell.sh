@@ -2,7 +2,7 @@
 # One supervised lane; all children inherit the caller's process group and CPU affinity.
 set -u
 lane=$1 name=$2 RCD=$3
-unset POCKETUI_SNAPSHOT_CACHE_DIR
+unset POCKETUI_SNAPSHOT_CACHE_DIR GATE_SHARD GATE_NEXTEST_PART GATE_RUNNER
 # scripts/test-release-fast.sh runs only where it exists: the gate's own fixture trees (scripts/test-gate-paths.sh) count the suites they stub.
 L=/tmp/gate-launcher-$name.log V=/tmp/gate-verify-$name.log C=/tmp/gate-licences-$name.log
 P=/tmp/gate-package-$name.log Q=/tmp/gate-grub-$name.log G=/tmp/gate-image-grub-$name.log F=/tmp/gate-fat-hook-$name.log

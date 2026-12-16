@@ -2,6 +2,8 @@
 # Host tests of the Brick standalone card's start script and its stand-ins (docs/TRIMUI-BRICK-STANDALONE.md), no Brick needed:
 # the updater runs in a fake card with stand-in programs, once under dash and once under BusyBox ash (the Brick's shell).
 #   scripts/test-brick-card.sh
+#   BRICK_TEST_JOBS=N runs at most N of its parts at once (default 8; 1 runs them one after another). Every part has its
+#   own folder and its own counts; the report prints each part's output whole, in the order of this file.
 # What they prove: a missing part ends on a picture (never a black screen, never a loop); a pocket-ui that keeps ending is
 # tried three times and then replaced by the "does not start" picture; a healthy pocket-ui is started again when it ends and gets
 # the environment it needs; the stand-in helpers answer the way pocket-ui asks (volume, mute, brightness, power, Wi-Fi switch).
@@ -12,27 +14,39 @@ fails=0 checks=0 finished=0
 ok() { echo "ok   $*"; checks=$((checks + 1)); }
 bad() { echo "FAIL $*"; fails=$((fails + 1)); checks=$((checks + 1)); }
 # A run that ends before its last line (a command that ends the shell, a timeout's TERM) says so and fails: the cases it
-# never reached must not look passed. A full run takes about 20 minutes.
+# never reached must not look passed. The same holds for every part: one that ends early, or leaves no counts, fails the run.
+# A full run takes about 3 minutes (its parts side by side; one after another, about 20).
+PIDS=()
+RUNS=
+stop_parts() { # a run that stops early takes its running parts with it (each part's own trap removes its folder)
+  for i in "${!PIDS[@]}"; do [ -s "$RUNS/$i.status" ] || kill -TERM "${PIDS[$i]}" 2>/dev/null; done
+  wait
+}
 on_exit() {
   rc=$?
-  [ -z "${WORK:-}" ] || rm -rf "$WORK"
+  stop_parts
+  [ -z "${RUNS:-}" ] || rm -rf "$RUNS"
   if [ "$finished" != 1 ]; then echo "test-brick-card: stopped early after $checks checks ($fails FAILED, exit $rc)"; exit 1; fi
 }
 trap on_exit EXIT
 trap 'exit 143' TERM INT HUP
 check() { if eval "$2"; then ok "$1"; else bad "$1: $2"; fi; }
 
+brickpro_suite() {
 if python3 "$ROOT/scripts/test-brickpro.py"; then ok "Brick Pro identity and inputd suspend handshake"; else bad "Brick Pro regression tests"; fi
+}
+ssh_suite() {
 if python3 "$ROOT/scripts/test-brick-ssh.py"; then ok "Brick stock SSH detection, shutdown, handover, and boot guard"; else bad "Brick stock SSH regression tests"; fi
-for suite in runtime launch exec lifecycle archive; do
+}
+portmaster_suite() { # suite
+  suite=$1
   if python3 "$ROOT/scripts/test-brick-portmaster-$suite.py"; then ok "PortMaster $suite"; else bad "PortMaster $suite regression tests"; fi
-done
-
+}
+publish_sources_suite() {
 # The publisher (scripts/brick-publish.sh) is maintainer tooling of the private repo: a public tree has no publisher to test.
 if [ ! -f "$ROOT/scripts/brick-publish.sh" ]; then echo "skip: publish source sidecars (no scripts/brick-publish.sh in this tree)"
 elif python3 -I "$ROOT/scripts/test-brick-publish-sources.py"; then ok "source sidecars are separate and accessible with the matching release"; else bad "publish source sidecar regressions"; fi
-
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/brick-card-test.XXXXXX")
+}
 
 # Exercise power loss with tiny program folders: no daemons, hardware or sleeps.
 # BRICK_BOOT_TESTS_ONLY=1 runs just this recovery suite while iterating.
@@ -278,14 +292,6 @@ delta_recovery_tests() {
       '[ "$boot_rc" = 0 ] && d_originals && [ "$(cat "$B/app/cores/x.so")" = c ]'
   done
 }
-if [ "${BRICK_LICENCE_TESTS_ONLY:-0}" != 1 ] && [ "${BRICK_SLIDER_TESTS_ONLY:-0}" != 1 ]; then delta_recovery_tests; fi
-if [ "${BRICK_LICENCE_TESTS_ONLY:-0}" != 1 ] && [ "${BRICK_SLIDER_TESTS_ONLY:-0}" != 1 ]; then asset_recovery_tests; fi
-if [ "${BRICK_BOOT_TESTS_ONLY:-0}" = 1 ]; then
-  finished=1
-  if [ "$fails" = 0 ]; then echo 'test-brick-card recovery: all passed'; else echo "test-brick-card recovery: $fails FAILED"; exit 1; fi
-  exit 0
-fi
-
 # A fake card: the real updater, stand-ins, the real messages and es_systems; the programs are scripts that write down what they got.
 make_card() { # dir
   c=$1; p=$c/pocket-ui/app
@@ -357,6 +363,7 @@ run_updater() { # shell card seconds -> exit code; the environment moves every p
   kill -TERM -- "-$pid" 2>/dev/null     # whatever the updater left running (bridge, daemons) was started by this run
   echo $rc
 }
+setup_work() {
 mkdir -p "$WORK/fbsys" "$WORK/bat" "$WORK/rfk" "$WORK/no-ssh-proc"; echo 55 >"$WORK/bat/capacity"; echo Discharging >"$WORK/bat/status"
 # The card's helpers ask pidof whether wpa_supplicant and udhcpc run; this computer's own (a build machine on Wi-Fi) must not answer.
 printf '#!/bin/sh\nexit 1\n' >"$WORK/no-pidof"; chmod +x "$WORK/no-pidof"
@@ -365,8 +372,9 @@ printf '#!/bin/sh\nexit 1\n' >"$WORK/no-pidof"; chmod +x "$WORK/no-pidof"
 mkdir -p "$WORK/zoneinfo/Europe"; : >"$WORK/zoneinfo/Europe/London"; : >"$WORK/zoneinfo/UTC"
 ln -s /usr/share/zoneinfo/Europe/London "$WORK/fw-tmp-localtime"; ln -s "$WORK/fw-tmp-localtime" "$WORK/fw-localtime"
 printf '#!/bin/sh\nexit 0\n' >"$WORK/amixer"; chmod +x "$WORK/amixer"
+}
 
-if [ "${BRICK_SLIDER_TESTS_ONLY:-0}" = 1 ]; then
+slider_tests() {
   # The Rust regression supplies the file written by Slider::Nothing.save (the Settings page's real writer).
   # A standalone shell run uses the same saved choice, without requiring a host Rust binary.
   for SH in dash "busybox ash"; do
@@ -397,13 +405,11 @@ if [ "${BRICK_SLIDER_TESTS_ONLY:-0}" = 1 ]; then
       fi
     done
   done
-  finished=1
-  [ "$fails" = 0 ] || exit 1
-  echo 'test-brick-card slider: all passed'; exit 0
-fi
+}
 
 # The About folder already exists on a card updated from a version without bundled cheats.
 # Exercise the real starter in both supported shells, including a second notice update.
+licence_tests() {
 for SH in dash "busybox ash"; do
   C=$WORK/licence-card; make_card "$C"
   src=$C/pocket-ui/app/licences/libretro-database
@@ -424,13 +430,13 @@ for SH in dash "busybox ash"; do
   check "About under $SH: a later update replaces only the bundled notices" \
     '[ "$rc" = 124 ] && cmp -s "$src/ATTRIBUTION.txt" "$dst/ATTRIBUTION.txt" && grep -qx keep "$dst/player-note.txt"'
 done
-if [ "${BRICK_LICENCE_TESTS_ONLY:-0}" = 1 ]; then
-  finished=1
-  [ "$fails" = 0 ] || exit 1
-  echo 'test-brick-card licences: all passed'; exit 0
-fi
+}
 
-for SH in dash "busybox ash"; do
+# The updater's cases, one shell and one group of cases per part (each group starts from a card of its own).
+updater_tests() { # shell, group
+SH=$1
+case $2 in
+ missing)
   echo "== updater under $SH"
   SHBIN=$SH
   C=$WORK/card; make_card "$C"
@@ -468,6 +474,9 @@ for SH in dash "busybox ash"; do
   check "Smart Pro, wide picture not on the card: the plain one instead, not nothing" "grep -q 'picture .*/msg/missing.png' $WORK/log"
   rm -f "$WORK/fbsys/virtual_size"
 
+  ;;
+ crashloop)
+  SHBIN=$SH; C=$WORK/card
   # 4. pocket-ui that ends at once: three tries, then the picture; not forever.
   make_card "$C"; fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; exit 3'
   rc=$(run_updater "$SHBIN" "$C" 40)
@@ -476,6 +485,9 @@ for SH in dash "busybox ash"; do
   check "crash loop: the 'crashed' picture was asked for" "grep -q 'picture .*/msg/crashed.png' $WORK/log"
   check "crash loop: each end is in the log with its code" "[ \"\$(grep -c 'pocket-ui ended with 3' $C/pocket-ui/logs/boot.log)\" = 3 ]"
 
+  ;;
+ healthy)
+  SHBIN=$SH; C=$WORK/card
   # 5. A healthy pocket-ui is started again when it ends (the 'Restart pocket-ui' path), with the environment it needs.
   make_card "$C"; fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; env | grep -E "^(POCKETUI_[A-Z_]*|WAYLAND_DISPLAY|SWAYSOCK|POCKET_CORE_SOFTWARE|LD_LIBRARY_PATH|PATH|TZ)=" | sort >>"$BRICK_TEST_LOG"; sleep 2'
   # (with the older layout's program files beside app/, as a card copied over a 7f95a8fd card has them)
@@ -499,6 +511,9 @@ for SH in dash "busybox ash"; do
   check "healthy: library root, folders and cores' folder are made" "[ -d $C/Roms/gba ] && [ -d $C/Roms/snes ] && [ -d $C/pocket-ui/storage/.config/emulationstation ]"
   check "healthy: the clock's links are built (firmware zone through two links, no choice yet)" "[ -L $WORK/run/hwroot/usr/share/zoneinfo ] && [ \"\$(readlink $WORK/run/hwroot/etc/localtime)\" = ../usr/share/zoneinfo/Europe/London ] && grep -q '^TZ=.*/Europe/London' $WORK/log"
 
+  ;;
+ smartpro)
+  SHBIN=$SH; C=$WORK/card
   # 5s. The same card on a Smart Pro (fb0 1280 wide; docs/TRIMUI-SMART-PRO.md): pocket-ui is told so, and nothing reads the Brick's
   # mute-slider pin there (on the Smart Pro it is something else).
   make_card "$C"; fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; env | grep -E "^(POCKETUI_DEVICE|BRICK_NO_SLIDER)=" >>"$BRICK_TEST_LOG"; sleep 2'
@@ -526,6 +541,9 @@ for SH in dash "busybox ash"; do
   check "Brick Pro: own profile despite 1024-wide screen, no slider read or follower" "grep -q '^POCKETUI_DEVICE=brickpro' $WORK/log && grep -q '^BRICK_NO_SLIDER=1' $WORK/log && ! grep -q 'brick-hw slider-watch' $WORK/log"
   rm -f "$WORK/fw/bin/MainUI" "$WORK/fbsys/virtual_size"
 
+  ;;
+ firmware)
+  SHBIN=$SH; C=$WORK/card
   # 5v. A Smart Pro on firmware 1.0.3 or older (glibc 2.29): nothing of ours can start; the card says why in a file and stops.
   make_card "$C"; fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; sleep 2'
   rc=$(BRICK_TEST_VERSION="pocket-ui: /lib/libc.so.6: version \`GLIBC_2.33' not found" run_updater "$SHBIN" "$C" 20)
@@ -540,6 +558,9 @@ for SH in dash "busybox ash"; do
   check "Smart Pro S: the screen says it does not run there yet" "grep -q 'pocket-fb --message pocket-ui does not run' $WORK/log"
   rm -f "$WORK/etc-model" "$WORK/fbsys/virtual_size"
 
+  ;;
+ zones)
+  SHBIN=$SH; C=$WORK/card
   # 5b. A zone chosen on the clock page (its name kept on the card) is the zone of the next start; a name the zone data
   # has no file for falls back to the firmware's zone instead of none.
   make_card "$C"; fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; sleep 2'
@@ -567,6 +588,9 @@ for SH in dash "busybox ash"; do
   rc=$(BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 6)
   check "restart after zone change: new run inherits updated TZ and localtime" "grep -q 'tz=.*/Asia/Shanghai$' $WORK/log && grep -q 'tz=.*/Europe/Berlin$' $WORK/log && [ \"\$(readlink $WORK/run/hwroot/etc/localtime)\" = ../usr/share/zoneinfo/Europe/Berlin ]"
 
+  ;;
+ engine)
+  SHBIN=$SH; C=$WORK/card
   # The release startup used to recopy ~90 MB of identical engine data without a write limit.
   # It now calls the bounded helper before UI startup; only a successful helper publishes the release marker.
   make_card "$C"
@@ -591,6 +615,9 @@ for SH in dash "busybox ash"; do
   rc=$(ENTRY=pocket-ui/app/start.sh run_updater "$SHBIN" "$C" 5)
   check "engine data failure: requests rollback without starting UI or publishing success" "[ $rc = 76 ] && grep -q '^seed-failed' $WORK/log && ! grep -q '^ui start' $WORK/log && [ ! -e $C/Roms/bios/.pocket-ui-data ] && [ -s $C/pocket-ui/storage/pocket-ui/update-pending ]"
   check "engine data failure: tried twice, both exit codes and the stop are in boot.log" "[ \"\$(grep -c '^seed-failed' $WORK/log)\" = 2 ] && grep -q 'try 1: the seed helper failed (exit 8)' $C/pocket-ui/logs/boot.log && grep -q 'trying once more' $C/pocket-ui/logs/boot.log && grep -q 'try 2: the seed helper failed (exit 8)' $C/pocket-ui/logs/boot.log && grep -q 'could not be prepared after 2 tries' $C/pocket-ui/logs/boot.log"
+  ;;
+ engine-retry)
+  SHBIN=$SH; C=$WORK/card
   # One card hiccup must not cost an update: the first try fails, the retry a second later succeeds, the start goes on.
   make_card "$C"; rm -f "$C/Roms/bios/.pocket-ui-data" "$C/seed-tries"
   mkdir -p "$C/pocket-ui/app/bios-data" "$C/pocket-ui/storage/pocket-ui"; echo engine >"$C/pocket-ui/app/bios-data/engine.dat"
@@ -604,6 +631,9 @@ for SH in dash "busybox ash"; do
   rc=$(ENTRY=pocket-ui/app/start.sh run_updater "$SHBIN" "$C" 6)
   check "engine data hiccup: one failed try, the retry succeeds and pocket-ui starts (no rollback)" "[ $rc = 124 ] && [ \"\$(cat $C/seed-tries)\" = 2 ] && grep -q '^seed-failed' $WORK/log && grep -q '^seed\$' $WORK/log && grep -q '^ui start' $WORK/log && cmp -s $C/pocket-ui/app/RELEASE $C/Roms/bios/.pocket-ui-data && grep -q 'try 1: the seed helper failed (exit 5)' $C/pocket-ui/logs/boot.log && grep -q 'checked in Roms/bios' $C/pocket-ui/logs/boot.log && ! grep -q 'could not be prepared' $C/pocket-ui/logs/boot.log"
 
+  ;;
+ pictures)
+  SHBIN=$SH; C=$WORK/card
   # 5c. The boot picture ends before pocket-ui starts. Until 08.11. its pocket-fb outlived the kill (aimed at the subshell around
   # it) and held the screen beside the real bridge for the picture's whole 10 minutes.
   make_card "$C"; rm -f "$WORK/log.pictures"
@@ -624,6 +654,9 @@ for SH in dash "busybox ash"; do
   rc=$(SHOW_FOR_TEST=30 BRICK_FAST_END=1 ENTRY=trimui/app/MainUI run_updater "$SHBIN" "$C" 6)
   check "early picture taken over: no second picture, gone before pocket-ui starts" "[ \$(wc -l <$WORK/log.pictures) = 1 ] && grep -q '^ui start' $WORK/log && ! grep -q 'starting picture alive' $WORK/log && grep -q 'took over the early start picture' $C/pocket-ui/logs/boot.log && [ ! -e $WORK/run/starting.pid ]"
   [ -n "$early" ] && kill "$early" 2>/dev/null
+  ;;
+ stale)
+  SHBIN=$SH; C=$WORK/card
   # A stale PID (the picture ended, the number is another program's now) is never taken over or killed.
   make_card "$C"; rm -f "$WORK/log.pictures"; mkdir -p "$WORK/run"; sleep 30 & other=$!; echo "$other" >"$WORK/run/starting.pid"
   fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; sleep 2'
@@ -641,6 +674,9 @@ for SH in dash "busybox ash"; do
   BRICK_TEST_LOG=$WORK/log BRICK_CARD=$C BRICK_RUN=$WORK/run setsid timeout 5 $SHBIN "$C/System/starts/pocket-ui-splash.sh" >/dev/null 2>&1
   check "early entry without the MainUI entry: no picture" "[ ! -e $WORK/log.pictures ] && [ ! -e $WORK/run/starting.pid ]"
 
+  ;;
+ stock)
+  SHBIN=$SH; C=$WORK/card
   # 6. The same through TrimUI's own firmware's entry (trimui/app/MainUI): same script, same result, the log says which entry.
   make_card "$C"; fake_pocket_ui "$C" 'echo "ui start" >>"$BRICK_TEST_LOG"; exit 3'
   rc=$(ENTRY=trimui/app/MainUI run_updater "$SHBIN" "$C" 40)
@@ -648,6 +684,9 @@ for SH in dash "busybox ash"; do
   check "stock entry: the log names the entry" "grep -q 'boot via stock-firmware' $C/pocket-ui/logs/boot.log"
   check "updater entry: the log names the entry" "rc=\$(run_updater '$SHBIN' '$C' 40); grep -q 'boot via updater-hook' $C/pocket-ui/logs/boot.log"
   check "stock entry: premainui.sh succeeds, preload.sh says 'no card UI ran' (1), so the firmware's own menu is the fallback" "sh $C/trimui/app/premainui.sh && ! sh $C/trimui/app/preload.sh"
+  ;;
+ wifi)
+  SHBIN=$SH; C=$WORK/card
   # 7. Wi-Fi: started unless pocket-ui's switch put it off (TrimUI's start script has stopped it when its own setting was off).
   make_card "$C"; fake_pocket_ui "$C" 'sleep 3'; mkdir -p "$C/pocket-ui/storage/.config/pocket-ui"
   printf '#!/bin/sh\necho "wpa $*" >>"$BRICK_TEST_LOG"\n' >"$WORK/wpa-init"; chmod +x "$WORK/wpa-init"
@@ -658,6 +697,9 @@ for SH in dash "busybox ash"; do
   check "wifi switched off by the player: not started" "! grep -q '^wpa start' $WORK/log"
   # 8. Saves and games stay on the card: the card's Saves/savestates is made and bound under /storage/roms
   check "saves folder is made on the card" "[ -d $C/Saves/savestates ]"
+  ;;
+ gpu)
+  SHBIN=$SH; C=$WORK/card
   # 9. The GPU: on by default on this card, with the CPU copy as the way back.
   make_card "$C"; fake_pocket_ui "$C" 'sleep 3'
   rc=$(BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 6)
@@ -668,12 +710,16 @@ for SH in dash "busybox ash"; do
   check "gpu: the gl-off file keeps it off without a probe" "! grep -q '^brick-egl' $WORK/log && ! grep -q -- '--gl' $WORK/log"
   rm "$C/pocket-ui/gl-off"; rm -f "$C/pocket-ui/app/bin/brick-egl"; rc=$(BRICK_FAST_END=1 run_updater "$SHBIN" "$C" 6)
   check "gpu: without brick-egl the card still starts, on the CPU copy" "! grep -q -- '--gl' $WORK/log && grep -q 'GL: no bin/brick-egl' $C/pocket-ui/logs/boot.log && grep -q '^pocket-fb --wayland' $WORK/log"
-done
+  ;;
+ *) bad "updater_tests: no group $2" ;;
+esac
+}
 
 # Once the bridge's sockets were there, the launcher waited for pocket-ui for ever: one that never showed a
 # picture kept the Brick on a black screen (no crash count, no Safe mode) and still became the known good version after
 # STABLE_SECS; a bridge that ignored TERM held every restart. The fixtures' pocket-ui and bridge always ended, so no test saw it.
-for SH in dash bash "busybox ash"; do
+black_tests() { # shell
+for SH in "$1"; do
   echo "== black screen guard and bridge stop under $SH"
   # app/start.sh itself under the shell named (through boot.sh it would run under plain sh).
   C=$WORK/black; make_card "$C"; fake_pocket_ui "$C" 'echo "ui start $*" >>"$BRICK_TEST_LOG"; sleep 30'
@@ -697,9 +743,16 @@ for SH in dash bash "busybox ash"; do
   rc=$(BRICK_TEST_FB_IGNORE_TERM=1 BRICK_STOP_SECS=1 POCKET_BRICK_GL=0 ENTRY=pocket-ui/app/start.sh run_updater "$SH" "$C" 15)
   check "$SH: a bridge that ignores TERM is killed and the launcher goes on (exit 75)" "[ $rc = 75 ] && grep -q '^ui start' $WORK/log"
 done
+}
+black_deadline_test() {
 check "the black screen deadline is 300 s by default, overridable" "grep -q 'FIRST_FRAME_SECS=\${BRICK_FIRST_FRAME_SECS:-300}' $ROOT/deploy/brick/start.sh"
+}
 
-echo "== the card's zip (built from stand-in parts): folders are folders"
+# The card's zip: every group builds the same stand-in parts in its own folder; each card build unpacks the cheat archive
+# (about half a minute), so the builds run side by side. The first build fetches that archive when it is not there yet:
+# the other groups start after the zip group (see the plan).
+cardzip_tests() { # group
+[ "$1" != zip ] || echo "== the card's zip (built from stand-in parts): folders are folders"
 CZ=$WORK/cardzip; mkdir -p "$CZ/bins" "$CZ/libs" "$CZ/cores/cores" "$CZ/cores/licences" "$CZ/cores/sources"
 for f in pocket-ui pocket-core pocket-fb brick-hw brick-egl; do echo x >"$CZ/bins/$f"; done
 # pocket-core exports eglGetProcAddress (build.rs): a stand-in ELF that does.
@@ -741,6 +794,8 @@ for d in tailscale curl dropbear syncthing; do echo licence >"$CZ/parts/licences
 echo where >"$CZ/parts/sources/SOURCES.txt"; echo "tailscale 1 00" >"$CZ/parts/PARTS.txt"
 # An older builder that overwrote the helper but not the stamp: the card is refused, nothing ships.
 cp -R "$BRICK_PORTMASTER_PARTS" "$CZ/stale-parts"; echo "older helper" >"$CZ/stale-parts/bin/portmaster-exec"
+case $1 in
+ zip)
 if BRICK_PORTMASTER_PARTS=$CZ/stale-parts BRICK_PARTS=$CZ/parts BRICK_UPDATE_URL=https://example.test/brick-updates/beta/update.json BRICK_LICENCE_FILES=$CZ/lic.sh \
    "$ROOT/scripts/brick-make-card.sh" "$CZ/stale-out" "$CZ/bins" "$CZ/libs" "$CZ/cores" test >"$CZ/stale.log" 2>&1; then
   bad "a card was built with a port helper that is not the one built from this source"
@@ -780,25 +835,40 @@ PY
   check "unpacked: no hidden ._ licence folders (macOS drops them), the files under visible names" "[ -z \"\$(find $U/pocket-ui/app/licences -name '._*')\" ] && [ -s $U/pocket-ui/app/licences/cores/picodrive/pico_cd_libchdr/LICENSE.txt ]"
   check "unpacked: no compiled object files in core licences (e.g. PPSSPP Notice.cpp.o)" "[ -z \"\$(find $U/pocket-ui/app/licences/cores -name '*.o')\" ] && [ ! -d $U/pocket-ui/app/licences/cores/ppsspp/build_CMakeFiles_Common.dir_Common_UI ]"
   check "unpacked (beta card): the cores' source is on the card" "[ -s $U/pocket-ui/sources/cores/fbneo-abc123.tar.gz ]"
+else
+  bad "brick-make-card failed with stand-in parts: $(tail -3 "$CZ/make.log" | tr '\n' ' ')"
+fi
+ ;;
+ *)
   # The public card: no update-url (it asks update::BRICK_DEFAULT_URL), the source in its own zip next to it.
   echo src >"$CZ/pocket-ui-src.tar.gz"
   echo net-src >"$CZ/parts/sources/dropbear-test.tar.bz2"
+  case $1 in
+   public)
   if BRICK_PARTS=$CZ/parts BRICK_LICENCE_FILES=$CZ/lic.sh BRICK_SOURCES_APART=1 BRICK_POCKETUI_SOURCE=$CZ/pocket-ui-src.tar.gz \
      "$ROOT/scripts/brick-make-card.sh" "$CZ/pub" "$CZ/bins" "$CZ/libs" "$CZ/cores" 0.2.1 >"$CZ/pub.log" 2>&1; then
     check "public card: no update-url, no cores' or network source tarballs in card zip, SOURCE-OFFER.txt in card, archives in sources zip" "! unzip -l $CZ/pub/pocket-ui-trimui-card-0.2.1.zip | grep -q -e update-url -e 'sources/cores/' -e 'sources/network/.*\.tar\.' && unzip -l $CZ/pub/pocket-ui-trimui-card-0.2.1.zip | grep -q 'sources/network/SOURCE-OFFER.txt' && unzip -l $CZ/pub/pocket-ui-trimui-sources-0.2.1.zip | grep -q 'sources/cores/fbneo-abc123.tar.gz' && unzip -l $CZ/pub/pocket-ui-trimui-sources-0.2.1.zip | grep -q 'sources/network/dropbear-test.tar.bz2' && unzip -l $CZ/pub/pocket-ui-trimui-sources-0.2.1.zip | grep -q 'sources/pocket-ui-src.tar.gz' && unzip -l $CZ/pub/pocket-ui-trimui-sources-0.2.1.zip | grep -q 'sources/network/SOURCES.txt' && unzip -p $CZ/pub/pocket-ui-trimui-card-0.2.1.zip pocket-ui/app/licences/SOURCES.txt | grep -q 'pocket-ui-trimui-sources-0.2.1.zip'"
   else
     bad "brick-make-card failed for the public card: $(tail -3 "$CZ/pub.log" | tr '\n' ' ')"
   fi
+   ;;
+   nods-paths)
   mv "$CZ/cores/cores/dsperate_libretro.so" "$CZ/dsperate_libretro.so"
   check "a card missing its default DS core is refused before packaging" "! BRICK_PARTS=$CZ/parts BRICK_LICENCE_FILES=$CZ/lic.sh $ROOT/scripts/brick-make-card.sh $CZ/nods $CZ/bins $CZ/libs $CZ/cores 0.2.1 >$CZ/nods.log 2>&1 && grep -q 'core dsperate is missing' $CZ/nods.log"
   mv "$CZ/dsperate_libretro.so" "$CZ/cores/cores/dsperate_libretro.so"
   printf 'x\000/home/builder/target/out/egl_bindings.rs\000' >"$CZ/bins/pocket-core"
   check "a program with a build machine path in it is refused" "! BRICK_PARTS=$CZ/parts BRICK_LICENCE_FILES=$CZ/lic.sh $ROOT/scripts/brick-make-card.sh $CZ/paths $CZ/bins $CZ/libs $CZ/cores 0.2.1 >$CZ/paths.log 2>&1 && grep -q 'build path' $CZ/paths.log"
+   ;;
+   noegl)
   echo x >"$CZ/bins/pocket-core"
   # Built without --features brick (or the export lost): PSP games would crash at their start again (20.11.2026).
   check "a pocket-core that doesn't export eglGetProcAddress is refused" "! BRICK_PARTS=$CZ/parts BRICK_LICENCE_FILES=$CZ/lic.sh $ROOT/scripts/brick-make-card.sh $CZ/noegl $CZ/bins $CZ/libs $CZ/cores 0.2.1 >$CZ/noegl.log 2>&1 && grep -q 'does not export eglGetProcAddress' $CZ/noegl.log"
+   ;;
+   rcleak)
   python3 -I "$ROOT/scripts/brick-elf-exports.py" --stand-in "$CZ/bins/pocket-core" eglGetProcAddress rc_runtime_destroy md5_init
   check "a pocket-core that exports its rcheevos too is refused (a core's own rc_/md5_ would bind to it)" "! BRICK_PARTS=$CZ/parts BRICK_LICENCE_FILES=$CZ/lic.sh $ROOT/scripts/brick-make-card.sh $CZ/rcleak $CZ/bins $CZ/libs $CZ/cores 0.2.1 >$CZ/rcleak.log 2>&1 && grep -q 'names a core may have too' $CZ/rcleak.log"
+   ;;
+   nopsp-nolic)
   python3 -I "$ROOT/scripts/brick-elf-exports.py" --stand-in "$CZ/bins/pocket-core" eglGetProcAddress
   mv "$CZ/cores/sources/ppsspp-abc123.tar.gz" "$CZ/ppsspp-src.tar.gz"
   check "a card without PPSSPP's system files is refused" "! BRICK_PARTS=$CZ/parts BRICK_LICENCE_FILES=$CZ/lic.sh $ROOT/scripts/brick-make-card.sh $CZ/nopsp $CZ/bins $CZ/libs $CZ/cores 0.2.1 >$CZ/nopsp.log 2>&1 && grep -q 'PPSSPP system files are missing' $CZ/nopsp.log"
@@ -806,11 +876,16 @@ PY
   rm "$CZ/cores/licences/snes9x/LICENSE"
   check "a card without snes9x's licence text is refused" "! BRICK_PARTS=$CZ/parts BRICK_LICENCE_FILES=$CZ/lic.sh $ROOT/scripts/brick-make-card.sh $CZ/nolic $CZ/bins $CZ/libs $CZ/cores 0.2.1 >$CZ/nolic.log 2>&1 && grep -q 'snes9x/LICENSE is missing' $CZ/nolic.log"
   echo "Snes9x is freeware" >"$CZ/cores/licences/snes9x/LICENSE"
-else
-  bad "brick-make-card failed with stand-in parts: $(tail -3 "$CZ/make.log" | tr '\n' ' ')"
-fi
+   ;;
+   *) bad "cardzip_tests: no group $1" ;;
+  esac
+ ;;
+esac
+}
+# The parts after the card's zip ran with its port helper folder in the environment; theirs has the same name in their own folder.
+after_cardzip_env() { export BRICK_PORTMASTER_PARTS=$WORK/cardzip/portmaster-parts; }
 
-echo "== updates: the program folder is switched, a failed version is taken back (boot.sh, under dash and BusyBox ash)"
+updates_heading() { echo "== updates: the program folder is switched, a failed version is taken back (boot.sh, under dash and BusyBox ash)"; }
 # A card at version 1 whose pocket-ui "installs" version 2 the way update::install_brick does (app.new with .ready, update-pending,
 # two renames) and exits 75. Version 2's pocket-ui is given per case.
 stage_v2() { # card, pocket-ui body of version 2
@@ -820,7 +895,12 @@ stage_v2() { # card, pocket-ui body of version 2
 # Version 1 installs 2 when there is one to install; once it is back after a failed 2 it just runs ("v1 back").
 INSTALL_V2='d=$BRICK_DATA; if [ -d $d/app.new ]; then echo "v1 runs" >>"$BRICK_TEST_LOG"; mkdir -p $d/storage/pocket-ui; echo 2 >$d/storage/pocket-ui/update-pending; mv $d/app $d/app.previous; mv $d/app.new $d/app; exit 75; fi; echo "v1 back" >>"$BRICK_TEST_LOG"; sleep 30'
 CONFIRM_V2='echo "v2 runs" >>"$BRICK_TEST_LOG"; rm -f $BRICK_DATA/storage/pocket-ui/update-pending; sleep 30'
-for SH in dash "busybox ash"; do
+updates_tests() { # shell, group
+after_cardzip_env
+for SH in "$1"; do
+case $2 in
+ install)
+  [ "$SH" != dash ] || updates_heading
   echo "-- $SH"
   C=$WORK/upd; make_card "$C"; mkdir -p "$C/pocket-ui/storage/pocket-ui"
   stage_v2 "$C" "$CONFIRM_V2"; fake_pocket_ui "$C" "$INSTALL_V2"
@@ -829,6 +909,9 @@ for SH in dash "busybox ash"; do
   check "installed: the previous version is kept" "[ \"\$(cat $C/pocket-ui/app.previous/RELEASE)\" = 1 ]"
   check "installed: the log says it restarted into 2" "grep -q 'restart into 2 after an update' $C/pocket-ui/logs/boot.log"
 
+  ;;
+ crashing)
+  C=$WORK/upd
   make_card "$C"; mkdir -p "$C/pocket-ui/storage/pocket-ui"
   stage_v2 "$C" 'echo "v2 crashed" >>"$BRICK_TEST_LOG"; exit 139'; fake_pocket_ui "$C" "$INSTALL_V2"
   rc=$(BRICK_FAST_END=1 run_updater "$SH" "$C" 12)
@@ -837,16 +920,25 @@ for SH in dash "busybox ash"; do
   check "crashing update: rolled-back names 2 (pocket-ui shows it once), update-pending is gone, 2 is kept aside" "[ \"\$(cat $C/pocket-ui/storage/pocket-ui/rolled-back)\" = 2 ] && [ ! -e $C/pocket-ui/storage/pocket-ui/update-pending ] && [ \"\$(cat $C/pocket-ui/app.failed/RELEASE)\" = 2 ]"
   check "crashing update: no failure picture, no ten-minute wait" "! grep -q 'picture .*/msg/crashed.png' $WORK/log && grep -q 'back to 1' $C/pocket-ui/logs/boot.log"
 
+  ;;
+ missing-part)
+  C=$WORK/upd
   make_card "$C"; mkdir -p "$C/pocket-ui/storage/pocket-ui"
   stage_v2 "$C" "$CONFIRM_V2"; rm -f "$C/pocket-ui/app.new/bin/pocket-fb" "$C/pocket-ui/app.new/msg/missing.png"; fake_pocket_ui "$C" "$INSTALL_V2"
   rc=$(BRICK_FAST_END=1 run_updater "$SH" "$C" 10)
   check "update missing a part: back to 1 at once, not the 'missing' picture" "[ \"\$(cat $C/pocket-ui/app/RELEASE)\" = 1 ] && grep -q 'just installed: back to the previous version' $C/pocket-ui/logs/boot.log && grep -q '^v1 back' $WORK/log"
 
+  ;;
+ broken-start)
+  C=$WORK/upd
   make_card "$C"; mkdir -p "$C/pocket-ui/storage/pocket-ui"
   stage_v2 "$C" "$CONFIRM_V2"; printf 'if then fi (\n' >"$C/pocket-ui/app.new/start.sh"; fake_pocket_ui "$C" "$INSTALL_V2"
   rc=$(BRICK_FAST_END=1 run_updater "$SH" "$C" 10)
   check "update whose start script is broken: back to 1" "[ \"\$(cat $C/pocket-ui/app/RELEASE)\" = 1 ] && [ \"\$(cat $C/pocket-ui/storage/pocket-ui/rolled-back)\" = 2 ] && grep -q '^v1 back' $WORK/log"
 
+  ;;
+ power-cut)
+  C=$WORK/upd
   # A power cut between the two renames: app/ is gone, app.previous (1) and a complete app.new (2) are there.
   make_card "$C"; mkdir -p "$C/pocket-ui/storage/pocket-ui"; stage_v2 "$C" "$CONFIRM_V2"
   mv "$C/pocket-ui/app" "$C/pocket-ui/app.previous"; echo 2 >"$C/pocket-ui/storage/pocket-ui/update-pending"
@@ -858,6 +950,9 @@ for SH in dash "busybox ash"; do
   mv "$C/pocket-ui/app" "$C/pocket-ui/app.previous"
   rc=$(BRICK_FAST_END=1 run_updater "$SH" "$C" 6)
   check "power cut before the new folder was ready: 1 comes back" "[ \"\$(cat $C/pocket-ui/app/RELEASE)\" = 1 ] && grep -q '^v1 back' $WORK/log"
+  ;;
+ stale-pending)
+  C=$WORK/upd
   # A leftover update-pending that names another version is not a reason to go back (1 has run long on this card before).
   make_card "$C"; mkdir -p "$C/pocket-ui/storage/pocket-ui" "$C/pocket-ui/app.previous"; echo 0 >"$C/pocket-ui/app.previous/RELEASE"; : >"$C/pocket-ui/app.previous/start.sh"
   echo 1 >"$C/pocket-ui/storage/pocket-ui/known-good"
@@ -865,6 +960,9 @@ for SH in dash "busybox ash"; do
   rc=$(run_updater "$SH" "$C" 40)
   check "stale update-pending: dropped, no way back, the usual three tries" "[ \"\$(cat $C/pocket-ui/app/RELEASE)\" = 1 ] && [ \"\$(grep -c '^ui start' $WORK/log)\" = 3 ] && grep -q 'update-pending names 9' $C/pocket-ui/logs/boot.log"
 
+  ;;
+ crash-after-picture)
+  C=$WORK/upd
   # An update that shows its first picture (it confirms itself) and then crashes every time, seconds later: it never ran long on
   # this card, so 1 comes back by itself, as for one that crashed before its picture. Not the failure picture, not a card to repair.
   make_card "$C"; mkdir -p "$C/pocket-ui/storage/pocket-ui"
@@ -875,6 +973,9 @@ for SH in dash "busybox ash"; do
   check "update crashing after its picture: three quick ends (the first one is the GPU's way back), no failure picture" "[ \"\$(grep -c '^v2 runs' $WORK/log)\" = 3 ] && ! grep -q 'picture .*/msg/crashed.png' $WORK/log && grep -q 'never ran 120 s on this card' $C/pocket-ui/logs/boot.log"
   check "update crashing after its picture: 2 is kept aside, update-pending is gone" "[ \"\$(cat $C/pocket-ui/app.failed/RELEASE)\" = 2 ] && [ ! -e $C/pocket-ui/storage/pocket-ui/update-pending ]"
 
+  ;;
+ proven)
+  C=$WORK/upd
   # A version that ran long on this card keeps its place when it crashes later: the failure picture as before, no going back.
   make_card "$C"; mkdir -p "$C/pocket-ui/storage/pocket-ui"
   stage_v2 "$C" 'n=$(($(cat $BRICK_DATA/runs 2>/dev/null || echo 0) + 1)); echo $n >$BRICK_DATA/runs; echo "v2 run $n" >>"$BRICK_TEST_LOG"; rm -f $BRICK_DATA/storage/pocket-ui/update-pending; [ $n = 1 ] && sleep 3; exit 139'
@@ -883,16 +984,24 @@ for SH in dash "busybox ash"; do
   check "proven version crashing later: 2 is the known good one and stays" "[ \"\$(cat $C/pocket-ui/storage/pocket-ui/known-good)\" = 2 ] && [ \"\$(cat $C/pocket-ui/app/RELEASE)\" = 2 ] && [ ! -e $C/pocket-ui/storage/pocket-ui/rolled-back ]"
   check "proven version crashing later: the failure picture, as before" "grep -q 'picture .*/msg/crashed.png' $WORK/log && [ $rc = 1 ]"
 
+  ;;
+ restarts)
+  C=$WORK/upd
   # A restart pocket-ui asks for (exit 0) is no crash: a new version restarted three times early stays.
   make_card "$C"; mkdir -p "$C/pocket-ui/storage/pocket-ui"
   stage_v2 "$C" 'n=$(($(cat $BRICK_DATA/runs 2>/dev/null || echo 0) + 1)); echo $n >$BRICK_DATA/runs; echo "v2 run $n" >>"$BRICK_TEST_LOG"; rm -f $BRICK_DATA/storage/pocket-ui/update-pending; [ $n -le 3 ] && exit 0; sleep 30'
   fake_pocket_ui "$C" "$INSTALL_V2"
   rc=$(BRICK_FAST_END=0 run_updater "$SH" "$C" 8)
   check "restarts asked for are no crashes: 2 stays" "grep -q '^v2 run 4' $WORK/log && [ \"\$(cat $C/pocket-ui/app/RELEASE)\" = 2 ] && [ ! -e $C/pocket-ui/storage/pocket-ui/rolled-back ]"
+  ;;
+ *) bad "updates_tests: no group $2" ;;
+esac
 done
+}
 
-echo "== the crash window is longer than the known-good timer"
+crash_heading() { echo "== the crash window is longer than the known-good timer"; }
 # Source the real starter with a fake clock. This works even when ash resolves date as an applet before PATH.
+fake_clock() {
 cat >"$WORK/fake-clock.sh" <<'X'
 #!/bin/sh
 date() {
@@ -900,6 +1009,7 @@ date() {
 }
 . "$(dirname "$0")/start.sh"
 X
+}
 CRASH_UI='
   n=$(($(cat "$BRICK_DATA/runs" 2>/dev/null || echo 0) + 1))
   echo "$n" >"$BRICK_DATA/runs"
@@ -922,7 +1032,11 @@ crash_window() { # shell, runtimes of crashes, safe exit code [, crash reset ove
   BRICK_TEST_CLOCK="$WORK/clock" BRICK_TEST_RUNS="$2" BRICK_TEST_SAFE_EXIT="$3" \
     POCKETUI_CRASH_RESET_SECS="${4:-}" POCKET_BRICK_GL=0 ENTRY=pocket-ui/app/fake-clock.sh run_updater "$1" "$C" 15
 }
-for SH in dash "busybox ash"; do
+crash_tests() { # shell
+after_cardzip_env
+[ "$1" != dash ] || crash_heading
+fake_clock
+for SH in "$1"; do
   C=$WORK/crash
   rc=$(crash_window "$SH" "180 240 300" 0)
   check "$SH: three crashes after the known-good window start Safe mode, which can restart normally" \
@@ -937,7 +1051,10 @@ for SH in dash "busybox ash"; do
   check "$SH: if Safe mode crashes too, show the failure picture" \
     '[ "$rc" = 1 ] && grep -qxF "ui run 4 --safe" "$WORK/log" && grep -q "picture .*/msg/crashed.png" "$WORK/log"'
 done
+}
 
+publish_tests() {
+after_cardzip_env
 echo "== publishing to the private channel (scripts/brick-publish.sh, a throwaway key, file:// instead of the tailnet)"
 ST=${STORE_TOOL:-}
 for c in "$ROOT/target/debug/store-tool" "$ROOT/target/gate/store-tool" "${CARGO_TARGET_DIR:-$ROOT/target}/gate/store-tool" "${CARGO_TARGET_DIR:-$ROOT/target}/debug/store-tool"; do
@@ -994,7 +1111,7 @@ if [ -n "$ST" ] && [ -f "$ROOT/scripts/brick-publish.sh" ]; then
   mkdir -p "$PB/app/cores"; printf core >"$PB/app/cores/test_libretro.so"
   check "public: the list names the GitHub release's tarball and the card zip, signed, and the tarball is the program folder" "ppub --zip $PB/card.zip --notes 'first public' >$PB/out 2>&1 && \"$ST\" verify $PO/updates/brick/update.json $PB/key >/dev/null && \"$ST\" list $PO/updates/brick/update.json | awk -F'\\t' '\$1==\"app\"' | grep -q \"0.2.1	\$(wc -c <$PO/release/pocket-ui-brick-0.2.1.tar.gz)	\$(sha256sum $PO/release/pocket-ui-brick-0.2.1.tar.gz | cut -d' ' -f1)	https://github.com/owner/pocket-ui/releases/download/v0.2.1/pocket-ui-brick-0.2.1.tar.gz\" && \"$ST\" list $PO/updates/brick/update.json | grep -q 'install_zip.*releases/download/v0.2.1/card.zip' && tar -tzf $PO/release/pocket-ui-brick-0.2.1.tar.gz | grep -qx 'RELEASE' && [ -s $PO/release/card.zip ] && grep -q 'nothing uploaded' $PB/out"
   check "public: GitHub first, website fallback, and core packages kept outside the regular app" "python3 $ROOT/scripts/check-channel-sources.py brick $PO/updates/brick/update.json owner/pocket-ui && \"$ST\" list $PO/updates/brick/update.json | grep -q 'https://pocketui.xyz/updates/brick/pocket-ui-brick-0.2.1.tar.gz' && tar -xOf $PO/release/pocket-ui-brick-0.2.1.tar.gz asset-packages.json | grep -q 'cores/test_libretro.so' && ! tar -tzf $PO/release/pocket-ui-brick-0.2.1.tar.gz | grep -q '^cores/' && [ -n \"\$(ls $PO/updates/brick/assets/*.tar.gz)\" ]"
-  check "public: nothing goes into the private channel" "! \"$ST\" list $CH/update.json | grep -q '0.2.1'"
+  check "public: nothing goes into the private channel" "! \"$ST\" list $CH/update.json | grep -qF '0.2.1'"
   echo https://beta.example/brick-updates/beta/update.json >"$PB/app/update-url"
   check "public: a build that asks a private channel (app/update-url) is refused" "! ppub >$PB/err 2>&1 && grep -q 'must have none' $PB/err"
   rm -f "$PB/app/update-url"; build 0.2.1-brick.8
@@ -1005,7 +1122,12 @@ if [ -n "$ST" ] && [ -f "$ROOT/scripts/brick-publish.sh" ]; then
 else
   echo "skip publishing (no store-tool built; STORE_TOOL=...)"
 fi
+}
 
+# The stand-ins, Remote access, Tailscale, Sync, the network, Wi-Fi, brick-hw, power and the card's texts share one
+# folder and the environment each section leaves to the next: they stay one part, in their order.
+helpers_tests() {
+after_cardzip_env
 echo "== stand-ins"
 HW=$ROOT/deploy/brick/hwroot/usr/bin
 S=$WORK/standin; mkdir -p "$S"
@@ -1391,7 +1513,145 @@ if PYTHONPATH=${PILLOW_PATH:-} python3 -c 'import PIL' 2>/dev/null; then
 else
   echo "skip   message pictures against the generator (no Pillow; PILLOW_PATH=<folder with Pillow> to run it)"
 fi
+}
 
-echo
+# The plan: every part of this run in report order, one line each: "seconds|after|function|argument..." (seconds: the
+# part's time alone on a build machine, so the longest start first; after: a part that must have ended before this one
+# starts, written as its function and arguments). The smaller runs keep what they had: BRICK_BOOT_TESTS_ONLY=1 the
+# recovery suites, BRICK_SLIDER_TESTS_ONLY=1 the slider, BRICK_LICENCE_TESTS_ONLY=1 the licences.
+UPDATER_GROUPS='missing:7 crashloop:4 healthy:9 smartpro:25 firmware:3 zones:18 engine:11 engine-retry:6 pictures:12 stale:11 stock:7 wifi:10 gpu:24'
+UPDATES_GROUPS='install:8 crashing:12 missing-part:10 broken-start:10 power-cut:12 stale-pending:4 crash-after-picture:20 proven:20 restarts:10'
+plan() {
+  echo '1||brickpro_suite'
+  echo '25||ssh_suite'
+  echo '15||portmaster_suite|runtime'; echo '1||portmaster_suite|launch'; echo '4||portmaster_suite|exec'
+  echo '2||portmaster_suite|lifecycle'; echo '1||portmaster_suite|archive'
+  echo '1||publish_sources_suite'
+  if [ "${BRICK_LICENCE_TESTS_ONLY:-0}" != 1 ] && [ "${BRICK_SLIDER_TESTS_ONLY:-0}" != 1 ]; then
+    echo '2||delta_recovery_tests'; echo '2||asset_recovery_tests'
+  fi
+  [ "$mode" != recovery ] || return 0
+  if [ "$mode" = slider ]; then echo '25||slider_tests'; return 0; fi
+  echo '17||licence_tests'
+  [ "$mode" != licences ] || return 0
+  for sh in dash 'busybox ash'; do
+    for g in $UPDATER_GROUPS; do echo "${g#*:}||updater_tests|$sh|${g%%:*}"; done
+  done
+  for sh in dash bash 'busybox ash'; do echo "34||black_tests|$sh"; done
+  echo '1||black_deadline_test'
+  echo '60||cardzip_tests|zip'
+  for g in public nods-paths noegl rcleak nopsp-nolic; do echo "30|cardzip_tests zip|cardzip_tests|$g"; done
+  for sh in dash 'busybox ash'; do
+    for g in $UPDATES_GROUPS; do echo "${g#*:}||updates_tests|$sh|${g%%:*}"; done
+  done
+  for sh in dash 'busybox ash'; do echo "16||crash_tests|$sh"; done
+  echo '2||publish_tests'
+  echo '83||helpers_tests'
+}
+mode=full
+if [ "${BRICK_BOOT_TESTS_ONLY:-0}" = 1 ]; then mode=recovery
+elif [ "${BRICK_SLIDER_TESTS_ONLY:-0}" = 1 ]; then mode=slider
+elif [ "${BRICK_LICENCE_TESTS_ONLY:-0}" = 1 ]; then mode=licences
+fi
+
+_default_jobs=8
+if command -v nproc >/dev/null 2>&1; then
+  _cpus=$(nproc 2>/dev/null || echo 8)
+  case $_cpus in ''|*[!0-9]*) _cpus=8 ;; esac
+  [ "$_cpus" -lt "$_default_jobs" ] && _default_jobs=$_cpus
+fi
+JOBS=${BRICK_TEST_JOBS:-$_default_jobs}
+case $JOBS in ''|*[!0-9]*) echo "test-brick-card: BRICK_TEST_JOBS must be a number, not '$JOBS'"; exit 2 ;; esac
+[ "$JOBS" -ge 1 ] || JOBS=1
+[ "$JOBS" -le 16 ] || JOBS=16
+RUNS=$(mktemp -d "${TMPDIR:-/tmp}/brick-card-parts.XXXXXX") || exit 1
+mapfile -t PLAN < <(plan)
+PARTS=${#PLAN[@]}
+[ "$PARTS" -gt 0 ] || { echo "test-brick-card: no parts planned"; exit 1; }
+KEY=() AFTER=()
+for i in "${!PLAN[@]}"; do
+  IFS='|' read -r -a part <<<"${PLAN[$i]}"
+  KEY[$i]="${part[*]:2}"
+done
+for i in "${!PLAN[@]}"; do
+  IFS='|' read -r -a part <<<"${PLAN[$i]}"
+  AFTER[$i]=
+  [ -n "${part[1]}" ] || continue
+  for j in "${!KEY[@]}"; do [ "${KEY[$j]}" != "${part[1]}" ] || AFTER[$i]=$j; done
+  [ -n "${AFTER[$i]}" ] || { echo "test-brick-card: part ${KEY[$i]} waits for ${part[1]}, which is not planned"; exit 1; }
+done
+
+# One part: its own folder (the same stand-ins the one shared folder had), its own counts, its output kept for the report.
+# The counts are written last, by the part's own exit trap: a part without them, or without "finished", fails the run.
+# (The tests' own variables, such as their loop counters, are theirs: the part's number and name have names of their own.)
+run_part() { # number, function [argument...]
+  PART_NO=$1; shift
+  (
+    PART_NAME="$*" fails=0 checks=0 finished=0 WORK=
+    trap 'rc=$?; [ -z "$WORK" ] || rm -rf "$WORK"; [ "$finished" = 1 ] || echo "test-brick-card: part $PART_NAME stopped early after $checks checks ($fails FAILED, exit $rc)"; echo "$checks $fails $finished" >"$RUNS/$PART_NO.status"' EXIT
+    trap 'exit 143' TERM INT HUP
+    WORK=$(mktemp -d "${TMPDIR:-/tmp}/brick-card-test.XXXXXX") || exit 1
+    setup_work
+    "$@"
+    finished=1
+  ) >"$RUNS/$PART_NO.out" 2>&1 </dev/null
+}
+report() { # part number: its output, then its counts into the run's
+  cat "$RUNS/$1.out"
+  c= f= done=
+  [ ! -s "$RUNS/$1.status" ] || read -r c f done <"$RUNS/$1.status"
+  checks=$((checks + ${c:-0}))
+  if [ "$done" = 1 ]; then
+    fails=$((fails + ${f:-0}))
+  else
+    [ -s "$RUNS/$1.status" ] || echo "FAIL part ${KEY[$1]} ended without its counts"
+    fails=$((fails + ${f:-0} + 1))
+  fi
+}
+shown=0
+show_finished() { # the finished parts at the front of the report order
+  while [ "$shown" -lt "$PARTS" ] && [ -s "$RUNS/$shown.status" ]; do report "$shown"; shown=$((shown + 1)); done
+}
+ended() { # part number: it was started and runs no more
+  [ -n "${PIDS[$1]:-}" ] && { [ -s "$RUNS/$1.status" ] || ! jobs -rp | grep -qx "${PIDS[$1]}"; }
+}
+# Each card build unpacks the cheat archive with about 300 MB: at most two of those parts run at once.
+HEAVY=2
+heavy() { [ "${KEY[$1]%% *}" = cardzip_tests ]; }
+heavy_running() { h=0; for j in "${!PIDS[@]}"; do heavy "$j" && ! ended "$j" && h=$((h + 1)); done; echo "$h"; }
+# The longest parts start first; a part that waits for another starts once that one has ended.
+todo=($(for i in "${!PLAN[@]}"; do echo "${PLAN[$i]%%|*} $i"; done | sort -k1,1nr -k2,2n | cut -d' ' -f2))
+while [ "${#todo[@]}" -gt 0 ]; do
+  later=()
+  for i in "${todo[@]}"; do
+    if [ "$(jobs -rp | wc -l)" -lt "$JOBS" ] && { [ -z "${AFTER[$i]}" ] || ended "${AFTER[$i]}"; } &&
+       { ! heavy "$i" || [ "$(heavy_running)" -lt "$HEAVY" ]; }; then
+      IFS='|' read -r -a part <<<"${PLAN[$i]}"
+      run_part "$i" "${part[@]:2}" &
+      PIDS[$i]=$!
+    else
+      later+=("$i")
+    fi
+  done
+  todo=("${later[@]}")
+  [ "${#todo[@]}" = 0 ] || { wait -n; show_finished; }
+done
+wait
+PIDS=()
+show_finished
+while [ "$shown" -lt "$PARTS" ]; do report "$shown"; shown=$((shown + 1)); done
+
 finished=1
-if [ "$fails" = 0 ]; then echo "test-brick-card: all passed ($checks checks)"; else echo "test-brick-card: $fails FAILED"; exit 1; fi
+case $mode in
+  recovery)
+    if [ "$fails" = 0 ]; then echo 'test-brick-card recovery: all passed'; else echo "test-brick-card recovery: $fails FAILED"; exit 1; fi ;;
+  slider)
+    [ "$fails" = 0 ] || exit 1
+    echo 'test-brick-card slider: all passed' ;;
+  licences)
+    [ "$fails" = 0 ] || exit 1
+    echo 'test-brick-card licences: all passed' ;;
+  *)
+    echo
+    if [ "$fails" = 0 ]; then echo "test-brick-card: all passed ($checks checks)"; else echo "test-brick-card: $fails FAILED"; exit 1; fi ;;
+esac

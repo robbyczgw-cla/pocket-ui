@@ -609,7 +609,7 @@ fn server_states(ctx: &Ctx, rom_id: u64, rom_file: Option<&romm_saves::RomFileHi
     // `/api/states` with its labels, never into a bank). They are moments of other builds of a core, often in
     // RetroArch's container, which pocket-core's core refuses: a start that took one would say "Continue from RomM" and
     // then start fresh, its own Continue pushed to Previous quit. So none is ever taken. They are counted, and the start
-    // says RomM has states Continue can't load (another core's: which core).
+    // says Only pocket-ui Continue states sync here (another core's: which core).
     let mut snap_ids: Vec<u64> = Vec::new();
     // RomM couldn't be asked for the bank: the Continue waits for the next sync, never "up to date" without it.
     if let Some(snap) = romm_saves::channel_snapshot_states(ctx.net, ctx.server, ctx.token, rom_id, rom_file)? {

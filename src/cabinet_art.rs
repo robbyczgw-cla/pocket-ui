@@ -2519,23 +2519,30 @@ mod tests {
         let shadow = super::ShapeShadow::of(&pic, 6, 8, 14);
         let (pw, ph) = (640u32, 480u32);
         let mut buf = vec![0x30_2418u32; (pw * ph) as usize];
-        // Measure UI-thread CPU time across small batches (not wall-clock `Instant::now()` of a single 20 us call):
-        // a host preemption under parallel gate load stretched wall-clock ratio to 4.05x without any slowdown.
-        let mut best = |paint: &mut dyn FnMut(&mut Canvas)| {
-            (0..15)
-                .map(|_| {
-                    let t0 = crate::run_ahead::thread_cpu_ms();
-                    for _ in 0..8 {
-                        let mut c = Canvas::screen(&mut buf, (pw, ph), 2);
-                        paint(&mut c);
-                    }
-                    (crate::run_ahead::thread_cpu_ms() - t0) * 1000.0 / 8.0
-                })
-                .fold(f64::MAX, f64::min)
+        // Measure UI-thread CPU time across small interleaved batches (not wall-clock `Instant::now()` of a single call):
+        // interleaving picture and shadow rounds removes frequency-scaling skew between consecutive series.
+        let measure = |buf: &mut [u32], paint: &mut dyn FnMut(&mut Canvas)| {
+            let t0 = crate::run_ahead::thread_cpu_ms();
+            for _ in 0..8 {
+                let mut c = Canvas::screen(buf, (pw, ph), 2);
+                paint(&mut c);
+            }
+            (crate::run_ahead::thread_cpu_ms() - t0) * 1000.0 / 8.0
         };
-        let pic_us = best(&mut |c| super::blit(c, &pic, 901, 301, 256, (0, 960)));
-        let put_us = best(&mut |c| shadow.paint_put_by_put(c, 901, 301, 0.45, (0, 960)));
-        let shadow_us = best(&mut |c| shadow.paint(c, 901, 301, 0.45, (0, 960)));
+        // Warm up caches and masks before timing.
+        {
+            let mut c = Canvas::screen(&mut buf, (pw, ph), 2);
+            super::blit(&mut c, &pic, 901, 301, 256, (0, 960));
+            shadow.paint(&mut c, 901, 301, 0.45, (0, 960));
+        }
+        let (mut pic_us, mut shadow_us) = (f64::MAX, f64::MAX);
+        for _ in 0..15 {
+            pic_us = pic_us.min(measure(&mut buf, &mut |c| super::blit(c, &pic, 901, 301, 256, (0, 960))));
+            shadow_us = shadow_us.min(measure(&mut buf, &mut |c| shadow.paint(c, 901, 301, 0.45, (0, 960))));
+        }
+        let put_us = (0..5)
+            .map(|_| measure(&mut buf, &mut |c| shadow.paint_put_by_put(c, 901, 301, 0.45, (0, 960))))
+            .fold(f64::MAX, f64::min);
         println!("shadow {shadow_us:.0} us ({:.2}x its picture), put by put {put_us:.0} us ({:.2}x), picture {pic_us:.0} us", shadow_us / pic_us, put_us / pic_us);
         assert!(shadow_us <= pic_us * SHADOW_PER_PICTURE, "the shadow {shadow_us:.0} us, its picture {pic_us:.0} us: {:.2}x", shadow_us / pic_us);
     }

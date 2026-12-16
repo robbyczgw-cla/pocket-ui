@@ -131,7 +131,7 @@ pairing says it once: **Saves sync with RomM.** Switch it under Settings → Gam
 - **Made for your Pockets.** Your Continue goes to RomM as a standard state file, marked as pocket-core's. A moment only
   loads in the very version of the core that made it, and RomM's player in the browser runs other versions, so RomM
   lists your Continue there as another emulator's state instead of opening it. States made in the browser or in other
-  apps stay on RomM too: your Pocket says "RomM has states Continue can't load." and starts from your own Continue.
+  apps stay on RomM too: your Pocket says "Only pocket-ui Continue states sync here." and starts from your own Continue.
   Continues sent by older pocket-ui versions still come down to your Pocket.
 - **Only with the same core.** A moment only works in the core that made it, so a Pocket that plays the game with
   another core (gpSP and armGBA, or melonDS and DSperate) leaves RomM's moment alone and starts from your save as

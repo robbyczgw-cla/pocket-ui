@@ -317,6 +317,8 @@ struct App {
     /// refresh is due (vsync alone lets some frames through early on this sway, and with the screen off nothing is
     /// swapped).
     pacer: pocket_ui::core_pacing::Pacer,
+    /// Measured real panel refresh rate for `per-refresh` audio sync (never fed back into `pacer`/`limit`).
+    refresh_tracker: pocket_ui::core_pacing::RefreshTracker,
     /// The `player pacing:` line every ten seconds: repeated, doubled and missed pictures, the core's time per frame.
     pacing: pocket_ui::core_pacing::Stats,
     pacing_at: Instant,
@@ -1101,6 +1103,15 @@ impl App {
             }
             self.pacing.missed(missed);
         }
+        let steady_base = !self.dark && !self.hold && !back && ff.is_none() && judged;
+        let clean_refresh = steady_base
+            && self.pacer.steady_frame(due, ran, core_time, now.elapsed())
+            && self.pacer.refreshes_per_frame() == Some(1);
+        if let Some(measured_hz) = self.refresh_tracker.observe(now, clean_refresh) {
+            let reported_hz = 1.0 / self.period.as_secs_f64();
+            println!("display: measured {measured_hz:.2} Hz (reported {reported_hz:.2} Hz)");
+            self.sync_audio_rate();
+        }
         if now.saturating_duration_since(self.pacing_at) >= Duration::from_secs(10) {
             self.pacing_at = now;
             let cpu = pocket_ui::core_pacing::current_cpu();
@@ -1159,6 +1170,8 @@ impl App {
         // Sound is muted while fast-forwarding or rewinding, but the queue still gets its silence
         // so playback continues smoothly when the shortcut is released.
         if let Some(audio) = self.audio.as_mut() {
+            let steady_play = steady_base && self.pacer.steady_pacing(due, ran, core_time, now.elapsed());
+            audio.set_steady_pacing(steady_play);
             if back || ff.is_some() || self.hold {
                 audio.push(&vec![0; if samples.is_empty() { self.nominal_samples } else { samples.len() }]);
             } else {
@@ -1313,10 +1326,15 @@ impl App {
     /// runs once per refresh, slightly off its own rate (59.73 Hz for a Game Boy), and its samples are fed at the
     /// display's pace so the pitch stays right; further off, frames go by time and the sound keeps its own rate.
     fn sync_audio_rate(&mut self) {
-        let display_hz = 1.0 / self.period.as_secs_f64();
-        self.pacer.set_rates(self.core.av.timing.fps, display_hz);
+        let reported_hz = 1.0 / self.period.as_secs_f64();
+        self.pacer.set_rates(self.core.av.timing.fps, reported_hz);
+        let audio_hz = if self.pacer.refreshes_per_frame() == Some(1) {
+            self.refresh_tracker.effective_hz()
+        } else {
+            reported_hz
+        };
         if let Some(audio) = self.audio.as_mut() {
-            audio.set_paced_timing(self.core.av.timing.sample_rate, self.core.av.timing.fps, display_hz);
+            audio.set_paced_timing(self.core.av.timing.sample_rate, self.core.av.timing.fps, audio_hz);
         }
     }
 
@@ -2594,6 +2612,7 @@ impl App {
                         &mut self.pacing,
                         &mut self.stats.last_swap,
                     );
+                    self.refresh_tracker.break_gap();
                     // The screen is back: the button that woke it reaches the game only once it was let go.
                     if woke.was_dark {
                         self.touch.after_pause();
@@ -2836,6 +2855,7 @@ impl App {
         // so the next one waits a whole refresh: an extra burst accumulated each resume until the audio overflow cap
         // discarded valid samples (also with a 60 Hz source).
         self.pacer.restart();
+        self.refresh_tracker.break_gap();
         self.pacing.pause();
         self.stats.last_swap = None;
         self.hud.restart();
@@ -2866,6 +2886,7 @@ impl ApplicationHandler for App {
             pocket_ui::startup::mark("audio");
             let mhz = self.window.as_ref().and_then(|w| w.current_monitor()).and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000);
             self.period = Duration::from_secs_f64(1000.0 / mhz as f64);
+            self.refresh_tracker.set_reported(mhz as f64 / 1000.0);
             println!("display {:.3} Hz", mhz as f64 / 1000.0);
             self.sync_audio_rate();
             self.stats.started = Instant::now();
@@ -3607,7 +3628,7 @@ fn main() {
     pocket_ui::status_corner::set_clock_format(pocket_ui::settings::clock_format(&data));
     let audio_opening = {
         let (rate, heavy) = (core.av.timing.sample_rate, hw_render::is_3d_core(core_so) || core.name == "DSperate");
-        std::thread::spawn(move || Audio::open(rate, heavy))
+        std::thread::spawn(move || Audio::open_until(rate, heavy, &TERMINATE))
     };
     // A pocket-ui recording its frames (POCKETUI_FRAME_DUMP): this game's pictures and sound go into the same dump.
     if pocket_ui::frame_dump::for_game() {
@@ -3639,6 +3660,7 @@ fn main() {
         bench,
         period: Duration::from_micros(16_667),
         pacer: pocket_ui::core_pacing::Pacer::new(60.0, 60.0),
+        refresh_tracker: pocket_ui::core_pacing::RefreshTracker::new(60.0),
         pacing: Default::default(),
         pacing_at: Instant::now(),
         last_frame: None,

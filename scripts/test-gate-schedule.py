@@ -59,6 +59,7 @@ with tempfile.TemporaryDirectory(prefix="gate-schedule-") as tmp:
 parallel=os.environ.get("GATE_EXCLUSIVE")=="1" and os.environ.get("GATE_PARALLEL")!="0"
 print("gate_allowed='0,1,2,3,4,5,6,7' gate_normal='0,1,2,3,4,5' gate_launcher='6' gate_small='7' gate_cores='6' gate_parallel='%d'"%parallel)
 ''')
+    put(tree/".config/nextest.toml","[profile.default]\ntest-threads = 4\n")
     put(bins/"taskset",'''#!/bin/sh
 if [ "$1" = -pc ]; then exit 0; fi
 [ "$1" = -c ] || exit 2
@@ -78,9 +79,11 @@ put(kind+'.start',os.environ.get('FIXTURE_CPUS','all'))
 put(kind+'.pid',str(os.getpid()))
 if os.environ.get('FIXTURE_BLOCK')=='1':time.sleep(120)
 if os.environ.get('FIXTURE_OVERLAP')=='1':
+ peers=['rust','launcher','small']
+ if os.environ.get('GATE_BRICK_PARALLEL')=='1':peers.append('brick')
  until=time.monotonic()+5
- while not all((root/(s+'.start')).exists() for s in ['rust','launcher','small']):
-  if time.monotonic()>until:sys.exit('lanes never overlapped')
+ while not all((root/(s+'.start')).exists() for s in peers):
+  if time.monotonic()>until:sys.exit('lanes never overlapped: '+','.join(peers))
   time.sleep(.005)
 if kind=='small' and os.environ.get('FIXTURE_KILL')=='1':
  os.kill(os.getppid(),9)
@@ -92,6 +95,31 @@ if kind==os.environ.get('FIXTURE_FAIL'):sys.exit(1)
     put(bins/"stage",stage)
     put(bins/"cargo",'''#!/bin/sh
 case " $* " in
+ *"nextest --version"*) echo "cargo-nextest 0.9.99"; exit 0 ;;
+ *"nextest run "*)
+  # cargo-nextest writes junit.xml under the workspace's target/nextest/default/ even when CARGO_TARGET_DIR is elsewhere.
+  printf '%s\n' "$*" >>"$FIXTURE_EVENTS/nextest.args"
+  jdir="$PWD/target/nextest/default"
+  mkdir -p "$jdir"
+  {
+   echo '<?xml version="1.0" encoding="UTF-8"?>'
+   echo '<testsuites name="nextest-run">'
+   echo '  <testsuite name="pocket-ui::slow_suite">'
+   i=1
+   while [ "$i" -le 25 ]; do
+    printf '    <testcase name="case_%02d" classname="pocket-ui::slow_suite" time="%d.500"/>\n' "$i" "$i"
+    i=$((i + 1))
+   done
+   echo '  </testsuite>'
+   echo '</testsuites>'
+  } >"$jdir/junit.xml"
+  stage rust || exit $?
+  if [ "${FIXTURE_NEXTEST_EMPTY:-0}" = 1 ]; then
+   echo '     Summary [   0.001s] 0 tests run: 0 passed, 25 skipped'
+  else
+   echo '     Summary [   1.000s] 25 tests run: 25 passed, 0 skipped'
+  fi
+  exit 0 ;;
  *"check "*)
   stage=linux
   case " $* " in *" --features brick "*) stage=brick ;; esac
@@ -100,9 +128,15 @@ case " $* " in
   echo "compile check"; exit 0 ;;
  *" --no-run "*) touch "$FIXTURE_EVENTS/build"; exit 0 ;;
  *" --features brick "*)
-  if [ "$GATE_EXCLUSIVE" = 1 ]; then
+  printf '%s|%s|%s\n' "${CARGO_TARGET_DIR:-}" "${CARGO_BUILD_JOBS:-}" "${RUST_TEST_THREADS:-}" >"$FIXTURE_EVENTS/brick.env"
+  if [ "$GATE_EXCLUSIVE" = 1 ] && [ "${GATE_BRICK_PARALLEL:-0}" = 1 ]; then
+   if [ ! -f "$FIXTURE_EVENTS/brick.start" ]; then
+    stage brick || exit $?
+   fi
+  elif [ "$GATE_EXCLUSIVE" = 1 ]; then
    for lane in rust launcher small; do [ -f "$FIXTURE_EVENTS/$lane.end" ] || exit 1; done
   fi
+  [ "$FIXTURE_FAIL" != "brick-run" ] || exit 1
   touch "$FIXTURE_EVENTS/brick"; echo 'test result: ok. 1 passed'; exit 0 ;;
  *" --doc "*) echo 'test result: ok. 1 passed'; exit 0 ;;
  *) stage rust || exit $? ;;
@@ -119,6 +153,9 @@ done
 for lane in rust launcher small; do
  if [ "$GATE_EXCLUSIVE" = 1 ]; then [ -f "$FIXTURE_EVENTS/$lane.end" ] || exit 1; fi
 done
+if [ "$GATE_EXCLUSIVE" = 1 ] && [ "${GATE_BRICK_PARALLEL:-0}" = 1 ]; then
+ [ -f "$FIXTURE_EVENTS/brick.end" ] || exit 1
+fi
 touch "$FIXTURE_EVENTS/timing"
 echo 'test result: ok. 1 passed'
 ''')
@@ -133,11 +170,13 @@ echo 'test result: ok. 1 passed'
     (tree/"android/player/Cargo.toml").touch()
     for suite in ["brick_settings_walk","text_size","long_titles","search_titles","nav_explorer"]:(tree/f"tests/{suite}.rs").touch()
     (tree/".gate-changed").write_text("src/player.rs\n")
+    default_target=root/"target-main"
     env={k:v for k,v in os.environ.items() if not k.startswith(('GATE_','POCKETUI_SNAPSHOT_CACHE'))}
-    env.update(FIXTURE_BIN=str(bins),FIXTURE_EVENTS=str(events),GATE_RUNNER='cargo',TMPDIR=str(root))
-    def run(label,exclusive='1',overlap='1',fail='',kill='0'):
+    env.update(FIXTURE_BIN=str(bins),FIXTURE_EVENTS=str(events),GATE_RUNNER='cargo',GATE_BRICK_PARALLEL='1',CARGO_TARGET_DIR=str(default_target),TMPDIR=str(root))
+    def run(label,exclusive='1',overlap='1',fail='',kill='0',extra=None):
         for p in events.iterdir():p.unlink()
         current=dict(env,GATE_EXCLUSIVE=exclusive,FIXTURE_OVERLAP=overlap,FIXTURE_FAIL=fail,FIXTURE_KILL=kill)
+        if extra: current.update(extra)
         out=subprocess.run(['sh',str(tree/'scripts/gate.sh'),str(tree)],env=current,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=20)
         (logs/f'{label}.log').write_text(out.stdout)
         return out
@@ -146,14 +185,143 @@ echo 'test result: ok. 1 passed'
         check(out.returncode==1 and 'compile-first FAILED' in out.stdout,out.stdout)
         check((events/('check-'+part)).exists(),'selected compiler ran')
         check(not(events/'build').exists(),'compile error stops before test codegen')
-        check(not any((events/(lane+'.start')).exists() for lane in ('rust','launcher','small')),'compile error starts no lane')
+        check(not any((events/(lane+'.start')).exists() for lane in ('rust','launcher','small','brick')),'compile error starts no lane')
     out=run('parallel')
     check(out.returncode==0,out.stdout)
     check((events/'build').exists(),"precompile before lanes")
-    check((events/'timing').exists(),"timing follows complete lanes")
-    check((events/'brick').exists(),"Brick builds only after every lane finishes")
-    check([(events/f'{lane}.start').read_text() for lane in ('rust','launcher','small')]==['0,1,2,3,4,5','6','7'],"lane affinity")
+    check((events/'timing').exists(),"timing follows complete lanes including Brick")
+    check((events/'brick').exists(),"parallel Brick ran")
+    check([(events/f'{lane}.start').read_text() for lane in ('rust','launcher','small','brick')]==['0,1,2,3,4,5','6','7','0,1,2,3,4,5'],"lane affinity including Brick")
+    btarget, bjobs, bthreads = (events/'brick.env').read_text().strip().split('|')
+    check(btarget == str(default_target) + '-brick', f'parallel Brick isolated target: {btarget}')
+    check(int(bjobs) <= 2 and int(bthreads) <= 2, f'parallel Brick bounded concurrency: jobs={bjobs} threads={bthreads}')
     check('GATE: ok' in out.stdout,"parallel success")
+    # Explicit serial Brick fallback keeps default target and runs after lanes finish.
+    out=run('brick-serial',extra={'GATE_BRICK_PARALLEL':'0'})
+    check(out.returncode==0,out.stdout)
+    check((events/'brick').exists(),"serial Brick ran")
+    check((events/'brick.env').read_text().strip().split('|')[0] == str(default_target), "serial Brick uses default target")
+    # Parallel Brick failure must fail the gate and never permit timing.
+    out=run('red-brick',fail='brick-run')
+    check(out.returncode==1 and 'parallel Brick stage FAILED' in out.stdout and 'GATE: ok' not in out.stdout,out.stdout)
+    check(not(events/'timing').exists(),"failed Brick never permits timing")
+    # Nextest run prints the Top 20 slowest tests from junit.xml in descending order.
+    out=run('nextest-slowest',extra={'GATE_RUNNER':'nextest'})
+    check(out.returncode==0,out.stdout)
+    check('gate: slowest 20 nextest tests (of 25, 337.5s sum):' in out.stdout,out.stdout)
+    check(' 1.   25.50s  pocket-ui::slow_suite case_25' in out.stdout,out.stdout)
+    check('20.    6.50s  pocket-ui::slow_suite case_06' in out.stdout,out.stdout)
+    check('case_05' not in out.stdout,"ranks 21..25 excluded from top 20")
+    # Partitioned nextest shards (main1 + main2 + 3-way main3) and fail-closed guards.
+    out=run('shard-main1',exclusive='1',overlap='0',extra={'GATE_FULL':'1','GATE_SHARD':'main1','GATE_RUNNER':'nextest','GATE_BRICK_PARALLEL':'0'})
+    check(out.returncode==0,out.stdout)
+    check('--partition count:1/2' in (events/'nextest.args').read_text(),"main1 passes --partition count:1/2")
+    check('gate: shard main1: the Brick corpus' in out.stdout,out.stdout)
+    check('gate: shard main1; nextest partition count:1/2' in out.stdout,out.stdout)
+    check((events/'timing').exists() and not (events/'brick').exists(),"main1 runs timing and delegates brick")
+    out=run('shard-main2',exclusive='0',overlap='0',extra={'GATE_FULL':'1','GATE_SHARD':'main2','GATE_RUNNER':'nextest','GATE_BRICK_PARALLEL':'0'})
+    check(out.returncode==0,out.stdout)
+    check('--partition count:2/2' in (events/'nextest.args').read_text(),"main2 passes --partition count:2/2")
+    check('gate: tier full; shard main2; nextest partition count:2/2' in out.stdout,out.stdout)
+    check('gate: shard main2; profile gate; nextest partition count:2/2; runner ' in out.stdout,out.stdout)
+    check('GATE: ok (25 passed)' in out.stdout,out.stdout)
+    check(not (events/'check-linux').exists() and not (events/'timing').exists() and not (events/'launcher.start').exists() and not (events/'brick').exists(),
+          "main2 skips compile-first, shells, brick and timing")
+    # 3-way partition main3 with host-budgets.txt respected identically to main1.
+    (tree/'scripts/host-budgets.txt').write_text('test lib slow::budget_one\nsuite nav_explorer\n')
+    out=run('shard-main3',exclusive='0',overlap='0',extra={'GATE_FULL':'1','GATE_SHARD':'main3','GATE_NEXTEST_PART':'3/3','GATE_RUNNER':'nextest','GATE_BRICK_PARALLEL':'0'})
+    check(out.returncode==0,out.stdout)
+    nargs=(events/'nextest.args').read_text()
+    check('--partition count:3/3' in nargs and 'test(=slow::budget_one)' in nargs and '--test nav_explorer' not in nargs and '--test text_size' in nargs,
+          f'main3 applies partition 3/3 and host budgets: {nargs}')
+    (tree/'scripts/host-budgets.txt').unlink()
+    # Partitioned shards must fail closed when runner=cargo, nextest.toml is missing, empty tests run, or args are invalid.
+    for label, extra in [
+        ('part-cargo-main1', {'GATE_FULL':'1','GATE_SHARD':'main1','GATE_RUNNER':'cargo'}),
+        ('part-cargo-main2', {'GATE_FULL':'1','GATE_SHARD':'main2','GATE_RUNNER':'cargo'}),
+        ('part-no-full', {'GATE_SHARD':'main2','GATE_RUNNER':'nextest'}),
+        ('part-zero-idx', {'GATE_FULL':'1','GATE_SHARD':'main1','GATE_NEXTEST_PART':'0/2','GATE_RUNNER':'nextest'}),
+        ('part-oob', {'GATE_FULL':'1','GATE_SHARD':'main2','GATE_NEXTEST_PART':'3/2','GATE_RUNNER':'nextest'}),
+        ('part-one-total', {'GATE_FULL':'1','GATE_SHARD':'main1','GATE_NEXTEST_PART':'1/1','GATE_RUNNER':'nextest'}),
+        ('part-mismatch', {'GATE_FULL':'1','GATE_SHARD':'main1','GATE_NEXTEST_PART':'2/2','GATE_RUNNER':'nextest'}),
+        ('part-on-all', {'GATE_FULL':'1','GATE_SHARD':'all','GATE_NEXTEST_PART':'1/2','GATE_RUNNER':'nextest'}),
+        ('part-on-brick', {'GATE_FULL':'1','GATE_SHARD':'brick','GATE_NEXTEST_PART':'1/2','GATE_RUNNER':'nextest'}),
+        ('part-main3-no-part', {'GATE_FULL':'1','GATE_SHARD':'main3','GATE_RUNNER':'nextest'}),
+    ]:
+        out=run(label,exclusive='0',overlap='0',extra=extra)
+        check(out.returncode==2,f'{label} must exit 2 (got {out.returncode}): {out.stdout}')
+    out=run('part-empty-main2',exclusive='0',overlap='0',extra={'GATE_FULL':'1','GATE_SHARD':'main2','GATE_RUNNER':'nextest','FIXTURE_NEXTEST_EMPTY':'1'})
+    check(out.returncode==1 and 'ran 0 tests' in out.stdout and 'GATE: ok' not in out.stdout,out.stdout)
+    out=run('part-red-main2',exclusive='0',overlap='0',fail='rust',extra={'GATE_FULL':'1','GATE_SHARD':'main2','GATE_RUNNER':'nextest'})
+    check(out.returncode==1 and 'GATE: tests FAILED' in out.stdout and 'GATE: ok' not in out.stdout,out.stdout)
+    (tree/'.config/nextest.toml').unlink()
+    out=run('part-no-toml',exclusive='0',overlap='0',extra={'GATE_FULL':'1','GATE_SHARD':'main2','GATE_RUNNER':'auto'})
+    check(out.returncode==2 and 'requires cargo nextest' in out.stdout,out.stdout)
+    put(tree/'.config/nextest.toml','[profile.default]\ntest-threads = 4\n')
+    # Parallel pre-compile checks: check-leaks.sh overlaps fast checks (i18n-extract.py) and red leak stops before compile.
+    put(tree/'scripts/check-leaks.sh','''#!/bin/sh
+touch "$FIXTURE_EVENTS/leaks.start"
+if [ "${FIXTURE_LEAK_OVERLAP:-0}" = 1 ]; then
+    i=0
+    while [ ! -f "$FIXTURE_EVENTS/i18n.start" ] && [ "$i" -lt 200 ]; do sleep 0.01; i=$((i+1)); done
+    [ -f "$FIXTURE_EVENTS/i18n.start" ] || { echo "leak scan did not overlap fast checks"; exit 1; }
+fi
+[ "${FIXTURE_LEAK_FAIL:-0}" = 0 ] || { echo "FINDING leak test:1"; exit 1; }
+exit 0
+''')
+    put(tree/'scripts/i18n-extract.py','''import os, pathlib, sys, time
+ev = pathlib.Path(os.environ["FIXTURE_EVENTS"])
+(ev / "i18n.start").touch()
+if os.environ.get("FIXTURE_LEAK_OVERLAP") == "1":
+    until = time.monotonic() + 3
+    while not (ev / "leaks.start").exists():
+        if time.monotonic() > until: sys.exit("fast checks did not overlap leak scan")
+        time.sleep(0.01)
+''')
+    out=run('leaks-fast-overlap',exclusive='0',overlap='0',extra={'FIXTURE_LEAK_OVERLAP':'1','GATE_BRICK_PARALLEL':'0'})
+    check(out.returncode==0 and 'gate: leak scan ok' in out.stdout and 'gate: fast checks ok: i18n-extract.py' in out.stdout,out.stdout)
+    out=run('leaks-fail-fast',exclusive='0',overlap='0',extra={'FIXTURE_LEAK_FAIL':'1','GATE_BRICK_PARALLEL':'0'})
+    check(out.returncode==1 and 'GATE: leak scan FAILED' in out.stdout and not (events/'check-linux').exists(),out.stdout)
+    (tree/'scripts/check-leaks.sh').unlink()
+    (tree/'scripts/i18n-extract.py').unlink()
+    # Parallel cheap checks + gate self-tests overlap when GATE_CHEAP_PARALLEL=1, and serial fallback keeps order.
+    put(tree/'scripts/preflight.sh','#!/bin/sh\nexit 0\n')
+    put(tree/'scripts/test-run-tmp.sh','''#!/bin/sh
+touch "$FIXTURE_EVENTS/self.start"
+if [ "${FIXTURE_CHEAP_OVERLAP:-0}" = 1 ]; then
+    i=0
+    while [ ! -f "$FIXTURE_EVENTS/cheap.start" ] && [ "$i" -lt 200 ]; do sleep 0.01; i=$((i+1)); done
+    [ -f "$FIXTURE_EVENTS/cheap.start" ] || { echo "self-test did not overlap cheap checks"; exit 1; }
+fi
+touch "$FIXTURE_EVENTS/self.end"
+[ "${FIXTURE_SELF_FAIL:-0}" = 0 ] || { echo "self-test red"; exit 1; }
+exit 0
+''')
+    orig_cargo=(bins/'cargo').read_text()
+    put(bins/'cargo',orig_cargo.replace(' *" --doc "*)', ''' *" doc_checks:: "*)
+  touch "$FIXTURE_EVENTS/cheap.start"
+  if [ "${FIXTURE_CHEAP_OVERLAP:-0}" = 1 ]; then
+   i=0
+   while [ ! -f "$FIXTURE_EVENTS/self.start" ] && [ "$i" -lt 200 ]; do sleep 0.01; i=$((i+1)); done
+   [ -f "$FIXTURE_EVENTS/self.start" ] || { echo "cheap checks did not overlap self-tests"; exit 1; }
+  fi
+  [ "${FIXTURE_CHEAP_FAIL:-0}" = 0 ] || exit 1
+  echo 'test result: ok. 1 passed'; exit 0 ;;
+ *" document_check:: "*|*" manual:: "*|*" i18n:: "*) echo 'test result: ok. 1 passed'; exit 0 ;;
+ *" --doc "*)'''))
+    (tree/'.gate-changed').write_text('scripts/run-tmp.sh\n')
+    out=run('cheap-self-overlap',exclusive='0',overlap='0',extra={'GATE_CHEAP_PARALLEL':'1','FIXTURE_CHEAP_OVERLAP':'1','GATE_BRICK_PARALLEL':'0'})
+    check(out.returncode==0 and 'gate: cheap checks ok' in out.stdout and (events/'self.end').exists(),out.stdout)
+    out=run('cheap-self-red',exclusive='0',overlap='0',extra={'GATE_CHEAP_PARALLEL':'1','FIXTURE_SELF_FAIL':'1','GATE_BRICK_PARALLEL':'0'})
+    check(out.returncode==1 and 'run-folder script tests FAILED' in out.stdout and not (events/'rust.start').exists(),out.stdout)
+    out=run('cheap-red',exclusive='0',overlap='0',extra={'GATE_CHEAP_PARALLEL':'1','FIXTURE_CHEAP_FAIL':'1','GATE_BRICK_PARALLEL':'0'})
+    check(out.returncode==1 and 'GATE: cheap checks FAILED' in out.stdout and not (events/'rust.start').exists(),out.stdout)
+    out=run('cheap-serial',exclusive='0',overlap='0',extra={'GATE_CHEAP_PARALLEL':'0','GATE_BRICK_PARALLEL':'0'})
+    check(out.returncode==0 and (events/'self.end').exists(),out.stdout)
+    put(bins/'cargo',orig_cargo)
+    (tree/'scripts/preflight.sh').unlink()
+    (tree/'scripts/test-run-tmp.sh').unlink()
+    (tree/'.gate-changed').write_text('src/player.rs\n')
     out=run('shared','0','0')
     check(out.returncode==0 and not(events/'build').exists(),out.stdout)
     check(all((events/f'{lane}.start').read_text()=='all' for lane in ('rust','launcher','small')),"serial fallback affinity")
@@ -187,10 +355,10 @@ echo 'test result: ok. 1 passed'
                 try: text=(events/f'{lane}.pid').read_text().strip()
                 except FileNotFoundError: return None
                 return int(text) if text.isdigit() else None
-            while not all(pid_of(lane) for lane in ('rust','launcher','small')):
+            while not all(pid_of(lane) for lane in ('rust','launcher','small','brick')):
                 if time.monotonic()>until:raise AssertionError('abort fixture never started every lane')
                 time.sleep(.005)
-            pids=[pid_of(lane) for lane in ('rust','launcher','small')]
+            pids=[pid_of(lane) for lane in ('rust','launcher','small','brick')]
             os.killpg(process.pid,signal.SIGTERM)
             check(process.wait(timeout=5)!=0,'group abort cannot pass')
             def active():

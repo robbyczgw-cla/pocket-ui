@@ -153,6 +153,10 @@ enum Mode {
 pub(crate) struct Polled {
     /// Goes up with every look; 0: nothing looked at yet (rows show a neutral "…", never a read on the UI thread).
     pub seq: u64,
+    /// Monotonic generation bumped by every player brightness step so a stale background poll never overwrites it.
+    pub brightness_gen: u64,
+    /// Monotonic generation bumped by every player volume step so a stale background poll never overwrites it.
+    pub volume_gen: u64,
     /// The backlight in percent (`Hw::brightness`), read with the rest.
     pub brightness: Option<u8>,
     /// `Hw::ram_booted` and `Hw::boot_menu_supported` (/proc/cmdline, sysfs): read once, by the first look.
@@ -723,13 +727,20 @@ impl Sys {
         // until a fresh level is in (`take_polled`), so a second press never steps from the old one.
         let known = if self.brightness_stale { None } else { self.brightness_now(now) };
         let Some(v) = known else {
+            let my_gen = {
+                let mut p = self.polled.lock().unwrap();
+                p.brightness_gen += 1;
+                p.brightness_gen
+            };
             let (hw, polled) = (self.hw.clone(), self.polled.clone());
             self.spawn("brightness-unknown", move || {
                 let next = step(hw.brightness().unwrap_or(50));
                 hw.set_brightness(next);
                 let mut p = polled.lock().unwrap();
-                p.brightness = Some(next);
-                p.seq += 1;
+                if p.brightness_gen == my_gen {
+                    p.brightness = Some(next);
+                    p.seq += 1;
+                }
             });
             return None;
         };
@@ -738,7 +749,11 @@ impl Sys {
         self.levels.brightness = Some((next, now));
         // The level stays known after this press's 1.5 s (as the volume's read-back): the next press steps from here.
         self.view.brightness = Some(next);
-        self.polled.lock().unwrap().brightness = Some(next);
+        {
+            let mut p = self.polled.lock().unwrap();
+            p.brightness = Some(next);
+            p.brightness_gen += 1;
+        }
         Some(next)
     }
 
@@ -825,37 +840,49 @@ impl Sys {
         let fine = crate::device::current().fine_volume_steps();
         let step = move |v: u8| crate::system_ctl::volume_step(v, dir, fine).min(cap);
         let (hw, polled) = (self.hw.clone(), self.polled.clone());
+        let bump_volume_gen = |polled: &Mutex<Polled>| -> u64 {
+            let mut p = polled.lock().unwrap();
+            p.volume_gen += 1;
+            p.volume_gen
+        };
         #[cfg(feature = "brick")]
         if self.brick_slider {
             // Slider moves happen outside this process, even with the shelf hidden. Read its live state
             // on the controls worker; cached view.muted alone can stay stale indefinitely between keys.
+            let my_gen = bump_volume_gen(&polled);
             self.spawn("volume", move || {
                 if hw.muted() != Some(true) { hw.set_volume(step(hw.volume().unwrap_or(50))); }
                 // Read back after the helper's slider/key lock, so a racing mute never invents a hidden level.
                 let (volume, muted) = (hw.volume(), hw.muted());
                 let mut p = polled.lock().unwrap();
-                p.volume = volume;
-                p.muted = muted;
-                p.seq += 1;
+                if p.volume_gen == my_gen {
+                    p.volume = volume;
+                    p.muted = muted;
+                    p.seq += 1;
+                }
             });
             return None;
         }
         // Kids Mode has no quick settings keeping `view` fresh: the worker reads it, unless a step has just set it.
         let known = if self.kids_rocknix_keys.is_some() { self.levels.volume.filter(|(_, at)| now < *at + Duration::from_millis(1500)).map(|(v, _)| v) } else { self.volume_now(now) };
         let Some(v) = known else {
+            let my_gen = bump_volume_gen(&polled);
             self.spawn("volume", move || {
                 let next = step(hw.volume().unwrap_or(50));
                 hw.set_volume(next);
                 // Where it really went (Android has steps of its own), as after a known step below.
                 let after = hw.volume().or(Some(next));
                 let mut p = polled.lock().unwrap();
-                p.volume = after;
-                p.seq += 1;
+                if p.volume_gen == my_gen {
+                    p.volume = after;
+                    p.seq += 1;
+                }
             });
             return None;
         };
         let next = step(v);
         self.levels.volume = Some((next, now));
+        let my_gen = bump_volume_gen(&polled);
         self.spawn("volume", move || {
             hw.set_volume(next);
             // Where the volume now stands, read back: the next press steps from there once this one's 1.5 s are over. The
@@ -863,8 +890,10 @@ impl Sys {
             // a moment later stepped from that old level again: Vol+ did nothing, Vol- went two of Android's steps (26.11.).
             let after = hw.volume().or(Some(next));
             let mut p = polled.lock().unwrap();
-            p.volume = after;
-            p.seq += 1;
+            if p.volume_gen == my_gen {
+                p.volume = after;
+                p.seq += 1;
+            }
         });
         Some(next)
     }
@@ -1049,13 +1078,20 @@ impl Sys {
         }
         if dir > 0 && was > 0 {
             let (hw, polled) = (self.hw.clone(), self.polled.clone());
+            let my_gen = {
+                let mut p = polled.lock().unwrap();
+                p.brightness_gen += 1;
+                p.brightness_gen
+            };
             self.spawn("brightness-floor", move || {
                 // ROCKNIX acts on the same key press; its write lands first.
                 std::thread::sleep(Duration::from_millis(150));
                 hw.set_brightness(MIN_BRIGHTNESS);
                 let mut p = polled.lock().unwrap();
-                p.brightness = Some(MIN_BRIGHTNESS);
-                p.seq += 1;
+                if p.brightness_gen == my_gen {
+                    p.brightness = Some(MIN_BRIGHTNESS);
+                    p.seq += 1;
+                }
             });
             self.levels.brightness = Some((MIN_BRIGHTNESS, now));
             self.persist_at = Some(now + PERSIST_AFTER);
@@ -1072,22 +1108,28 @@ impl Sys {
             What::Brightness => {
                 let hw = self.hw.clone();
                 let polled = self.polled.clone();
+                let b_gen = polled.lock().unwrap().brightness_gen;
                 self.spawn("poll-bright", move || {
                     let v = hw.brightness();
                     let mut p = polled.lock().unwrap();
-                    p.brightness = v;
-                    p.seq += 1;
+                    if p.brightness_gen == b_gen {
+                        p.brightness = v;
+                        p.seq += 1;
+                    }
                 });
             }
             What::Volume => {
                 let hw = self.hw.clone();
                 let polled = self.polled.clone();
+                let v_gen = polled.lock().unwrap().volume_gen;
                 self.spawn("poll-vol", move || {
                     let (v, muted) = (hw.volume(), hw.muted());
                     let mut p = polled.lock().unwrap();
-                    p.volume = v;
-                    p.muted = muted;
-                    p.seq += 1;
+                    if p.volume_gen == v_gen {
+                        p.volume = v;
+                        p.muted = muted;
+                        p.seq += 1;
+                    }
                 });
             }
             What::Warmth => {}
@@ -1138,7 +1180,8 @@ impl Sys {
         }
         if !self.is_open() {
             // HOME followed by another button is a combo (Vol, or an emulator shortcut), not a tap.
-            self.home_tap = if button == Button::Mode { true } else { false };
+            // A shelf quick-settings tap can only begin on the shelf with no game running.
+            self.home_tap = button == Button::Mode && ctx.shelf && ctx.game == Game::None;
             return Out::default();
         }
         self.press(button, ctx, now);
@@ -1796,6 +1839,10 @@ fn apply_net(net: &NetState, polled: &Mutex<Polled>) {
 /// network time, the time zone and its offset when `time` (the time page is open). The battery is the status corner's
 /// (its pill at the top right), not read here.
 fn poll_all(hw: &dyn crate::system_ctl::Hw, net: &Arc<NetState>, polled: &Mutex<Polled>, time: bool) {
+    let (b_gen, v_gen) = {
+        let p = polled.lock().unwrap();
+        (p.brightness_gen, p.volume_gen)
+    };
     let (brightness, volume, muted, bluetooth) = (hw.brightness(), hw.volume(), hw.muted(), hw.bluetooth());
     // The radio is the shared picture's: looked at there (a look that a switch or connect overtook is dropped).
     net.poll();
@@ -1816,9 +1863,13 @@ fn poll_all(hw: &dyn crate::system_ctl::Hw, net: &Arc<NetState>, polled: &Mutex<
     let mut p = polled.lock().unwrap();
     p.ram_booted = ram_booted;
     p.boot_menu = boot_menu;
-    p.brightness = brightness;
-    p.volume = volume;
-    p.muted = muted;
+    if p.brightness_gen == b_gen {
+        p.brightness = brightness;
+    }
+    if p.volume_gen == v_gen {
+        p.volume = volume;
+        p.muted = muted;
+    }
     p.sound = Some(sound);
     copy_net(&mut p, &net.snapshot());
     p.bluetooth = bluetooth;
@@ -1985,7 +2036,9 @@ impl Sys {
     pub fn volume_changed_elsewhere(&mut self) {
         self.levels.volume = None;
         self.view.volume = None;
-        self.polled.lock().unwrap().volume = None;
+        let mut p = self.polled.lock().unwrap();
+        p.volume = None;
+        p.volume_gen += 1;
     }
 
     /// Android: a game from this view moved the brightness (START or HOME + Vol in the player, which hands its level back):
@@ -1993,6 +2046,7 @@ impl Sys {
     pub fn brightness_changed_elsewhere(&mut self) {
         self.levels.brightness = None;
         self.brightness_stale = true;
+        self.polled.lock().unwrap().brightness_gen += 1;
     }
 
     /// Settings shows the Brightness or Volume row: one background look at the levels when the last is older than the
@@ -2953,6 +3007,89 @@ mod tests {
             now,
         );
         assert!(!s.is_open());
+    }
+
+    #[test]
+    fn home_held_across_game_exit_never_opens_quick_settings() {
+        let (mut s, _) = sys();
+        let now = Instant::now();
+        for start in [
+            Ctx { shelf: false, game: Game::PocketCore },
+            Ctx { shelf: false, game: Game::Other },
+            Ctx { shelf: false, game: Game::None },
+        ] {
+            key(&mut s, Button::Mode, true, &start, now);
+            let out = key(&mut s, Button::Mode, false, &SHELF, now + Duration::from_millis(50));
+            assert!(!out.consumed && !s.is_open(), "HOME held from {start:?} must not open quick settings on release");
+        }
+    }
+
+    #[test]
+    fn stale_poll_never_overwrites_a_newer_brightness_or_volume_step() {
+        use std::sync::{Arc, Barrier};
+        struct BarrierHw {
+            inner: Arc<MockHw>,
+            read_done: Arc<Barrier>,
+            resume_commit: Arc<Barrier>,
+        }
+        impl crate::system_ctl::Hw for BarrierHw {
+            fn brightness(&self) -> Option<u8> { self.inner.brightness() }
+            fn set_brightness(&self, pct: u8) { self.inner.set_brightness(pct) }
+            fn persist_brightness(&self, pct: u8) { self.inner.persist_brightness(pct) }
+            fn volume(&self) -> Option<u8> { self.inner.volume() }
+            fn set_volume(&self, pct: u8) { self.inner.set_volume(pct) }
+            fn muted(&self) -> Option<bool> { self.inner.muted() }
+            fn sound(&self) -> Option<Sound> {
+                // `poll_all` calls `sound()` after reading brightness/volume and before locking `polled`.
+                self.read_done.wait();
+                self.resume_commit.wait();
+                self.inner.sound()
+            }
+            fn wifi(&self) -> Option<bool> { self.inner.wifi() }
+            fn set_wifi(&self, on: bool) -> Result<(), String> { self.inner.set_wifi(on) }
+            fn bluetooth(&self) -> Option<bool> { self.inner.bluetooth() }
+            fn set_bluetooth(&self, on: bool) { self.inner.set_bluetooth(on) }
+            fn battery(&self) -> Option<crate::system_ctl::Battery> { self.inner.battery() }
+            fn timezone(&self) -> Option<String> { self.inner.timezone() }
+            fn set_timezone(&self, z: &str) -> Result<(), String> { self.inner.set_timezone(z) }
+            fn zones(&self) -> Vec<String> { self.inner.zones() }
+            fn zone_offset(&self, z: &str, at: i64) -> Option<i32> { self.inner.zone_offset(z, at) }
+            fn ntp(&self) -> NtpState { self.inner.ntp() }
+            fn sync_time(&self) { self.inner.sync_time() }
+            fn set_clock(&self, epoch: i64) -> Result<ClockSet, String> { self.inner.set_clock(epoch) }
+            fn ram_booted(&self) -> bool { self.inner.ram_booted() }
+            fn boot_menu_supported(&self) -> bool { self.inner.boot_menu_supported() }
+            fn power(&self, action: crate::system_ctl::PowerAction) -> Result<(), String> { self.inner.power(action) }
+        }
+        let (mut s, hw) = sys();
+        let now = Instant::now();
+        let initial_b = hw.brightness().unwrap();
+        let initial_v = hw.volume().unwrap();
+        let read_done = Arc::new(Barrier::new(2));
+        let resume_commit = Arc::new(Barrier::new(2));
+        let bhw = Arc::new(BarrierHw {
+            inner: hw.clone(),
+            read_done: read_done.clone(),
+            resume_commit: resume_commit.clone(),
+        });
+        let net = s.net.clone();
+        let polled = s.polled.clone();
+        let t = std::thread::spawn(move || poll_all(&*bhw, &net, &polled, false));
+        // Wait until `poll_all` has captured the old brightness and volume values.
+        read_done.wait();
+        // Player steps brightness and volume while `poll_all` is still in flight.
+        s.step_level(Row::Brightness, 1, Game::None, now);
+        s.step_level(Row::Volume, 1, Game::None, now);
+        let want_b = hw.brightness().unwrap();
+        let want_v = hw.volume().unwrap();
+        assert_ne!(want_b, initial_b);
+        assert_ne!(want_v, initial_v);
+        // Let the stale `poll_all` finish and apply its snapshot via `tick` after the 1.5s optimistic window expires.
+        resume_commit.wait();
+        t.join().unwrap();
+        s.tick(&SHELF, now + Duration::from_secs(3));
+        assert_eq!(s.brightness_now(now + Duration::from_secs(3)), Some(want_b), "stale poll must not clobber brightness");
+        assert_eq!(s.volume_now(now + Duration::from_secs(3)), Some(want_v), "stale poll must not clobber volume");
     }
 
     #[test]

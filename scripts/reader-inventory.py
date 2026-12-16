@@ -119,6 +119,7 @@ UNIT_COVERAGE = {
     'android_handheld/files.rs': [('src/android_handheld/files.rs','file_source_rule_handheld_activity_files'),('src/android_handheld/files.rs','file_source_rule_handheld_return_picture')],
     'android/player/src/play_cards.rs': [('src/android_player_tests.rs', 'file_source_rule_player_preferences_and_buttons')],
     'android/player/src/picture.rs': [('src/android_resolution_tests.rs', 'file_source_rule_android_core_options_migration')],
+    'android_psp_memstick.rs': [('src/android_psp_memstick.rs', 'file_source_rule_psp_memstick_manifest_and_files')],
     'n64_header.rs': [('src/n64_header.rs', 'file_source_rule_n64_header_and_cache')],
     'dpad_stick_rocknix.rs': [('src/dpad_stick_rocknix.rs', 'file_source_rule_standalone_dpad_settings')],
     # A GitHub symlink's text in the cover download (`covers::symlink_in`): missing/empty/cut/flipped/encoding/too big.

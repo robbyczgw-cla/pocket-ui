@@ -105,12 +105,26 @@ impl Axis {
     }
 }
 
+/// Hardware identity and raw evdev details carried on `PadEvent::Raw` so diagnostic logging
+/// (`Test buttons`) can report the exact VID:PID, version, evdev code and capability index
+/// without cluttering the short on-screen label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawKey {
+    pub bus: u16,
+    pub vendor: u16,
+    pub product: u16,
+    pub version: u16,
+    pub code: u16,
+    pub index: Option<usize>,
+    pub value: i32,
+}
+
 #[derive(Clone, Debug)]
 pub enum PadEvent {
     Button { source: usize, button: Button, pressed: bool },
     Axis { source: usize, axis: Axis, value: f32 },
     /// A key or axis we do not map yet, shown raw in the log.
-    Raw { source: usize, text: String },
+    Raw { source: usize, text: String, key: Option<RawKey> },
     /// `supervise` opened a device: which controller it belongs to. Comes before any other event of `source`.
     Connected { source: usize, controller: Controller },
     /// The device of `source` is gone; the releases of what it held came just before.
@@ -425,7 +439,7 @@ impl PadState {
         self.events += 1;
         let line = match &ev {
             PadEvent::Button { source, button, pressed } => Some(format!("{} {}  src {}", button.label(), if *pressed { "down" } else { "up" }, source)),
-            PadEvent::Raw { source, text } => Some(format!("{}  src {}", text, source)),
+            PadEvent::Raw { source, text, .. } => Some(format!("{}  src {}", text, source)),
             PadEvent::Connected { source, controller } => Some(format!("{} connected  src {}", controller.name, source)),
             PadEvent::Disconnected { source } => Some(format!("disconnected  src {}", source)),
             PadEvent::Lid { source, closed } => Some(format!("lid {}  src {}", if *closed { "closed" } else { "open" }, source)),

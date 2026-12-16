@@ -91,6 +91,20 @@ pub fn needs_jitter_reserve(system: &str) -> bool {
 }
 
 const MAX_SKEW: f64 = 0.005;
+/// Maximum slow steady-state drift trim on top of proportional rate control (±2.0 %).
+/// Absorbs panels whose real swap interval differs from their reported refresh rate (for example
+/// 59.52 Hz reported as 60.00 Hz) or DAC clock offsets without widening the proportional ceiling.
+const MAX_DRIFT: f64 = 0.02;
+/// Normalized fill-error deadband outside which the slow drift trim adapts (30 % of target).
+/// Exact clocks and small skews stay inside this band so drift stays zero.
+const DRIFT_DEADBAND: f64 = 0.30;
+/// Maximum drift-trim slew per second at full error (0.15 %/s).
+const DRIFT_SLEW_PER_SEC: f64 = 0.0015;
+/// Minimum holdoff after a non-steady frame drop or pause before slow drift trim may resume adapting.
+const DRIFT_HOLDOFF_S: f64 = 2.0;
+/// Share of full proportional refill speed (`MAX_SKEW * out_rate`) that still counts as active queue
+/// recovery after a drop, keeping drift integration locked while proportional skew refills the buffer.
+const RECOVERY_MIN_SHARE: f64 = 0.20;
 /// One step of [`Audio::grow_after_underruns`]: above the reserve the queue ran dry with, in ms.
 const GROW_STEP_MS: usize = 16;
 /// The grown reserve in frames, for the rest of the process: Android's player opens a new `Audio` after a suspend (another
@@ -118,17 +132,127 @@ const REOPEN_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 const REOPEN_FOR: std::time::Duration = std::time::Duration::from_secs(12);
 const REOPEN_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// Hard total time budget for synchronous PipeWire recovery + socket-bind retries on stream open
+/// so game launch (`Audio::open` / `resumed()`) and UI mixer open never stall on a wedged systemd.
+#[cfg(target_os = "linux")]
+const OPEN_RECOVERY_BUDGET: std::time::Duration = std::time::Duration::from_millis(2000);
+/// Portion of `OPEN_RECOVERY_BUDGET` allowed for `systemctl` probes and restarts, leaving room for retries.
+#[cfg(target_os = "linux")]
+const OPEN_RECOVERY_SYSTEMD_BUDGET: std::time::Duration = std::time::Duration::from_millis(1400);
+/// How long to wait between retry attempts after PipeWire recovery restarted a dead service.
+#[cfg(target_os = "linux")]
+const RECOVERY_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+/// Maximum retries after a PipeWire service restart while its sockets finish binding.
+#[cfg(target_os = "linux")]
+const RECOVERY_RETRY_ATTEMPTS: usize = 4;
+
+#[cfg(target_os = "linux")]
+fn sleep_until(wait: std::time::Duration, stop: Option<&std::sync::atomic::AtomicBool>) {
+    let deadline = std::time::Instant::now() + wait;
+    while std::time::Instant::now() < deadline {
+        if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+            return;
+        }
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        std::thread::sleep(rem.min(std::time::Duration::from_millis(20)));
+    }
+}
+
+/// Opens an audio sink; on first failure, invokes throttled `recover` under a strict total `budget`
+/// and optional `stop` flag, then retries up to `RECOVERY_RETRY_ATTEMPTS` times within the remaining
+/// budget if recovery actually restarted a dead audio service. Calls `on_healthy` with the opened sink
+/// whenever an open succeeds.
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+fn open_with_recovery<O>(
+    ring: Ring,
+    mut try_open: impl FnMut(Ring) -> Option<O>,
+    mut recover: impl FnMut(std::time::Duration, Option<&std::sync::atomic::AtomicBool>) -> bool,
+    mut on_healthy: impl FnMut(&O),
+    budget: std::time::Duration,
+    systemd_budget: std::time::Duration,
+    settle: std::time::Duration,
+    stop: Option<&std::sync::atomic::AtomicBool>,
+) -> Option<O> {
+    if let Some(sink) = try_open(ring) {
+        on_healthy(&sink);
+        return Some(sink);
+    }
+    if budget.is_zero() || stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+        return None;
+    }
+    let total = crate::proc::Budget::new(budget);
+    let recover_cap = total.cap(systemd_budget);
+    if recover_cap.is_zero() || !recover(recover_cap, stop) {
+        return None;
+    }
+    for attempt in 0..RECOVERY_RETRY_ATTEMPTS {
+        if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+            return None;
+        }
+        if attempt > 0 && !settle.is_zero() {
+            let wait = total.cap(settle);
+            if wait.is_zero() {
+                break;
+            }
+            sleep_until(wait, stop);
+            if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+                return None;
+            }
+        }
+        if let Some(sink) = try_open(ring) {
+            on_healthy(&sink);
+            return Some(sink);
+        }
+        if total.left().is_zero() {
+            break;
+        }
+    }
+    None
+}
+
+/// Opens a playback sink (shared by game audio and the shelf UI mixer), attempting bounded PipeWire
+/// service recovery once if the initial open fails on Linux.
+pub(crate) fn open_sink(ring: Ring) -> Option<Sink> {
+    open_sink_until(ring, None)
+}
+
+fn open_sink_until(ring: Ring, stop: Option<&std::sync::atomic::AtomicBool>) -> Option<Sink> {
+    #[cfg(target_os = "linux")]
+    {
+        open_with_recovery(
+            ring,
+            Sink::open,
+            |budget, flag| crate::audio_route::recover_pipewire_if_dead_within("audio-sink-open", budget, flag),
+            |sink| {
+                if let Some(scope) = sink.pipewire_health() {
+                    crate::audio_route::note_pipewire_healthy_for(scope);
+                }
+            },
+            OPEN_RECOVERY_BUDGET,
+            OPEN_RECOVERY_SYSTEMD_BUDGET,
+            RECOVERY_RETRY_WAIT,
+            stop,
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = stop;
+        Sink::open(ring)
+    }
+}
+
 /// The game's own stream, at its start and when it is opened again. On Android it also keeps its numbers for the
-/// player's log line (`platform::android::audio_line`); everywhere else this is `Sink::open`.
-fn open_game(ring: Ring) -> Option<Sink> {
+/// player's log line (`platform::android::audio_line`); on Linux it also attempts bounded PipeWire recovery.
+fn open_game_until(ring: Ring, stop: Option<&std::sync::atomic::AtomicBool>) -> Option<Sink> {
     #[allow(unused_mut)]
-    let mut sink = Sink::open(ring)?;
+    let mut sink = open_sink_until(ring, stop)?;
     #[cfg(target_os = "android")]
     sink.report_as_game();
     Some(sink)
 }
 /// A new stream after the old one failed, tried for `REOPEN_FOR`; None when none comes or the audio is being closed.
-fn reopen_stream(reopen: fn(Ring) -> Option<Sink>, ring: Ring, stopped: &impl Fn() -> bool) -> Option<Sink> {
+fn reopen_stream(reopen: &impl Fn(Ring) -> Option<Sink>, ring: Ring, stopped: &impl Fn() -> bool) -> Option<Sink> {
     let t0 = std::time::Instant::now();
     eprintln!("audio: the stream failed; opening a new one");
     while !stopped() && t0.elapsed() < REOPEN_FOR {
@@ -191,6 +315,8 @@ const WARM_S: f64 = 1.0;
 struct RateControl {
     /// The fill averaged over about a second (`FILL_SMOOTH`); None before the first push.
     fill: Option<f64>,
+    /// Second-stage smoothed fill for estimating recovery velocity without cycle sawtooth.
+    fill_slow: Option<f64>,
     /// The fill the control holds: the average once the first `WARM_S` have played, moving to the target by
     /// `REFERENCE_SLEW`; None until then.
     reference: Option<f64>,
@@ -198,23 +324,80 @@ struct RateControl {
     warm: f64,
     /// The target last seen: a new one (the output moved to or from Bluetooth) is taken at once.
     target: usize,
+    /// Slow steady-state clock-drift trim (clamped to ±`MAX_DRIFT`), preserved across pauses because
+    /// the physical display and DAC clocks do not change across a menu pause.
+    drift: f64,
+    /// Active post-drop or post-pause recovery phase during which slow drift adaptation stays locked.
+    recovering: bool,
+    /// Remaining minimum holdoff time (seconds) before `recovering` may clear on stalled fill.
+    drift_holdoff: f64,
+    /// Re-anchor smoothed fills on the first steady frame after a non-steady drop so `fill_slow`
+    /// starts from the post-drop level instead of lagging downward with a false negative velocity.
+    reanchor_on_steady: bool,
 }
 
 impl RateControl {
+    fn reset_drift(&mut self) {
+        self.drift = 0.0;
+    }
+
     /// `ratio` is the core's rate over the output's; `fill`, `target` and `pushed` (this push's output) in frames.
     /// `playing`: the writer has started; before that the queue only fills, and steering on it (towards more samples, a
     /// lower pitch) overfilled it and took seconds at full skew to drain: -8 then +9 cents after every start. For
-    /// `WARM_S` after that the pitch stays the core's while the average settles.
+    /// `WARM_S` after that the pitch stays at the learned drift baseline while the average settles.
+    #[cfg(test)]
     fn step(&mut self, ratio: f64, fill: usize, target: usize, pushed: f64, playing: bool) -> f64 {
+        self.step_with(ratio, fill, target, pushed, playing, true)
+    }
+
+    /// [`Self::step`] with `steady` indicating plain, un-stalled playback (false during CPU drops,
+    /// catch-up bursts, fast-forward, rewind, or output stalls so transient starvation never winds up `drift`).
+    fn step_with(&mut self, ratio: f64, fill: usize, target: usize, pushed: f64, playing: bool, steady: bool) -> f64 {
         if !playing {
-            *self = RateControl::default();
-            return ratio;
+            let had_played = self.reference.is_some() || self.warm > 0.0;
+            self.fill = None;
+            self.fill_slow = None;
+            self.reference = None;
+            self.warm = 0.0;
+            self.target = 0;
+            self.reanchor_on_steady = false;
+            if had_played {
+                self.recovering = true;
+                self.drift_holdoff = DRIFT_HOLDOFF_S;
+            }
+            return ratio * (1.0 - self.drift);
         }
-        let avg = match self.fill {
-            Some(f) => f + (fill as f64 - f) * FILL_SMOOTH,
-            None => fill as f64,
+        let target_f = (target as f64).max(1.0);
+        if !steady {
+            // Freeze smoothed fill and drift trim across drops, bursts, stalls, fast-forward, or rewind,
+            // and arm a recovery holdoff so refilling an emptied buffer cannot wind up a false drift trim.
+            self.recovering = true;
+            self.drift_holdoff = DRIFT_HOLDOFF_S;
+            self.reanchor_on_steady = true;
+            let clamped = match (self.reference, self.fill) {
+                (Some(r), Some(avg)) => ((r - avg) / target_f).clamp(-1.0, 1.0),
+                _ => 0.0,
+            };
+            let skew = (MAX_SKEW * clamped + self.drift).clamp(-(MAX_SKEW + MAX_DRIFT), MAX_SKEW + MAX_DRIFT);
+            return ratio * (1.0 - skew);
+        }
+        let reanchored = std::mem::take(&mut self.reanchor_on_steady);
+        let avg = if reanchored {
+            fill as f64
+        } else {
+            match self.fill {
+                Some(f) => f + (fill as f64 - f) * FILL_SMOOTH,
+                None => fill as f64,
+            }
+        };
+        let prev_slow = if reanchored { Some(avg) } else { self.fill_slow };
+        let slow = match prev_slow {
+            Some(s) if !reanchored => s + (avg - s) * FILL_SMOOTH,
+            _ => avg,
         };
         self.fill = Some(avg);
+        self.fill_slow = Some(slow);
+        let target_changed = self.reference.is_some() && target != self.target;
         let reference = match self.reference {
             Some(_) if target != self.target => target as f64,
             Some(r) => r + (target as f64 - r).clamp(-pushed * REFERENCE_SLEW, pushed * REFERENCE_SLEW),
@@ -222,16 +405,47 @@ impl RateControl {
                 self.warm += pushed;
                 if self.warm < out_rate() as f64 * WARM_S {
                     self.target = target;
-                    return ratio;
+                    return ratio * (1.0 - self.drift);
                 }
                 avg
             }
         };
         self.reference = Some(reference);
         self.target = target;
-        let error = (reference - avg) / target as f64;
-        // Running low → produce slightly more output per input sample, and the other way round.
-        ratio * (1.0 - MAX_SKEW * error.clamp(-1.0, 1.0))
+        let error = (reference - avg) / target_f;
+        let clamped = error.clamp(-1.0, 1.0);
+        if pushed > 0.0 && pushed <= target_f * 2.0 {
+            let dt = pushed / out_rate() as f64;
+            let v_max = MAX_SKEW * out_rate() as f64;
+            let vel = prev_slow.map_or(0.0, |p| (slow - p) / dt);
+            if self.recovering {
+                self.drift_holdoff = (self.drift_holdoff - dt).max(0.0);
+                if clamped.abs() <= DRIFT_DEADBAND {
+                    self.recovering = false;
+                } else if self.drift_holdoff <= 0.0 {
+                    let recovery_vel = if clamped > 0.0 { vel } else { -vel };
+                    if recovery_vel < RECOVERY_MIN_SHARE * v_max {
+                        self.recovering = false;
+                    }
+                }
+            }
+            if !self.recovering && !target_changed && clamped.abs() > DRIFT_DEADBAND {
+                // Scale velocity damping against proportional refill speed (`MAX_SKEW * out_rate`) so
+                // damping stays consistent across 20 ms, 48 ms, and larger queue targets.
+                let vel_share = vel / v_max;
+                let excess = if clamped > 0.0 {
+                    let eff = clamped - vel_share.max(0.0);
+                    (eff - DRIFT_DEADBAND).max(0.0) / (1.0 - DRIFT_DEADBAND)
+                } else {
+                    let eff = clamped - vel_share.min(0.0);
+                    (eff + DRIFT_DEADBAND).min(0.0) / (1.0 - DRIFT_DEADBAND)
+                };
+                self.drift = (self.drift + DRIFT_SLEW_PER_SEC * excess * dt).clamp(-MAX_DRIFT, MAX_DRIFT);
+            }
+        }
+        // Running low -> produce slightly more output per input sample, and the other way round.
+        let skew = (MAX_SKEW * clamped + self.drift).clamp(-(MAX_SKEW + MAX_DRIFT), MAX_SKEW + MAX_DRIFT);
+        ratio * (1.0 - skew)
     }
 }
 
@@ -278,6 +492,8 @@ pub struct Audio {
     startup_return_frame: u64,
     delivery: Arc<AtomicUsize>,
     rate: RateControl,
+    /// Whether the current frame is steady plain play (false on CPU drops, catch-up bursts, fast-forward or rewind).
+    steady_pacing: bool,
     /// The writer plays (`RateControl::step`): false before it starts and during a pause.
     playing: Arc<std::sync::atomic::AtomicBool>,
     flags: Option<Route>,
@@ -528,6 +744,16 @@ impl Audio {
     /// Opens a 48 kHz stereo stream; None when no audio server is available. `heavy` (3D cores) gets
     /// the longer queue, `HEAVY_TARGET_MS`.
     pub fn open(in_rate: f64, heavy: bool) -> Option<Audio> {
+        Self::open_with_stop(in_rate, heavy, None)
+    }
+
+    /// Like [`Audio::open`], aborting any synchronous PipeWire recovery immediately if `stop` is raised
+    /// (for example on SIGTERM during game startup).
+    pub fn open_until(in_rate: f64, heavy: bool, stop: &'static std::sync::atomic::AtomicBool) -> Option<Audio> {
+        Self::open_with_stop(in_rate, heavy, Some(stop))
+    }
+
+    fn open_with_stop(in_rate: f64, heavy: bool, stop: Option<&'static std::sync::atomic::AtomicBool>) -> Option<Audio> {
         // Fit a known large cycle at the first open. Opening a 10 ms ring under a configured 512/1024
         // quantum and then replacing it could xrun during startup, before a single core sample played.
         // Android keeps its own low-latency stream policy.
@@ -536,12 +762,16 @@ impl Audio {
         let ring = if !crate::audio_route::short_quantum(Some(configured)) { Ring::Cycle } else { Ring::Short };
         #[cfg(not(target_os = "linux"))]
         let ring = Ring::Short;
-        let sink = open_game(ring)?;
+        let sink = open_game_until(ring, stop)?;
         // The pulse path can't go below 1024 per client anyway; only the native stream gains. The quantum is set on
         // the keeper's thread (it may ask PipeWire for the default sink first), not here: this only starts it.
         let frames = if sink.uses_graph() { configured } else { 0 };
         let route = Some(crate::audio_route::Keeper::spawn(frames));
-        let mut audio = Audio::start(sink, in_rate, heavy, route, open_game);
+        #[cfg(not(feature = "brick"))]
+        let flags = route.as_ref().map(|k| Route { small: k.small_flag(), decided: k.decided_flag() });
+        #[cfg(feature = "brick")]
+        let flags = route.as_ref().map(|k| Route { small: k.small_flag(), decided: k.decided_flag(), bluetooth: k.bluetooth_flag() });
+        let mut audio = Audio::start_inner(sink, in_rate, heavy, route, flags, |r, s| open_game_until(r, Some(s)));
         audio.opened(std::env::var_os(PW_STATS_ENV).is_some());
         Some(audio)
     }
@@ -564,6 +794,7 @@ impl Audio {
 
     /// The writer thread for `sink`, and the queue it plays from. `reopen` opens a new stream when this one fails
     /// (`REOPEN_FOR`; the tests give one that can't).
+    #[cfg(test)]
     fn start(sink: Sink, in_rate: f64, heavy: bool, route: Option<crate::audio_route::Keeper>, reopen: fn(Ring) -> Option<Sink>) -> Audio {
         #[cfg(not(feature = "brick"))]
         let flags = route.as_ref().map(|k| Route { small: k.small_flag(), decided: k.decided_flag() });
@@ -573,14 +804,32 @@ impl Audio {
     }
 
     /// `start` with the keeper's flags given apart (the tests give them without a keeper).
+    #[cfg(test)]
     fn start_with(
-        mut sink: Sink,
+        sink: Sink,
         in_rate: f64,
         heavy: bool,
         route: Option<crate::audio_route::Keeper>,
         flags: Option<Route>,
         reopen: fn(Ring) -> Option<Sink>,
     ) -> Audio {
+        Self::start_inner(sink, in_rate, heavy, route, flags, move |r, _| reopen(r))
+    }
+
+    fn start_inner<R>(
+        mut sink: Sink,
+        in_rate: f64,
+        heavy: bool,
+        route: Option<crate::audio_route::Keeper>,
+        flags: Option<Route>,
+        reopen: R,
+    ) -> Audio
+    where
+        R: Fn(Ring, &std::sync::atomic::AtomicBool) -> Option<Sink> + Send + 'static,
+    {
+        #[cfg(target_os = "linux")]
+        let route_wake: Option<Box<dyn Fn() + Send>> =
+            route.as_ref().map(|k| Box::new(k.waker()) as Box<dyn Fn() + Send>);
         let backend = sink.name();
         let diagnostics = Arc::new(crate::audio_diagnostics::Diagnostics::default());
         sink.observe(diagnostics.clone());
@@ -605,6 +854,7 @@ impl Audio {
         let finished = writer_finished.clone();
         let (q, u, ua, lat, p, halt, fl, started) =
             (queue.clone(), underruns.clone(), underrun_at.clone(), server_latency_us.clone(), paused.clone(), stop.clone(), flags.clone(), playing.clone());
+        let writer_stop = halt.clone();
         let stopped = move || halt.load(Ordering::Relaxed);
         // The queue's target for each `Ring` (read once: POCKET_CORE_AUDIO_MS).
         let targets = (target_frames(heavy, true), target_frames(heavy, false));
@@ -675,7 +925,7 @@ impl Audio {
                 let fit = |sink: &mut Sink, _before_queue: bool| {
                     let want = Route::ring(&fl);
                     if sink.ring().is_some_and(|r| r != want) {
-                        if let Some(mut new) = reopen(want) {
+                        if let Some(mut new) = reopen(want, &writer_stop) {
                             new.observe(writer_diagnostics.clone());
                             println!("audio: {want:?} buffer ({} ms)", want.us() / 1000);
                             *sink = new;
@@ -698,7 +948,7 @@ impl Audio {
                     let bt = fl.as_ref().is_some_and(|r| r.bluetooth.load(Ordering::Relaxed));
                     let moved = bt != on_bt;
                     if (sink.ring().is_some_and(|r| r != want) || moved || reopen_now.get()) && std::time::Instant::now() >= next_try.get() {
-                        if let Some(mut new) = reopen(want) {
+                        if let Some(mut new) = reopen(want, &writer_stop) {
                             reopen_now.set(false);
                             new.observe(writer_diagnostics.clone());
                             println!("audio: {want:?} buffer ({} ms){}", want.us() / 1000, if moved { if bt { ", to the headphones" } else { ", to the speaker" } } else { "" });
@@ -878,10 +1128,16 @@ impl Audio {
                     if !sink.write(&chunk) {
                         // The stream is gone (the sound server was restarted, say around a deep sleep): a new one,
                         // instead of a game without sound until it is started again.
-                        match reopen_stream(reopen, Route::ring(&fl), &stopped) {
+                        let reopen_now = |r: Ring| reopen(r, &writer_stop);
+                        match reopen_stream(&reopen_now, Route::ring(&fl), &stopped) {
                             Some(mut new) => {
                                 new.observe(writer_diagnostics.clone());
                                 sink = new;
+                                // Re-sync PipeWire quantum and `small` ring policy after a sound-server restart.
+                                #[cfg(target_os = "linux")]
+                                if let Some(wake) = route_wake.as_ref() {
+                                    wake();
+                                }
                                 // Prime the fresh backend ring and refill/fade in cleanly so PipeWire/ALSA
                                 // cannot drain the software queue at wire speed right after a suspend/restart.
                                 was_paused = true;
@@ -945,6 +1201,7 @@ impl Audio {
             startup_return_frame: 0,
             delivery,
             rate: RateControl::default(),
+            steady_pacing: true,
             playing,
             flags,
             starting: true,
@@ -1088,6 +1345,12 @@ impl Audio {
             trim.frames, trim.peak, trim.nonzero_samples, queue.len() / 2, self.steady_target());
     }
 
+    /// Tells rate control whether the upcoming push is steady plain playback (false on missed refreshes,
+    /// catch-up bursts, fast-forward, or rewind so transient CPU drops do not wind up the slow drift trim).
+    pub fn set_steady_pacing(&mut self, steady: bool) {
+        self.steady_pacing = steady;
+    }
+
     /// Adds one video frame's worth of core samples (interleaved stereo).
     pub fn push(&mut self, samples: &[i16]) {
         crate::mark!("audio-input", "frames={} rate={:.1}", samples.len() / 2, self.in_rate);
@@ -1096,10 +1359,11 @@ impl Audio {
         let fill = self.queue.lock().unwrap().len() / 2;
         let ratio = self.in_rate / out_rate() as f64;
         let pushed = samples.len() as f64 / 2.0 / ratio;
+        let steady = self.steady_pacing && !self.queue_health.output_stalled.load(Ordering::Relaxed);
         let step = if startup && self.startup_remaining == 0 && fill > self.steady_target() {
             startup::drain_step(ratio)
         } else {
-            self.rate.step(ratio, fill, target, pushed, self.playing.load(Ordering::Relaxed) && !startup)
+            self.rate.step_with(ratio, fill, target, pushed, self.playing.load(Ordering::Relaxed) && !startup, steady)
         };
         // Converted before the queue is locked again: the writer thread must not wait for the filter.
         self.scratch.clear();
@@ -1132,6 +1396,7 @@ impl Audio {
         if dropped > 0 {
             // The average would remember the overfull queue for a second.
             self.rate.fill = Some(target as f64);
+            self.rate.fill_slow = Some(target as f64);
         }
         if startup { self.release_startup(); }
         crate::mark!("audio-push", "input={} output={} queued={} playing={}", samples.len() / 2,
@@ -1140,6 +1405,9 @@ impl Audio {
 
     /// Effective rate of the samples pushed per second of real time.
     pub fn set_input_rate(&mut self, rate: f64) {
+        if self.in_rate > 0.0 && (rate - self.in_rate).abs() > self.in_rate * 1e-4 {
+            self.rate.reset_drift();
+        }
         self.resampler.prepare(rate / out_rate() as f64);
         self.in_rate = rate;
     }
@@ -2609,6 +2877,801 @@ mod tests {
                 assert!(lowest > 0, "quantum {quantum}, skew {skew}: the queue ran dry");
             }
         }
+    }
+
+    /// A panel whose real swap period is slower than reported (59.52 Hz / 16.80 ms reported as 60.00 Hz, -0.80 %)
+    /// exceeds the ±0.5 % proportional ceiling. The slow drift trim must absorb the steady mismatch for both
+    /// Gambatte (59.7275 fps, 32768 Hz) and SNES (60.099 fps, 32040 Hz) with zero steady-state underruns, hold the
+    /// queue stably near target (including across a pause/resume), and leave exact 60.00 Hz panels undisturbed.
+    #[test]
+    fn off_rate_59_52_hz_panel_stays_underrun_free_for_gb_and_snes() {
+        fn run_session(core_fps: f64, sample_rate: f64, real_hz: f64, reported_hz: f64, target: usize, quantum: usize, with_pause: bool) -> (u64, u64, usize, usize, f64) {
+            let mut rc = RateControl::default();
+            let mut resampler = crate::resample::Resampler::new(true);
+            let in_rate = sample_rate * crate::core_pacing::audio_skew(core_fps, reported_hz);
+            let ratio = in_rate / OUT_RATE as f64;
+            resampler.prepare(ratio);
+            let health = QueueHealth::default();
+            let delivery = delivery_frames(core_fps, reported_hz);
+            let restart = restart_frames(target, delivery);
+            let mut queue = VecDeque::from(vec![1000i16; restart * 2]);
+            let mut out = Vec::new();
+            let push_every = 1.0 / real_hz;
+            let cycle_every = quantum as f64 / OUT_RATE as f64;
+            let (mut next_push, mut next_cycle) = (0.0f64, 0.0f64);
+            let (mut source_frame, mut total_in) = (0usize, 0usize);
+            let (mut total_ur, mut steady_ur) = (0u64, 0u64);
+            let mut min_steady = usize::MAX;
+            let mut last_before_push = target;
+            let mut steps_late = Vec::new();
+            let mut playing = true;
+            let mut was_paused = false;
+            let is_paused = |t: f64| with_pause && (30.0..32.0).contains(&t);
+            while next_push < 60.0 {
+                if next_push <= next_cycle {
+                    let paused = is_paused(next_push);
+                    if paused {
+                        if !was_paused && queue.len() >= CHUNK_FRAMES * 2 {
+                            queue.drain(..CHUNK_FRAMES * 2);
+                        }
+                        was_paused = true;
+                        playing = false;
+                        let _ = rc.step(ratio, queue.len() / 2, target, 0.0, false);
+                    } else {
+                        was_paused = false;
+                        let end = ((source_frame + 1) as f64 * sample_rate / core_fps).floor() as usize;
+                        let count = end - total_in;
+                        total_in = end;
+                        source_frame += 1;
+                        let input: Vec<i16> = (0..count).flat_map(|i| {
+                            let s = 2000 + ((total_in + i) % 1000) as i16;
+                            [s, -s]
+                        }).collect();
+                        last_before_push = queue.len() / 2;
+                        let step = rc.step(ratio, last_before_push, target, count as f64 / ratio, playing);
+                        out.clear();
+                        resampler.process(&input, step, &mut out);
+                        if health.enqueue(&mut queue, &out, target, restart) > 0 {
+                            rc.fill = Some(target as f64);
+                            rc.fill_slow = Some(target as f64);
+                        }
+                        if !playing && queue.len() / 2 >= restart {
+                            playing = true;
+                        }
+                        if next_push >= 45.0 {
+                            steps_late.push(step);
+                        }
+                    }
+                    next_push += push_every;
+                } else {
+                    if !is_paused(next_cycle) && playing {
+                        let mut left = quantum;
+                        while left > 0 {
+                            let n = left.min(CHUNK_FRAMES);
+                            let mut chunk = vec![0i16; n * 2];
+                            if health.playing_chunk(&mut queue, &mut chunk) > 0 {
+                                total_ur += 1;
+                                if next_cycle >= 10.0 {
+                                    steady_ur += 1;
+                                }
+                            }
+                            left -= n;
+                        }
+                        if next_cycle >= 10.0 {
+                            min_steady = min_steady.min(queue.len() / 2);
+                        }
+                    }
+                    next_cycle += cycle_every;
+                }
+            }
+            let mean = steps_late.iter().sum::<f64>() / steps_late.len() as f64;
+            let rms = (steps_late.iter().map(|s| {
+                let c = 1200.0 * (s / mean).log2();
+                c * c
+            }).sum::<f64>() / steps_late.len() as f64).sqrt();
+            (total_ur, steady_ur, min_steady, last_before_push, rms)
+        }
+
+        let short = OUT_RATE as usize * TARGET_MS / 1000;
+        let cycle = OUT_RATE as usize * CYCLE_TARGET_MS / 1000;
+        for (name, core_fps, sample_rate) in [("Gambatte", 59.7275, 32768.0), ("SNES", 60.099, 32040.0)] {
+            for (target, quantum) in [(short, 256), (cycle, 768)] {
+                let (total_ur, steady_ur, min_steady, end_fill, rms) =
+                    run_session(core_fps, sample_rate, 1000.0 / 16.80, 60.0, target, quantum, false);
+                assert_eq!(steady_ur, 0, "{name} on 59.52 Hz (target={target}, q={quantum}): steady underruns={steady_ur} (total={total_ur})");
+                assert!(min_steady > 0, "{name} on 59.52 Hz (target={target}, q={quantum}): queue hit zero in steady state");
+                assert!(end_fill >= target / 2 && end_fill <= target * 3 / 2,
+                    "{name} on 59.52 Hz (target={target}, q={quantum}): steady before-push fill {end_fill} drifted far from target {target}");
+                assert!(rms < 0.5, "{name} on 59.52 Hz (target={target}, q={quantum}): late pitch wobble {rms:.3} cents rms");
+                // Mid-session pause/resume preserves learned drift with zero steady underruns.
+                let (p_total, p_steady, p_min, _, p_rms) =
+                    run_session(core_fps, sample_rate, 1000.0 / 16.80, 60.0, target, quantum, true);
+                assert_eq!(p_steady, 0, "{name} pause/resume on 59.52 Hz (target={target}, q={quantum}): steady={p_steady} total={p_total}");
+                assert!(p_min > 0 && p_rms < 0.5, "{name} pause/resume on 59.52 Hz: min={p_min} rms={p_rms:.3}");
+            }
+            // Exact 60.00 Hz panel stays free of underruns and wobble.
+            let (total_ur, steady_ur, min_steady, end_fill, rms) =
+                run_session(core_fps, sample_rate, 60.0, 60.0, short, 256, false);
+            assert_eq!((total_ur, steady_ur), (0, 0), "{name} on 60.00 Hz had underruns");
+            assert!(min_steady >= short / 2 && end_fill >= short / 2 && end_fill <= short * 3 / 2 && rms < 0.1,
+                "{name} on 60.00 Hz: min={min_steady} end={end_fill} rms={rms:.3}");
+        }
+    }
+
+    /// Drift trim must stay untouched during pause/resume warmup, CPU drops (`steady = false`), and
+    /// exact-clock runs, while preserving learned drift across pauses and resetting when input rate changes.
+    #[test]
+    fn rate_control_drift_respects_cpu_drops_pauses_and_rate_changes() {
+        let ratio = 32768.0 / OUT_RATE as f64;
+        let target = OUT_RATE as usize * TARGET_MS / 1000;
+        let mut rc = RateControl::default();
+        // Warm up at target on a steady clock.
+        for _ in 0..90 {
+            let _ = rc.step_with(ratio, target, target, 800.0, true, true);
+        }
+        assert_eq!(rc.drift, 0.0, "exact clock must leave drift at zero");
+        // Sustained CPU drop drains queue to zero with steady=false: drift must not wind up.
+        for _ in 0..300 {
+            let step = rc.step_with(ratio, 0, target, 800.0, true, false);
+            assert!(step >= ratio * (1.0 - MAX_SKEW - 1e-12), "proportional ceiling must hold during CPU drop");
+        }
+        assert_eq!(rc.drift, 0.0, "CPU drops must not wind up slow drift trim");
+        // Steady starvation (off-rate panel) adapts drift slowly and clamps within MAX_DRIFT.
+        for _ in 0..2000 {
+            let _ = rc.step_with(ratio, 0, target, 800.0, true, true);
+        }
+        assert!(rc.drift > 0.005 && rc.drift <= MAX_DRIFT, "expected clamped positive drift, got {}", rc.drift);
+        let learned = rc.drift;
+        // Pause resets transient averages but preserves learned physical clock drift.
+        let paused_step = rc.step_with(ratio, 0, target, 0.0, false, true);
+        assert_eq!(rc.drift, learned, "pause must preserve learned physical drift");
+        assert!((paused_step - ratio * (1.0 - learned)).abs() < 1e-12);
+        // Resetting input rate clears drift for the new timing regime.
+        rc.reset_drift();
+        assert_eq!(rc.drift, 0.0);
+    }
+
+    /// A single frame drop that drains a 48 ms queue to empty on an exact 60.00 Hz panel must not wind up
+    /// a false steady-state drift trim (`|drift| < 0.05 %`) while proportional skew refills the queue,
+    /// whereas a real 59.52 Hz panel that suffers the same drop still converges to zero steady underruns.
+    #[test]
+    fn single_48_ms_frame_drop_does_not_build_false_drift_while_59_52_hz_still_converges() {
+        fn simulate(real_hz: f64, quantum: usize, drop_at_s: f64) -> (f64, f64, u64, usize) {
+            let core_fps = 59.7275;
+            let sample_rate = 32768.0;
+            let reported_hz = 60.0;
+            let target = OUT_RATE as usize * CYCLE_TARGET_MS / 1000;
+            let delivery = delivery_frames(core_fps, reported_hz);
+            let restart = restart_frames(target, delivery);
+            let mut rc = RateControl::default();
+            let mut resampler = crate::resample::Resampler::new(true);
+            let in_rate = sample_rate * crate::core_pacing::audio_skew(core_fps, reported_hz);
+            let ratio = in_rate / OUT_RATE as f64;
+            resampler.prepare(ratio);
+            let health = QueueHealth::default();
+            let mut queue = VecDeque::from(vec![1000i16; restart * 2]);
+            let mut out = Vec::new();
+            let push_every = 1.0 / real_hz;
+            let cycle_every = quantum as f64 / OUT_RATE as f64;
+            let (mut next_push, mut next_cycle) = (0.0f64, 0.0f64);
+            let (mut source_frame, mut total_in) = (0usize, 0usize);
+            let mut dropped_once = false;
+            let mut max_abs_drift = 0.0f64;
+            let mut late_underruns = 0u64;
+            let mut last_before_push = target;
+            while next_push < 45.0 {
+                if next_push <= next_cycle {
+                    let is_drop = !dropped_once && next_push >= drop_at_s;
+                    if is_drop {
+                        dropped_once = true;
+                        // Simulate a single ~50 ms core/GPU stall emptying the 48 ms queue before this push.
+                        queue.clear();
+                    }
+                    let end = ((source_frame + 1) as f64 * sample_rate / core_fps).floor() as usize;
+                    let count = end - total_in;
+                    total_in = end;
+                    source_frame += 1;
+                    let input: Vec<i16> = (0..count).flat_map(|i| {
+                        let s = 2000 + ((total_in + i) % 1000) as i16;
+                        [s, -s]
+                    }).collect();
+                    last_before_push = queue.len() / 2;
+                    let step = rc.step_with(ratio, last_before_push, target, count as f64 / ratio, true, !is_drop);
+                    max_abs_drift = max_abs_drift.max(rc.drift.abs());
+                    out.clear();
+                    resampler.process(&input, step, &mut out);
+                    if health.enqueue(&mut queue, &out, target, restart) > 0 {
+                        rc.fill = Some(target as f64);
+                        rc.fill_slow = Some(target as f64);
+                    }
+                    next_push += push_every;
+                } else {
+                    let mut left = quantum;
+                    while left > 0 {
+                        let n = left.min(CHUNK_FRAMES);
+                        let mut chunk = vec![0i16; n * 2];
+                        if health.playing_chunk(&mut queue, &mut chunk) > 0 && next_cycle >= drop_at_s + 12.0 {
+                            late_underruns += 1;
+                        }
+                        left -= n;
+                    }
+                    next_cycle += cycle_every;
+                }
+            }
+            (rc.drift, max_abs_drift, late_underruns, last_before_push)
+        }
+
+        let target = OUT_RATE as usize * CYCLE_TARGET_MS / 1000;
+        // Exact 60.00 Hz panel across both 256-frame and 768-frame cycles and multiple drop phases:
+        // a single emptied 48 ms buffer must never wind up a false trim (>= 0.05 %).
+        for (quantum, drop_at) in [(768, 5.0), (768, 5.006), (768, 5.012), (256, 5.0)] {
+            let (end_drift, peak_drift, late_ur, end_fill) = simulate(60.0, quantum, drop_at);
+            assert!(
+                peak_drift < 0.0005 && end_drift.abs() < 0.0005,
+                "exact 60 Hz after 48 ms drop (q={quantum}, t={drop_at}): false drift peak={:.4}% end={:.4}%",
+                peak_drift * 100.0,
+                end_drift * 100.0
+            );
+            assert_eq!(late_ur, 0, "exact 60 Hz after 48 ms drop had late underruns");
+            assert!(
+                end_fill >= target * 2 / 3 && end_fill <= target * 4 / 3,
+                "exact 60 Hz queue did not recover cleanly to target {target}: got {end_fill}"
+            );
+        }
+
+        // Real 59.52 Hz panel suffering a 48 ms drop early in playback still converges to 0 steady underruns.
+        let (end_drift, _, late_ur, end_fill) = simulate(1000.0 / 16.80, 768, 3.0);
+        assert_eq!(late_ur, 0, "59.52 Hz panel after 48 ms drop must still reach 0 steady underruns");
+        assert!(end_drift > 0.005, "59.52 Hz panel must still learn real drift, got {:.4}%", end_drift * 100.0);
+        assert!(end_fill >= target / 2 && end_fill <= target * 3 / 2, "59.52 Hz queue fill {end_fill} off target {target}");
+    }
+
+    /// PAL 50 Hz on a 60 Hz panel runs 10 planned `due == 0` idle refreshes per second. Those idle
+    /// refreshes must NOT trip `set_steady_pacing(false)` / lock `drift_holdoff` every 100 ms; with a
+    /// slight clock mismatch drift trim must converge cleanly, while a real drop still arms holdoff.
+    #[test]
+    fn pal_50_hz_planned_idle_ticks_keep_drift_active_while_real_drops_arm_holdoff() {
+        use crate::core_pacing::Pacer;
+        use std::time::{Duration, Instant};
+
+        fn simulate_pal(real_panel_hz: f64, inject_drop_at_s: Option<f64>) -> (f64, f64, bool, u64, usize, u32) {
+            let core_fps = 50.0;
+            let reported_hz = 60.0;
+            let sample_rate = 48_000.0;
+            let target = cadence_target_frames(core_fps, reported_hz).max(OUT_RATE as usize * CYCLE_TARGET_MS / 1000);
+            let delivery = delivery_frames(core_fps, reported_hz);
+            let restart = restart_frames(target, delivery);
+            let mut pacer = Pacer::new(core_fps, reported_hz);
+            let mut rc = RateControl::default();
+            let mut resampler = crate::resample::Resampler::new(true);
+            let in_rate = sample_rate * crate::core_pacing::audio_skew(core_fps, reported_hz);
+            let ratio = in_rate / OUT_RATE as f64;
+            resampler.prepare(ratio);
+            let health = QueueHealth::default();
+            let mut queue = VecDeque::from(vec![1000i16; restart * 2]);
+            let mut out = Vec::new();
+            let t0 = Instant::now();
+            let refresh_every = 1.0 / real_panel_hz;
+            let cycle_every = 512.0 / OUT_RATE as f64;
+            let (mut next_refresh, mut next_cycle) = (0.0f64, 0.0f64);
+            let (mut source_frame, mut total_in) = (0usize, 0usize);
+            let mut planned_idles = 0u32;
+            let mut dropped_once = false;
+            let mut holdoff_armed_on_drop = false;
+            let mut max_abs_drift = 0.0f64;
+            let mut late_underruns = 0u64;
+            let mut last_before_push = target;
+            while next_refresh < 45.0 {
+                if next_refresh <= next_cycle {
+                    let is_drop = inject_drop_at_s.is_some_and(|at| !dropped_once && next_refresh >= at);
+                    if is_drop {
+                        dropped_once = true;
+                        // Simulate a ~50 ms stall skipping 3 display refreshes and draining the queue.
+                        next_refresh += 3.0 * refresh_every;
+                        queue.clear();
+                    }
+                    let due = pacer.due(t0 + Duration::from_secs_f64(next_refresh));
+                    let ran = due;
+                    if due == 0 {
+                        planned_idles += 1;
+                    }
+                    let core_time = if ran > 0 { Duration::from_millis(5) } else { Duration::ZERO };
+                    let elapsed = if ran > 0 { Duration::from_millis(7) } else { Duration::from_millis(1) };
+                    let steady = pacer.steady_pacing(due, ran, core_time, elapsed);
+                    let mut input = Vec::new();
+                    for _ in 0..ran {
+                        let end = ((source_frame + 1) as f64 * sample_rate / core_fps).floor() as usize;
+                        let count = end - total_in;
+                        total_in = end;
+                        source_frame += 1;
+                        input.extend((0..count).flat_map(|i| {
+                            let s = 2000 + ((total_in + i) % 1000) as i16;
+                            [s, -s]
+                        }));
+                    }
+                    last_before_push = queue.len() / 2;
+                    let pushed = (input.len() / 2) as f64 / ratio;
+                    let step = rc.step_with(ratio, last_before_push, target, pushed, true, steady);
+                    if is_drop && !steady && rc.recovering && (rc.drift_holdoff - DRIFT_HOLDOFF_S).abs() < 1e-6 {
+                        holdoff_armed_on_drop = true;
+                    }
+                    max_abs_drift = max_abs_drift.max(rc.drift.abs());
+                    out.clear();
+                    resampler.process(&input, step, &mut out);
+                    if health.enqueue(&mut queue, &out, target, restart) > 0 {
+                        rc.fill = Some(target as f64);
+                        rc.fill_slow = Some(target as f64);
+                    }
+                    next_refresh += refresh_every;
+                } else {
+                    let mut left = 512usize;
+                    while left > 0 {
+                        let n = left.min(CHUNK_FRAMES);
+                        let mut chunk = vec![0i16; n * 2];
+                        if health.playing_chunk(&mut queue, &mut chunk) > 0 && next_cycle >= 20.0 {
+                            late_underruns += 1;
+                        }
+                        left -= n;
+                    }
+                    next_cycle += cycle_every;
+                }
+            }
+            (rc.drift, max_abs_drift, holdoff_armed_on_drop, late_underruns, last_before_push, planned_idles)
+        }
+
+        let target = cadence_target_frames(50.0, 60.0).max(OUT_RATE as usize * CYCLE_TARGET_MS / 1000);
+
+        // 1. Slight clock deviation (~0.5 % slow panel at 59.70 Hz): planned idle ticks (~10/s) must NOT
+        //    keep holdoff locked; drift trim converges cleanly with zero late underruns.
+        let (end_drift, _, _, late_ur, end_fill, idles) = simulate_pal(59.70, None);
+        assert!(idles >= 400, "expected ~10 planned idle ticks per second over 45 s, got {idles}");
+        assert_eq!(late_ur, 0, "PAL 50 Hz on 59.70 Hz panel had late underruns");
+        assert!(
+            end_drift > 0.003 && end_drift <= MAX_DRIFT,
+            "PAL 50 Hz drift trim must converge instead of staying locked at 0 (got {:.4}%)",
+            end_drift * 100.0
+        );
+        assert!(
+            end_fill >= target / 2 && end_fill <= target * 3 / 2,
+            "PAL 50 Hz steady fill {end_fill} drifted far from target {target}"
+        );
+
+        // 2. Real drop on exact 60.00 Hz PAL playback still arms holdoff and prevents false drift.
+        let (drop_drift, peak_drift, holdoff_armed, drop_late_ur, _, _) = simulate_pal(60.0, Some(5.0));
+        assert!(holdoff_armed, "a real missed refresh on PAL must still arm drift holdoff");
+        assert!(
+            peak_drift < 0.0005 && drop_drift.abs() < 0.0005,
+            "real drop on exact PAL clock built false drift: peak={:.4}% end={:.4}%",
+            peak_drift * 100.0,
+            drop_drift * 100.0
+        );
+        assert_eq!(drop_late_ur, 0);
+    }
+
+    /// Simulates ROCKNIX H700 after an HDMI disconnect kills `pipewire-pulse`: the first ALSA open fails,
+    /// throttled recovery restarts `pipewire-pulse.service`, the retry opens cleanly, and a repeat failure
+    /// inside the cooldown window does not spam restarts.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn dead_pipewire_alsa_open_error_recovers_and_opens_on_retry() {
+        use crate::audio_route::{
+            RecoveryGate, ServiceControl, UnitState, PW_CHECK_COOLDOWN, PW_MAX_CONSECUTIVE_RESTARTS,
+            PW_RESTART_COOLDOWN,
+        };
+        use std::cell::Cell;
+        use std::sync::atomic::AtomicBool;
+        use std::time::Duration;
+
+        struct FakeSystemd {
+            pulse_dead: Cell<bool>,
+            restarts: Cell<usize>,
+        }
+        impl ServiceControl for FakeSystemd {
+            fn unit_state(&self, unit: &str, _: Duration, _: Option<&AtomicBool>) -> UnitState {
+                match unit {
+                    "pipewire.service" | "wireplumber.service" => UnitState::LoadedActive,
+                    "pipewire-pulse.service" => {
+                        if self.pulse_dead.get() { UnitState::LoadedDead } else { UnitState::LoadedActive }
+                    }
+                    _ => UnitState::NotPresent,
+                }
+            }
+            fn restart(&self, unit: &str, _: Duration, _: Option<&AtomicBool>) -> bool {
+                if unit == "pipewire-pulse.service" {
+                    self.restarts.set(self.restarts.get() + 1);
+                    self.pulse_dead.set(false);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+
+        let dir = crate::testutil::TestDir::new("audio-open-recover");
+        let ctl = FakeSystemd { pulse_dead: Cell::new(true), restarts: Cell::new(0) };
+        let gate = RecoveryGate::new(
+            dir.join("pw.state"),
+            PW_CHECK_COOLDOWN,
+            PW_RESTART_COOLDOWN,
+            PW_MAX_CONSECUTIVE_RESTARTS,
+        );
+        let t0_ms = 50_000u64;
+        let open_attempts = Cell::new(0usize);
+        let healthy_marks = Cell::new(0usize);
+        let opened = open_with_recovery(
+            Ring::Cycle,
+            |ring| {
+                open_attempts.set(open_attempts.get() + 1);
+                // First open fails with ALSA EIO while pipewire-pulse is dead; also simulate one brief
+                // socket-bind retry after restart before opening cleanly.
+                if ctl.pulse_dead.get() || open_attempts.get() < 3 {
+                    None
+                } else {
+                    Some(ring)
+                }
+            },
+            |budget, stop| gate.recover_at(&ctl, t0_ms, "alsa open EIO", budget, stop),
+            |_| {
+                healthy_marks.set(healthy_marks.get() + 1);
+                gate.note_healthy();
+            },
+            OPEN_RECOVERY_BUDGET,
+            OPEN_RECOVERY_SYSTEMD_BUDGET,
+            Duration::ZERO,
+            None,
+        );
+        assert_eq!(opened, Some(Ring::Cycle), "retry after PipeWire recovery must open the stream");
+        assert_eq!(ctl.restarts.get(), 1, "dead pipewire-pulse must be restarted once");
+        assert_eq!(open_attempts.get(), 3, "initial failure + socket bind retry + successful open");
+        assert_eq!(healthy_marks.get(), 1, "successful open must mark PipeWire healthy");
+
+        // Second crash within cooldown must not spam restarts.
+        ctl.pulse_dead.set(true);
+        let second = open_with_recovery(
+            Ring::Cycle,
+            |_| if ctl.pulse_dead.get() { None } else { Some(Ring::Cycle) },
+            |budget, stop| gate.recover_at(&ctl, t0_ms + 2_000, "alsa open EIO again", budget, stop),
+            |_| gate.note_healthy(),
+            OPEN_RECOVERY_BUDGET,
+            OPEN_RECOVERY_SYSTEMD_BUDGET,
+            Duration::ZERO,
+            None,
+        );
+        assert_eq!(second, None, "cooldown prevents immediate restart spam");
+        assert_eq!(ctl.restarts.get(), 1);
+    }
+
+    /// Opening a direct non-graph ALSA sink must never reset the PipeWire consecutive-restart cap,
+    /// whereas a PipeWire graph sink resets graph outages (without clearing a `pipewire-pulse`-only
+    /// outage cap) and a Pulse sink / `pactl` success resets both.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn non_graph_alsa_open_does_not_reset_pipewire_restart_cap() {
+        use crate::audio_route::{
+            PipeWireHealth, RecoveryGate, ServiceControl, UnitState, PW_CHECK_COOLDOWN,
+            PW_MAX_CONSECUTIVE_RESTARTS, PW_RESTART_COOLDOWN,
+        };
+        use std::cell::Cell;
+        use std::sync::atomic::AtomicBool;
+        use std::time::Duration;
+
+        struct FakeSystemd {
+            graph_dead: Cell<bool>,
+            pulse_dead: Cell<bool>,
+            restarts: Cell<u32>,
+        }
+        impl ServiceControl for FakeSystemd {
+            fn unit_state(&self, unit: &str, _: Duration, _: Option<&AtomicBool>) -> UnitState {
+                match unit {
+                    "pipewire.service" => {
+                        if self.graph_dead.get() { UnitState::LoadedDead } else { UnitState::LoadedActive }
+                    }
+                    "pipewire-pulse.service" => {
+                        if self.pulse_dead.get() { UnitState::LoadedDead } else { UnitState::LoadedActive }
+                    }
+                    _ => UnitState::LoadedActive,
+                }
+            }
+            fn restart(&self, _: &str, _: Duration, _: Option<&AtomicBool>) -> bool {
+                self.restarts.set(self.restarts.get() + 1);
+                true
+            }
+        }
+
+        let make_non_graph_alsa = || Sink::Alsa {
+            _lib: None,
+            pcm: std::ptr::null_mut(),
+            writei: fake_writei,
+            recover: fake_recover,
+            delay: fake_delay,
+            close: fake_close,
+            ring: Ring::Cycle,
+            observation: crate::platform::audio_backend::Observation::non_graph_alsa(),
+        };
+        let make_graph_alsa = || Sink::Alsa {
+            _lib: None,
+            pcm: std::ptr::null_mut(),
+            writei: fake_writei,
+            recover: fake_recover,
+            delay: fake_delay,
+            close: fake_close,
+            ring: Ring::Cycle,
+            observation: Default::default(),
+        };
+        let make_pulse = || Sink::Pulse {
+            _lib: None,
+            stream: std::ptr::null_mut(),
+            write: fake_write,
+            latency: fake_latency,
+            free: fake_free,
+            observation: Default::default(),
+        };
+
+        assert!(!make_non_graph_alsa().uses_graph());
+        assert_eq!(make_non_graph_alsa().pipewire_health(), None);
+        assert!(make_graph_alsa().uses_graph());
+        assert_eq!(make_graph_alsa().pipewire_health(), Some(PipeWireHealth::Graph));
+        assert_eq!(make_pulse().pipewire_health(), Some(PipeWireHealth::Pulse));
+
+        let dir = crate::testutil::TestDir::new("audio-open-health-scope");
+        let cd_ms = PW_RESTART_COOLDOWN.as_millis() as u64;
+
+        // 1. Core PipeWire outage: direct non-graph ALSA opens must NOT reset the counter,
+        //    while a genuine PipeWire graph open DOES reset it.
+        let gate_graph = RecoveryGate::new(
+            dir.join("graph.state"),
+            PW_CHECK_COOLDOWN,
+            PW_RESTART_COOLDOWN,
+            PW_MAX_CONSECUTIVE_RESTARTS,
+        );
+        let ctl_graph = FakeSystemd { graph_dead: Cell::new(true), pulse_dead: Cell::new(false), restarts: Cell::new(0) };
+        for i in 0..PW_MAX_CONSECUTIVE_RESTARTS as u64 {
+            assert!(gate_graph.recover_at(&ctl_graph, 10_000 + i * cd_ms, "graph-down", Duration::from_secs(5), None));
+            let sink = open_with_recovery(
+                Ring::Cycle,
+                |_| Some(make_non_graph_alsa()),
+                |_, _| false,
+                |s| {
+                    if let Some(scope) = s.pipewire_health() {
+                        gate_graph.note_healthy_for(scope);
+                    }
+                },
+                OPEN_RECOVERY_BUDGET,
+                OPEN_RECOVERY_SYSTEMD_BUDGET,
+                Duration::ZERO,
+                None,
+            );
+            assert!(sink.is_some());
+        }
+        assert!(
+            !gate_graph.recover_at(&ctl_graph, 10_000 + 4 * cd_ms, "graph-capped", Duration::from_secs(5), None),
+            "non-graph ALSA open must never reset PipeWire consecutive-restart cap"
+        );
+        assert_eq!(ctl_graph.restarts.get(), PW_MAX_CONSECUTIVE_RESTARTS);
+
+        let graph_sink = open_with_recovery(
+            Ring::Cycle,
+            |_| Some(make_graph_alsa()),
+            |_, _| false,
+            |s| {
+                if let Some(scope) = s.pipewire_health() {
+                    gate_graph.note_healthy_for(scope);
+                }
+            },
+            OPEN_RECOVERY_BUDGET,
+            OPEN_RECOVERY_SYSTEMD_BUDGET,
+            Duration::ZERO,
+            None,
+        );
+        assert!(graph_sink.is_some());
+        assert!(
+            gate_graph.recover_at(&ctl_graph, 10_000 + 5 * cd_ms, "graph-after-healthy", Duration::from_secs(5), None),
+            "PipeWire graph open must reset the counter after a core PipeWire outage"
+        );
+
+        // 2. Partial pipewire-pulse outage: neither non-graph ALSA nor native PipeWire ALSA opens
+        //    may defeat the 3-restart cap; only a Pulse sink (or pactl) resets it.
+        let gate_pulse = RecoveryGate::new(
+            dir.join("pulse.state"),
+            PW_CHECK_COOLDOWN,
+            PW_RESTART_COOLDOWN,
+            PW_MAX_CONSECUTIVE_RESTARTS,
+        );
+        let ctl_pulse = FakeSystemd { graph_dead: Cell::new(false), pulse_dead: Cell::new(true), restarts: Cell::new(0) };
+        for i in 0..PW_MAX_CONSECUTIVE_RESTARTS as u64 {
+            assert!(gate_pulse.recover_at(&ctl_pulse, 10_000 + i * cd_ms, "pulse-down", Duration::from_secs(5), None));
+            let s = open_with_recovery(
+                Ring::Cycle,
+                |_| Some(make_graph_alsa()),
+                |_, _| false,
+                |s| {
+                    if let Some(scope) = s.pipewire_health() {
+                        gate_pulse.note_healthy_for(scope);
+                    }
+                },
+                OPEN_RECOVERY_BUDGET,
+                OPEN_RECOVERY_SYSTEMD_BUDGET,
+                Duration::ZERO,
+                None,
+            );
+            assert!(s.is_some());
+        }
+        assert!(
+            !gate_pulse.recover_at(&ctl_pulse, 10_000 + 4 * cd_ms, "pulse-capped", Duration::from_secs(5), None),
+            "native ALSA open must not clear a pipewire-pulse-only outage cap"
+        );
+        let pulse_sink = open_with_recovery(
+            Ring::Cycle,
+            |_| Some(make_pulse()),
+            |_, _| false,
+            |s| {
+                if let Some(scope) = s.pipewire_health() {
+                    gate_pulse.note_healthy_for(scope);
+                }
+            },
+            OPEN_RECOVERY_BUDGET,
+            OPEN_RECOVERY_SYSTEMD_BUDGET,
+            Duration::ZERO,
+            None,
+        );
+        assert!(pulse_sink.is_some());
+        assert!(
+            gate_pulse.recover_at(&ctl_pulse, 10_000 + 5 * cd_ms, "pulse-after-healthy", Duration::from_secs(5), None),
+            "Pulse open must reset a pipewire-pulse outage cap"
+        );
+    }
+
+    /// Startup audio open must enforce a hard total recovery budget (never blocking game launch for 18 s
+    /// when `systemctl` hangs) and abort immediately when `stop` is raised during recovery or retries.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_with_recovery_bounds_startup_time_and_honors_stop_flag() {
+        use crate::audio_route::{
+            RecoveryGate, SystemdControl, PW_CHECK_COOLDOWN, PW_MAX_CONSECUTIVE_RESTARTS,
+            PW_RESTART_COOLDOWN,
+        };
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+
+        assert!(
+            OPEN_RECOVERY_BUDGET <= Duration::from_millis(2500),
+            "startup open recovery budget must stay <= 2.5 s: {:?}",
+            OPEN_RECOVERY_BUDGET
+        );
+        let dir = crate::testutil::TestDir::new("audio-open-budget");
+        let hang_systemctl = dir.join("systemctl");
+        std::fs::write(&hang_systemctl, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&hang_systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // 1. Hanging systemctl across 3 units is hard-capped by the total open budget.
+        let ctl = SystemdControl::with_timeouts(&hang_systemctl, Duration::from_secs(4), Duration::from_secs(4));
+        let gate = RecoveryGate::new(
+            dir.join("budget.state"),
+            PW_CHECK_COOLDOWN,
+            PW_RESTART_COOLDOWN,
+            PW_MAX_CONSECUTIVE_RESTARTS,
+        );
+        let started = Instant::now();
+        let res: Option<Ring> = open_with_recovery(
+            Ring::Cycle,
+            |_| None,
+            |budget, stop| gate.recover_at(&ctl, 10_000, "startup", budget, stop),
+            |_| {},
+            Duration::from_millis(350),
+            Duration::from_millis(250),
+            Duration::from_millis(200),
+            None,
+        );
+        assert_eq!(res, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "open_with_recovery exceeded startup budget: {:?}",
+            started.elapsed()
+        );
+
+        // 2. Raising stop aborts an in-flight retry settle sleep promptly.
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let t_stop = Instant::now();
+        let h = std::thread::spawn(move || {
+            let _: Option<Ring> = open_with_recovery(
+                Ring::Cycle,
+                |_| None,
+                |_, _| true,
+                |_| {},
+                Duration::from_secs(5),
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+                Some(&stop_bg),
+            );
+        });
+        std::thread::sleep(Duration::from_millis(60));
+        stop.store(true, Ordering::Release);
+        h.join().unwrap();
+        assert!(
+            t_stop.elapsed() < Duration::from_millis(500),
+            "stop flag must cut retry wait short: {:?}",
+            t_stop.elapsed()
+        );
+    }
+
+    /// Reopening a failed audio stream (for example after PipeWire restarted under a running game)
+    /// must wake the active `audio_route::Keeper` so PipeWire's quantum and `small` stay consistent.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stream_reopen_wakes_active_route_keeper_to_resync_quantum() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct CountForce {
+            forces: Arc<AtomicUsize>,
+        }
+        impl crate::audio_route::System for CountForce {
+            fn connections(&self) -> Option<Vec<String>> {
+                Some(Vec::new())
+            }
+            fn default_sink(&self) -> Option<String> {
+                None
+            }
+            fn force(&self, _: u32) -> bool {
+                self.forces.fetch_add(1, Ordering::SeqCst);
+                true
+            }
+            fn restore(&self) {}
+        }
+
+        static REOPENED: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn fail_once(_: *mut c_void, data: *const c_void, bytes: usize, _: *mut c_int) -> c_int {
+            let pcm = unsafe { std::slice::from_raw_parts(data.cast::<i16>(), bytes / 2) };
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            if pcm.iter().any(|&s| s != 0) { -1 } else { 0 }
+        }
+        unsafe extern "C" fn ok_write(_: *mut c_void, _: *const c_void, _: usize, _: *mut c_int) -> c_int {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            0
+        }
+        unsafe extern "C" fn noop_free(_: *mut c_void) {}
+        fn reopen_ok(_: Ring) -> Option<Sink> {
+            REOPENED.fetch_add(1, Ordering::SeqCst);
+            Some(Sink::Pulse {
+                _lib: None,
+                stream: std::ptr::null_mut(),
+                write: ok_write,
+                latency: fake_latency,
+                free: noop_free,
+                observation: Default::default(),
+            })
+        }
+
+        REOPENED.store(0, Ordering::SeqCst);
+        let forces = Arc::new(AtomicUsize::new(0));
+        let keeper = crate::audio_route::Keeper::spawn_with(
+            CountForce { forces: forces.clone() },
+            256,
+            std::time::Duration::from_secs(60),
+        );
+        let initial = Sink::Pulse {
+            _lib: None,
+            stream: std::ptr::null_mut(),
+            write: fail_once,
+            latency: fake_latency,
+            free: noop_free,
+            observation: Default::default(),
+        };
+        let mut audio = Audio::start(initial, 48000.0, false, Some(keeper), reopen_ok);
+        let frame = vec![3000i16; 800 * 2];
+        let deadline = std::time::Instant::now() + crate::testutil::timeout(std::time::Duration::from_secs(3));
+        while forces.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
+            audio.push(&frame);
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        drop(audio);
+        assert!(REOPENED.load(Ordering::SeqCst) >= 1, "writer must reopen after stream failure");
+        assert!(
+            forces.load(Ordering::SeqCst) >= 2,
+            "reopening a failed stream must wake the route keeper to reassert quantum (got {} force calls)",
+            forces.load(Ordering::SeqCst)
+        );
     }
 
     /// `out = None` is how the UI sound mixer closes the output (a game starts, or the sounds went quiet).

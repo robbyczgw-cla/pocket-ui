@@ -2956,3 +2956,35 @@ lowerMap
 lowerBg
 lowerFg
 lowerAccent
+
+# src/android_psp_memstick.rs (PSP memory stick folder names, internal io::Error reasons and log summaries, never painted)
+PLUGINS
+TEXTURES
+SAVEDATA
+psp memstick sync_in ({s}): plugins(copied={s} same={s} removed={s} total={s}) textures(copied={s} same={s} removed={s} total={s} replace={s}) savedata(in={s} same={s} kept_local={s} conflicts={s} err={s})
+psp memstick sync_out ({s}): savedata(out={s} same={s} kept_ext={s} conflicts={s} ro_skip={s} readonly={s} err={s})
+invalid entry name
+file size overflow
+mirrored file exceeds limit
+destination case collision
+save file exceeds limit
+file exceeds size limit
+source save changed during copy
+staged slot digest mismatch
+
+# src/fsutil.rs (dirfd internal io::Error reasons, never shown)
+invalid directory entry name
+invalid path
+non-normal relative path
+missing file name
+atomic directory publish unsupported
+file exceeds maximum size
+file grew past maximum size
+staged file identity mismatch
+staged file read-back mismatch
+held by another writer
+invalid directory path
+no existing ancestor directory
+missing filename
+missing backup name
+file too large

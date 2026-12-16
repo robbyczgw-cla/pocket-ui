@@ -535,6 +535,7 @@ mod watch {
         let _ = std::thread::Builder::new().name("display-out".into()).spawn(move || {
             let mut state = State::new(SETTLE);
             state.lines = tv_lines_for(crate::device::current().model);
+            state.on_panel_return = schedule_audio_recovery;
             let mut wait = Duration::from_secs(1);
             loop {
                 match listen(&path, &mut state, &send) {
@@ -571,6 +572,8 @@ mod watch {
         panel_owed: bool,
         /// Between two of those looks.
         pub(super) retry_every: Duration,
+        /// Hook run off-thread when returning from an external display to the built-in panel.
+        pub(super) on_panel_return: fn(),
     }
 
     impl State {
@@ -587,8 +590,43 @@ mod watch {
                 retries: 0,
                 panel_owed: false,
                 retry_every: RETRY_EVERY,
+                on_panel_return: || {},
             }
         }
+    }
+
+    /// Applies post-recovery actions after PipeWire services were restarted on panel return.
+    /// Never calls `restore_quantum` while a game is running so PipeWire's graph quantum stays
+    /// consistent with the active game router's ALSA ring sizing.
+    pub(super) fn finish_audio_recovery(
+        recover: impl FnOnce() -> bool,
+        game_running: impl FnOnce() -> bool,
+        restore_quantum: impl FnOnce(),
+        repair_volume: impl FnOnce(),
+    ) -> bool {
+        if !recover() {
+            return false;
+        }
+        if !game_running() {
+            restore_quantum();
+        }
+        repair_volume();
+        true
+    }
+
+    /// ROCKNIX's `pipewire-pulse` can crash right after HDMI disconnect (~0.2 s after switching back to
+    /// the panel). Check and recover dead PipeWire services on a short-lived background thread after a
+    /// brief settle delay so neither sway IPC nor the UI thread ever blocks.
+    fn schedule_audio_recovery() {
+        let _ = std::thread::Builder::new().name("audio-recover".into()).spawn(|| {
+            std::thread::sleep(Duration::from_millis(500));
+            finish_audio_recovery(
+                || crate::audio_route::recover_pipewire_if_dead("display-panel-return"),
+                || crate::background_io::game_on() || crate::h700_volume::is_game_running(),
+                crate::audio::restore_quantum,
+                crate::h700_volume::repair,
+            );
+        });
     }
 
     /// `tv_sound` from the kernel's lists of sound cards and devices (two small files, read on this thread).
@@ -676,7 +714,10 @@ mod watch {
                     if t.sound { "can go to the TV" } else { "stays on the handheld (no HDMI sound device)" },
                     mode_list(&o.modes)
                 ),
-                _ => println!("display: back on the panel"),
+                _ => {
+                    println!("display: back on the panel");
+                    (state.on_panel_return)();
+                }
             }
             if !send(tv.clone()) {
                 return Next::UiGone;
@@ -1555,6 +1596,67 @@ mod tests {
             std::thread::sleep(Duration::from_millis(150));
             assert_eq!(sway.lock().unwrap().commands, want, "one request per plug-in");
             let _ = std::fs::remove_file(&path);
+        }
+
+        #[test]
+        fn returning_to_panel_triggers_audio_recovery_callback() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static RETURNED: AtomicUsize = AtomicUsize::new(0);
+            fn bump() {
+                RETURNED.fetch_add(1, Ordering::SeqCst);
+            }
+            RETURNED.store(0, Ordering::SeqCst);
+            let (_dir, path, sway) = fake_sway("panel-return-audio", TV_SET_UP);
+            let (tx, rx) = channel();
+            let p = path.clone();
+            std::thread::spawn(move || {
+                let mut state = State::new(Duration::from_millis(30));
+                state.on_panel_return = bump;
+                let _ = listen(&p, &mut state, &move |tv: Option<Tv>| tx.send(tv).is_ok());
+            });
+            assert!(rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).unwrap().is_some());
+            assert_eq!(RETURNED.load(Ordering::SeqCst), 0, "connecting TV does not fire panel-return hook");
+            change(&sway, UNPLUGGED_DARK);
+            assert_eq!(rx.recv_timeout(crate::testutil::timeout(Duration::from_secs(2))).unwrap(), None);
+            assert_eq!(RETURNED.load(Ordering::SeqCst), 1, "returning to panel must trigger audio recovery hook");
+            let _ = std::fs::remove_file(&path);
+        }
+
+        #[test]
+        fn panel_return_recovery_skips_restore_quantum_while_a_game_is_running() {
+            use std::cell::Cell;
+
+            // While a game is running: HDMI recovery repairs H700 volume but must NOT call restore_quantum(),
+            // which would raise PipeWire's quantum underneath a running pocket-core with Ring::Short.
+            let restored = Cell::new(0usize);
+            let repaired = Cell::new(0usize);
+            assert!(watch::finish_audio_recovery(
+                || true,
+                || true,
+                || restored.set(restored.get() + 1),
+                || repaired.set(repaired.get() + 1),
+            ));
+            assert_eq!(restored.get(), 0, "restore_quantum must not run while a game is active");
+            assert_eq!(repaired.get(), 1, "volume repair still runs during a game");
+
+            // On the shelf (no game running): restore_quantum and volume repair both run.
+            assert!(watch::finish_audio_recovery(
+                || true,
+                || false,
+                || restored.set(restored.get() + 1),
+                || repaired.set(repaired.get() + 1),
+            ));
+            assert_eq!(restored.get(), 1, "restore_quantum must run on the shelf");
+            assert_eq!(repaired.get(), 2);
+
+            // When recovery did not restart any unit: neither hook runs.
+            assert!(!watch::finish_audio_recovery(
+                || false,
+                || false,
+                || restored.set(restored.get() + 1),
+                || repaired.set(repaired.get() + 1),
+            ));
+            assert_eq!((restored.get(), repaired.get()), (1, 2));
         }
     }
 }

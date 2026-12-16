@@ -6574,7 +6574,7 @@ Off: your saves stay on this Pocket.	Desligado: seus saves ficam neste Pocket.
 Sync Continue states	Sincronizar Continuar
 Works only while Sync saves is on.	Só com Sincronizar saves ligado.
 Off: only in-game saves sync.	Desligado: só os saves sincronizam.
-In-game saves still sync when this is off.	Os saves sincronizam mesmo com isso desligado.
+Syncs pocket-ui Continue states for the same core only.	Sincroniza o Continuar do pocket-ui só para o mesmo núcleo.
 Saves sync with RomM after you play. Switch it off above anytime.	Os saves sincronizam com o RomM depois de jogar. Desligue acima quando quiser.
 1 save will go to RomM with the next sync.	1 save vai para o RomM na próxima sincronização.
 {n} saves will go to RomM with the next sync.	{n} saves vão para o RomM na próxima sincronização.
@@ -7354,7 +7354,7 @@ Couldn't reach RomM · Continue of {s} goes up next time	Não foi possível fala
 Couldn't sync Continue. Your save here stays as it is.	Não foi possível sincronizar o Continuar. Seu save aqui continua como está.
 Couldn't send Continue to RomM.	Não foi possível enviar o Continuar para o RomM.
 RomM has a state for another core.	O RomM tem um estado para outro núcleo.
-RomM has states Continue can't load.	O RomM tem estados que o Continuar não consegue carregar.
+Only pocket-ui Continue states sync here.	Só estados de Continuar do pocket-ui sincronizam aqui.
 RomM's Continue is for another save.	O Continuar do RomM é para outro save.
 Continue here is from another core.	O Continuar aqui é de outro núcleo.
 Continue here is still in use.	O Continuar aqui ainda está em uso.
@@ -7374,3 +7374,28 @@ Map	Mapa
 Console desk	Mesa do console
 While playing	Ao jogar
 The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	A tela de baixo durante o jogo: escura, a mesa do console ou o manual e as notas. Toque nela para trocar.
+# Android player configurable fast-forward and rewind hotkeys
+Fast-forward button	Botão de avanço rápido
+Fast-forward mode	Modo de avanço rápido
+Rewind button	Botão de retroceder
+Button or chord for fast-forward.	Botão ou atalho para avanço rápido.
+A single button is reserved for fast-forward and not sent to the game.	Um botão único fica só para avanço rápido e não vai ao jogo.
+Toggle switches fast-forward on and off.	Alternar liga e desliga o avanço rápido.
+Hold fast-forwards only while the button is held.	Segurar acelera só enquanto o botão estiver pressionado.
+Button or chord held to rewind.	Botão ou atalho segurado para retroceder.
+A single button is reserved for rewind and not sent to the game.	Um botão único fica só para retroceder e não vai ao jogo.
+Toggle	Alternar
+Menu + R2	Menu + R2
+Menu + L2	Menu + L2
+Select + R2	Select + R2
+Select + L2	Select + L2
+Hold BACK + R2	Segure BACK + R2
+Hold HOME + R2	Segure HOME + R2
+Hold MENU + R2	Segure MENU + R2
+Hold MENU + L2	Segure MENU + L2
+Hold R2	Segure R2
+Hold L2	Segure L2
+Hold L3	Segure L3
+Hold R3	Segure R3
+Hold Select + R2	Segure Select + R2
+Hold Select + L2	Segure Select + L2

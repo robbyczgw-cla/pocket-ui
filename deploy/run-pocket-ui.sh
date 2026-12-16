@@ -555,7 +555,9 @@ kwin_session() {
   [ -e "$SWAY_BIN" ] && return 1
   [ -e "$KWIN_BIN" ] && return 0
   for c in "$PROC_DIR"/[0-9]*/comm; do
-    [ "$(cat "$c" 2>/dev/null)" = kwin_wayland ] && return 0
+    [ -r "$c" ] || continue
+    read -r comm <"$c" 2>/dev/null || continue
+    [ "$comm" = kwin_wayland ] && return 0
   done
   return 1
 }

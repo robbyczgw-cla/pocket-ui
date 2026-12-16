@@ -327,8 +327,8 @@ the switch is On again before its turn), and the in-game saves sync as before (`
   never does (its Continue goes up through `/api/states` with its labels). They are states of other builds of a core,
   often in RetroArch's container (`RASTATE`), which pocket-core's core refuses: taking one would say "Continue from
   RomM" and then start fresh, with the Continue here pushed to Previous quit. So none is ever taken, whatever its slot,
-  time or save. They are counted with the other states Continue can't load (`DownReport::foreign_states`: "RomM has
-  states Continue can't load."), another core's by its name ("RomM has a state for another core."). A bank that can't be
+  time or save. They are counted with the other states Continue can't load (`DownReport::foreign_states`: "Only
+  pocket-ui Continue states sync here."), another core's by its name ("RomM has a state for another core."). A bank that can't be
   read still makes the sync wait, as before.
 - **Both names, by play.** Rows of the core under either name are ordered by their `played` label (then RomM's time,
   then the id), not by when RomM got them: a 0.11 Pocket that comes back online sends its older Continue after a newer

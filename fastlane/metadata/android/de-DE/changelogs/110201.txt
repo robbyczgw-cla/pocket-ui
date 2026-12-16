@@ -1,0 +1,4 @@
+• Konfigurierbare Tasten für Vorspulen (Umschalten oder Halten) und Zurückspulen pro Spiel oder Konsole unter Optionen → Tempo & Vibration
+• Voller PSP-Memory-Stick im eingebauten Player: PSP/PLUGINS (wie FusionFix), PSP/TEXTURES und sicherer Slot-Abgleich für PSP/SAVEDATA
+• L1 und R1 als Pause-Taste für externe Bluetooth-Controller sowie ZR für NSO-SNES-Controller
+• Klarere RomM-Continue-Texte und sauberes Setup-Layout bei großer Schrift

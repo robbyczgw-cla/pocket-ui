@@ -6589,7 +6589,7 @@ Off: your saves stay on this Pocket.	Tắt: dữ liệu lưu chỉ ở trên Poc
 Sync Continue states	Đồng bộ điểm Tiếp tục
 Works only while Sync saves is on.	Chỉ hoạt động khi Đồng bộ dữ liệu lưu bật.
 Off: only in-game saves sync.	Tắt: chỉ đồng bộ dữ liệu lưu.
-In-game saves still sync when this is off.	Dữ liệu lưu vẫn đồng bộ khi tắt mục này.
+Syncs pocket-ui Continue states for the same core only.	Chỉ đồng bộ điểm Tiếp tục của pocket-ui cho cùng một lõi.
 Saves sync with RomM after you play. Switch it off above anytime.	Dữ liệu lưu sẽ đồng bộ với RomM sau khi bạn chơi. Có thể tắt ở trên bất cứ lúc nào.
 1 save will go to RomM with the next sync.	1 bản lưu sẽ được gửi lên RomM ở lần đồng bộ tới.
 {n} saves will go to RomM with the next sync.	{n} bản lưu sẽ được gửi lên RomM ở lần đồng bộ tới.
@@ -7369,7 +7369,7 @@ Couldn't reach RomM · Continue of {s} goes up next time	Không kết nối đư
 Couldn't sync Continue. Your save here stays as it is.	Không thể đồng bộ Tiếp tục. Bản lưu tại đây vẫn được giữ nguyên.
 Couldn't send Continue to RomM.	Không thể gửi Tiếp tục lên RomM.
 RomM has a state for another core.	RomM có trạng thái lưu cho lõi khác.
-RomM has states Continue can't load.	RomM có các trạng thái lưu mà Tiếp tục không thể tải.
+Only pocket-ui Continue states sync here.	Ở đây chỉ đồng bộ điểm Tiếp tục của pocket-ui.
 RomM's Continue is for another save.	Tiếp tục trên RomM dành cho bản lưu khác.
 Continue here is from another core.	Tiếp tục tại đây thuộc về lõi khác.
 Continue here is still in use.	Tiếp tục tại đây vẫn đang được dùng.
@@ -7389,3 +7389,28 @@ Map	Bản đồ
 Console desk	Bàn máy
 While playing	Khi chơi
 The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	Màn hình dưới khi chơi: tối, bàn máy, hoặc sách hướng dẫn và ghi chú. Chạm vào đó để đổi.
+# Android player configurable fast-forward and rewind hotkeys
+Fast-forward button	Nút tua nhanh
+Fast-forward mode	Chế độ tua nhanh
+Rewind button	Nút tua lại
+Button or chord for fast-forward.	Nút hoặc tổ hợp để tua nhanh.
+A single button is reserved for fast-forward and not sent to the game.	Nút đơn chỉ dùng để tua nhanh và không gửi vào game.
+Toggle switches fast-forward on and off.	Bật/tắt sẽ chuyển tua nhanh khi bấm.
+Hold fast-forwards only while the button is held.	Nhấn giữ chỉ tua nhanh khi đang giữ nút.
+Button or chord held to rewind.	Nút hoặc tổ hợp giữ để tua lại.
+A single button is reserved for rewind and not sent to the game.	Nút đơn chỉ dùng để tua lại và không gửi vào game.
+Toggle	Bật/tắt
+Menu + R2	Menu + R2
+Menu + L2	Menu + L2
+Select + R2	Select + R2
+Select + L2	Select + L2
+Hold BACK + R2	Giữ BACK + R2
+Hold HOME + R2	Giữ HOME + R2
+Hold MENU + R2	Giữ MENU + R2
+Hold MENU + L2	Giữ MENU + L2
+Hold R2	Giữ R2
+Hold L2	Giữ L2
+Hold L3	Giữ L3
+Hold R3	Giữ R3
+Hold Select + R2	Giữ Select + R2
+Hold Select + L2	Giữ Select + L2

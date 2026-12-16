@@ -298,11 +298,14 @@ pub struct Pacer {
     phase: u32,
     /// The last call was one of those refreshes between two core frames: no frame was due, by plan.
     resting: bool,
+    /// The last call intentionally ran zero frames (either `resting` in `every-k-refreshes` mode,
+    /// or a planned idle refresh in `by-time` mode such as PAL 50 Hz on a 60 Hz panel).
+    planned_idle: bool,
 }
 
 impl Pacer {
     pub fn new(core_fps: f64, display_hz: f64) -> Self {
-        let mut p = Pacer { core: 60.0, refresh: 60.0, grid: None, owed: 0.0, per_frame: 0.0, missed: 0, phase: 0, resting: false };
+        let mut p = Pacer { core: 60.0, refresh: 60.0, grid: None, owed: 0.0, per_frame: 0.0, missed: 0, phase: 0, resting: false, planned_idle: false };
         p.set_rates(core_fps, display_hz);
         p
     }
@@ -404,6 +407,7 @@ impl Pacer {
         self.missed = 0;
         self.phase = 0;
         self.resting = false;
+        self.planned_idle = false;
     }
 
     /// The core frames due at this call. One per refresh that passed since the last counted one (normally one; two after
@@ -412,6 +416,7 @@ impl Pacer {
     pub fn due(&mut self, now: Instant) -> u32 {
         let period = 1.0 / self.refresh;
         self.resting = false;
+        self.planned_idle = false;
         let Some(grid) = self.grid else {
             self.grid = Some(now);
             self.owed = 0.0;
@@ -486,7 +491,9 @@ impl Pacer {
         }
         // Do not keep a debt beyond what one call can pay back.
         self.owed = self.owed.min(frame * MAX_PER_REFRESH as f64);
-        (n as u32).min(MAX_PER_REFRESH)
+        let out = (n as u32).min(MAX_PER_REFRESH);
+        self.planned_idle = out == 0 && self.missed == 0;
+        out
     }
 
     /// [`Pacer::due`] for a core locked every `k`-th refresh (a 60 fps game on 120 Hz: k = 2), `refreshes` counted since
@@ -501,6 +508,7 @@ impl Pacer {
         self.phase = total % k;
         if frames == 0 {
             self.resting = true;
+            self.planned_idle = true;
             return 0;
         }
         // The frames must fit in the share of the time until the next frame's refresh (k refreshes after one on time,
@@ -513,6 +521,174 @@ impl Pacer {
             self.grid = Some(now);
         }
         run
+    }
+
+    /// Real-time budget for one steady core frame: `k / refresh` when locked every `k`-th refresh,
+    /// or `1 / core` in `by-time` mode.
+    pub fn frame_budget(&self) -> Duration {
+        let secs = match self.refreshes_per_frame() {
+            Some(k) => k as f64 / self.refresh,
+            None => 1.0 / self.core,
+        };
+        Duration::from_secs_f64(secs)
+    }
+
+    /// Whether the current plain-play frame kept steady pacing: one due frame, one frame run, no missed
+    /// refreshes, not resting, and both core run time and turn elapsed time stayed within one frame budget.
+    pub fn steady_frame(&self, due: u32, ran: u32, core_time: Duration, elapsed: Duration) -> bool {
+        let budget = self.frame_budget();
+        due == 1 && ran == 1 && self.missed == 0 && !self.resting && core_time < budget && elapsed < budget
+    }
+
+    /// Whether the current plain-play refresh kept steady pacing for audio drift control: either a single
+    /// steady core frame ([`Self::steady_frame`]) or a planned idle tick (`due == 0`, `ran == 0`, no missed
+    /// refreshes, within one frame budget), such as PAL 50 Hz on a 60 Hz panel or a resting refresh on a
+    /// 120 Hz panel. Real drops, catch-up bursts, early wakeups, and slow turns return `false`.
+    pub fn steady_pacing(&self, due: u32, ran: u32, core_time: Duration, elapsed: Duration) -> bool {
+        let budget = self.frame_budget();
+        let active = due == 1 && ran == 1 && !self.resting;
+        let idle = due == 0 && ran == 0 && self.planned_idle;
+        (active || idle) && self.missed == 0 && core_time < budget && elapsed < budget
+    }
+}
+
+/// How far a measured per-refresh panel rate may deviate from the reported display rate (±3 %).
+pub const PANEL_RATE_TOLERANCE: f64 = 0.03;
+/// Per-frame interval acceptance window around the nominal refresh period (±15 %): admits normal VSync
+/// and scheduler jitter without asymmetric clipping while rejecting missed refreshes (200 %) and early swaps.
+const PANEL_GAP_ACCEPT: f64 = 0.15;
+/// Minimum relative deviation required before shifting the effective panel rate (0.25 % deadband keeps
+/// accurate panels and borderline measurements from chattering or resetting audio drift trim).
+const PANEL_RATE_ENTER_DELTA: f64 = 0.0025;
+/// Tighter threshold to snap back to the reported rate once off-rate (Schmitt hysteresis prevents oscillation).
+const PANEL_RATE_EXIT_DELTA: f64 = 0.0012;
+/// Unbroken clean single-refresh intervals per measurement span (~2.5 s at 60 Hz; interior jitter telescopes out).
+const PANEL_RATE_WINDOW: u32 = 150;
+
+/// Outlier-filtered real panel refresh-rate estimator for `per-refresh` playback.
+///
+/// Some handheld DSI panels report 60.00 Hz while swapping at a measurably different cadence (for example
+/// 16.80 ms / 59.52 Hz). Measuring the exact elapsed span `(t_end - t_start) / n` across unbroken clean
+/// single-refresh runs telescopes out interior VSync jitter; any outlier, pause, or non-clean tick discards
+/// the active run and its immediately following rebound interval so paired delay/catch-up gaps cannot bias
+/// the estimate upward.
+#[derive(Debug, Clone)]
+pub struct RefreshTracker {
+    reported_hz: f64,
+    effective_hz: f64,
+    last: Option<Instant>,
+    run_start: Option<Instant>,
+    count: u32,
+    /// True once at least one in-range interval passed after startup or a break, anchoring `run_start`.
+    settled: bool,
+}
+
+impl RefreshTracker {
+    pub fn new(reported_hz: f64) -> Self {
+        let hz = if reported_hz.is_finite() { reported_hz.clamp(10.0, 480.0) } else { 60.0 };
+        Self { reported_hz: hz, effective_hz: hz, last: None, run_start: None, count: 0, settled: false }
+    }
+
+    /// Resets the tracker for a new reported display rate (for example after an HDMI plug/unplug mode change).
+    pub fn set_reported(&mut self, reported_hz: f64) {
+        if !reported_hz.is_finite() {
+            return;
+        }
+        let hz = reported_hz.clamp(10.0, 480.0);
+        self.reported_hz = hz;
+        self.effective_hz = hz;
+        self.reset_run();
+    }
+
+    /// Breaks interval continuity across a pause, wake, or non-steady frame without forgetting the learned rate.
+    pub fn break_gap(&mut self) {
+        self.reset_run();
+    }
+
+    fn reset_run(&mut self) {
+        self.last = None;
+        self.run_start = None;
+        self.count = 0;
+        self.settled = false;
+    }
+
+    /// Reported display refresh rate in Hz.
+    pub fn reported_hz(&self) -> f64 {
+        self.reported_hz
+    }
+
+    /// Current effective refresh rate to use for audio sync in `per-refresh` mode.
+    pub fn effective_hz(&self) -> f64 {
+        self.effective_hz
+    }
+
+    /// Observes one display tick at `now`. When `clean` is false (pause, stall, missed refresh, fast-forward,
+    /// rewind, or CPU-bound frame), discards the active run and returns `None`. Any out-of-range interval also
+    /// discards the active run and skips the immediately following rebound interval. Returns `Some(hz)` only
+    /// when an unbroken clean run shifts the effective rate beyond the hysteresis deadband.
+    pub fn observe(&mut self, now: Instant, clean: bool) -> Option<f64> {
+        if !clean {
+            self.reset_run();
+            return None;
+        }
+        let Some(prev) = self.last.replace(now) else {
+            return None;
+        };
+        let gap_us = now.saturating_duration_since(prev).as_micros();
+        let nominal_us = 1_000_000.0 / self.reported_hz;
+        let lo = (nominal_us * (1.0 - PANEL_GAP_ACCEPT)) as u128;
+        let hi = (nominal_us * (1.0 + PANEL_GAP_ACCEPT)) as u128;
+        if !(lo..=hi).contains(&gap_us) {
+            // Discard the broken run and clear `last` so the immediately following rebound interval is skipped.
+            self.reset_run();
+            return None;
+        }
+        if !self.settled {
+            // Require one clean interval after startup or a break before anchoring the span start.
+            self.settled = true;
+            self.run_start = Some(now);
+            self.count = 0;
+            return None;
+        }
+        let Some(start) = self.run_start else {
+            self.run_start = Some(now);
+            self.count = 0;
+            return None;
+        };
+        self.count += 1;
+        if self.count < PANEL_RATE_WINDOW {
+            return None;
+        }
+        let span_s = now.saturating_duration_since(start).as_secs_f64();
+        let n = self.count as f64;
+        self.run_start = Some(now);
+        self.count = 0;
+        if span_s <= 0.0 {
+            return None;
+        }
+        let lo_hz = self.reported_hz * (1.0 - PANEL_RATE_TOLERANCE);
+        let hi_hz = self.reported_hz * (1.0 + PANEL_RATE_TOLERANCE);
+        let measured = (n / span_s).clamp(lo_hz, hi_hz);
+        let at_reported = (self.effective_hz - self.reported_hz).abs() < f64::EPSILON;
+        let delta_reported = (measured - self.reported_hz).abs();
+        let candidate = if at_reported {
+            if delta_reported < self.reported_hz * PANEL_RATE_ENTER_DELTA {
+                self.reported_hz
+            } else {
+                measured
+            }
+        } else if delta_reported < self.reported_hz * PANEL_RATE_EXIT_DELTA {
+            self.reported_hz
+        } else {
+            measured
+        };
+        let returning_to_reported = !at_reported && (candidate - self.reported_hz).abs() < f64::EPSILON;
+        if returning_to_reported || (candidate - self.effective_hz).abs() >= self.reported_hz * PANEL_RATE_ENTER_DELTA {
+            self.effective_hz = candidate;
+            Some(candidate)
+        } else {
+            None
+        }
     }
 }
 
@@ -1646,5 +1822,178 @@ mod tests {
         assert!(line.contains("mode=every-2-refreshes") && line.ends_with("fast_cpus=4-7 rests=1"), "{line}");
         assert!(stats.line(Some(1), 60.0, 60.0, 4, 0, "all").ends_with("fast_cpus=all"));
         assert!(stats.line(None, 50.0, 60.0, 4, 0, "all").contains("mode=by-time"));
+    }
+
+    #[test]
+    fn refresh_tracker_measures_off_rate_panel_and_ignores_outliers_and_exact_panels() {
+        let start = Instant::now();
+        // A 59.52 Hz panel (16.80 ms swap interval) reported as 60.00 Hz with jitter and occasional stall spikes.
+        let mut tracker = RefreshTracker::new(60.0);
+        let mut t_us = 0u64;
+        let mut updated = None;
+        for i in 0..260u64 {
+            let spike = i == 30 || i == 90;
+            let step_us = if spike { 33_600 } else { (16_800i64 + jitter(i, 350)) as u64 };
+            t_us += step_us;
+            if let Some(hz) = tracker.observe(start + Duration::from_micros(t_us), !spike) {
+                updated = Some(hz);
+            }
+        }
+        let hz = updated.expect("59.52 Hz panel must be detected after a clean window");
+        assert!((hz - (1000.0 / 16.80)).abs() < 0.08, "expected ~59.52 Hz, got {hz:.3}");
+        assert_eq!(tracker.effective_hz(), hz);
+
+        // Pause break preserves the learned effective rate and ignores the gap across the pause.
+        tracker.break_gap();
+        t_us += 5_000_000;
+        assert_eq!(tracker.observe(start + Duration::from_micros(t_us), true), None);
+        assert_eq!(tracker.effective_hz(), hz);
+
+        // An accurate 60.00 Hz panel with normal ±0.4 ms jitter stays snapped at reported 60.00 Hz.
+        let mut exact = RefreshTracker::new(60.0);
+        for i in 0..600u64 {
+            let et_us = ((i + 1) as f64 * (1_000_000.0 / 60.0)) as u64;
+            let at = (et_us as i64 + jitter(i, 400)).max(0) as u64;
+            assert_eq!(exact.observe(start + Duration::from_micros(at), true), None, "accurate 60 Hz panel must not twitch");
+        }
+        assert_eq!(exact.effective_hz(), 60.0);
+
+        // A slow CPU-bound stream (25 ms gaps) is outside the ±15 % acceptance window and never shifts the rate.
+        let mut slow = RefreshTracker::new(60.0);
+        for i in 0..300u64 {
+            assert_eq!(slow.observe(start + Duration::from_millis(i * 25), true), None);
+        }
+        assert_eq!(slow.effective_hz(), 60.0);
+    }
+
+    /// Periodic +2.7 ms wakeup delays on an exact 60.00 Hz panel (one frame per refresh, with single-frame
+    /// or two-frame catch-up back onto the VSync grid) must never bias `RefreshTracker` upward toward 61 Hz
+    /// or emit spurious rate changes that would reset audio drift trim.
+    #[test]
+    fn refresh_tracker_ignores_periodic_paired_2_7_ms_jitter_on_exact_60_hz_panel() {
+        let start = Instant::now();
+        let period_us = 1_000_000.0 / 60.0;
+
+        // Pattern A: periodic +2.7 ms delay followed by +0.4 ms partial catch-up then back on grid
+        // (produces a rejected +2.7 ms gap followed by an accepted -2.3 ms rebound and -0.4 ms tail).
+        let mut partial_rebound = RefreshTracker::new(60.0);
+        for i in 0..1200u64 {
+            let offset_us: i64 = match i % 9 {
+                4 => 2_700,
+                5 => 400,
+                _ => 0,
+            };
+            let at_us = ((i as f64 * period_us).round() as i64 + offset_us).max(0) as u64;
+            let update = partial_rebound.observe(start + Duration::from_micros(at_us), true);
+            assert_eq!(update, None, "periodic +2.7 ms jitter must not shift 60 Hz panel at frame {i}: got {update:?}");
+        }
+        assert_eq!(partial_rebound.effective_hz(), 60.0);
+
+        // Pattern B: previous frame slightly early (-0.3 ms), delayed frame +2.4 ms (+2.7 ms gap), next frame on grid (-2.4 ms rebound).
+        let mut asymmetric_rebound = RefreshTracker::new(60.0);
+        for i in 0..1200u64 {
+            let offset_us: i64 = match i % 10 {
+                4 => -300,
+                5 => 2_400,
+                _ => 0,
+            };
+            let at_us = ((i as f64 * period_us).round() as i64 + offset_us).max(0) as u64;
+            let update = asymmetric_rebound.observe(start + Duration::from_micros(at_us), true);
+            assert_eq!(update, None, "asymmetric +2.7 ms/-2.4 ms jitter must not shift 60 Hz panel at frame {i}: got {update:?}");
+        }
+        assert_eq!(asymmetric_rebound.effective_hz(), 60.0);
+
+        // Pattern C: clean 60 Hz after a noisy burst of +2.7 ms delays stays at 60.00 Hz without oscillating.
+        let mut burst_then_clean = RefreshTracker::new(60.0);
+        for i in 0..1000u64 {
+            let offset_us: i64 = if i < 400 {
+                match i % 9 {
+                    4 => 2_700,
+                    5 => 400,
+                    _ => 0,
+                }
+            } else {
+                jitter(i, 350)
+            };
+            let at_us = ((i as f64 * period_us).round() as i64 + offset_us).max(0) as u64;
+            assert_eq!(burst_then_clean.observe(start + Duration::from_micros(at_us), true), None,
+                "burst-then-clean 60 Hz panel must never trigger a trim reset at frame {i}");
+        }
+        assert_eq!(burst_then_clean.effective_hz(), 60.0);
+
+        // Pattern D: paired +2.4 ms/-2.4 ms jitter inside the ±15 % window telescopes out across the unbroken span.
+        let mut interior_jitter = RefreshTracker::new(60.0);
+        for i in 0..1200u64 {
+            let offset_us: i64 = if i % 10 == 5 { 2_400 } else { 0 };
+            let at_us = ((i as f64 * period_us).round() as i64 + offset_us).max(0) as u64;
+            assert_eq!(interior_jitter.observe(start + Duration::from_micros(at_us), true), None,
+                "paired interior jitter must telescope out on 60 Hz panel at frame {i}");
+        }
+        assert_eq!(interior_jitter.effective_hz(), 60.0);
+    }
+
+    #[test]
+    fn pacer_steady_frame_rejects_overrun_core_or_turn_time() {
+        let mut pacer = Pacer::new(60.0, 60.0);
+        let t0 = Instant::now();
+        let due = pacer.due(t0);
+        assert_eq!(due, 1);
+        assert!(pacer.steady_frame(due, 1, Duration::from_millis(4), Duration::from_millis(6)));
+        // Slow core run or slow upload/turn exceeding one refresh budget must mark the frame non-steady
+        // even though `due` was 1 and `missed` was 0 at call start.
+        assert!(!pacer.steady_frame(due, 1, Duration::from_millis(48), Duration::from_millis(49)));
+        assert!(!pacer.steady_frame(due, 1, Duration::from_millis(4), Duration::from_millis(20)));
+        assert!(!pacer.steady_frame(2, 2, Duration::from_millis(4), Duration::from_millis(6)));
+
+        // On a 120 Hz panel locked every 2 refreshes, one frame budget is 2 / 120 = 16.67 ms (not 8.33 ms).
+        let mut fast = Pacer::new(60.0, 120.0);
+        let fast_due = fast.due(t0);
+        assert!(fast.steady_frame(fast_due, 1, Duration::from_millis(10), Duration::from_millis(12)));
+        assert!(!fast.steady_frame(fast_due, 1, Duration::from_millis(20), Duration::from_millis(20)));
+    }
+
+    #[test]
+    fn pacer_steady_pacing_accepts_planned_idle_ticks_and_rejects_drops_and_overruns() {
+        let t0 = Instant::now();
+
+        // PAL 50 Hz on a 60 Hz panel: 10 planned `due == 0` ticks per second stay steady for audio drift.
+        let mut pal = Pacer::new(50.0, 60.0);
+        let period = Duration::from_secs_f64(1.0 / 60.0);
+        let mut planned_idles = 0u32;
+        for i in 0..60u32 {
+            let due = pal.due(t0 + period * i);
+            if due == 0 {
+                planned_idles += 1;
+                assert!(!pal.steady_frame(0, 0, Duration::ZERO, Duration::from_millis(1)));
+                assert!(pal.steady_pacing(0, 0, Duration::ZERO, Duration::from_millis(1)),
+                    "planned PAL idle tick at refresh {i} must stay steady");
+                assert!(!pal.steady_pacing(0, 0, Duration::ZERO, Duration::from_millis(25)),
+                    "overrun turn on an idle tick must still trip holdoff");
+            } else {
+                assert_eq!(due, 1);
+                assert!(pal.steady_pacing(1, 1, Duration::from_millis(5), Duration::from_millis(7)));
+            }
+        }
+        assert_eq!(planned_idles, 10, "expected 10 planned idle ticks per second for 50 Hz on 60 Hz");
+
+        // A real missed refresh on PAL still trips holdoff (`steady_pacing == false`).
+        let late_due = pal.due(t0 + period * 62);
+        assert!(pal.missed() >= 1);
+        assert!(!pal.steady_pacing(late_due, late_due, Duration::from_millis(4), Duration::from_millis(6)));
+
+        // An early wakeup (`refreshes < 1.0`) is not a planned idle tick.
+        let mut locked60 = Pacer::new(60.0, 60.0);
+        assert_eq!(locked60.due(t0), 1);
+        assert_eq!(locked60.due(t0 + Duration::from_millis(2)), 0);
+        assert!(!locked60.steady_pacing(0, 0, Duration::ZERO, Duration::from_millis(1)));
+
+        // 60 fps on a 120 Hz panel: resting refreshes between active frames stay steady.
+        let mut fast = Pacer::new(60.0, 120.0);
+        let fast_period = Duration::from_secs_f64(1.0 / 120.0);
+        assert_eq!(fast.due(t0), 1);
+        assert_eq!(fast.due(t0 + fast_period), 0);
+        assert!(fast.resting());
+        assert!(fast.steady_pacing(0, 0, Duration::ZERO, Duration::from_millis(2)));
+        assert!(!fast.steady_pacing(0, 0, Duration::ZERO, Duration::from_millis(20)));
     }
 }

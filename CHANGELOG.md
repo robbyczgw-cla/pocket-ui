@@ -5,6 +5,30 @@ Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, a minor 
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-16
+
+### Added
+
+- **Android player speed hotkeys** · **Pause menu → Options → Speed & rumble** adds configurable **Fast-forward button** (`Menu + R2`, `R2`, `L2`, `L3`, `R3`, `Select + R2`, `Off`), **Fast-forward mode** (`Toggle` or `Hold`) and **Rewind button** (`Menu + L2`, `L2`, `L3`, `R3`, `Select + L2`, `Off`), saved per console or per game with per-key inheritance.
+- **Android PSP memory stick bridge** · Built-in PPSSPP mirrors external `PSP/PLUGINS` (such as FusionFix) and `PSP/TEXTURES`, enables texture replacement when custom textures are present, and syncs `PSP/SAVEDATA` atomically per save slot with automatic conflict backups.
+- **External Bluetooth pause keys** · **L1** and **R1** are now available as pause key choices for external Bluetooth controllers.
+- **Test buttons keycode logging** · **Test buttons** logs unknown keycodes so new controller mappings are easy to report.
+
+### Changed
+
+- **RomM Continue sync wording** · Settings descriptions and notices across all nine languages clarify that only same-core pocket-ui Continue states sync.
+- **README Discord links** · Prominent links to the Discord community in the README.
+
+### Fixed
+
+- **Off-rate H700 audio drift** · Audio rate control and per-refresh pacing now track each display's real refresh rate (fixing audio crackles on 59.52 Hz panels such as the RG35XX SP on GBC and SNES) while keeping 50 Hz PAL timing steady.
+- **HDMI unplug PipeWire recovery** · Automatic bounded PipeWire service recovery restores audio if PipeWire or `pipewire-pulse` stops after disconnecting HDMI or failing ALSA open.
+- **NSO SNES controller ZR mapping** · Mapped `ZR` (`b15`) out of the box for NSO SNES controllers under `hid-generic`.
+- **Setup Files/BIOS and share layout** · Column widths now fit the widest label, fixing Retro 640x480 Large text fit in CJK, Vietnamese and Italian.
+- **Quick settings and level polling** · Holding Home across a game exit no longer opens Quick settings by mistake, and stale background polls never overwrite a newer brightness or volume press.
+
+**Thank you** to thaBadfish, controlaltnerd, kubrick89 and Sunraku for testing and for the reports that shaped 0.11.2.
+
 ## [0.11.1] - 2026-12-15
 
 ### Added

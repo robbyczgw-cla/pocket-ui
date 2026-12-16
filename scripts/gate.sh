@@ -36,6 +36,65 @@ if [ "${1:-}" = --quick ]; then quick=1; shift; fi
 case ${1:-} in --*) echo "usage: scripts/gate.sh [--quick] [worktree]" >&2; exit 2 ;; esac
 dir=${1:-$(cd "$(dirname "$0")/.." && pwd)}
 cd "$dir" || exit 2
+# GATE_SHARD (full gate only): all (default), or disjoint parts of the same full gate across hosts:
+#   main  = everything except the Brick stage (unpartitioned)
+#   main1 = primary partitioned main shard (compile-first, cheap checks, nextest --partition count:1/N,
+#           doctests, shells, JVM companion, i18n snapshots, serial timing; default 1/2)
+#   main2..mainN = worker nextest partition count:K/N only (default 2/2 for main2)
+#   brick = only the Brick stage
+# GATE_NEXTEST_PART (optional I/N, 1 <= I <= N, N >= 2) overrides the partition for main1/main2..mainN.
+shard=${GATE_SHARD:-all}
+nextest_part=${GATE_NEXTEST_PART:-}
+is_worker_shard=0
+case $shard in
+    all)
+        [ -z "$nextest_part" ] || { echo "GATE: GATE_NEXTEST_PART requires GATE_SHARD=main1/main2..mainN, not all"; exit 2; } ;;
+    brick)
+        [ -n "${GATE_FULL:-}" ] || { echo "GATE: GATE_SHARD=$shard needs GATE_FULL=1 (shards split the full gate only)"; exit 2; }
+        [ -z "$nextest_part" ] || { echo "GATE: GATE_NEXTEST_PART cannot be combined with GATE_SHARD=brick"; exit 2; } ;;
+    main)
+        [ -n "${GATE_FULL:-}" ] || { echo "GATE: GATE_SHARD=$shard needs GATE_FULL=1 (shards split the full gate only)"; exit 2; }
+        [ -z "$nextest_part" ] || { echo "GATE: GATE_NEXTEST_PART requires GATE_SHARD=main1/main2..mainN, not main"; exit 2; } ;;
+    main[1-9]|main[1-9][0-9]*)
+        [ -n "${GATE_FULL:-}" ] || { echo "GATE: GATE_SHARD=$shard needs GATE_FULL=1 (shards split the full gate only)"; exit 2; }
+        shard_num=${shard#main}
+        if [ -z "$nextest_part" ]; then
+            case $shard_num in
+                1) nextest_part=1/2 ;;
+                2) nextest_part=2/2 ;;
+                *) echo "GATE: GATE_SHARD=$shard needs GATE_NEXTEST_PART=$shard_num/N (N >= $shard_num)"; exit 2 ;;
+            esac
+        fi
+        case $nextest_part in
+            *[!0-9/]*|""|/*|*/|*/*/*)
+                echo "GATE: invalid GATE_NEXTEST_PART=$nextest_part (want I/N with 1 <= I <= N, N >= 2)"; exit 2 ;;
+            */*)
+                part_i=${nextest_part%/*} part_n=${nextest_part#*/}
+                case $part_i:$part_n in
+                    0*:*|*:0*) echo "GATE: invalid GATE_NEXTEST_PART=$nextest_part (indices start at 1)"; exit 2 ;;
+                esac
+                if [ "$part_n" -lt 2 ] || [ "$part_i" -lt 1 ] || [ "$part_i" -gt "$part_n" ]; then
+                    echo "GATE: invalid GATE_NEXTEST_PART=$nextest_part (want 1 <= I <= N, N >= 2)"; exit 2
+                fi
+                if [ "$part_i" -ne "$shard_num" ]; then
+                    echo "GATE: GATE_SHARD=$shard does not match GATE_NEXTEST_PART=$nextest_part"; exit 2
+                fi ;;
+            *)
+                echo "GATE: invalid GATE_NEXTEST_PART=$nextest_part (want I/N with 1 <= I <= N, N >= 2)"; exit 2 ;;
+        esac
+        [ "$shard_num" -eq 1 ] || is_worker_shard=1 ;;
+    *) echo "GATE: unknown GATE_SHARD=$shard (use all, main, main1..mainN or brick)"; exit 2 ;;
+esac
+if [ -n "$nextest_part" ]; then
+    case ${GATE_RUNNER:-auto} in
+        auto|nextest) ;;
+        cargo) echo "GATE: shard $shard (partition count:$nextest_part) requires cargo nextest (GATE_RUNNER=cargo refused)"; exit 2 ;;
+        *) echo "GATE: unknown GATE_RUNNER (use auto, cargo or nextest)"; exit 2 ;;
+    esac
+    if ! cargo nextest --version >/dev/null 2>&1 || [ ! -f .config/nextest.toml ]; then
+        echo "GATE: shard $shard (partition count:$nextest_part) requires cargo nextest and .config/nextest.toml"; exit 2
+    fi
+fi
 # The runner guarantees one train per host only when EXCLUSIVE is set. CPU caps
 # apply to every tier, including quick/docs; parallel lanes use whole SMT groups.
 allocation=$(python3 scripts/gate-cpus.py) || exit 1
@@ -54,66 +113,9 @@ if [ -z "${GATE_SOURCES_STAMPED:-}" ]; then
     for input in src tests examples assets; do [ ! -d "$input" ] || find "$input" -type f -exec touch {} + || exit 1; done
 fi
 name=$(basename "$(pwd)")
+[ "$shard" = all ] || name="$name-$shard"
 T=/tmp/gate-test-$name.log L=/tmp/gate-launcher-$name.log V=/tmp/gate-verify-$name.log C=/tmp/gate-licences-$name.log
 P=/tmp/gate-package-$name.log Q=/tmp/gate-grub-$name.log G=/tmp/gate-image-grub-$name.log F=/tmp/gate-fat-hook-$name.log
-# Private-data scan (fails fast, before any compile). The script is maintainer tooling and is not in the public export.
-if [ -f scripts/check-leaks.sh ] && [ -z "${GATE_LEAKS_DONE:-}" ]; then
-    leaks_start=$(date +%s)
-    leaks=$(sh scripts/check-leaks.sh "$(pwd)" 2>&1) || {
-        echo "GATE: leak scan FAILED (scripts/check-leaks.sh; docs/dev/merge-gate.md \"Private-data scan\")"
-        echo "$leaks"
-        exit 1
-    }
-    [ -z "$leaks" ] || echo "$leaks"
-    echo "gate: leak scan ok ($(( $(date +%s) - leaks_start )) s)"
-fi
-# What did the branch change? Against the merge base with main (committed, uncommitted and new files). A remote gate has no .git:
-# tools/remote-gate.sh writes the list to .gate-changed there. Nothing known or an empty list: run everything.
-changed=
-if [ -f .gate-changed ]; then changed=$(cat .gate-changed)
-elif base=$(git merge-base "${GATE_BASE:-main}" HEAD 2>/dev/null); then
-    changed=$( { git diff --name-only "$base"; git ls-files -o --exclude-standard; } | sort -u )
-fi
-# A tool's own self-test runs when the change touches the tool (25.11.2026, gate false reds): test-check-changelog.py went red
-# beside check-changelog.py for the same CHANGELOG line, and the gate's own fixtures ran in every train. GATE_FULL=1 (nightly,
-# release check) and an unknown change list run them all.  tool_changed ERE: the change list has a path matching ERE.
-tool_changed() { [ -n "${GATE_FULL:-}" ] || [ -z "$changed" ] || printf '%s\n' "$changed" | grep -Eq "$1"; }
-# Fast checks (19.11.2026, fail-fast): the script checks that turned the most trains red, before any build - seconds, not the
-# 20 minutes until the suites reach the same verdict. The translation audit (a painted string without a German line) and the
-# reader inventory (tests/data_sources.rs runs the same script later). Each only when the tree has it; all at once.
-# 20.11.2026: the CHANGELOG guard (scripts/check-changelog.py): the queue's union merge had put copies of [Unreleased] lines
-# back under the published [0.5.1] with a green gate. Here it checks the train's tree after that merge; --no-vetoed keeps
-# its verdict the same on every gate host (the vetoed list is the maintainer's, the queue client checks it before queueing).
-fast_started=$(date +%s) fast_pids= fast_names=
-for fast_check in i18n-extract.py reader-inventory.py check-changelog.py systems-gen.py devices-gen.py game-profiles-gen.py test-check-changelog.py test-reader-inventory.py \
-    test-i18n-extract.py kern-walk.py; do
-    [ -f "scripts/$fast_check" ] || continue
-    case $fast_check in
-    # The Kern walker's own numbers on made-up pictures (no shell suite reads it; gate-parts.py NOT_SHELL).
-    kern-walk.py) tool_changed '^scripts/kern-walk\.py$' && python3 -c 'import numpy' 2>/dev/null || continue ;;
-    test-check-changelog.py) tool_changed '^scripts/(test-)?check-changelog\.py$|^scripts/changelog-published\.txt$' || continue ;;
-    test-reader-inventory.py) tool_changed '^scripts/(test-)?reader-inventory\.py$' || continue ;;
-    test-i18n-extract.py) tool_changed '^scripts/(test-)?i18n-extract\.py$' || continue ;;
-    esac
-    case $fast_check in i18n-extract.py|systems-gen.py|devices-gen.py|game-profiles-gen.py) fast_args=--check ;; check-changelog.py) fast_args=--no-vetoed ;; kern-walk.py) fast_args=--self-test ;; *) fast_args= ;; esac
-    # shellcheck disable=SC2086
-    python3 -I "scripts/$fast_check" $fast_args >"/tmp/gate-fast-$name.$fast_check.log" 2>&1 &
-    fast_pids="$fast_pids $!" fast_names="$fast_names $fast_check"
-done
-fast_failed=
-set -- $fast_names
-for fast_pid in $fast_pids; do
-    wait "$fast_pid" || fast_failed="$fast_failed $1"
-    shift
-done
-if [ -n "$fast_failed" ]; then
-    for fast_check in $fast_failed; do
-        echo "GATE: fast checks FAILED: scripts/$fast_check ($(( $(date +%s) - fast_started )) s; /tmp/gate-fast-$name.$fast_check.log)"
-        tail -20 "/tmp/gate-fast-$name.$fast_check.log"
-    done
-    exit 1
-fi
-[ -z "$fast_names" ] || echo "gate: fast checks ok:$fast_names ($(( $(date +%s) - fast_started )) s)"
 if [ "$quick" -eq 1 ]; then profile=${GATE_PROFILE:-quick}; else profile=${GATE_PROFILE:-gate}; fi
 case $profile in release) pflag=--release ;; *) pflag="--profile $profile" ;; esac
 
@@ -124,6 +126,199 @@ current_nice=$(ps -o nice= -p $$ 2>/dev/null | tr -d ' ')
 case $current_nice in ''|*[!0-9-]*) current_nice=0 ;; esac
 nice_increment=$((10 - current_nice))
 [ "$nice_increment" -ge 0 ] || nice_increment=0
+
+# Shared helpers used by both main/main1 and worker nextest shards so filters and reporting stay identical.
+apply_host_budgets() {
+    budget_tests= budget_suites=
+    if [ -f scripts/host-budgets.txt ]; then
+        budget_tests=$(sed -n 's/^test [^ ]* \([^ ]*\)$/\1/p' scripts/host-budgets.txt | tr '\n' ' ')
+        budget_suites=$(sed -n 's/^suite \([^ ]*\)$/\1/p' scripts/host-budgets.txt | tr '\n' ' ')
+        [ -z "$budget_tests$budget_suites" ] || echo "gate: host timing budgets are warnings (scripts/host-budgets.sh, nightly): $(echo $budget_tests $budget_suites | wc -w) tests and suites left out"
+        flaky_skip="$flaky_skip $budget_tests"
+        # The budget suites leave the named programs; GATE_FULL=1 runs every program: name them, without the budget suites.
+        for suite in $budget_suites; do rust_targets=$(printf '%s\n' " $rust_targets " | sed "s/ --test $suite / /; s/^ *//; s/ *\$//"); done
+        if [ -z "$rust_targets" ] && [ -n "$budget_suites" ] && [ "$docs_only" -eq 0 ]; then
+            rust_targets="--lib --bins"
+            for suite in tests/*.rs; do
+                [ -f "$suite" ] || continue
+                suite=$(basename "$suite" .rs)
+                case " $budget_suites " in *" $suite "*) ;; *) rust_targets="$rust_targets --test $suite" ;; esac
+            done
+        fi
+    fi
+}
+
+print_nextest_slowest() {
+    nextest_junit=
+    if [ -f "$1" ]; then nextest_junit=$1
+    elif [ -f "$2" ]; then nextest_junit=$2; fi
+    if [ -n "$nextest_junit" ]; then
+        python3 -I - "$nextest_junit" <<'SLOWEST' || true
+import sys
+import xml.etree.ElementTree as ET
+
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    sys.exit(0)
+
+cases = []
+for suite in root.iter("testsuite"):
+    sname = suite.attrib.get("name", "")
+    for tc in suite.findall("testcase"):
+        name = tc.attrib.get("name", "")
+        cls = tc.attrib.get("classname", "") or sname
+        label = f"{cls} {name}".strip() if cls else name
+        try:
+            dur = float(tc.attrib.get("time", "0"))
+        except ValueError:
+            dur = 0.0
+        cases.append((dur, label))
+
+if not cases:
+    sys.exit(0)
+
+cases.sort(key=lambda item: (-item[0], item[1]))
+top = cases[:20]
+total_s = sum(d for d, _ in cases)
+print(f"gate: slowest {len(top)} nextest tests (of {len(cases)}, {total_s:.1f}s sum):")
+for rank, (dur, label) in enumerate(top, 1):
+    print(f"gate:   {rank:2d}. {dur:7.2f}s  {label}")
+SLOWEST
+    fi
+}
+
+# Worker nextest partition shard (GATE_SHARD=main2..mainN): runs only nextest --partition count:K/N with the exact
+# same targets, profile and host-budget exclusions as main1. Leaks, fast checks, compile-first, cheap checks,
+# doctests, shells, JVM companion, i18n snapshots and serial timing run in main1 on the same commit.
+if [ "$is_worker_shard" -eq 1 ]; then
+    RCD=$(mktemp -d "${TMPDIR:-/tmp}/gate-rc.XXXXXX") || { echo "GATE: cannot create shard result directory"; exit 1; }
+    export POCKETUI_SNAPSHOT_CACHE_DIR="$RCD/snapshots"
+    trap 'rc=$?; rm -rf "$RCD"; if command -v run_tmp_end >/dev/null 2>&1; then run_tmp_end "$rc"; fi' EXIT
+    trap 'exit 143' HUP INT TERM
+    unset POCKETUI_TEST_QUICK POCKETUI_TEST_STATES POCKETUI_TEST_ALL_LANGS
+    docs_only=0 tier=full rust_targets= flaky_skip=
+    apply_host_budgets
+    nthreads=$gate_cores; [ "$nthreads" -le 8 ] || nthreads=8
+    nt=${GATE_TEST_THREADS:-${NEXTEST_TEST_THREADS:-$nthreads}}
+    export NEXTEST_TEST_THREADS=$nt
+    nextest_filter=
+    for skipped in $flaky_skip; do nextest_filter="${nextest_filter:+$nextest_filter | }test(=${skipped})"; done
+    set -- --partition "count:$nextest_part"
+    if [ -n "$nextest_filter" ]; then set -- "$@" -E "not ($nextest_filter)"; fi
+    nextest_junit_ws="$PWD/target/nextest/default/junit.xml"
+    nextest_junit_td="${CARGO_TARGET_DIR:-$PWD/target}/nextest/default/junit.xml"
+    rm -f "$nextest_junit_ws" "$nextest_junit_td"
+    runner_started=$(date +%s)
+    # shellcheck disable=SC2086
+    nice -n "$nice_increment" cargo nextest run --cargo-profile "$profile" $rust_targets --no-fail-fast "$@" \
+        --status-level retry --final-status-level flaky >"$T" 2>&1
+    trc=$?
+    runner_done=$(date +%s)
+    print_nextest_slowest "$nextest_junit_ws" "$nextest_junit_td"
+    if [ -f "$RCD/snapshots/stats.jsonl" ]; then
+        cp "$RCD/snapshots/stats.jsonl" "/tmp/gate-snapshots-$name.jsonl" || true
+        python3 - "$RCD/snapshots/stats.jsonl" <<'CACHE' || true
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1])]
+hits = sum(bool(row.get("hit")) for row in rows)
+print(f"gate: shared snapshots {len(rows)} requests, {hits} reused, {len(rows)-hits} renderer starts")
+CACHE
+    fi
+    rm -rf "$RCD"
+    cp "$T" /tmp/gate-test.log
+    flaky=$(grep -E '^ *FLAKY ' "$T" 2>/dev/null | sed 's/^ *FLAKY *[0-9]*\/[0-9]* *\[[^]]*\] *([^)]*) *//' | sort -u)
+    if [ -n "$flaky" ]; then
+        echo "gate: flaky (failed once, passed on the one retry): $(echo "$flaky" | wc -l)"
+        echo "$flaky" | sed 's/^/gate:   flaky: /'
+    fi
+    echo "gate: tier $tier; shard $shard; nextest partition count:$nextest_part"
+    echo "gate: shard $shard; profile $profile; nextest partition count:$nextest_part; runner $((runner_done - runner_started)) s"
+    if [ "$trc" -ne 0 ]; then
+        echo "GATE: tests FAILED ($T)"
+        grep -E "FAILED|panicked|^error|^ *(TRY 2 )?FAIL " "$T" | head -10
+        exit 1
+    fi
+    part_passed=$(sed -n 's/.*tests run: \([0-9][0-9]*\) passed.*/\1/p' "$T" | tail -1)
+    case $part_passed in
+        ''|*[!0-9]*|0) echo "GATE: tests FAILED (partition count:$nextest_part ran 0 tests; $T)"; exit 1 ;;
+    esac
+    echo "GATE: ok ($part_passed passed)"
+    exit 0
+fi
+
+# Private-data scan and fast checks (fail-fast, before any compile): independent read-only checks run in parallel
+# so the leak scan overlaps the Python audits. Skipped for GATE_SHARD=brick (the main shard checks the same commit).
+if [ "$shard" != brick ]; then
+    leaks_pid= leaks_log=/tmp/gate-leaks-$name.log leaks_rc=0 leaks_start=$(date +%s) leaks_done=0
+    if [ -f scripts/check-leaks.sh ] && [ -z "${GATE_LEAKS_DONE:-}" ]; then
+        sh scripts/check-leaks.sh "$(pwd)" >"$leaks_log" 2>&1 &
+        leaks_pid=$!
+    fi
+    # What did the branch change? Against the merge base with main (committed, uncommitted and new files). A remote gate has no .git:
+    # tools/remote-gate.sh writes the list to .gate-changed there. Nothing known or an empty list: run everything.
+    changed=
+    if [ -f .gate-changed ]; then changed=$(cat .gate-changed)
+    elif base=$(git merge-base "${GATE_BASE:-main}" HEAD 2>/dev/null); then
+        changed=$( { git diff --name-only "$base"; git ls-files -o --exclude-standard; } | sort -u )
+    fi
+    # A tool's own self-test runs when the change touches the tool (25.11.2026, gate false reds): test-check-changelog.py went red
+    # beside check-changelog.py for the same CHANGELOG line, and the gate's own fixtures ran in every train. GATE_FULL=1 (nightly,
+    # release check) and an unknown change list run them all.  tool_changed ERE: the change list has a path matching ERE.
+    tool_changed() { [ -n "${GATE_FULL:-}" ] || [ -z "$changed" ] || printf '%s\n' "$changed" | grep -Eq "$1"; }
+    # Fast checks (19.11.2026, fail-fast): the script checks that turned the most trains red, before any build - seconds, not the
+    # 20 minutes until the suites reach the same verdict. The translation audit (a painted string without a German line) and the
+    # reader inventory (tests/data_sources.rs runs the same script later). Each only when the tree has it; all at once.
+    # 20.11.2026: the CHANGELOG guard (scripts/check-changelog.py): the queue's union merge had put copies of [Unreleased] lines
+    # back under the published [0.5.1] with a green gate. Here it checks the train's tree after that merge; --no-vetoed keeps
+    # its verdict the same on every gate host (the vetoed list is the maintainer's, the queue client checks it before queueing).
+    fast_started=$(date +%s) fast_pids= fast_names=
+    for fast_check in i18n-extract.py reader-inventory.py check-changelog.py systems-gen.py devices-gen.py game-profiles-gen.py test-check-changelog.py test-reader-inventory.py \
+        test-i18n-extract.py kern-walk.py; do
+        [ -f "scripts/$fast_check" ] || continue
+        case $fast_check in
+        # The Kern walker's own numbers on made-up pictures (no shell suite reads it; gate-parts.py NOT_SHELL).
+        kern-walk.py) tool_changed '^scripts/kern-walk\.py$' && python3 -c 'import numpy' 2>/dev/null || continue ;;
+        test-check-changelog.py) tool_changed '^scripts/(test-)?check-changelog\.py$|^scripts/changelog-published\.txt$' || continue ;;
+        test-reader-inventory.py) tool_changed '^scripts/(test-)?reader-inventory\.py$' || continue ;;
+        test-i18n-extract.py) tool_changed '^scripts/(test-)?i18n-extract\.py$' || continue ;;
+        esac
+        case $fast_check in i18n-extract.py|systems-gen.py|devices-gen.py|game-profiles-gen.py) fast_args=--check ;; check-changelog.py) fast_args=--no-vetoed ;; kern-walk.py) fast_args=--self-test ;; *) fast_args= ;; esac
+        # shellcheck disable=SC2086
+        python3 -I "scripts/$fast_check" $fast_args >"/tmp/gate-fast-$name.$fast_check.log" 2>&1 &
+        fast_pids="$fast_pids $!" fast_names="$fast_names $fast_check"
+    done
+    if [ -n "$leaks_pid" ]; then
+        wait "$leaks_pid" || leaks_rc=$?
+        leaks_done=$(date +%s)
+    fi
+    fast_failed=
+    set -- $fast_names
+    for fast_pid in $fast_pids; do
+        wait "$fast_pid" || fast_failed="$fast_failed $1"
+        shift
+    done
+    if [ "$leaks_rc" -ne 0 ]; then
+        echo "GATE: leak scan FAILED (scripts/check-leaks.sh; docs/dev/merge-gate.md \"Private-data scan\")"
+        cat "$leaks_log"
+        exit 1
+    fi
+    if [ -n "$leaks_pid" ]; then
+        [ ! -s "$leaks_log" ] || cat "$leaks_log"
+        echo "gate: leak scan ok ($((leaks_done - leaks_start)) s)"
+    fi
+    if [ -n "$fast_failed" ]; then
+        for fast_check in $fast_failed; do
+            echo "GATE: fast checks FAILED: scripts/$fast_check ($(( $(date +%s) - fast_started )) s; /tmp/gate-fast-$name.$fast_check.log)"
+            tail -20 "/tmp/gate-fast-$name.$fast_check.log"
+        done
+        exit 1
+    fi
+    [ -z "$fast_names" ] || echo "gate: fast checks ok:$fast_names ($(( $(date +%s) - fast_started )) s)"
+else
+    changed=
+    tool_changed() { return 1; }
+fi
 if [ "$quick" -eq 1 ]; then
     T=/tmp/gate-quick-$name.log
     start=$(date +%s)
@@ -219,6 +414,81 @@ if [ "$tier" = fast ] || [ "$parts_ran" -eq 1 ]; then
     echo "gate: $tier tier (GATE_FULL=1 runs everything); slow suites run: ${heavy:-none}; Brick $brick_what; Android page tests $([ "$android" -eq 1 ] && echo yes || echo "no (nightly)"); shells $([ "$shell_tests" -eq 1 ] && echo "yes ($why_shell)" || echo no); text lane $([ "$text_lane" -eq 1 ] && echo "yes ($why_text)" || echo no)"
     echo "gate: left to the nightly run: the time budgets, the timing tier, the layout matrices beyond their sample${skip:+; suites $skip}${nightly_tests:+; $(echo $nightly_tests | wc -w) single tests (gate-parts.py NIGHTLY_TESTS)}"
 fi
+# The Brick stage as one function: the whole gate calls it in parallel (when gate_parallel=1) or after the runner,
+# and the brick shard (GATE_SHARD=brick) calls only it. One body, so every mode runs the exact same Brick commands.
+brick_parallel=0
+brick_target="${CARGO_TARGET_DIR:-$PWD/target}-brick"
+brick_jobs=${CARGO_BUILD_JOBS:-4}
+[ "$brick_jobs" -le 2 ] || brick_jobs=2
+brick_threads=${RUST_TEST_THREADS:-4}
+[ "$brick_threads" -le 2 ] || brick_threads=2
+run_brick_cmd() {
+    if [ "$brick_parallel" -eq 1 ]; then
+        run_rust env CARGO_TARGET_DIR="$brick_target" CARGO_BUILD_JOBS="$brick_jobs" RUST_TEST_THREADS="$brick_threads" "$@"
+    else
+        nice -n "$nice_increment" "$@"
+    fi
+}
+brick_stage() {
+out_log=${1:-$T}
+has_brick=0
+if [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then has_brick=1; fi
+# Settings visibility crosses shared Linux and Brick code, so the ordered Brick
+# profiles run even when the diff does not mention Brick.
+if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "$has_brick" -eq 1 ] && [ -f src/settings_visibility_snapshot.rs ]; then
+    run_brick_cmd cargo test $pflag --features brick --bin pocket-ui -q settings_visibility_by_profile >>"$out_log" 2>&1 || trc=1
+fi
+# brick_full=0 with brick_text=1 (only translations or manual text changed): the Brick's text-fit cases run, the
+# corpus, slider, navigation and title search wait for the nightly run (gate-parts.py).
+if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "$has_brick" -eq 1 ] && { [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; }; then
+    # The library's unit tests with the Brick feature are the Brick stage's biggest build;
+    # the text-fit cases below are integration tests and do not need it.
+    if [ "$brick_full" -eq 1 ]; then
+        run_brick_cmd cargo test $pflag --features brick --lib input_corpus_tests -q >>"$out_log" 2>&1 || trc=1
+    fi
+    # The Settings writer and the card's hardware watcher must agree on the slider file, including legacy cards.
+    if [ "$trc" -eq 0 ] && [ "$brick_full" -eq 1 ]; then
+        run_brick_cmd cargo test $pflag --features brick --lib the_saved_slider_choice_reaches_the_card_watcher -q >>"$out_log" 2>&1 || trc=1
+    fi
+    # The ordinary integration tier excludes the Brick settings walk and the
+    # Brick-only text regressions. Run those cases, keeping the public text matrix in its usual tier. The Smart Pro's
+    # D-pad explorer (same card, 1280x720; its text fit is in brick_settings_walk) runs here too.
+    for suite in brick_settings_walk text_size long_titles search_titles nav_explorer data_sources; do
+        [ "$trc" -eq 0 ] || break
+        [ -f "tests/$suite.rs" ] || continue
+        # Only the text-fit cases without a Brick path (the text lane, gate-parts.py): the long game names wait for the nightly run.
+        [ "$brick_full" -eq 1 ] || case $suite in search_titles|nav_explorer|data_sources|long_titles) continue ;; esac
+        case $suite in
+            nav_explorer)
+                # libtest's filters are ORed: every present/future Brick case, plus the Smart Pro's walks.
+                run_brick_cmd cargo test $pflag --features brick --test "$suite" -q -- brick on_the_smart_pro >>"$out_log" 2>&1 || trc=1
+                continue ;;
+            text_size) filter=textfit_brick_031_ ;;
+            long_titles) filter=info_titles_031_ ;;
+            *) filter= ;;
+        esac
+        run_brick_cmd cargo test $pflag --features brick --test "$suite" $filter -q >>"$out_log" 2>&1 || trc=1
+    done
+fi
+}
+# GATE_SHARD=brick: this host runs only the Brick stage of a full gate whose other part runs elsewhere (GATE_SHARD=main).
+# No compile-first, cheap checks, runner, shells or timing here: the main shard runs them on the same commit.
+if [ "$shard" = brick ]; then
+    trap 'rc=$?; if command -v run_tmp_end >/dev/null 2>&1; then run_tmp_end "$rc"; fi' EXIT
+    trap 'exit 143' HUP INT TERM
+    : >"$T"; trc=0
+    brick_started=$(date +%s)
+    brick_stage
+    brick_done=$(date +%s)
+    [ "$has_brick" -eq 1 ] || { echo "GATE: shard brick: this tree has no Brick feature (Cargo.toml) or no src/input_corpus_tests.rs"; exit 1; }
+    echo "gate: tier $tier; shard brick"
+    echo "gate: shard brick; profile $profile; brick corpus+UI $((brick_done - brick_started)) s"
+    if [ "$trc" -ne 0 ]; then
+        echo "GATE: tests FAILED ($T)"; grep -E "FAILED|panicked|^error" "$T" | head -10; exit 1
+    fi
+    echo "GATE: ok ($(awk '/^test result: ok\./ { n += $4 } END { print n + 0 }' "$T") passed)"
+    exit 0
+fi
 # Check every Rust configuration before any test or lane can start. In particular,
 # examples and Android cfg errors must not wait for codegen or the player suites.
 compile_check_started=$(date +%s)
@@ -235,68 +505,165 @@ if [ "$docs_only" -eq 0 ]; then
     grep -E '^(compile-first:|check-platforms:)' "$compile_log"
 fi
 compile_check_done=$(date +%s)
-# Cheap checks first (13.11.): the list scripts/preflight.sh runs before queueing - translation audit and the
-# doc_checks/document_check/manual/i18n unit tests - runs right after the compile stage, so the cheap reds that cost most trains
-# show up here (minutes) and not after the full build and the suites. Same script, same list.
+# Cheap checks first: run the cheap unit test filters (doc_checks::, document_check::, manual::, i18n::)
+# right after compile-first. The Python audits already ran in parallel in fast checks above; skip repeating them
+# serially here. Independent gate self-tests use isolated temporary folders (no shared target lock) and overlap
+# the cheap checks when host memory allows.
+GATE_TOOLS='^scripts/(gate[^/]*|test-gate[^/]*|preflight\.sh|test-preflight\.sh|run-tmp\.sh|test-run-tmp\.sh|check-compile\.sh|check-platforms\.sh|check-leaks\.sh|quick-tests\.py|test-timing\.sh|full-suite[^/]*|test-full-suite[^/]*)$|^\.config/'
+gate_selftests=0
+if tool_changed "$GATE_TOOLS"; then gate_selftests=1; else echo "gate: the gate's own self-tests skipped (no gate script changed; GATE_FULL=1 runs them)"; fi
+cheap_mem_ok=1
+if [ -r /proc/meminfo ]; then
+    cmem_kb=$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null)
+    case $cmem_kb in ''|*[!0-9]*) ;; *) [ "$cmem_kb" -ge 8388608 ] || cheap_mem_ok=0 ;; esac
+fi
+cheap_parallel=0
+case ${GATE_CHEAP_PARALLEL:-auto} in
+    0) cheap_parallel=0 ;;
+    1) cheap_parallel=1 ;;
+    *) [ "$cheap_mem_ok" -eq 1 ] && cheap_parallel=1 ;;
+esac
+self_pids= self_keys= self_schedule_log=
+start_selftest() {
+    st_key=$1 st_log=$2; shift 2
+    "$@" >"$st_log" 2>&1 &
+    self_pids="$self_pids $!"
+    self_keys="$self_keys $st_key"
+}
+launch_selftests() {
+    # Fixture trees omit test-gate-paths.sh, preventing recursion; its cargo and shell commands are stand-ins.
+    if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-gate-paths.sh ]; then
+        start_selftest paths "/tmp/gate-paths-$name.log" sh scripts/test-gate-paths.sh
+    fi
+    if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-preflight.sh ]; then
+        start_selftest preflight "/tmp/gate-preflight-$name.log" sh scripts/test-preflight.sh
+    fi
+    if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-run-tmp.sh ]; then
+        start_selftest runtmp "/tmp/gate-run-tmp-$name.log" sh scripts/test-run-tmp.sh
+    fi
+    if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-gate-schedule.py ]; then
+        self_schedule_log=/tmp/gate-schedule-$name.log
+        start_selftest schedule "$self_schedule_log" python3 scripts/test-gate-schedule.py
+    fi
+    if [ -f scripts/test-host-budgets.sh ] && tool_changed '^scripts/(test-)?host-budgets\.(sh|txt)$|^scripts/bookkeeping\.sh$'; then
+        start_selftest budgets "/tmp/gate-host-budgets-$name.log" sh scripts/test-host-budgets.sh
+    fi
+    if [ -f scripts/test-build-scripts-fresh.sh ] && tool_changed '^scripts/(test-)?build-scripts-fresh\.(py|sh)$'; then
+        start_selftest bsf "/tmp/gate-build-scripts-fresh-$name.log" sh scripts/test-build-scripts-fresh.sh
+    fi
+    if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-gate-comments.py ]; then
+        start_selftest comments "/tmp/gate-comments-$name.log" python3 -I scripts/test-gate-comments.py
+    fi
+    if [ -f scripts/test-gate-select.py ] && { [ "$gate_selftests" -eq 1 ] || tool_changed '^build(_i18n)?\.rs$|^web/build\.rs$|^android/handheld/build\.rs$|^src/.*\.rs$|^tests/.*\.rs$|^android/.*\.rs$|^examples/.*\.rs$'; }; then
+        start_selftest select "/tmp/gate-select-$name.log" python3 -I scripts/test-gate-select.py "$(pwd)"
+    fi
+    if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-full-suite-join.sh ]; then
+        start_selftest join "/tmp/gate-full-suite-join-$name.log" sh scripts/test-full-suite-join.sh
+    fi
+}
+kill_selftests() {
+    for sp in $self_pids; do kill "$sp" 2>/dev/null || true; done
+    for sp in $self_pids; do wait "$sp" 2>/dev/null || true; done
+    self_pids= self_keys=
+}
+wait_selftests() {
+    self_failed=
+    set -- $self_keys
+    for sp in $self_pids; do
+        wait "$sp" || self_failed="$self_failed $1"
+        shift
+    done
+    self_pids= self_keys=
+    if [ -n "$self_failed" ]; then
+        for sk in $self_failed; do
+            case $sk in
+                paths)     echo "GATE: path-selection tests FAILED (/tmp/gate-paths-$name.log)"; tail -10 "/tmp/gate-paths-$name.log" ;;
+                preflight) echo "GATE: preflight script tests FAILED (/tmp/gate-preflight-$name.log)"; tail -10 "/tmp/gate-preflight-$name.log" ;;
+                runtmp)    echo "GATE: run-folder script tests FAILED (/tmp/gate-run-tmp-$name.log)"; tail -10 "/tmp/gate-run-tmp-$name.log" ;;
+                schedule)  echo "GATE: scheduling fixtures FAILED (/tmp/gate-schedule-$name.log)"; tail -20 "/tmp/gate-schedule-$name.log" ;;
+                budgets)   echo "GATE: host-budget script tests FAILED (/tmp/gate-host-budgets-$name.log)"; tail -10 "/tmp/gate-host-budgets-$name.log" ;;
+                bsf)       echo "GATE: build-scripts-fresh tests FAILED (/tmp/gate-build-scripts-fresh-$name.log)"; tail -10 "/tmp/gate-build-scripts-fresh-$name.log" ;;
+                comments)  echo "GATE: comment-only proof tests FAILED (/tmp/gate-comments-$name.log)"; tail -20 "/tmp/gate-comments-$name.log" ;;
+                select)    echo "GATE: gate-select self-tests FAILED (/tmp/gate-select-$name.log)"; tail -20 "/tmp/gate-select-$name.log" ;;
+                join)      echo "GATE: full-suite join tests FAILED (/tmp/gate-full-suite-join-$name.log)"; tail -20 "/tmp/gate-full-suite-join-$name.log" ;;
+            esac
+        done
+        exit 1
+    fi
+    [ -z "$self_schedule_log" ] || [ ! -f "$self_schedule_log" ] || tail -1 "$self_schedule_log"
+}
+if [ "$cheap_parallel" -eq 1 ]; then launch_selftests; fi
 if [ "$docs_only" -eq 0 ] && [ -f scripts/preflight.sh ]; then
     cheap_started=$(date +%s)
     cheap_log=/tmp/gate-cheap-$name.log
-    nice -n "$nice_increment" sh scripts/preflight.sh --cheap-tests "$(pwd)" >"$cheap_log" 2>&1 || {
+    : >"$cheap_log"
+    cheap_total=0 cheap_rc=0
+    for filter in doc_checks:: document_check:: manual:: i18n::; do
+        part=$(mktemp "${TMPDIR:-/tmp}/gate-cheap-part.XXXXXX") || { kill_selftests; exit 1; }
+        # An empty filter (a renamed module) must not pass silently: at least one test has to run.
+        if nice -n "$nice_increment" cargo test $pflag --lib --bins "$filter" -q >"$part" 2>&1 &&
+            awk '/^test result: ok\./ { passed += $4 } END { exit !(passed > 0) }' "$part"; then
+            cheap_total=$(( cheap_total + $(awk '/^test result: ok\./ { passed += $4 } END { print passed + 0 }' "$part") ))
+            cat "$part" >>"$cheap_log"
+            rm -f "$part"
+        else
+            cat "$part" >>"$cheap_log"
+            echo "PREFLIGHT: cheap tests ($filter; an empty check also fails) FAILED" >>"$cheap_log"
+            rm -f "$part"
+            cheap_rc=1
+            break
+        fi
+    done
+    if [ "$cheap_rc" -ne 0 ]; then
+        kill_selftests
         echo "GATE: cheap checks FAILED ($(( $(date +%s) - start )) s; $cheap_log; the list of scripts/preflight.sh)"
         tail -30 "$cheap_log"
         exit 1
-    }
+    fi
+    echo "preflight: cheap tests ok ($(( $(date +%s) - cheap_started )) s, $cheap_total passed)" >>"$cheap_log"
     echo "gate: cheap checks ok ($(( $(date +%s) - cheap_started )) s)"
 fi
-
-# The gate's own fixtures (seconds each, ~40 s together) run when the gate machinery changed (tool_changed above).
-GATE_TOOLS='^scripts/(gate[^/]*|test-gate[^/]*|preflight\.sh|test-preflight\.sh|run-tmp\.sh|test-run-tmp\.sh|check-compile\.sh|check-platforms\.sh|check-leaks\.sh|quick-tests\.py|test-timing\.sh)$|^\.config/'
-gate_selftests=0
-if tool_changed "$GATE_TOOLS"; then gate_selftests=1; else echo "gate: the gate's own self-tests skipped (no gate script changed; GATE_FULL=1 runs them)"; fi
-# Run selection regressions even when this branch would skip the shell suites. Fixture trees omit this script,
-# preventing recursion; its cargo and shell commands are stand-ins and never build or access a device.
-if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-gate-paths.sh ]; then
-    paths_log=/tmp/gate-paths-$name.log
-    sh scripts/test-gate-paths.sh >"$paths_log" 2>&1 || {
-        echo "GATE: path-selection tests FAILED ($paths_log)"; tail -10 "$paths_log"; exit 1;
-    }
-fi
-if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-preflight.sh ]; then
-    preflight_log=/tmp/gate-preflight-$name.log
-    sh scripts/test-preflight.sh >"$preflight_log" 2>&1 || {
-        echo "GATE: preflight script tests FAILED ($preflight_log)"; tail -10 "$preflight_log"; exit 1;
-    }
-fi
-if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-run-tmp.sh ]; then
-    runtmp_log=/tmp/gate-run-tmp-$name.log
-    sh scripts/test-run-tmp.sh >"$runtmp_log" 2>&1 || {
-        echo "GATE: run-folder script tests FAILED ($runtmp_log)"; tail -10 "$runtmp_log"; exit 1;
-    }
-fi
-if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-gate-schedule.py ]; then
-    schedule_log=/tmp/gate-schedule-$name.log
-    python3 scripts/test-gate-schedule.py >"$schedule_log" 2>&1 || {
-        echo "GATE: scheduling fixtures FAILED ($schedule_log)"; tail -20 "$schedule_log"; exit 1;
-    }
-    tail -1 "$schedule_log"
-fi
-if [ -f scripts/test-host-budgets.sh ] && tool_changed '^scripts/(test-)?host-budgets\.(sh|txt)$|^scripts/bookkeeping\.sh$'; then
-    budgets_log=/tmp/gate-host-budgets-$name.log
-    sh scripts/test-host-budgets.sh >"$budgets_log" 2>&1 || {
-        echo "GATE: host-budget script tests FAILED ($budgets_log)"; tail -10 "$budgets_log"; exit 1;
-    }
-fi
-if [ -f scripts/test-build-scripts-fresh.sh ] && tool_changed '^scripts/(test-)?build-scripts-fresh\.(py|sh)$'; then
-    bsf_log=/tmp/gate-build-scripts-fresh-$name.log
-    sh scripts/test-build-scripts-fresh.sh >"$bsf_log" 2>&1 || {
-        echo "GATE: build-scripts-fresh tests FAILED ($bsf_log)"; tail -10 "$bsf_log"; exit 1;
-    }
-fi
-if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-gate-comments.py ]; then
-    comments_log=/tmp/gate-comments-$name.log
-    python3 -I scripts/test-gate-comments.py >"$comments_log" 2>&1 || {
-        echo "GATE: comment-only proof tests FAILED ($comments_log)"; tail -20 "$comments_log"; exit 1;
-    }
+if [ "$cheap_parallel" -eq 0 ]; then
+    # Serial fallback for low-memory hosts or GATE_CHEAP_PARALLEL=0.
+    if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-gate-paths.sh ]; then
+        paths_log=/tmp/gate-paths-$name.log
+        sh scripts/test-gate-paths.sh >"$paths_log" 2>&1 || { echo "GATE: path-selection tests FAILED ($paths_log)"; tail -10 "$paths_log"; exit 1; }
+    fi
+    if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-preflight.sh ]; then
+        preflight_log=/tmp/gate-preflight-$name.log
+        sh scripts/test-preflight.sh >"$preflight_log" 2>&1 || { echo "GATE: preflight script tests FAILED ($preflight_log)"; tail -10 "$preflight_log"; exit 1; }
+    fi
+    if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-run-tmp.sh ]; then
+        runtmp_log=/tmp/gate-run-tmp-$name.log
+        sh scripts/test-run-tmp.sh >"$runtmp_log" 2>&1 || { echo "GATE: run-folder script tests FAILED ($runtmp_log)"; tail -10 "$runtmp_log"; exit 1; }
+    fi
+    if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-gate-schedule.py ]; then
+        schedule_log=/tmp/gate-schedule-$name.log
+        python3 scripts/test-gate-schedule.py >"$schedule_log" 2>&1 || { echo "GATE: scheduling fixtures FAILED ($schedule_log)"; tail -20 "$schedule_log"; exit 1; }
+        tail -1 "$schedule_log"
+    fi
+    if [ -f scripts/test-host-budgets.sh ] && tool_changed '^scripts/(test-)?host-budgets\.(sh|txt)$|^scripts/bookkeeping\.sh$'; then
+        budgets_log=/tmp/gate-host-budgets-$name.log
+        sh scripts/test-host-budgets.sh >"$budgets_log" 2>&1 || { echo "GATE: host-budget script tests FAILED ($budgets_log)"; tail -10 "$budgets_log"; exit 1; }
+    fi
+    if [ -f scripts/test-build-scripts-fresh.sh ] && tool_changed '^scripts/(test-)?build-scripts-fresh\.(py|sh)$'; then
+        bsf_log=/tmp/gate-build-scripts-fresh-$name.log
+        sh scripts/test-build-scripts-fresh.sh >"$bsf_log" 2>&1 || { echo "GATE: build-scripts-fresh tests FAILED ($bsf_log)"; tail -10 "$bsf_log"; exit 1; }
+    fi
+    if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-gate-comments.py ]; then
+        comments_log=/tmp/gate-comments-$name.log
+        python3 -I scripts/test-gate-comments.py >"$comments_log" 2>&1 || { echo "GATE: comment-only proof tests FAILED ($comments_log)"; tail -20 "$comments_log"; exit 1; }
+    fi
+    if [ -f scripts/test-gate-select.py ] && { [ "$gate_selftests" -eq 1 ] || tool_changed '^build(_i18n)?\.rs$|^web/build\.rs$|^android/handheld/build\.rs$|^src/.*\.rs$|^tests/.*\.rs$|^android/.*\.rs$|^examples/.*\.rs$'; }; then
+        select_log=/tmp/gate-select-$name.log
+        python3 -I scripts/test-gate-select.py "$(pwd)" >"$select_log" 2>&1 || { echo "GATE: gate-select self-tests FAILED ($select_log)"; tail -20 "$select_log"; exit 1; }
+    fi
+    if [ "$gate_selftests" -eq 1 ] && [ -f scripts/test-full-suite-join.sh ]; then
+        join_log=/tmp/gate-full-suite-join-$name.log
+        sh scripts/test-full-suite-join.sh >"$join_log" 2>&1 || { echo "GATE: full-suite join tests FAILED ($join_log)"; tail -20 "$join_log"; exit 1; }
+    fi
+else
+    wait_selftests
 fi
 if [ "$comments_only" -eq 1 ]; then
     cheap_passed=$(sed -n 's/.*cheap tests ok.*, \([0-9][0-9]*\) passed).*/\1/p' "$cheap_log" 2>/dev/null | tail -1)
@@ -334,7 +701,8 @@ fi
 RCD=$(mktemp -d "${TMPDIR:-/tmp}/gate-rc.XXXXXX") || { echo "GATE: cannot create shell test result directory"; exit 1; }
 # A fresh scope per gate; no render is reused across runs or different binaries.
 export POCKETUI_SNAPSHOT_CACHE_DIR="$RCD/snapshots"
-trap 'rc=$?; rm -rf "$RCD"; if command -v run_tmp_end >/dev/null 2>&1; then run_tmp_end "$rc"; fi' EXIT
+brick_pid=
+trap 'rc=$?; [ -z "${brick_pid:-}" ] || kill "$brick_pid" 2>/dev/null || true; rm -rf "$RCD"; if command -v run_tmp_end >/dev/null 2>&1; then run_tmp_end "$rc"; fi' EXIT
 trap 'exit 143' HUP INT TERM
 shell_tests_run() {
     sh scripts/gate-shell.sh launcher "$name" "$RCD"
@@ -354,6 +722,46 @@ shell_rc() {
     if [ "$shell_tests" -eq 0 ]; then echo 0; return; fi
     result=$(cat "$RCD/$1" 2>/dev/null)
     case $result in ''|*[!0-9]*) echo 125 ;; *) echo "$result" ;; esac
+}
+
+# Parallel Brick lane: on an exclusive multi-core host with >= 12 GiB RAM (and GATE_SHARD=all),
+# run the Brick build and tests in an isolated target directory alongside nextest and the shell lanes
+# after default test compilation finishes, keeping peak RAM bounded under ~15 GB hosts.
+brick_needed=0
+if [ "$shard" = all ] && [ "$docs_only" -eq 0 ] && [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then
+    if [ -f src/settings_visibility_snapshot.rs ] || [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; then
+        brick_needed=1
+    fi
+fi
+brick_mem_ok=1
+if [ -r /proc/meminfo ]; then
+    mem_kb=$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null)
+    case $mem_kb in ''|*[!0-9]*) ;; *) [ "$mem_kb" -ge 12582912 ] || brick_mem_ok=0 ;; esac
+fi
+if [ "$gate_parallel" -eq 1 ] && [ "$brick_needed" -eq 1 ]; then
+    case ${GATE_BRICK_PARALLEL:-auto} in
+        0) brick_parallel=0 ;;
+        1) brick_parallel=1 ;;
+        *) [ "$brick_mem_ok" -eq 1 ] && brick_parallel=1 ;;
+    esac
+fi
+BRICK_LOG=/tmp/gate-brick-$name.log
+brick_rc=0 brick_started=0 brick_done=0
+brick_wait() {
+    [ -n "$brick_pid" ] || return 0
+    wait "$brick_pid" || brick_rc=$?
+    brick_pid=
+    bresult=$(cat "$RCD/brick.rc" 2>/dev/null)
+    case $bresult in ''|*[!0-9]*) brick_rc=125 ;; *) [ "$bresult" -eq 0 ] || brick_rc=$bresult ;; esac
+    brick_started=$(cat "$RCD/brick.start" 2>/dev/null)
+    brick_done=$(cat "$RCD/brick.end" 2>/dev/null)
+    case $brick_started in ''|*[!0-9]*) brick_started=0 ;; esac
+    case $brick_done in ''|*[!0-9]*) brick_done=0 ;; esac
+    [ ! -s "$BRICK_LOG" ] || cat "$BRICK_LOG" >>"$T"
+    if [ "$brick_rc" -ne 0 ]; then
+        echo "gate: parallel Brick stage FAILED (exit $brick_rc; $BRICK_LOG)"
+        trc=1
+    fi
 }
 
 # Deadline and watchdog scenarios run after cargo, in a separate serial tier.
@@ -393,6 +801,19 @@ elif [ "$gate_parallel" -eq 1 ]; then
 else
     echo "gate: serial schedule (no exclusive host, disabled, or insufficient separate cores)"
 fi
+if [ "$brick_parallel" -eq 1 ]; then
+    : >"$BRICK_LOG"
+    (
+        unset POCKETUI_SNAPSHOT_CACHE_DIR
+        trc=0
+        date +%s >"$RCD/brick.start"
+        brick_stage "$BRICK_LOG"
+        echo "$trc" >"$RCD/brick.rc"
+        date +%s >"$RCD/brick.end"
+    ) &
+    brick_pid=$!
+    echo "gate: parallel Brick lane started (target $brick_target; jobs $brick_jobs; threads $brick_threads; log $BRICK_LOG)"
+fi
 
 # Known flaky tests the merge gate leaves to the nightly run (docs/dev/merge-gate.md, "Flaky tests"): GATE_SKIP_TESTS names
 # them as nextest prints them after the binary (`eject::tests::x`, `the_way_back_hands_over_y`); GATE_FULL=1 runs them.
@@ -403,23 +824,7 @@ flaky_skip=
 [ -n "${GATE_FULL:-}" ] || flaky_skip="$flaky_skip${nightly_tests:+ $nightly_tests}"
 # Host timing budgets (scripts/host-budgets.txt, 25.11.2026): a time measured on a shared build host is a warning
 # (scripts/host-budgets.sh, nightly), never a red gate or release check, in every tier.
-budget_tests= budget_suites=
-if [ -f scripts/host-budgets.txt ]; then
-    budget_tests=$(sed -n 's/^test [^ ]* \([^ ]*\)$/\1/p' scripts/host-budgets.txt | tr '\n' ' ')
-    budget_suites=$(sed -n 's/^suite \([^ ]*\)$/\1/p' scripts/host-budgets.txt | tr '\n' ' ')
-    [ -z "$budget_tests$budget_suites" ] || echo "gate: host timing budgets are warnings (scripts/host-budgets.sh, nightly): $(echo $budget_tests $budget_suites | wc -w) tests and suites left out"
-    flaky_skip="$flaky_skip $budget_tests"
-    # The budget suites leave the named programs; GATE_FULL=1 runs every program: name them, without the budget suites.
-    for suite in $budget_suites; do rust_targets=$(printf '%s\n' " $rust_targets " | sed "s/ --test $suite / /; s/^ *//; s/ *\$//"); done
-    if [ -z "$rust_targets" ] && [ -n "$budget_suites" ] && [ "$docs_only" -eq 0 ]; then
-        rust_targets="--lib --bins"
-        for suite in tests/*.rs; do
-            [ -f "$suite" ] || continue
-            suite=$(basename "$suite" .rs)
-            case " $budget_suites " in *" $suite "*) ;; *) rust_targets="$rust_targets --test $suite" ;; esac
-        done
-    fi
-fi
+apply_host_budgets
 cargo_flaky=
 for skipped in $flaky_skip; do cargo_flaky="$cargo_flaky --skip $skipped"; done
 # shellcheck disable=SC2086  # pflag is one or two words
@@ -427,6 +832,16 @@ runner=${GATE_RUNNER:-auto}
 # auto: nextest when it is installed (one process per test, all test binaries side by side, one retry), else cargo test.
 if [ "$runner" = auto ]; then
     if cargo nextest --version >/dev/null 2>&1 && [ -f .config/nextest.toml ]; then runner=nextest; else runner=cargo; fi
+fi
+if [ -n "$nextest_part" ]; then
+    if [ "$runner" != nextest ]; then
+        echo "GATE: shard $shard (partition count:$nextest_part) requires cargo nextest (got runner=$runner)"
+        exit 2
+    fi
+    if ! cargo nextest --version >/dev/null 2>&1 || [ ! -f .config/nextest.toml ]; then
+        echo "GATE: shard $shard (partition count:$nextest_part) requires cargo nextest and .config/nextest.toml"
+        exit 2
+    fi
 fi
 case $runner in
     cargo)
@@ -447,16 +862,32 @@ case $runner in
         # .config/nextest.toml: exactly ONE retry. A test that passes on the retry is "flaky": listed below, the gate stays
         # green. A test that fails twice makes the gate red. The test threads come from GATE_TEST_THREADS (default: the cores, at most 8).
         nthreads=$cores; [ "$nthreads" -le 8 ] || nthreads=8   # a shared computer: remote-gate.sh passes GATE_TEST_THREADS
-        export NEXTEST_TEST_THREADS=${GATE_TEST_THREADS:-${NEXTEST_TEST_THREADS:-$nthreads}}
+        nt=${GATE_TEST_THREADS:-${NEXTEST_TEST_THREADS:-$nthreads}}
+        if [ "$brick_parallel" -eq 1 ]; then
+            case $nt in ''|*[!0-9]*) ;; *) [ "$nt" -le 4 ] || nt=$((nt - 2)) ;; esac
+        fi
+        export NEXTEST_TEST_THREADS=$nt
         if [ "$docs_only" -eq 1 ]; then ntargets="--lib --bins"; else ntargets=$rust_targets; fi
         # Library tests this change cannot reach wait for the nightly run (gate-parts.py "android").
         nextest_filter=
         for skipped in $android_skip; do nextest_filter="${nextest_filter:+$nextest_filter | }test(~${skipped}::)"; done
         for skipped in $flaky_skip; do nextest_filter="${nextest_filter:+$nextest_filter | }test(=${skipped})"; done
-        if [ -n "$nextest_filter" ]; then set -- -E "not ($nextest_filter)"; else set --; fi
+        set --
+        if [ -n "$nextest_part" ]; then set -- --partition "count:$nextest_part"; fi
+        if [ -n "$nextest_filter" ]; then set -- "$@" -E "not ($nextest_filter)"; fi
+        nextest_junit_ws="$PWD/target/nextest/default/junit.xml"
+        nextest_junit_td="${CARGO_TARGET_DIR:-$PWD/target}/nextest/default/junit.xml"
+        rm -f "$nextest_junit_ws" "$nextest_junit_td"
         run_rust cargo nextest run --cargo-profile "$profile" $ntargets --no-fail-fast "$@" \
             --status-level retry --final-status-level flaky >"$T" 2>&1
         trc=$?
+        print_nextest_slowest "$nextest_junit_ws" "$nextest_junit_td"
+        if [ "$trc" -eq 0 ] && [ -n "$nextest_part" ]; then
+            part_passed=$(sed -n 's/.*tests run: \([0-9][0-9]*\) passed.*/\1/p' "$T" | tail -1)
+            case $part_passed in
+                ''|*[!0-9]*|0) echo "GATE: nextest partition count:$nextest_part ran 0 tests ($T)"; trc=1 ;;
+            esac
+        fi
         # nextest doesn't execute Rust documentation examples. Keep the complete gate's doctest protection.
         if [ "$docs_only" -eq 0 ]; then run_rust cargo test $pflag --doc -q >>"$T" 2>&1 || trc=1; fi
         ;;
@@ -479,7 +910,7 @@ if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ -f scripts/android/test/file-
         *) echo "gate: JVM file-reader companion FAILED ($T)"; trc=1 ;;
     esac
 fi
-brick_started=$(date +%s)
+brick_serial_started=$(date +%s)
 # The German and Spanish snapshot matrix (~45 s) is a release check, but any full-gate change (a new screen, a Brick state, a
 # manual page) can turn it red: run it in every full gate, so a release candidate does not find it first.
 if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "$i18n_matrix" -eq 1 ] && [ -f tests/i18n_snapshots.rs ]; then
@@ -491,44 +922,10 @@ fi
 # Brick feature must run the SAME corpus too: otherwise a default gate can miss an
 # ID collision that only changes the built-in Brick's F keys. Fixture gate trees and
 # public exports without this feature keep their ordinary integration tier.
-has_brick=0
-if [ -f src/input_corpus_tests.rs ] && grep -Eq '^[[:space:]]*brick[[:space:]]*=' Cargo.toml; then has_brick=1; fi
-# Settings visibility crosses shared Linux and Brick code, so the ordered Brick
-# profiles run even when the diff does not mention Brick.
-if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "$has_brick" -eq 1 ] && [ -f src/settings_visibility_snapshot.rs ]; then
-    nice -n "$nice_increment" cargo test $pflag --features brick --bin pocket-ui -q settings_visibility_by_profile >>"$T" 2>&1 || trc=1
-fi
-# brick_full=0 with brick_text=1 (only translations or manual text changed): the Brick's text-fit cases run, the
-# corpus, slider, navigation and title search wait for the nightly run (gate-parts.py).
-if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "$has_brick" -eq 1 ] && { [ "$brick_full" -eq 1 ] || [ "$brick_text" -eq 1 ]; }; then
-    # The library's unit tests with the Brick feature are the Brick stage's biggest build (measured with two build jobs: 390 s of the
-    # ~700 s); the text-fit cases below are integration tests and do not need it.
-    if [ "$brick_full" -eq 1 ]; then
-        nice -n "$nice_increment" cargo test $pflag --features brick --lib input_corpus_tests -q >>"$T" 2>&1 || trc=1
-    fi
-    # The Settings writer and the card's hardware watcher must agree on the slider file, including legacy cards.
-    if [ "$brick_full" -eq 1 ]; then
-        nice -n "$nice_increment" cargo test $pflag --features brick --lib the_saved_slider_choice_reaches_the_card_watcher -q >>"$T" 2>&1 || trc=1
-    fi
-    # The ordinary integration tier excludes the Brick settings walk and the
-    # Brick-only text regressions. Run those cases, keeping the public text matrix in its usual tier. The Smart Pro's
-    # D-pad explorer (same card, 1280x720; its text fit is in brick_settings_walk) runs here too.
-    for suite in brick_settings_walk text_size long_titles search_titles nav_explorer data_sources; do
-        [ "$trc" -eq 0 ] || break
-        [ -f "tests/$suite.rs" ] || continue
-        # Only the text-fit cases without a Brick path (the text lane, gate-parts.py): the long game names wait for the nightly run.
-        [ "$brick_full" -eq 1 ] || case $suite in search_titles|nav_explorer|data_sources|long_titles) continue ;; esac
-        case $suite in
-            nav_explorer)
-                # libtest's filters are ORed: every present/future Brick case, plus the Smart Pro's walks.
-                nice -n "$nice_increment" cargo test $pflag --features brick --test "$suite" -q -- brick on_the_smart_pro >>"$T" 2>&1 || trc=1
-                continue ;;
-            text_size) filter=textfit_brick_031_ ;;
-            long_titles) filter=info_titles_031_ ;;
-            *) filter= ;;
-        esac
-        nice -n "$nice_increment" cargo test $pflag --features brick --test "$suite" $filter -q >>"$T" 2>&1 || trc=1
-    done
+if [ "$shard" = main ] || [ "$shard" = main1 ]; then
+    echo "gate: shard $shard: the Brick corpus and UI walk run in the brick shard (GATE_SHARD=brick, same commit)"
+elif [ "$brick_parallel" -eq 0 ]; then
+    brick_stage
 fi
 # The text lane (30.11.2026, gate-parts.py TEXT_LANE): a change to visible text also runs the release's cheap text-fit checks
 # (#[ignore], scripts/pre-release.sh "text-fit"): state names, the 960x544 panel, the no-Wi-Fi walk and the Large-text matrix as
@@ -572,7 +969,12 @@ if [ "$trc" -eq 0 ] && [ "$docs_only" -eq 0 ] && [ "${nav_android:-0}" -eq 1 ] &
     [ "$trc" -ne 0 ] || nice -n "$nice_increment" cargo test $pflag --test nav_explorer -q -- --ignored --exact "$nav_test" >>"$T" 2>&1 || trc=1
     echo "gate: Android navigation ($why_nav): explorer case $(( $(date +%s) - nav_started )) s$([ "$trc" -eq 0 ] || echo ", RED")"
 fi
-brick_done=$(date +%s)
+if [ "$brick_parallel" -eq 1 ]; then
+    brick_wait
+else
+    brick_started=$brick_serial_started
+    brick_done=$(date +%s)
+fi
 # No timing assertion runs while a lane or its compiler may still be active.
 timing_started=$(date +%s)
 # Timing cases must measure a real renderer, not a stored static layout probe.
@@ -640,7 +1042,14 @@ else
     echo "gate: profile $profile; tests $((tdone - start)) s, total $((end - start)) s"
 fi
 echo "gate: tier $tier; compile $((compiled - start)) s; compile-first $((compile_check_done - compile_check_started)) s"
-echo "gate: stages runner+doc $((runner_done - start)) s, brick corpus+UI $((brick_done - brick_started)) s, serial timing $((timing_done - timing_started)) s, platforms $((tdone - timing_done)) s, shells $((shell_finished - shell_started)) s, join before Brick $((brick_started - runner_done)) s"
+if [ -n "$nextest_part" ]; then
+    echo "gate: shard $shard; nextest partition count:$nextest_part"
+fi
+if [ "$brick_parallel" -eq 1 ]; then
+    echo "gate: stages runner+doc $((runner_done - start)) s, brick corpus+UI $((brick_done - brick_started)) s, serial timing $((timing_done - timing_started)) s, platforms $((tdone - timing_done)) s, shells $((shell_finished - shell_started)) s, join before timing $((timing_started - runner_done)) s (brick parallel)"
+else
+    echo "gate: stages runner+doc $((runner_done - start)) s, brick corpus+UI $((brick_done - brick_started)) s, serial timing $((timing_done - timing_started)) s, platforms $((tdone - timing_done)) s, shells $((shell_finished - shell_started)) s, join before Brick $((brick_started - runner_done)) s"
+fi
 python3 - "$gate_parallel" "$gate_normal" "$gate_launcher" "$gate_small" "$start" "$runner_done" "$brick_started" "$brick_done" "$shell_started" "$shell_finished" "$timing_started" "$timing_done" "$tdone" <<'WINDOWS' || exit 1
 import json, os, sys
 parallel, normal, launcher, small = sys.argv[1:5]

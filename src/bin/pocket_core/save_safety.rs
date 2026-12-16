@@ -27,6 +27,7 @@ pub(super) fn app(root: &Path) -> App {
         bench: None,
         period: Duration::from_micros(16_667),
         pacer: pocket_ui::core_pacing::Pacer::new(60.0, 60.0),
+        refresh_tracker: pocket_ui::core_pacing::RefreshTracker::new(60.0),
         pacing: Default::default(),
         pacing_at: Instant::now(),
         last_frame: None,

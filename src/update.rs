@@ -474,7 +474,12 @@ fn download(tools: &Tools, url: &str, dest: &Path, max_size: u64, cancel: &Cance
             let _ = std::fs::remove_file(dest);
             return Err(too_large());
         }
-        std::thread::sleep(Duration::from_millis(100));
+        let poll = if started.elapsed() < Duration::from_millis(200) {
+            Duration::from_millis(5)
+        } else {
+            Duration::from_millis(100)
+        };
+        std::thread::sleep(poll);
     }
 }
 

@@ -10,13 +10,14 @@
 //! a hold: HOME for two seconds, or B and START together (`pocket_ui::button_test`), and a tap on the hint pill for
 //! the touch screen. `merge_pad` hands every event over before the controllers are merged (`test_buttons_event`).
 
-use std::time::Instant;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use pocket_ui::button_layout;
 use pocket_ui::button_test::{self, ButtonTest, Kind, Mapping, PadView, HOLD, TRIGGER_PRESS};
 use pocket_ui::gfx::{mix, Canvas};
 use pocket_ui::pad::bindings;
-use pocket_ui::pad::{Button, Controller, PadEvent, STICK_DEADZONE};
+use pocket_ui::pad::{Button, Controller, PadEvent, RawKey, STICK_DEADZONE};
 use pocket_ui::palette::*;
 use pocket_ui::players::{self, Mode, Seats};
 use pocket_ui::text::Face;
@@ -38,12 +39,61 @@ fn last_panel_columns(w: i32) -> (i32, i32) {
     (left, inner - left - 24)
 }
 
+/// Minimum interval before logging the same unrecognised key on the same device again.
+const UNKNOWN_LOG_COOLDOWN: Duration = Duration::from_secs(5);
+/// Upper bound on tracked `(source, key)` dedup entries while Test buttons is open.
+const UNKNOWN_LOG_MAX_KEYS: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum UnknownKey {
+    Code(usize, u16),
+    Text(usize, String),
+}
+
 /// What the App keeps while the page is open.
 #[derive(Default)]
 pub(crate) struct TestButtons {
     test: Option<ButtonTest>,
     /// `players.json`'s order, read when the page opens: who is player 1, 2, 3, 4.
     order: Vec<String>,
+    /// Deduplication timestamps for unrecognised raw key presses logged to stdout.
+    unknown_logged: HashMap<UnknownKey, Instant>,
+}
+
+impl TestButtons {
+    /// Formats and deduplicates a stdout log line when `Test buttons` sees an unrecognised key press.
+    /// Releases (`value == 0`) are ignored and repeated presses of the same key on the same source are
+    /// throttled by `UNKNOWN_LOG_COOLDOWN` so holding or mashing a button never floods the log.
+    fn record_unknown(&mut self, controller: &Controller, source: usize, text: &str, key: Option<RawKey>, now: Instant) -> Option<String> {
+        let dedup_key = match key {
+            Some(k) if k.value == 0 => return None,
+            Some(k) => UnknownKey::Code(source, k.code),
+            None if text.ends_with(" 0") => return None,
+            None => UnknownKey::Text(source, text.to_string()),
+        };
+        if self.unknown_logged.get(&dedup_key).is_some_and(|t| now.saturating_duration_since(*t) < UNKNOWN_LOG_COOLDOWN) {
+            return None;
+        }
+        if self.unknown_logged.len() >= UNKNOWN_LOG_MAX_KEYS && !self.unknown_logged.contains_key(&dedup_key) {
+            self.unknown_logged.retain(|_, t| now.saturating_duration_since(*t) < UNKNOWN_LOG_COOLDOWN);
+            if self.unknown_logged.len() >= UNKNOWN_LOG_MAX_KEYS {
+                return None;
+            }
+        }
+        self.unknown_logged.insert(dedup_key, now);
+        let kind = Kind::of(controller).label();
+        let line = match key {
+            Some(k) => {
+                let idx = k.index.map_or_else(|| "b-".to_string(), |i| format!("b{i}"));
+                format!(
+                    "test buttons: unknown key on {kind} {:?} (src={source}, id={:04x}:{:04x}:{:04x} v{:04x}, code={} {:#06x}, idx={idx}, val={}): {text}",
+                    controller.name, k.bus, k.vendor, k.product, k.version, k.code, k.code, k.value
+                )
+            }
+            None => format!("test buttons: unknown key on {kind} {:?} (src={source}): {text}", controller.name),
+        };
+        Some(line)
+    }
 }
 
 impl App {
@@ -52,6 +102,7 @@ impl App {
         self.test_buttons = TestButtons {
             test: Some(ButtonTest::new(&self.pad.controllers(), now)),
             order: players::Order::load(&self.data_dir).order,
+            unknown_logged: HashMap::new(),
         };
         Some(SettingsPage::TestButtons)
     }
@@ -72,8 +123,14 @@ impl App {
         };
         let controller = self.pad.controller_of(source);
         let map = self.mapping_of(&controller);
+        let now = Instant::now();
+        if let PadEvent::Raw { source, text, key } = pe {
+            if let Some(line) = self.test_buttons.record_unknown(&controller, *source, text, *key, now) {
+                println!("{line}");
+            }
+        }
         if let Some(test) = self.test_buttons.test.as_mut() {
-            test.feed(&controller, pe, map, Instant::now());
+            test.feed(&controller, pe, map, now);
         }
         self.request_redraw();
     }
@@ -179,7 +236,7 @@ impl App {
                 events.extend([button(900, Button::East)]);
             }
             "hold" => events.push(button(900, Button::L1)),
-            "unknown" => events.extend([button(901, Button::South), PadEvent::Raw { source: 901, text: "8BitDo SN30 Pro: BTN_C 1".into() }]),
+            "unknown" => events.extend([button(901, Button::South), PadEvent::Raw { source: 901, text: "8BitDo SN30 Pro: BTN_C 1".into(), key: None }]),
             "empty" | "idle" => {}
             _ => {
                 events.extend([button(900, Button::East), button(900, Button::L1), axis(900, Axis::LeftX, 0.6), axis(900, Axis::LeftY, 0.35), axis(900, Axis::R2, 0.3), axis(900, Axis::RightX, 0.1)]);
@@ -530,5 +587,79 @@ impl App {
             let tw = self.text.width(Face::Body, font, &line);
             self.text.draw(c, Face::Body, font, px(500) - tw / 2, py(618), pal().dust, &line);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_key_press_logs_device_code_and_throttles_repeats() {
+        let mut state = TestButtons::default();
+        let ctrl = Controller {
+            key: "bt:98:b6:e9:00:00:01".into(),
+            name: "SNES Controller".into(),
+            gamepad: true,
+            node: "/dev/input/event4".into(),
+        };
+        let raw_key = RawKey {
+            bus: 0x0005,
+            vendor: 0x057e,
+            product: 0x2017,
+            version: 0x0001,
+            code: 319,
+            index: Some(15),
+            value: 1,
+        };
+        let t0 = Instant::now();
+
+        // First press emits full structured line with name, VID:PID, version, evdev code and button index.
+        let line = state
+            .record_unknown(&ctrl, 4, "SNES Controller: unknown key: 319 1", Some(raw_key), t0)
+            .expect("first unknown key press must be logged");
+        assert!(line.starts_with("test buttons: unknown "), "{line}");
+        assert!(line.contains("Bluetooth"), "{line}");
+        assert!(line.contains("SNES Controller"), "{line}");
+        assert!(line.contains("0005:057e:2017"), "{line}");
+        assert!(line.contains("v0001"), "{line}");
+        assert!(line.contains("code=319"), "{line}");
+        assert!(line.contains("0x013f"), "{line}");
+        assert!(line.contains("idx=b15"), "{line}");
+
+        // Release (value=0) is never logged.
+        let release = RawKey { value: 0, ..raw_key };
+        assert_eq!(
+            state.record_unknown(&ctrl, 4, "SNES Controller: unknown key: 319 0", Some(release), t0 + Duration::from_millis(50)),
+            None,
+            "key release must not log",
+        );
+
+        // Repeated press inside cooldown is deduplicated/throttled (no log flood).
+        assert_eq!(
+            state.record_unknown(&ctrl, 4, "SNES Controller: unknown key: 319 1", Some(raw_key), t0 + Duration::from_secs(1)),
+            None,
+            "repeat press within cooldown must be suppressed",
+        );
+
+        // A different unknown code on the same controller logs immediately.
+        let other = RawKey { code: 311, index: Some(7), ..raw_key };
+        let other_line = state
+            .record_unknown(&ctrl, 4, "SNES Controller: BTN_TR 1", Some(other), t0 + Duration::from_secs(1))
+            .expect("distinct unknown key must not be blocked by another key's cooldown");
+        assert!(other_line.contains("code=311") && other_line.contains("idx=b7"), "{other_line}");
+
+        // After cooldown elapses, pressing the original key logs again.
+        assert!(
+            state
+                .record_unknown(&ctrl, 4, "SNES Controller: unknown key: 319 1", Some(raw_key), t0 + UNKNOWN_LOG_COOLDOWN)
+                .is_some(),
+            "press after cooldown must log again",
+        );
+
+        // Fallback without RawKey metadata still logs presses and skips releases (" 0").
+        assert!(state.record_unknown(&ctrl, 4, "Pad: BTN_C 0", None, t0).is_none());
+        let fallback = state.record_unknown(&ctrl, 4, "Pad: BTN_C 1", None, t0).expect("fallback raw press must log");
+        assert!(fallback.contains("Pad: BTN_C 1"), "{fallback}");
     }
 }

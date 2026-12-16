@@ -304,7 +304,7 @@ impl RommPage {
             // Continue states go with the in-game save they were played with: nothing of them syncs without Sync saves.
             Row::SyncStates if !self.may_sync_saves() || !self.saves.on => "Works only while Sync saves is on.",
             Row::SyncStates if !self.states_on => "Off: only in-game saves sync.",
-            Row::SyncStates => "In-game saves still sync when this is off.",
+            Row::SyncStates => "Syncs pocket-ui Continue states for the same core only.",
             Row::Bios if self.bios.refused => "Pair again by QR code to download BIOS files (RomM 5.0 and newer).",
             Row::Bios => "Gets missing BIOS files from RomM. Files already here are never replaced.",
             Row::Unpair => "Unlinks this server. Games already downloaded stay on your SD card.",
@@ -842,7 +842,7 @@ pub fn manual_sync_line_for(
 
     let cont_skip_note: Option<&'static str> = match down {
         Some(Down::Skipped(Skip::NoneForCore { others })) if !others.is_empty() => Some("RomM has a state for another core."),
-        Some(Down::Skipped(Skip::NoneForCore { .. })) if foreign_states > 0 => Some("RomM has states Continue can't load."),
+        Some(Down::Skipped(Skip::NoneForCore { .. })) if foreign_states > 0 => Some("Only pocket-ui Continue states sync here."),
         Some(Down::Skipped(Skip::OtherSave)) => Some("RomM's Continue is for another save."),
         Some(Down::Skipped(Skip::OtherMaker)) => Some("Continue here is from another core."),
         Some(Down::Skipped(Skip::InUse)) => Some("Continue here is still in use."),
@@ -1137,7 +1137,7 @@ mod tests {
     }
 
     /// Sync Continue states: its own row right under Sync saves, On unless switched off, A switches it alone (Sync saves
-    /// stays as it is), and its line says the in-game saves sync either way.
+    /// stays as it is), and its line says only same-core pocket-ui Continue states sync.
     #[test]
     fn sync_continue_states_is_its_own_switch_under_sync_saves() {
         let mut p = RommPage::new(Some(account()), None, None);
@@ -1147,7 +1147,7 @@ mod tests {
         }
         p.sel = at(&p, Row::SyncStates);
         assert_eq!((p.label(Row::SyncStates), p.value(Row::SyncStates).as_str()), ("Sync Continue states", "On"));
-        assert!(p.describe(Row::SyncStates).contains("In-game saves still sync when this is off."));
+        assert!(p.describe(Row::SyncStates).contains("Syncs pocket-ui Continue states for the same core only."));
         assert_eq!(p.press(A, A, B), Action::SetStates(false));
         assert_eq!(p.value(Row::SyncStates), "Off");
         assert_eq!(p.value(Row::SyncSaves), "On", "Sync saves stays on");
@@ -1331,7 +1331,7 @@ mod tests {
         // Every actionable Continue skip or unsynced remote save never claims "Up to date".
         for (skip, foreign, want) in [
             (Skip::NoneForCore { others: vec!["mgba".into()] }, 0, "RomM has a state for another core."),
-            (Skip::NoneForCore { others: Vec::new() }, 2, "RomM has states Continue can't load."),
+            (Skip::NoneForCore { others: Vec::new() }, 2, "Only pocket-ui Continue states sync here."),
             (Skip::OtherSave, 0, "RomM's Continue is for another save."),
             (Skip::OtherMaker, 0, "Continue here is from another core."),
             (Skip::InUse, 0, "Continue here is still in use."),

@@ -31,10 +31,16 @@ pub enum Entry {
     Cheats,
     /// Linux's group "Speed, rumble, fan" with the rows of it the player has (Earlier states, Over the game).
     Extras,
-    /// Linux's Speed, rumble, fan › Fast-forward speed (`play_speed`): how fast HOME + R2 runs the game.
+    /// Linux's Speed, rumble, fan › Fast-forward speed (`play_speed`): how fast fast-forward runs the game.
     FastForward,
-    /// Off / On: Linux's Speed, rumble, fan › Rewind, HOME + L2 held plays backwards.
+    /// Android player: button or chord that triggers fast-forward (`android_hotkeys::FF_TRIGGER_KEY`).
+    FastForwardButton,
+    /// Android player: Toggle or Hold mode for fast-forward (`android_hotkeys::FF_MODE_KEY`).
+    FastForwardMode,
+    /// Off / On: Linux's Speed, rumble, fan › Rewind, held shortcut plays backwards.
     Rewind,
+    /// Android player: button or chord held to rewind (`android_hotkeys::RW_TRIGGER_KEY`).
+    RewindButton,
     /// Off / On: a state every 5 minutes of play for the pause menu's Earlier (Linux: Speed, rumble, fan › Earlier states).
     Earlier,
     /// Off / FPS: the frame rate and the CPU in the top left corner (Linux: Speed, rumble, fan › Over the game).
@@ -117,8 +123,18 @@ pub fn linux_entries(groups: usize, emulator: Option<bool>, cheats: bool) -> Vec
     v
 }
 
-/// The rows of Speed, rumble, fan the player has, in Linux's order (`options::GROUPS`).
-pub const EXTRAS_ROWS: [Entry; 5] = [Entry::FastForward, Entry::Rewind, Entry::Earlier, Entry::OverGame, Entry::Rumble];
+/// The rows of Speed, rumble, fan the player has, in Linux's order (`options::GROUPS`), with Android's
+/// configurable fast-forward and rewind hotkey rows placed beside Fast-forward speed and Rewind.
+pub const EXTRAS_ROWS: [Entry; 8] = [
+    Entry::FastForward,
+    Entry::FastForwardButton,
+    Entry::FastForwardMode,
+    Entry::Rewind,
+    Entry::RewindButton,
+    Entry::Earlier,
+    Entry::OverGame,
+    Entry::Rumble,
+];
 
 /// Speed, rumble, fan's line: what the player's group holds (no performance, no fan: Android's own).
 pub const EXTRAS_DESC: &str = "Fast-forward, rewind, earlier states, the frame rate and rumble.";
@@ -135,7 +151,10 @@ impl Entry {
             // Android sets no fan: the group by its name without one (`i18n::FANLESS_NAMES`).
             Entry::Extras => "Speed & rumble",
             Entry::FastForward => "Fast-forward speed",
+            Entry::FastForwardButton => "Fast-forward button",
+            Entry::FastForwardMode => "Fast-forward mode",
             Entry::Rewind => "Rewind",
+            Entry::RewindButton => "Rewind button",
             Entry::Earlier => "Earlier states",
             Entry::OverGame => "Over the game",
             Entry::Rumble => "Rumble",
@@ -173,7 +192,10 @@ impl Entry {
             Entry::Cheats => "Infinite lives and more, from the libretro cheat database.",
             Entry::Extras => EXTRAS_DESC,
             Entry::FastForward => FF_DESC,
+            Entry::FastForwardButton => FF_BUTTON_DESC,
+            Entry::FastForwardMode => FF_MODE_DESC,
             Entry::Rewind => REWIND_DESC,
+            Entry::RewindButton => RW_BUTTON_DESC,
             Entry::Earlier => EARLIER_DESC,
             Entry::OverGame => OVER_GAME_DESC,
             Entry::Rumble => RUMBLE_DESC,
@@ -215,6 +237,12 @@ pub fn ff_step(speed: crate::play_speed::FastForward, delta: i32) -> crate::play
 }
 /// Rewind's line, Linux's.
 pub const REWIND_DESC: &str = "Buffers the last minute so you can rewind.\nHold HOME + L2. Uses extra battery.";
+/// Android player fast-forward button row description.
+pub const FF_BUTTON_DESC: &str = "Button or chord for fast-forward.\nA single button is reserved for fast-forward and not sent to the game.";
+/// Android player fast-forward mode row description.
+pub const FF_MODE_DESC: &str = "Toggle switches fast-forward on and off.\nHold fast-forwards only while the button is held.";
+/// Android player rewind button row description.
+pub const RW_BUTTON_DESC: &str = "Button or chord held to rewind.\nA single button is reserved for rewind and not sent to the game.";
 
 /// Earlier states' line, Linux's (`options`' row).
 pub const EARLIER_DESC: &str = "Auto-saves every 5 min (up to 30 min back) plus\nsession start, under Earlier in this menu.\nOff by default on N64, PSP, DS, Dreamcast & Saturn (large states).";
@@ -519,7 +547,13 @@ mod tests {
         let extras = options::GROUPS.iter().find(|g| crate::i18n::fanless_text(g.name) == Entry::Extras.label()).unwrap();
         assert!(!Entry::Extras.desc(false).contains("fan") && !Entry::Extras.desc(false).contains("performance"), "Android sets neither");
         let order: Vec<&str> = extras.settings.iter().map(|s| s.key).filter(|k| EXTRAS_ROWS.iter().any(|e| e.setting_key() == Some(*k))).collect();
-        assert_eq!(order, EXTRAS_ROWS.iter().map(|e| e.setting_key().unwrap()).collect::<Vec<_>>());
+        assert_eq!(order, EXTRAS_ROWS.iter().filter_map(|e| e.setting_key()).collect::<Vec<_>>());
+        let extras_only: Vec<&str> = EXTRAS_ANDROID_ONLY.iter().map(|(k, _)| *k).collect();
+        let actual_extras_only: Vec<&str> = EXTRAS_ROWS.iter().filter(|e| e.setting_key().is_none()).map(|e| e.label()).collect();
+        assert_eq!(actual_extras_only, extras_only);
+        for &(label, why) in EXTRAS_ANDROID_ONLY {
+            assert!(why.starts_with("Android only"), "{label}: {why}");
+        }
         assert_eq!(Entry::Extras.heading(), "Options \u{203a} Speed & rumble");
         assert_eq!((Entry::Emulator.heading(), Entry::Controls.heading(), Entry::Cheats.heading()), ("Emulator".into(), "Controls".into(), "Cheats".into()));
         assert_eq!(Entry::OverGame.label(), options::setting(crate::over_game::KEY).unwrap().name);
@@ -756,8 +790,8 @@ mod tests {
         ("hk_save", "Linux only: no HOME layer, Android owns Home"),
         ("hk_load", "Linux only: no HOME layer, Android owns Home"),
         ("hk_slot", "Linux only: no HOME layer, Android owns Home"),
-        ("hk_ff", "Linux only: the player's HOME + R2 is always on (no Shortcuts page, Android owns the rest of Home)"),
-        ("hk_rewind", "Linux only: the player's HOME + L2 is always on (no Shortcuts page, Android owns the rest of Home)"),
+        ("hk_ff", "Linux only: Android configures its fast-forward button and mode under Speed & rumble"),
+        ("hk_rewind", "Linux only: Android configures its rewind button under Speed & rumble"),
         ("hk_shot", "Linux only: no HOME layer, Android owns Home"),
         ("hk_over", "Linux only: no HOME layer, Android owns Home"),
         ("hk_zoom", "Linux only: no HOME layer, Android owns Home"),
@@ -863,7 +897,7 @@ mod tests {
         let mut descs: Vec<(String, &str)> = Vec::new(); // (line, the row's value)
         for e in top(Has { emulator: true, controls: true, cheats: true }).into_iter().chain(EXTRAS_ROWS) {
             for keep in [true, false] {
-                descs.push((e.desc(keep).to_string(), if e.opens() { ">" } else if matches!(e, Entry::FastForward | Entry::Rewind | Entry::Earlier | Entry::OverGame | Entry::Rumble | Entry::Keep) { "On" } else { "" }));
+                descs.push((e.desc(keep).to_string(), if e.opens() { ">" } else if matches!(e, Entry::FastForwardButton | Entry::RewindButton) { "Select + R2" } else if matches!(e, Entry::FastForwardMode) { "Toggle" } else if matches!(e, Entry::FastForward | Entry::Rewind | Entry::Earlier | Entry::OverGame | Entry::Rumble | Entry::Keep) { "On" } else { "" }));
             }
         }
         // On a handheld with Mode 7 HD (`mode7_hd`), so its line is among them.
@@ -1142,6 +1176,12 @@ mod tests {
     /// The Controls page's rows Linux has and the player hasn't.
     const CONTROLS_NOT_ON_ANDROID: &[(&str, &str)] = &[("Controller setup", "Linux only: it opens Linux's Settings → Controls → Controller setup; Android sets its controllers in Android's own settings")];
     const TOP_ANDROID_ONLY: &[(&str, &str)] = &[("Screenshot", "Android only: Linux takes it with HOME + A, which Android hasn't")];
+    /// Rows under Options › Speed & rumble that exist only in Android's player, each with why.
+    const EXTRAS_ANDROID_ONLY: &[(&str, &str)] = &[
+        ("Fast-forward button", "Android only: configurable trigger for fast-forward without Linux's HOME Shortcuts page"),
+        ("Fast-forward mode", "Android only: Toggle or Hold mode for fast-forward"),
+        ("Rewind button", "Android only: configurable trigger for rewind without Linux's HOME Shortcuts page"),
+    ];
 
     /// The class of pages, not one page: the Options page of Android's player is Linux's (`linux_entries`, the very list
     /// `main.rs` shows) for every game the player can have (with or without the emulator's options, with or without

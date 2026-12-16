@@ -23,8 +23,9 @@
 mod fixture_executable;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
-use std::os::fd::FromRawFd;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::rc::Rc;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -136,7 +137,31 @@ impl Frame {
                 f.strings.push((r, s.to_string()));
             }
         }
+        f.busy |= f.waiting_for_rows();
         f
+    }
+
+    /// These pages can paint the same provisional rows twice before the
+    /// worker replies. Their loading states have no explicit @busy record.
+    fn waiting_for_rows(&self) -> bool {
+        match self.at.as_str() {
+            "setup:zone" | "settings:Updates" => self.focus.is_empty() && !self.names_hint("a"),
+            "settings:Starter" => {
+                // Before the scan, the list includes games for missing systems.
+                // Its first row changes to a count or an availability message.
+                static SCANNING: std::sync::OnceLock<BTreeSet<String>> = std::sync::OnceLock::new();
+                let labels = SCANNING.get_or_init(|| {
+                    use pocket_ui::i18n::{tr_in, Lang};
+                    Lang::ALL.into_iter().map(|lang| tr_in(lang, "Get all games")).collect()
+                });
+                self.strings.iter().any(|(_, s)| labels.contains(s))
+            }
+            // Before the first hardware poll even absent radios have a row.
+            at if at.ends_with(" / quick") || at.ends_with(" / time") => self.strings.iter().any(|(_, s)| s == "…"),
+            // Search is painted immediately. The regions arrive separately.
+            at if at.ends_with(" / time:regions") => self.rows.len() <= 1,
+            _ => false,
+        }
     }
 
     /// What the player reads, without the clock and with "Looking…"'s moving dots at rest.
@@ -262,6 +287,7 @@ impl Drop for Stub {
 
 /// The made-up card every process starts on: a few systems and games, the settings of a player past the first start.
 struct Card {
+    captures: Option<Captures>,
     dir: tempfile::TempDir,
     stub: Option<Stub>,
 }
@@ -333,7 +359,7 @@ impl Card {
             test_clock::wait_for(|| stub.path.exists(), Duration::from_secs(2), "Wayland stub listening");
             Some(stub)
         };
-        Card { dir, stub }
+        Card { dir, stub, captures: Captures::new() }
     }
 
     fn path(&self) -> &Path {
@@ -352,9 +378,38 @@ fn ui_binary() -> PathBuf {
     std::env::var_os("POCKETUI_NAV_BINARY").map_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui")), PathBuf::from)
 }
 
+/// One notification queue per card. Replays use separate directories on the same
+/// thread. Events only wake the reader, which still checks its own complete record.
+#[derive(Clone)]
+struct Captures(Rc<std::fs::File>);
+
+impl Captures {
+    fn new() -> Option<Self> {
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        (fd >= 0).then(|| Self(Rc::new(unsafe { std::fs::File::from_raw_fd(fd) })))
+    }
+
+    fn watch(&self, run: &Path) -> Option<i32> {
+        let path = std::ffi::CString::new(run.as_os_str().as_encoded_bytes()).unwrap();
+        // nav_probe_done publishes nav.txt by renaming nav.txt.part.
+        let wd = unsafe { libc::inotify_add_watch(self.0.as_raw_fd(), path.as_ptr(), libc::IN_MOVED_TO) };
+        (wd >= 0).then_some(wd)
+    }
+
+    fn wait(&self) {
+        let mut poll = libc::pollfd { fd: self.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // Recheck the child even if it exited without writing a record.
+        if unsafe { libc::poll(&mut poll, 1, 20) } > 0 {
+            let _ = self.0.as_ref().read(&mut [0; 4096]);
+        }
+    }
+}
+
 /// One running pocket-ui on a fresh copy of the card.
 struct Ui {
     child: std::process::Child,
+    notifications: Option<(Captures, i32)>,
+    last_settled: Option<Frame>,
     run: PathBuf,
     /// Frames asked for, for the report.
     frames: usize,
@@ -413,7 +468,8 @@ impl Ui {
             cmd.pre_exec(|| if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) });
         }
         let child = cmd.spawn().unwrap();
-        let mut ui = Ui { child, run, frames: 0, capture_delay: Duration::ZERO };
+        let notifications = card.captures.as_ref().and_then(|c| Some((c.clone(), c.watch(&run)?)));
+        let mut ui = Ui { child, notifications, last_settled: None, run, frames: 0, capture_delay: Duration::ZERO };
         let fifo = ui.run.join("ui.in");
         ui.wait(|| fifo.exists(), "the command FIFO").unwrap();
         ui
@@ -424,16 +480,27 @@ impl Ui {
         log.lines().rev().take(40).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
     }
 
-    fn wait(&mut self, mut ready: impl FnMut() -> bool, what: &str) -> Result<(), Exited> {
+    fn wait(&mut self, ready: impl FnMut() -> bool, what: &str) -> Result<(), Exited> {
+        self.wait_for(ready, what, false)
+    }
+
+    fn wait_for(&mut self, mut ready: impl FnMut() -> bool, what: &str, capture: bool) -> Result<(), Exited> {
+        if ready() {
+            return Ok(());
+        }
         let until = Instant::now() + test_clock::timeout(Duration::from_secs(600));
         while Instant::now() < until {
-            if ready() {
-                return Ok(());
-            }
             if let Some(status) = self.child.try_wait().unwrap() {
                 return Err(Exited(format!("pocket-ui exited ({status}) waiting for {what}:\n{}", self.log())));
             }
-            std::thread::sleep(Duration::from_millis(2));
+            if let Some((events, _)) = self.notifications.as_ref().filter(|_| capture) {
+                events.wait();
+            } else {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if ready() {
+                return Ok(());
+            }
         }
         panic!("no {what} within the time; UI log:\n{}", self.log());
     }
@@ -455,6 +522,7 @@ impl Ui {
 
     /// The buttons, in order, then the frame after them.
     fn press(&mut self, keys: &[&str]) -> Result<Frame, Exited> {
+        self.last_settled = None;
         let nav = self.run.join("nav.txt");
         let _ = std::fs::remove_file(&nav);
         // Capture the final key's immediate result in its UI event, before a
@@ -466,14 +534,16 @@ impl Ui {
             _ => commands.push("nav".into()),
         }
         self.send(&commands.join("\n"))?;
-        std::thread::sleep(self.capture_delay);
+        if !self.capture_delay.is_zero() {
+            std::thread::sleep(self.capture_delay);
+        }
         let mut record = String::new();
-        self.wait(
+        self.wait_for(
             || {
                 record = std::fs::read_to_string(&nav).unwrap_or_default();
                 record.ends_with("@end\n")
             },
-            "the frame's record",
+            "the frame's record", true,
         )?;
         self.frames += 1;
         Ok(Frame::parse(&record))
@@ -481,33 +551,68 @@ impl Ui {
 
     /// The frame once it stands still: what a page reads on a thread has arrived (two frames alike, at most about a second).
     fn settled(&mut self, keys: &[&str]) -> Result<Frame, Exited> {
+        // With no intervening input the last settled record is already the
+        // first sample. Always paint again, and settle any change as usual.
+        if keys.is_empty() {
+            if let Some(last) = self.last_settled.take() {
+                let fresh = self.press(keys)?;
+                if !fresh.busy && fresh.same(&last) {
+                    self.last_settled = Some(fresh.clone());
+                    return Ok(fresh);
+                }
+                return self.watch_from(fresh).map(|(f, _)| f);
+            }
+        }
         self.watched(keys).map(|(f, _)| f)
     }
 
     /// `settled`, and every frame on the way: a key that only says "Looking…" for a moment did something.
     fn watched(&mut self, keys: &[&str]) -> Result<(Frame, Vec<Frame>), Exited> {
-        let mut f = self.press(keys)?;
-        let mut seen = vec![f.clone()];
+        let first = self.press(keys)?;
+        self.watch_from(first)
+    }
+
+    fn watch_from(&mut self, first: Frame) -> Result<(Frame, Vec<Frame>), Exited> {
+        let mut seen = vec![first];
         let until = Instant::now() + test_clock::timeout(Duration::from_secs(10));
         loop {
-            std::thread::sleep(Duration::from_millis(3));
+            let previous = seen.last().unwrap();
+            // An outstanding worker needs time to make progress. Otherwise
+            // the next completed paint itself is our second observation.
+            if previous.busy {
+                std::thread::sleep(Duration::from_millis(3));
+            }
             let g = self.press(&[])?;
-            seen.push(g.clone());
-            if g.same(&f) && !g.busy {
+            if !g.busy && g.same(previous) {
+                self.last_settled = Some(g.clone());
+                seen.push(g.clone());
                 // The keys' feedback is in the first record after them: the settled frame carries all of it.
                 let feedback = seen.iter().filter_map(|s| s.feedback.clone()).reduce(|a, b| format!("{a} {b}"));
                 return Ok((Frame { feedback, ..g }, seen));
             }
             assert!(Instant::now() < until, "page did not finish its asynchronous read: {}", g.at);
-            f = g;
+            seen.push(g);
         }
     }
 }
 
 impl Drop for Ui {
     fn drop(&mut self) {
+        if let Some((events, wd)) = &self.notifications {
+            unsafe { libc::inotify_rm_watch(events.0.as_raw_fd(), *wd); }
+        }
         let _ = self.send("quit");
+        // A replay tears down hundreds of children. Wake as soon as this
+        // child exits, retaining the bounded fallback on older kernels.
         let until = Instant::now() + Duration::from_secs(2);
+        let fd = if matches!(self.child.try_wait(), Ok(None)) {
+            unsafe { libc::syscall(libc::SYS_pidfd_open, self.child.id(), 0) }
+        } else { -1 };
+        if fd >= 0 {
+            let process = unsafe { std::fs::File::from_raw_fd(fd as i32) };
+            let mut poll = libc::pollfd { fd: process.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            unsafe { libc::poll(&mut poll, 1, 2000); }
+        }
         while Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -595,6 +700,8 @@ struct Explorer<'a> {
     ui: Option<Ui>,
     runs: usize,
     report: Report,
+    /// Unique focused rows in the order actually observed by Down.
+    walked_rows: BTreeMap<String, Vec<String>>,
     started: Instant,
     budget: Duration,
     max_depth: usize,
@@ -638,10 +745,29 @@ fn spot(f: &Frame) -> String {
     }
 }
 
+/// A list can reopen on a saved selection or gain new entries at the
+/// front. Only plan moves here. The caller verifies the resulting page
+/// and row against the original walk before using them.
+fn row_moves(from: &Frame, want: &Frame, rows: Option<&[String]>) -> Option<Vec<&'static str>> {
+    if from.at != want.at {
+        return None;
+    }
+    let current = from.focused()?;
+    let target = want.focused()?;
+    let (a, b) = match (from.list, want.list) {
+        (Some((a, n)), Some((b, m))) if n > m => (a, b + (n - m)),
+        _ => {
+            let rows = rows?;
+            (rows.iter().position(|name| name == &current)?, rows.iter().position(|name| name == &target)?)
+        }
+    };
+    (a.abs_diff(b) <= MAX_WALK).then(|| vec![if a < b { "down" } else { "up" }; a.abs_diff(b)])
+}
+
 impl<'a> Explorer<'a> {
     fn new(card: &'a Card, profile: Profile, onboarded: bool, env: Vec<(&'static str, &'static str)>) -> Self {
         let max_depth = if onboarded { MAX_DEPTH } else { FIRST_START_DEPTH };
-        Explorer { card, profile, onboarded, env, ui: None, runs: 0, report: Report::default(), started: Instant::now(), budget: test_clock::timeout(Duration::from_secs(900)), max_depth, replaying: Duration::ZERO, timed_out: None, says_something: false }
+        Explorer { card, profile, onboarded, env, ui: None, runs: 0, report: Report::default(), walked_rows: BTreeMap::new(), started: Instant::now(), budget: test_clock::timeout(Duration::from_secs(900)), max_depth, replaying: Duration::ZERO, timed_out: None, says_something: false }
     }
 
     fn fail(&mut self, msg: String) {
@@ -658,15 +784,49 @@ impl<'a> Explorer<'a> {
     /// settled frame at a time, as the walk went.
     fn replay_to(&mut self, path: &[String], want: Option<&Frame>) -> Option<Frame> {
         let t = Instant::now();
-        // Directions in runs, a settled frame after each other key (it may open a page that reads its rows on a thread).
+        // Only on a replay with a known destination: START and the
+        // consecutive category switches are synchronous. Send them together
+        // like directions. The original walk checks each tab separately.
+        let tabs = if want.is_some() && self.onboarded && path.first().is_some_and(|k| k == "start") {
+            1 + path[1..].iter().take_while(|k| matches!(k.as_str(), "l1" | "r1")).count()
+        } else {
+            0
+        };
+        let rows = want.and_then(|w| self.walked_rows.get(&w.at)).cloned();
+        let regions = want.and_then(|w| w.at.strip_suffix(":zones"))
+            .and_then(|time| self.walked_rows.get(&format!("{time}:regions"))).cloned();
         let quick = self.start_ui().and_then(|ui| {
-            let mut f = ui.settled(&[]).ok()?;
+            // Paint the destination category before moving through its rows.
+            let prefix: Vec<&str> = path[..tabs].iter().map(String::as_str).collect();
+            let mut f = ui.settled(&prefix).ok()?;
             let mut run: Vec<&str> = Vec::new();
-            for k in path {
+            for k in &path[tabs..] {
                 run.push(k.as_str());
                 if !["up", "down", "left", "right"].contains(&k.as_str()) {
                     f = ui.settled(&run).ok()?;
                     run.clear();
+                    // The zone list and the current zone arrive independently.
+                    // If the picker opened on a different continent, return
+                    // to the entry of the original walk before following it.
+                    if let Some(order) = regions.as_ref().filter(|_| f.at.ends_with(" / time:regions")) {
+                        let current = f.focused()?;
+                        let distance = order.iter().position(|row| row == &current)?;
+                        if distance > 0 {
+                            f = ui.settled(&vec!["up"; distance]).ok()?;
+                            if f.focused().as_ref() != order.first() {
+                                return None;
+                            }
+                        }
+                    }
+                }
+            }
+            // A picker can remember its last choice across starts. The
+            // original walk checked every step from the old entry. On a
+            // replay use the distance from the newly selected row, and
+            // still require the exact destination or retry the full path.
+            if let Some(w) = want.filter(|_| run.iter().all(|k| *k == "down")) {
+                if let Some(moves) = row_moves(&f, w, rows.as_deref()) {
+                    run = moves;
                 }
             }
             if !run.is_empty() {
@@ -741,9 +901,38 @@ impl<'a> Explorer<'a> {
     /// Back where `want` was (its page and focused row, and its words): B while the page differs, the same key again while
     /// the words do (a switch going round), the opposite direction, and else a fresh start along `path`.
     fn restore(&mut self, want: &Frame, path: &[String], key: &str) -> Option<Frame> {
+        self.restore_from(want, path, key, None)
+    }
+
+    fn restore_from(&mut self, want: &Frame, path: &[String], key: &str, opener: Option<&Frame>) -> Option<Frame> {
         let mut f = self.press(&[]).ok()?;
         if f.same(want) {
             return Some(f);
+        }
+        // Choosing a value can close its picker and leave the parent
+        // focused on the same row. Reopen from that exact control before
+        // trying B or restarting. A saved choice can move the initial focus,
+        // so replaying the old number of Down presses would overshoot.
+        if let Some(parent) = opener {
+            // Picking a city goes back two levels to Time. Opening its
+            // region again selects the chosen city without another boot.
+            if want.at.ends_with(" / time:zones") && parent.at.ends_with(" / time:regions")
+                && f.at.ends_with(" / time") && f.names_hint("a")
+            {
+                if let Ok(regions) = self.press(&["a"]) {
+                    f = regions;
+                }
+            }
+            if f.at == parent.at && f.at != want.at && f.names_hint("a")
+                && want.focused().is_some() && parent.focused().is_some() && f.focused() == parent.focused()
+            {
+                if let Ok(reopened) = self.press(&["a"]) {
+                    if reopened.at == want.at && reopened.focused() == want.focused() {
+                        return Some(reopened);
+                    }
+                    f = reopened;
+                }
+            }
         }
         if f.at != want.at {
             for _ in 0..3 {
@@ -758,8 +947,25 @@ impl<'a> Explorer<'a> {
                 }
             }
         }
+        // Stay in a picker when it reopens on a different row. This
+        // also restores the entry after walking a list to its other end.
+        if key.is_empty() || opener.is_some() {
+            if let Some(moves) = row_moves(&f, want, self.walked_rows.get(&want.at).map(Vec::as_slice)) {
+                if !moves.is_empty() {
+                    if let Ok(g) = self.press(&moves) {
+                        if g.same(want) || (opener.is_some() && g.at == want.at && g.focused() == want.focused()) {
+                            return Some(g);
+                        }
+                        f = g;
+                    }
+                }
+            }
+        }
         if f.at == want.at && f.focused() == want.focused() {
             let again: Vec<&str> = match key {
+                // B dismisses the confirmation. Repeating A would restore
+                // the backup and restart the UI, or create more backups.
+                "a" if want.at == "settings:Backup" => vec!["b"],
                 "left" => vec!["right"],
                 "right" => vec!["left"],
                 k => vec![k; 4],
@@ -773,13 +979,42 @@ impl<'a> Explorer<'a> {
                 }
             }
         }
-        let g = self.replay_to(path, Some(want))?;
-        if g.at == want.at && g.focused() == want.focused() {
-            Some(g)
-        } else {
-            self.report.notes.insert(format!("[{}] {}: a fresh start along the same buttons arrived at {}", self.profile.name, spot(want), spot(&g)));
-            None
+        let mut g = self.replay_to(path, Some(want))?;
+        let target = want.focused();
+        // A newly opened backup page starts with its three actions
+        // while it reads the dated rows already seen on this walk.
+        if want.at == "settings:Backup" && want.list.is_some_and(|(_, n)| n > 3) {
+            let until = Instant::now() + test_clock::timeout(Duration::from_secs(10));
+            while g.at == want.at && g.list.is_some_and(|(_, n)| n == 3) && Instant::now() < until {
+                let Ok(next) = self.press(&[]) else { break };
+                g = next;
+            }
         }
+        if g.at == want.at && g.focused() == target {
+            return Some(g);
+        }
+        // A saved choice may now be outside the original walk, or a new
+        // dated backup may have shifted every older one. Search the real
+        // list and verify the focus before trying the row's keys. Both
+        // lists wrap, including the country picker with over 200 entries.
+        if g.at == want.at && target.is_some() {
+            let count = g.list.map_or(4 * MAX_WALK, |(_, n)| n);
+            for _ in 0..count {
+                let Ok(next) = self.press(&["down"]) else { break };
+                if next.at != want.at {
+                    break;
+                }
+                if next.focused() == target {
+                    return Some(next);
+                }
+                if next.list == g.list && next.same(&g) {
+                    break;
+                }
+                g = next;
+            }
+        }
+        self.fail(format!("{} {:?}: could not restore the row for its checks, reached {} {:?}", spot(want), want.list, spot(&g), g.list));
+        None
     }
 
     /// The time is up (the budget follows the machine's load): remembers the page it happened on, for the failure.
@@ -829,7 +1064,7 @@ impl<'a> Explorer<'a> {
     /// Explores the page `path` leads to from a fresh start (the UI is on it, `entry` its frame): its rows, its keys, and the
     /// pages A (or another key) opens, one level deeper each. `ancestors`: the pages on the way, which A or B landing on is
     /// no new page.
-    fn explore(&mut self, path: Vec<String>, entry: Frame, ancestors: Vec<String>, depth: usize) {
+    fn explore(&mut self, path: Vec<String>, entry: Frame, ancestors: Vec<String>, depth: usize, opener: Option<&Frame>) {
         if self.out_of_time(&entry.at) {
             return;
         }
@@ -935,6 +1170,11 @@ impl<'a> Explorer<'a> {
             self.report.notes.insert(format!("[{}] {}: takes every button itself; only leaving it is checked", self.profile.name, entry.at));
             return;
         }
+        if let Some(rows) = seq.iter().map(Frame::focused).collect::<Option<Vec<_>>>() {
+            if rows.iter().collect::<BTreeSet<_>>().len() == rows.len() {
+                self.walked_rows.insert(entry.at.clone(), rows);
+            }
+        }
         // Each row of the Down walk: A, and the keys its hints name.
         let Some(mut here) = self.restore(&entry, &path, "") else { return };
         let mut tried: BTreeSet<(String, String)> = BTreeSet::new();
@@ -953,7 +1193,7 @@ impl<'a> Explorer<'a> {
                 }
             }
             self.try_a(&here, &row_path, &ancestors, depth);
-            match self.restore(&here, &row_path, "a") {
+            match self.restore_from(&here, &row_path, "a", opener) {
                 Some(f) => here = f,
                 None => continue,
             }
@@ -986,7 +1226,7 @@ impl<'a> Explorer<'a> {
                                 let child_path: Vec<String> = row_path.iter().cloned().chain([key.to_string()]).collect();
                                 let mut more = ancestors.clone();
                                 more.push(here.at.clone());
-                                self.explore(child_path.clone(), f.clone(), more, if tab { depth } else { depth + 1 });
+                                self.explore(child_path.clone(), f.clone(), more, if tab { depth } else { depth + 1 }, None);
                                 if tab {
                                     self.check_tab_back(&here, &f, &child_path, if key == "l1" { "r1" } else { "l1" });
                                 } else if switch {
@@ -1065,7 +1305,7 @@ impl<'a> Explorer<'a> {
                 let child_path: Vec<String> = row_path.iter().cloned().chain(["a".to_string()]).collect();
                 let mut more = ancestors.to_vec();
                 more.push(here.at.clone());
-                self.explore(child_path.clone(), f.clone(), more, depth + 1);
+                self.explore(child_path.clone(), f.clone(), more, depth + 1, Some(here));
                 self.check_back(here, &f, &child_path, true);
             }
             // The card's Delete sheet guards A against a double press (no A for DELETE_A_GUARD after it opens, so the A that
@@ -1280,7 +1520,7 @@ impl<'a> Explorer<'a> {
         // one level in, so the walk reaches as deep into Settings as before (the first start behind Help & tools is
         // `Part::FirstStart`'s walk).
         let depth = usize::from(f.at.starts_with("settings:List "));
-        self.explore(path, f, ancestors.iter().map(|a| a.to_string()).collect(), depth);
+        self.explore(path, f, ancestors.iter().map(|a| a.to_string()).collect(), depth, None);
     }
 
     fn finish(mut self) -> (Report, usize, usize) {
@@ -1430,6 +1670,49 @@ fn a_row_of_two_lines_is_named_by_its_top_line() {
     // A string truly further left still names the row (a value at the left of a wide row is no second line).
     let record = format!("@where\tx\n100\t300\t1100\t420\t{ROW}\n110\t340\t300\t380\tLeft\n400\t310\t600\t340\tTop right\n");
     assert_eq!(Frame::parse(&record).controls()[0].name, "Left");
+}
+
+/// A provisional list must not become the reference for a reachability walk,
+/// even if the worker has not answered by the next frame.
+#[test]
+fn provisional_rows_do_not_settle_before_the_worker_replies() {
+    let frame = |at: &str, value: &str| Frame::parse(&format!("@where\t{at}\n10\t20\t200\t80\t{value}\n@end\n"));
+    for at in ["shelf:Home / quick", "pause:Main / quick", "settings:List System / time"] {
+        assert!(frame(at, "…").busy);
+        assert!(!frame(at, "50%").busy);
+    }
+    let regions = format!("@where\tsettings:List System / time:regions\n10\t20\t200\t80\t{ROW}\n");
+    assert!(Frame::parse(&regions).busy);
+    assert!(!Frame::parse(&format!("{regions}10\t80\t200\t140\t{ROW}\n")).busy);
+    for at in ["setup:zone", "settings:Updates"] {
+        assert!(frame(at, "Checking…").busy);
+        assert!(!frame(at, FOCUS).busy);
+    }
+    for lang in pocket_ui::i18n::Lang::ALL {
+        let label = pocket_ui::i18n::tr_in(lang, "Get all games");
+        assert!(frame("settings:Starter", &label).busy);
+        assert!(!frame("settings:Starter", "Get all 5 games").busy);
+    }
+    assert!(!frame("settings:List Games", "…").busy);
+}
+
+/// Replaying the old path can now open the same list one row earlier.
+/// A subsequent action must still go to the requested row.
+#[test]
+fn a_shifted_list_is_restored_to_the_requested_control() {
+    for profile in [RG35XX_PLUS, ANDROID_ODIN] {
+        let card = Card::new(&profile);
+        let mut ex = Explorer::new(&card, profile, true, Vec::new());
+        let path = ["start".to_string()];
+        let first = ex.replay(&path).unwrap();
+        let wanted = ex.press(&["down"]).unwrap();
+        assert_ne!(first.focused(), wanted.focused());
+        ex.press(&["up"]).unwrap();
+        let restored = ex.restore(&wanted, &path, "").expect("find the shifted row");
+        assert_eq!(restored.at, wanted.at);
+        assert_eq!(restored.focused(), wanted.focused());
+        assert!(ex.report.failures.is_empty());
+    }
 }
 
 /// Brazilian Portuguese on the three screens that matter (docs/i18n-glossary.md): the RG35XX Plus's 640x480, the Brick's 1024x768 and

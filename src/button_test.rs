@@ -613,7 +613,7 @@ mod tests {
         let c = pad("bt:a", "Pad");
         let now = Instant::now();
         let mut t = ButtonTest::new(&[c.clone()], now);
-        t.feed(&c, &PadEvent::Raw { source: 1, text: "Pad: BTN_C 1".into() }, plain(), now);
+        t.feed(&c, &PadEvent::Raw { source: 1, text: "Pad: BTN_C 1".into(), key: None }, plain(), now);
         assert_eq!(t.selected().unwrap().unknown.as_deref(), Some("Pad: BTN_C 1"));
         press(&mut t, &c, Button::South, true, plain(), now);
         assert_eq!(t.selected().unwrap().unknown, None, "the next press clears the note");

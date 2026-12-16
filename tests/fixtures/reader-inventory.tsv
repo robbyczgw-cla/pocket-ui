@@ -158,6 +158,7 @@ android/player/src/picture.rs	1	match std::fs::read_dir(&game_dir) {
 android/player/src/picture.rs	1	match std::fs::symlink_metadata(&marker) {
 android/player/src/picture.rs	1	match std::fs::symlink_metadata(p) {
 android/player/src/picture.rs	1	match std::fs::symlink_metadata(path) {
+android/player/src/picture.rs	1	pocket_ui::fsutil::read_json_or_backup(&files.game_file()).unwrap_or_default();
 android/player/src/picture.rs	1	std::fs::symlink_metadata(&path),
 android/player/src/picture.rs	1	std::fs::symlink_metadata(&pocket_ui::fsutil::backup_path(&console_path)),
 android/player/src/picture.rs	1	std::fs::symlink_metadata(&pocket_ui::fsutil::backup_path(&path)),
@@ -255,6 +256,9 @@ src/android_handheld.rs	1	let taken: std::collections::BTreeMap<String, (u64, u6
 src/android_handheld.rs	1	let value = read();
 src/android_handheld.rs	1	match std::fs::symlink_metadata(&own) {
 src/android_handheld.rs	1	std::fs::read_dir(dir)
+src/android_psp_memstick.rs	1	if file.read_to_string(&mut text).is_err() {
+src/android_psp_memstick.rs	1	let n = file.read(&mut buf)?;
+src/android_psp_memstick.rs	1	let n = src.read(&mut buf)?;
 src/app_achievements.rs	1	Snapshot::read(Path::new(SNAPSHOT_FILE), rom)
 src/app_achievements.rs	1	self.achievements.browser = Some(TrophyBrowser::open(
 src/app_album.rs	1	AlbumData::read(&self.data_dir, system, path, reads, self.moment_photos, saves)
@@ -395,8 +399,12 @@ src/audio.rs	1	"refill_silence_chunks": read(&self.refill_silence_chunks),
 src/audio.rs	1	"route_wait_polls": read(&self.route_wait_polls),
 src/audio.rs	1	"startup_backpressure_us": read(&self.startup_backpressure_us),
 src/audio.rs	1	"state": match read(&self.state) { 0 => "prefill", 1 => "playing", 2 => "paused", 3 => "refill", _ => "stopped" },
-src/audio.rs	1	let mut sink = Sink::open(ring)?;
+src/audio.rs	1	Sink::open(ring)
 src/audio_pw_stats.rs	1	.any(|dir| std::fs::metadata(dir.join(name)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+src/audio_route.rs	1	let Ok(mut file) = std::fs::OpenOptions::new().read(true).write(true).create(true).open(&self.state_path) else {
+src/audio_route.rs	1	let Ok(mut file) = std::fs::OpenOptions::new().read(true).write(true).open(path) else {
+src/audio_route.rs	1	let Ok(text) = std::fs::read_to_string(path) else {
+src/audio_route.rs	1	let _ = file.read_to_string(&mut text);
 src/audio_route.rs	1	let dir = std::fs::read_dir("/sys/class/bluetooth").ok()?;
 src/audio_route.rs	1	let text = std::fs::read_to_string(run.join("bt-audio")).ok()?;
 src/auto_off.rs	1	let bytes = std::fs::read(&path).ok()?;
@@ -523,7 +531,6 @@ src/bin/pocket_core.rs	1	let text = std::fs::read_to_string("/proc/self/io").unw
 src/bin/pocket_core.rs	1	pid != me && pid.bytes().all(|b| b.is_ascii_digit()) && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "pocket-core")
 src/bin/pocket_core.rs	1	std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
 src/bin/pocket_core.rs	1	std::fs::read_to_string("/proc/self/stat").ok().and_then(|t| t.rsplit_once(')').and_then(|(_, rest)| rest.trim().chars().next())).unwrap_or('?')
-src/bin/pocket_core.rs	1	std::thread::spawn(move || Audio::open(rate, heavy))
 src/bin/pocket_fb.rs	1	("pocket_transition", None) => match pocket_ui::brick_gpu::read(action.trim_start_matches("pocket_transition")) {
 src/bin/pocket_fb.rs	1	let Some(request) = brick_picture::Request::read(words) else { return false };
 src/bin/pocket_fb.rs	1	let alive = match stream.read(&mut buf) {
@@ -942,6 +949,7 @@ src/fsutil.rs	1	File::open(e.path())?.sync_all()?;
 src/fsutil.rs	1	Ok(m) if m.is_dir() => fs::read_dir(path).map_or(0, |entries| entries.flatten().map(|e| count_files(&e.path())).sum()),
 src/fsutil.rs	1	crate::background_io::metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
 src/fsutil.rs	1	f.read_exact(&mut buf[..n])?;
+src/fsutil.rs	2	file.take(max_bytes + 1).read_to_end(&mut out)?;
 src/fsutil.rs	1	for e in fs::read_dir(dir)? {
 src/fsutil.rs	1	fs::read_dir(format!("/proc/{pid}/fd"))
 src/fsutil.rs	1	if f.metadata()?.len() != expected.len() as u64 {
@@ -957,7 +965,13 @@ src/fsutil.rs	1	let d = match File::open(dir) {
 src/fsutil.rs	1	let m = fs::metadata(path).ok()?;
 src/fsutil.rs	1	let mut f = File::open(path)?;
 src/fsutil.rs	1	let mut src = File::open(from)?;
+src/fsutil.rs	1	let raw = unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+src/fsutil.rs	1	let text = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+src/fsutil.rs	1	let text = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}")).ok()?;
+src/fsutil.rs	1	libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
 src/fsutil.rs	1	match fs::symlink_metadata(path) {
+src/fsutil.rs	1	rf.read_to_end(&mut back)?;
+src/fsutil.rs	1	std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()
 src/fuel_gauge.rs	1	Some("show") | None => read(&mut bus).map(|s| println!("rk817 i2c-{}: {s}", g.bus)),
 src/fuel_gauge.rs	1	let after = read(r)?;
 src/fuel_gauge.rs	1	let before = read(r)?;
@@ -1037,7 +1051,7 @@ src/h700_gba.rs	1	let regular = std::fs::metadata(entry.path()).ok().filter(|m| 
 src/h700_gba.rs	1	let shared = std::fs::read_dir(root.join(system)).into_iter().flatten().flatten().map(|e| (e, false));
 src/h700_gba.rs	1	let state = crate::state_file::read(path).ok()?;
 src/h700_gba.rs	1	let usable = std::fs::metadata(entry.path()).is_ok_and(|m| m.is_file())
-src/h700_volume.rs	1	if let Some(io) = Real::open() {
+src/h700_volume.rs	1	if let Some(io) = Real::open(worker_stop.clone()) {
 src/h700_volume.rs	1	if open(&mut ctl, c"hw:Codec".as_ptr(), 0) < 0 || ctl.is_null() {
 src/h700_volume.rs	1	let gpio = std::fs::read_to_string(root.join("sys/kernel/debug/gpio")).ok();
 src/h700_volume.rs	1	let kinds: Vec<&str> = std::fs::read_dir(storage.join(dir)).into_iter().flatten().flatten().map(|e| {
@@ -1198,6 +1212,7 @@ src/main.rs	1	if let Some(img) = std::env::var("POCKETUI_SNAPSHOT_LAUNCH_PICTURE
 src/main.rs	1	if let Some(z) = std::fs::read_link("/etc/localtime").ok().and_then(|l| l.to_str().and_then(|t| t.split_once("zoneinfo/").map(|(_, z)| z.to_string()))) {
 src/main.rs	1	let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&fifo) else { return };
 src/main.rs	3	let background = args.get(2).and_then(|p| image::load_image(std::path::Path::new(p)));
+src/main.rs	1	let content = std::fs::read_to_string(spec_path).unwrap_or_else(|e| panic!("read snapshot batch {}: {e}", spec_path.display()));
 src/main.rs	1	let current = battery::read(&battery::dir(), now);
 src/main.rs	1	let frame = args.get(2).and_then(|p| image::load_image(std::path::Path::new(p)));
 src/main.rs	1	let mut settings = hosted.then(|| run.options.open(&self.data_dir, &run.system, &run.path));

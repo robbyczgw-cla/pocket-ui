@@ -62,7 +62,7 @@ pub(crate) struct WebUi {
     /// Made when the server first starts or the page first opens.
     shared: Option<Arc<Shared>>,
     server: Option<web::server::Server>,
-    page: Option<WebPage>,
+    pub(crate) page: Option<WebPage>,
     /// What `publish` last stored, to store only changes.
     seen_game: Option<PathBuf>,
     seen_index: usize,

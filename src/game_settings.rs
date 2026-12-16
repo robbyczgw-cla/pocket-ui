@@ -18,6 +18,16 @@ use std::path::{Path, PathBuf};
 /// changes never reached that game again.
 pub const SEPARATE: &[&str] = &["play_on"];
 
+/// Keys resolved individually (`Game -> Console -> Default`) and never copied from the console file
+/// into a game file unless explicitly overridden for that game. Customising one key (such as
+/// `android_ff_key`) therefore never freezes later console-wide changes to the other keys.
+pub const INHERIT_BY_KEY: &[&str] = &[
+    "play_on",
+    crate::android_hotkeys::FF_TRIGGER_KEY,
+    crate::android_hotkeys::FF_MODE_KEY,
+    crate::android_hotkeys::RW_TRIGGER_KEY,
+];
+
 /// True when a saved game settings map overrides the console's settings rather than holding only `SEPARATE` keys
 /// (such as `play_on`). An empty game file explicitly resets every picture option to its default.
 pub fn is_full_override(map: &BTreeMap<String, String>) -> bool {
@@ -67,7 +77,7 @@ impl Files {
             (_, Some(v)) => (v.clone(), Level::Console),
             (_, None) => (BTreeMap::new(), Level::Defaults),
         };
-        for key in SEPARATE {
+        for key in INHERIT_BY_KEY {
             values.remove(*key);
             if let Some(v) = game.as_ref().and_then(|g| g.get(*key)).or_else(|| console.as_ref().and_then(|c| c.get(*key))) {
                 values.insert((*key).to_string(), v.clone());
@@ -91,13 +101,13 @@ impl Files {
         crate::fsutil::write_json(&self.game_file(), &self.own_values(values)).is_ok()
     }
 
-    /// What a game's file keeps of `values` (`read`'s, maybe changed): a separate key the console set and the game had
-    /// no value of stays inherited, unless it was changed here.
+    /// What a game's file keeps of `values` (`read`'s, maybe changed): any key in [`INHERIT_BY_KEY`]
+    /// that the console set and the game had no override of stays inherited unless changed here.
     fn own_values(&self, values: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         let read = |p: PathBuf| crate::fsutil::read_json_or_backup::<BTreeMap<String, String>>(&p);
         let (game, console) = (read(self.game_file()).unwrap_or_default(), read(self.console_file()).unwrap_or_default());
         let mut own = values.clone();
-        for key in SEPARATE {
+        for key in INHERIT_BY_KEY {
             if !game.contains_key(*key) && own.get(*key).is_some_and(|v| console.get(*key) == Some(v)) {
                 own.remove(*key);
             }
@@ -260,5 +270,43 @@ mod tests {
         assert!(!is_full_override(&BTreeMap::from([("play_on".into(), "lower".into())])), "play_on alone inherits console");
         assert!(is_full_override(&BTreeMap::from([("play_on".into(), "lower".into()), ("scaling".into(), "native".into())])));
         assert!(is_full_override(&BTreeMap::from([("opt.mupen64plus-CountPerOp".into(), "1".into())])));
+    }
+
+    #[test]
+    fn per_game_hotkey_override_keeps_other_console_hotkeys_live() {
+        let dir = crate::testutil::TestDir::new("game-settings-hotkeys-inherit");
+        let f = Files::new(&dir, "nds", Path::new("/roms/nds/HeartGold.nds"));
+        let console = BTreeMap::from([
+            ("scaling".into(), "native".into()),
+            (crate::android_hotkeys::FF_TRIGGER_KEY.into(), "r2".into()),
+            (crate::android_hotkeys::FF_MODE_KEY.into(), "hold".into()),
+            (crate::android_hotkeys::RW_TRIGGER_KEY.into(), "l3".into()),
+        ]);
+        assert!(f.save_for_console(&console));
+
+        // Game overrides ONLY android_ff_key; untouched console hotkeys must NOT be snapshotted into the game file.
+        let (mut vals, _) = f.read();
+        vals.insert(crate::android_hotkeys::FF_TRIGGER_KEY.into(), "r3".into());
+        assert!(f.save_for_game(&vals));
+
+        let stored_game: BTreeMap<String, String> = crate::fsutil::read_json_or_backup(&f.game_file()).unwrap();
+        assert_eq!(stored_game.get(crate::android_hotkeys::FF_TRIGGER_KEY).map(String::as_str), Some("r3"));
+        assert!(!stored_game.contains_key(crate::android_hotkeys::FF_MODE_KEY), "untouched console ff_mode must not be frozen: {stored_game:?}");
+        assert!(!stored_game.contains_key(crate::android_hotkeys::RW_TRIGGER_KEY), "untouched console rw_key must not be frozen: {stored_game:?}");
+
+        // Later console changes to ff_mode and rw_key immediately take effect for HeartGold.
+        let updated_console: BTreeMap<String, String> = BTreeMap::from([
+            ("scaling".into(), "native".into()),
+            (crate::android_hotkeys::FF_TRIGGER_KEY.into(), "r2".into()),
+            (crate::android_hotkeys::FF_MODE_KEY.into(), "toggle".into()),
+            (crate::android_hotkeys::RW_TRIGGER_KEY.into(), "select_l2".into()),
+        ]);
+        assert!(crate::fsutil::write_json(&f.console_file(), &updated_console).is_ok());
+
+        let (resolved, level) = f.read();
+        assert_eq!(level, Level::Game);
+        assert_eq!(resolved.get(crate::android_hotkeys::FF_TRIGGER_KEY).map(String::as_str), Some("r3"));
+        assert_eq!(resolved.get(crate::android_hotkeys::FF_MODE_KEY).map(String::as_str), Some("toggle"));
+        assert_eq!(resolved.get(crate::android_hotkeys::RW_TRIGGER_KEY).map(String::as_str), Some("select_l2"));
     }
 }

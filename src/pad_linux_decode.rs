@@ -22,6 +22,9 @@ pub struct Decoder {
     /// Signed axis-to-button bindings (SDL `+aN`/`-aN` records and stickless D-pad pads like the 8BitDo M30).
     axis_buttons: BTreeMap<u16, (i32, i32, Vec<(Button, i32)>)>,
     held: BTreeMap<(u16, u16, Button), bool>,
+    id: (u16, u16, u16, u16),
+    /// Capability-ordered SDL button index (`bN`) for each advertised evdev key code.
+    key_indices: BTreeMap<u16, usize>,
     name: String,
     /// The newest value of each stick and trigger that came out of the kernel's queue late (`event_read_at`).
     backlog: BTreeMap<u16, i32>,
@@ -139,7 +142,8 @@ impl Decoder {
         // Virtual or not is read from the device (`Decoder::new`, `is_virtual`); fixtures are taken as InputPlumber's own.
         let guide_echo = guide_echo_for(model.is_some_and(|m| m.is_rk3566()), bus, vendor, product, true);
         let dpad_rebound = dpad_rebound_for(model == Some(crate::device::Model::RgRotate), bus, vendor, product, true);
-        let mut out = Self { keys: BTreeMap::new(), axes: BTreeMap::new(), hats: BTreeMap::new(), axis_buttons: BTreeMap::new(), held: BTreeMap::new(), name: name.into(), backlog: BTreeMap::new(),
+        let key_indices: BTreeMap<u16, usize> = keys.iter().enumerate().map(|(i, &k)| (k, i)).collect();
+        let mut out = Self { keys: BTreeMap::new(), axes: BTreeMap::new(), hats: BTreeMap::new(), axis_buttons: BTreeMap::new(), held: BTreeMap::new(), id, key_indices, name: name.into(), backlog: BTreeMap::new(),
             guide_echo, select_down_at: None, guide_dropped: false, dpad_rebound, hat_press: BTreeMap::new() };
         // The built-in Brick pad borrows the Xbox 360 USB ID. Its measured layout
         // (including F1/F2 and analog triggers) wins over generic Xbox/SDL guesses.
@@ -393,7 +397,21 @@ impl Decoder {
             EventSummary::Key(_, code, value) if value != 2 => {
                 if let Some(&b) = self.keys.get(&code.0) {
                     self.button(source, 1, code.0, b, value != 0, &mut out);
-                } else { out.push(PadEvent::Raw { source, text: format!("{}: {code:?} {value}", self.name) }); }
+                } else {
+                    out.push(PadEvent::Raw {
+                        source,
+                        text: format!("{}: {code:?} {value}", self.name),
+                        key: Some(super::RawKey {
+                            bus: self.id.0,
+                            vendor: self.id.1,
+                            product: self.id.2,
+                            version: self.id.3,
+                            code: code.0,
+                            index: self.key_indices.get(&code.0).copied(),
+                            value,
+                        }),
+                    });
+                }
             }
             EventSummary::AbsoluteAxis(_, code, value) => {
                 if let Some(&(axis, lo, hi)) = self.axes.get(&code.0) {
@@ -1085,9 +1103,10 @@ mod retro_external_controller_tests {
     #[test]
     fn nso_snes_bluetooth_hid_generic_and_hid_nintendo_map_start_and_select_cleanly() {
         // hid-generic Bluetooth (057e:2017, version 0x0001 and minor firmware bump 0x0002):
-        // sequential HID buttons starting at BTN_SOUTH (304) include BTN_C (306) and BTN_Z (309),
-        // putting Select on b8 (312 BTN_TL2) and Start on b9 (313 BTN_TR2). Start must be Start, never R2.
-        let hid_generic_keys: Vec<u16> = (304..=315).collect();
+        // Nintendo's 0x3f HID descriptor advertises 16 sequential buttons starting at BTN_SOUTH (304..=319),
+        // putting ZL on b6 (310 BTN_TL), Select on b8 (312 BTN_TL2), Start on b9 (313 BTN_TR2),
+        // and ZR on b15 (319 / 0x13f, the unnamed evdev code after BTN_THUMBR).
+        let hid_generic_keys: Vec<u16> = (304..=319).collect();
         let hat = vec![(16, -1, 1), (17, -1, 1)];
         for ver in [0x0001u16, 0x0002u16] {
             let mut dec = Decoder::with_caps(5, 0x057e, 0x2017, ver, "SNES Controller", hid_generic_keys.clone(), hat.clone());
@@ -1099,15 +1118,33 @@ mod retro_external_controller_tests {
                 (308, Button::L1),
                 (309, Button::R1),
                 (310, Button::L2),
-                (311, Button::R2),
                 (312, Button::Select),
                 (313, Button::Start),
+                (319, Button::R2),
             ] {
                 assert_eq!(pressed_buttons(&mut dec, KEY, code, 1), [want], "hid-generic ver {ver:#06x} code {code}");
                 dec.event(1, InputEvent::new(KEY, code, 0));
             }
             assert_eq!(pressed_buttons(&mut dec, ABS, 17, -1), [Button::Up]);
             assert_eq!(pressed_buttons(&mut dec, ABS, 16, 1), [Button::Right]);
+
+            // Unused bit 7 (311, b7) stays raw with full device identity, code and index metadata.
+            let raw = dec.event(1, InputEvent::new(KEY, 311, 1));
+            assert_eq!(raw.len(), 1);
+            match &raw[0] {
+                PadEvent::Raw { source: 1, text, key: Some(k) } => {
+                    assert!(text.contains("SNES Controller"), "{text}");
+                    assert_eq!(k.bus, 5);
+                    assert_eq!(k.vendor, 0x057e);
+                    assert_eq!(k.product, 0x2017);
+                    assert_eq!(k.version, ver);
+                    assert_eq!(k.code, 311);
+                    assert_eq!(k.index, Some(7));
+                    assert_eq!(k.value, 1);
+                }
+                other => panic!("expected Raw with metadata for unused b7, got {other:?}"),
+            }
+            dec.event(1, InputEvent::new(KEY, 311, 0));
         }
 
         // hid-nintendo Bluetooth (Linux 6.8+ snescon_button_mappings): semantic evdev codes, no BTN_C (306).

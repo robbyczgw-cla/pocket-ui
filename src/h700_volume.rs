@@ -5,7 +5,7 @@
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// ROCKNIX's speaker-route DAC gain (0 dB).
@@ -192,6 +192,11 @@ pub fn game_running(running: bool) {
     if GAME.swap(running, Ordering::Relaxed) != running {
         notify();
     }
+}
+
+/// Whether a game, app, or tool is currently running or starting according to [`game_running`].
+pub fn is_game_running() -> bool {
+    GAME.load(Ordering::Relaxed)
 }
 
 /// The worker runs and holds zero volume silent by itself (`Session::update_at`): a wake's restore needs no positive
@@ -795,19 +800,22 @@ mod native {
 struct Real {
     native: native::Controls,
     unavailable: bool,
+    stop: Arc<AtomicBool>,
 }
 impl Real {
-    fn open() -> Option<Self> {
+    fn open(stop: Arc<AtomicBool>) -> Option<Self> {
         // Validate the known control ABI/TLV once; no subprocesses on the DAC ramp path.
-        parse_mixer(&output("amixer", &["-c", "Codec", "contents"])?)?;
+        parse_mixer(&output("amixer", &["-c", "Codec", "contents"], &stop)?)?;
         Some(Self {
             native: native::Controls::open()?,
             unavailable: false,
+            stop,
         })
     }
 }
-fn output(program: &str, args: &[&str]) -> Option<String> {
-    let out = crate::proc::run_with_timeout(Command::new(program).args(args).env("LC_ALL", "C"), crate::proc::HELPER).ok()?;
+
+fn output(program: &str, args: &[&str], stop: &AtomicBool) -> Option<String> {
+    let out = crate::proc::run_until(Command::new(program).args(args).env("LC_ALL", "C"), crate::proc::HELPER, stop).ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -868,12 +876,52 @@ impl Alsa for Real {
         self.native.write(control, value)
     }
     fn unmute(&mut self, sink: &str) -> bool {
-        output("pactl", &["set-sink-mute", sink, "0"]).is_some()
+        output("pactl", &["set-sink-mute", sink, "0"], &self.stop).is_some()
     }
 }
-fn wish() -> Option<Wish> {
-    let sink = output("pactl", &["get-default-sink"])?;
-    parse_wish(sink.trim(), &output("pactl", &["-f", "json", "list", "sinks"])?)
+
+fn wish_until(stop: &AtomicBool) -> Option<Wish> {
+    let sink = output("pactl", &["get-default-sink"], stop)?;
+    parse_wish(sink.trim(), &output("pactl", &["-f", "json", "list", "sinks"], stop)?)
+}
+
+/// Number of consecutive failed `pactl` polls before probing systemd for a crashed PipeWire service.
+const WISH_RECOVERY_STREAK: u32 = 3;
+
+/// Polls the default sink wish; after `WISH_RECOVERY_STREAK` consecutive `pactl` failures, triggers
+/// throttled PipeWire recovery on the worker thread and immediately re-polls if a service was restarted.
+/// Honors `stop` before and during recovery so worker shutdown never blocks on `join()`.
+fn poll_wish_with_recovery(
+    mut read_wish: impl FnMut() -> Option<Wish>,
+    mut recover: impl FnMut() -> bool,
+    mut on_healthy: impl FnMut(),
+    stop: &AtomicBool,
+    failures: &mut u32,
+) -> (Option<Wish>, bool) {
+    if stop.load(Ordering::Acquire) {
+        return (None, false);
+    }
+    if let Some(w) = read_wish() {
+        *failures = 0;
+        on_healthy();
+        return (Some(w), false);
+    }
+    if stop.load(Ordering::Acquire) {
+        return (None, false);
+    }
+    *failures = failures.saturating_add(1);
+    if *failures >= WISH_RECOVERY_STREAK && recover() {
+        *failures = 0;
+        if stop.load(Ordering::Acquire) {
+            return (None, true);
+        }
+        let next = read_wish();
+        if next.is_some() {
+            on_healthy();
+        }
+        return (next, true);
+    }
+    (None, false)
 }
 fn parse_wish(name: &str, json: &str) -> Option<Wish> {
     let sinks: serde_json::Value = serde_json::from_str(json).ok()?;
@@ -1054,6 +1102,7 @@ enum Message {
 /// One UI lifetime, including games and standalones. Stop explicitly before process::exit.
 pub struct Keeper {
     tx: Sender<Message>,
+    stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 impl Keeper {
@@ -1062,6 +1111,8 @@ impl Keeper {
             return None;
         }
         let (tx, rx) = mpsc::channel();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop_flag.clone();
         let start = tx.clone();
         crate::startup::after_first_frame("h700-volume-start", move || {
             let _ = start.send(Message::Start);
@@ -1070,6 +1121,9 @@ impl Keeper {
             .name("h700-volume".into())
             .spawn(move || {
                 loop {
+                    if worker_stop.load(Ordering::Acquire) {
+                        return;
+                    }
                     match rx.recv() {
                         Ok(Message::Start) => break,
                         Ok(Message::Wake) => {}
@@ -1086,7 +1140,10 @@ impl Keeper {
                 STATUS.store(Status::WaitingForControls as u8, Ordering::Relaxed);
                 let mut warned = false;
                 let mut io = loop {
-                    if let Some(io) = Real::open() {
+                    if worker_stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if let Some(io) = Real::open(worker_stop.clone()) {
                         break io;
                     }
                     if !warned {
@@ -1105,6 +1162,7 @@ impl Keeper {
                 let mut migration_warned = false;
                 let mut repaired = REPAIR.load(Ordering::Relaxed);
                 let mut cached: Option<Wish> = None;
+                let mut wish_failures = 0u32;
                 let mut last_silent: Option<bool> = None;
                 let mut next_poll = Instant::now();
                 let mut last_poll = next_poll;
@@ -1113,11 +1171,28 @@ impl Keeper {
                 let mut bar = BarFeed::default();
                 POLLING.store(true, Ordering::Relaxed);
                 STATUS.store(Status::Running as u8, Ordering::Relaxed);
-                while !stop {
+                while !stop && !worker_stop.load(Ordering::Acquire) {
                     let now = Instant::now();
                     let revision = REVISION.load(Ordering::Relaxed);
                     if now >= next_poll {
-                        cached = wish();
+                        let (next_wish, recovered) = poll_wish_with_recovery(
+                            || wish_until(&worker_stop),
+                            || crate::audio_route::recover_pipewire_if_dead_within(
+                                "h700-volume-pactl",
+                                crate::audio_route::PW_BACKGROUND_RECOVERY_BUDGET,
+                                Some(&worker_stop),
+                            ),
+                            crate::audio_route::note_pipewire_healthy,
+                            &worker_stop,
+                            &mut wish_failures,
+                        );
+                        if worker_stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        cached = next_wish;
+                        if recovered {
+                            session.force = true;
+                        }
                         if let Some(w) = cached.as_ref() {
                             remember_read(w);
                         }
@@ -1183,19 +1258,24 @@ impl Keeper {
                 feed_bar(&mut bar, false, None);
                 // The UI ends: whatever runs next (ROCKNIX's own frontend and the games it starts) may wait on the
                 // clock, so zero volume is handed over clocked. With no stream open DAPM keeps the amplifier off.
+                // Honor `worker_stop` on the final pactl probe so exit never blocks on a hung PipeWire daemon,
+                // falling back to the last cached wish to hand off the codec via native ALSA.
                 session.game = true;
-                if let Some(wish) = wish() {
-                    session.update_at(&mut io, wish, REVISION.load(Ordering::Relaxed), Instant::now());
-                    session.restore(&mut io);
+                if wish_failures == 0 {
+                    if let Some(wish) = wish_until(&worker_stop).or(cached) {
+                        session.update_at(&mut io, wish, REVISION.load(Ordering::Relaxed), Instant::now());
+                        session.restore(&mut io);
+                    }
                 }
             })
             .ok()?;
         *WAKE.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx.clone());
-        Some(Self { tx, worker: Some(worker) })
+        Some(Self { tx, stop: stop_flag, worker: Some(worker) })
     }
 }
 impl Drop for Keeper {
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
         WAKE.lock().unwrap_or_else(|e| e.into_inner()).take();
         let _ = self.tx.send(Message::Stop);
         if let Some(worker) = self.worker.take() {
@@ -2383,6 +2463,121 @@ mod tests {
             if label == "valid" { assert!(affected); }
             if label == "missing" { assert!(!affected); }
         }
+    }
+
+    #[test]
+    fn consecutive_pactl_failures_trigger_throttled_recovery_and_repoll() {
+        use std::cell::Cell;
+        let mut failures = 0u32;
+        let pulse_dead = Cell::new(true);
+        let recoveries = Cell::new(0usize);
+        let healthy = Cell::new(0usize);
+        let stop = AtomicBool::new(false);
+        let sample = Wish { sink: SPEAKER.into(), percent: 60, muted: false };
+
+        // First two failures do not poke systemd yet (tolerates transient hiccups).
+        for i in 1..WISH_RECOVERY_STREAK {
+            let (w, rec) = poll_wish_with_recovery(
+                || (!pulse_dead.get()).then(|| sample.clone()),
+                || { recoveries.set(recoveries.get() + 1); pulse_dead.set(false); true },
+                || healthy.set(healthy.get() + 1),
+                &stop,
+                &mut failures,
+            );
+            assert!(w.is_none() && !rec && recoveries.get() == 0 && healthy.get() == 0 && failures == i);
+        }
+        // Third consecutive failure triggers recovery, re-polls, and notifies healthy on success.
+        let (w, rec) = poll_wish_with_recovery(
+            || (!pulse_dead.get()).then(|| sample.clone()),
+            || { recoveries.set(recoveries.get() + 1); pulse_dead.set(false); true },
+            || healthy.set(healthy.get() + 1),
+            &stop,
+            &mut failures,
+        );
+        assert_eq!(w, Some(sample));
+        assert!(rec && recoveries.get() == 1 && healthy.get() == 1 && failures == 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn h700_volume_recovery_exits_promptly_when_stop_flag_is_set() {
+        use crate::audio_route::{
+            RecoveryGate, SystemdControl, PW_CHECK_COOLDOWN, PW_MAX_CONSECUTIVE_RESTARTS,
+            PW_RESTART_COOLDOWN,
+        };
+        use std::os::unix::fs::PermissionsExt;
+
+        // 1. Pre-set stop flag prevents starting recovery at all (0 calls).
+        let mut failures = WISH_RECOVERY_STREAK - 1;
+        let stop_already = AtomicBool::new(true);
+        let mut called = 0usize;
+        let (w, rec) = poll_wish_with_recovery(
+            || None,
+            || { called += 1; true },
+            || {},
+            &stop_already,
+            &mut failures,
+        );
+        assert!(w.is_none() && !rec && called == 0, "stop flag set before poll must skip recovery");
+
+        // 2. Setting stop while recovery is running against a hanging systemctl aborts promptly so
+        //    Keeper::drop's worker.join() never stalls exit.
+        let dir = crate::testutil::TestDir::new("h700-vol-stop");
+        let hang_systemctl = dir.join("systemctl");
+        std::fs::write(&hang_systemctl, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&hang_systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let state_path = dir.join("pw.state");
+        let worker = std::thread::spawn(move || {
+            let mut f = WISH_RECOVERY_STREAK - 1;
+            let ctl = SystemdControl::with_timeouts(&hang_systemctl, Duration::from_secs(10), Duration::from_secs(10));
+            let gate = RecoveryGate::new(state_path, PW_CHECK_COOLDOWN, PW_RESTART_COOLDOWN, PW_MAX_CONSECUTIVE_RESTARTS);
+            poll_wish_with_recovery(
+                || None,
+                || gate.recover_at(&ctl, 10_000, "h700-volume-pactl", Duration::from_secs(10), Some(&stop_bg)),
+                || {},
+                &stop_bg,
+                &mut f,
+            )
+        });
+        std::thread::sleep(Duration::from_millis(80));
+        let join_t0 = Instant::now();
+        stop.store(true, Ordering::Release);
+        let (w, rec) = worker.join().unwrap();
+        assert!(w.is_none() && !rec);
+        assert!(
+            join_t0.elapsed() < Duration::from_secs(1),
+            "h700_volume worker recovery must exit promptly on stop: {:?}",
+            join_t0.elapsed()
+        );
+
+        // 3. Final shutdown helper calls (`output`) skip spawning when stop is already set
+        //    and abort a hanging `pactl` immediately if stop is raised mid-call.
+        let hang_pactl = dir.join("pactl");
+        std::fs::write(&hang_pactl, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&hang_pactl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hang_cmd = hang_pactl.to_string_lossy().into_owned();
+
+        let already_stopped = AtomicBool::new(true);
+        let t_pre = Instant::now();
+        assert!(output(&hang_cmd, &["get-default-sink"], &already_stopped).is_none());
+        assert!(t_pre.elapsed() < Duration::from_millis(200), "pre-set stop must skip hanging pactl");
+
+        let mid_stop = Arc::new(AtomicBool::new(false));
+        let mid_stop_bg = mid_stop.clone();
+        let hang_cmd_bg = hang_cmd.clone();
+        let h = std::thread::spawn(move || output(&hang_cmd_bg, &["get-default-sink"], &mid_stop_bg));
+        std::thread::sleep(Duration::from_millis(60));
+        let t_mid = Instant::now();
+        mid_stop.store(true, Ordering::Release);
+        assert!(h.join().unwrap().is_none());
+        assert!(
+            t_mid.elapsed() < Duration::from_millis(500),
+            "raising stop must abort hanging final pactl promptly: {:?}",
+            t_mid.elapsed()
+        );
     }
 
 }

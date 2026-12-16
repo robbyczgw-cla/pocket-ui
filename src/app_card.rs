@@ -315,11 +315,14 @@ impl App {
                 // The gamelist's description is on the card: no wait for Wikipedia, no request for it.
                 None if matches!(open.card.data.summary, Summary::Gamelist(_) | Summary::Romm(_)) => open.card.data.summary.clone(),
                 None => {
-                    let (proxy, dir) = (self.proxy.clone(), self.data_dir.clone());
-                    std::thread::spawn(move || {
-                        let text = pocket_ui::wiki_text::fetch(&dir, &title);
-                        let _ = proxy.send_event(UserEvent::CardText { title, text });
-                    });
+                    // Mock snapshots stay offline so a background fetch can never populate `wikipedia/` between paired runs.
+                    if !(super::snapshot_run() && std::env::var_os("POCKETUI_MOCK").is_some()) {
+                        let (proxy, dir) = (self.proxy.clone(), self.data_dir.clone());
+                        std::thread::spawn(move || {
+                            let text = pocket_ui::wiki_text::fetch(&dir, &title);
+                            let _ = proxy.send_event(UserEvent::CardText { title, text });
+                        });
+                    }
                     Summary::Loading
                 }
             };

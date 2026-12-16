@@ -2786,3 +2786,36 @@ fn light_appearance_clearly_raises_rendered_background_luminance() {
     }
     drop(stub);
 }
+
+/// First start > Your games (`setup:games`) lines up its Files/BIOS and share credential columns by the widest label
+/// across all rows: when "Files" is shorter than "BIOS" (Chinese, Korean, Vietnamese, Italian) in Retro Large on narrow
+/// panels, the BIOS label must never overlap its value.
+#[test]
+fn setup_games_labels_stay_clear_of_values_across_languages() {
+    let tmp = tempfile::tempdir().unwrap();
+    fake_library(tmp.path());
+    let bin = PathBuf::from(env!("CARGO_BIN_EXE_pocket-ui"));
+    let stub = wayland(tmp.path());
+    let retro = [("POCKETUI_RETRO", "cocoa")];
+    let cubexx_retro = [("POCKETUI_DEVICE", "rgcubexx"), ("POCKETUI_SNAPSHOT_NATIVE", "1"), ("POCKETUI_RETRO", "cocoa")];
+    let configs: [(&str, &str, &str, &[(&str, &str)]); 3] = [
+        ("Retro 640x480", "640x480", "large", &retro),
+        ("Barlow 640x480", "640x480", "large", &[]),
+        ("Retro 720x720", "1440x1440", "large", &cubexx_retro),
+    ];
+    let langs = ["en", "de", "es", "pt", "fr", "it", "zh", "ko", "ja", "vi"];
+    let mut found = Vec::new();
+    for (label, picture, size, env) in configs {
+        let jobs: Vec<_> = langs.iter().enumerate()
+            .map(|(i, &lang)| (format!("setup-games-{label}-{lang}-{i}"), size, lang, false, "setup:games".to_string()))
+            .collect();
+        found.extend(
+            render_all_in(tmp.path(), &bin, stub.as_ref(), jobs, Some(picture), "OVEX", env, false)
+                .into_iter()
+                .map(|f| format!("{label}: {f}")),
+        );
+    }
+    drop(stub);
+    found.sort();
+    assert!(found.is_empty(), "{} setup:games label/value overlaps or edge issues:\n{}", found.len(), found.join("\n"));
+}

@@ -847,6 +847,7 @@ fn android_controls_help_reflects_real_remaps_in_graphic_and_talkback() {
             touch: false,
             pause_key: "BACK",
             ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+            hotkeys: Default::default(),
             rewind_on: true,
             hardcore: false,
             no_states: None,
@@ -889,6 +890,7 @@ fn android_controls_help_reflects_real_remaps_in_graphic_and_talkback() {
         touch: false,
         pause_key: "BACK",
         ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+        hotkeys: Default::default(),
         rewind_on: false,
         hardcore: false,
         no_states: None,
@@ -946,6 +948,7 @@ fn android_controls_help_matches_active_key_speed_rewind_and_limitations_in_grap
                 touch: false,
                 pause_key: key,
                 ff_speed: speed,
+                hotkeys: Default::default(),
                 rewind_on: true,
                 hardcore: false,
                 no_states: None,
@@ -975,6 +978,7 @@ fn android_controls_help_matches_active_key_speed_rewind_and_limitations_in_grap
             touch: false,
             pause_key: "BACK",
             ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+            hotkeys: Default::default(),
             rewind_on: false,
             hardcore: false,
             no_states: None,
@@ -995,6 +999,7 @@ fn android_controls_help_matches_active_key_speed_rewind_and_limitations_in_grap
             touch: false,
             pause_key: "BACK",
             ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+            hotkeys: Default::default(),
             rewind_on: true,
             hardcore: true,
             no_states: None,
@@ -1014,6 +1019,7 @@ fn android_controls_help_matches_active_key_speed_rewind_and_limitations_in_grap
             touch: false,
             pause_key: "BACK",
             ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+            hotkeys: Default::default(),
             rewind_on: true,
             hardcore: false,
             no_states: Some("Save states are disabled for this core."),
@@ -1035,6 +1041,7 @@ fn android_controls_help_matches_active_key_speed_rewind_and_limitations_in_grap
             touch: true,
             pause_key: "BACK",
             ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+            hotkeys: Default::default(),
             rewind_on: true,
             hardcore: false,
             no_states: None,
@@ -1067,6 +1074,7 @@ fn android_controls_help_fits_all_target_screens_styles_and_text_sizes() {
         touch: false,
         pause_key: "BACK",
         ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+        hotkeys: Default::default(),
         rewind_on: true,
         hardcore: false,
         no_states: None,
@@ -1839,7 +1847,7 @@ fn android_split_controls_cards_are_honest_for_nds_3ds_and_gba_ds() {
     ] {
         let state = play_cards::ControlsState {
             system: sys, game: "Game", mapping: m, core_names: &[], touch: false, split: true,
-            pause_key: "BACK", ff_speed: Default::default(), rewind_on: false, hardcore: false, no_states: None,
+            pause_key: "BACK", ff_speed: Default::default(), hotkeys: Default::default(), rewind_on: false, hardcore: false, no_states: None,
         };
         let lines = play_cards::control_lines_for(&state);
         let joined = lines.join(" | ");
@@ -1860,4 +1868,242 @@ fn android_split_controls_cards_are_honest_for_nds_3ds_and_gba_ds() {
     // Regular GBA (split=false) never mentions Swap screens.
     let regular_gba = play_cards::control_lines("gba", "Game", &[], false).join(" | ");
     assert!(!regular_gba.contains("Swap screens"), "regular GBA must not show split swap help: {regular_gba}");
+}
+
+#[test]
+fn android_hotkeys_persist_per_console_and_per_game_and_restore_defaults() {
+    use pocket_ui::android_hotkeys::{FfMode, FfTrigger, HotkeyConfig, RwTrigger};
+    let dir = pocket_ui::testutil::TestDir::new("android-hotkeys-persist");
+    let hg = std::path::Path::new("HeartGold.nds");
+    let ss = std::path::Path::new("SoulSilver.nds");
+
+    // 1. Fresh game starts with 100% backwards-compatible defaults.
+    let mut s_hg = picture::Settings::load(&dir, "nds", hg, Default::default());
+    assert_eq!(s_hg.hotkeys, HotkeyConfig::default());
+    assert!(s_hg.for_game());
+
+    // 2. Switch "Keep for" to console scope and save console-wide NDS hotkeys (R2 Hold + L3 Rewind).
+    s_hg.change(picture::SHEET.len(), 1).unwrap();
+    assert!(!s_hg.for_game(), "Keep for switched to This console");
+    s_hg.set_ff_trigger(FfTrigger::R2).unwrap();
+    s_hg.set_ff_mode(FfMode::Hold).unwrap();
+    s_hg.set_rw_trigger(RwTrigger::L3).unwrap();
+    assert_eq!(
+        s_hg.hotkeys,
+        HotkeyConfig { ff_trigger: FfTrigger::R2, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::L3 }
+    );
+
+    // A second game on the same console inherits the console-wide hotkeys.
+    let s_ss = picture::Settings::load(&dir, "nds", ss, Default::default());
+    assert_eq!(s_ss.hotkeys, s_hg.hotkeys, "console-wide hotkeys inherit across games");
+
+    // 3. Switch HeartGold back to per-game scope and customize independently (R3 Toggle + Select + L2).
+    s_hg.change(picture::SHEET.len(), 1).unwrap();
+    assert!(s_hg.for_game(), "Keep for switched to This game");
+    s_hg.set_ff_trigger(FfTrigger::R3).unwrap();
+    s_hg.set_ff_mode(FfMode::Toggle).unwrap();
+    s_hg.set_rw_trigger(RwTrigger::SelectL2).unwrap();
+
+    let reloaded_hg = picture::Settings::load(&dir, "nds", hg, Default::default());
+    let reloaded_ss = picture::Settings::load(&dir, "nds", ss, Default::default());
+    assert_eq!(
+        reloaded_hg.hotkeys,
+        HotkeyConfig { ff_trigger: FfTrigger::R3, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::SelectL2 }
+    );
+    assert_eq!(
+        reloaded_ss.hotkeys,
+        HotkeyConfig { ff_trigger: FfTrigger::R2, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::L3 },
+        "per-game override must not overwrite console settings"
+    );
+
+    // Linux GameSettings reads the exact same files with zero conflict.
+    let linux = pocket_ui::options::GameSettings::load(&dir, "nds", hg);
+    assert_eq!(linux.own(pocket_ui::android_hotkeys::FF_TRIGGER_KEY), Some("r3"));
+    assert_eq!(linux.own(pocket_ui::android_hotkeys::FF_MODE_KEY), Some("toggle"));
+    assert_eq!(linux.own(pocket_ui::android_hotkeys::RW_TRIGGER_KEY), Some("select_l2"));
+
+    // 4. Restore defaults clears both scopes and restores Menu+R2 Toggle + Menu+L2.
+    s_hg.restore_defaults().unwrap();
+    assert_eq!(s_hg.hotkeys, HotkeyConfig::default());
+    let after_reset = picture::Settings::load(&dir, "nds", hg, Default::default());
+    assert_eq!(after_reset.hotkeys, HotkeyConfig::default());
+}
+
+#[test]
+fn per_game_single_hotkey_override_does_not_freeze_console_hotkeys() {
+    use pocket_ui::android_hotkeys::{FfMode, FfTrigger, HotkeyConfig, RwTrigger};
+    let dir = pocket_ui::testutil::TestDir::new("android-hotkeys-per-key");
+    let hg = std::path::Path::new("HeartGold.nds");
+    let ss = std::path::Path::new("SoulSilver.nds");
+
+    // 1. Set console-wide NDS hotkeys: R2 + Hold + L3.
+    let mut s_console = picture::Settings::load(&dir, "nds", ss, Default::default());
+    s_console.change(picture::SHEET.len(), 1).unwrap();
+    assert!(!s_console.for_game());
+    s_console.set_ff_trigger(FfTrigger::R2).unwrap();
+    s_console.set_ff_mode(FfMode::Hold).unwrap();
+    s_console.set_rw_trigger(RwTrigger::L3).unwrap();
+
+    // 2. For HeartGold, switch to This game and override ONLY android_ff_key -> R3.
+    let mut s_hg = picture::Settings::load(&dir, "nds", hg, Default::default());
+    s_hg.change(picture::SHEET.len(), 1).unwrap();
+    assert!(s_hg.for_game());
+    s_hg.set_ff_trigger(FfTrigger::R3).unwrap();
+    assert_eq!(
+        s_hg.hotkeys,
+        HotkeyConfig { ff_trigger: FfTrigger::R3, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::L3 }
+    );
+
+    // HeartGold's game file must ONLY persist android_ff_key (not snapshot android_ff_mode or android_rw_key).
+    let files = pocket_ui::game_settings::Files::new(&dir, "nds", hg);
+    let game_map: std::collections::BTreeMap<String, String> =
+        pocket_ui::fsutil::read_json_or_backup(&files.game_file()).unwrap();
+    assert_eq!(game_map.get(pocket_ui::android_hotkeys::FF_TRIGGER_KEY).map(String::as_str), Some("r3"));
+    assert!(!game_map.contains_key(pocket_ui::android_hotkeys::FF_MODE_KEY), "must not freeze console ff_mode: {game_map:?}");
+    assert!(!game_map.contains_key(pocket_ui::android_hotkeys::RW_TRIGGER_KEY), "must not freeze console rw_key: {game_map:?}");
+
+    // 3. Now change console-wide NDS android_ff_mode -> Toggle and android_rw_key -> Select + L2.
+    let mut s_ss = picture::Settings::load(&dir, "nds", ss, Default::default());
+    assert!(!s_ss.for_game());
+    s_ss.set_ff_mode(FfMode::Toggle).unwrap();
+    s_ss.set_rw_trigger(RwTrigger::SelectL2).unwrap();
+
+    // 4. Reload HeartGold: keeps its own android_ff_key=R3 AND inherits updated console ff_mode & rw_key!
+    let reloaded_hg = picture::Settings::load(&dir, "nds", hg, Default::default());
+    assert_eq!(
+        reloaded_hg.hotkeys,
+        HotkeyConfig { ff_trigger: FfTrigger::R3, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::SelectL2 },
+        "console changes to ff_mode and rw_key must still reach a game that only overrode ff_key"
+    );
+    let linux_hg = pocket_ui::options::GameSettings::load(&dir, "nds", hg);
+    assert_eq!(linux_hg.own(pocket_ui::android_hotkeys::FF_TRIGGER_KEY), Some("r3"));
+    assert_eq!(linux_hg.own(pocket_ui::android_hotkeys::FF_MODE_KEY), Some("toggle"));
+    assert_eq!(linux_hg.own(pocket_ui::android_hotkeys::RW_TRIGGER_KEY), Some("select_l2"));
+}
+
+#[test]
+fn android_controls_card_reflects_configured_hotkeys_mode_and_conflicts() {
+    use pocket_ui::android_hotkeys::{FfMode, FfTrigger, HotkeyConfig, RwTrigger};
+    let _lock = CARD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    type_scale::set_system_scale(1.0);
+    type_scale::set(TextSize::Normal);
+
+    let nds = pocket_ui::controls::Mapping::defaults("nds");
+    let paint_and_read = |state: &play_cards::ControlsState<'_>| -> (Vec<String>, Vec<String>) {
+        let mut text = Text::builtin();
+        let mut p = vec![0; 1280 * 720];
+        let (_, drawn) = pocket_ui::text::boxes::capture_drawn(|| {
+            play_cards::paint_controls_for(&mut Canvas::new(&mut p, 1280, 720), &mut text, state, 0)
+        });
+        (drawn.into_iter().map(|(_, _, s)| s).collect(), play_cards::control_lines_for(state))
+    };
+
+    for lang in [pocket_ui::i18n::Lang::En, pocket_ui::i18n::Lang::De] {
+        let _lang = pocket_ui::i18n::for_this_thread(lang);
+        let ff_word = if lang == pocket_ui::i18n::Lang::De { "Vorspulen" } else { "Fast-forward" };
+        let rw_word = if lang == pocket_ui::i18n::Lang::De { "Zurückspulen" } else { "Rewind" };
+
+        // 1. Single R2 (Toggle) + Single L3 Rewind: no stale BACK + R2 / BACK + L2 strings.
+        let single_toggle = play_cards::ControlsState {
+            split: false,
+            system: "nds",
+            game: "HeartGold",
+            mapping: &nds,
+            core_names: &[],
+            touch: false,
+            pause_key: "BACK",
+            ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+            hotkeys: HotkeyConfig { ff_trigger: FfTrigger::R2, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::L3 },
+            rewind_on: true,
+            hardcore: false,
+            no_states: None,
+        };
+        let (p, s) = paint_and_read(&single_toggle);
+        let (pj, sj) = (p.join(" | "), s.join(" | "));
+        let want_rw = if lang == pocket_ui::i18n::Lang::De { "L3 halten" } else { "Hold L3" };
+        assert!(!pj.contains("BACK + R2") && !sj.contains("BACK + R2"), "{lang:?} stale BACK + R2: p={pj} s={sj}");
+        assert!(!pj.contains("BACK + L2") && !sj.contains("BACK + L2"), "{lang:?} stale BACK + L2: p={pj} s={sj}");
+        assert!(sj.contains(&format!("R2: {ff_word} (4x)")), "{lang:?} TalkBack missing R2 Toggle: {sj}");
+        assert!(pj.contains("R2") && pj.contains(&format!("{ff_word} (4x)")), "{lang:?} graphic missing R2 Toggle: {pj}");
+        assert!(sj.contains(&format!("{want_rw}: {rw_word}")), "{lang:?} TalkBack missing {want_rw}: {sj}");
+        assert!(pj.contains(want_rw) && pj.contains(rw_word), "{lang:?} graphic missing {want_rw}: {pj}");
+
+        // 2. Hold mode on R2 + Select + L2 Rewind: both show Hold wording cleanly in En and De.
+        let hold_cfg = play_cards::ControlsState {
+            hotkeys: HotkeyConfig { ff_trigger: FfTrigger::R2, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::SelectL2 },
+            ..single_toggle.clone()
+        };
+        let (p, s) = paint_and_read(&hold_cfg);
+        let (pj, sj) = (p.join(" | "), s.join(" | "));
+        let want_ff_key = if lang == pocket_ui::i18n::Lang::De { "R2 halten" } else { "Hold R2" };
+        let want_rw_key = if lang == pocket_ui::i18n::Lang::De { "Select + L2 halten" } else { "Hold Select + L2" };
+        assert!(sj.contains(&format!("{want_ff_key}: {ff_word} (4x)")), "{lang:?} TalkBack missing Hold R2: {sj}");
+        assert!(pj.contains(want_ff_key), "{lang:?} graphic missing Hold R2: {pj}");
+        assert!(sj.contains(&format!("{want_rw_key}: {rw_word}")), "{lang:?} TalkBack missing Hold Select + L2: {sj}");
+        assert!(pj.contains(want_rw_key), "{lang:?} graphic missing Hold Select + L2: {pj}");
+
+        // 3. Off hides both shortcuts completely.
+        let off_cfg = play_cards::ControlsState {
+            hotkeys: HotkeyConfig { ff_trigger: FfTrigger::Off, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::Off },
+            ..single_toggle.clone()
+        };
+        let (p, s) = paint_and_read(&off_cfg);
+        let (pj, sj) = (p.join(" | "), s.join(" | "));
+        assert!(!pj.contains(ff_word) && !sj.contains(ff_word), "{lang:?} Off must hide FF: p={pj} s={sj}");
+        assert!(!pj.contains(rw_word) && !sj.contains(rw_word), "{lang:?} Off must hide Rewind: p={pj} s={sj}");
+
+        // 4. Conflict (FF = L3, Rewind = L3): shows only Fast-forward on L3, never contradictory Rewind on L3.
+        let conflict_cfg = play_cards::ControlsState {
+            hotkeys: HotkeyConfig { ff_trigger: FfTrigger::L3, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::L3 },
+            ..single_toggle.clone()
+        };
+        let (p, s) = paint_and_read(&conflict_cfg);
+        let (pj, sj) = (p.join(" | "), s.join(" | "));
+        let want_l3 = if lang == pocket_ui::i18n::Lang::De { "L3 halten" } else { "Hold L3" };
+        assert!(sj.contains(&format!("{want_l3}: {ff_word} (4x)")), "{lang:?} conflict FF missing: {sj}");
+        assert!(!sj.contains(rw_word) && !pj.contains(rw_word), "{lang:?} conflict must suppress shadowed Rewind: p={pj} s={sj}");
+    }
+
+    // 5. Widest configured shortcuts (Hold Select + R2 & Hold Select + L2) fit every target screen, style and text size.
+    let widest = play_cards::ControlsState {
+        split: false,
+        system: "gba",
+        game: "",
+        mapping: &nds,
+        core_names: &[],
+        touch: false,
+        pause_key: "BACK",
+        ff_speed: pocket_ui::play_speed::FastForward::Times(4),
+        hotkeys: HotkeyConfig { ff_trigger: FfTrigger::SelectR2, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::SelectL2 },
+        rewind_on: true,
+        hardcore: false,
+        no_states: None,
+    };
+    let sizes = [(640u32, 480u32), (720, 720), (960, 720), (1024, 768), (1280, 720), (1920, 1080), (2560, 1600)];
+    let styles = [
+        ("barlow", pocket_ui::font_style::FontStyle::Barlow, pocket_ui::font_style::RetroLetters::Departure),
+        ("retro-departure", pocket_ui::font_style::FontStyle::Retro, pocket_ui::font_style::RetroLetters::Departure),
+        ("retro-pixelify", pocket_ui::font_style::FontStyle::Retro, pocket_ui::font_style::RetroLetters::Pixelify),
+    ];
+    let mut faults = Vec::new();
+    for (style_name, style, letters) in styles {
+        let _style = pocket_ui::font_style::for_this_thread(style, letters);
+        for text_size in [TextSize::Normal, TextSize::Large] {
+            type_scale::set(text_size);
+            let mut text = Text::builtin().following_font();
+            for (w, h) in sizes {
+                let mut p = vec![0; (w * h) as usize];
+                let (_, drawn) = pocket_ui::text::boxes::capture_drawn(|| {
+                    play_cards::paint_controls_for(&mut Canvas::new(&mut p, w, h), &mut text, &widest, 0)
+                });
+                for (r, _, s) in &drawn {
+                    if r.0 < 0 || r.1 < 0 || r.2 > w as i32 || r.3 > h as i32 {
+                        faults.push(format!("{style_name} {text_size:?} {w}x{h}: {s:?} clipped at ({},{})..({},{})", r.0, r.1, r.2, r.3));
+                    }
+                }
+            }
+        }
+    }
+    type_scale::set(TextSize::Normal);
+    assert!(faults.is_empty(), "widest hotkeys clipped:\n{}", faults.join("\n"));
 }

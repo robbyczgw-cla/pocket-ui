@@ -6526,7 +6526,7 @@ Off: your saves stay on this Pocket.	Désactivé : tes sauvegardes restent sur 
 Sync Continue states	Synchroniser Reprendre
 Works only while Sync saves is on.	Seulement avec Synchroniser les sauvegardes activé.
 Off: only in-game saves sync.	Désactivé : seules les sauvegardes se synchronisent.
-In-game saves still sync when this is off.	Désactivé, les sauvegardes se synchronisent toujours.
+Syncs pocket-ui Continue states for the same core only.	Synchronise les états Reprendre de pocket-ui du même cœur.
 Saves sync with RomM after you play. Switch it off above anytime.	Les sauvegardes se synchronisent avec RomM après la partie. Désactivable ci-dessus à tout moment.
 1 save will go to RomM with the next sync.	1 sauvegarde partira sur RomM à la prochaine synchro.
 {n} saves will go to RomM with the next sync.	{n} sauvegardes partiront sur RomM à la prochaine synchro.
@@ -7305,7 +7305,7 @@ Couldn't reach RomM · Continue of {s} goes up next time	RomM injoignable · Rep
 Couldn't sync Continue. Your save here stays as it is.	Impossible de synchroniser Reprendre. Votre sauvegarde ici reste intacte.
 Couldn't send Continue to RomM.	Impossible d'envoyer Reprendre à RomM.
 RomM has a state for another core.	RomM contient un état pour un autre cœur.
-RomM has states Continue can't load.	RomM contient des états que Reprendre ne peut pas charger.
+Only pocket-ui Continue states sync here.	Seuls les états Reprendre de pocket-ui se synchronisent ici.
 RomM's Continue is for another save.	Le Reprendre de RomM correspond à une autre sauvegarde.
 Continue here is from another core.	Le Reprendre ici provient d'un autre cœur.
 Continue here is still in use.	Le Reprendre ici est encore utilisé.
@@ -7325,3 +7325,28 @@ Map	Carte
 Console desk	Table de la console
 While playing	En jouant
 The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	L'écran du bas pendant le jeu : sombre, la table de la console, ou la notice et les notes. Touchez-le pour changer.
+# Android player configurable fast-forward and rewind hotkeys
+Fast-forward button	Bouton d'avance rapide
+Fast-forward mode	Mode d'avance rapide
+Rewind button	Bouton de rembobinage
+Button or chord for fast-forward.	Bouton ou combinaison pour l'avance rapide.
+A single button is reserved for fast-forward and not sent to the game.	Un bouton seul est réservé à l'avance rapide et ignoré par le jeu.
+Toggle switches fast-forward on and off.	Basculer active et coupe l'avance rapide.
+Hold fast-forwards only while the button is held.	Appui long accélère tant que le bouton est maintenu.
+Button or chord held to rewind.	Bouton ou combinaison maintenue pour rembobiner.
+A single button is reserved for rewind and not sent to the game.	Un bouton seul est réservé au rembobinage et ignoré par le jeu.
+Toggle	Basculer
+Menu + R2	Menu + R2
+Menu + L2	Menu + L2
+Select + R2	Select + R2
+Select + L2	Select + L2
+Hold BACK + R2	Maintiens BACK + R2
+Hold HOME + R2	Maintiens HOME + R2
+Hold MENU + R2	Maintiens MENU + R2
+Hold MENU + L2	Maintiens MENU + L2
+Hold R2	Maintiens R2
+Hold L2	Maintiens L2
+Hold L3	Maintiens L3
+Hold R3	Maintiens R3
+Hold Select + R2	Maintiens Select + R2
+Hold Select + L2	Maintiens Select + L2

@@ -5,8 +5,15 @@
 #   sh scripts/pre-release.sh [--receipt FILE] [--logs DIR] [tree]                    the full step (first, on the release tree)
 #   sh scripts/pre-release.sh --since RECEIPT [--receipt FILE] [--logs DIR] [tree]    after a text-only fix
 #   sh scripts/pre-release.sh --only text-fit,nav [tree]       only these steps (to iterate on a fix; never a receipt)
+#   bash scripts/pre-release.sh --nav-part K/N --part FILE [tree]   run one shard of the full run's ignored nav cases
+#   bash scripts/pre-release.sh --with-nav-part FILE ... --receipt R [tree]   repeat the flag for every completed shard
+#                 Copy the self-contained files before joining. The release check still needs its own single-host evidence.
 #   sh scripts/pre-release.sh --only text-fit --part FILE [tree]               a release PART on another host (30.11.2026):
 #                 the steps with the full run's test selection, result in FILE (kind=pre-release-part, commit, tree, steps)
+#   sh scripts/pre-release.sh --carry-full RECEIPT[:LOG] --receipt R [tree]   the full run takes a green full suite of the same
+#                 code (scripts/code-sha.py --check: only README, CHANGELOG or store texts differ) instead of running it again;
+#                 then it runs what reads those files (step free-text: private-data scan, the gate's fast checks, the unit
+#                 tests). No match: the full suite runs here as always, and the log says why.
 #   sh scripts/pre-release.sh --with-part text-fit:FILE --receipt R [tree]     the full run leaves those steps to the part and
 #                 waits for FILE at its end (PRE_PART_WAIT minutes, default 120): same commit and tree, result ok, else RED
 #
@@ -34,25 +41,43 @@
 # Exit 0 green (warnings allowed), 1 a step red, 2 usage, not a clean checkout, or --since refused.
 set -u
 export POCKETUI_FULL_MATRIX="${POCKETUI_FULL_MATRIX:-1}"
-SINCE="" RECEIPT="" LOGS="" TREE="" ONLY="" PART="" WITH=""
+SINCE="" RECEIPT="" LOGS="" TREE="" ONLY="" PART="" WITH="" CARRY=""
+NAV_PART=""
+NAV_FILES=()
 while [ $# -gt 0 ]; do
     case $1 in
         --since) SINCE=${2:?--since needs a receipt}; shift ;;
         --receipt) RECEIPT=${2:?--receipt needs a file}; shift ;;
         --logs) LOGS=${2:?--logs needs a directory}; shift ;;
         --only) ONLY=",${2:?--only needs steps},"; shift ;;
+        --nav-part) NAV_PART=${2:?--nav-part needs K/N}; shift ;;
+        --with-nav-part)
+            f=${2:?--with-nav-part needs a file}
+            case $f in /*) ;; *) f=$(pwd)/$f ;; esac
+            NAV_FILES+=("$f"); shift ;;
         --part) PART=${2:?--part needs a file}; shift ;;
         --with-part) WITH="$WITH ${2:?--with-part needs STEP:FILE}"; shift ;;
+        --carry-full) CARRY=${2:?--carry-full needs a full-suite receipt}; shift ;;
         -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) echo "pre-release: unknown option $1" >&2; exit 2 ;;
         *) TREE=$1 ;;
     esac
     shift
 done
+if [ -n "$NAV_PART" ]; then
+    [[ $NAV_PART =~ ^[1-9][0-9]*/[1-9][0-9]*$ && -n $PART && ( -z $ONLY || $ONLY == ,nav, ) ]] ||
+        { echo "pre-release: use --nav-part K/N --part FILE for nav alone"; exit 2; }
+    ONLY=",nav,"
+fi
+if (( ${#NAV_FILES[@]} )); then
+    [ -n "$RECEIPT" ] && [ -z "$ONLY" ] && [ -z "$SINCE" ] ||
+        { echo "pre-release: --with-nav-part needs a full run with --receipt"; exit 2; }
+fi
 [ -z "$ONLY" ] || [ -z "$RECEIPT" ] || { echo "pre-release: --only runs a part, so it writes no receipt"; exit 2; }
+[ -z "$CARRY" ] || { [ -z "$ONLY" ] && [ -z "$SINCE" ] && [ -z "$PART" ]; } || { echo "pre-release: --carry-full belongs to the full run (no --only, --since or --part)"; exit 2; }
 [ -z "$PART" ] || [ -n "$ONLY" ] || { echo "pre-release: --part needs --only STEPS"; exit 2; }
 [ -z "$PART" ] || [ -z "$SINCE" ] || { echo "pre-release: --part is for the full run only (no --since)"; exit 2; }
-case $ONLY in *,full-suite,*|*,nav,*) [ -z "$PART" ] || { echo "pre-release: full-suite and nav stay in the full run (the receipt's suite; nav evidence is host-bound)"; exit 2; } ;; esac
+case $ONLY in *,full-suite,*|*,nav,*) [ -n "$NAV_PART" ] || [ -z "$PART" ] || { echo "pre-release: full-suite and nav stay in the full run (the receipt's suite; nav evidence is host-bound)"; exit 2; } ;; esac
 [ -z "$WITH" ] || { [ -n "$RECEIPT" ] && [ -z "$ONLY" ] && [ -z "$SINCE" ]; } || { echo "pre-release: --with-part belongs to the full run with --receipt"; exit 2; }
 PARTSTEPS="" W2=""; for w in $WITH; do case $w in docs:?*|release-text:?*|text-fit:?*|brick:?*|bookkeeping:?*) PARTSTEPS="$PARTSTEPS ${w%%:*}"
         f=${w#*:}; case $f in /*) ;; *) f=$(pwd)/$f ;; esac; W2="$W2 ${w%%:*}:$f" ;;
@@ -61,6 +86,9 @@ WITH=$W2
 case $PART in /*|"") ;; *) PART=$(pwd)/$PART ;; esac
 case $SINCE in /*|"") ;; *) SINCE=$(pwd)/$SINCE ;; esac
 case $RECEIPT in /*|"") ;; *) RECEIPT=$(pwd)/$RECEIPT ;; esac
+CARRY_LOG=; case $CARRY in *:*) CARRY_LOG=${CARRY#*:}; CARRY=${CARRY%%:*} ;; esac
+case $CARRY in /*|"") ;; *) CARRY=$(pwd)/$CARRY ;; esac
+case $CARRY_LOG in /*|"") ;; *) CARRY_LOG=$(pwd)/$CARRY_LOG ;; esac
 cd "${TREE:-$(dirname "$0")/..}" || exit 2
 if git rev-parse --git-dir >/dev/null 2>&1; then
     dirty=$(git status --porcelain --untracked-files=no)
@@ -75,7 +103,7 @@ export PATH=$HOME/.cargo/bin:$PATH CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
 # A caller's merge-gate sample/cache must not shorten the release-only matrices after the full-gate child exits.
 unset POCKETUI_TEST_QUICK POCKETUI_TEST_STATES POCKETUI_SNAPSHOT_CACHE_DIR
 # Keep the diagnostic logs outside the temporary test sandbox so red runs remain inspectable.
-LOGS=${LOGS:-${TMPDIR:-/tmp}/pre-release-$(printf %.12s "$COMMIT")${PART:+-part}}
+LOGS=${LOGS:-${TMPDIR:-/tmp}/pre-release-$(printf %.12s "$COMMIT")${PART:+-part}${NAV_PART:+-${NAV_PART/\//-}}}
 # Inherit one temporary run directory across the gate and all extra release checks.
 [ ! -f scripts/run-tmp.sh ] || { . scripts/run-tmp.sh; run_tmp_begin pre; }
 P="--profile ${GATE_PROFILE:-gate}"
@@ -148,12 +176,42 @@ python3 scripts/doc-missing.py >>"$LOGS/docs.log" 2>&1 || echo "    doc-missing.
 step_end docs $rc "$t0"
 fi
 
-if [ "$MODE" = full ] && want full-suite; then
+# --carry-full: a green full suite of the same code (scripts/code-sha.py) and its evidence (scripts/full-suite-join.py
+# verify: the full tier, the Brick and timing stages, or both shards unchanged) stand for this run's full-suite step.
+CARRIED=""
+if [ "$MODE" = full ] && [ -n "$CARRY" ] && want full-suite; then
+    t0=$(date +%s)
+    if why=$(python3 -I scripts/code-sha.py --check "$CARRY" HEAD) \
+        && ev=$(python3 -I scripts/full-suite-join.py verify "$CARRY" $CARRY_LOG); then
+        echo "pre-release: full-suite carried ($why; $ev; receipt $CARRY)"
+        DONE="$DONE full-suite:carried"; CARRIED=$CARRY
+        cp "$CARRY" "$LOGS/full-suite-carried.json"
+    else
+        echo "pre-release: full-suite NOT carried: ${why:-}${ev:+; $ev}; it runs here"
+    fi
+fi
+if [ "$MODE" = full ] && [ -z "$CARRIED" ] && want full-suite; then
 t0=$(date +%s); rc=0
 # The same entry point as nightly and RC. GATE_FULL disables every path, quick-matrix and flaky exclusion.
 # Do not overlap feature builds or deadline tests with other cargo processes; gate.sh parallelises its safe shell lanes.
 sh scripts/full-suite.sh "$(pwd)" >"$LOGS/full-suite.log" 2>&1 || rc=1
 step_end full-suite $rc "$t0"
+fi
+
+# free-text: what the carried suite proved for ITS README, CHANGELOG and store texts, again for this commit's: the
+# private-data scan, the gate's fast checks (the CHANGELOG guard among them) and the unit tests (the document checks read
+# README and CHANGELOG).
+if [ -n "$CARRIED" ]; then
+    t0=$(date +%s); : >"$LOGS/free-text.log"; rc=0
+    if [ -f scripts/check-leaks.sh ]; then sh scripts/check-leaks.sh "$(pwd)" >>"$LOGS/free-text.log" 2>&1 || rc=1; fi
+    for fc in reader-inventory.py check-changelog.py systems-gen.py devices-gen.py game-profiles-gen.py; do
+        [ -f "scripts/$fc" ] || continue
+        case $fc in check-changelog.py) fa=--no-vetoed ;; reader-inventory.py) fa= ;; *) fa=--check ;; esac
+        # shellcheck disable=SC2086
+        python3 -I "scripts/$fc" $fa >>"$LOGS/free-text.log" 2>&1 || { echo "    $fc red"; rc=1; }
+    done
+    ct "$LOGS/free-text.log" --lib --bins -- || rc=1
+    step_end free-text $rc "$t0"
 fi
 
 if { [ "$MODE" = text-only ] || [ -n "$ONLY" ]; } && want unit; then
@@ -208,10 +266,35 @@ else
     t0=$(date +%s); : >"$LOGS/nav.log"; rm -f "$LOGS/nav.log.retry"; rc=0
     ignored=--include-ignored
     [ "$MODE" != full ] || [ -n "$ONLY" ] || ignored=--ignored
-    ct "$LOGS/nav.log" --test nav_explorer -- "$ignored" || rc=1
+    # A release must never count the abbreviated nightly language selection.
+    export POCKETUI_FULL_MATRIX=1
+    if [ -n "$NAV_PART" ] || (( ${#NAV_FILES[@]} )); then
+        # A failed rerun must not leave an earlier success at this path.
+        if [ -n "$NAV_PART" ]; then
+            printf '%s\n' '{"result":"pending"}' >"$PART.tmp" && mv "$PART.tmp" "$PART" || exit 2
+        fi
+        listing="$LOGS/nav-list.txt"
+        nav_parts() { python3 -I tests/common/nav_parts.py "$1" "$listing" "$COMMIT" "$TREEH" "${@:2}"; }
+        if ! nice -n 10 cargo test $P --locked --test nav_explorer -q -- --ignored --list >"$listing"; then
+            rc=1
+        elif [ -n "$NAV_PART" ]; then
+            if nav_parts select "$NAV_PART" >"$LOGS/nav-cases.txt"; then
+                mapfile -t cases <"$LOGS/nav-cases.txt"
+                (( ${#cases[@]} )) &&
+                    nice -n 10 cargo test $P --locked --test nav_explorer -- --ignored --exact --format pretty "${cases[@]}" >"$LOGS/nav.log" 2>&1 &&
+                    nav_parts record "$NAV_PART" "$LOGS/nav.log" >"$PART.tmp" &&
+                    mv "$PART.tmp" "$PART" || rc=1
+            else rc=1; fi
+        else
+            nav_parts join "${NAV_FILES[@]}" >"$LOGS/nav.log" || rc=1
+            echo 'nav_carry=no (distributed logs)' >"$LOGS/nav-evidence.txt"
+        fi
+    else
+        ct "$LOGS/nav.log" --test nav_explorer -- "$ignored" || rc=1
+    fi
     # Evidence for the release check of this same tree (scripts/nav-evidence.py): it carries these cases instead of a second
     # ~27-min run only when the list, the clean log and the environment match exactly. Full mode with a receipt only.
-    if [ $rc = 0 ] && [ "$ignored" = --ignored ] && [ -n "$RECEIPT" ]; then
+    if (( ! ${#NAV_FILES[@]} )) && [ $rc = 0 ] && [ "$ignored" = --ignored ] && [ -n "$RECEIPT" ]; then
         { nice -n 10 cargo test $P --test nav_explorer -q -- --ignored --list >"$LOGS/nav-list.txt" 2>/dev/null \
             && python3 scripts/nav-evidence.py record --log "$LOGS/nav.log" --list "$LOGS/nav-list.txt"; } >"$LOGS/nav-evidence.txt" \
             || echo 'nav_carry=no (the case list did not build)' >"$LOGS/nav-evidence.txt"
@@ -244,7 +327,7 @@ for w in $WITH; do
         [ "$ps" != warn ] || WARN="$WARN $st"; fi
 done
 
-if [ -n "$PART" ]; then
+if [ -n "$PART" ] && [ -z "$NAV_PART" ]; then
     { echo "kind=pre-release-part"; echo "result=$([ -z "$RED" ] && echo ok || echo red)"; echo "commit=$COMMIT"; echo "tree=$TREEH"
       echo "host=$(hostname -s)"; echo "wall=$(( $(date +%s) - START ))"; echo "logs=$LOGS"; echo "steps=${DONE# }"; } >"$PART.tmp" && mv "$PART.tmp" "$PART"
     echo "pre-release: part $PART"
@@ -256,6 +339,8 @@ fi
 if [ -n "$RECEIPT" ]; then
     { echo "kind=pre-release"; echo "result=ok"; echo "mode=$MODE"; echo "commit=$COMMIT"; echo "tree=$TREEH"; echo "full=$FULL"
       echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "steps=${DONE# }"
+      [ -z "$CARRIED" ] || { echo "full_suite=$CARRIED"; [ -z "$CARRY_LOG" ] || echo "full_suite_log=$CARRY_LOG"
+          python3 -I scripts/code-sha.py HEAD | sed -n 's/^code_sha=/code_sha=/p'; }
       [ ! -s "$LOGS/nav-evidence.txt" ] || cat "$LOGS/nav-evidence.txt"; } >"$RECEIPT"
     echo "pre-release: receipt $RECEIPT"
 fi

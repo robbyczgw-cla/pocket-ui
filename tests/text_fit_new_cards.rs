@@ -3,9 +3,35 @@
 //! the title, the line, the way to the setting and, on ScreenScraper's card, what it sends (`features::NOTES`), its four
 //! kinds and its example's game and credit. A player who reads
 //! half of the privacy line has not been told what is sent.
-use std::{fs, path::PathBuf, process::Command};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::PathBuf,
+    process::Command,
+    sync::{Arc, Mutex},
+};
 use pocket_ui::i18n::{self, Lang};
 include!("common/root.rs");
+
+#[derive(Clone)]
+struct ShotSpec {
+    state: String,
+    resolution: &'static str,
+    lang: &'static str,
+    font: &'static str,
+    size: &'static str,
+    android: bool,
+}
+
+impl ShotSpec {
+    fn new(state: impl Into<String>, resolution: &'static str, lang: &'static str, font: &'static str, size: &'static str) -> Self {
+        Self::on(state, resolution, lang, font, size, false)
+    }
+
+    fn on(state: impl Into<String>, resolution: &'static str, lang: &'static str, font: &'static str, size: &'static str, android: bool) -> Self {
+        Self { state: state.into(), resolution, lang, font, size, android }
+    }
+}
 
 struct Scene {
     dir: tempfile::TempDir,
@@ -28,37 +54,174 @@ impl Scene {
         Self { dir, stub }
     }
 
-    /// The text seen and the text boxes' faults of one snapshot.
-    fn shot(&self, state: &str, resolution: &str, lang: &str, font: &str, size: &str) -> (String, String) {
-        self.shot_on(state, resolution, lang, font, size, false)
+    fn binary() -> PathBuf {
+        std::env::var_os("POCKETUI_NAV_BINARY").map(PathBuf::from).unwrap_or_else(|| env!("CARGO_BIN_EXE_pocket-ui").into())
     }
 
-    fn shot_on(&self, state: &str, resolution: &str, lang: &str, font: &str, size: &str, android: bool) -> (String, String) {
+    /// Single-process render of one snapshot, used as the reference oracle in the batch-equivalence test.
+    fn shot_single(&self, spec: &ShotSpec, with_png: bool) -> (String, String) {
         let root = self.dir.path();
-        let name = format!("{}-{resolution}-{lang}-{font}-{size}", state.replace([':', ','], "-"));
+        let name = format!(
+            "single-{}-{}-{}-{}-{}-{}",
+            spec.state.replace([':', ',', ' '], "-"),
+            spec.resolution, spec.lang, spec.font, spec.size,
+            if spec.android { "and" } else { "lin" }
+        );
         let png = root.join(format!("{name}.png"));
         let seen = root.join(format!("{name}.txt"));
         let boxes = root.join(format!("{name}.box"));
-        let bin = std::env::var_os("POCKETUI_NAV_BINARY").map(PathBuf::from).unwrap_or_else(|| env!("CARGO_BIN_EXE_pocket-ui").into());
-        let mut cmd = Command::new(bin);
-        if android { cmd.env("POCKETUI_ANDROID_PROFILE", "1"); }
-        let out = cmd.args(["--snapshot", state]).arg(&png)
+        let mut cmd = Command::new(Self::binary());
+        if spec.android { cmd.env("POCKETUI_ANDROID_PROFILE", "1"); }
+        let out = cmd.args(["--snapshot", &spec.state]).arg(&png)
             .env("WAYLAND_DISPLAY", root.join("wl")).env_remove("SWAYSOCK")
             .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW).env("POCKETUI_SCREENSCRAPER_ROW", "1")
             .env("POCKETUI_ES_SYSTEMS", root.join("es_systems.cfg")).env("POCKETUI_DATA", root.join("data"))
-            .env("POCKETUI_SNAPSHOT_FROZEN", "1").env("POCKETUI_SNAPSHOT_SIZE", resolution)
-            .env("POCKETUI_LANG", lang).env("POCKETUI_FONT", font).env("POCKETUI_TEXT_SIZE", size)
-            .env("POCKETUI_RETRO", if font == "barlow" { "off" } else { "cocoa" })
-            .env("POCKETUI_RETRO_LETTERS", if font == "pixelify" { "pixelify" } else { "departure" })
+            .env("POCKETUI_SNAPSHOT_FROZEN", "1").env("POCKETUI_SNAPSHOT_SIZE", spec.resolution)
+            .env("POCKETUI_SNAPSHOT_PNG", if with_png { "1" } else { "0" })
+            .env("POCKETUI_LANG", spec.lang).env("POCKETUI_FONT", spec.font).env("POCKETUI_TEXT_SIZE", spec.size)
+            .env("POCKETUI_RETRO", if spec.font == "barlow" { "off" } else { "cocoa" })
+            .env("POCKETUI_RETRO_LETTERS", if spec.font == "pixelify" { "pixelify" } else { "departure" })
             .env("POCKETUI_VISIBLE_TEXT", &seen).env("POCKETUI_TEXT_BOXES", &boxes)
             .output().unwrap();
         assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
-        if let Some(proof) = std::env::var_os("POCKETUI_TEXT_FIT_PROOF") {
-            let proof = PathBuf::from(proof);
-            fs::create_dir_all(&proof).unwrap();
-            for path in [&png, &seen, &boxes] { fs::copy(path, proof.join(path.file_name().unwrap())).unwrap(); }
+        let res = (fs::read_to_string(&seen).unwrap(), fs::read_to_string(&boxes).unwrap());
+        let _ = fs::remove_file(&png);
+        let _ = fs::remove_file(&seen);
+        let _ = fs::remove_file(&boxes);
+        res
+    }
+
+    /// Renders every requested snapshot via grouped `--snapshot-batch` workers, skipping unused PNG encoding
+    /// unless `POCKETUI_TEXT_FIT_PROOF` is set. Results are returned in the exact order of `specs`.
+    fn shots(&self, specs: &[ShotSpec]) -> Vec<(String, String)> {
+        if specs.is_empty() {
+            return Vec::new();
         }
-        (fs::read_to_string(seen).unwrap(), fs::read_to_string(boxes).unwrap())
+        let proof = std::env::var_os("POCKETUI_TEXT_FIT_PROOF").map(PathBuf::from);
+        let want_png = proof.is_some();
+        if let Some(dir) = &proof {
+            fs::create_dir_all(dir).unwrap();
+        }
+
+        // Group by (android, state, font) so each worker keeps one Android profile, one state (no cross-state
+        // globals), and one font (no font-cache flushes), then order by resolution and Japanese-last so the
+        // glyph cache stays hot across every language and text size.
+        let mut groups: BTreeMap<(bool, String, &'static str), Vec<usize>> = BTreeMap::new();
+        for (idx, s) in specs.iter().enumerate() {
+            groups.entry((s.android, s.state.clone(), s.font)).or_default().push(idx);
+        }
+        let mut batches: Vec<(usize, bool, Vec<usize>)> = Vec::with_capacity(groups.len());
+        for (batch_id, ((android, _, _), mut indices)) in groups.into_iter().enumerate() {
+            indices.sort_by_key(|&i| {
+                let s = &specs[i];
+                (s.resolution, s.lang == "ja", s.lang, s.size)
+            });
+            batches.push((batch_id, android, indices));
+        }
+
+        let root = self.dir.path().to_path_buf();
+        let bin = Self::binary();
+        let queue = Arc::new(Mutex::new(batches));
+        let results: Arc<Mutex<Vec<Option<(String, String)>>>> = Arc::new(Mutex::new(vec![None; specs.len()]));
+        let workers = std::thread::available_parallelism().map_or(2, |n| n.get().min(4)).min(queue.lock().unwrap().len().max(1));
+
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for _ in 0..workers {
+                let queue = Arc::clone(&queue);
+                let results = Arc::clone(&results);
+                let root = root.clone();
+                let bin = bin.clone();
+                let proof = proof.clone();
+                handles.push(scope.spawn(move || loop {
+                    let Some((batch_id, android, indices)) = queue.lock().unwrap().pop() else { break };
+                    let mut tsv = String::new();
+                    let mut paths = Vec::with_capacity(indices.len());
+                    for &idx in &indices {
+                        let s = &specs[idx];
+                        let name = format!(
+                            "b{batch_id}-{idx}-{}-{}-{}-{}-{}",
+                            s.state.replace([':', ',', ' '], "-"),
+                            s.resolution, s.lang, s.font, s.size
+                        );
+                        let png = root.join(format!("{name}.png"));
+                        let seen = root.join(format!("{name}.txt"));
+                        let boxes = root.join(format!("{name}.box"));
+                        let retro = if s.font == "barlow" { "off" } else { "cocoa" };
+                        let letters = if s.font == "pixelify" { "pixelify" } else { "departure" };
+                        tsv.push_str(&format!(
+                            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                            s.state, s.resolution, s.lang, s.font, retro, letters, s.size,
+                            png.display(), seen.display(), boxes.display()
+                        ));
+                        paths.push((idx, png, seen, boxes));
+                    }
+                    let spec_file = root.join(format!("batch-{batch_id}.tsv"));
+                    fs::write(&spec_file, &tsv).unwrap();
+
+                    let mut cmd = Command::new(&bin);
+                    if android { cmd.env("POCKETUI_ANDROID_PROFILE", "1"); } else { cmd.env_remove("POCKETUI_ANDROID_PROFILE"); }
+                    let out = cmd.args(["--snapshot-batch"]).arg(&spec_file)
+                        .env("WAYLAND_DISPLAY", root.join("wl")).env_remove("SWAYSOCK")
+                        .env("POCKETUI_MOCK", "1").env("POCKETUI_MOCK_NOW", FIXTURE_NOW).env("POCKETUI_SCREENSCRAPER_ROW", "1")
+                        .env("POCKETUI_ES_SYSTEMS", root.join("es_systems.cfg")).env("POCKETUI_DATA", root.join("data"))
+                        .env("POCKETUI_SNAPSHOT_FROZEN", "1")
+                        .env("POCKETUI_SNAPSHOT_PNG", if want_png { "1" } else { "0" })
+                        .env_remove("POCKETUI_SNAPSHOT_SIZE")
+                        .env_remove("POCKETUI_LANG").env_remove("POCKETUI_FONT").env_remove("POCKETUI_TEXT_SIZE")
+                        .env_remove("POCKETUI_RETRO").env_remove("POCKETUI_RETRO_LETTERS")
+                        .env_remove("POCKETUI_VISIBLE_TEXT").env_remove("POCKETUI_TEXT_BOXES")
+                        .output().unwrap();
+                    assert!(out.status.success(), "batch {batch_id} failed: {}", String::from_utf8_lossy(&out.stderr));
+
+                    // Verify every job in the batch actually rendered through `write_png`.
+                    let marker_prefix = if want_png { "wrote " } else { "no png " };
+                    let rendered: HashSet<String> = String::from_utf8_lossy(&out.stdout)
+                        .lines()
+                        .filter_map(|l| l.strip_prefix(marker_prefix).map(str::to_string))
+                        .collect();
+
+                    let mut local = Vec::with_capacity(paths.len());
+                    for (idx, png, seen, boxes) in paths {
+                        assert!(
+                            rendered.contains(&png.display().to_string()),
+                            "batch {batch_id} job {idx} ({}) did not reach write_png",
+                            specs[idx].state
+                        );
+                        if want_png {
+                            assert!(png.exists(), "batch {batch_id} job {idx} did not write {}", png.display());
+                        }
+                        let shown = fs::read_to_string(&seen).unwrap_or_else(|e| panic!("missing {}: {e}", seen.display()));
+                        let box_text = fs::read_to_string(&boxes).unwrap_or_else(|e| panic!("missing {}: {e}", boxes.display()));
+                        if let Some(dir) = &proof {
+                            for path in [&png, &seen, &boxes] {
+                                fs::copy(path, dir.join(path.file_name().unwrap())).unwrap();
+                            }
+                        }
+                        let _ = fs::remove_file(&png);
+                        let _ = fs::remove_file(&seen);
+                        let _ = fs::remove_file(&boxes);
+                        local.push((idx, (shown, box_text)));
+                    }
+                    let _ = fs::remove_file(&spec_file);
+                    let mut guard = results.lock().unwrap();
+                    for (idx, item) in local {
+                        guard[idx] = Some(item);
+                    }
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+        });
+
+        Arc::try_unwrap(results)
+            .unwrap()
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.expect("every batch shot produced output"))
+            .collect()
     }
 }
 
@@ -68,46 +231,76 @@ fn squeezed(s: &str) -> String {
 }
 
 #[test]
+fn snapshot_batch_matches_single_shot_renders() {
+    let scene = Scene::new();
+    let specs = vec![
+        ShotSpec::new("tour-card:screenscraper,shelf_by_series", "640x480", "de", "barlow", "large"),
+        ShotSpec::new("setup:first-games:ddda", "1024x768", "ja", "retro", "normal"),
+        ShotSpec::new("multidisc:charging", "720x720", "en", "pixelify", "large"),
+        ShotSpec::new("curator:card:snes:chrono:artwork", "1920x1080", "fr", "retro", "normal"),
+        ShotSpec::new("this-game:snes:Chrono Trigger (USA).sfc", "640x480", "en", "barlow", "large"),
+        ShotSpec::new("box:snes:chrono:x", "1280x720", "en", "pixelify", "normal"),
+        ShotSpec::new("web:transfer", "720x720", "zh", "barlow", "large"),
+        ShotSpec::new("controls:nds:7:mic", "1024x768", "ko", "retro", "large"),
+        ShotSpec::on("tour-new:companion:", "640x480", "es", "pixelify", "large", true),
+        ShotSpec::new("details:snes:chrono", "960x720", "de", "barlow", "large"),
+        ShotSpec::new("details:snes:chrono", "960x720", "ja", "barlow", "large"),
+    ];
+    let batched = scene.shots(&specs);
+    for (spec, got) in specs.iter().zip(batched) {
+        let expected = scene.shot_single(spec, false);
+        assert_eq!(got, expected, "batch differed from single-shot for {} {}/{}/{}/{} android={}",
+            spec.state, spec.resolution, spec.lang, spec.font, spec.size, spec.android);
+    }
+}
+
+#[test]
 fn the_0_8_cards_keep_title_line_place_and_note_whole_in_every_language() {
     let scene = Scene::new();
     // The first start's Real box pictures page is the same painter (Your games › its row › A; the fixture's fourth row).
     let cards: [(&str, &str); 3] = [("tour-card:screenscraper,shelf_by_series", "screenscraper"), ("tour-card:shelf_by_series", "shelf_by_series"),
         ("setup:first-games:ddda", "screenscraper")];
-    let mut bad = Vec::new();
+    let mut specs = Vec::new();
+    let mut meta = Vec::new();
     for lang in ["en", "de", "es", "pt", "fr", "it", "ko", "zh", "ja", "vi"] {
-        let l = Lang::from_locale(lang);
         for (state, id) in cards {
-            let f = pocket_ui::features::FEATURES.iter().find(|f| f.id == id).unwrap();
-            let mut want: Vec<String> = vec![f.title.into(), f.line.into()];
-            want.extend(pocket_ui::features::note(f).map(String::from));
-            if id == "screenscraper" {
-                // The four kinds to tick, the example's game and its art's credit (owner 27.11.2026). The way to the
-                // setting may give way on a short screen: the rows are the setting's own rows.
-                want.extend(pocket_ui::screenscraper::PICTURE_NAMES.iter().map(|n| n.to_string()));
-                want.push(format!("Example: {}", pocket_ui::features::SAMPLE_GAME));
-                want.push(pocket_ui::features::SAMPLE_CREDIT.into());
-                want.push(pocket_ui::features::NOTHING_BEFORE_START.into());
-            } else {
-                want.push(f.place.into());
-            }
             for resolution in ["640x480", "1024x768", "1920x1080"] {
                 for font in ["barlow", "retro"] {
                     for size in ["normal", "large"] {
-                        let (shown, boxes) = scene.shot(state, resolution, lang, font, size);
-                        let at = format!("{lang}/{resolution}/{font}/{size} {state}");
-                        if state.starts_with("setup:") && !shown.contains(&i18n::tr_in(l, "Real spines")) {
-                            bad.push(format!("{at}: the first start's Real box pictures page did not open"));
-                        }
-                        bad.extend(boxes.lines().filter(|s| s.starts_with(['O', 'E', 'T', 'V'])).map(|s| format!("{at}: {s}")));
-                        let all = squeezed(&shown);
-                        for source in &want {
-                            let expected = if source == pocket_ui::features::SAMPLE_CREDIT { source.clone() } else { i18n::tr_in(l, source) };
-                            if !all.contains(&squeezed(&expected)) {
-                                bad.push(format!("{at}: missing whole {expected:?}"));
-                            }
-                        }
+                        specs.push(ShotSpec::new(state, resolution, lang, font, size));
+                        meta.push((lang, state, id, resolution, font, size));
                     }
                 }
+            }
+        }
+    }
+    let outputs = scene.shots(&specs);
+    let mut bad = Vec::new();
+    for ((lang, state, id, resolution, font, size), (shown, boxes)) in meta.into_iter().zip(outputs) {
+        let l = Lang::from_locale(lang);
+        let f = pocket_ui::features::FEATURES.iter().find(|f| f.id == id).unwrap();
+        let mut want: Vec<String> = vec![f.title.into(), f.line.into()];
+        want.extend(pocket_ui::features::note(f).map(String::from));
+        if id == "screenscraper" {
+            // The four kinds to tick, the example's game and its art's credit. The way to the
+            // setting may give way on a short screen: the rows are the setting's own rows.
+            want.extend(pocket_ui::screenscraper::PICTURE_NAMES.iter().map(|n| n.to_string()));
+            want.push(format!("Example: {}", pocket_ui::features::SAMPLE_GAME));
+            want.push(pocket_ui::features::SAMPLE_CREDIT.into());
+            want.push(pocket_ui::features::NOTHING_BEFORE_START.into());
+        } else {
+            want.push(f.place.into());
+        }
+        let at = format!("{lang}/{resolution}/{font}/{size} {state}");
+        if state.starts_with("setup:") && !shown.contains(&i18n::tr_in(l, "Real spines")) {
+            bad.push(format!("{at}: the first start's Real box pictures page did not open"));
+        }
+        bad.extend(boxes.lines().filter(|s| s.starts_with(['O', 'E', 'T', 'V'])).map(|s| format!("{at}: {s}")));
+        let all = squeezed(&shown);
+        for source in &want {
+            let expected = if source == pocket_ui::features::SAMPLE_CREDIT { source.clone() } else { i18n::tr_in(l, source) };
+            if !all.contains(&squeezed(&expected)) {
+                bad.push(format!("{at}: missing whole {expected:?}"));
             }
         }
     }
@@ -121,25 +314,31 @@ fn the_0_8_cards_keep_title_line_place_and_note_whole_in_every_language() {
 #[test]
 fn the_0_9_floppy_line_stays_whole_on_also_new_in_every_language() {
     let scene = Scene::new();
-    let mut bad = Vec::new();
+    let mut specs = Vec::new();
+    let mut meta = Vec::new();
     for id in ["computer_media", "era_rooms", "select_search"] {
-        let f = pocket_ui::features::FEATURES.iter().find(|f| f.id == id).unwrap();
         let state = format!("tour-new:{id}");
         for lang in ["en", "de", "es", "pt", "fr", "it", "ko", "zh", "ja", "vi"] {
-            let l = Lang::from_locale(lang);
             for resolution in ["640x480", "1280x720", "1920x1080"] {
                 for font in ["barlow", "retro"] {
-                    let (shown, boxes) = scene.shot(&state, resolution, lang, font, "large");
-                    let at = format!("{id} {lang}/{resolution}/{font}/large");
-                    bad.extend(boxes.lines().filter(|s| s.starts_with(['O', 'E', 'T', 'V'])).map(|s| format!("{at}: {s}")));
-                    let all = squeezed(&shown);
-                    for source in [f.title, f.line] {
-                        let expected = i18n::tr_in(l, source);
-                        if !all.contains(&squeezed(&expected)) {
-                            bad.push(format!("{at}: missing whole {expected:?}"));
-                        }
-                    }
+                    specs.push(ShotSpec::new(state.clone(), resolution, lang, font, "large"));
+                    meta.push((id, lang, resolution, font));
                 }
+            }
+        }
+    }
+    let outputs = scene.shots(&specs);
+    let mut bad = Vec::new();
+    for ((id, lang, resolution, font), (shown, boxes)) in meta.into_iter().zip(outputs) {
+        let f = pocket_ui::features::FEATURES.iter().find(|f| f.id == id).unwrap();
+        let l = Lang::from_locale(lang);
+        let at = format!("{id} {lang}/{resolution}/{font}/large");
+        bad.extend(boxes.lines().filter(|s| s.starts_with(['O', 'E', 'T', 'V'])).map(|s| format!("{at}: {s}")));
+        let all = squeezed(&shown);
+        for source in [f.title, f.line] {
+            let expected = i18n::tr_in(l, source);
+            if !all.contains(&squeezed(&expected)) {
+                bad.push(format!("{at}: missing whole {expected:?}"));
             }
         }
     }
@@ -149,8 +348,9 @@ fn the_0_9_floppy_line_stays_whole_on_also_new_in_every_language() {
 #[test]
 fn artwork_and_multi_disc_titles_fit_beside_their_neighbours() {
     let scene = Scene::new();
-    let mut bad = Vec::new();
     let card = "curator:card:snes:chrono:artwork";
+    let mut specs = Vec::new();
+    let mut meta = Vec::new();
     for lang in ["en", "de", "es", "pt", "fr", "it", "ko", "zh", "ja", "vi"] {
         for (page, title) in [("multidisc:charging", "Multi-disc games"), (card, "Look up artwork again")] {
             let translated = i18n::tr_in(Lang::from_locale(lang), title);
@@ -158,13 +358,18 @@ fn artwork_and_multi_disc_titles_fit_beside_their_neighbours() {
             for panel in ["640x480", "720x720", "960x720", "1024x768", "1280x720", "1920x1080", "2560x1600"] {
                 for font in ["barlow", "retro", "pixelify"] {
                     for size in ["normal", "large"] {
-                        let (seen, faults) = scene.shot(page, panel, lang, font, size);
-                        if !squeezed(&seen).contains(&squeezed(&translated)) || !faults.trim().is_empty() {
-                            bad.push(format!("{panel} {font} {size} {lang} {translated}: {faults} {}", seen.lines().take(4).collect::<Vec<_>>().join(" | ")));
-                        }
+                        specs.push(ShotSpec::new(page, panel, lang, font, size));
+                        meta.push((panel, font, size, lang, translated.clone()));
                     }
                 }
             }
+        }
+    }
+    let outputs = scene.shots(&specs);
+    let mut bad = Vec::new();
+    for ((panel, font, size, lang, translated), (seen, faults)) in meta.into_iter().zip(outputs) {
+        if !squeezed(&seen).contains(&squeezed(&translated)) || !faults.trim().is_empty() {
+            bad.push(format!("{panel} {font} {size} {lang} {translated}: {faults} {}", seen.lines().take(4).collect::<Vec<_>>().join(" | ")));
         }
     }
     assert!(bad.is_empty(), "{} failures:\n{}", bad.len(), bad.join("\n"));
@@ -173,32 +378,39 @@ fn artwork_and_multi_disc_titles_fit_beside_their_neighbours() {
 #[test]
 fn game_card_paths_are_visible() {
     let scene = Scene::new();
-    let mut bad = Vec::new();
+    let pages: [(&str, &[&str]); 5] = [
+        ("curator:card:snes:chrono", &["Your game", "Game options", "Artwork & match"]),
+        ("curator:card:snes:chrono:y", &["Status and rating", "My rating"]),
+        ("this-game:snes:Chrono Trigger (USA).sfc", &["Game options", "Runs on"]),
+        ("box:snes:chrono", &["Turn over", "START", "Game options"]),
+        ("box:snes:chrono:x", &["Details", "Game options", "Note", "Console page"]),
+    ];
+    let mut specs = Vec::new();
+    let mut meta = Vec::new();
     for panel in ["640x480", "720x720", "960x720", "1024x768", "1280x720", "1920x1080", "2560x1600"] {
         for font in ["barlow", "retro", "pixelify"] {
             for size in ["normal", "large"] {
-                for (page, words) in [
-                    ("curator:card:snes:chrono", &["Your game", "Game options", "Artwork & match"][..]),
-                    ("curator:card:snes:chrono:y", &["Status and rating", "My rating"]),
-                    ("this-game:snes:Chrono Trigger (USA).sfc", &["Game options", "Runs on"]),
-                    ("box:snes:chrono", &["Turn over", "START", "Game options"]),
-                    ("box:snes:chrono:x", &["Details", "Game options", "Note", "Console page"]),
-                ] {
-                    let (seen, faults) = scene.shot(page, panel, "en", font, size);
-                    let at = format!("{page} {panel} {font} {size}");
-                    if !faults.trim().is_empty() { bad.push(format!("{at}: {faults}")); }
-                    for word in words {
-                        if !seen.contains(word) { bad.push(format!("{at}: missing {word}")); }
-                    }
-                    if page.ends_with(":x") && ["Hide from the shelf", "Delete from the card", "Achievements", "Patch"].iter().any(|label| seen.contains(label)) {
-                        bad.push(format!("{at}: duplicate action in More"));
-                    }
-                    if page.ends_with(":y") && seen.contains("Wrong game?") { bad.push(format!("{at}: match in status")); }
-                    if page.starts_with("this-game") && seen.find("Runs on") >= seen.find("Picture") {
-                        bad.push(format!("{at}: emulator below picture"));
-                    }
+                for (page, words) in pages {
+                    specs.push(ShotSpec::new(page, panel, "en", font, size));
+                    meta.push((page, words, panel, font, size));
                 }
             }
+        }
+    }
+    let outputs = scene.shots(&specs);
+    let mut bad = Vec::new();
+    for ((page, words, panel, font, size), (seen, faults)) in meta.into_iter().zip(outputs) {
+        let at = format!("{page} {panel} {font} {size}");
+        if !faults.trim().is_empty() { bad.push(format!("{at}: {faults}")); }
+        for word in words {
+            if !seen.contains(word) { bad.push(format!("{at}: missing {word}")); }
+        }
+        if page.ends_with(":x") && ["Hide from the shelf", "Delete from the card", "Achievements", "Patch"].iter().any(|label| seen.contains(label)) {
+            bad.push(format!("{at}: duplicate action in More"));
+        }
+        if page.ends_with(":y") && seen.contains("Wrong game?") { bad.push(format!("{at}: match in status")); }
+        if page.starts_with("this-game") && seen.find("Runs on") >= seen.find("Picture") {
+            bad.push(format!("{at}: emulator below picture"));
         }
     }
     assert!(bad.is_empty(), "{} failures:\n{}", bad.len(), bad.join("\n"));
@@ -207,7 +419,8 @@ fn game_card_paths_are_visible() {
 #[test]
 fn live_transfer_and_ds_mic_fit_in_every_language() {
     let scene = Scene::new();
-    let mut bad = Vec::new();
+    let mut specs = Vec::new();
+    let mut meta = Vec::new();
     for lang in Lang::ALL {
         let saved = i18n::tr_in(lang, "Files saved: 3");
         let mic = i18n::tr_in(lang, "Blow into mic");
@@ -221,20 +434,25 @@ fn live_transfer_and_ds_mic_fit_in_every_language() {
             for font in ["barlow", "retro", "pixelify"] {
                 for size in ["normal", "large"] {
                     for (state, want) in [
-                        ("web:transfer", &["NDS", "38%", "24.8 / 64.0 MB", "4.2 MB/s", ".nds"][..]),
-                        ("web:saved", &["NDS", &saved, "64.0 MB", ".nds"][..]),
-                        ("controls:nds:7:mic", &[mic.as_str(), help.as_str()][..]),
+                        ("web:transfer", vec!["NDS".into(), "38%".into(), "24.8 / 64.0 MB".into(), "4.2 MB/s".into(), ".nds".into()]),
+                        ("web:saved", vec!["NDS".into(), saved.clone(), "64.0 MB".into(), ".nds".into()]),
+                        ("controls:nds:7:mic", vec![mic.clone(), help.clone()]),
                     ] {
-                        let (shown, boxes) = scene.shot(state, resolution, lang.code(), font, size);
-                        let at = format!("{lang:?}/{resolution}/{font}/{size} {state}");
-                        bad.extend(boxes.lines().filter(|s| s.starts_with(['O', 'E', 'T', 'V'])).map(|s| format!("{at}: {s}")));
-                        for source in want {
-                            if !squeezed(&shown).contains(&squeezed(source)) {
-                                bad.push(format!("{at}: missing {source:?}"));
-                            }
-                        }
+                        specs.push(ShotSpec::new(state, resolution, lang.code(), font, size));
+                        meta.push((lang, resolution, font, size, state, want));
                     }
                 }
+            }
+        }
+    }
+    let outputs = scene.shots(&specs);
+    let mut bad = Vec::new();
+    for ((lang, resolution, font, size, state, want), (shown, boxes)) in meta.into_iter().zip(outputs) {
+        let at = format!("{lang:?}/{resolution}/{font}/{size} {state}");
+        bad.extend(boxes.lines().filter(|s| s.starts_with(['O', 'E', 'T', 'V'])).map(|s| format!("{at}: {s}")));
+        for source in &want {
+            if !squeezed(&shown).contains(&squeezed(source)) {
+                bad.push(format!("{at}: missing {source:?}"));
             }
         }
     }
@@ -245,42 +463,49 @@ fn live_transfer_and_ds_mic_fit_in_every_language() {
 fn the_0_11_tour_keeps_titles_and_descriptions_on_all_three_pages() {
     use pocket_ui::features::{line_in, FEATURES};
     let scene = Scene::new();
-    let mut bad = Vec::new();
     let ids = "companion,firefly,desk_charge_mode,game_details_011,art_011,romm_011,lower_table_011,card_achievements_011,discs_011";
     let groups: [&[&str]; 3] = [
         &["companion"],
         &["firefly", "desk_charge_mode"],
         &["game_details_011", "art_011", "romm_011", "lower_table_011", "card_achievements_011", "discs_011"],
     ];
+    let mut specs = Vec::new();
+    let mut meta = Vec::new();
     for android in [false, true] {
-        for (page, group) in groups.iter().enumerate() {
+        for (page, _) in groups.iter().enumerate() {
             let state = format!("tour-new:{ids}:{}", "a".repeat(page));
             for lang in Lang::ALL {
                 for panel in ["640x480", "720x720", "960x720", "1024x768", "1280x720", "1920x1080", "2560x1600"] {
                     for font in ["barlow", "retro", "pixelify"] {
                         for size in ["normal", "large"] {
-                            let (shown, boxes) = scene.shot_on(&state, panel, lang.code(), font, size, android);
-                            let at = format!("{panel} {lang:?} {font} {size} android={android} page={page}");
-                            if !boxes.trim().is_empty() { bad.push(format!("{at}: {boxes}")); }
-                            let seen = squeezed(&shown);
-                            // "Also new" (docs/dev/tour.md): every name always; every line in Normal text, and in Large
-                            // every line or none (the names alone where six lines leave too little room).
-                            let mut lines = (0, 0);
-                            for id in group.iter() {
-                                let f = FEATURES.iter().find(|f| f.id == *id).unwrap();
-                                let title = i18n::tr_in(lang, f.title);
-                                if !seen.contains(&squeezed(&title)) { bad.push(format!("{at}: missing {title}")); }
-                                let line = i18n::tr_in(lang, line_in(f, android));
-                                if seen.contains(&squeezed(&line)) { lines.0 += 1; } else { lines.1 += 1; }
-                                if (page < 2 || size == "normal") && !seen.contains(&squeezed(&line)) { bad.push(format!("{at}: missing {line}")); }
-                            }
-                            if page == 2 && size == "large" && lines.0 > 0 && lines.1 > 0 {
-                                bad.push(format!("{at}: {} lines shown, {} left out", lines.0, lines.1));
-                            }
+                            specs.push(ShotSpec::on(state.clone(), panel, lang.code(), font, size, android));
+                            meta.push((panel, lang, font, size, android, page));
                         }
                     }
                 }
             }
+        }
+    }
+    let outputs = scene.shots(&specs);
+    let mut bad = Vec::new();
+    for ((panel, lang, font, size, android, page), (shown, boxes)) in meta.into_iter().zip(outputs) {
+        let group = groups[page];
+        let at = format!("{panel} {lang:?} {font} {size} android={android} page={page}");
+        if !boxes.trim().is_empty() { bad.push(format!("{at}: {boxes}")); }
+        let seen = squeezed(&shown);
+        // "Also new" (docs/dev/tour.md): every name always; every line in Normal text, and in Large
+        // every line or none (the names alone where six lines leave too little room).
+        let mut lines = (0, 0);
+        for id in group.iter() {
+            let f = FEATURES.iter().find(|f| f.id == *id).unwrap();
+            let title = i18n::tr_in(lang, f.title);
+            if !seen.contains(&squeezed(&title)) { bad.push(format!("{at}: missing {title}")); }
+            let line = i18n::tr_in(lang, line_in(f, android));
+            if seen.contains(&squeezed(&line)) { lines.0 += 1; } else { lines.1 += 1; }
+            if (page < 2 || size == "normal") && !seen.contains(&squeezed(&line)) { bad.push(format!("{at}: missing {line}")); }
+        }
+        if page == 2 && size == "large" && lines.0 > 0 && lines.1 > 0 {
+            bad.push(format!("{at}: {} lines shown, {} left out", lines.0, lines.1));
         }
     }
     assert!(bad.is_empty(), "{} failures:\n{}", bad.len(), bad.join("\n"));
@@ -289,24 +514,30 @@ fn the_0_11_tour_keeps_titles_and_descriptions_on_all_three_pages() {
 #[test]
 fn game_details_sections_and_box_hint_fit_in_every_language() {
     let scene = Scene::new();
-    let mut bad = Vec::new();
+    let mut specs = Vec::new();
+    let mut meta = Vec::new();
     for lang in ["en", "de", "es", "pt", "fr", "it", "ko", "zh", "ja", "vi"] {
         for panel in ["640x480", "720x720", "960x720", "1024x768", "1280x720", "1920x1080", "2560x1600"] {
             for font in ["barlow", "retro", "pixelify"] {
                 for size in ["normal", "large"] {
-                    let (seen, faults) = scene.shot("details:snes:chrono", panel, lang, font, size);
-                    let at = format!("{lang}/{panel}/{font}/{size}");
-                    if !faults.trim().is_empty() { bad.push(format!("{at}: {faults}")); }
-                    for label in ["Game details", "Play & options", "Saves", "Info", "Manual & media", "Cozy extras", "3D Box"] {
-                        let want = i18n::tr_in(Lang::from_locale(lang), label);
-                        // A stale language pack could make both the expected and displayed strings fall back to English.
-                        if lang != "en" && matches!(label, "Game details" | "Play & options" | "Manual & media" | "3D Box") {
-                            assert_ne!(want, label, "{lang}: missing translation for {label}");
-                        }
-                        if !seen.lines().any(|line| line == want) { bad.push(format!("{at}: missing {want}: {seen}")); }
-                    }
+                    specs.push(ShotSpec::new("details:snes:chrono", panel, lang, font, size));
+                    meta.push((lang, panel, font, size));
                 }
             }
+        }
+    }
+    let outputs = scene.shots(&specs);
+    let mut bad = Vec::new();
+    for ((lang, panel, font, size), (seen, faults)) in meta.into_iter().zip(outputs) {
+        let at = format!("{lang}/{panel}/{font}/{size}");
+        if !faults.trim().is_empty() { bad.push(format!("{at}: {faults}")); }
+        for label in ["Game details", "Play & options", "Saves", "Info", "Manual & media", "Cozy extras", "3D Box"] {
+            let want = i18n::tr_in(Lang::from_locale(lang), label);
+            // A stale language pack could make both the expected and displayed strings fall back to English.
+            if lang != "en" && matches!(label, "Game details" | "Play & options" | "Manual & media" | "3D Box") {
+                assert_ne!(want, label, "{lang}: missing translation for {label}");
+            }
+            if !seen.lines().any(|line| line == want) { bad.push(format!("{at}: missing {want}: {seen}")); }
         }
     }
     assert!(bad.is_empty(), "{} failures:\n{}", bad.len(), bad.join("\n"));

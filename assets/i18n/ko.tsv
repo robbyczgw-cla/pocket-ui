@@ -6573,7 +6573,7 @@ Off: your saves stay on this Pocket.	꺼짐: 세이브가 이 Pocket에만 남�
 Sync Continue states	계속하기 동기화
 Works only while Sync saves is on.	세이브 동기화가 켜져 있을 때만 작동해요.
 Off: only in-game saves sync.	꺼짐: 세이브만 동기화돼요.
-In-game saves still sync when this is off.	꺼도 세이브는 동기화돼요.
+Syncs pocket-ui Continue states for the same core only.	같은 코어의 pocket-ui 계속하기 스테이트만 동기화해요.
 Saves sync with RomM after you play. Switch it off above anytime.	플레이 후 세이브가 RomM과 동기화돼요. 위에서 언제든 끌 수 있어요.
 1 save will go to RomM with the next sync.	다음 동기화 때 세이브 1개를 RomM에 보내요.
 {n} saves will go to RomM with the next sync.	다음 동기화 때 세이브 {n}개를 RomM에 보내요.
@@ -7353,7 +7353,7 @@ Couldn't reach RomM · Continue of {s} goes up next time	RomM에 연결할 수 �
 Couldn't sync Continue. Your save here stays as it is.	계속하기를 동기화하지 못했어요. 여기 있는 세이브는 그대로 유지돼요.
 Couldn't send Continue to RomM.	계속하기를 RomM에 보내지 못했어요.
 RomM has a state for another core.	RomM에 다른 코어용 스테이트가 있어요.
-RomM has states Continue can't load.	RomM에 계속하기가 불러올 수 없는 스테이트가 있어요.
+Only pocket-ui Continue states sync here.	여기서는 pocket-ui 계속하기 스테이트만 동기화돼요.
 RomM's Continue is for another save.	RomM의 계속하기는 다른 세이브용이에요.
 Continue here is from another core.	여기 계속하기는 다른 코어에서 만든 거예요.
 Continue here is still in use.	여기 계속하기가 아직 사용 중이에요.
@@ -7373,3 +7373,28 @@ Map	지도
 Console desk	콘솔 책상
 While playing	플레이 중
 The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	게임 중 아래 화면: 어둡게, 콘솔 책상, 또는 설명서와 메모. 탭해서 바꿉니다.
+# Android player configurable fast-forward and rewind hotkeys
+Fast-forward button	빨리감기 버튼
+Fast-forward mode	빨리감기 방식
+Rewind button	되감기 버튼
+Button or chord for fast-forward.	빨리감기에 쓸 버튼이나 조합입니다.
+A single button is reserved for fast-forward and not sent to the game.	단독 버튼은 빨리감기 전용으로 게임에 전달되지 않습니다.
+Toggle switches fast-forward on and off.	토글은 누를 때마다 빨리감기를 켜고 끕니다.
+Hold fast-forwards only while the button is held.	길게 누르기는 누르고 있는 동안만 빨리감기합니다.
+Button or chord held to rewind.	길게 눌러 되감는 버튼이나 조합입니다.
+A single button is reserved for rewind and not sent to the game.	단독 버튼은 되감기 전용으로 게임에 전달되지 않습니다.
+Toggle	토글
+Menu + R2	메뉴 + R2
+Menu + L2	메뉴 + L2
+Select + R2	Select + R2
+Select + L2	Select + L2
+Hold BACK + R2	BACK + R2 길게 누르기
+Hold HOME + R2	HOME + R2 길게 누르기
+Hold MENU + R2	MENU + R2 길게 누르기
+Hold MENU + L2	MENU + L2 길게 누르기
+Hold R2	R2 길게 누르기
+Hold L2	L2 길게 누르기
+Hold L3	L3 길게 누르기
+Hold R3	R3 길게 누르기
+Hold Select + R2	Select + R2 길게 누르기
+Hold Select + L2	Select + L2 길게 누르기

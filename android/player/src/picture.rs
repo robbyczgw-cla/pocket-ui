@@ -63,12 +63,18 @@ pub struct Settings {
     /// Speed, rumble, fan › Fast-forward speed and Rewind (`play_speed`): Linux's 4x and Off to begin with.
     pub ff_speed: pocket_ui::play_speed::FastForward,
     pub rewind: bool,
+    /// Configurable Android player fast-forward and rewind hotkeys (`android_hotkeys`).
+    pub hotkeys: pocket_ui::android_hotkeys::HotkeyConfig,
     /// The Picture values as Linux reads them (`video_settings`): the frame and its finish, the shader variant.
     pub video: pocket_ui::video::VideoSettings,
     files: pocket_ui::game_settings::Files,
     level: pocket_ui::game_settings::Level,
     /// This game's or its console's own values (`level` says whose), Linux's keys.
     own: BTreeMap<String, String>,
+    /// Keys in `game_settings::INHERIT_BY_KEY` currently present in `own` only because they were
+    /// inherited from the console file (never explicitly written for this game), so saving a
+    /// per-game change never freezes those inherited console keys into the game file.
+    inherited_keys: BTreeSet<String>,
     handed: BTreeMap<String, String>,
     settings_dir: PathBuf,
     legacy_options: Option<PathBuf>,
@@ -337,10 +343,17 @@ impl Settings {
     pub fn load(data: &Path, system: &str, game: &Path, handed: BTreeMap<String, String>) -> Self {
         let files = pocket_ui::game_settings::Files::new(data, system, game);
         let (own, level) = files.read();
+        let game_file_keys: BTreeMap<String, String> =
+            pocket_ui::fsutil::read_json_or_backup(&files.game_file()).unwrap_or_default();
+        let inherited_keys = pocket_ui::game_settings::INHERIT_BY_KEY
+            .iter()
+            .filter(|k| own.contains_key(**k) && !game_file_keys.contains_key(**k))
+            .map(|k| (*k).to_string())
+            .collect();
         let mut s = Self {
             scaling: 0, frame: 0, over_game: false, resolution: None, earlier: None,
-            ff_speed: Default::default(), rewind: false, video: Default::default(),
-            files, level, own, handed,
+            ff_speed: Default::default(), rewind: false, hotkeys: Default::default(), video: Default::default(),
+            files, level, own, inherited_keys, handed,
             settings_dir: data.to_path_buf(),
             legacy_options: None,
         };
@@ -396,6 +409,7 @@ impl Settings {
         self.earlier = self.value(pocket_ui::timeline_policy::KEY).map(|v| v == "on");
         self.ff_speed = self.value(pocket_ui::play_speed::FF_KEY).map(pocket_ui::play_speed::FastForward::parse).unwrap_or_default();
         self.rewind = self.value(pocket_ui::play_speed::REWIND_KEY) == Some("on");
+        self.hotkeys = pocket_ui::android_hotkeys::HotkeyConfig::from_lookup(|k| self.value(k));
     }
     /// Saved `opt.<key>` core options from this game's or console's settings file, without the `opt.` prefix.
     pub fn core_options(&self) -> Vec<(String, String)> {
@@ -451,17 +465,34 @@ impl Settings {
     }
     /// Sets Linux's `pairs` and keeps them where Keep for says, as pocket-core's pause menu does (`GameSettings::keep`).
     fn set(&mut self, pairs: &[(&'static str, String)]) -> Result<(), String> {
+        let console = self.level == pocket_ui::game_settings::Level::Console;
         for (k, v) in pairs {
             self.own.insert(k.to_string(), v.clone());
+            if !console {
+                self.inherited_keys.remove(*k);
+            }
         }
         self.keep_own()
+    }
+    /// Values to persist in the game file: strips untouched console-inherited keys so overriding
+    /// one per-game setting never freezes other console keys (such as other hotkey bindings).
+    fn game_save_map(&self) -> BTreeMap<String, String> {
+        let mut map = self.own.clone();
+        for key in &self.inherited_keys {
+            map.remove(key);
+        }
+        map
     }
     /// The values of this game or its console kept where Keep for says.
     fn keep_own(&mut self) -> Result<(), String> {
         // Written now, not by the card writer (`Files::keep`): the player is a process of its own that may end with the
         // menu, and a refused write says so in the menu (`SETTING_FAILED`).
         let console = self.level == pocket_ui::game_settings::Level::Console;
-        let ok = if console { self.files.save_for_console(&self.own) } else { self.files.save_for_game(&self.own) };
+        let ok = if console {
+            self.files.save_for_console(&self.own)
+        } else {
+            self.files.save_for_game(&self.game_save_map())
+        };
         if !console {
             self.level = pocket_ui::game_settings::Level::Game;
         }
@@ -504,6 +535,18 @@ impl Settings {
     pub fn set_rewind(&mut self, on: bool) -> Result<(), String> {
         self.set(&[(pocket_ui::play_speed::REWIND_KEY, if on { "on" } else { "off" }.to_string())])
     }
+    /// Fast-forward button or chord, kept per game or per console.
+    pub fn set_ff_trigger(&mut self, trigger: pocket_ui::android_hotkeys::FfTrigger) -> Result<(), String> {
+        self.set(&[(pocket_ui::android_hotkeys::FF_TRIGGER_KEY, trigger.value().to_string())])
+    }
+    /// Fast-forward mode (`Toggle` or `Hold`), kept per game or per console.
+    pub fn set_ff_mode(&mut self, mode: pocket_ui::android_hotkeys::FfMode) -> Result<(), String> {
+        self.set(&[(pocket_ui::android_hotkeys::FF_MODE_KEY, mode.value().to_string())])
+    }
+    /// Rewind button or chord, kept per game or per console.
+    pub fn set_rw_trigger(&mut self, trigger: pocket_ui::android_hotkeys::RwTrigger) -> Result<(), String> {
+        self.set(&[(pocket_ui::android_hotkeys::RW_TRIGGER_KEY, trigger.value().to_string())])
+    }
     /// Whether Earlier keeps its moments for `system`: the choice, else Linux's starting value for the console.
     pub fn earlier_on(&self, system: &str) -> bool {
         self.earlier.unwrap_or_else(|| pocket_ui::timeline_policy::default_on(system))
@@ -513,6 +556,7 @@ impl Settings {
     pub fn restore_defaults(&mut self) -> Result<(), String> {
         self.files.restore_defaults();
         self.own.clear();
+        self.inherited_keys.clear();
         self.level = pocket_ui::game_settings::Level::Defaults;
         self.derive();
         if let Some(ref legacy) = self.legacy_options {
@@ -557,11 +601,35 @@ impl Settings {
         }
         if row == SHEET.len() {
             // Keep for: the values in use move to the other side (`GameSettings::keep_elsewhere`).
-            let ok = if self.for_game() { self.files.save_for_console(&self.own) } else { self.files.save_for_game(&self.own) };
+            let was_for_game = self.for_game();
+            let ok = if was_for_game {
+                self.files.save_for_console(&self.own)
+            } else {
+                // Moving from Console to Game: console-level INHERIT_BY_KEY values remain inherited
+                // until explicitly modified for this game.
+                let mut next_inherited = self.inherited_keys.clone();
+                for key in pocket_ui::game_settings::INHERIT_BY_KEY {
+                    if self.own.contains_key(*key) {
+                        next_inherited.insert((*key).to_string());
+                    }
+                }
+                let mut map = self.own.clone();
+                for key in &next_inherited {
+                    map.remove(key);
+                }
+                let saved = self.files.save_for_game(&map);
+                if saved {
+                    self.inherited_keys = next_inherited;
+                }
+                saved
+            };
             if !ok {
                 return Err(pocket_ui::save_trouble::SETTING_FAILED.into());
             }
-            self.level = if self.for_game() { pocket_ui::game_settings::Level::Console } else { pocket_ui::game_settings::Level::Game };
+            if was_for_game {
+                self.inherited_keys.clear();
+            }
+            self.level = if was_for_game { pocket_ui::game_settings::Level::Console } else { pocket_ui::game_settings::Level::Game };
         }
         Ok(())
     }

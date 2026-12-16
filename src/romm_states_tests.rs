@@ -1208,7 +1208,7 @@ fn stale_recents_mark_without_local_continue_never_blocks_pull_and_foreign_state
         Some(&rep),
         true,
     );
-    assert_eq!((line.as_str(), is_err), ("RomM has states Continue can't load.", false));
+    assert_eq!((line.as_str(), is_err), ("Only pocket-ui Continue states sync here.", false));
 }
 
 /// A RomM 5.5+ `GET /api/roms/{id}` answer whose `default` channel's current snapshot (made at `created`) holds the

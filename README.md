@@ -29,11 +29,11 @@
 Free and [open source](LICENSE). No ads. No account required. Bring your own games and any BIOS files they need.
 Back up your saves before you start.
 
-- **[Linux handhelds](https://pocketui.xyz/install.html#linux) · pocket-ui OS 0.11.1.**
+- **[Linux handhelds](https://pocketui.xyz/install.html#linux) · pocket-ui OS 0.11.2.**
   Choose your exact model. For [Anbernic H700](https://pocketui.xyz/install.html#anbernic), flash the matching image to a spare microSD card.
   For [TrimUI Brick](https://pocketui.xyz/install.html#brick), unzip the whole package onto an empty FAT32 card, including the hidden `.tmp_update` folder.
   Insert the card and power on. Some models need [extra boot steps](docs/INSTALL-DUAL-BOOT.md).
-- **[pocket-ui for Android](https://pocketui.xyz/install.html#android) · [0.11.1](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v0.11.1-android.1).**
+- **[pocket-ui for Android](https://pocketui.xyz/install.html#android) · [0.11.2](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v0.11.2-android.1).**
   On Android 8 or later with a 64-bit ARM chip and built-in controls, install `pocket-ui-android.apk`.
   Allow file access, choose your games folder and press A to play. The app includes a player for classic consoles.
 - **[Miyoo Mini family](https://pocketui.xyz/install.html#miyoo-mini) · [pocket-ui mini 0.11.1](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/mini-v0.11.1).**
@@ -66,7 +66,7 @@ In Pokémon Crystal, you can check your badges and your team before you even sta
 - **On dual-screen Android handhelds**, [play Nintendo DS across both screens](https://pocketui.xyz/features.html#two-screens) and use the lower screen for touch controls.
 - **For fan translations and ROM hacks**, keep [separate saves for each patch](docs/user/patches-msu1.md). Your original game keeps its own progress.
 
-[All features](https://pocketui.xyz/features.html) · [Release notes and checksums](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v0.11.1) · [Changelog](CHANGELOG.md)
+[All features](https://pocketui.xyz/features.html) · [Release notes and checksums](https://github.com/robbyczgw-cla/pocket-ui/releases/tag/v0.11.2) · [Changelog](CHANGELOG.md)
 
 ## Quick answers
 

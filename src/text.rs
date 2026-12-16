@@ -1619,11 +1619,30 @@ pub mod boxes {
     /// the canvas shows it, whether the canvas's left or right edge cut it, the string.
     type Painted = (usize, i32, Rect, bool, String);
 
+    static BATCH_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    thread_local! {
+        static BATCH_OUTPUTS: std::cell::RefCell<Option<(Option<std::path::PathBuf>, Option<std::path::PathBuf>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Enables painted-text recording before the first frame when running `--snapshot-batch`.
+    pub fn enable_batch() {
+        BATCH_ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Sets per-render `(visible_text, text_boxes)` output paths for `--snapshot-batch`.
+    pub fn set_batch_outputs(visible: Option<std::path::PathBuf>, boxes_path: Option<std::path::PathBuf>) {
+        BATCH_ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
+        BATCH_OUTPUTS.with(|cell| *cell.borrow_mut() = Some((visible, boxes_path)));
+    }
+
     fn record() -> Option<&'static Mutex<Vec<Painted>>> {
         static REC: OnceLock<Option<Mutex<Vec<Painted>>>> = OnceLock::new();
         REC.get_or_init(|| {
-            ["POCKETUI_TEXT_BOXES", "POCKETUI_VISIBLE_TEXT", "POCKETUI_LAYOUT_AUDIT", "POCKETUI_TITLE_BLOCKS", "POCKETUI_META_LINES", crate::nav_probe::ENV].iter()
-                .any(|key| std::env::var_os(key).is_some_and(|p| !p.is_empty()))
+            (BATCH_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+                || ["POCKETUI_TEXT_BOXES", "POCKETUI_VISIBLE_TEXT", "POCKETUI_LAYOUT_AUDIT", "POCKETUI_TITLE_BLOCKS", "POCKETUI_META_LINES", crate::nav_probe::ENV].iter()
+                    .any(|key| std::env::var_os(key).is_some_and(|p| !p.is_empty())))
                 .then(|| Mutex::new(Vec::new()))
         }).as_ref()
     }
@@ -1981,7 +2000,12 @@ pub mod boxes {
         placed.retain(|(_, _, s)| !crate::nav_probe::is_mark(s));
         // A transcript of strings actually painted into this frame, after clipping and covered-dialog resets.
         // Unlike translation diagnostics it excludes width measurements and off-screen text.
-        if let Some(path) = std::env::var_os("POCKETUI_VISIBLE_TEXT") {
+        let batch_outputs = BATCH_OUTPUTS.with(|cell| cell.borrow().clone());
+        let visible_path = match &batch_outputs {
+            Some((v, _)) => v.clone(),
+            None => std::env::var_os("POCKETUI_VISIBLE_TEXT").map(std::path::PathBuf::from),
+        };
+        if let Some(path) = visible_path {
             let text = placed.iter().filter(|(_, _, s)| !s.starts_with("‹hints") && !s.starts_with("‹row") && *s != "‹frame›")
                 .map(|(_, _, s)| *s).collect::<Vec<_>>().join("\n");
             let _ = std::fs::write(path, text);
@@ -1995,7 +2019,11 @@ pub mod boxes {
         if let Some(path) = std::env::var_os("POCKETUI_LAYOUT_AUDIT") {
             let _ = std::fs::write(path, layout_audit(&placed));
         }
-        let Some(path) = std::env::var_os("POCKETUI_TEXT_BOXES") else { return };
+        let boxes_path = match &batch_outputs {
+            Some((_, b)) => b.clone(),
+            None => std::env::var_os("POCKETUI_TEXT_BOXES").map(std::path::PathBuf::from),
+        };
+        let Some(path) = boxes_path else { return };
         let mut out = String::new();
         // Only a word whose pieces were really painted: a layout that tried a narrower room and took another is no fault.
         if let Ok(b) = broken().lock() {

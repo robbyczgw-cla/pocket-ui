@@ -1,0 +1,4 @@
+• Configurable Fast-forward (Toggle or Hold) and Rewind hotkeys per game or console under Options → Speed & rumble
+• Full external PSP memory stick support: PSP/PLUGINS (like FusionFix), PSP/TEXTURES and safer per-slot PSP/SAVEDATA sync
+• L1 and R1 pause key options for external Bluetooth controllers, plus NSO SNES ZR mapping
+• Clearer RomM Continue sync wording and cleaner Large text setup layout in CJK, Vietnamese and Italian

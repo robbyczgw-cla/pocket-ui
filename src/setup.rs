@@ -533,6 +533,10 @@ pub struct Setup {
     /// leaving the page ends it. `advance_gen` tells the answer of an older wait from this one.
     advance_pending: Option<String>,
     advance_gen: u64,
+    /// True once `paint()` has run at least once on this `Setup`; painted instances start `ADVANCE_AFTER` only after
+    /// the `"Connected to …"` frame has actually painted so a stalled host never skips the confirmation unseen.
+    ever_painted: bool,
+    advance_timer_started: bool,
     sel: usize,
     scanning: bool,
     /// Last Wi-Fi result shown under the title; `true` marks an error.
@@ -1421,7 +1425,8 @@ impl Setup {
 
     /// Under the grid on the left: the selected system's folder, file types and BIOS.
     fn paint_tile_details(&self, c: &mut Canvas, text: &mut Text, grid: &Grid, x: i32, top: i32, w: i32) {
-        let label_w = text.width(Face::Body, 24, "Files") + 20;
+        let label_w = text.width(Face::Body, 24, "Files").max(text.width(Face::Body, 24, "BIOS")) + 20;
+        let value_w = (w - label_w).max(0);
         match grid.selected() {
             Some(Tile::System(s)) => {
                 let sys = &grid.all[s];
@@ -1434,17 +1439,19 @@ impl Setup {
                     n => format!("{n} games"),
                 };
                 let line = text.fit(Face::Body, 24, &format!("{}, {count}", sys.folder), w);
-                // Everything under the name goes down by what its letters need where they would meet the name's (hanzi,
-                // hangul and kana under "Game Boy" on the square's page at Large text; 0 elsewhere, `Text::lower_under`).
+                // Everything under the name goes down by what its letters need where they would meet the line above
+                // (hanzi, hangul, kana and stacked marks at Large text; 0 elsewhere, `Text::lower_under`).
                 let (shown_name, shown_line) = (text.translated(&name).to_string(), text.translated(&line).to_string());
-                let top = top + text.lower_under((Face::Title, 37, &shown_name), (Face::Body, 24, &shown_line), 36);
-                text.draw(c, Face::Body, 24, x, top + 86, pal().dust, &line);
+                let line_y = top + 86 + text.lower_under((Face::Title, 37, &shown_name), (Face::Body, 24, &shown_line), 36);
+                text.draw(c, Face::Body, 24, x, line_y, pal().dust, &line);
                 let (exts, bios) = systems_grid::details(sys, &crate::hostsys::bios_dirs());
-                text.draw(c, Face::Body, 24, x, top + 124, pal().dust, "Files");
                 let exts = if exts.is_empty() { "any".to_string() } else { exts };
-                let exts = text.fit(Face::Body, 24, &exts, w - label_w);
-                text.draw(c, Face::Body, 24, x + label_w, top + 124, pal().chalk, &exts);
-                text.draw(c, Face::Body, 24, x, top + 160, pal().dust, "BIOS");
+                let exts = text.fit(Face::Body, 24, &exts, value_w);
+                let files_y = line_y + 38
+                    + text.lower_under((Face::Body, 24, &shown_line), (Face::Body, 24, "Files"), 38)
+                        .max(text.lower_under((Face::Body, 24, &shown_line), (Face::Body, 24, &exts), 38));
+                text.draw(c, Face::Body, 24, x, files_y, pal().dust, "Files");
+                text.draw(c, Face::Body, 24, x + label_w, files_y, pal().chalk, &exts);
                 let (line, color) = match bios {
                     systems_grid::Bios::NotNeeded => ("Not needed".to_string(), pal().chalk),
                     systems_grid::Bios::Needed { missing: Some(msg), .. } => (msg, pal().alert),
@@ -1454,18 +1461,23 @@ impl Setup {
                 // Above the hint bar: on a 768-line screen (the Brick) the third line of an unknown BIOS ran under "From your phone".
                 let bar = crate::kit::hint_bar_top(c.h) - 8;
                 let room = |y: i32, step: i32| ((bar - y) / step + 1).max(1) as usize;
-                let mut bios_lines = text.wrap_prose_at_most(Face::Body, 24, &line, w - label_w, room(top + 160, 32).min(3));
+                let first_bios = text.wrap_prose_at_most(Face::Body, 24, &line, value_w, 1).into_iter().next().unwrap_or_default();
+                let bios_y = files_y + 36
+                    + text.lower_under((Face::Body, 24, "Files"), (Face::Body, 24, "BIOS"), 36)
+                        .max(text.lower_under((Face::Body, 24, &exts), (Face::Body, 24, &first_bios), 36));
+                text.draw(c, Face::Body, 24, x, bios_y, pal().dust, "BIOS");
+                let mut bios_lines = text.wrap_prose_at_most(Face::Body, 24, &line, value_w, room(bios_y, 32).min(3));
                 // 32 apart, more where the lines' letters would meet (`Text::line_step`); the room counted again at that step.
                 let step = text.line_step(Face::Body, 24, &bios_lines, 32);
-                if bios_lines.len() > room(top + 160, step) {
-                    bios_lines = text.wrap_prose_at_most(Face::Body, 24, &line, w - label_w, room(top + 160, step).min(3));
+                if bios_lines.len() > room(bios_y, step) {
+                    bios_lines = text.wrap_prose_at_most(Face::Body, 24, &line, value_w, room(bios_y, step).min(3));
                 }
                 for (i, l) in bios_lines.iter().enumerate() {
-                    text.draw(c, Face::Body, 24, x + label_w, top + 160 + i as i32 * step, color, l);
+                    text.draw(c, Face::Body, 24, x + label_w, bios_y + i as i32 * step, color, l);
                 }
                 // One plain caution where the handheld runs the system but not every game of it smoothly.
                 if let Some(note) = crate::system_notes::note(&sys.id) {
-                    let y = top + 160 + bios_lines.len() as i32 * step + 14;
+                    let y = bios_y + bios_lines.len() as i32 * step + 14;
                     if y < bar {
                         let lines = text.wrap_prose_at_most(Face::Body, 24, note, w, room(y, 32).min(2));
                         let step = text.line_step(Face::Body, 24, &lines, 32);
@@ -1566,11 +1578,14 @@ impl Setup {
             let addr = text.fit(Face::Title, 30, addr, w);
             text.draw(c, Face::Title, 30, x, top + 88 + i as i32 * 36, pal().chalk, &addr);
         }
-        let label_w = text.width(Face::Body, 24, "Password") + 20;
+        let label_w = text.width(Face::Body, 24, "User").max(text.width(Face::Body, 24, "Password")) + 20;
+        let value_w = (w - label_w).max(0);
         text.draw(c, Face::Body, 24, x, top + 168, pal().dust, "User");
-        text.draw(c, Face::Title, 30, x + label_w, top + 168, pal().chalk, wifi::SHARE_LOGIN);
+        let login = text.fit(Face::Title, 30, wifi::SHARE_LOGIN, value_w);
+        text.draw(c, Face::Title, 30, x + label_w, top + 168, pal().chalk, &login);
         text.draw(c, Face::Body, 24, x, top + 204, pal().dust, "Password");
-        text.draw(c, Face::Title, 30, x + label_w, top + 204, pal().chalk, self.share_password.as_deref().unwrap_or("(not set yet)"));
+        let pw = text.fit(Face::Title, 30, self.share_password.as_deref().unwrap_or("(not set yet)"), value_w);
+        text.draw(c, Face::Title, 30, x + label_w, top + 204, pal().chalk, &pw);
         let (note, color) = if self.share_read_only { (SHARE_READ_ONLY, pal().alert) } else { (SHARE_BIOS_NOTE, pal().dust) };
         let note = text.fit(Face::Body, 24, note, w);
         text.draw(c, Face::Body, 24, x, top + 244, color, &note);
@@ -2137,6 +2152,8 @@ impl Setup {
             advance_armed: false,
             advance_pending: None,
             advance_gen: 0,
+            ever_painted: false,
+            advance_timer_started: false,
             sel: 0,
             scanning: false,
             note: None,
@@ -2702,6 +2719,16 @@ impl Setup {
         }
         self.advance_gen += 1;
         self.advance_pending = Some(ssid.to_string());
+        self.advance_timer_started = false;
+        // Headless unit tests never call `paint()`: start the countdown immediately there. Painted UIs start the
+        // countdown on the first frame that actually paints `"Connected to …"` so a loaded frame never skips past it.
+        if !self.ever_painted {
+            self.start_advance_timer();
+        }
+    }
+
+    fn start_advance_timer(&mut self) {
+        self.advance_timer_started = true;
         let (notify, gen) = (self.notify.clone(), self.advance_gen);
         let started = std::thread::Builder::new().name("wifi-advance".into()).spawn(move || {
             std::thread::sleep(ADVANCE_AFTER);
@@ -2709,6 +2736,7 @@ impl Setup {
         });
         if started.is_err() {
             self.advance_pending = None;
+            self.advance_timer_started = false;
         }
     }
 
@@ -2722,6 +2750,7 @@ impl Setup {
         self.connect_hidden = hidden;
         self.advance_armed = self.only.is_none();
         self.advance_pending = None;
+        self.advance_timer_started = false;
         // After everything asked before it and before anything asked after: not at the same time as a switch of the radio.
         self.watch_net();
         self.net.exclusive("connect", move || {
@@ -2737,6 +2766,7 @@ impl Setup {
         let ssid = saved.ssid.clone();
         self.advance_armed = self.only.is_none();
         self.advance_pending = None;
+        self.advance_timer_started = false;
         self.watch_net();
         self.net.exclusive("connect saved", move || {
             let result = wifi::connect_saved(&saved);
@@ -3271,10 +3301,12 @@ impl Setup {
                 let up = !self.portal_shown() && !self.radio.is_off();
                 if self.advance_pending.is_some() && gen == self.advance_gen && matches!(self.step, Step::Wifi) && up {
                     self.advance_pending = None;
+                    self.advance_timer_started = false;
                     self.leave_wifi();
                     self.remember_step(false);
                 } else if gen == self.advance_gen {
                     self.advance_pending = None;
+                    self.advance_timer_started = false;
                 }
             }
             SetupEvent::Connected { ssid, result } => {
@@ -4882,6 +4914,7 @@ impl Setup {
         }
         // A press takes the player's hand back: the step no longer goes on by itself.
         self.advance_pending = None;
+        self.advance_timer_started = false;
         if matches!(b, Button::South | Button::Start) && matches!(self.step, Step::Ports | Step::Extras { .. }) {
             if let Some(cancel) = &self.port_download_cancel { cancel.cancel(); }
         }
@@ -5603,6 +5636,10 @@ impl Setup {
     }
 
     pub fn paint(&mut self, c: &mut Canvas, text: &mut Text) {
+        self.ever_painted = true;
+        if matches!(self.step, Step::Wifi) && self.advance_pending.is_some() && !self.advance_timer_started {
+            self.start_advance_timer();
+        }
         // "How cozy should it be?"'s row preview: painted once, when the page first shows (`paint_cozy_extra`).
         if let (Step::Cozy { .. }, Some(i), None) = (&self.step, self.cozy_extra, &self.cozy_extra_preview) {
             let light = pal().is_light();
@@ -8061,7 +8098,7 @@ fn paint_keyboard_room(c: &mut Canvas, text: &mut Text, kb: &Keyboard, done: &st
 /// Button hints along the bottom edge, as on the shelf.
 /// User and password for a login typed on a computer; file sharing and remote access look the same.
 fn paint_login(c: &mut Canvas, text: &mut Text, y: i32, user: &str, password: Option<&str>) {
-    let label_w = text.width(Face::Body, 28, "Password") + 24;
+    let label_w = text.width(Face::Body, 28, "User").max(text.width(Face::Body, 28, "Password")) + 24;
     text.draw(c, Face::Body, 28, MARGIN, y, pal().dust, "User");
     text.draw(c, Face::Title, 37, MARGIN + label_w, y, pal().chalk, user);
     text.draw(c, Face::Body, 28, MARGIN, y + 50, pal().dust, "Password");
@@ -11069,6 +11106,24 @@ mod tests {
         // A saved network, connected without its password, the same way.
         let (mut s, rx) = connecting_in_first_start("wifi-advance-saved");
         s.on_event(SetupEvent::ConnectedSaved { ssid: "Home".into(), result: Ok(()) });
+        s.on_event(heard_advance(&rx));
+        assert_eq!(s.at(), "zone");
+    }
+
+    #[test]
+    fn painted_first_start_waits_for_connected_frame_before_starting_advance_timer() {
+        let (mut s, rx) = connecting_in_first_start("wifi-advance-painted");
+        let mut buf = vec![0u32; 1280 * 720];
+        let mut text = crate::text::Text::new();
+        // Paint the Connecting screen so the setup knows frames are being rendered on screen.
+        s.paint(&mut crate::gfx::Canvas::new(&mut buf, 1280, 720), &mut text);
+        s.on_event(SetupEvent::Connected { ssid: "Home".into(), result: Ok(()) });
+        assert_eq!(s.at(), "wifi");
+        assert!(!s.advance_timer_started, "timer waits until Connected to Home has painted");
+        assert!(rx.try_recv().is_err(), "no Advance before the Connected frame paints");
+        // Painting the Wi-Fi page shows "Connected to Home" and starts the countdown.
+        s.paint(&mut crate::gfx::Canvas::new(&mut buf, 1280, 720), &mut text);
+        assert!(s.advance_timer_started, "painting the Connected frame starts the countdown");
         s.on_event(heard_advance(&rx));
         assert_eq!(s.at(), "zone");
     }

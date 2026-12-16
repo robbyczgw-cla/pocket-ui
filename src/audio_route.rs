@@ -103,12 +103,36 @@ fn pactl_default_sink(out: &str) -> Option<&str> {
 /// Where the sound goes now: two small helpers (and `bluetoothctl info` for a Bluetooth sink's name), so call it from
 /// a worker, never the UI thread.
 pub fn sound_now() -> Sound {
-    let sink = Real.default_sink().or_else(|| {
+    let query = || -> Option<(String, bool)> {
+        if let Some(s) = Real.default_sink() {
+            return Some((s, false));
+        }
         let out = crate::proc::run_with_timeout(std::process::Command::new("pactl").arg("get-default-sink"), crate::proc::HELPER)
             .ok()
             .filter(|o| o.status.success())?;
-        pactl_default_sink(&String::from_utf8_lossy(&out.stdout)).map(str::to_string)
-    });
+        pactl_default_sink(&String::from_utf8_lossy(&out.stdout)).map(|s| (s.to_string(), true))
+    };
+    #[allow(unused_mut)]
+    let mut found = query();
+    #[cfg(target_os = "linux")]
+    {
+        let note = |from_pactl: bool| {
+            #[cfg(feature = "brick")]
+            if crate::device::brick() || crate::darkos::host() {
+                return;
+            }
+            note_pipewire_healthy_for(if from_pactl { PipeWireHealth::Pulse } else { PipeWireHealth::Graph });
+        };
+        if let Some((_, from_pactl)) = found {
+            note(from_pactl);
+        } else if recover_pipewire_if_dead("audio-route") {
+            found = query();
+            if let Some((_, from_pactl)) = found {
+                note(from_pactl);
+            }
+        }
+    }
+    let sink = found.map(|(s, _)| s);
     match sound_of(sink.as_deref()) {
         Sound::Bluetooth(_) => Sound::Bluetooth(sink.as_deref().and_then(sink_address).and_then(|a| bluetooth_name(&a))),
         other => other,
@@ -471,6 +495,16 @@ impl Keeper {
         let _ = self.tx.send(Cmd::Wake);
     }
 
+    /// Returns a non-blocking wake handle for the audio writer thread so a reopened stream re-syncs
+    /// PipeWire quantum and `small` ring policy after a sound-server restart.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn waker(&self) -> impl Fn() + Send + 'static {
+        let tx = self.tx.clone();
+        move || {
+            let _ = tx.send(Cmd::Wake);
+        }
+    }
+
     /// See [`Router::keep`].
     pub fn keep(&self) {
         let _ = self.tx.send(Cmd::Keep);
@@ -481,6 +515,462 @@ impl Drop for Keeper {
     fn drop(&mut self) {
         let _ = self.tx.send(Cmd::Stop);
         let _ = self.done.recv_timeout(STOP_WAIT);
+    }
+}
+
+// ---- PipeWire service recovery (ROCKNIX Linux) -------------------------------------------------------------
+
+/// System systemd units that carry PipeWire and PulseAudio streams on ROCKNIX, in dependency order.
+#[cfg(target_os = "linux")]
+pub(crate) const PIPEWIRE_UNITS: [&str; 3] = ["pipewire.service", "wireplumber.service", "pipewire-pulse.service"];
+/// Timeout for a single `systemctl show` health probe.
+#[cfg(all(target_os = "linux", not(test)))]
+const PW_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+/// Timeout for a single `systemctl restart` recovery call.
+#[cfg(all(target_os = "linux", not(test)))]
+const PW_RESTART_TIMEOUT: Duration = Duration::from_secs(4);
+/// Minimum interval between consecutive systemd health probes so failing polls never spam `systemctl`.
+#[cfg(target_os = "linux")]
+pub(crate) const PW_CHECK_COOLDOWN: Duration = Duration::from_secs(3);
+/// Minimum interval between consecutive service restarts so a crash-looping daemon never spins.
+#[cfg(target_os = "linux")]
+pub(crate) const PW_RESTART_COOLDOWN: Duration = Duration::from_secs(15);
+/// Maximum consecutive automatic restart attempts during a persistent outage before giving up until
+/// audio open or `pactl` succeeds again.
+#[cfg(target_os = "linux")]
+pub(crate) const PW_MAX_CONSECUTIVE_RESTARTS: u32 = 3;
+/// Total recovery budget for background workers (panel return, volume keeper, route probe).
+pub(crate) const PW_BACKGROUND_RECOVERY_BUDGET: Duration = Duration::from_secs(6);
+
+/// Observed systemd state of a PipeWire unit.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnitState {
+    /// Unit exists and is running or starting.
+    LoadedActive,
+    /// Unit exists (`LoadState=loaded`) and is stopped/failed.
+    LoadedDead,
+    /// Unit is absent, masked, or systemd is unavailable on this host.
+    NotPresent,
+}
+
+/// Parses `systemctl show -p LoadState,ActiveState --value <unit>` output.
+#[cfg(target_os = "linux")]
+pub(crate) fn parse_unit_state(stdout: &str) -> UnitState {
+    let mut lines = stdout.lines().map(str::trim).filter(|l| !l.is_empty());
+    let Some(load) = lines.next() else { return UnitState::NotPresent };
+    let Some(active) = lines.next() else { return UnitState::NotPresent };
+    if load != "loaded" {
+        return UnitState::NotPresent;
+    }
+    match active {
+        "active" | "activating" | "reloading" => UnitState::LoadedActive,
+        "failed" | "inactive" | "deactivating" => UnitState::LoadedDead,
+        _ => UnitState::NotPresent,
+    }
+}
+
+/// Systemd abstraction for PipeWire recovery so unit tests can mock or point at a fake `systemctl`.
+#[cfg(target_os = "linux")]
+pub(crate) trait ServiceControl {
+    fn unit_state(&self, unit: &str, timeout: Duration, stop: Option<&AtomicBool>) -> UnitState;
+    fn restart(&self, unit: &str, timeout: Duration, stop: Option<&AtomicBool>) -> bool;
+}
+
+/// Real `systemctl` client bounded by strict helper timeouts (`crate::proc`) and optional stop flag.
+#[cfg(target_os = "linux")]
+pub(crate) struct SystemdControl {
+    systemctl: std::ffi::OsString,
+    query_timeout: Duration,
+    restart_timeout: Duration,
+}
+
+#[cfg(target_os = "linux")]
+impl SystemdControl {
+    #[cfg(not(test))]
+    fn system() -> Self {
+        Self::with_timeouts("systemctl", PW_QUERY_TIMEOUT, PW_RESTART_TIMEOUT)
+    }
+
+    pub(crate) fn with_timeouts(systemctl: impl Into<std::ffi::OsString>, query_timeout: Duration, restart_timeout: Duration) -> Self {
+        Self { systemctl: systemctl.into(), query_timeout, restart_timeout }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl ServiceControl for SystemdControl {
+    fn unit_state(&self, unit: &str, timeout: Duration, stop: Option<&AtomicBool>) -> UnitState {
+        let cap = self.query_timeout.min(timeout);
+        if cap.is_zero() || stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+            return UnitState::NotPresent;
+        }
+        let mut cmd = std::process::Command::new(&self.systemctl);
+        cmd.args(["show", "-p", "LoadState,ActiveState", "--value", unit]);
+        let res = match stop {
+            Some(flag) => crate::proc::run_until(&mut cmd, cap, flag),
+            None => crate::proc::run_with_timeout(&mut cmd, cap),
+        };
+        let Ok(out) = res else {
+            return UnitState::NotPresent;
+        };
+        if !out.status.success() {
+            return UnitState::NotPresent;
+        }
+        parse_unit_state(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    fn restart(&self, unit: &str, timeout: Duration, stop: Option<&AtomicBool>) -> bool {
+        let cap = self.restart_timeout.min(timeout);
+        if cap.is_zero() || stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+            return false;
+        }
+        let mut cmd = std::process::Command::new(&self.systemctl);
+        cmd.args(["restart", unit]);
+        let res = match stop {
+            Some(flag) => crate::proc::status_until(&mut cmd, cap, flag),
+            None => crate::proc::status_with_timeout(&mut cmd, cap),
+        };
+        res.is_ok_and(|s| s.success())
+    }
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+fn monotonic_ms() -> u64 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: valid pointer to stack-allocated timespec.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } == 0 && ts.tv_sec >= 0 {
+        (ts.tv_sec as u64)
+            .saturating_mul(1000)
+            .saturating_add((ts.tv_nsec.max(0) as u64) / 1_000_000)
+    } else {
+        0
+    }
+}
+
+#[cfg(all(target_os = "linux", not(test)))]
+fn default_recovery_state_path() -> std::path::PathBuf {
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+        let path = std::path::PathBuf::from(dir);
+        if path.is_dir() {
+            return path.join("pocket-ui-pipewire-recovery.state");
+        }
+    }
+    std::env::temp_dir().join("pocket-ui-pipewire-recovery.state")
+}
+
+/// Which layer of the PipeWire stack proved healthy.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PipeWireHealth {
+    /// Native PipeWire graph (`pipewire` ALSA plugin or `pw-metadata`): proves the core graph works,
+    /// not `pipewire-pulse`.
+    Graph,
+    /// PulseAudio compatibility layer (`pactl` or Pulse sink): proves both the graph and `pipewire-pulse`.
+    Pulse,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RecoveryState {
+    last_check_ms: Option<u64>,
+    last_restart_ms: Option<u64>,
+    consecutive_restarts: u32,
+    /// True when the latest restart attempt only targeted `pipewire-pulse.service` while the core
+    /// PipeWire graph stayed active; native graph opens must not clear that outage cap.
+    pulse_only: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl RecoveryState {
+    fn parse(text: &str, now_ms: u64) -> Self {
+        let mut state = Self::default();
+        for line in text.lines() {
+            let Some((k, v)) = line.trim().split_once('=') else { continue };
+            match k.trim() {
+                "last_check_ms" => {
+                    if let Ok(ms) = v.trim().parse::<u64>() {
+                        if ms > now_ms {
+                            // Monotonic clock epoch changed (e.g. reboot): discard stale state.
+                            return Self::default();
+                        }
+                        state.last_check_ms = Some(ms);
+                    }
+                }
+                "last_restart_ms" => {
+                    if let Ok(ms) = v.trim().parse::<u64>() {
+                        if ms > now_ms {
+                            return Self::default();
+                        }
+                        state.last_restart_ms = Some(ms);
+                    }
+                }
+                "consecutive_restarts" => {
+                    if let Ok(n) = v.trim().parse::<u32>() {
+                        state.consecutive_restarts = n;
+                    }
+                }
+                "pulse_only" => {
+                    state.pulse_only = matches!(v.trim(), "1" | "true");
+                }
+                _ => {}
+            }
+        }
+        state
+    }
+
+    fn encode(&self) -> String {
+        let mut out = String::new();
+        if let Some(ms) = self.last_check_ms {
+            out.push_str(&format!("last_check_ms={ms}\n"));
+        }
+        if let Some(ms) = self.last_restart_ms {
+            out.push_str(&format!("last_restart_ms={ms}\n"));
+        }
+        out.push_str(&format!("consecutive_restarts={}\n", self.consecutive_restarts));
+        if self.pulse_only {
+            out.push_str("pulse_only=1\n");
+        }
+        out
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn try_flock_exclusive(file: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::unix::io::AsRawFd;
+    loop {
+        // SAFETY: valid open file descriptor; LOCK_EX | LOCK_NB never blocks.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc == 0 {
+            return Ok(true);
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        if err.kind() == std::io::ErrorKind::WouldBlock {
+            return Ok(false);
+        }
+        return Err(err);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_locked_file(file: &mut std::fs::File) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let _ = file.seek(SeekFrom::Start(0));
+    let mut text = String::new();
+    let _ = file.read_to_string(&mut text);
+    text
+}
+
+#[cfg(target_os = "linux")]
+fn write_locked_file(file: &mut std::fs::File, content: &str) {
+    use std::io::{Seek, SeekFrom, Write};
+    let _ = file.seek(SeekFrom::Start(0));
+    let _ = file.set_len(0);
+    let _ = file.write_all(content.as_bytes());
+    let _ = file.flush();
+}
+
+#[cfg(target_os = "linux")]
+fn reset_consecutive_restarts_at(path: &std::path::Path, scope: PipeWireHealth) {
+    // Fast read-only check so healthy polls do zero locking and zero disk writes.
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let preview = RecoveryState::parse(&text, u64::MAX);
+    if preview.consecutive_restarts == 0 || (preview.pulse_only && scope == PipeWireHealth::Graph) {
+        return;
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new().read(true).write(true).open(path) else {
+        return;
+    };
+    if !try_flock_exclusive(&file).unwrap_or(false) {
+        return;
+    }
+    let mut state = RecoveryState::parse(&read_locked_file(&mut file), u64::MAX);
+    if state.consecutive_restarts > 0 && (!state.pulse_only || scope == PipeWireHealth::Pulse) {
+        state.consecutive_restarts = 0;
+        state.pulse_only = false;
+        write_locked_file(&mut file, &state.encode());
+    }
+}
+
+/// Cross-process lock, cooldown, and consecutive-restart cap for PipeWire service recovery.
+/// Coordinates `pocket-ui` and `pocket-core` via a single `flock`-locked state file so two processes
+/// never restart the same unit concurrently or spin forever on a broken audio service.
+#[cfg(target_os = "linux")]
+pub(crate) struct RecoveryGate {
+    state_path: std::path::PathBuf,
+    check_cooldown: Duration,
+    restart_cooldown: Duration,
+    max_consecutive_restarts: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl RecoveryGate {
+    pub(crate) fn new(
+        state_path: std::path::PathBuf,
+        check_cooldown: Duration,
+        restart_cooldown: Duration,
+        max_consecutive_restarts: u32,
+    ) -> Self {
+        Self { state_path, check_cooldown, restart_cooldown, max_consecutive_restarts }
+    }
+
+    /// Checks `PIPEWIRE_UNITS` under the cross-process lock, cooldown, consecutive-restart cap, total time
+    /// `budget`, and optional `stop` flag. Returns `true` when at least one dead unit was restarted.
+    pub(crate) fn recover_at(
+        &self,
+        ctl: &impl ServiceControl,
+        now_ms: u64,
+        reason: &str,
+        budget: Duration,
+        stop: Option<&AtomicBool>,
+    ) -> bool {
+        if budget.is_zero() || stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+            return false;
+        }
+        let Ok(mut file) = std::fs::OpenOptions::new().read(true).write(true).create(true).open(&self.state_path) else {
+            return false;
+        };
+        if !try_flock_exclusive(&file).unwrap_or(false) {
+            return false;
+        }
+        let mut state = RecoveryState::parse(&read_locked_file(&mut file), now_ms);
+        if state.consecutive_restarts >= self.max_consecutive_restarts {
+            return false;
+        }
+        let restart_cd = self.restart_cooldown.as_millis() as u64;
+        if state.last_restart_ms.is_some_and(|t| now_ms.saturating_sub(t) < restart_cd) {
+            return false;
+        }
+        let check_cd = self.check_cooldown.as_millis() as u64;
+        if state.last_check_ms.is_some_and(|t| now_ms.saturating_sub(t) < check_cd) {
+            return false;
+        }
+        state.last_check_ms = Some(now_ms);
+        write_locked_file(&mut file, &state.encode());
+        let outcome = restart_dead_units(ctl, reason, &crate::proc::Budget::new(budget), stop);
+        if outcome.attempted {
+            state.last_restart_ms = Some(now_ms);
+            state.consecutive_restarts = state.consecutive_restarts.saturating_add(1);
+            state.pulse_only = outcome.pulse_only;
+            write_locked_file(&mut file, &state.encode());
+        }
+        outcome.restarted
+    }
+
+    /// Clears the consecutive-restart cap once `pactl` or a Pulse stream succeeds again.
+    #[cfg(test)]
+    pub(crate) fn note_healthy(&self) {
+        reset_consecutive_restarts_at(&self.state_path, PipeWireHealth::Pulse);
+    }
+
+    /// Clears the consecutive-restart cap for the given PipeWire health scope.
+    #[cfg(test)]
+    pub(crate) fn note_healthy_for(&self, scope: PipeWireHealth) {
+        reset_consecutive_restarts_at(&self.state_path, scope);
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct RestartOutcome {
+    attempted: bool,
+    restarted: bool,
+    pulse_only: bool,
+}
+
+#[cfg(target_os = "linux")]
+fn restart_dead_units(
+    ctl: &impl ServiceControl,
+    reason: &str,
+    budget: &crate::proc::Budget,
+    stop: Option<&AtomicBool>,
+) -> RestartOutcome {
+    let mut attempted = false;
+    let mut saw_non_pulse = false;
+    let mut restarted = Vec::new();
+    for unit in PIPEWIRE_UNITS {
+        if stop.is_some_and(|s| s.load(Ordering::Relaxed)) || budget.left().is_zero() {
+            break;
+        }
+        if ctl.unit_state(unit, budget.left(), stop) == UnitState::LoadedDead {
+            if stop.is_some_and(|s| s.load(Ordering::Relaxed)) || budget.left().is_zero() {
+                break;
+            }
+            attempted = true;
+            if unit != "pipewire-pulse.service" {
+                saw_non_pulse = true;
+            }
+            println!("audio recovery: {unit} is down ({reason}); restarting");
+            if ctl.restart(unit, budget.left(), stop) {
+                restarted.push(unit);
+            } else {
+                eprintln!("audio recovery: failed to restart {unit}");
+            }
+        }
+    }
+    let pulse_only = attempted && !saw_non_pulse;
+    if !restarted.is_empty() {
+        println!("audio recovery: restarted {}", restarted.join(", "));
+        RestartOutcome { attempted, restarted: true, pulse_only }
+    } else {
+        RestartOutcome { attempted, restarted: false, pulse_only }
+    }
+}
+
+/// Checks whether ROCKNIX's PipeWire / `pipewire-pulse` system services died (for example after an HDMI
+/// disconnect OOM crash) and restarts any dead unit under cross-process lock, cooldown, consecutive-restart
+/// cap, and strict total budget. Never call on the UI thread.
+pub fn recover_pipewire_if_dead(reason: &str) -> bool {
+    recover_pipewire_if_dead_within(reason, PW_BACKGROUND_RECOVERY_BUDGET, None)
+}
+
+/// Like [`recover_pipewire_if_dead`], bounded by an explicit total `budget` and interruptible via `stop`.
+pub fn recover_pipewire_if_dead_within(reason: &str, budget: Duration, stop: Option<&AtomicBool>) -> bool {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (reason, budget, stop);
+        false
+    }
+    #[cfg(all(target_os = "linux", test))]
+    {
+        let _ = (reason, budget, stop);
+        false
+    }
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        #[cfg(feature = "brick")]
+        if crate::device::brick() || crate::darkos::host() {
+            return false;
+        }
+        let gate = RecoveryGate::new(
+            default_recovery_state_path(),
+            PW_CHECK_COOLDOWN,
+            PW_RESTART_COOLDOWN,
+            PW_MAX_CONSECUTIVE_RESTARTS,
+        );
+        gate.recover_at(&SystemdControl::system(), monotonic_ms(), reason, budget, stop)
+    }
+}
+
+/// Resets the cross-process consecutive-restart counter once `pactl` or a Pulse stream succeeds again.
+pub fn note_pipewire_healthy() {
+    #[cfg(target_os = "linux")]
+    note_pipewire_healthy_for(PipeWireHealth::Pulse);
+}
+
+/// Resets the cross-process consecutive-restart counter for a verified PipeWire layer.
+#[cfg(target_os = "linux")]
+pub(crate) fn note_pipewire_healthy_for(scope: PipeWireHealth) {
+    #[cfg(not(test))]
+    {
+        reset_consecutive_restarts_at(&default_recovery_state_path(), scope);
+    }
+    #[cfg(test)]
+    {
+        let _ = scope;
     }
 }
 
@@ -832,5 +1322,280 @@ mod tests {
         assert_eq!(r.output(), Output::Speaker, "an empty file is no headset");
         assert!(!flag.load(Ordering::Relaxed));
         assert_eq!(output_of(Some(&brick_sink("AA:BB:CC:DD:EE:FF"))), Output::Bluetooth);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pipewire_recovery_restarts_dead_unit_respects_cooldown_and_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // 1. Unit-state parser distinguishes loaded/dead from active and absent units.
+        assert_eq!(parse_unit_state("loaded\nactive\n"), UnitState::LoadedActive);
+        assert_eq!(parse_unit_state("loaded\nactivating\n"), UnitState::LoadedActive);
+        assert_eq!(parse_unit_state("loaded\nfailed\n"), UnitState::LoadedDead);
+        assert_eq!(parse_unit_state("loaded\ninactive\n"), UnitState::LoadedDead);
+        assert_eq!(parse_unit_state("not-found\ninactive\n"), UnitState::NotPresent);
+        assert_eq!(parse_unit_state("masked\ninactive\n"), UnitState::NotPresent);
+        assert_eq!(parse_unit_state(""), UnitState::NotPresent);
+
+        // 2. Real SystemdControl against a fake systemctl script:
+        //    - pipewire.service is loaded+active (untouched)
+        //    - wireplumber.service is not-found (untouched)
+        //    - pipewire-pulse.service starts loaded+failed, becomes active after restart.
+        let dir = crate::testutil::TestDir::new("pw-recover");
+        let calls_file = dir.join("calls.log");
+        let pulse_dead = dir.join("pulse.dead");
+        std::fs::write(&pulse_dead, "1").unwrap();
+        let fake_systemctl = dir.join("systemctl");
+        let script = format!(
+            "#!/bin/sh\necho \"$*\" >> \"{}\"\n\
+            case \"$1\" in\n\
+              show)\n\
+                unit=\"$5\"\n\
+                case \"$unit\" in\n\
+                  pipewire.service) printf 'loaded\\nactive\\n'; exit 0 ;;\n\
+                  wireplumber.service) printf 'not-found\\ninactive\\n'; exit 0 ;;\n\
+                  pipewire-pulse.service)\n\
+                    if [ -f \"{}\" ]; then printf 'loaded\\nfailed\\n'; else printf 'loaded\\nactive\\n'; fi\n\
+                    exit 0 ;;\n\
+                esac ;;\n\
+              restart)\n\
+                if [ \"$2\" = \"pipewire-pulse.service\" ]; then rm -f \"{}\"; exit 0; fi\n\
+                exit 1 ;;\n\
+            esac\n\
+            exit 1\n",
+            calls_file.display(),
+            pulse_dead.display(),
+            pulse_dead.display(),
+        );
+        std::fs::write(&fake_systemctl, script).unwrap();
+        std::fs::set_permissions(&fake_systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let ctl = SystemdControl::with_timeouts(&fake_systemctl, Duration::from_secs(2), Duration::from_secs(2));
+        let state_file = dir.join("pw-recovery.state");
+        let gate = RecoveryGate::new(state_file.clone(), PW_CHECK_COOLDOWN, PW_RESTART_COOLDOWN, PW_MAX_CONSECUTIVE_RESTARTS);
+        let t0_ms = 100_000u64;
+        assert!(gate.recover_at(&ctl, t0_ms, "hdmi unplug", Duration::from_secs(4), None), "dead pipewire-pulse must be restarted");
+        let calls = std::fs::read_to_string(&calls_file).unwrap();
+        assert!(calls.contains("restart pipewire-pulse.service"), "expected pulse restart: {calls}");
+        assert!(!calls.contains("restart pipewire.service"), "active pipewire must not be restarted: {calls}");
+        assert!(!calls.contains("restart wireplumber.service"), "not-found unit must not be restarted: {calls}");
+
+        // 3. Cooldown persists across independent gate instances (simulating pocket-ui and pocket-core).
+        std::fs::write(&pulse_dead, "1").unwrap();
+        let before_count = calls.lines().count();
+        let second_process_gate = RecoveryGate::new(state_file.clone(), PW_CHECK_COOLDOWN, PW_RESTART_COOLDOWN, PW_MAX_CONSECUTIVE_RESTARTS);
+        assert!(!second_process_gate.recover_at(&ctl, t0_ms + 5_000, "spam", Duration::from_secs(4), None), "cross-process restart cooldown must throttle");
+        assert_eq!(std::fs::read_to_string(&calls_file).unwrap().lines().count(), before_count, "no systemctl calls during cooldown");
+
+        // 4. After restart cooldown passes, a fresh failure recovers again.
+        let cd_ms = PW_RESTART_COOLDOWN.as_millis() as u64;
+        assert!(second_process_gate.recover_at(&ctl, t0_ms + cd_ms, "later crash", Duration::from_secs(4), None), "recovery allowed after cooldown");
+        assert!(!pulse_dead.exists(), "pipewire-pulse restarted after cooldown");
+
+        // 5. A hanging systemctl is cut off cleanly by the strict timeout and total budget.
+        let hang_systemctl = dir.join("hang-systemctl");
+        std::fs::write(&hang_systemctl, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&hang_systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hang_ctl = SystemdControl::with_timeouts(&hang_systemctl, Duration::from_secs(4), Duration::from_secs(4));
+        let started = Instant::now();
+        assert_eq!(hang_ctl.unit_state("pipewire-pulse.service", Duration::from_millis(120), None), UnitState::NotPresent);
+        assert!(!hang_ctl.restart("pipewire-pulse.service", Duration::from_millis(120), None));
+        assert!(started.elapsed() < Duration::from_secs(2), "hanging systemctl exceeded strict timeout: {:?}", started.elapsed());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pipewire_recovery_cross_process_lock_prevents_concurrent_restart_and_caps_outage_until_healthy() {
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = crate::testutil::TestDir::new("pw-recover-xproc");
+        let state_file = dir.join("pw-recovery.state");
+
+        // 1. Concurrent lock: two independent RecoveryGate instances sharing the state file never run
+        //    overlapping restarts (second caller backs off immediately while the first holds flock).
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let restarts = Arc::new(AtomicUsize::new(0));
+
+        struct BlockingCtl {
+            restarts: Arc<AtomicUsize>,
+            entered: Option<mpsc::Sender<()>>,
+            release: Option<Mutex<mpsc::Receiver<()>>>,
+        }
+        impl ServiceControl for BlockingCtl {
+            fn unit_state(&self, unit: &str, _: Duration, _: Option<&AtomicBool>) -> UnitState {
+                if unit == "pipewire-pulse.service" { UnitState::LoadedDead } else { UnitState::LoadedActive }
+            }
+            fn restart(&self, unit: &str, _: Duration, _: Option<&AtomicBool>) -> bool {
+                if unit != "pipewire-pulse.service" {
+                    return false;
+                }
+                self.restarts.fetch_add(1, Ordering::SeqCst);
+                if let Some(tx) = &self.entered {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = &self.release {
+                    let _ = rx.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                }
+                true
+            }
+        }
+
+        let path_a = state_file.clone();
+        let restarts_a = restarts.clone();
+        let t1 = std::thread::spawn(move || {
+            let gate_a = RecoveryGate::new(path_a, PW_CHECK_COOLDOWN, PW_RESTART_COOLDOWN, PW_MAX_CONSECUTIVE_RESTARTS);
+            let ctl_a = BlockingCtl { restarts: restarts_a, entered: Some(entered_tx), release: Some(Mutex::new(release_rx)) };
+            gate_a.recover_at(&ctl_a, 10_000, "process-a", Duration::from_secs(5), None)
+        });
+        entered_rx.recv_timeout(Duration::from_secs(3)).expect("first caller must enter restart");
+
+        // Second independent gate (second process) tries while first holds the flock, using a timestamp
+        // well outside both check and restart cooldowns so ONLY the cross-process lock can block it.
+        let gate_b = RecoveryGate::new(state_file.clone(), PW_CHECK_COOLDOWN, PW_RESTART_COOLDOWN, PW_MAX_CONSECUTIVE_RESTARTS);
+        let ctl_b = BlockingCtl { restarts: restarts.clone(), entered: None, release: None };
+        let t_concurrent = Instant::now();
+        assert!(!gate_b.recover_at(&ctl_b, 30_000, "process-b", Duration::from_secs(5), None),
+            "concurrent second process must not restart while first holds lock");
+        assert!(t_concurrent.elapsed() < Duration::from_millis(500), "lock contention must return immediately");
+        assert_eq!(restarts.load(Ordering::SeqCst), 1, "unit must be restarted only once");
+
+        let _ = release_tx.send(());
+        assert!(t1.join().unwrap(), "first caller must finish its restart");
+
+        // After first caller releases the lock, cross-process restart cooldown blocks immediate retry.
+        assert!(!gate_b.recover_at(&ctl_b, 15_000, "inside-cooldown", Duration::from_secs(5), None),
+            "cross-process restart cooldown must block second process after first completes");
+        assert_eq!(restarts.load(Ordering::SeqCst), 1);
+
+        // 2. Permanent outage cap: allow at most PW_MAX_CONSECUTIVE_RESTARTS (3) consecutive attempts,
+        //    then stop restarting until audio/pactl reports healthy again.
+        let cd_ms = PW_RESTART_COOLDOWN.as_millis() as u64;
+        assert!(gate_b.recover_at(&ctl_b, 10_000 + cd_ms, "attempt-2", Duration::from_secs(5), None));
+        assert!(gate_b.recover_at(&ctl_b, 10_000 + 2 * cd_ms, "attempt-3", Duration::from_secs(5), None));
+        assert_eq!(restarts.load(Ordering::SeqCst), 3);
+
+        // 4th and 5th attempts after cooldown must be suppressed by the outage cap.
+        assert!(!gate_b.recover_at(&ctl_b, 10_000 + 3 * cd_ms, "capped-4", Duration::from_secs(5), None),
+            "outage cap must stop automatic restarts after 3 consecutive failures");
+        assert!(!gate_b.recover_at(&ctl_b, 10_000 + 10 * cd_ms, "capped-5", Duration::from_secs(5), None));
+        assert_eq!(restarts.load(Ordering::SeqCst), 3);
+
+        // 3. Once audio or pactl succeeds, note_healthy resets the counter so a later crash recovers again.
+        gate_b.note_healthy();
+        assert!(gate_b.recover_at(&ctl_b, 10_000 + 11 * cd_ms, "after-healthy", Duration::from_secs(5), None),
+            "healthy reset must re-enable automatic recovery for a later crash");
+        assert_eq!(restarts.load(Ordering::SeqCst), 4);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pipewire_recovery_honors_total_budget_and_stop_flag_on_hanging_systemctl() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::testutil::TestDir::new("pw-recover-budget");
+        let hang_systemctl = dir.join("systemctl");
+        std::fs::write(&hang_systemctl, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&hang_systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // 1. Total budget hard-caps all 3 units combined (even when per-call timeouts are 4 s each).
+        let ctl = SystemdControl::with_timeouts(&hang_systemctl, Duration::from_secs(4), Duration::from_secs(4));
+        let gate = RecoveryGate::new(dir.join("budget.state"), PW_CHECK_COOLDOWN, PW_RESTART_COOLDOWN, PW_MAX_CONSECUTIVE_RESTARTS);
+        let started = Instant::now();
+        assert!(!gate.recover_at(&ctl, 10_000, "startup", Duration::from_millis(250), None));
+        assert!(started.elapsed() < Duration::from_secs(1),
+            "total recovery budget must cap hanging systemctl across all units: {:?}", started.elapsed());
+
+        // 2. Stop flag aborts an in-flight hanging systemctl promptly on shutdown.
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let state_path = dir.join("stop.state");
+        let ctl_bg = SystemdControl::with_timeouts(&hang_systemctl, Duration::from_secs(10), Duration::from_secs(10));
+        let handle = std::thread::spawn(move || {
+            let g = RecoveryGate::new(state_path, PW_CHECK_COOLDOWN, PW_RESTART_COOLDOWN, PW_MAX_CONSECUTIVE_RESTARTS);
+            g.recover_at(&ctl_bg, 20_000, "exit-stop", Duration::from_secs(10), Some(&stop_bg))
+        });
+        std::thread::sleep(Duration::from_millis(80));
+        let stop_t0 = Instant::now();
+        stop.store(true, Ordering::Release);
+        assert!(!handle.join().unwrap());
+        assert!(stop_t0.elapsed() < Duration::from_secs(1),
+            "stop flag must abort hanging systemctl immediately: {:?}", stop_t0.elapsed());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pulse_only_outage_cap_is_not_cleared_by_graph_health_but_clears_on_pulse_or_graph_outage() {
+        use std::cell::Cell;
+
+        struct ScopedCtl {
+            graph_dead: Cell<bool>,
+            pulse_dead: Cell<bool>,
+            restarts: Cell<u32>,
+        }
+        impl ServiceControl for ScopedCtl {
+            fn unit_state(&self, unit: &str, _: Duration, _: Option<&AtomicBool>) -> UnitState {
+                match unit {
+                    "pipewire.service" => {
+                        if self.graph_dead.get() { UnitState::LoadedDead } else { UnitState::LoadedActive }
+                    }
+                    "pipewire-pulse.service" => {
+                        if self.pulse_dead.get() { UnitState::LoadedDead } else { UnitState::LoadedActive }
+                    }
+                    _ => UnitState::LoadedActive,
+                }
+            }
+            fn restart(&self, _: &str, _: Duration, _: Option<&AtomicBool>) -> bool {
+                self.restarts.set(self.restarts.get() + 1);
+                true
+            }
+        }
+
+        let dir = crate::testutil::TestDir::new("pw-recover-scope");
+        let gate = RecoveryGate::new(
+            dir.join("scope.state"),
+            PW_CHECK_COOLDOWN,
+            PW_RESTART_COOLDOWN,
+            PW_MAX_CONSECUTIVE_RESTARTS,
+        );
+        let cd_ms = PW_RESTART_COOLDOWN.as_millis() as u64;
+
+        // 1. Partial outage: only pipewire-pulse.service is dead while pipewire.service stays alive.
+        //    Native graph opens between retries must NOT reset the consecutive-restart cap.
+        let ctl = ScopedCtl { graph_dead: Cell::new(false), pulse_dead: Cell::new(true), restarts: Cell::new(0) };
+        for i in 0..PW_MAX_CONSECUTIVE_RESTARTS as u64 {
+            assert!(gate.recover_at(&ctl, 10_000 + i * cd_ms, "pulse-only", Duration::from_secs(5), None));
+            gate.note_healthy_for(PipeWireHealth::Graph);
+        }
+        assert_eq!(ctl.restarts.get(), PW_MAX_CONSECUTIVE_RESTARTS);
+        assert!(
+            !gate.recover_at(&ctl, 10_000 + 4 * cd_ms, "pulse-only-capped", Duration::from_secs(5), None),
+            "graph-only health must not defeat the cap for a pipewire-pulse-only outage"
+        );
+        assert_eq!(ctl.restarts.get(), PW_MAX_CONSECUTIVE_RESTARTS);
+
+        // Once pactl / Pulse succeeds, the cap resets cleanly.
+        gate.note_healthy_for(PipeWireHealth::Pulse);
+        assert!(gate.recover_at(&ctl, 10_000 + 5 * cd_ms, "after-pactl-ok", Duration::from_secs(5), None));
+        assert_eq!(ctl.restarts.get(), PW_MAX_CONSECUTIVE_RESTARTS + 1);
+
+        // 2. Full graph outage: pipewire.service itself died. Graph health DOES clear the counter.
+        let gate2 = RecoveryGate::new(
+            dir.join("graph.state"),
+            PW_CHECK_COOLDOWN,
+            PW_RESTART_COOLDOWN,
+            PW_MAX_CONSECUTIVE_RESTARTS,
+        );
+        let graph_ctl = ScopedCtl { graph_dead: Cell::new(true), pulse_dead: Cell::new(false), restarts: Cell::new(0) };
+        for i in 0..PW_MAX_CONSECUTIVE_RESTARTS as u64 {
+            assert!(gate2.recover_at(&graph_ctl, 10_000 + i * cd_ms, "graph-down", Duration::from_secs(5), None));
+        }
+        assert!(!gate2.recover_at(&graph_ctl, 10_000 + 4 * cd_ms, "graph-capped", Duration::from_secs(5), None));
+        gate2.note_healthy_for(PipeWireHealth::Graph);
+        assert!(
+            gate2.recover_at(&graph_ctl, 10_000 + 5 * cd_ms, "graph-recovered", Duration::from_secs(5), None),
+            "graph health must reset the counter after a core pipewire.service outage"
+        );
     }
 }

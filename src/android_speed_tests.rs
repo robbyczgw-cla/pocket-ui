@@ -4,10 +4,12 @@ mod player_speed;
 
 use player_speed::{Outcome, Speed, BACK_DEDUPE_WINDOW_MS, BACK_KEY, HOME_KEY};
 
-/// Faithful GL-thread simulation of `PlayerActivity` + `Player` pause/back/chord routing.
+/// Faithful GL-thread simulation of `PlayerActivity` + `Player` pause/back/chord/analog trigger routing.
 #[derive(Default)]
 struct SimPlayer {
     speed: Speed,
+    triggers: [crate::pad::android::Trigger; 2],
+    stick_buttons: u16,
     paused: bool,
     in_submenu: bool,
     pause_opens: usize,
@@ -19,6 +21,7 @@ impl SimPlayer {
     fn pause(&mut self, on: bool) {
         self.paused = on;
         self.in_submenu = false;
+        self.stick_buttons = 0;
         self.speed.release_all();
         if on {
             self.pause_opens += 1;
@@ -57,7 +60,36 @@ impl SimPlayer {
     fn trigger(&mut self, right: bool, down: bool) {
         if !self.paused {
             self.speed.trigger(right, down);
+        } else {
+            self.speed.paused_trigger(right, down);
         }
+    }
+
+    /// Mirrors `Player::analog` trigger latching and `Player::frame` trigger suppression masking.
+    fn analog_triggers(&mut self, values: [f32; 2]) -> u16 {
+        for (i, (latch, value)) in self.triggers.iter_mut().zip(values).enumerate() {
+            if let Some(down) = latch.update(value) {
+                if !self.paused {
+                    self.speed.trigger(i == 1, down);
+                } else {
+                    self.speed.paused_trigger(i == 1, down);
+                }
+            }
+        }
+        self.stick_buttons = (if self.triggers[0].down() && !self.speed.trigger_consumed(false) { 1 << 12 } else { 0 })
+            | (if self.triggers[1].down() && !self.speed.trigger_consumed(true) { 1 << 13 } else { 0 });
+        if self.paused || self.speed.home_held() {
+            0
+        } else {
+            self.stick_buttons & !self.speed.suppressed_trigger_bits()
+        }
+    }
+
+    fn controller_disconnect(&mut self) {
+        self.stick_buttons = 0;
+        self.triggers = Default::default();
+        self.speed.release_all();
+        self.speed.reset_trigger_suppression();
     }
 
     fn back_canceled(&mut self, now_ms: u64) {
@@ -76,6 +108,7 @@ impl SimPlayer {
 
     fn focus_lost(&mut self) {
         self.speed.release_all();
+        self.stick_buttons &= !self.speed.suppressed_trigger_bits();
     }
 }
 
@@ -425,4 +458,335 @@ fn case9_android16_virtual_back_dedupes_trailing_system_back_in_game_and_in_paus
     p.key(-1, BACK_KEY, false, 4151);
     p.system_back(4152);
     assert!(p.paused, "rapid virtual double-tap must still suppress its own trailing callback");
+}
+
+#[test]
+fn configurable_ff_single_buttons_toggle_and_hold_consume_only_bound_key() {
+    use crate::android_hotkeys::{FfMode, FfTrigger, HotkeyConfig, RwTrigger};
+    use crate::play_speed::FastForward;
+
+    let cases = [
+        (FfTrigger::R2, 105),
+        (FfTrigger::L2, 104),
+        (FfTrigger::L3, 106),
+        (FfTrigger::R3, 107),
+    ];
+    for (trigger, key) in cases {
+        // Toggle mode: single press toggles on/off and consumes only the bound key.
+        let mut s = Speed::default();
+        s.set_config(HotkeyConfig { ff_trigger: trigger, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::Off });
+        assert_eq!(s.in_game_key(5, key, true, 100), Outcome::Consumed, "{trigger:?} down consumed");
+        assert!(s.ff_on && s.fast_forward(FastForward::Times(4)) == Some(FastForward::Times(4)));
+        assert_eq!(s.in_game_key(5, key, false, 120), Outcome::Consumed, "{trigger:?} up consumed");
+        assert!(s.ff_on, "{trigger:?} Toggle stays active after release");
+        // Other buttons still pass to the game untouched.
+        for &(other_trigger, other_key) in &cases {
+            if other_key != key {
+                assert_eq!(s.in_game_key(5, other_key, true, 140), Outcome::Pass, "{other_trigger:?} passes when {trigger:?} bound");
+                assert_eq!(s.in_game_key(5, other_key, false, 150), Outcome::Pass);
+            }
+        }
+        assert_eq!(s.in_game_key(5, 96, true, 160), Outcome::Pass, "face button A passes");
+        assert_eq!(s.in_game_key(5, 96, false, 170), Outcome::Pass);
+        // Second press toggles off.
+        assert_eq!(s.in_game_key(5, key, true, 200), Outcome::Consumed);
+        assert!(!s.ff_on && s.fast_forward(FastForward::Times(4)).is_none());
+        assert_eq!(s.in_game_key(5, key, false, 220), Outcome::Consumed);
+
+        // Hold mode: active while held, off immediately on release.
+        s.set_config(HotkeyConfig { ff_trigger: trigger, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::Off });
+        assert_eq!(s.in_game_key(5, key, true, 300), Outcome::Consumed);
+        assert!(s.ff_on, "{trigger:?} Hold active while pressed");
+        // Repeated key-down reports do not flicker Hold mode off.
+        assert_eq!(s.in_game_key(5, key, true, 310), Outcome::Consumed);
+        assert!(s.ff_on);
+        assert_eq!(s.in_game_key(5, key, false, 350), Outcome::Consumed);
+        assert!(!s.ff_on, "{trigger:?} Hold turns off immediately on release");
+    }
+}
+
+#[test]
+fn configurable_ff_menu_hold_select_chord_and_off() {
+    use crate::android_hotkeys::{FfMode, FfTrigger, HotkeyConfig, RwTrigger};
+
+    // 1. Menu + R2 in Hold mode: active while held, releasing either R2 or Menu ends FF without opening pause.
+    let mut s = Speed::default();
+    s.set_config(HotkeyConfig { ff_trigger: FfTrigger::MenuR2, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::MenuL2 });
+    assert_eq!(s.in_game_key(5, BACK_KEY, true, 100), Outcome::Consumed);
+    assert_eq!(s.in_game_key(5, 105, true, 110), Outcome::Pass);
+    assert!(s.ff_on, "BACK + R2 Hold turns FF on");
+    assert_eq!(s.in_game_key(5, 105, false, 150), Outcome::Pass);
+    assert!(!s.ff_on, "releasing R2 ends BACK + R2 Hold");
+    assert_eq!(s.in_game_key(5, BACK_KEY, false, 180), Outcome::Consumed, "no pause after BACK + R2 Hold");
+    // Releasing Menu first also ends Hold FF cleanly.
+    assert_eq!(s.in_game_key(5, HOME_KEY, true, 200), Outcome::Consumed);
+    assert_eq!(s.in_game_key(5, 105, true, 210), Outcome::Pass);
+    assert!(s.ff_on);
+    assert_eq!(s.in_game_key(5, HOME_KEY, false, 240), Outcome::Consumed);
+    assert!(!s.ff_on, "releasing HOME ends Menu + R2 Hold");
+    assert_eq!(s.in_game_key(5, 105, false, 250), Outcome::Pass);
+
+    // 2. Select + R2 Toggle & Hold: R2 alone passes; Select + R2 consumes R2 even if Select lifts first.
+    s.set_config(HotkeyConfig { ff_trigger: FfTrigger::SelectR2, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::Off });
+    assert_eq!(s.in_game_key(5, 105, true, 300), Outcome::Pass, "R2 alone goes to game");
+    assert!(!s.ff_on && !s.trigger_consumed(true));
+    assert_eq!(s.in_game_key(5, 109, true, 310), Outcome::Pass, "Select pressed while R2 already down does not fire");
+    assert!(!s.ff_on);
+    assert_eq!(s.in_game_key(5, 105, false, 320), Outcome::Pass);
+    assert_eq!(s.in_game_key(5, 109, false, 330), Outcome::Pass);
+    // Select first, then R2: toggles FF on and consumes R2.
+    assert_eq!(s.in_game_key(5, 109, true, 400), Outcome::Pass);
+    assert_eq!(s.in_game_key(5, 105, true, 410), Outcome::Consumed);
+    assert!(s.ff_on && s.trigger_consumed(true));
+    assert_eq!(s.in_game_key(5, 109, false, 420), Outcome::Pass, "Select lifts before R2");
+    assert_eq!(s.in_game_key(5, 105, false, 430), Outcome::Consumed, "R2 release stays consumed so it never leaks");
+    assert!(!s.trigger_consumed(true));
+
+    // Switching from latched Toggle FF to Hold or Off immediately clears ff_on (never trapped on).
+    s.set_config(HotkeyConfig { ff_trigger: FfTrigger::SelectR2, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::Off });
+    assert!(!s.ff_on, "switching Toggle -> Hold clears latched FF");
+    assert_eq!(s.in_game_key(5, 109, true, 500), Outcome::Pass);
+    assert_eq!(s.in_game_key(5, 105, true, 510), Outcome::Consumed);
+    assert!(s.ff_on, "Select + R2 Hold active");
+    assert_eq!(s.in_game_key(5, 109, false, 520), Outcome::Pass);
+    assert!(!s.ff_on, "releasing Select ends Select + R2 Hold");
+    assert_eq!(s.in_game_key(5, 105, false, 530), Outcome::Consumed, "R2 release still consumed");
+
+    // 3. FfTrigger::Off disables fast-forward completely and passes all buttons to the game.
+    s.set_config(HotkeyConfig { ff_trigger: FfTrigger::R2, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::Off });
+    assert_eq!(s.in_game_key(5, 105, true, 600), Outcome::Consumed);
+    assert_eq!(s.in_game_key(5, 105, false, 610), Outcome::Consumed);
+    assert!(s.ff_on);
+    s.set_config(HotkeyConfig { ff_trigger: FfTrigger::Off, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::Off });
+    assert!(!s.ff_on, "switching FF trigger to Off clears latched FF");
+    assert_eq!(s.in_game_key(5, BACK_KEY, true, 620), Outcome::Consumed);
+    assert_eq!(s.in_game_key(5, 105, true, 630), Outcome::Pass);
+    assert!(!s.ff_on);
+    assert_eq!(s.in_game_key(5, 105, false, 640), Outcome::Pass);
+    assert_eq!(s.in_game_key(5, BACK_KEY, false, 650), Outcome::Consumed);
+    assert_eq!(s.in_game_key(5, 105, true, 660), Outcome::Pass);
+    assert!(!s.ff_on && !s.trigger_consumed(true));
+}
+
+#[test]
+fn configurable_analog_triggers_and_dual_digital_analog_dedupe() {
+    use crate::android_hotkeys::{FfMode, FfTrigger, HotkeyConfig, RwTrigger};
+
+    // Single R2 Toggle with analog trigger: suppresses R2 bit only, leaves L2 bit free for the game.
+    let mut s = Speed::default();
+    s.set_config(HotkeyConfig { ff_trigger: FfTrigger::R2, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::MenuL2 });
+    assert!(s.trigger_consumed(true) && !s.trigger_consumed(false));
+    assert_eq!(s.suppressed_trigger_bits(), 1 << 13);
+    s.trigger(true, true);
+    assert!(s.ff_on, "analog R2 toggles FF on");
+    s.trigger(true, false);
+    assert!(s.ff_on, "Toggle stays on after analog release");
+    // Analog L2 alone is not consumed and does not rewind when rw_trigger is MenuL2.
+    s.trigger(false, true);
+    assert!(!s.rewind_held() && !s.trigger_consumed(false));
+    s.trigger(false, false);
+
+    // Dual-reporting controller (both digital 105 and analog R2 for one physical pull) toggles ONCE, never twice.
+    assert_eq!(s.in_game_key(5, 105, true, 100), Outcome::Consumed);
+    assert!(!s.ff_on, "digital 105 toggles FF off");
+    s.trigger(true, true);
+    assert!(!s.ff_on, "overlapping analog R2 must not double-toggle FF back on");
+    assert_eq!(s.in_game_key(5, 105, false, 120), Outcome::Consumed);
+    s.trigger(true, false);
+    assert!(!s.ff_on);
+
+    // Dual-reporting controller in Hold mode stays on until BOTH digital and analog release.
+    s.set_config(HotkeyConfig { ff_trigger: FfTrigger::R2, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::L2 });
+    assert_eq!(s.suppressed_trigger_bits(), (1 << 12) | (1 << 13));
+    assert_eq!(s.in_game_key(5, 105, true, 200), Outcome::Consumed);
+    s.trigger(true, true);
+    assert!(s.ff_on);
+    assert_eq!(s.in_game_key(5, 105, false, 220), Outcome::Consumed);
+    assert!(s.ff_on, "still held while analog axis is down");
+    s.trigger(true, false);
+    assert!(!s.ff_on, "turns off once both sources release");
+
+    // Analog L2 single-button rewind.
+    s.trigger(false, true);
+    assert!(s.rewind_held() && s.trigger_consumed(false));
+    s.trigger(false, false);
+    assert!(!s.rewind_held());
+
+    // Select + analog R2 Hold: consumed only while chord is active, never leaks when Select releases first.
+    s.set_config(HotkeyConfig { ff_trigger: FfTrigger::SelectR2, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::SelectL2 });
+    assert_eq!(s.suppressed_trigger_bits(), 0);
+    s.trigger(true, true);
+    assert!(!s.ff_on && !s.trigger_consumed(true), "analog R2 alone passes to game");
+    s.trigger(true, false);
+    assert_eq!(s.in_game_key(5, 109, true, 300), Outcome::Pass);
+    s.trigger(true, true);
+    assert!(s.ff_on && s.trigger_consumed(true) && s.suppressed_trigger_bits() == (1 << 13));
+    assert_eq!(s.in_game_key(5, 109, false, 320), Outcome::Pass);
+    assert!(!s.ff_on && s.trigger_consumed(true), "Select release stops Hold FF while keeping R2 suppressed until release");
+    s.trigger(true, false);
+    assert!(!s.trigger_consumed(true) && s.suppressed_trigger_bits() == 0);
+}
+
+#[test]
+fn configurable_rewind_triggers_and_conflict_resolution() {
+    use crate::android_hotkeys::{FfMode, FfTrigger, HotkeyConfig, RwTrigger};
+
+    // Single-button rewind triggers: L2, L3, R3.
+    for (rw, key) in [(RwTrigger::L2, 104), (RwTrigger::L3, 106), (RwTrigger::R3, 107)] {
+        let mut s = Speed::default();
+        s.set_config(HotkeyConfig { ff_trigger: FfTrigger::Off, ff_mode: FfMode::Toggle, rw_trigger: rw });
+        assert_eq!(s.in_game_key(5, key, true, 100), Outcome::Consumed);
+        assert!(s.rewind_held(), "{rw:?} activates rewind");
+        assert_eq!(s.in_game_key(5, key, false, 150), Outcome::Consumed);
+        assert!(!s.rewind_held(), "{rw:?} stops rewind on release");
+    }
+
+    // Select + L2 rewind chord.
+    let mut s = Speed::default();
+    s.set_config(HotkeyConfig { ff_trigger: FfTrigger::Off, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::SelectL2 });
+    assert_eq!(s.in_game_key(5, 104, true, 100), Outcome::Pass);
+    assert!(!s.rewind_held());
+    assert_eq!(s.in_game_key(5, 104, false, 110), Outcome::Pass);
+    assert_eq!(s.in_game_key(5, 109, true, 200), Outcome::Pass);
+    assert_eq!(s.in_game_key(5, 104, true, 210), Outcome::Consumed);
+    assert!(s.rewind_held() && s.trigger_consumed(false));
+    assert_eq!(s.in_game_key(5, 109, false, 220), Outcome::Pass);
+    assert!(!s.rewind_held() && s.trigger_consumed(false));
+    assert_eq!(s.in_game_key(5, 104, false, 230), Outcome::Consumed);
+    assert!(!s.trigger_consumed(false));
+
+    // Rewind Off disables Menu + L2 as well.
+    s.set_config(HotkeyConfig { ff_trigger: FfTrigger::MenuR2, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::Off });
+    assert_eq!(s.in_game_key(5, HOME_KEY, true, 300), Outcome::Consumed);
+    assert_eq!(s.in_game_key(5, 104, true, 310), Outcome::Pass);
+    assert!(!s.rewind_held(), "RwTrigger::Off disables Menu + L2");
+    assert_eq!(s.in_game_key(5, 104, false, 320), Outcome::Pass);
+    assert_eq!(s.in_game_key(5, HOME_KEY, false, 330), Outcome::Consumed);
+
+    // Conflict resolution: when FF and Rewind share the same button (L2, L3, or R3), FF wins cleanly and Rewind never fires.
+    for (ff, rw, key) in [
+        (FfTrigger::L2, RwTrigger::L2, 104),
+        (FfTrigger::L3, RwTrigger::L3, 106),
+        (FfTrigger::R3, RwTrigger::R3, 107),
+    ] {
+        let mut c = Speed::default();
+        c.set_config(HotkeyConfig { ff_trigger: ff, ff_mode: FfMode::Hold, rw_trigger: rw });
+        assert_eq!(c.in_game_key(5, key, true, 400), Outcome::Consumed);
+        assert!(c.ff_on, "shared {key} runs fast-forward");
+        assert!(!c.rewind_held(), "shared {key} must not also trigger rewind");
+        assert_eq!(c.in_game_key(5, key, false, 450), Outcome::Consumed);
+        assert!(!c.ff_on && !c.rewind_held());
+    }
+}
+
+#[test]
+fn configurable_hotkeys_clean_reset_on_pause_resume_and_focus_loss() {
+    use crate::android_hotkeys::{FfMode, FfTrigger, HotkeyConfig, RwTrigger};
+
+    let mut p = SimPlayer::default();
+    p.speed.set_config(HotkeyConfig { ff_trigger: FfTrigger::R2, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::L3 });
+
+    // Holding single-button R2 (Hold FF) and tapping physical BACK opens pause and resets FF cleanly.
+    p.key(14, 105, true, 1000);
+    p.speed.badge = "FF 4x".into();
+    assert!(p.speed.ff_on);
+    p.key(14, BACK_KEY, true, 1020);
+    p.key(14, BACK_KEY, false, 1060);
+    assert!(p.paused, "tapping BACK while holding single-button R2 still opens pause");
+    assert!(!p.speed.ff_on, "pause resets Hold FF cleanly");
+    assert!(p.speed.badge.is_empty(), "pause clears stale Hold FF badge");
+    // Late R2 release after resume does not stick or re-trigger.
+    p.pause(false);
+    p.key(14, 105, false, 1100);
+    assert!(!p.speed.ff_on);
+
+    // Focus loss while holding L3 Rewind clears rewind_held without sticking.
+    p.key(14, 106, true, 2000);
+    assert!(p.speed.rewind_held());
+    p.focus_lost();
+    assert!(!p.speed.rewind_held() && !p.paused);
+    p.key(14, 106, false, 2050);
+    assert!(!p.speed.rewind_held());
+
+    // Focus loss during Select + R2 Hold keeps R2 suppressed while still physically held, then allows
+    // R2 alone to pass to the game once physically released and pressed fresh.
+    p.speed.set_config(HotkeyConfig { ff_trigger: FfTrigger::SelectR2, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::SelectL2 });
+    p.key(14, 109, true, 3000);
+    p.trigger(true, true);
+    assert!(p.speed.ff_on && p.speed.trigger_consumed(true));
+    p.focus_lost();
+    assert!(!p.speed.ff_on && p.speed.trigger_consumed(true), "held analog R2 stays suppressed until released");
+    p.trigger(true, false);
+    assert!(!p.speed.trigger_consumed(true), "real release clears suppression");
+    p.trigger(true, true);
+    assert!(!p.speed.ff_on && !p.speed.trigger_consumed(true), "after real release, fresh R2 alone passes to the game");
+    p.trigger(true, false);
+}
+
+#[test]
+fn held_analog_trigger_stays_suppressed_after_pause_and_focus_loss_until_released() {
+    use crate::android_hotkeys::{FfMode, FfTrigger, HotkeyConfig, RwTrigger};
+
+    // 1. Select + analog R2 -> focus loss -> R2 still held (>= 0.5) must NEVER leak bit 13 to game!
+    let mut p = SimPlayer::default();
+    p.speed.set_config(HotkeyConfig { ff_trigger: FfTrigger::SelectR2, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::SelectL2 });
+    p.key(14, 109, true, 100);
+    assert_eq!(p.analog_triggers([0.0, 1.0]), 0, "Select + R2 consumes R2");
+    assert!(p.speed.ff_on);
+
+    p.focus_lost();
+    assert!(!p.speed.ff_on, "Hold FF stops on focus loss");
+    // Player still physically holds R2 at 1.0, 0.8, 0.5 (all >= RELEASE 0.5): latch stays down, game gets 0!
+    assert_eq!(p.analog_triggers([0.0, 1.0]), 0, "still-held R2 at 1.0 must not leak after focus loss");
+    assert_eq!(p.analog_triggers([0.0, 0.8]), 0, "still-held R2 at 0.8 must not leak after focus loss");
+    assert_eq!(p.analog_triggers([0.0, 0.5]), 0, "still-held R2 at 0.5 boundary must not leak");
+    // Release below 0.5 clears suppression; subsequent fresh pull > 0.75 passes to the game normally.
+    assert_eq!(p.analog_triggers([0.0, 0.49]), 0);
+    assert_eq!(p.analog_triggers([0.0, 0.8]), 1 << 13, "fresh R2 pull after real release reaches game");
+    assert_eq!(p.analog_triggers([0.0, 0.0]), 0);
+
+    // 2. Select + analog R2 -> pause(true) -> pause(false) while still holding R2 -> never leaks!
+    p.key(14, 109, true, 200);
+    assert_eq!(p.analog_triggers([0.0, 1.0]), 0);
+    assert!(p.speed.ff_on);
+    p.pause(true);
+    assert_eq!(p.analog_triggers([0.0, 1.0]), 0);
+    p.pause(false);
+    assert_eq!(p.analog_triggers([0.0, 1.0]), 0, "held R2 across pause/resume must stay suppressed");
+    assert_eq!(p.analog_triggers([0.0, 0.6]), 0, "held R2 at 0.6 across pause/resume must stay suppressed");
+    assert_eq!(p.analog_triggers([0.0, 0.2]), 0, "release below 0.5 lifts suppression");
+    assert_eq!(p.analog_triggers([0.0, 0.9]), 1 << 13, "fresh R2 pull after release reaches game");
+    assert_eq!(p.analog_triggers([0.0, 0.0]), 0);
+
+    // 3. Releasing R2 WHILE paused lifts suppression immediately so a fresh pull after resume works.
+    p.key(14, 109, true, 300);
+    assert_eq!(p.analog_triggers([0.0, 1.0]), 0);
+    p.pause(true);
+    assert_eq!(p.analog_triggers([0.0, 0.0]), 0, "R2 physically released while paused");
+    p.pause(false);
+    assert_eq!(p.analog_triggers([0.0, 0.9]), 1 << 13, "fresh R2 after releasing during pause reaches game");
+    assert_eq!(p.analog_triggers([0.0, 0.0]), 0);
+
+    // 4. Single-button R2 held -> pause -> rebind to Off while still holding R2 -> resume: still suppressed until < 0.5!
+    p.speed.set_config(HotkeyConfig { ff_trigger: FfTrigger::R2, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::Off });
+    assert_eq!(p.analog_triggers([0.0, 1.0]), 0);
+    assert!(p.speed.ff_on);
+    p.pause(true);
+    p.speed.set_config(HotkeyConfig { ff_trigger: FfTrigger::Off, ff_mode: FfMode::Toggle, rw_trigger: RwTrigger::Off });
+    p.pause(false);
+    assert_eq!(p.analog_triggers([0.0, 1.0]), 0, "previously bound R2 still held after rebind to Off must stay suppressed");
+    assert_eq!(p.analog_triggers([0.0, 0.1]), 0);
+    assert_eq!(p.analog_triggers([0.0, 0.9]), 1 << 13);
+    assert_eq!(p.analog_triggers([0.0, 0.0]), 0);
+
+    // 5. Select + analog L2 -> focus loss -> L2 stays suppressed until < 0.5; controller disconnect resets cleanly.
+    p.speed.set_config(HotkeyConfig { ff_trigger: FfTrigger::SelectR2, ff_mode: FfMode::Hold, rw_trigger: RwTrigger::SelectL2 });
+    p.key(14, 109, true, 400);
+    assert_eq!(p.analog_triggers([1.0, 0.0]), 0);
+    assert!(p.speed.rewind_held());
+    p.focus_lost();
+    assert!(!p.speed.rewind_held());
+    assert_eq!(p.analog_triggers([0.9, 0.0]), 0, "still-held L2 must not leak bit 12 after focus loss");
+    p.controller_disconnect();
+    assert_eq!(p.analog_triggers([0.9, 0.0]), 1 << 12, "new controller after disconnect starts fresh");
 }

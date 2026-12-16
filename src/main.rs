@@ -436,11 +436,11 @@ pub(crate) fn toast_len(text: &str) -> Duration {
 /// Set by `--snapshot`: a snapshot is a settled picture, so a toast in it has a fixed age.
 static SNAPSHOT_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// This run paints a `--snapshot`, known from the command line already while the App is made (`SNAPSHOT_RUN` is set
-/// only after that): a snapshot has no first frame to wait for.
-fn snapshot_requested() -> bool {
+/// This run paints a `--snapshot` or `--snapshot-batch`, known from the command line already while the App is made
+/// (`SNAPSHOT_RUN` is set only after that): a snapshot has no first frame to wait for.
+pub(crate) fn snapshot_requested() -> bool {
     static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ASKED.get_or_init(|| std::env::args().any(|a| a == "--snapshot"))
+    *ASKED.get_or_init(|| std::env::args().any(|a| a == "--snapshot" || a == "--snapshot-batch"))
 }
 
 /// This run paints `--snapshot`s.
@@ -3157,6 +3157,8 @@ impl App {
             if self.notice.is_some() { self.notice_later.push(line) } else { self.notice = Some(Notice::new(line)) }
         }
         self.port_perf_before_launch(&system, &path);
+        self.home_tap = false;
+        self.sys.cancel_home_tap();
         self.cover_run.game_started();
         self.text_run.game_started();
         self.identify.game_started();
@@ -3548,6 +3550,7 @@ impl App {
         self.where_was_i = None;
         self.menu = None;
         self.home_tap = false;
+        self.sys.cancel_home_tap();
         self.quit = None;
         // The game ended under an open power menu (it crashed, or is quitting for a restart).
         self.power_paused_game = false;
@@ -3662,6 +3665,7 @@ impl App {
         self.end_insert();
         self.menu = None;
         self.home_tap = false;
+        self.sys.cancel_home_tap();
         self.quit = None;
         control::show_ui();
         self.raised();
@@ -8016,7 +8020,15 @@ pub(crate) fn snapshot_dims() -> (u32, u32) {
     logical
 }
 
+thread_local! {
+    /// Per-render panel dimensions override for `--snapshot-batch`.
+    static BATCH_PANEL_SIZE: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+}
+
 pub(crate) fn snapshot_panel_dims() -> (u32, u32) {
+    if let Some(panel) = BATCH_PANEL_SIZE.get() {
+        return panel;
+    }
     snapshot_size(std::env::var("POCKETUI_SNAPSHOT_SIZE").ok().as_deref(), pocket_ui::device::current().screen())
 }
 
@@ -8097,6 +8109,109 @@ fn write_snapshot_hits(app: &App) {
         let lines: String = app.hits.targets().iter().map(|(a, t)| format!("{} {} {} {} {:?}\n", a.x, a.y, a.w, a.h, t)).collect();
         let _ = std::fs::write(path, lines);
     }
+}
+
+/// Renders a TSV list of snapshot jobs inside one process so font loading, library scanning and Wayland setup happen once.
+/// Each non-empty line has 10 tab-separated columns:
+/// `state \t resolution \t lang \t font \t retro \t retro_letters \t text_size \t out_png \t out_seen \t out_boxes`.
+fn run_snapshot_batch(app: &mut App, spec_path: &std::path::Path, default_colours: pocket_ui::palette::Colours, default_theme: Theme) {
+    let content = std::fs::read_to_string(spec_path).unwrap_or_else(|e| panic!("read snapshot batch {}: {e}", spec_path.display()));
+    let default_screen = pocket_ui::device::current().screen();
+    let zone = region_zone();
+    let mut prev_lang: Option<pocket_ui::i18n::Lang> = None;
+    for (line_no, raw) in content.lines().enumerate() {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = raw.split('\t').collect();
+        assert_eq!(cols.len(), 10, "snapshot batch {} line {}: expected 10 tab-separated columns, got {}", spec_path.display(), line_no + 1, cols.len());
+        let (state, resolution, lang, font, retro, retro_letters, text_size, out_png, out_seen, out_boxes) =
+            (cols[0], cols[1], cols[2], cols[3], cols[4], cols[5], cols[6], cols[7], cols[8], cols[9]);
+
+        pocket_ui::text::boxes::reset();
+        let _ = pocket_ui::shares::take(0, 0);
+        NATIVE_SHOT.set(0);
+        pocket_ui::frame_clock::thaw();
+
+        app.tour.update = None;
+        app.tour.cards = None;
+        app.card = None;
+        app.this_game = None;
+        app.setup = None;
+        app.menu = None;
+        app.settings_page = None;
+        app.multidisc = Default::default();
+        if app.web.loaded().is_some() {
+            app.web.page = None;
+        }
+        app.notice = None;
+        app.toast = None;
+        app.theme = default_theme;
+        app.cabinet.inline = false;
+        app.hits = Default::default();
+        app.motion = Default::default();
+
+        let panel = snapshot_size(Some(resolution), default_screen);
+        BATCH_PANEL_SIZE.set(Some(panel));
+
+        let style = pocket_ui::font_style::FontStyle::parse(font).unwrap_or(pocket_ui::font_style::FontStyle::Barlow);
+        pocket_ui::font_style::set(style);
+        pocket_ui::palette::set_colours(default_colours);
+        let letters = match retro_letters.trim().to_ascii_lowercase().as_str() {
+            "pixelify" => pocket_ui::font_style::RetroLetters::Pixelify,
+            _ => pocket_ui::font_style::RetroLetters::Departure,
+        };
+        pocket_ui::font_style::set_retro_letters(letters);
+        match retro.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" => {
+                if pocket_ui::retro::on() {
+                    pocket_ui::font_style::set(pocket_ui::font_style::FontStyle::Barlow);
+                }
+            }
+            "1" | "on" => {
+                pocket_ui::font_style::set(pocket_ui::font_style::FontStyle::Retro);
+                pocket_ui::palette::set_colours(pocket_ui::palette::Colours::Cocoa);
+            }
+            other if !other.is_empty() => {
+                if let Ok(c) = serde_json::from_str::<pocket_ui::palette::Colours>(&format!("\"{other}\"")) {
+                    pocket_ui::font_style::set(pocket_ui::font_style::FontStyle::Retro);
+                    pocket_ui::palette::set_colours(c);
+                }
+            }
+            _ => {}
+        }
+
+        let l = pocket_ui::i18n::Lang::from_locale(lang);
+        pocket_ui::i18n::set(l);
+        if prev_lang != Some(l) {
+            pocket_ui::region_pairs::set_american(pocket_ui::region_pairs::american_start(app.language.unwrap_or(l), &zone));
+            let before: Vec<String> = app.systems.iter().map(|s| s.fullname.clone()).collect();
+            pocket_ui::library::name_region_pairs(&mut app.systems);
+            if app.systems.iter().zip(&before).any(|(s, b)| s.fullname != *b) {
+                app.systems.sort_by_key(|s| s.fullname.to_lowercase());
+            }
+            app.recents.follow_library(&app.systems);
+            app.rebuild();
+            app.sel = Item::first_row(&app.items);
+            app.prev_sel = app.sel;
+            app.look_previews_lang = l;
+            prev_lang = Some(l);
+        }
+
+        let ts = match text_size {
+            "large" | "medium" => pocket_ui::type_scale::TextSize::Large,
+            _ => pocket_ui::type_scale::TextSize::Normal,
+        };
+        pocket_ui::type_scale::set(ts);
+        app.look_previews_size = ts;
+
+        let visible = (!out_seen.is_empty()).then(|| PathBuf::from(out_seen));
+        let boxes_path = (!out_boxes.is_empty()).then(|| PathBuf::from(out_boxes));
+        pocket_ui::text::boxes::set_batch_outputs(visible, boxes_path);
+
+        snapshot(app, &[state.to_string(), out_png.to_string()]);
+    }
+    BATCH_PANEL_SIZE.set(None);
 }
 
 fn snapshot(app: &mut App, args: &[String]) {
@@ -8868,6 +8983,9 @@ fn snapshot(app: &mut App, args: &[String]) {
     });
     // "curator:<what>": Curator's screens (`App::curator_snapshot`).
     if let Some(rest) = state.strip_prefix("curator:").or(boxed.as_deref()).or(info.as_deref()).or(details.as_deref()) {
+        if rest.starts_with("card:") || rest.starts_with("stickers:") || rest.starts_with("walk:") {
+            app.cabinet.inline = true;
+        }
         app.curator_snapshot(rest);
         if let Some(open) = app.card.as_mut() {
             // Enter each existing snapshot surface through its own controls.
@@ -8909,11 +9027,12 @@ fn snapshot(app: &mut App, args: &[String]) {
             None => app.curator_snapshot_after(rest),
         }
         if let Some(keys) = rest.strip_prefix("walk:").and_then(|r| r.splitn(3, ':').nth(2)) {
+            // Freeze the animation clock before walking keys so even a single-key walk or a slow paint on the final
+            // key never lets a freshly started sticker press expire before `sticker_snapshot_clock()` sets its moment.
+            pocket_ui::frame_clock::hold_settled();
             let mut chars = keys.chars().peekable();
             while let Some(k) = chars.next() {
                 app.walk_key(k);
-                // Keep a sticker press started by the final key intact until `sticker_snapshot_clock()` sets its moment:
-                // advancing `hold_settled()` by real wall-clock paint time after `walk_key` could expire it under load.
                 if chars.peek().is_some() || app.cabinet.press.is_none() {
                     pocket_ui::frame_clock::hold_settled();
                 }
@@ -10608,6 +10727,7 @@ impl App {
         // never become a game button in pocket-core, so the UI must deliver their skip itself.
         if (self.running.is_some() || self.pending_launch.is_some()) && matches!(ev, UserEvent::Pad(PadEvent::Button { pressed: true, .. })) && self.launch_button() {
             self.home_tap = false;
+            self.sys.cancel_home_tap();
             self.start_tap.disarm();
             return;
         }
@@ -12428,6 +12548,9 @@ fn main() {
     if let Some(i) = std::env::args().position(|a| a == "--check-os-update") {
         std::process::exit(update::check_os_update_cli(std::env::args().nth(i + 1).as_deref()));
     }
+    if std::env::args().any(|a| a == "--snapshot-batch") {
+        pocket_ui::text::boxes::enable_batch();
+    }
     // Safe mode (run-pocket-ui.sh after a crash loop, or POCKETUI_SAFE=1): its own small app, before anything else is
     // read or started (`app_rescue`).
     {
@@ -12480,7 +12603,7 @@ fn main() {
         }
     }
     #[cfg(target_os = "linux")]
-    if !std::env::args().any(|a| a == "--snapshot") {
+    if !snapshot_requested() {
         if let Err(e) = pocket_ui::hakux::seed_running_release(std::path::Path::new(update::APP_ROOT)) {
             eprintln!("Xbox core: {e}");
         }
@@ -12490,7 +12613,7 @@ fn main() {
     pocket_ui::mark!("ui-start");
     // A freshly installed version is kept once its first frame is on screen. If it hangs before
     // that (this thread runs from the very start), it exits non-zero and the launcher rolls back.
-    if !std::env::args().any(|a| a == "--snapshot") {
+    if !snapshot_requested() {
         std::thread::spawn(move || {
             let root = std::path::Path::new(update::APP_ROOT);
             // The folder of this pocket-ui (releases/<version>/ through the links): its pocket-core is checked before the update is kept.
@@ -12525,7 +12648,7 @@ fn main() {
     // The pads and the touch screen first of all, on a thread: a press reaches a device's queue only once the device
     // is open (`pad::Early` has the story). Their events wait in `early_input` until the event loop is there.
     #[cfg(target_os = "linux")]
-    let early_input = (!std::env::args().any(|a| a == "--snapshot")).then(|| start_input(started));
+    let early_input = (!snapshot_requested()).then(|| start_input(started));
     let es_systems = std::env::var("POCKETUI_ES_SYSTEMS").unwrap_or_else(|_| "/storage/.config/emulationstation/es_systems.cfg".into());
     let data_dir = PathBuf::from(std::env::var("POCKETUI_DATA").unwrap_or_else(|_| "/storage/.config/pocket-ui".into()));
     // A boot that ended in a freeze or a power cut leaves its report and a marker first (src/logs.rs).
@@ -12551,7 +12674,7 @@ fn main() {
     let fonts = std::thread::spawn(Text::new);
     // From the cache of the last scan when it is good (`library_cache`; the folders are read again after the first
     // frame, `app_library`), else from the folders as on a first boot.
-    let snapshot_mode = std::env::args().any(|a| a == "--snapshot");
+    let snapshot_mode = snapshot_requested();
     let library_load = {
         let (es_systems, data_dir) = (es_systems.clone(), data_dir.clone());
         std::thread::spawn(move || {
@@ -12620,7 +12743,7 @@ fn main() {
     let sources = {
         let proxy = proxy.clone();
         // Not for a snapshot: it would take the FIFO from the pocket-ui running beside it (`bench-shelf` on a device).
-        if !std::env::args().any(|a| a == "--snapshot") {
+        if !snapshot_requested() {
             // The heap's free pages go back to the system every 20 s (`heap_trim`).
             pocket_ui::heap_trim::spawn();
             std::thread::spawn(move || spawn_command_fifo(proxy));
@@ -12650,7 +12773,7 @@ fn main() {
     // left even with Motion Off, so that turning it on later doesn't fade a restart.
     // Android's handheld view: every start of its process comes from Android's splash (the boot screen's picture,
     // `boot_fade::ANDROID_START`).
-    let boot_fade = !std::env::args().any(|a| a == "--snapshot")
+    let boot_fade = !snapshot_requested()
         && (pocket_ui::boot_fade::first_since_boot(std::path::Path::new(pocket_ui::boot_fade::MARK)) || pocket_ui::boot_fade::ANDROID_START)
         && pocket_ui::motion::allowed(pocket_ui::motion::Kind::Fade);
     // Which face button confirms (`button_layout`).
@@ -12822,7 +12945,7 @@ fn main() {
             let _ = proxy.send_event(UserEvent::SleepNews);
         });
         // A snapshot or bench never touches the real screen, sleep or power (`Sleep::offline`).
-        if std::env::args().any(|a| a == "--snapshot") {
+        if snapshot_requested() {
             pocket_ui::sleep::Sleep::offline(data_dir.clone(), notify)
         } else {
             pocket_ui::sleep::Sleep::new(data_dir.clone(), notify)
@@ -12879,7 +13002,7 @@ fn main() {
     let shelf_space = pocket_ui::shelf_space::ShelfSpace::load(&data_dir);
     let update_hint = app_update_hint::UpdateHintUi::new(pocket_ui::update_hint::State::load(&app_update_hint::state_dir(&data_dir)), Instant::now());
     // Inspection stays on its own worker. Mock/snapshot fixtures have no installed layout to inspect.
-    let update_inspector = if std::env::var_os("POCKETUI_MOCK").is_some() || std::env::args().any(|a| a == "--snapshot") { None } else {
+    let update_inspector = if std::env::var_os("POCKETUI_MOCK").is_some() || snapshot_requested() { None } else {
         let notify = proxy.clone();
         Some(update::observation::watch(move |inspection| {
             let _ = notify.send_event(UserEvent::Update(UpdateEvent::Inspected(inspection)));
@@ -13234,6 +13357,20 @@ fn main() {
             let _ = std::fs::write(record, format!("{}\t{}\n", app.painted.name(), app.where_now()));
         }
         // Snapshot actions can enqueue sticker edits too: keep their files complete before this process exits.
+        pocket_ui::fsutil::settle();
+        return;
+    }
+    if let Some(i) = std::env::args().position(|a| a == "--snapshot-batch") {
+        let Some(spec_path) = std::env::args().nth(i + 1) else {
+            eprintln!("usage: pocket-ui --snapshot-batch <spec.tsv>");
+            std::process::exit(2);
+        };
+        app_status_corner::snapshot_knobs();
+        run_snapshot_batch(&mut app, std::path::Path::new(&spec_path), settings.colours, settings.theme);
+        match std::fs::remove_dir_all(snapshot_tmp()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => eprintln!("snapshot: could not remove {}: {e}", snapshot_tmp().display()),
+            _ => {}
+        }
         pocket_ui::fsutil::settle();
         return;
     }

@@ -54,6 +54,10 @@ pub mod volume_steps;
 pub mod screenshot_name;
 /// Waking an Android handheld in a game: the game goes on, as on Linux (android/player/src/player.rs).
 pub mod android_wake;
+/// Configurable fast-forward and rewind hotkeys for the Android player (`game_settings`).
+pub mod android_hotkeys;
+/// Android player PSP memory stick bridge: mirrors external `PSP/PLUGINS` and `PSP/TEXTURES` and syncs `PSP/SAVEDATA`.
+pub mod android_psp_memstick;
 /// A dual-screen Android handheld's lower display during a game of our player: black, or the paused deck (docs/ANDROID-DUAL-SCREEN.md).
 pub mod lower_deck;
 /// A game's start view (its cover, title and "Starting…" on black): Android's player and the Handheld view's hand-over to it.

@@ -449,7 +449,7 @@ fn romm_says_what_is_going_on_in_every_state() {
         ("romm:savesoff", &["Sync saves", "Off"]),
         ("romm:saveswait", &["2 saves will go to RomM with the next sync."]),
         ("romm:savesread", &["Pair again", "Pair again by QR code to sync saves"]),
-        ("romm:states", &["Sync Continue states", "On", "In-game saves still sync when this is off."]),
+        ("romm:states", &["Sync Continue states", "On", "Syncs pocket-ui Continue states for the same core only."]),
         ("romm:statesoff", &["Sync Continue states", "Off", "Off: only in-game saves sync."]),
         ("romm:justpaired", &["Saves sync with RomM after you play. Switch it off above anytime."]),
         ("romm:bios", &["Download BIOS files", "Gets missing BIOS files from RomM", "never replaced"]),
@@ -5063,7 +5063,7 @@ sleep 30
 base=$(dirname "$0")
 printf '%s\n' "$*" >> "$base/nmcli.log"
 uuid=$(ls "$base/profiles" | head -1)
-key=$([ -n "$uuid" ] && cat "$base/profiles/$uuid")
+key=$([ -n "$uuid" ] && cat "$base/profiles/$uuid" 2>/dev/null)
 state=none; [ -n "$uuid" ] && { [ "$key" = wwwwwwww ] && state=activated || state=activating; }
 case "$*" in
   '-t -f SSID,SIGNAL,SECURITY,IN-USE dev wifi list --rescan yes')
@@ -5080,7 +5080,8 @@ case "$*" in
   '-w 2 device disconnect wlan0') ;;
   '-w 60 device wifi connect Wifi password '*' ifname wlan0')
     [ -n "$uuid" ] || { uuid="uuid-$(date +%s%N)"; }
-    printf '%s' "$8" > "$base/profiles/$uuid"
+    tmp="$base/.prof.$$"
+    printf '%s' "$8" > "$tmp" && mv "$tmp" "$base/profiles/$uuid"
     [ "$8" = wwwwwwww ] && echo "Device 'wlan0' successfully activated with '$uuid'." && exit 0
     echo 'Error: Connection activation failed: Secrets were required, but not provided.' >&2; exit 4 ;;
   'connection modify '*) ;;
@@ -5091,7 +5092,9 @@ case "$*" in
 esac
 "#);
         executable(&bin.join("ip"), r#"#!/bin/sh
-[ -n "$(ls "$(dirname "$0")/profiles")" ] && [ "$(cat "$(dirname "$0")"/profiles/*)" = wwwwwwww ] && echo '3: wlan0    inet 192.0.2.23/24 brd 192.0.2.255 scope global wlan0'
+base=$(dirname "$0")
+uuid=$(ls "$base/profiles" | head -1)
+[ -n "$uuid" ] && [ "$(cat "$base/profiles/$uuid" 2>/dev/null)" = wwwwwwww ] && echo '3: wlan0    inet 192.0.2.23/24 brd 192.0.2.255 scope global wlan0'
 true
 "#);
         executable(&bin.join("iw"), "#!/bin/sh\necho 'global'\necho 'country AT: DFS-ETSI'\n");
@@ -6818,7 +6821,8 @@ raise SystemExit(1)
         }
         d.wait(|d| status_of(d).contains("\tplace=shelf:Home\t") && status_of(d).contains("\tgame=none"));
         d.send("tbtn 21 home up");
-        std::thread::sleep(Duration::from_millis(400));
+        // Synchronize over the same FIFO so pocket-ui has processed HOME-up on the shelf before asserting `cover=none`.
+        let _ = d.frame();
         assert!(status_of(&d).contains("\tcover=none\t"), "the release opened something: {}", status_of(&d));
     }
 
@@ -7007,16 +7011,17 @@ raise SystemExit(1)
                         continue;
                     }
                     // Brightness and Volume load their levels on a background thread (`Sys::watch_levels`): wait until
-                    // any visible level row has reported its `%` before snapshotting `before`, so the background reply
-                    // does not land mid-step and make `left` appear not to restore `before`.
+                    // all visible level rows have settled (no "…") before snapshotting `before`, so a background reply
+                    // never lands mid-step and makes `left` appear not to restore `before`.
                     let mut r = r;
                     if matches!(name.as_str(), "Brightness" | "Volume") {
-                        let settled = record_until(d, |q| {
-                            q.rows().iter().filter(|row| matches!(row.first().map(String::as_str), Some("Brightness" | "Volume"))).all(|row| row.iter().any(|s| s.contains('%') || s == "Muted"))
-                        });
-                        if let Some(q) = settled {
-                            r = q;
-                        }
+                        r = record_until(d, |q| {
+                            q.rows()
+                                .iter()
+                                .filter(|row| matches!(row.first().map(String::as_str), Some("Brightness" | "Volume")))
+                                .all(|row| !row.iter().any(|s| s == "…"))
+                        })
+                        .expect("Brightness and Volume rows settled");
                     }
                     let before = r.rows();
                     // One way changes it, the other takes it back (a level at its end: the other way first).
@@ -7086,11 +7091,13 @@ raise SystemExit(1)
         d.sees("Game Boy");
         d.send("home");
         d.sees("Brightness");
-        // A radio says "Switching…" until it has: the other way only counts once it is done.
-        let settled = |q: &Record| !q.text().iter().any(|t| t.starts_with("Switching"));
+        // Wait until the initial background poll has filled every quick-settings row ("…") and no radio is switching,
+        // so an arriving poll reply never changes `before` mid-step.
+        let settled = |q: &Record| !q.text().iter().any(|t| t == "…" || t.starts_with("Switching"));
+        assert!(record_until(&mut d, settled).is_some(), "quick settings rows settled");
         let mut walked = Vec::new();
         for _ in 0..12 {
-            let r = Record::of(&nav_record(&mut d));
+            let r = record_until(&mut d, settled).expect("quick settings row settled");
             let row = r.selected();
             let name = row.first().cloned().unwrap_or_default();
             if walked.contains(&name) {

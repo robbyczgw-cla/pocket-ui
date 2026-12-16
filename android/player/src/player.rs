@@ -439,6 +439,8 @@ struct Player {
     speed: player_speed::Speed,
     /// Last physical pause/chord button received ("BACK" or "HOME"), so the controls help card names the real key.
     pause_key: &'static str,
+    /// External PSP memory stick bridge (`android_psp_memstick`): syncs `PSP/SAVEDATA` back on pause saves and teardown.
+    psp_memstick: Option<pocket_ui::android_psp_memstick::PspMemstickBridge>,
     /// This game's lock (`save_copy::lock_game`) while it plays: a restore of its saves waits until it ends. Last, so it
     /// goes after the core has written its save.
     _save_lock: pocket_ui::save_copy::GameLock,
@@ -554,6 +556,27 @@ impl Player {
         }
         let mut recommended = resolved_profile.tier_owned_pairs();
         let game_profile = resolved_profile.game_owned_pairs();
+        // External PSP memory stick bridge: mirror plugins and HD textures from the ROM folder's `PSP/` tree into
+        // app-private saves, offer `ppsspp_texture_replacement=enabled` in `recommended` when real textures exist,
+        // and import missing or newer `PSP/SAVEDATA` files before PPSSPP boots.
+        let psp_memstick = if system == "psp" && core_name == "ppsspp" {
+            let mut candidates: Vec<&Path> = Vec::new();
+            if let Some(s) = launch["settings_rom"].as_str() {
+                candidates.push(Path::new(s));
+            }
+            candidates.push(shelf_rom.as_path());
+            if document.is_none() {
+                candidates.push(Path::new(rom));
+            }
+            pocket_ui::android_psp_memstick::PspMemstickBridge::discover(&candidates, &saves)
+        } else {
+            None
+        };
+        if let Some(bridge) = &psp_memstick {
+            let report = bridge.sync_in();
+            report.apply_recommended(&mut recommended);
+            log::info!("{}", report.log_line(bridge.external_root()));
+        }
         // Options → Picture → Resolution (N64, PSP, Dreamcast, PlayStation on a handheld measured for it): an explicit
         // choice wins over every other source; the handheld's default goes into `recommended` below saved `opt.*`.
         let scale = picture.start_resolution(pocket_ui::render_scale::here_for_core(&system, &core_name), Path::new(core_path));
@@ -763,6 +786,8 @@ impl Player {
             }
             player_video::Opening::with_cover(player_video::launch_cover(&places, &system, 1200))
         });
+        let mut speed = player_speed::Speed::default();
+        speed.set_config(picture.hotkeys);
         Ok(Self {
             ra,
             ra_lines: Vec::new(),
@@ -923,8 +948,9 @@ impl Player {
             touch_pulses: 0,
             restore_armed: false,
             fps: Default::default(),
-            speed: Default::default(),
+            speed,
             pause_key: "BACK",
+            psp_memstick,
             recovery_required: false,
             kids_mode: false,
             slot_confirm: None,
@@ -1053,6 +1079,7 @@ impl Player {
         // The battery save first, so the state is never older than it (`Core::resume`), as pocket-core's exit does.
         self.capture_picture();
         let battery = self.core.write_sram();
+        self.sync_psp_memstick_out();
         self.album_finish();
         if let Some(mark) = self.mark.as_ref().filter(|_| self.no_states.is_none()) {
             pocket_ui::frozen_phone::write_mark(&self.base, mark);
@@ -1077,6 +1104,12 @@ impl Player {
         self.overlay_size = None;
         pocket_ui::save_trouble::report_moment(&pocket_ui::platform::data_dir().join("player-save-error"), result.is_ok(), self.save_trouble);
         result
+    }
+    fn sync_psp_memstick_out(&self) {
+        if let Some(bridge) = &self.psp_memstick {
+            let report = bridge.sync_out();
+            log::info!("{}", report.log_line(bridge.external_root()));
+        }
     }
     fn note_save_trouble(&mut self, now: Option<pocket_ui::save_trouble::Trouble>) {
         if self.save_trouble != now {
@@ -1381,6 +1414,8 @@ impl Player {
             if let Some(down) = latch.update(value) {
                 if !self.paused {
                     self.speed.trigger(i == 1, down);
+                } else {
+                    self.speed.paused_trigger(i == 1, down);
                 }
             }
         }
@@ -1406,7 +1441,8 @@ impl Player {
             1 << 5
         } else {
             0
-        }) | (if self.triggers[0].down() { 1 << 12 } else { 0 }) | (if self.triggers[1].down() { 1 << 13 } else { 0 });
+        }) | (if self.triggers[0].down() && !self.speed.trigger_consumed(false) { 1 << 12 } else { 0 })
+            | (if self.triggers[1].down() && !self.speed.trigger_consumed(true) { 1 << 13 } else { 0 });
         let direction = pocket_ui::pad::android::direction_of(x, y);
         let now = self.clock.elapsed().as_millis() as u64;
         if direction != self.stick_direction {
@@ -2275,6 +2311,7 @@ impl Player {
                 let path = self.place_path(slot);
                 let res = self.state(&path);
                 if res.is_ok() {
+                    self.sync_psp_memstick_out();
                     self.cur.save = slot;
                     self.cur.start = false;
                     self.sound(pocket_ui::ui_sound::Sound::Confirm);
@@ -2438,7 +2475,10 @@ impl Player {
                 for entry in pause_options::EXTRAS_ROWS {
                     let value = match entry {
                         pause_options::Entry::FastForward => pause_options::ff_label(self.picture.ff_speed),
+                        pause_options::Entry::FastForwardButton => self.picture.hotkeys.ff_trigger.label(),
+                        pause_options::Entry::FastForwardMode => self.picture.hotkeys.ff_mode.label(),
                         pause_options::Entry::Rewind => pause_options::earlier_label(self.picture.rewind),
+                        pause_options::Entry::RewindButton => self.picture.hotkeys.rw_trigger.label(),
                         pause_options::Entry::Earlier => pause_options::earlier_label(self.picture.earlier_on(&self.system)),
                         pause_options::Entry::Rumble => pause_options::rumble_label(self.picture.value(pause_options::RUMBLE_KEY)),
                         _ => pause_options::over_game_label(self.picture.over_game),
@@ -2542,11 +2582,35 @@ impl Player {
                 let speed = pause_options::ff_step(self.picture.ff_speed, delta);
                 if let Err(error) = self.picture.set_ff_speed(speed) { self.message = said(error, pocket_ui::save_trouble::SETTING_FAILED); }
             }
+            Some(OptTarget::Top(pause_options::Entry::FastForwardButton)) => {
+                let trigger = self.picture.hotkeys.ff_trigger.step(delta);
+                if let Err(error) = self.picture.set_ff_trigger(trigger) {
+                    self.message = said(error, pocket_ui::save_trouble::SETTING_FAILED);
+                } else {
+                    self.speed.set_config(self.picture.hotkeys);
+                }
+            }
+            Some(OptTarget::Top(pause_options::Entry::FastForwardMode)) => {
+                let mode = self.picture.hotkeys.ff_mode.step(delta);
+                if let Err(error) = self.picture.set_ff_mode(mode) {
+                    self.message = said(error, pocket_ui::save_trouble::SETTING_FAILED);
+                } else {
+                    self.speed.set_config(self.picture.hotkeys);
+                }
+            }
             Some(OptTarget::Top(pause_options::Entry::Rewind)) => {
                 let on = !self.picture.rewind;
                 if let Err(error) = self.picture.set_rewind(on) { self.message = said(error, pocket_ui::save_trouble::SETTING_FAILED); }
                 // Off: the history goes (as pocket-core's `apply_settings`); on: it starts from this moment.
                 self.speed.forget();
+            }
+            Some(OptTarget::Top(pause_options::Entry::RewindButton)) => {
+                let trigger = self.picture.hotkeys.rw_trigger.step(delta);
+                if let Err(error) = self.picture.set_rw_trigger(trigger) {
+                    self.message = said(error, pocket_ui::save_trouble::SETTING_FAILED);
+                } else {
+                    self.speed.set_config(self.picture.hotkeys);
+                }
             }
             Some(OptTarget::Top(pause_options::Entry::Rumble)) => {
                 let next = pause_options::rumble_step(self.picture.value(pause_options::RUMBLE_KEY), delta);
@@ -2694,6 +2758,7 @@ impl Player {
     /// curation + core default). Resolution's default comes with the next start.
     fn restore_defaults(&mut self) {
         let failed = self.picture.restore_defaults().err();
+        self.speed.set_config(self.picture.hotkeys);
         pocket_ui::rumble::set_strength(pocket_ui::rumble::Strength::Medium);
         let mut reset_saved: Vec<(String, String)> = Vec::new();
         let (_, ws) = pocket_ui::dc_widescreen::for_start(&self.system, &self.dual.core, None);
@@ -2914,7 +2979,11 @@ impl Player {
             1 if self.cur.save >= self.filled_slots.len() => Err(KEPT_ONLY_LOADS.into()),
             1 => {
                 let path = self.place_path(self.cur.save);
-                self.state(&path)
+                let res = self.state(&path);
+                if res.is_ok() {
+                    self.sync_psp_memstick_out();
+                }
+                res
             }
             // An empty slot has nothing to load: its button is grey and says why, as Linux's Load row does.
             // On the touch sheet (no preview beside the rows), loading a filled manual slot asks for confirmation first.
@@ -3494,6 +3563,7 @@ impl Player {
                 self.scroll = 0;
             }
             if let Some(audio) = &mut self.audio {
+                audio.set_steady_pacing(false);
                 audio.push(&vec![0; self.speed.nominal_samples]);
             }
         }
@@ -3508,7 +3578,12 @@ impl Player {
             // a frame (`pulses`) as well; the touch pad's are the console's own.
             // D-pad as left stick: the D-pad's presses move the stick instead (`controls::pad_input`). While HOME is down the
             // pad's buttons belong to the shortcuts, not the game (pocket-core's rule).
-            let (held, pulses, stick) = if self.speed.home_held() { (0, 0, 0) } else { (self.buttons, self.pulses, self.stick_buttons) };
+            let (held, pulses, stick) = if self.speed.home_held() {
+                (0, 0, 0)
+            } else {
+                let mask = !self.speed.suppressed_trigger_bits();
+                (self.buttons, self.pulses, self.stick_buttons & mask)
+            };
             // Split over two displays: resolve the split before input handling so NDS never sends R3 or cycles layouts while split.
             let split = self.dual_step();
             let ds = if self.speed.home_held() {
@@ -3596,6 +3671,7 @@ impl Player {
                     self.speed.nominal_samples = samples.len();
                 }
                 if let Some(audio) = &mut self.audio {
+                    audio.set_steady_pacing(self.pacer.steady_frame(due, ticks, core_time, call.elapsed()));
                     audio.push(&samples);
                 }
             }
@@ -3673,6 +3749,7 @@ impl Player {
         }
         if ff.is_some() && ticks > 0 {
             if let Some(audio) = &mut self.audio {
+                audio.set_steady_pacing(false);
                 audio.push(&vec![0; if ff_samples == 0 { self.speed.nominal_samples } else { ff_samples }]);
             }
         }
@@ -3808,6 +3885,7 @@ impl Player {
             touch: self.touch_visible,
             pause_key: self.pause_key,
             ff_speed: self.picture.ff_speed,
+            hotkeys: self.picture.hotkeys,
             rewind_on: self.picture.rewind,
             hardcore: self.hardcore(),
             no_states: self.no_states,
@@ -5125,7 +5203,14 @@ fn teardown_player(slot: &mut Option<Player>) {
 /// replacement start nor the shelf's end message overtakes it.
 fn retire_player(player: Player) {
     let key = player.key.clone();
-    player_live::retire(player, || note_saves(&key));
+    let psp_memstick = player.psp_memstick.clone();
+    player_live::retire(player, || {
+        if let Some(bridge) = psp_memstick {
+            let report = bridge.sync_out();
+            log::info!("{}", report.log_line(bridge.external_root()));
+        }
+        note_saves(&key);
+    });
 }
 
 /// The game's last writes handed to the card writer are on the disk, and the launcher is told to copy them back.
@@ -5275,6 +5360,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeFocusLost(_: E
     PLAYER.with(|slot| {
         if let Some(p) = slot.borrow_mut().as_mut() {
             p.speed.release_all();
+            p.stick_buttons &= !p.speed.suppressed_trigger_bits();
         }
     });
 }
@@ -5368,6 +5454,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeContextLost(_:
         no_moment_kept();
     }
     // Noted before the core goes as well: its own cleanup may end the process when its context is gone with the old one.
+    player.sync_psp_memstick_out();
     note_saves(&player.key);
     retire_player(player);
 }
@@ -5394,7 +5481,7 @@ pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeRoster(mut env
 pub extern "system" fn Java_xyz_pocketui_app_PlayerActivity_nativeControllers(_: EnvUnowned,_:JObject,connected:jboolean,interrupted:jboolean) {
     PLAYER.with(|slot|{if let Some(p)=slot.borrow_mut().as_mut(){
         if interrupted {
-            p.buttons=0;p.pulses=0;p.stick_buttons=0;p.triggers=Default::default();p.pads.release_all();p.speed.release_all();p.stick_direction=0;p.hat_repeat=Default::default();p.fingers.clear();p.held=Default::default();
+            p.buttons=0;p.pulses=0;p.stick_buttons=0;p.triggers=Default::default();p.pads.release_all();p.speed.release_all();p.speed.reset_trigger_suppression();p.stick_direction=0;p.hat_repeat=Default::default();p.fingers.clear();p.held=Default::default();
             p.core.set_analog([0;4]);p.stylus.clear();p.stylus_finger=None;p.core.set_pointer(None);
             if !p.paused {p.pause(true);}
         }

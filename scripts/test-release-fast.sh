@@ -4,6 +4,7 @@
 # scripts/release-check.sh. Throw-away git repositories and stand-in build commands only; no real cargo or devices.
 #   sh scripts/test-release-fast.sh
 set -u
+unset GATE_SHARD GATE_NEXTEST_PART GATE_RUNNER
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -71,6 +72,74 @@ ex --ref "$TEXT1" --text-only-since "$TMP/exp-base.txt" --pre-release "$TMP/pr-t
 expect "export: a text-only change is accepted and its files are printed" 1 'text  assets/i18n/de.tsv'
 expect "export: the pre-release steps are named" 1 'checks of this tree: pre-release full'
 
+# --- export-public.sh --check-tests-only (build release binaries, check all test targets with profile gate) ----------
+E=$TMP/export-check
+mkdir -p "$E/scripts" "$E/src" "$TMP/expbin"
+printf '[package]\nname = "demo"\nversion = "1.2.3"\n' > "$E/Cargo.toml"
+printf '# demo\n' > "$E/README.md"
+printf 'GPL\n' > "$E/LICENSE"
+printf 'pub fn f() -> u32 { 1 }\n' > "$E/src/lib.rs"
+printf 'docs/private/  # private\n' > "$E/scripts/public-exclude.txt"
+printf 'scope docs/  # documents\nscope /  # root\npublic *  # fixture\n' > "$E/scripts/public-allow-docs.txt"
+printf '#!/bin/sh\nexit 0\n' > "$E/scripts/check-core-licences.sh"
+printf '#!/bin/sh\nexit 0\n' > "$E/scripts/test-check-core-licences.sh"
+printf 'core\n' > "$E/scripts/core-licences.txt"
+printf '#!/bin/sh\nexit 0\n' > "$E/scripts/third-party.sh"
+printf '# empty rustflags\n' > "$E/scripts/release-rustflags.sh"
+printf '#!/bin/sh\n[ -f "$1" ] && [ -f "$2" ]\n' > "$E/scripts/check-binary-paths.sh"
+printf '#!/bin/sh\necho "test-timing $*" >> "$EXP_CALLS"\nexit 0\n' > "$E/scripts/test-timing.sh"
+cat > "$TMP/expbin/cargo" <<'ECARGO'
+#!/bin/sh
+echo "cargo $*" >> "$EXP_CALLS"
+case "$1" in
+  build)
+    mkdir -p "$CARGO_TARGET_DIR/release"
+    printf 'bin\n' > "$CARGO_TARGET_DIR/release/pocket-ui"
+    printf 'bin\n' > "$CARGO_TARGET_DIR/release/pocket-core"
+    exit 0 ;;
+  check)
+    exit "${EXP_CHECK_RC:-0}" ;;
+  test)
+    [ "${EXP_FORBID_TEST:-0}" = 0 ] || { echo 'fixture: cargo test must not run under --check-tests-only' >&2; exit 9; }
+    echo 'test result: ok. 1 passed; 0 failed; 0 ignored'
+    exit 0 ;;
+esac
+exit 0
+ECARGO
+chmod +x "$TMP/expbin/cargo" "$E/scripts/"*.sh
+git -C "$E" init -q -b main && git -C "$E" add -A && git -C "$E" commit -qm base
+EXP_CALLS="$TMP/exp-calls"
+exchk() {
+    : > "$EXP_CALLS"
+    OUT=$(PATH="$TMP/expbin:$PATH" EXP_CALLS="$EXP_CALLS" bash "$ROOT/scripts/export-public.sh" "$@" 2>&1)
+    RC=$?
+}
+exchk "$TMP/out-cto-skip" --repo "$E" --version 1.2.3 --check-tests-only --skip-project-checks
+expect "export: --check-tests-only and --skip-project-checks exclude each other" 2 'do not go together'
+exchk "$TMP/out-cto-text" --repo "$R" --ref "$TEXT1" --version 1.2.3 --check-tests-only --text-only-since "$TMP/exp-base.txt" --pre-release "$TMP/pr-text1.txt"
+expect "export: --check-tests-only and --text-only-since exclude each other" 2 'do not go together'
+EXP_FORBID_TEST=1 exchk "$TMP/out-cto-ok" --repo "$E" --version 1.2.3 --check-tests-only --receipt "$TMP/cto-receipt.txt"
+expect "export: --check-tests-only succeeds without invoking cargo test" 0 'CHECK  cargo test.*CHECK-ONLY: cargo check --all-targets --profile gate'
+grep -qx 'cargo build --release --locked' "$EXP_CALLS" && grep -qx 'cargo check --all-targets --profile gate --locked' "$EXP_CALLS" \
+    && ! grep -qE '^(cargo test|test-timing)' "$EXP_CALLS" \
+    && ok "export: --check-tests-only builds release binaries, checks all targets with profile gate, skips cargo test and timing" \
+    || bad "export: --check-tests-only calls" "$(cat "$EXP_CALLS")"
+grep -q '^tests=CHECK-ONLY: cargo check --all-targets --profile gate --locked' "$TMP/cto-receipt.txt" \
+    && [ -d "$TMP/out-cto-ok/.git" ] && [ "$(git -C "$TMP/out-cto-ok" tag -l v1.2.3)" = v1.2.3 ] \
+    && ok "export: --check-tests-only writes clean repo, tag and CHECK-ONLY receipt" \
+    || bad "export: --check-tests-only repo/receipt" "$(cat "$TMP/cto-receipt.txt" 2>/dev/null)"
+EXP_CHECK_RC=1 EXP_FORBID_TEST=1 exchk "$TMP/out-cto-fail" --repo "$E" --version 1.2.3 --check-tests-only --receipt "$TMP/cto-fail.txt"
+expect "export: --check-tests-only fails when cargo check fails" 1 'cargo check --all-targets --profile gate fails in the exported tree'
+[ ! -e "$TMP/out-cto-fail/.git" ] && [ ! -e "$TMP/cto-fail.txt" ] \
+    && ok "export: failed --check-tests-only creates no repo and no receipt" \
+    || bad "export: failed --check-tests-only left artifacts"
+EXP_FORBID_TEST=0 exchk "$TMP/out-full-ok" --repo "$E" --version 1.2.3 --receipt "$TMP/full-exp-receipt.txt"
+expect "export: default full export still runs cargo test --release and timing tier" 0 'PASS  cargo test'
+grep -qx 'cargo build --release --locked' "$EXP_CALLS" && grep -qx 'cargo test --release --locked --no-fail-fast' "$EXP_CALLS" \
+    && grep -qx 'test-timing release --locked' "$EXP_CALLS" && ! grep -q '^cargo check' "$EXP_CALLS" \
+    && ok "export: default full export keeps release tests and timing tier" \
+    || bad "export: default full export calls" "$(cat "$EXP_CALLS")"
+
 # --- release-check.sh RELEASE_CHECK_TEXT_ONLY ------------------------------------------------------------------------
 receipt release-check ok "$BASE" "$TMP/rc-base.txt"; echo "volume_sha256=$(printf '0%.0s' $(seq 64))" >> "$TMP/rc-base.txt"
 rc() { OUT=$(cd "$R" && env RELEASE_CHECK_TEXT_ONLY="$1" sh scripts/release-check.sh 2>&1); RC=$?; }
@@ -88,7 +157,7 @@ rc "$TMP/rc-novol.txt"; expect "release check: a receipt without a verified volu
 # --- Full pre-release and pre-cut barrier (real entry points, stand-in gate/cargo) -----------------------------------
 F=$TMP/full
 mkdir -p "$F/scripts" "$F/src" "$TMP/bin"
-cp "$ROOT/scripts/full-suite.sh" "$ROOT/scripts/pre-cut-check.py" "$F/scripts/"
+cp "$ROOT/scripts/full-suite.sh" "$ROOT/scripts/pre-cut-check.py" "$ROOT/scripts/code-sha.py" "$ROOT/scripts/full-suite-join.py" "$F/scripts/"
 sed 's|^export PATH=.*|export PATH="$RELEASE_FIXTURE_BIN:$PATH"|' "$ROOT/scripts/pre-release.sh" > "$F/scripts/pre-release.sh"
 printf '[features]\n' > "$F/Cargo.toml"
 printf 'pub fn f() {}\n' > "$F/src/lib.rs"
@@ -105,6 +174,8 @@ if [ "${RELEASE_FIXTURE_RED:-0}" = 1 ]; then
     exit 1
 fi
 [ "${RELEASE_FIXTURE_MUTATE:-0}" = 0 ] || echo '// changed while running' >> src/lib.rs
+echo 'gate: tier full; compile 1 s; compile-first 1 s'
+echo 'gate: stages runner+doc 9 s, brick corpus+UI 4 s, serial timing 3 s, platforms 0 s, shells 5 s, join before Brick 0 s'
 echo 'GATE: ok (1 passed)'
 GATE
 cat > "$TMP/bin/cargo" <<'CARGO'
@@ -126,6 +197,29 @@ grep -q '^steps=.*full-suite:ok' "$TMP/full-pre.txt" && ok "pre receipt records 
 grep -q "^nav_carry=" "$TMP/full-pre.txt" && ok "pre receipt says whether the nav cases can be carried" || bad "pre receipt has no nav_carry line"
 POCKETUI_TEST_QUICK=1 POCKETUI_TEST_STATES=sample POCKETUI_SNAPSHOT_CACHE_DIR="$TMP/foreign-cache" fullpre 0
 expect "pre clears inherited samples/cache for all release extras" 0 'PRE-RELEASE: ok'
+
+# --- pre-release.sh --carry-full (code-sha): a green full suite of the same code is not run a second time ---------------
+G=$TMP/carry; git clone -q "$F" "$G"
+(cd "$G" && sh scripts/full-suite.sh --receipt "$TMP/fs.json" "$G") > "$TMP/fs.log" 2>&1 && grep -q '"code_sha"' "$TMP/fs.json" \
+    && ok "full-suite.sh writes the code fingerprint into its receipt" || bad "full-suite receipt has no code_sha" "$(cat "$TMP/fs.log")"
+printf 'release notes\n' >> "$G/README.md"; git -C "$G" add -A && git -C "$G" commit -qm "release text"
+carry() { : >"$RELEASE_FIXTURE_CALLS"; OUT=$(bash "$G/scripts/pre-release.sh" --carry-full "$1" --receipt "$TMP/carry-pre.txt" --logs "$TMP/carry-logs" "$G" 2>&1); RC=$?; }
+carry "$TMP/fs.json:$TMP/fs.log"; expect "a README-only commit carries the green full suite" 0 'full-suite carried \(code-sha: carry .*free text differs: README.md'
+expect "the carried run runs the free-text step and is green" 0 'pre-release: free-text ok.*PRE-RELEASE: ok|PRE-RELEASE: ok'
+! grep -q full-gate "$RELEASE_FIXTURE_CALLS" && ok "no second full suite ran" || bad "the full suite ran although it was carried"
+grep -q -- '--lib --bins' "$RELEASE_FIXTURE_CALLS" && ok "the unit tests (they read README and CHANGELOG) ran again" || bad "free-text lost the unit tests" "$(cat "$RELEASE_FIXTURE_CALLS")"
+grep -q '^steps=.*full-suite:carried.*free-text:ok' "$TMP/carry-pre.txt" && grep -q "^full_suite=$TMP/fs.json" "$TMP/carry-pre.txt" && grep -q "^full_suite_log=$TMP/fs.log" "$TMP/carry-pre.txt" && grep -Eq '^code_sha=[0-9a-f]{64}$' "$TMP/carry-pre.txt" \
+    && ok "the pre receipt names the carried suite, its file and the code" || bad "carry receipt" "$(cat "$TMP/carry-pre.txt")"
+carry "$TMP/fs.json"; expect "a single run's receipt without its log is not carried" 0 'full-suite NOT carried'
+grep -q full-gate "$RELEASE_FIXTURE_CALLS" && ok "then the full suite runs here" || bad "no full suite after a refused carry"
+printf '// one more line\n' >> "$G/src/lib.rs"; git -C "$G" commit -qam "code"
+carry "$TMP/fs.json:$TMP/fs.log"; expect "a one-line Rust change is not carried (the changed file is named)" 0 'full-suite NOT carried: code-sha: NO carry: .*src/lib.rs'
+grep -q full-gate "$RELEASE_FIXTURE_CALLS" && grep -q '^steps=.*full-suite:ok' "$TMP/carry-pre.txt" && ok "the full suite ran and the receipt says ok, not carried" || bad "after a code change" "$(cat "$TMP/carry-pre.txt")"
+git -C "$G" reset -q --hard HEAD~1
+python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); r.update(kind="full-suite-shard", shard="main"); json.dump(r,open(sys.argv[2],"w"))' "$TMP/fs.json" "$TMP/shard.json"
+carry "$TMP/shard.json:$TMP/fs.log"; expect "a lone shard is not carried" 0 'full-suite NOT carried'
+OUT=$(bash "$G/scripts/pre-release.sh" --carry-full "$TMP/fs.json" --since "$TMP/fs.json" "$G" 2>&1); RC=$?
+expect "--carry-full with --since is refused" 2 'carry-full belongs to the full run'
 
 # --- pre-release.sh --part / --with-part (30.11.2026: text-fit on a second host beside the full run) ----------------------
 part() { : >"$RELEASE_FIXTURE_CALLS"; OUT=$(bash "$F/scripts/pre-release.sh" --only "$1" --part "$2" --logs "$TMP/part-logs" "$F" 2>&1); RC=$?; }

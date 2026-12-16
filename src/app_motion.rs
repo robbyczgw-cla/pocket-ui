@@ -244,7 +244,7 @@ impl MotionUi {
             }
             // The first hints of a page come with the page.
             // A snapshot is a picture at rest: its frames come milliseconds apart, so a fade would show both hint sets.
-            else if !old.is_empty() && motion::allowed(Kind::Fade) && !std::env::args().any(|a| a == "--snapshot") {
+            else if !old.is_empty() && motion::allowed(Kind::Fade) && !super::snapshot_requested() {
                 self.old_hints = old;
                 self.hints_at = Some(now);
                 motion::keep_alive(motion::end_of(now, HINTS));

@@ -6588,7 +6588,7 @@ Off: your saves stay on this Pocket.	关闭：存档只保留在这台 Pocket �
 Sync Continue states	同步继续进度
 Works only while Sync saves is on.	仅在开启“同步存档”时有效。
 Off: only in-game saves sync.	关闭：只同步存档。
-In-game saves still sync when this is off.	关闭后存档仍会同步。
+Syncs pocket-ui Continue states for the same core only.	仅同步同一核心的 pocket-ui 继续进度。
 Saves sync with RomM after you play. Switch it off above anytime.	游玩后存档会与 RomM 同步。可随时在上方关闭。
 1 save will go to RomM with the next sync.	下次同步时会将 1 个存档上传到 RomM。
 {n} saves will go to RomM with the next sync.	下次同步时会将 {n} 个存档上传到 RomM。
@@ -7368,7 +7368,7 @@ Couldn't reach RomM · Continue of {s} goes up next time	无法连接 RomM · {s
 Couldn't sync Continue. Your save here stays as it is.	无法同步继续进度。本地存档保持不变。
 Couldn't send Continue to RomM.	无法将继续进度发送到 RomM。
 RomM has a state for another core.	RomM 上有其他核心的即时存档。
-RomM has states Continue can't load.	RomM 上有继续进度无法加载的即时存档。
+Only pocket-ui Continue states sync here.	此处仅同步 pocket-ui 的继续进度。
 RomM's Continue is for another save.	RomM 的继续进度属于另一份存档。
 Continue here is from another core.	本地的继续进度来自其他核心。
 Continue here is still in use.	本地的继续进度仍在使用中。
@@ -7388,3 +7388,28 @@ Map	地图
 Console desk	主机桌面
 While playing	游玩时
 The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	游戏时的下屏：保持黑暗、主机桌面，或说明书与笔记。轻触即可切换。
+# Android player configurable fast-forward and rewind hotkeys
+Fast-forward button	快进按键
+Fast-forward mode	快进模式
+Rewind button	倒带按键
+Button or chord for fast-forward.	用于快进的按键或组合键。
+A single button is reserved for fast-forward and not sent to the game.	单个按键专用于快进，不会传给游戏。
+Toggle switches fast-forward on and off.	切换模式按一次开启，再按一次关闭。
+Hold fast-forwards only while the button is held.	长按模式仅在按住按键时快进。
+Button or chord held to rewind.	按住即可倒带的按键或组合键。
+A single button is reserved for rewind and not sent to the game.	单个按键专用于倒带，不会传给游戏。
+Toggle	切换
+Menu + R2	菜单 + R2
+Menu + L2	菜单 + L2
+Select + R2	SELECT + R2
+Select + L2	SELECT + L2
+Hold BACK + R2	按住 BACK + R2
+Hold HOME + R2	按住 HOME + R2
+Hold MENU + R2	按住 MENU + R2
+Hold MENU + L2	按住 MENU + L2
+Hold R2	按住 R2
+Hold L2	按住 L2
+Hold L3	按住 L3
+Hold R3	按住 R3
+Hold Select + R2	按住 SELECT + R2
+Hold Select + L2	按住 SELECT + L2

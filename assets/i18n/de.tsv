@@ -6585,7 +6585,7 @@ Off: your saves stay on this Pocket.	Aus: Deine Spielspeicher bleiben auf diesem
 Sync Continue states	Fortsetzen abgleichen
 Works only while Sync saves is on.	Nur wenn Spielspeicher abgleichen an ist.
 Off: only in-game saves sync.	Aus: Nur Spielspeicher gleichen sich ab.
-In-game saves still sync when this is off.	Spielspeicher gleichen sich auch bei Aus ab.
+Syncs pocket-ui Continue states for the same core only.	Gleicht pocket-ui-Fortsetzen nur für denselben Core ab.
 Saves sync with RomM after you play. Switch it off above anytime.	Spielspeicher gehen nach dem Spielen an RomM. Oben jederzeit abschaltbar.
 1 save will go to RomM with the next sync.	1 Spielspeicher geht beim nächsten Abgleich an RomM.
 {n} saves will go to RomM with the next sync.	{n} Spielspeicher gehen beim nächsten Abgleich an RomM.
@@ -7364,7 +7364,7 @@ Couldn't reach RomM · Continue of {s} goes up next time	RomM nicht erreichbar �
 Couldn't sync Continue. Your save here stays as it is.	Fortsetzen konnte nicht abgeglichen werden. Dein Spielspeicher bleibt, wie er ist.
 Couldn't send Continue to RomM.	Fortsetzen konnte nicht an RomM gesendet werden.
 RomM has a state for another core.	Auf RomM liegt ein Spielstand für einen anderen Core.
-RomM has states Continue can't load.	Auf RomM liegen Spielstände, die Fortsetzen nicht laden kann.
+Only pocket-ui Continue states sync here.	Hier wird nur pocket-ui-Fortsetzen abgeglichen.
 RomM's Continue is for another save.	RomMs Fortsetzen gehört zu einem anderen Spielspeicher.
 Continue here is from another core.	Das Fortsetzen hier stammt von einem anderen Core.
 Continue here is still in use.	Das Fortsetzen hier wird noch verwendet.
@@ -7384,3 +7384,28 @@ Map	Karte
 Console desk	Konsolentisch
 While playing	Beim Spielen
 The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	Der untere Bildschirm im Spiel: dunkel, der Konsolentisch oder Handbuch und Notizen. Dort tippen zum Wechseln.
+# Android player configurable fast-forward and rewind hotkeys
+Fast-forward button	Vorspul-Taste
+Fast-forward mode	Vorspul-Modus
+Rewind button	Zurückspul-Taste
+Button or chord for fast-forward.	Taste oder Kombination zum Vorspulen.
+A single button is reserved for fast-forward and not sent to the game.	Eine Einzeltaste ist fürs Vorspulen reserviert und geht nicht ans Spiel.
+Toggle switches fast-forward on and off.	Umschalten schaltet Vorspulen an und aus.
+Hold fast-forwards only while the button is held.	Gedrückt halten spult nur vor, solange die Taste gedrückt bleibt.
+Button or chord held to rewind.	Taste oder Kombination zum Zurückspulen.
+A single button is reserved for rewind and not sent to the game.	Eine Einzeltaste ist fürs Zurückspulen reserviert und geht nicht ans Spiel.
+Toggle	Umschalten
+Menu + R2	Menü + R2
+Menu + L2	Menü + L2
+Select + R2	Select + R2
+Select + L2	Select + L2
+Hold BACK + R2	BACK + R2 halten
+Hold HOME + R2	HOME + R2 halten
+Hold MENU + R2	MENU + R2 halten
+Hold MENU + L2	MENU + L2 halten
+Hold R2	R2 halten
+Hold L2	L2 halten
+Hold L3	L3 halten
+Hold R3	R3 halten
+Hold Select + R2	Select + R2 halten
+Hold Select + L2	Select + L2 halten

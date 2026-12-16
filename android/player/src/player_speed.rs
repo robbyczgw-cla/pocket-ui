@@ -1,13 +1,15 @@
 //! Fast-forward and rewind in Android's player, run as pocket-core runs them (`pocket_ui::play_speed`): the pad's HOME
 //! (Android's BUTTON_MODE, 110) and a physical BACK key (KEYCODE_BACK, 4, `device >= 0`) act as Linux's HOME. A tap opens
-//! the pause menu when it is let go, HOME/BACK + R2 turns fast-forward on and off, HOME/BACK + L2 held plays backwards
-//! (`hotkeys`, the same code as Linux's); while the chord key is down the game gets no buttons.
+//! the pause menu when it is let go; by default HOME/BACK + R2 toggles fast-forward and HOME/BACK + L2 held plays
+//! backwards, while players can also configure single-button (`R2`, `L2`, `L3`, `R3`), `Select + R2/L2`, `Off`, and
+//! fast-forward `Toggle` vs. `Hold` mode per console or per game (`pocket_ui::android_hotkeys`).
 //!
 //! Android 14-16 can also fire `OnBackInvokedCallback` (`system_back`) alongside or instead of a physical `KEYCODE_BACK`
 //! `ACTION_UP` (including canceling `ACTION_UP` via Android 16's `KeyGestureController`). All physical Back, cancel,
 //! gesture-progress, and system Back events are serialized on the GL thread and resolved here with monotonic timestamps.
-use pocket_ui::hotkeys::{home_tap_step, Action, Enabled, Hotkeys};
-use pocket_ui::pad::{Button, PadEvent};
+use pocket_ui::android_hotkeys::{FfMode, FfTrigger, HotkeyConfig, RwTrigger};
+use pocket_ui::hotkeys::{home_tap_step, Enabled};
+use pocket_ui::pad::Button;
 use pocket_ui::play_speed::{FastForward, RewindHold, REWIND_BYTES, REWIND_FRAMES};
 use pocket_ui::rewind::Rewind;
 
@@ -41,7 +43,7 @@ pub fn enabled() -> Enabled {
     Enabled { fast_forward: true, rewind: true, ..Enabled::none() }
 }
 
-/// The button a key code is for the shortcuts (`hotkeys` needs L2/R2; any other key only ends a chord tap).
+/// The button a key code is for the shortcuts (L2/R2/L3/R3/Select drive configurable hotkeys; any other key only ends a chord tap).
 pub fn button_of(key: i32) -> Option<Button> {
     Some(match key {
         HOME_KEY => Button::Mode,
@@ -49,6 +51,8 @@ pub fn button_of(key: i32) -> Option<Button> {
         103 => Button::R1,
         104 => Button::L2,
         105 => Button::R2,
+        106 => Button::L3,
+        107 => Button::R3,
         96 => Button::South,
         97 => Button::East,
         99 => Button::West,
@@ -64,18 +68,41 @@ pub fn button_of(key: i32) -> Option<Button> {
 }
 
 pub struct Speed {
-    hotkeys: Hotkeys,
+    /// Active configurable hotkey bindings (defaults to Menu + R2 toggle FF and Menu + L2 hold rewind).
+    config: HotkeyConfig,
     /// `HOME_KEY` (`KEYCODE_BUTTON_MODE`) is currently held down.
     home_down: bool,
     /// Physical `BACK_KEY` (`KEYCODE_BACK`, `device >= 0`) is currently held down.
     back_down: bool,
+    /// `Select` (`KEYCODE_BUTTON_SELECT`, 109) is currently held down.
+    select_down: bool,
+    /// Digital L2 (`104`) and analog L2 axis states, combined so dual-reporting controllers never double-toggle.
+    l2_key_down: bool,
+    l2_axis_down: bool,
+    /// Digital R2 (`105`) and analog R2 axis states, combined so dual-reporting controllers never double-toggle.
+    r2_key_down: bool,
+    r2_axis_down: bool,
+    /// Digital L3 (`106`) and R3 (`107`) press states.
+    l3_down: bool,
+    r3_down: bool,
+    /// Active shortcut consumption flags for L2/R2 so releasing `Select` before releasing L2/R2 never leaks to the game.
+    l2_consumed: bool,
+    r2_consumed: bool,
+    /// Latched analog trigger suppression carried across `release_all()` (pause/focus loss) or pressed while paused,
+    /// keeping the trigger blocked from the game until it physically drops below release (`< 0.5`).
+    l2_axis_suppressed: bool,
+    r2_axis_suppressed: bool,
     /// Pause chord key is down and nothing else was pressed yet: letting go opens the pause menu (`home_tap_step`).
     tap: bool,
     /// Monotonic timestamp (ms, Java `SystemClock.uptimeMillis`) of a handled `KEYCODE_BACK` event (physical or
     /// virtual `device < 0`) whose single trailing `OnBackInvokedCallback` should be suppressed within
     /// `BACK_DEDUPE_WINDOW_MS`.
     suppress_system_back_at: Option<u64>,
-    /// Fast-forward is on (HOME/BACK + R2).
+    /// Fast-forward is currently held in `FfMode::Hold`.
+    ff_hold_active: bool,
+    /// Rewind is currently held via its configured trigger.
+    rewind_active: bool,
+    /// Fast-forward is currently active (toggled on in `Toggle` mode, or held in `Hold` mode).
     pub ff_on: bool,
     pub hold: RewindHold,
     pub history: Rewind,
@@ -90,11 +117,24 @@ pub struct Speed {
 impl Default for Speed {
     fn default() -> Self {
         Speed {
-            hotkeys: Hotkeys::new(enabled()),
+            config: HotkeyConfig::default(),
             home_down: false,
             back_down: false,
+            select_down: false,
+            l2_key_down: false,
+            l2_axis_down: false,
+            r2_key_down: false,
+            r2_axis_down: false,
+            l3_down: false,
+            r3_down: false,
+            l2_consumed: false,
+            r2_consumed: false,
+            l2_axis_suppressed: false,
+            r2_axis_suppressed: false,
             tap: false,
             suppress_system_back_at: None,
+            ff_hold_active: false,
+            rewind_active: false,
             ff_on: false,
             hold: RewindHold::default(),
             history: Rewind::new(REWIND_BYTES, REWIND_FRAMES),
@@ -106,15 +146,72 @@ impl Default for Speed {
 }
 
 impl Speed {
+    /// Returns the active hotkey configuration.
+    #[allow(dead_code)]
+    pub fn config(&self) -> HotkeyConfig {
+        self.config
+    }
+
+    /// Applies updated hotkey settings cleanly, clearing active holds and disabling latched fast-forward when
+    /// switching to `Off` or `Hold` mode so fast-forward can never become trapped on.
+    pub fn set_config(&mut self, config: HotkeyConfig) {
+        if self.config == config {
+            return;
+        }
+        self.config = config;
+        if self.config.ff_trigger == FfTrigger::Off || self.config.ff_mode == FfMode::Hold {
+            self.ff_on = false;
+        }
+        self.ff_hold_active = false;
+        self.rewind_active = false;
+        self.l2_consumed = false;
+        self.r2_consumed = false;
+        if !self.ff_on {
+            self.badge.clear();
+        }
+    }
+
+    fn menu_held(&self) -> bool {
+        self.home_down || self.back_down
+    }
+
+    fn l2_down(&self) -> bool {
+        self.l2_key_down || self.l2_axis_down
+    }
+
+    fn r2_down(&self) -> bool {
+        self.r2_key_down || self.r2_axis_down
+    }
+
+    fn is_single_bound(&self, button: Button) -> bool {
+        self.config.ff_trigger.single_button() == Some(button)
+            || self.config.effective_rw_trigger().single_button() == Some(button)
+    }
+
+    /// True when analog trigger `right` (`true` = R2, `false` = L2) is currently consumed by the shortcut layer
+    /// or suppressed after pause/focus loss until physically released (`< 0.5`), and must not be forwarded to the game.
+    pub fn trigger_consumed(&self, right: bool) -> bool {
+        if right {
+            self.r2_consumed || self.r2_axis_suppressed || self.is_single_bound(Button::R2)
+        } else {
+            self.l2_consumed || self.l2_axis_suppressed || self.is_single_bound(Button::L2)
+        }
+    }
+
+    /// RetroPad trigger bits (`1 << 12` for L2, `1 << 13` for R2) currently reserved by the shortcut layer.
+    pub fn suppressed_trigger_bits(&self) -> u16 {
+        (if self.trigger_consumed(false) { 1 << 12 } else { 0 })
+            | (if self.trigger_consumed(true) { 1 << 13 } else { 0 })
+    }
     /// A key event while the game runs (`!paused`), with Android's input device id (`device >= 0` for a physical key,
     /// `< 0` for system back / edge-swipe) and monotonic Java `uptimeMs`.
     pub fn in_game_key(&mut self, device: i32, key: i32, down: bool, now_ms: u64) -> Outcome {
         if is_chord_key(device, key) {
             let is_physical_back = key == BACK_KEY;
-            let was_held = self.home_down || self.back_down;
+            let was_held = self.menu_held();
             let slot = if key == HOME_KEY { &mut self.home_down } else { &mut self.back_down };
             let was_this = std::mem::replace(slot, down);
-            let now_held = self.home_down || self.back_down;
+            let now_held = self.menu_held();
             if down {
                 if is_physical_back {
                     // A fresh in-game physical BACK press supersedes any still-open suppression from an earlier press
@@ -129,7 +226,8 @@ impl Speed {
                     self.tap = false;
                     return Outcome::Consumed;
                 }
-                let _ = self.button(Button::Mode, true);
+                let (tap, _) = home_tap_step(self.tap, Button::Mode, true);
+                self.tap = tap;
                 return Outcome::Consumed;
             }
             if !was_this {
@@ -147,7 +245,16 @@ impl Speed {
             if now_held {
                 return Outcome::Consumed;
             }
-            return if self.button(Button::Mode, false) { Outcome::Pause } else { Outcome::Consumed };
+            if self.config.ff_trigger == FfTrigger::MenuR2 && self.config.ff_mode == FfMode::Hold && self.ff_hold_active {
+                self.ff_hold_active = false;
+                self.ff_on = false;
+            }
+            if self.config.effective_rw_trigger() == RwTrigger::MenuL2 && self.rewind_active {
+                self.rewind_active = false;
+            }
+            let (tap, open) = home_tap_step(self.tap, Button::Mode, false);
+            self.tap = tap;
+            return if open { Outcome::Pause } else { Outcome::Consumed };
         }
         if key == BACK_KEY {
             if down {
@@ -168,8 +275,11 @@ impl Speed {
             }
             return Outcome::Pass;
         };
-        let _ = self.button(button, down);
-        Outcome::Pass
+        if self.handle_button(button, down, false) {
+            Outcome::Consumed
+        } else {
+            Outcome::Pass
+        }
     }
 
     /// Records a key event handled outside gameplay (pause menu, save fill, reminder).
@@ -226,21 +336,170 @@ impl Speed {
         Outcome::Pause
     }
 
-    /// L2/R2 reported as axes (`pad::android::Trigger`), as they change.
+    /// L2/R2 reported as axes (`pad::android::Trigger`), as they change while unpaused.
     pub fn trigger(&mut self, right: bool, down: bool) {
-        self.button(if right { Button::R2 } else { Button::L2 }, down);
+        if right {
+            self.r2_axis_suppressed = false;
+        } else {
+            self.l2_axis_suppressed = false;
+        }
+        let button = if right { Button::R2 } else { Button::L2 };
+        let _ = self.handle_button(button, down, true);
     }
 
-    fn button(&mut self, button: Button, down: bool) -> bool {
-        let (tap, open) = home_tap_step(self.tap, button, down);
+    /// L2/R2 analog latch edge observed while the pause menu is open: releasing clears carried suppression,
+    /// while pressing keeps the trigger suppressed upon resume until physically released (`< 0.5`).
+    #[allow(dead_code)]
+    pub fn paused_trigger(&mut self, right: bool, down: bool) {
+        if right {
+            self.r2_axis_suppressed = down;
+        } else {
+            self.l2_axis_suppressed = down;
+        }
+    }
+
+    /// Clears carried analog trigger suppression after a controller disconnect resets `Player.triggers`.
+    #[allow(dead_code)]
+    pub fn reset_trigger_suppression(&mut self) {
+        self.l2_axis_suppressed = false;
+        self.r2_axis_suppressed = false;
+    }
+
+    /// Processes a non-menu gameplay button or analog trigger edge and returns `true` when the shortcut layer
+    /// consumes this button so it is not sent to the game.
+    fn handle_button(&mut self, button: Button, down: bool, from_axis: bool) -> bool {
+        let (tap, _) = home_tap_step(self.tap, button, down);
         self.tap = tap;
-        self.hotkeys.feed(&PadEvent::Button { source: 0, button, pressed: down });
-        for action in self.hotkeys.take() {
-            if action == Action::ToggleFastForward {
-                self.ff_on = !self.ff_on;
+
+        let (was, now) = match button {
+            Button::Select => {
+                self.select_down = down;
+                if !down {
+                    if self.config.ff_trigger == FfTrigger::SelectR2 && self.config.ff_mode == FfMode::Hold && self.ff_hold_active {
+                        self.ff_hold_active = false;
+                        self.ff_on = false;
+                    }
+                    if self.config.effective_rw_trigger() == RwTrigger::SelectL2 && self.rewind_active {
+                        self.rewind_active = false;
+                    }
+                }
+                return false;
+            }
+            Button::L2 => {
+                let was = self.l2_down();
+                if from_axis {
+                    self.l2_axis_down = down;
+                } else {
+                    self.l2_key_down = down;
+                }
+                (was, self.l2_down())
+            }
+            Button::R2 => {
+                let was = self.r2_down();
+                if from_axis {
+                    self.r2_axis_down = down;
+                } else {
+                    self.r2_key_down = down;
+                }
+                (was, self.r2_down())
+            }
+            Button::L3 => {
+                let was = std::mem::replace(&mut self.l3_down, down);
+                (was, down)
+            }
+            Button::R3 => {
+                let was = std::mem::replace(&mut self.r3_down, down);
+                (was, down)
+            }
+            _ => return false,
+        };
+
+        let rising = !was && now;
+        let falling = was && !now;
+        let menu = self.menu_held();
+        let ff_trig = self.config.ff_trigger;
+        let rw_trig = self.config.effective_rw_trigger();
+
+        let ff_rising = rising && match ff_trig {
+            FfTrigger::MenuR2 => button == Button::R2 && menu,
+            FfTrigger::SelectR2 => button == Button::R2 && !menu && self.select_down,
+            FfTrigger::R2 => button == Button::R2 && !menu,
+            FfTrigger::L2 => button == Button::L2 && !menu,
+            FfTrigger::L3 => button == Button::L3 && !menu,
+            FfTrigger::R3 => button == Button::R3 && !menu,
+            FfTrigger::Off => false,
+        };
+        if ff_rising {
+            match self.config.ff_mode {
+                FfMode::Toggle => self.ff_on = !self.ff_on,
+                FfMode::Hold => {
+                    self.ff_hold_active = true;
+                    self.ff_on = true;
+                }
             }
         }
-        open
+        let ff_falling = falling && match ff_trig {
+            FfTrigger::MenuR2 | FfTrigger::SelectR2 | FfTrigger::R2 => button == Button::R2,
+            FfTrigger::L2 => button == Button::L2,
+            FfTrigger::L3 => button == Button::L3,
+            FfTrigger::R3 => button == Button::R3,
+            FfTrigger::Off => false,
+        };
+        if ff_falling && self.ff_hold_active {
+            self.ff_hold_active = false;
+            self.ff_on = false;
+        }
+
+        let rw_rising = rising && match rw_trig {
+            RwTrigger::MenuL2 => button == Button::L2 && menu,
+            RwTrigger::SelectL2 => button == Button::L2 && !menu && self.select_down,
+            RwTrigger::L2 => button == Button::L2 && !menu,
+            RwTrigger::L3 => button == Button::L3 && !menu,
+            RwTrigger::R3 => button == Button::R3 && !menu,
+            RwTrigger::Off => false,
+        };
+        if rw_rising {
+            self.rewind_active = true;
+        }
+        let rw_falling = falling && match rw_trig {
+            RwTrigger::MenuL2 | RwTrigger::SelectL2 | RwTrigger::L2 => button == Button::L2,
+            RwTrigger::L3 => button == Button::L3,
+            RwTrigger::R3 => button == Button::R3,
+            RwTrigger::Off => false,
+        };
+        if rw_falling {
+            self.rewind_active = false;
+        }
+
+        if self.is_single_bound(button) {
+            if button == Button::L2 {
+                self.l2_consumed = now;
+            } else if button == Button::R2 {
+                self.r2_consumed = now;
+            }
+            return true;
+        }
+        if button == Button::R2 && ff_trig == FfTrigger::SelectR2 {
+            if ff_rising {
+                self.r2_consumed = true;
+            }
+            let consumed = self.r2_consumed;
+            if !now {
+                self.r2_consumed = false;
+            }
+            return consumed;
+        }
+        if button == Button::L2 && rw_trig == RwTrigger::SelectL2 {
+            if rw_rising {
+                self.l2_consumed = true;
+            }
+            let consumed = self.l2_consumed;
+            if !now {
+                self.l2_consumed = false;
+            }
+            return consumed;
+        }
+        false
     }
 
     /// The chord key was used with a key the player takes elsewhere (HOME + Vol, the brightness): letting it go opens no menu.
@@ -250,24 +509,40 @@ impl Speed {
 
     /// HOME or physical BACK is down: the game's buttons are held back.
     pub fn home_held(&self) -> bool {
-        self.hotkeys.home_held()
+        self.menu_held()
     }
 
-    /// HOME/BACK + L2 is held.
+    /// Configured rewind trigger is held.
     pub fn rewind_held(&self) -> bool {
-        self.hotkeys.rewind_held()
+        self.rewind_active
     }
 
     /// The pause menu opened, focus was lost, or the game went to the background: what was held is let go.
-    /// Deliberately preserves `suppress_system_back_at` so a pause/resume transition still suppresses its trailing callback.
+    /// Deliberately preserves `suppress_system_back_at` so a pause/resume transition still suppresses its trailing callback,
+    /// and carries suppression for any already-latched analog trigger until it physically releases (`< 0.5`).
     pub fn release_all(&mut self) {
+        self.l2_axis_suppressed |= self.l2_axis_down;
+        self.r2_axis_suppressed |= self.r2_axis_down;
         self.home_down = false;
         self.back_down = false;
-        for b in [Button::Mode, Button::L2, Button::R2] {
-            self.hotkeys.feed(&PadEvent::Button { source: 0, button: b, pressed: false });
-        }
-        self.hotkeys.take();
+        self.select_down = false;
+        self.l2_key_down = false;
+        self.l2_axis_down = false;
+        self.r2_key_down = false;
+        self.r2_axis_down = false;
+        self.l3_down = false;
+        self.r3_down = false;
+        self.l2_consumed = false;
+        self.r2_consumed = false;
         self.tap = false;
+        self.rewind_active = false;
+        if self.ff_hold_active || self.config.ff_mode == FfMode::Hold {
+            self.ff_hold_active = false;
+            self.ff_on = false;
+        }
+        if !self.ff_on {
+            self.badge.clear();
+        }
     }
 
     /// Rewind was switched off, or a state was loaded: the history is no longer the game's past.

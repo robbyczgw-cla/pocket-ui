@@ -6526,7 +6526,7 @@ Off: your saves stay on this Pocket.	Spento: i tuoi save restano su questo Pocke
 Sync Continue states	Sincronizza Continua
 Works only while Sync saves is on.	Solo con Sincronizza i save acceso.
 Off: only in-game saves sync.	Spento: si sincronizzano solo i save.
-In-game saves still sync when this is off.	I save si sincronizzano anche se è spento.
+Syncs pocket-ui Continue states for the same core only.	Sincronizza Continua di pocket-ui solo per lo stesso core.
 Saves sync with RomM after you play. Switch it off above anytime.	I save vanno su RomM dopo che hai giocato. Puoi spegnerlo qui sopra quando vuoi.
 1 save will go to RomM with the next sync.	1 save andrà su RomM con la prossima sincronizzazione.
 {n} saves will go to RomM with the next sync.	{n} save andranno su RomM con la prossima sincronizzazione.
@@ -7306,7 +7306,7 @@ Couldn't reach RomM · Continue of {s} goes up next time	RomM non raggiungibile 
 Couldn't sync Continue. Your save here stays as it is.	Impossibile sincronizzare Continua. Il tuo save qui resta com'è.
 Couldn't send Continue to RomM.	Impossibile inviare Continua a RomM.
 RomM has a state for another core.	RomM ha uno stato per un altro core.
-RomM has states Continue can't load.	RomM ha stati che Continua non può caricare.
+Only pocket-ui Continue states sync here.	Qui si sincronizzano solo gli stati Continua di pocket-ui.
 RomM's Continue is for another save.	Continua di RomM è per un altro save.
 Continue here is from another core.	Continua qui è di un altro core.
 Continue here is still in use.	Continua qui è ancora in uso.
@@ -7326,3 +7326,28 @@ Map	Mappa
 Console desk	Tavolo della console
 While playing	Durante il gioco
 The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	Lo schermo inferiore durante il gioco: scuro, il tavolo della console o il manuale e le note. Tocca lì per cambiare.
+# Android player configurable fast-forward and rewind hotkeys
+Fast-forward button	Tasto avanti veloce
+Fast-forward mode	Modalità avanti veloce
+Rewind button	Tasto riavvolgi
+Button or chord for fast-forward.	Tasto o combinazione per avanti veloce.
+A single button is reserved for fast-forward and not sent to the game.	Un tasto singolo è riservato ad avanti veloce e non va al gioco.
+Toggle switches fast-forward on and off.	Alterna attiva e disattiva l'avanti veloce.
+Hold fast-forwards only while the button is held.	Tieni premuto accelera solo finché tieni il tasto.
+Button or chord held to rewind.	Tasto o combinazione tenuta per riavvolgere.
+A single button is reserved for rewind and not sent to the game.	Un tasto singolo è riservato a riavvolgi e non va al gioco.
+Toggle	Alterna
+Menu + R2	Menu + R2
+Menu + L2	Menu + L2
+Select + R2	Select + R2
+Select + L2	Select + L2
+Hold BACK + R2	Tieni premuto BACK + R2
+Hold HOME + R2	Tieni premuto HOME + R2
+Hold MENU + R2	Tieni premuto MENU + R2
+Hold MENU + L2	Tieni premuto MENU + L2
+Hold R2	Tieni premuto R2
+Hold L2	Tieni premuto L2
+Hold L3	Tieni premuto L3
+Hold R3	Tieni premuto R3
+Hold Select + R2	Tieni premuto Select + R2
+Hold Select + L2	Tieni premuto Select + L2

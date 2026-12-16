@@ -405,6 +405,37 @@ for broken in 1 0; do
     pass=$((pass + 1))
     echo "ok private Brick UI walk verdict $broken"
 done
+# GATE_SHARD (release lanes on two hosts): main and brick are disjoint and together run exactly the whole gate's commands,
+# so a release that joins two green shards of one commit has lost no test. A red Brick case fails its shard.
+for shard_run in all main brick; do
+    : >"$T/cargo"; : >"$T/calls"
+    rc=0
+    GATE_SHARD=$shard_run GATE_FULL=1 GATE_PARALLEL=0 GATE_RUNNER=cargo GATE_PROFILE=gate sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out.$shard_run" 2>&1 || rc=$?
+    [ "$rc" = 0 ] || { echo "FAIL GATE_SHARD=$shard_run exit $rc"; cat "$T/out.$shard_run"; exit 1; }
+    sort "$T/cargo" >"$T/cargo.$shard_run"; cp "$T/calls" "$T/calls.$shard_run"
+done
+if grep -q -- '--features brick --\(lib\|test\|bin\)' "$T/cargo.main"; then echo 'FAIL shard main ran a Brick test'; cat "$T/cargo.main"; exit 1; fi
+grep -q 'gate: shard main: the Brick corpus' "$T/out.main" || { echo 'FAIL shard main did not say where the Brick stage went'; exit 1; }
+grep -q 'timing_ -- --ignored --test-threads=1' "$T/cargo.main" || { echo 'FAIL shard main lost the timing tier'; exit 1; }
+if grep -v -- '--features brick' "$T/cargo.brick" | grep -q .; then echo 'FAIL shard brick ran more than the Brick stage'; cat "$T/cargo.brick"; exit 1; fi
+[ ! -s "$T/calls.brick" ] || { echo 'FAIL shard brick ran shell suites'; exit 1; }
+grep -q -- '--features brick --lib input_corpus_tests' "$T/cargo.brick" && grep -q -- '--features brick --test brick_settings_walk' "$T/cargo.brick" \
+    || { echo 'FAIL shard brick lost the corpus or the UI walk'; exit 1; }
+sort "$T/cargo.main" "$T/cargo.brick" >"$T/cargo.union"
+cmp -s "$T/cargo.union" "$T/cargo.all" || { echo 'FAIL main + brick shards differ from the whole gate'; diff "$T/cargo.all" "$T/cargo.union"; exit 1; }
+cmp -s "$T/calls.main" "$T/calls.all" || { echo 'FAIL shard main lost or added shell suites'; exit 1; }
+rc=0; GATE_SHARD=brick GATE_FULL=1 GATE_FIXTURE_BRICK_FAIL=1 GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] && grep -q 'GATE: tests FAILED' "$T/out" || { echo 'FAIL a red Brick walk passed its shard'; cat "$T/out"; exit 1; }
+for bad in "GATE_SHARD=brick" "GATE_SHARD=main" "GATE_SHARD=half GATE_FULL=1"; do
+    rc=0; env $bad GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || rc=$?
+    [ "$rc" = 2 ] || { echo "FAIL $bad was not refused (exit $rc)"; cat "$T/out"; exit 1; }
+done
+printf '[features]\n' >"$T/tree/Cargo.toml"
+rc=0; GATE_SHARD=brick GATE_FULL=1 GATE_RUNNER=cargo sh "$T/tree/scripts/gate.sh" "$T/tree" >"$T/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] || { echo 'FAIL a brick shard of a tree without the Brick feature passed'; cat "$T/out"; exit 1; }
+printf '[features]\nbrick = []\n' >"$T/tree/Cargo.toml"
+pass=$((pass + 1))
+echo 'ok GATE_SHARD main + brick together run exactly the whole gate; red Brick, bad shard names and a Brick-less brick shard fail'
 # Every Brick-named navigation case needs a feature-enabled stage, including future names.
 # Check actual gate invocations against the real suite, rather than trusting a comment or a fixed list of today's cases.
 python3 -I - "$ROOT/tests/nav_explorer.rs" "$T/cargo" <<'NAV_COVERAGE'
@@ -798,4 +829,7 @@ echo 'ok every layout input names a real source and a slow suite'
 sh "$ROOT/scripts/test-gate-stamp.sh" >"$T/stamp.out" 2>&1 || { echo 'FAIL source stamping'; cat "$T/stamp.out"; exit 1; }
 pass=$((pass + 1))
 echo 'ok a changed source is always rebuilt after the caller stamped it (scripts/test-gate-stamp.sh)'
+python3 -I "$ROOT/scripts/test-gate-select.py" "$ROOT" >"$T/select.out" 2>&1 || { echo 'FAIL gate-select real-tree self-test'; cat "$T/select.out"; exit 1; }
+pass=$((pass + 1))
+echo 'ok gate-select real-tree and fail-closed self-test passed (scripts/test-gate-select.py)'
 echo "$pass gate path-selection checks passed"

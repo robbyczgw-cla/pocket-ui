@@ -6590,7 +6590,7 @@ Off: your saves stay on this Pocket.	オフ：セーブはこの Pocket の中�
 Sync Continue states	続きからを同期
 Works only while Sync saves is on.	「セーブを同期」がオンのときだけ使えます。
 Off: only in-game saves sync.	オフ：セーブだけを同期します。
-In-game saves still sync when this is off.	オフでもセーブは同期します。
+Syncs pocket-ui Continue states for the same core only.	同じコアの pocket-ui の続きからステートのみ同期します。
 Saves sync with RomM after you play. Switch it off above anytime.	プレイ後にセーブが RomM と同期されます。上の項目でいつでもオフにできます。
 1 save will go to RomM with the next sync.	次回の同期で 1 件のセーブを RomM に送ります。
 {n} saves will go to RomM with the next sync.	次回の同期で {n} 件のセーブを RomM に送ります。
@@ -7370,7 +7370,7 @@ Couldn't reach RomM · Continue of {s} goes up next time	RomM に接続できま
 Couldn't sync Continue. Your save here stays as it is.	続きからを同期できませんでした。この端末のセーブはそのまま残ります。
 Couldn't send Continue to RomM.	続きからを RomM に送信できませんでした。
 RomM has a state for another core.	RomM に別のコア用のステートがあります。
-RomM has states Continue can't load.	RomM に続きからでは読み込めないステートがあります。
+Only pocket-ui Continue states sync here.	ここでは pocket-ui の続きからステートのみ同期します。
 RomM's Continue is for another save.	RomM の続きからは別のセーブ用です。
 Continue here is from another core.	この端末の続きからは別のコアのものです。
 Continue here is still in use.	この端末の続きからはまだ使用中です。
@@ -7390,3 +7390,28 @@ Map	マップ
 Console desk	本体の机
 While playing	プレイ中の表示
 The lower screen during a game: dark, the console desk, or its manual and notes. Tap there to switch.	ゲーム中の下画面：暗いまま、本体の机、または説明書とメモ。タップで切り替え。
+# Android player configurable fast-forward and rewind hotkeys
+Fast-forward button	早送りボタン
+Fast-forward mode	早送りモード
+Rewind button	巻き戻しボタン
+Button or chord for fast-forward.	早送りに使うボタンまたは同時押し。
+A single button is reserved for fast-forward and not sent to the game.	単一ボタンは早送り専用になり、ゲームには送られません。
+Toggle switches fast-forward on and off.	切り替えは押すたびに早送りをオン/オフします。
+Hold fast-forwards only while the button is held.	長押しは押している間だけ早送りします。
+Button or chord held to rewind.	押し続けて巻き戻すボタンまたは同時押し。
+A single button is reserved for rewind and not sent to the game.	単一ボタンは巻き戻し専用になり、ゲームには送られません。
+Toggle	切り替え
+Menu + R2	メニュー + R2
+Menu + L2	メニュー + L2
+Select + R2	SELECT + R2
+Select + L2	SELECT + L2
+Hold BACK + R2	BACK + R2 長押し
+Hold HOME + R2	HOME + R2 長押し
+Hold MENU + R2	MENU + R2 長押し
+Hold MENU + L2	MENU + L2 長押し
+Hold R2	R2 長押し
+Hold L2	L2 長押し
+Hold L3	L3 長押し
+Hold R3	R3 長押し
+Hold Select + R2	SELECT + R2 長押し
+Hold Select + L2	SELECT + L2 長押し

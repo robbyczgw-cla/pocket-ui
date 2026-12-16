@@ -21,6 +21,10 @@ pub enum PauseKey {
     Home,
     /// Pressing Select and Start together on this controller acts as HOME.
     SelectStart,
+    /// L1 acts as HOME instead of its gameplay button.
+    L1,
+    /// R1 acts as HOME instead of its gameplay button.
+    R1,
     /// L2 acts as HOME instead of its gameplay button.
     L2,
     /// R2 acts as HOME instead of its gameplay button.
@@ -32,9 +36,11 @@ pub enum PauseKey {
 }
 
 impl PauseKey {
-    pub const ALL: [PauseKey; 6] = [
+    pub const ALL: [PauseKey; 8] = [
         PauseKey::Home,
         PauseKey::SelectStart,
+        PauseKey::L1,
+        PauseKey::R1,
         PauseKey::L2,
         PauseKey::R2,
         PauseKey::L3,
@@ -49,6 +55,8 @@ impl PauseKey {
         match self {
             PauseKey::Home => "HOME",
             PauseKey::SelectStart => "Select + Start",
+            PauseKey::L1 => "L1",
+            PauseKey::R1 => "R1",
             PauseKey::L2 => "L2",
             PauseKey::R2 => "R2",
             PauseKey::L3 => "L3",
@@ -64,6 +72,8 @@ impl PauseKey {
 
     pub fn single_button(self) -> Option<Button> {
         match self {
+            PauseKey::L1 => Some(Button::L1),
+            PauseKey::R1 => Some(Button::R1),
             PauseKey::L2 => Some(Button::L2),
             PauseKey::R2 => Some(Button::R2),
             PauseKey::L3 => Some(Button::L3),
@@ -301,7 +311,7 @@ impl Remap {
     }
 
     pub fn event(&mut self, key: &str, layout: &Layout, ev: PadEvent) -> PadEvent {
-        self.events(key, layout, ev).into_iter().next().unwrap_or(PadEvent::Raw { source: 0, text: String::new() })
+        self.events(key, layout, ev).into_iter().next().unwrap_or(PadEvent::Raw { source: 0, text: String::new(), key: None })
     }
 
     /// When a kept-back chord key is due ([`Remap::tick`]); None when none waits. The pad's reader sleeps until then.
@@ -620,5 +630,166 @@ mod tests {
         assert!(said(&r.events_at(key, &l2, down(Button::Mode), t)).is_empty());
         assert!(said(&r.events_at(key, &l2, up(Button::L2), t)).is_empty());
         assert_eq!(said(&r.events_at(key, &l2, up(Button::Mode), t)), [(Button::Mode, false)]);
+    }
+
+    #[test]
+    fn all_pause_keys_step_and_roundtrip_serde_including_l1_and_r1() {
+        let dir = crate::testutil::TestDir::new("pause-key-roundtrip");
+        assert!(PauseKey::ALL.contains(&PauseKey::L1));
+        assert!(PauseKey::ALL.contains(&PauseKey::R1));
+
+        // Forward and backward step walk every choice once and wrap cleanly.
+        let mut cur = PauseKey::ALL[0];
+        let mut forward = Vec::new();
+        for _ in 0..PauseKey::ALL.len() {
+            forward.push(cur);
+            cur = cur.step(true);
+        }
+        assert_eq!(forward.as_slice(), PauseKey::ALL.as_slice());
+        assert_eq!(cur, PauseKey::ALL[0]);
+
+        for _ in 0..PauseKey::ALL.len() {
+            let prev = cur.step(false);
+            assert_eq!(prev.step(true), cur);
+            cur = prev;
+        }
+        assert_eq!(cur, PauseKey::ALL[0]);
+
+        assert_eq!(PauseKey::L1.label(), "L1");
+        assert_eq!(PauseKey::R1.label(), "R1");
+        assert_eq!(PauseKey::L1.single_button(), Some(Button::L1));
+        assert_eq!(PauseKey::R1.single_button(), Some(Button::R1));
+        assert_eq!(serde_json::to_string(&PauseKey::L1).unwrap(), "\"l1\"");
+        assert_eq!(serde_json::to_string(&PauseKey::R1).unwrap(), "\"r1\"");
+
+        // Every choice persists through controllers.json while the built-in pad always stays HOME.
+        for pause in PauseKey::ALL {
+            let key = format!("bt:nes-pad-{}", pause.label().to_ascii_lowercase());
+            let mut layout = Layout::default();
+            layout.pause = pause;
+            save_layout(&dir, &key, layout).unwrap();
+            let loaded = Profiles::load(&dir).layout(&key);
+            assert_eq!(loaded.pause, pause, "roundtrip for {pause:?}");
+            assert_eq!(loaded.effective_pause(&key), pause);
+            assert_eq!(
+                loaded.effective_pause(super::super::BUILTIN),
+                PauseKey::Home,
+                "built-in pad must always stay HOME even if pause={pause:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn external_l1_and_r1_open_pause_instead_of_reaching_the_game() {
+        use crate::hotkeys::{home_tap_step, Action, Enabled, Hotkeys};
+        use crate::libretro::joypad;
+        use crate::pad::{Controller, PadState};
+        use crate::players::Inputs;
+
+        let key = "bt:00:00:5e:00:53:22";
+        for (pause, trigger, other, trigger_bit, other_bit, combo_action) in [
+            (PauseKey::L1, Button::L1, Button::R1, 1u16 << joypad::L, 1u16 << joypad::R, Action::Save),
+            (PauseKey::R1, Button::R1, Button::L1, 1u16 << joypad::R, 1u16 << joypad::L, Action::Load),
+        ] {
+            let mut layout = Layout::default();
+            layout.pause = pause;
+            let mut remap = Remap::default();
+
+            let inputs = Inputs::new(vec![], None);
+            inputs.feed(
+                PadEvent::Connected {
+                    source: 7,
+                    controller: Controller {
+                        key: key.into(),
+                        name: "NES Controller".into(),
+                        gamepad: true,
+                        node: String::new(),
+                    },
+                },
+                |_| {},
+            );
+            inputs.arrange();
+
+            let mut pad_state = PadState::new(vec![]);
+            let sys_dir = crate::testutil::TestDir::new("pause-key-l1-r1-quick");
+            let mut sys = crate::quick::Sys::for_test(
+                std::sync::Arc::new(crate::system_ctl::MockHw::default()),
+                sys_dir.to_path_buf(),
+            );
+            let shelf_ctx = crate::quick::Ctx { shelf: true, game: crate::quick::Game::None };
+            let now = Instant::now();
+            let ev = |b, p| PadEvent::Button { source: 7, button: b, pressed: p };
+
+            let mut tap = false;
+            let mut opened_pause = 0usize;
+            for raw in [ev(trigger, true), ev(trigger, false)] {
+                let mapped_list = remap.events_at(key, &layout, raw, now);
+                assert!(
+                    mapped_list.iter().all(|e| !matches!(e, PadEvent::Button { button, .. } if *button == trigger)),
+                    "{pause:?}: {trigger:?} must never be emitted to the game"
+                );
+                for mapped in mapped_list {
+                    inputs.feed(mapped.clone(), |_| {});
+                    assert!(
+                        !inputs.one_player_holds(trigger_bit),
+                        "{pause:?}: game must never see {trigger:?} pressed"
+                    );
+                    for merged in pad_state.merge(mapped) {
+                        let _ = sys.pad(&merged, &shelf_ctx, now);
+                        if let PadEvent::Button { button, pressed, .. } = merged {
+                            let (next_tap, open) = home_tap_step(tap, button, pressed);
+                            tap = next_tap;
+                            opened_pause += open as usize;
+                        }
+                    }
+                }
+            }
+            assert_eq!(opened_pause, 1, "{pause:?} tap must open pause menu once");
+            assert!(sys.quick_open(), "{pause:?} tap must open Quick settings on Home");
+
+            // The non-pause shoulder button still reaches the game normally.
+            for mapped in remap.events_at(key, &layout, ev(other, true), now) {
+                inputs.feed(mapped, |_| {});
+            }
+            assert!(inputs.one_player_holds(other_bit), "{other:?} must still reach the game");
+            for mapped in remap.events_at(key, &layout, ev(other, false), now) {
+                inputs.feed(mapped, |_| {});
+            }
+            assert!(!inputs.one_player_holds(other_bit));
+
+            // Holding the configured shoulder pause key + tapping the other shoulder triggers its HOME shortcut.
+            let mut hk = Hotkeys::new(Enabled::default());
+            let mut tap = false;
+            let mut opened = 0usize;
+            for raw in [ev(trigger, true), ev(other, true), ev(other, false), ev(trigger, false)] {
+                for mapped in remap.events_at(key, &layout, raw, now) {
+                    hk.feed(&mapped);
+                    if let PadEvent::Button { button, pressed, .. } = mapped {
+                        let (t, open) = home_tap_step(tap, button, pressed);
+                        tap = t;
+                        opened += open as usize;
+                    }
+                }
+            }
+            assert_eq!(hk.take(), [combo_action]);
+            assert_eq!(opened, 0, "shortcut chord must not also open pause menu");
+
+            // Changing layout.pause while trigger is held still releases Mode cleanly on release.
+            let mut changed = layout;
+            assert_eq!(said(&remap.events_at(key, &changed, ev(trigger, true), now)), [(Button::Mode, true)]);
+            changed.pause = PauseKey::Home;
+            assert_eq!(said(&remap.events_at(key, &changed, ev(trigger, false), now)), [(Button::Mode, false)]);
+
+            // Built-in pad ignores PauseKey::L1 / PauseKey::R1 and always forwards the button unchanged.
+            let mut builtin_remap = Remap::default();
+            assert_eq!(
+                said(&builtin_remap.events_at(super::super::BUILTIN, &layout, ev(trigger, true), now)),
+                [(trigger, true)]
+            );
+            assert_eq!(
+                said(&builtin_remap.events_at(super::super::BUILTIN, &layout, ev(trigger, false), now)),
+                [(trigger, false)]
+            );
+        }
     }
 }

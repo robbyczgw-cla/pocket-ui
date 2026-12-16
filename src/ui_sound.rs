@@ -1343,7 +1343,7 @@ fn mixer(rx: Receiver<Msg>) {
     let configured_quantum = configured_shelf_quantum(fixed_quantum(), env_quantum);
     let quantum = quantum_worker();
     watch_quantum(quantum.clone());
-    mixer_with(rx, crate::audio::Sink::open, check_audible, quantum, configured_quantum, MUTE_FRESH, || SHELF_REQUESTED.load(Ordering::SeqCst));
+    mixer_with(rx, crate::audio::open_sink, check_audible, quantum, configured_quantum, MUTE_FRESH, || SHELF_REQUESTED.load(Ordering::SeqCst));
 }
 
 /// One line in logcat on Android (nothing elsewhere): why the mixer opened or closed the output.

@@ -166,6 +166,8 @@ pub struct ControlsState<'a> {
     pub pause_key: &'static str,
     /// Active fast-forward speed (`Options › Speed & rumble › Fast-forward speed`).
     pub ff_speed: pocket_ui::play_speed::FastForward,
+    /// Active configurable fast-forward and rewind hotkeys (`Options › Speed & rumble`).
+    pub hotkeys: pocket_ui::android_hotkeys::HotkeyConfig,
     /// Whether Rewind is turned on in `Options › Speed & rumble`.
     pub rewind_on: bool,
     /// RetroAchievements Hardcore is active: disables save states and rewind.
@@ -197,13 +199,17 @@ pub fn card_for(state: &ControlsState<'_>) -> controls_card::Card {
         notices.push("Hardcore: save states and rewind are off.".into());
     }
     if !state.touch {
-        extra_shortcuts.push((
-            format!("{menu_key} + R2"),
-            format!("{} ({})", tr("Fast-forward"), state.ff_speed.label()),
-        ));
+        if let Some(ff_key) = state.hotkeys.ff_card_key(menu_key) {
+            extra_shortcuts.push((
+                ff_key,
+                format!("{} ({})", tr("Fast-forward"), state.ff_speed.label()),
+            ));
+        }
         if state.no_states.is_none() && !state.hardcore {
             if state.rewind_on {
-                extra_shortcuts.push((format!("Hold {menu_key} + L2"), "Rewind".into()));
+                if let Some(rw_key) = state.hotkeys.rw_card_key(menu_key) {
+                    extra_shortcuts.push((rw_key, "Rewind".into()));
+                }
             } else {
                 notices.push("Rewind is off. Switch it on under Options › Speed & rumble.".into());
             }
@@ -241,6 +247,7 @@ pub fn card(system: &str, game: &str, names: &[Target], touch: bool) -> controls
         touch,
         pause_key: "BACK",
         ff_speed: pocket_ui::play_speed::FastForward::default(),
+        hotkeys: pocket_ui::android_hotkeys::HotkeyConfig::default(),
         rewind_on: false,
         hardcore: false,
         no_states: None,
@@ -340,6 +347,7 @@ pub fn paint_controls(c: &mut Canvas, text: &mut Text, system: &str, game: &str,
         touch,
         pause_key: "BACK",
         ff_speed: pocket_ui::play_speed::FastForward::default(),
+        hotkeys: pocket_ui::android_hotkeys::HotkeyConfig::default(),
         rewind_on: false,
         hardcore: false,
         no_states: None,

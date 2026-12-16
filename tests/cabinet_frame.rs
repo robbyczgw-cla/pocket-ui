@@ -204,5 +204,76 @@ fn on_the_720_square_the_tv_is_bigger_and_the_rightmost_case_keeps_clear_of_it()
     }
 }
 
+#[test]
+fn shape_shadow_and_mask_blending_match_reference_and_stay_within_picture_budget() {
+    use pocket_ui::cabinet_art::{blit, Pic, ShapeShadow};
+    use pocket_ui::gfx::{mix, mix_each, mix_run, Canvas};
+    // Verify SIMD mask/mix paths bit-for-bit across uniform, all-nonzero, and zero-preserving coverage patterns.
+    let base: Vec<u32> = (0..32u32).map(|i| 0xff00_0000 | (i * 8) << 16 | (255 - i * 8) << 8 | (i * 19 & 0xff)).collect();
+    for color in [0x0000_0000u32, 0x00ab_cdefu32, 0x00ff_ffffu32] {
+        for t in [0u32, 1, 17, 114, 128, 254, 255] {
+            let mut got = base.clone();
+            mix_run(&mut got, color, t);
+            for (&g, &a) in got.iter().zip(&base) {
+                assert_eq!(g, mix(a, color, t), "mix_run {a:08x} -> {color:06x} by {t}");
+            }
+        }
+        let all_nz: Vec<u8> = (0..32u8).map(|i| 1 + (i.wrapping_mul(7) % 254)).collect();
+        let mut got = base.clone();
+        mix_each(&mut got, color, &all_nz);
+        for ((&g, &a), &k) in got.iter().zip(&base).zip(&all_nz) {
+            assert_eq!(g, mix(a, color, k as u32), "mix_each {a:08x} -> {color:06x} by {k}");
+        }
+        let mixed: [u8; 32] = [
+            0, 0, 0, 0, 0, 0, 0, 0,
+            114, 114, 114, 114, 114, 114, 114, 114,
+            1, 17, 64, 128, 192, 240, 254, 255,
+            0, 1, 0, 128, 0, 255, 17, 0,
+        ];
+        let mut buf = base.clone();
+        Canvas::new(&mut buf, 32, 1).mask_screen(0, 0, 32, 1, &mixed, color);
+        for (i, ((&g, &a), &k)) in buf.iter().zip(&base).zip(&mixed).enumerate() {
+            let want = if k == 0 { a } else { mix(a, color, k as u32) };
+            assert_eq!(g, want, "mask_screen col {i} color {color:06x} cov {k}");
+        }
+    }
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let (w, h) = (240i32, 330i32);
+    let px = (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            let corner = (x < 9 || x >= w - 9) && (y < 9 || y >= h - 9) && (x.min(w - 1 - x) + y.min(h - 1 - y) < 9);
+            let hole = x > w / 3 && x < w / 2 && y > h / 2 && y < h / 2 + 7;
+            if corner || hole { 0 } else { 0xff00_0000 | (i as u32).wrapping_mul(2_654_435_761) >> 8 & 0xff_ffff }
+        })
+        .collect();
+    let pic = Pic::of(w, h, px);
+    let shadow = ShapeShadow::of(&pic, 6, 8, 14);
+    let (pw, ph) = (640u32, 480u32);
+    let mut buf = vec![0x30_2418u32; (pw * ph) as usize];
+    let measure = |buf: &mut [u32], paint: &mut dyn FnMut(&mut Canvas)| {
+        let t0 = pocket_ui::run_ahead::thread_cpu_ms();
+        for _ in 0..8 {
+            let mut c = Canvas::screen(buf, (pw, ph), 2);
+            paint(&mut c);
+        }
+        (pocket_ui::run_ahead::thread_cpu_ms() - t0) * 1000.0 / 8.0
+    };
+    {
+        let mut c = Canvas::screen(&mut buf, (pw, ph), 2);
+        blit(&mut c, &pic, 901, 301, 256, (0, 960));
+        shadow.paint(&mut c, 901, 301, 0.45, (0, 960));
+    }
+    let (mut pic_us, mut shadow_us) = (f64::MAX, f64::MAX);
+    for _ in 0..15 {
+        pic_us = pic_us.min(measure(&mut buf, &mut |c| blit(c, &pic, 901, 301, 256, (0, 960))));
+        shadow_us = shadow_us.min(measure(&mut buf, &mut |c| shadow.paint(c, 901, 301, 0.45, (0, 960))));
+    }
+    println!("x86/host shadow {shadow_us:.1} us ({:.2}x its picture), picture {pic_us:.1} us", shadow_us / pic_us);
+    assert!(shadow_us <= pic_us * 3.0, "the shadow {shadow_us:.1} us, its picture {pic_us:.1} us: {:.2}x", shadow_us / pic_us);
+}
+
 #[path = "../src/test_clock.rs"]
 mod test_clock;

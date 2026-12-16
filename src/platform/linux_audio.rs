@@ -65,13 +65,19 @@ pub(crate) struct Observation {
     period: Option<u64>,
     config_failures: u64,
     last_sample: Option<Instant>,
+    /// True when this ALSA PCM targets a direct/non-PipeWire device (e.g. `hw:0,0`, BlueALSA, or native Brick chip).
+    non_graph_alsa: bool,
     #[cfg(feature = "brick")]
     native_pause: Option<(SndControl, SndControl)>,
 }
 impl Observation {
+    #[cfg(test)]
+    pub(crate) fn non_graph_alsa() -> Self {
+        Self { non_graph_alsa: true, ..Self::default() }
+    }
     #[cfg(all(test, feature = "brick"))]
     pub(crate) fn with_native_pause(drain: SndControl, prepare: SndControl) -> Self {
-        Self { native_pause: Some((drain, prepare)), ..Self::default() }
+        Self { non_graph_alsa: true, native_pause: Some((drain, prepare)), ..Self::default() }
     }
     fn alsa(lib: &Library, pcm: *mut c_void) -> Self {
         let mut out = Self::default();
@@ -301,7 +307,17 @@ impl Sink {
     }
 
     pub(crate) fn uses_graph(&self) -> bool {
-        matches!(self, Sink::Alsa { .. })
+        matches!(self, Sink::Alsa { observation, .. } if !observation.non_graph_alsa)
+    }
+
+    /// Which PipeWire layer this opened sink proves healthy, if any. Direct non-graph ALSA sinks
+    /// (for example `hw:0,0`, BlueALSA, or native Brick PCM) do not touch PipeWire and return `None`.
+    pub(crate) fn pipewire_health(&self) -> Option<crate::audio_route::PipeWireHealth> {
+        match self {
+            Sink::Pulse { .. } => Some(crate::audio_route::PipeWireHealth::Pulse),
+            Sink::Alsa { .. } if self.uses_graph() => Some(crate::audio_route::PipeWireHealth::Graph),
+            Sink::Alsa { .. } => None,
+        }
     }
     /// `ring`: see [`Ring`]; the pulse path has its own buffering.
     pub(crate) fn open(ring: Ring) -> Option<Sink> {
@@ -396,6 +412,14 @@ impl Sink {
         }
         #[allow(unused_mut)]
         let mut observation = Observation::alsa(&lib, pcm);
+        #[cfg(not(feature = "brick"))]
+        {
+            observation.non_graph_alsa = device.to_bytes() != b"pipewire";
+        }
+        #[cfg(feature = "brick")]
+        {
+            observation.non_graph_alsa = crate::device::brick() || crate::darkos::host() || device.to_bytes() != b"pipewire";
+        }
         #[cfg(feature = "brick")]
         if crate::darkos::host() {
             log_alsa_chain_once(&lib, pcm, &device.to_string_lossy());

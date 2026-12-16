@@ -55,8 +55,44 @@ pub fn mix_run(px: &mut [u32], b: u32, t: u32) {
         unsafe { mix_run_neon(px, b, t) };
         return;
     }
-    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+    {
+        // SAFETY: SSE2 is architectural on little-endian x86_64; processes 4 u32 pixels per iteration, remainder scalar.
+        unsafe { mix_run_sse2(px, b, t) };
+        return;
+    }
+    #[cfg(not(any(all(target_arch = "aarch64", target_endian = "little"), all(target_arch = "x86_64", target_endian = "little"))))]
     mix_run_scalar(px, b, t);
+}
+
+#[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+#[inline]
+unsafe fn mix_run_sse2(px: &mut [u32], b: u32, t: u32) {
+    use std::arch::x86_64::*;
+    let len = px.len();
+    let n4 = len & !3;
+    let s = (255 - t) as i16;
+    let bb = ((b & 0xff) * t + 1) as i16;
+    let bg = (((b >> 8) & 0xff) * t + 1) as i16;
+    let br = (((b >> 16) & 0xff) * t + 1) as i16;
+    let zero = _mm_setzero_si128();
+    let sv = _mm_set_epi16(0, s, s, s, 0, s, s, s);
+    let bt1 = _mm_set_epi16(0, br, bg, bb, 0, br, bg, bb);
+    let mut ptr = px.as_mut_ptr().cast::<__m128i>();
+    let mut i = 0;
+    while i < n4 {
+        let v = _mm_loadu_si128(ptr);
+        let lo = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(v, zero), sv), bt1);
+        let hi = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(v, zero), sv), bt1);
+        let lo = _mm_srli_epi16(_mm_add_epi16(lo, _mm_srli_epi16(lo, 8)), 8);
+        let hi = _mm_srli_epi16(_mm_add_epi16(hi, _mm_srli_epi16(hi, 8)), 8);
+        _mm_storeu_si128(ptr, _mm_packus_epi16(lo, hi));
+        ptr = ptr.add(1);
+        i += 4;
+    }
+    if n4 < len {
+        mix_run_scalar(&mut px[n4..], b, t);
+    }
 }
 
 #[inline]
@@ -193,8 +229,79 @@ pub fn mix_each(px: &mut [u32], b: u32, ts: &[u8]) {
         unsafe { mix_each_neon(px, b, ts) };
         return;
     }
-    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+    {
+        // SAFETY: SSE2 is architectural on little-endian x86_64; processes 4 u32 pixels per iteration, remainder scalar.
+        unsafe { mix_each_sse2(px, b, ts) };
+        return;
+    }
+    #[cfg(not(any(all(target_arch = "aarch64", target_endian = "little"), all(target_arch = "x86_64", target_endian = "little"))))]
     mix_each_scalar(px, b, ts);
+}
+
+#[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+#[inline]
+unsafe fn mix_each_sse2(px: &mut [u32], b: u32, ts: &[u8]) {
+    use std::arch::x86_64::*;
+    let len = px.len().min(ts.len());
+    let n4 = len & !3;
+    let zero = _mm_setzero_si128();
+    let max255_rgb = _mm_set_epi16(0, 255, 255, 255, 0, 255, 255, 255);
+    let ones_rgb = _mm_set_epi16(0, 1, 1, 1, 0, 1, 1, 1);
+    let rgb_mask = _mm_set_epi16(0, -1, -1, -1, 0, -1, -1, -1);
+    let b_rgb = b & 0x00ff_ffff;
+    let mut ptr = px.as_mut_ptr().cast::<__m128i>();
+    let mut i = 0;
+    if b_rgb == 0 {
+        while i < n4 {
+            let t4 = std::ptr::read_unaligned(ts.as_ptr().add(i).cast::<u32>());
+            let t16 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(t4 as i32), zero);
+            let t2 = _mm_unpacklo_epi16(t16, t16);
+            let tv_lo = _mm_and_si128(_mm_unpacklo_epi32(t2, t2), rgb_mask);
+            let tv_hi = _mm_and_si128(_mm_unpackhi_epi32(t2, t2), rgb_mask);
+            let sv_lo = _mm_sub_epi16(max255_rgb, tv_lo);
+            let sv_hi = _mm_sub_epi16(max255_rgb, tv_hi);
+            let v = _mm_loadu_si128(ptr);
+            let lo = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(v, zero), sv_lo), ones_rgb);
+            let hi = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(v, zero), sv_hi), ones_rgb);
+            let lo = _mm_srli_epi16(_mm_add_epi16(lo, _mm_srli_epi16(lo, 8)), 8);
+            let hi = _mm_srli_epi16(_mm_add_epi16(hi, _mm_srli_epi16(hi, 8)), 8);
+            _mm_storeu_si128(ptr, _mm_packus_epi16(lo, hi));
+            ptr = ptr.add(1);
+            i += 4;
+        }
+    } else {
+        let bb = (b_rgb & 0xff) as i16;
+        let bg = ((b_rgb >> 8) & 0xff) as i16;
+        let br = ((b_rgb >> 16) & 0xff) as i16;
+        let bv = _mm_set_epi16(0, br, bg, bb, 0, br, bg, bb);
+        while i < n4 {
+            let t4 = std::ptr::read_unaligned(ts.as_ptr().add(i).cast::<u32>());
+            let t16 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(t4 as i32), zero);
+            let t2 = _mm_unpacklo_epi16(t16, t16);
+            let tv_lo = _mm_and_si128(_mm_unpacklo_epi32(t2, t2), rgb_mask);
+            let tv_hi = _mm_and_si128(_mm_unpackhi_epi32(t2, t2), rgb_mask);
+            let sv_lo = _mm_sub_epi16(max255_rgb, tv_lo);
+            let sv_hi = _mm_sub_epi16(max255_rgb, tv_hi);
+            let v = _mm_loadu_si128(ptr);
+            let lo = _mm_add_epi16(
+                _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(v, zero), sv_lo), _mm_mullo_epi16(bv, tv_lo)),
+                ones_rgb,
+            );
+            let hi = _mm_add_epi16(
+                _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(v, zero), sv_hi), _mm_mullo_epi16(bv, tv_hi)),
+                ones_rgb,
+            );
+            let lo = _mm_srli_epi16(_mm_add_epi16(lo, _mm_srli_epi16(lo, 8)), 8);
+            let hi = _mm_srli_epi16(_mm_add_epi16(hi, _mm_srli_epi16(hi, 8)), 8);
+            _mm_storeu_si128(ptr, _mm_packus_epi16(lo, hi));
+            ptr = ptr.add(1);
+            i += 4;
+        }
+    }
+    if n4 < len {
+        mix_each_scalar(&mut px[n4..len], b, &ts[n4..len]);
+    }
 }
 
 #[inline]
@@ -263,8 +370,89 @@ fn mix_each_nonzero(px: &mut [u32], b: u32, ts: &[u8]) {
         unsafe { mix_each_nonzero_neon(px, b, ts) };
         return;
     }
-    #[cfg(not(all(target_arch = "aarch64", target_endian = "little")))]
+    #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+    {
+        // SAFETY: SSE2 is architectural on little-endian x86_64; processes 4 u32 pixels per iteration, remainder scalar.
+        unsafe { mix_each_nonzero_sse2(px, b, ts) };
+        return;
+    }
+    #[cfg(not(any(all(target_arch = "aarch64", target_endian = "little"), all(target_arch = "x86_64", target_endian = "little"))))]
     mix_each_nonzero_scalar(px, b, ts);
+}
+
+#[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+#[inline]
+unsafe fn mix_each_nonzero_sse2(px: &mut [u32], b: u32, ts: &[u8]) {
+    use std::arch::x86_64::*;
+    let len = px.len().min(ts.len());
+    let n4 = len & !3;
+    let zero = _mm_setzero_si128();
+    let max255_rgb = _mm_set_epi16(0, 255, 255, 255, 0, 255, 255, 255);
+    let ones_rgb = _mm_set_epi16(0, 1, 1, 1, 0, 1, 1, 1);
+    let rgb_mask = _mm_set_epi16(0, -1, -1, -1, 0, -1, -1, -1);
+    let b_rgb = b & 0x00ff_ffff;
+    let mut ptr = px.as_mut_ptr().cast::<__m128i>();
+    let mut i = 0;
+    if b_rgb == 0 {
+        while i < n4 {
+            let t4 = std::ptr::read_unaligned(ts.as_ptr().add(i).cast::<u32>());
+            let t16 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(t4 as i32), zero);
+            let t2 = _mm_unpacklo_epi16(t16, t16);
+            let tv_full_lo = _mm_unpacklo_epi32(t2, t2);
+            let tv_full_hi = _mm_unpackhi_epi32(t2, t2);
+            let tv_lo = _mm_and_si128(tv_full_lo, rgb_mask);
+            let tv_hi = _mm_and_si128(tv_full_hi, rgb_mask);
+            let sv_lo = _mm_sub_epi16(max255_rgb, tv_lo);
+            let sv_hi = _mm_sub_epi16(max255_rgb, tv_hi);
+            let v = _mm_loadu_si128(ptr);
+            let lo = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(v, zero), sv_lo), ones_rgb);
+            let hi = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(v, zero), sv_hi), ones_rgb);
+            let lo = _mm_srli_epi16(_mm_add_epi16(lo, _mm_srli_epi16(lo, 8)), 8);
+            let hi = _mm_srli_epi16(_mm_add_epi16(hi, _mm_srli_epi16(hi, 8)), 8);
+            let blended = _mm_packus_epi16(lo, hi);
+            let zero_mask = _mm_cmpeq_epi8(_mm_packus_epi16(tv_full_lo, tv_full_hi), zero);
+            let out = _mm_or_si128(_mm_and_si128(zero_mask, v), _mm_andnot_si128(zero_mask, blended));
+            _mm_storeu_si128(ptr, out);
+            ptr = ptr.add(1);
+            i += 4;
+        }
+    } else {
+        let bb = (b_rgb & 0xff) as i16;
+        let bg = ((b_rgb >> 8) & 0xff) as i16;
+        let br = ((b_rgb >> 16) & 0xff) as i16;
+        let bv = _mm_set_epi16(0, br, bg, bb, 0, br, bg, bb);
+        while i < n4 {
+            let t4 = std::ptr::read_unaligned(ts.as_ptr().add(i).cast::<u32>());
+            let t16 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(t4 as i32), zero);
+            let t2 = _mm_unpacklo_epi16(t16, t16);
+            let tv_full_lo = _mm_unpacklo_epi32(t2, t2);
+            let tv_full_hi = _mm_unpackhi_epi32(t2, t2);
+            let tv_lo = _mm_and_si128(tv_full_lo, rgb_mask);
+            let tv_hi = _mm_and_si128(tv_full_hi, rgb_mask);
+            let sv_lo = _mm_sub_epi16(max255_rgb, tv_lo);
+            let sv_hi = _mm_sub_epi16(max255_rgb, tv_hi);
+            let v = _mm_loadu_si128(ptr);
+            let lo = _mm_add_epi16(
+                _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(v, zero), sv_lo), _mm_mullo_epi16(bv, tv_lo)),
+                ones_rgb,
+            );
+            let hi = _mm_add_epi16(
+                _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(v, zero), sv_hi), _mm_mullo_epi16(bv, tv_hi)),
+                ones_rgb,
+            );
+            let lo = _mm_srli_epi16(_mm_add_epi16(lo, _mm_srli_epi16(lo, 8)), 8);
+            let hi = _mm_srli_epi16(_mm_add_epi16(hi, _mm_srli_epi16(hi, 8)), 8);
+            let blended = _mm_packus_epi16(lo, hi);
+            let zero_mask = _mm_cmpeq_epi8(_mm_packus_epi16(tv_full_lo, tv_full_hi), zero);
+            let out = _mm_or_si128(_mm_and_si128(zero_mask, v), _mm_andnot_si128(zero_mask, blended));
+            _mm_storeu_si128(ptr, out);
+            ptr = ptr.add(1);
+            i += 4;
+        }
+    }
+    if n4 < len {
+        mix_each_nonzero_scalar(&mut px[n4..len], b, &ts[n4..len]);
+    }
 }
 
 #[inline]
@@ -1762,6 +1950,13 @@ pub(crate) mod tests {
                 mix_each(&mut each, b, &ts);
                 for ((g, a), k) in each.iter().zip(&px).zip(&ts) {
                     assert_eq!(*g, mix(*a, b, *k as u32), "each: {a:08x} towards {b:06x} by {k}");
+                }
+                // `mix_each_nonzero` preserves zero-coverage pixels verbatim (including top byte) and matches `mix` elsewhere.
+                let mut nz = px.clone();
+                mix_each_nonzero(&mut nz, b, &ts);
+                for ((g, a), k) in nz.iter().zip(&px).zip(&ts) {
+                    let want = if *k == 0 { *a } else { mix(*a, b, *k as u32) };
+                    assert_eq!(*g, want, "each_nonzero: {a:08x} towards {b:06x} by {k}");
                 }
             }
             px.rotate_left(1);
