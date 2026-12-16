@@ -21,7 +21,7 @@
   <a href="https://pocketui.xyz/try"><img src="docs/media/hero.webp" width="600" alt="Try the shelf in your browser. The Cabinet layout shows Axelay beside a Super Nintendo and a CRT, above a row of game boxes."></a><br>
   <a href="https://pocketui.xyz/try">Try it in your browser</a> ·
   <a href="https://www.youtube.com/watch?v=nSJVrwJLN4Q">Watch the tour</a> ·
-  <a href="https://discord.gg/sDqUV4M49g">Join Discord</a>
+  <a href="https://discord.gg/sDqUV4M49g"><strong>Join Discord</strong></a>
 </p>
 
 ## Choose your download
@@ -78,12 +78,12 @@ In Pokémon Crystal, you can check your badges and your team before you even sta
 - **Moving to another device?** Back up in-game saves first. Save states can depend on the emulator. On Android, export your saves before uninstalling.
 - **Privacy.** On Linux and Android, you can turn off the default [anonymous device count](https://pocketui.xyz/legal.html#app-online) in **Settings → System → Updates**.
 
-See the [manual](https://pocketui.xyz/docs/index.html) or [FAQ](https://pocketui.xyz/faq.html).
+See the [manual](https://pocketui.xyz/docs/index.html), the [FAQ](https://pocketui.xyz/faq.html) or ask on [Discord](https://discord.gg/sDqUV4M49g).
 To [report a bug](https://github.com/robbyczgw-cla/pocket-ui/issues) or email robby@robbyczesany.com, include your model, version and steps to reproduce it.
 On Linux and Android, **Settings → Help & tools → Report a problem** collects logs for you.
 
 If pocket-ui earned a spot on your handheld, **star this repository** so you can find it again.
-Share your setup in [Discussions](https://github.com/robbyczgw-cla/pocket-ui/discussions).
+[Join the Discord](https://discord.gg/sDqUV4M49g) for help, updates and testers, or share your setup in [Discussions](https://github.com/robbyczgw-cla/pocket-ui/discussions).
 
 ## Build and contribute
 
